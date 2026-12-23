@@ -82,7 +82,7 @@ function rigged(complete, options) {
       complete: async (model, context, options) => { completions.push(model); return complete(model, context, options); },
     },
   });
-  return { context: handlers.get("context"), entries, completions, ctx };
+  return { context: handlers.get("context"), newMessage: handlers.get("before_agent_start"), entries, completions, ctx };
 }
 
 test("an explicit Kestrel pick sends the picture over RPC, never to Pi's same-named provider", async () => {
@@ -261,4 +261,46 @@ test("a describer that never answers times out: the image is omitted and the tur
   const converted = await context({ messages: [{ role: "user", content: [image] }] }, ctx(blind, new AbortController().signal));
   assert.match(converted.messages[0].content[0].text, /omitted/);
   assert.ok(completions.length >= 1, "each candidate was tried and timed out");
+});
+
+test("a failed image gets one more try with each new message, and says why it was left out", async () => {
+  let broken = true;
+  const { context, newMessage, completions, ctx } = rigged(async () => {
+    if (broken) throw Error("quota for account alex@example.com");
+    return { content: [{ type: "text", text: "A chart." }] };
+  });
+  const sent = async () => (await context({ messages: [{ role: "user", content: [image] }] }, ctx(blind))).messages[0].content[0].text;
+  const first = await sent();
+  assert.match(first, /omitted.*the image reading model failed/);
+  assert.doesNotMatch(first, /quota|alex/, "a provider's own words are not passed on");
+  const tried = completions.length;
+  broken = false;
+  assert.match(await sent(), /omitted/, "not within the same message");
+  assert.equal(completions.length, tried);
+  newMessage({}, ctx(blind));
+  assert.match(await sent(), /A chart\./);
+});
+
+test("with no model to read it, an image is described as soon as one signs in", async () => {
+  const { context, completions, ctx } = rigged(async () => ({ content: [{ type: "text", text: "A chart." }] }));
+  const event = () => ({ messages: [{ role: "user", content: [image] }] });
+  const signedOut = ctx(blind);
+  signedOut.modelRegistry.getAvailable = () => [blind];
+  assert.match((await context(event(), signedOut)).messages[0].content[0].text, /omitted.*no signed-in model can read images/);
+  assert.equal(completions.length, 0);
+  assert.match((await context(event(), ctx(blind))).messages[0].content[0].text, /A chart\./);
+});
+
+test("retrying after a new message stops at the first timeout", { timeout: 5000 }, async () => {
+  const { context, newMessage, completions, ctx } = rigged((_model, _context, options) => new Promise((_, reject) =>
+    options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true })), { describeTimeoutMs: 20 });
+  const event = () => ({ messages: [{ role: "user", content: [image, { ...image, data: "b" }, { ...image, data: "c" }] }] });
+  const run = () => context(event(), ctx(blind, new AbortController().signal));
+  const first = await run();
+  assert.ok(first.messages[0].content.every((part) => /omitted.*timed out/.test(part.text)));
+  const each = completions.length / 3;
+  newMessage({}, ctx(blind));
+  const again = await run();
+  assert.equal(completions.length, each * 4, "one failed image is retried, not all three");
+  assert.ok(again.messages[0].content.every((part) => /timed out/.test(part.text)));
 });

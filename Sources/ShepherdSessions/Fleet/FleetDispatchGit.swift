@@ -18,7 +18,7 @@ enum FleetDispatchGit {
 
     /// What the sending checkout is at: the commit to pin, the folder under the repo's root, the checkout's top, and whether HEAD
     /// has commits no remote ref holds (they travel as a bundle, slice 4c).
-    struct Pin: Equatable, Sendable {
+    struct Pin: Codable, Equatable, Sendable {
         var sha: String
         var subdir: String?
         var root: String

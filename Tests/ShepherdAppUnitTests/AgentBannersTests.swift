@@ -237,6 +237,15 @@ struct AgentBannersTests {
     }
 
     /// A loop's banner carries its loop and what it is about, so a click opens the pick; each kind is its own banner.
+    @Test func aClosedThreadsBannerSaysWhichBranchStayed() {
+        let remote = "its branch on GitHub"
+        let plain = AgentBanners.pullRequestClosed(agent(.done), number: 4, branch: "agent/fix", remote: remote)
+        #expect(plain.body == "Deleted the thread, its worktree, agent/fix and its branch on GitHub.")
+        let kept = AgentBanners.pullRequestClosed(agent(.done), number: 4, branch: "feat/next", remote: remote, keptBranch: "agent/fix")
+        #expect(kept.body == "Deleted the thread, its worktree and its branch on GitHub. "
+                + "Kept the local branch agent/fix: Shepherd found no other branch or remote holding all its commits.")
+    }
+
     @Test @MainActor func aLoopsBannerCarriesItsLoopAndKind() {
         let loop = AutomationID()
         let pick = AgentBanners.automation(title: "Checkout latency", body: "Cycle 7 is waiting for your pick.", loop: loop, kind: .pick)

@@ -8,7 +8,7 @@ import Testing
 
 /// Shepherd's own pi, launched the way the app launches it, through the stub engine: every agent
 /// starts its launcher in Shepherd's home whatever the (decoy) startup files say, and a restored
-/// agent adopts its conversation from "your pi" without anything of your pi changing.
+/// agent resumes only a conversation that home holds, never one of standalone pi's.
 @Suite("Shepherd's pi home, launched", .mainActorExclusive)
 @MainActor
 struct PiHomeLaunchTests {
@@ -53,22 +53,30 @@ struct PiHomeLaunchTests {
         #expect(!FileManager.default.fileExists(atPath: TestProcess.piAgentDirectory.appendingPathComponent(PiHome.markerName).path))
     }
 
-    /// The conversation a restored agent had in "your pi" (a plain file, and one reached through a
-    /// symlink) is copied into Shepherd's home as bytes before it launches, so it resumes rather
-    /// than starting afresh; "your pi" is byte-identical afterwards, with no lock left in it.
-    @Test func aRestoredAgentAdoptsItsConversationFromYourPiAndLeavesItUntouched() async throws {
+    /// A restored agent resumes the conversation Shepherd's home holds, byte for byte; one held as a
+    /// link into "your pi" becomes a file of Shepherd's own before pi starts. A conversation only
+    /// "your pi" holds (a plain file, or one reached through a symlink) is never read: that agent
+    /// starts afresh. "Your pi" is byte-identical afterwards, with no lock left in it.
+    @Test func aRestoredAgentResumesFromShepherdsHomeAndLeavesYourPiUntouched() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness()
         defer { app.stop() }
+        let home = app.server.pi.files
         let plainDir = app.dir.appendingPathComponent("plain", isDirectory: true)
         let linkedDir = app.dir.appendingPathComponent("linked", isDirectory: true)
         let outside = app.dir.appendingPathComponent("outside", isDirectory: true)
-        for dir in [plainDir, linkedDir, outside] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let keptDir = app.dir.appendingPathComponent("kept", isDirectory: true)
+        let sharedDir = app.dir.appendingPathComponent("shared", isDirectory: true)
+        for dir in [plainDir, linkedDir, outside, keptDir, sharedDir] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
         let space = Fixture.space(path: app.dir.path)
         var plain = Fixture.agent("plain", in: space, order: 0, cwd: plainDir.path, piSession: SessionID())
         var linked = Fixture.agent("linked", in: space, order: 1, cwd: linkedDir.path, piSession: SessionID())
+        var kept = Fixture.agent("kept", in: space, order: 2, cwd: keptDir.path, piSession: SessionID())
+        var shared = Fixture.agent("shared", in: space, order: 3, cwd: sharedDir.path, piSession: SessionID())
         plain.agent.model = "anthropic/claude-opus-4-5"
         linked.agent.model = "anthropic/claude-opus-4-5"
+        kept.agent.model = "anthropic/claude-opus-4-5"
+        shared.agent.model = "anthropic/claude-opus-4-5"
 
         // "Your pi", as the user's terminal pi left it: one file, one symlink to a file elsewhere.
         let yours = TestProcess.piAgentDirectory
@@ -83,22 +91,39 @@ struct PiHomeLaunchTests {
         try linkedBytes.write(to: outside.appendingPathComponent("real.jsonl"))
         try FileManager.default.createSymbolicLink(at: linkedFolder.appendingPathComponent(linkedName),
                                                    withDestinationURL: outside.appendingPathComponent("real.jsonl"))
+
+        // Shepherd's home, as earlier runs left it: one file, one link to a file in "your pi".
+        let sharedFolder = yours.appendingPathComponent("sessions/\(PiSessionFolder.name(forCwd: sharedDir.path))", isDirectory: true)
+        let keptHome = home.sessionDirectory(forCwd: keptDir.path), sharedHome = home.sessionDirectory(forCwd: sharedDir.path)
+        for folder in [sharedFolder, keptHome, sharedHome] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let keptName = "2026-09-20T00-00-00-000Z_\(kept.agent.effectivePiSessionID).jsonl"
+        let sharedName = "2026-09-20T00-00-00-000Z_\(shared.agent.effectivePiSessionID).jsonl"
+        let keptBytes = Data(Self.history(kept.agent.effectivePiSessionID, cwd: keptDir.path).utf8)
+        let sharedBytes = Data(Self.history(shared.agent.effectivePiSessionID, cwd: sharedDir.path).utf8)
+        try keptBytes.write(to: keptHome.appendingPathComponent(keptName))
+        try sharedBytes.write(to: sharedFolder.appendingPathComponent(sharedName))
+        try FileManager.default.createSymbolicLink(at: sharedHome.appendingPathComponent(sharedName),
+                                                   withDestinationURL: sharedFolder.appendingPathComponent(sharedName))
         let before = try Self.tree(yours)
 
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [plain, linked]), restoringAgents: true)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [plain, linked, kept, shared]), restoringAgents: true)
 
-        let home = app.server.pi.files
-        for (agent, name, bytes) in [(plain, plainName, plainBytes), (linked, linkedName, linkedBytes)] {
+        // The bytes each agent resumes; nil for one that starts afresh.
+        let expected: [(agent: AgentFixture, resumed: Data?)] = [(plain, nil), (linked, nil), (kept, keptBytes), (shared, sharedBytes)]
+        for (agent, resumed) in expected {
             let sessionID = agent.agent.effectivePiSessionID
             // The host starts a settled thread's pi when it is asked for.
             _ = try? await app.server.nativeThread(agentID: agent.agent.id, request: .snapshot())
             try await eventuallyAsync("\(agent.agent.name)'s pi to start") { Self.launch(of: sessionID) != nil }
-            let copy = home.sessionDirectory(forCwd: agent.piPane.cwd).appendingPathComponent(name)
-            #expect(try Data(contentsOf: copy) == bytes, "\(agent.agent.name): its conversation, copied")
-            var info = stat()
-            #expect(lstat(copy.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG && info.st_nlink == 1, "bytes, never a link")
+            let session = try #require(PiSessionFile.file(sessionID: sessionID, cwd: agent.piPane.cwd, sessionsRoot: home.sessions))
+            #expect(PiSessionFile.isOwnFile(session), "\(agent.agent.name): a file of Shepherd's own, never a link")
+            if let resumed {
+                #expect(try Data(contentsOf: session) == resumed, "\(agent.agent.name): its conversation, as it was")
+            } else {
+                #expect(!PiSessionFile.hasRuntimeState(at: session), "\(agent.agent.name): a header alone, nothing of your pi's")
+            }
             let launch = try #require(Self.launch(of: sessionID))
-            #expect(!launch.argv.contains("--model"), "\(agent.agent.name) resumed its conversation instead of starting afresh")
+            #expect(launch.argv.contains("--model") == (resumed == nil), "\(agent.agent.name): launch flags go only to a fresh conversation")
             #expect(!vm.cannotStart.contains(agent.agent.id))
         }
         #expect(try Self.tree(yours) == before, "your pi is byte-identical")

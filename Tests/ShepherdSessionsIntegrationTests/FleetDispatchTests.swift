@@ -1980,6 +1980,78 @@ struct FleetDispatchTests {
         #expect(restartedA.sent().first?.state == .heldRestart && restartedB.dispatched.isEmpty && restartedB.taken().isEmpty)
     }
 
+    @Test func stoppingWorkWhileTheLinkIsDownStopsItThereWhenTheLinkIsBack() async throws {
+        let (a, b, origin) = try await Self.pair()
+        defer { a.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        let info = try parent.info(try await parent.dispatch(key: "stop", host: "Mac mini"))
+        _ = try await b.runningThread()
+        try await Self.wait("A to follow the dispatch as running") { a.sent().first?.state == .running }
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        try await Self.wait("A to see B's link down") { try await a.local.fleetRead().snapshot.peers.first?.link != .connected }
+        #expect(try await parent.cancel(info).state == "cancelled")
+
+        let restarted = try await Mac("Mac mini", origin: origin, dir: dir, port: port)
+        defer { restarted.stop() }
+        try await Self.wait("B to be told", timeout: .seconds(30)) {
+            restarted.taken().first?.state == .cancelled && a.sent().first?.cancelPending == nil
+        }
+    }
+
+    /// A build that takes over reads its agents' output before the fleet has its records, so the end of a turn can go unheard.
+    @Test func aTurnThatEndedBeforeTheFleetStartedStillSendsItsResult() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch(key: "unheard", host: "Mac mini")
+        let thread = try await b.runningThread()
+        try await eventuallyOnMain("the stub pi to start in the worktree") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == thread.id.rawValue } }
+        try b.report(thread.id, .working)
+        try await Self.wait("B to see it working") { b.server.queue.sync { b.server.fleet?.dispatch.inbound.values.first?.startedWorking } == true }
+        // The records aren't loaded yet when the turn ends.
+        b.server.queue.sync { b.server.fleet?.dispatch.inbound = [:] }
+        try b.report(thread.id, .done)
+        try await Self.wait("the thread to be done") { b.server.state.agents.first { $0.id == thread.id }?.status == .done }
+        b.server.queue.sync {
+            b.server.fleet?.dispatch.stop()
+            b.server.fleet?.dispatch.start()
+        }
+        #expect(await parent.nextMessage()?.delivery == .task)
+        try await Self.wait("both records to finish") { a.sent().first?.state == .done && b.taken().first?.state == .done }
+    }
+
+    /// After a restart, or with a build that takes over, the fleet starts before the thread is loaded: its ended turn is taken up
+    /// once the thread serves.
+    @Test func aTurnThatEndedBeforeTheThreadWasLoadedSendsItsResultOnceItServes() async throws {
+        let (a, b, origin) = try await Self.pair()
+        defer { a.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch(key: "unloaded", host: "Mac mini")
+        let thread = try await b.runningThread()
+        try await eventuallyOnMain("the stub pi to start in the worktree") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == thread.id.rawValue } }
+        try b.report(thread.id, .working)
+        try await Self.wait("B to see it working") { b.server.queue.sync { b.server.fleet?.dispatch.inbound.values.first?.startedWorking } == true }
+        // Nothing hears the turn end: the record stays running.
+        b.server.queue.sync { b.server.fleet?.dispatch.inbound = [:] }
+        try b.report(thread.id, .done)
+        try await Self.wait("the thread to be done") { b.server.state.agents.first { $0.id == thread.id }?.status == .done }
+        try b.server.queue.sync { try b.server.store.update { _ in } }
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+
+        let restarted = try await Mac("Mac mini", origin: origin, dir: dir, port: port)
+        defer { restarted.stop() }
+        #expect(restarted.taken().first?.state == .running, "the fleet started with the thread not loaded")
+        let kept = try #require(restarted.dispatched.first)
+        #expect(try await restarted.server.respawnAgent(AgentSpawn(agent: kept, cwd: "", settings: AgentLaunchSettings())) != nil)
+        #expect(await parent.nextMessage()?.delivery == .task)
+        try await Self.wait("both records to finish") { a.sent().first?.state == .done && restarted.taken().first?.state == .done }
+    }
+
     // MARK: What a thread is told
 
     @Test func fleetHostsListsEveryMacWithItsRoomItsToolsAndWhetherItHasTheRepo() async throws {

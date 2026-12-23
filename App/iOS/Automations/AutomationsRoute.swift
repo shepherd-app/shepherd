@@ -46,6 +46,14 @@ enum AutomationsHooks {
     }
 }
 
+extension MobileRoute {
+    /// A screen under Loops (a loop's detail or journal), for the sidebar's row.
+    var isAutomations: Bool {
+        if case .automations = self { return true }
+        return false
+    }
+}
+
 extension MobileNavigator {
     /// Closes `route` when it is the screen on top of the current stack, leaving the ones under it.
     func close(_ route: MobileRoute) {

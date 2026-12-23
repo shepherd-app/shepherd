@@ -169,6 +169,11 @@ final class AppsModel {
 
     /// Saves the editor's app: added, or in place of the one it edits (moved when its scope changed).
     func save(_ app: AppDefinition, to scope: AppScope, replacing original: AppKey?) async -> String? {
+        // A run is found by its place and name: renaming or moving a live app would lose it.
+        if let original, original.scope != scope || original.name != app.name, processes[original]?.status.isLive == true {
+            let change = original.name != app.name ? "renaming" : "moving"
+            return "\(original.name) is running. Stop it before \(change) it."
+        }
         if let original, original.scope != scope {
             if let failure = await change(scope, { try Self.insert(app, into: &$0, replacing: nil) }) { return failure }
             return await change(original.scope) { $0.removeAll { $0.name == original.name } }
@@ -253,7 +258,7 @@ final class AppEditor: Identifiable {
     var name: String
     var command: String
     var folder: String
-    var scope: AppScope { didSet { if scope != oldValue { folders = Self.folders(for: scope, model: model) } } }
+    var scope: AppScope { didSet { if scope != oldValue { moveFolder(from: oldValue) } } }
     var opens: AppDefinition.Opens
     var address: String
     var quickAction: Bool
@@ -300,6 +305,36 @@ final class AppEditor: Identifiable {
     private static func folders(for scope: AppScope, model: AppsModel) -> [String] {
         guard case .space(let id) = scope, let space = model.spaces().first(where: { $0.id == id }) else { return [] }
         return AppsModel.folders(in: HooksModel.expand(space.path, home: model.home))
+    }
+
+    /// The same folder text means a path in the space for a space's app and a path on the Mac for This Mac's, so a new
+    /// scope rewrites it to keep naming the same folder, or the new place's own when it can't.
+    private func moveFolder(from old: AppScope) {
+        folders = Self.folders(for: scope, model: model)
+        folder = Self.folder(folder, from: root(of: old), to: root(of: scope), home: model.home,
+                             spaceFolders: folders, adding: original == nil)
+        if scope != .mac, !folders.contains(folder) { folders.append(folder) }
+    }
+
+    private func root(of scope: AppScope) -> String? {
+        guard case .space(let id) = scope, let space = model.spaces().first(where: { $0.id == id }) else { return nil }
+        return HooksModel.expand(space.path, home: model.home)
+    }
+
+    /// `folder` as the app at `old` (a space's folder; nil for This Mac) means it, written for `new`.
+    nonisolated static func folder(_ folder: String, from old: String?, to new: String?, home: String,
+                                   spaceFolders: [String], adding: Bool) -> String {
+        if old != nil, new != nil { return spaceFolders.contains(folder) ? folder : "" }
+        // A new app with nothing chosen keeps the new place's own folder.
+        if adding, folder.isEmpty { return "" }
+        let path = AppDefinition(name: "", command: "", folder: folder).directory(root: old, home: home)
+        guard path.hasPrefix("/") else { return "" }
+        if let new {
+            let inside = AppsModel.relative(path, to: new)
+            return inside.hasPrefix("/") ? "" : inside
+        }
+        if path == home { return "~" }
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
     var title: String { original == nil ? "Add app" : "Edit app" }

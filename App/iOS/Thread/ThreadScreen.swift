@@ -12,7 +12,7 @@ import ShepherdRemote
 /// Hooks other tracks fill: `SubagentTraySection` (Subagents/) above the composer,
 /// `SubagentHooks.list` for the footer's "N subagents" and a turn's subagent lines, `ReviewHooks.open` for the changes card
 /// and edit lines, `AgentActionsMenu` (Search/) in the options menu, the windows' hooks
-/// (Windows/): Open in new window, a turn's Send to… and drag, and text dropped on the composer,
+/// (Windows/): Open in new window, a turn's Send to… and drag,
 /// and the terminal (Terminal/): `watchesTerminals` for what its terminals run. The thread's
 /// menu (`ThreadOptionsItems`) lists the side pane's tabs: on regular width they open in the
 /// pane beside the thread (`ThreadWithSidePane`), on a phone each is pushed. In iPhone Duo's
@@ -27,6 +27,7 @@ struct ThreadScreen: View {
     @Environment(\.threadTitleMaxWidth) private var titleMaxWidth
     /// False while iPad keeps this thread mounted behind the selected one (`PadDetailRoot`).
     @Environment(\.threadDetailActive) private var detailActive
+    @Environment(\.mobileApp) private var app
     @State private var visible = false
     /// The thread's Mac has been away long enough to say so (`HostLink`).
     @State private var awayShown = false
@@ -64,13 +65,14 @@ struct ThreadScreen: View {
         let store = threads.store(for: ref)
         let supported = host?.supports(RemoteProtocol.nativeThreadCapability) == true
         let key = RunKey(ref: ref, session: supported && agent != nil ? host?.session : nil, active: visible && detailActive && scenePhase == .active)
+        let refusal = agent == nil ? nil : Self.refusal(host)
         // Coming back to the app reconnects every Mac, and most answer at once: the title and the bar call this one away only once a try
         // has failed or taken a moment, and then hold through every try.
-        let link = agent == nil ? HostLink.up : HostLink(host)
+        let link = agent == nil || refusal != nil ? HostLink.up : HostLink(host)
         // Read on every pass: a view that skipped it while the link was down would try again on the value from before.
         let held = awayShown
         let away = link == .down || (link == .trying && held) ? host.map(Self.awayBanner) : nil
-        let status = ThreadTitle.Status(store: store, agent: agent, away: away != nil)
+        let status = ThreadTitle.Status(store: store, agent: agent, away: away != nil || refusal != nil)
         // Where the agent works (the branch chip); the host is named once there is more than one.
         let branch = agent.flatMap { AgentBranchLabel(agent: $0, host: hosts.hosts.count > 1 ? host?.name : nil) }
         let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported),
@@ -90,6 +92,8 @@ struct ThreadScreen: View {
         // thread's column, level with the side pane's tabs (DuoOpenThread, DuoOpenSidePane); else
         // it is the bar's.
         let inlineTitle = verticalBars && sizeClass == .regular
+        // On the Duo's outer display the title is in the column too, centred over it: the system centres the bar's on more.
+        let closedTitle = verticalBars && sizeClass == .compact
         // The sidebar card away (the thread alone, or the pane open beside it on the Duo): the thread's own bar offers it back, as the
         // thread is the detail's root. A thread pushed over another screen has Back there instead.
         // The side pane open beside the thread on an iPad: the bar's right side belongs to the pane's card, so the thread's buttons move.
@@ -111,8 +115,8 @@ struct ThreadScreen: View {
                     } else {
                         transcript
                     }
-                } composer: {
-                    if agent != nil { composer(verticalBars: verticalBars) }
+                } composer: { room in
+                    if agent != nil { composer(verticalBars: verticalBars, room: room) }
                 }
             } else {
                 transcript
@@ -160,6 +164,7 @@ struct ThreadScreen: View {
         }
         // The bar has nothing at the top where it runs down the side: the head starts at the top edge (DuoOpenThread).
         .ignoresSafeArea(.container, edges: inlineTitle ? .top : [])
+        .modifier(DuoColumnHead(shown: closedTitle) { title.accessibilityAddTraits(.isHeader) })
         .background(Color.sh.bgWindow)
         // Thread links in its prose and its @ picker resolve on its own host (ThreadLinkA).
         .environment(\.shThreadLinks, threadLinks)
@@ -167,6 +172,7 @@ struct ThreadScreen: View {
         .background { ThreadLinksSync(host: ref.host, links: threadLinks) }
         // The pictures in its turns, fetched from its host as they come on screen, and the viewer a tap on one opens.
         .modifier(ThreadImagesHost(ref: ref, store: store))
+        .modifier(ThreadAnnouncements(store: store, watched: key.active))
         // Measured around the composer's inset, which would otherwise shrink what it measures.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
@@ -176,13 +182,14 @@ struct ThreadScreen: View {
         // A thread takes the whole screen on iPhone (MobileThread board): no tab bar under the composer;
         // where the bars run down the side (iPhone Duo closed) the tab bar stays (DuoClosedThreadMenu).
         .toolbar(verticalBars ? .automatic : .hidden, for: .tabBar)
-        .navigationTitle(agent?.name ?? "Thread")
+        // A thread kept mounted behind the selected one gives none: the bar would go on naming it to VoiceOver.
+        .navigationTitle(detailActive ? agent?.name ?? "Thread" : "")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(removing: inlineTitle ? .title : nil)
+        .toolbar(removing: verticalBars ? .title : nil)
         .toolbar {
             // A thread kept mounted behind the selected one adds nothing to the bar.
             if detailActive {
-                if !inlineTitle {
+                if !verticalBars {
                     ToolbarItem(placement: .principal) { Group {
                         // Beside the side pane, the title keeps to the thread's column (`ThreadWithSidePane`), and the column's own
                         // buttons end its row (iPadReview, iPadThread) instead of sitting at the window's edge above the pane.
@@ -251,7 +258,10 @@ struct ThreadScreen: View {
                 return
             }
             let agentID = ref.agent
-            await viewers.run(connection: session) { request in try await client.nativeThread(agentID: agentID, request: request) }
+            // On screen and live until the run is cancelled: its pushes are read.
+            await DeliveredPushes.read(ref, in: app?.deliveredPushes) {
+                await viewers.run(connection: session) { request in try await client.nativeThread(agentID: agentID, request: request) }
+            }
         }
     }
 
@@ -262,7 +272,7 @@ struct ThreadScreen: View {
         return { navigator.open(.settings(SettingsPage.harness(agent.engine ?? .pi).route(host: ref.host))) }
     }
 
-    /// The bar's buttons ahead of the ••• menu: the side pane's, a waiting question's Stop, and the space's apps. In the bar's trailing group,
+    /// The bar's buttons ahead of the ••• menu: the side pane's, Stop, and the space's apps. In the bar's trailing group,
     /// or at the end of the thread column's title row beside an open side pane.
     @ViewBuilder private func barButtons(agent: Agent?, store: NativeThreadStore, host: MobileHost?, key: RunKey, arranged: Bool,
                                          verticalBars: Bool) -> some View {
@@ -277,9 +287,10 @@ struct ThreadScreen: View {
                 withSHAnimation(.pane) { navigator.sidePane.isOpen.toggle() }
             }
         }
-        // Where the bars run down the side (iPhone Duo closed) a waiting question has taken the composer's Stop; the rail
-        // keeps one (DuoClosedQuestion). A phone's menu has Stop agent.
-        if verticalBars, sizeClass != .regular, !store.dialogs.isEmpty {
+        // DuoClosedQuestion, iPadQuestion, DuoOpenThread, DuoBook (`barShowsStop`). A Duo shut from the laptop pose keeps the
+        // thread arranged for reopening, but its closed screen still needs Stop.
+        if !(arranged && sizeClass == .regular), NativeSendChoice.barShowsStop(regularWidth: sizeClass == .regular, foldable: navigator.hingeClosed != nil,
+                                                    sideBars: verticalBars, running: store.running, questionWaiting: !store.dialogs.isEmpty) {
             Button("Stop agent", systemImage: "stop.fill") { Task { await store.abort() } }
                 .tint(Color.sh.textPrimary)
                 .disabled(key.session == nil || !store.supports("abort"))
@@ -291,19 +302,14 @@ struct ThreadScreen: View {
         }
     }
 
-    /// The thread's composer, its height capped at a share of the thread.
-    private func composer(verticalBars: Bool) -> some View {
+    /// The thread's composer, its height capped at a share of the thread, or at `room` where it has only that (the laptop pose's
+    /// lower half), its scrolling parts giving way to what it cannot scroll.
+    private func composer(verticalBars: Bool, room: CGFloat? = nil) -> some View {
         ThreadComposer(ref: ref)
-            .composerTextDrop(ref)
-            .environment(\.composerMaxHeight, height > 0 ? height * MobileLayout.composerShare : .infinity)
-            .environment(\.composerBottomPadding, composerBottomPadding(verticalBars: verticalBars))
-    }
-
-    /// The composer's padding under its pill, so the pill's bottom edge is where the board draws it from the screen's edge. Not where the
-    /// bars run down the side (iPhone Duo), nor with the keyboard up, which keep the usual padding above the safe area.
-    private func composerBottomPadding(verticalBars: Bool) -> CGFloat? {
-        guard !verticalBars, bottomInset > 0, bottomInset <= MobileLayout.homeIndicatorInsetMax else { return nil }
-        return MobileLayout.composerBottomEdge(compact: sizeClass != .regular) - bottomInset
+            .environment(\.composerMaxHeight, room ?? (height > 0 ? height * MobileLayout.composerShare : .infinity))
+            .environment(\.composerFitsRoom, room != nil)
+            .environment(\.composerBottomPadding, MobileLayout.composerBottomPadding(compact: sizeClass != .regular,
+                                                                                     bottomInset: bottomInset, sideBars: verticalBars))
     }
 
     /// Whether the thread's history is on its way: the host has yet to answer since launch (the thread is drawn from what it last said,
@@ -319,9 +325,16 @@ struct ThreadScreen: View {
         case up, trying, down
 
         @MainActor init(_ host: MobileHost?) {
-            guard let host, !host.phase.isConnected, host.answered else { self = .up; return }
+            guard let host, !host.phase.isConnected, host.answeredSinceLaunch else { self = .up; return }
             if case .failed = host.phase { self = .down } else { self = .trying }
         }
+    }
+
+    /// Why the thread's Mac isn't coming back by itself (a refused token, another version), from a try of this launch until one succeeds:
+    /// it answered, so the thread gives the reason in place of the bar.
+    private static func refusal(_ host: MobileHost?) -> RemoteHostFailure? {
+        guard let host, !host.phase.isConnected, host.answeredSinceLaunch, let failure = host.lastFailure, !failure.readsAsAway else { return nil }
+        return failure
     }
 
     private struct LinkKey: Equatable {
@@ -339,8 +352,8 @@ struct ThreadScreen: View {
         guard let host else { return "This host was forgotten." }
         // Waiting for the first answer of this launch is not a failure and says nothing: the body's "Loading…" is the state, and the line
         // below (offline, no longer there) comes only if the host answers that way.
-        // A known thread of a Mac that is away has the bar over it (`awayBanner`).
-        if agent != nil, !host.phase.isConnected { return nil }
+        // A known thread of a Mac that is away has the bar over it (`awayBanner`); one whose Mac refuses says why.
+        if agent != nil, !host.phase.isConnected { return Self.refusal(host)?.message(host: host.name) }
         // Trying now (a foreground's reconnect, a retry after a drop) is not a failure; between
         // tries, and once a host refuses, it is offline. Same line either way: nothing moves.
         if host.phase == .connecting { return "Connecting to \(host.name)…" }
@@ -391,6 +404,8 @@ struct ThreadTranscript: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(ThreadStores.self) private var threads
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.threadDetailActive) private var detailActive
     @Environment(\.composerDesignChat) private var designChat
     @Environment(\.designMarkupCanvas) private var markupCanvas
     /// A Project's coordinator or worker: its key is no agent's, so no ordinary-thread action is offered.
@@ -400,6 +415,8 @@ struct ThreadTranscript: View {
     /// (`follows`, `unseen`, `restoresTurn`, `visibleTurn`): the follower itself changes with every scroll frame.
     private var presentation: ComposerPresentation { navigator.composerPresentation.state(for: ref) }
     @State private var historyPaging = NativeHistoryPaging()
+    /// The thread cannot scroll out of the follow band, so it pages its history while following.
+    @State private var cannotDetach = false
     /// Lands the transcript on its tail after layout; only a mount's first few landings run inside it (ThreadTailPin).
     @State private var tailPin = ThreadTailPin()
     /// Gets a following transcript out of a stranded scroll position, where no row is realized (ThreadTailGuard).
@@ -523,7 +540,12 @@ struct ThreadTranscript: View {
                 SHRenderProbe.scrollEvent("thread.write.L13", "thread.banner", from: tailGuard, kind: "layout")
             }
             #endif
-            .onChange(of: historyEnabled) { _, _ in loadVisibleHistory() }
+            .onScrollGeometryChange(for: Bool.self) { Self.probe($0).cannotDetach } action: { _, value in cannotDetach = value }
+            .modifier(HistoryTriggers(enabled: historyEnabled, fillCursor: fillCursor, live: store.isLive,
+                                      shown: detailActive && scenePhase == .active,
+                                      load: { loadVisibleHistory() }, fill: { await fillHistory() },
+                                      retry: { historyPaging.retryFill(cursor: store.olderCursor) },
+                                      again: { historyPaging.shownAgain(cursor: store.olderCursor) }))
             .onChange(of: store.sessionKey) { old, _ in
                 tailPin.reset()
                 // Another session has other turns, so the one kept is gone; the first key a new store learns is the same thread's.
@@ -562,6 +584,10 @@ struct ThreadTranscript: View {
                     }
                 }
                 #endif
+                if presentation.scrollFollower.userScrolling, new.probe.offset < old.probe.offset,
+                   !new.probe.layoutDiffers(from: old.probe) {
+                    historyPaging.scrolledUp()
+                }
                 let wants = follow { $0.observe(from: old.probe, to: new.probe, gesture: $0.userScrolling, nativeAnchor: nativeTail) }
                 tailPin.reading(distance: NativeTailRepin.distance(of: new.probe, belowMarker: tailGap), wants: wants || leftPastEnd(new.probe),
                                 resized: new.resized(from: old), land: lander(proxy))
@@ -574,7 +600,10 @@ struct ThreadTranscript: View {
                 #if DEBUG
                 tailGuard.phase = phase
                 #endif
-                if phase == .interacting { historyPaging.beginScroll() }
+                if phase == .interacting {
+                    historyPaging.beginScroll()
+                    historyPaging.beginGesture()
+                }
                 // Only a finger on the thread is intent; momentum and programmatic scrolls are
                 // not, and a drag that ends near the bottom re-sticks where it lands.
                 follow { follower in
@@ -585,6 +614,7 @@ struct ThreadTranscript: View {
                     return false
                 }
                 tailPin.reader(scrolling: phase != .idle, touching: phase == .tracking || phase == .interacting)
+                if phase == .idle { loadVisibleHistory() }
             }
             .onChange(of: conversationSends ?? store.sentCount) { _, _ in
                 // A send that goes in now re-attaches; a follow-up in Up next leaves the reader where they are. The
@@ -631,6 +661,8 @@ struct ThreadTranscript: View {
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
                 tailHold.resume()
+                // Also a return from a screen pushed over the thread.
+                historyPaging.shownAgain(cursor: store.olderCursor)
                 guard !appeared else { return }
                 appeared = true
                 SHRenderProbe.scrollEvent("thread.write.I7", "position.mount", from: tailGuard, kind: "binding")
@@ -650,7 +682,22 @@ struct ThreadTranscript: View {
     /// tail reads this far from the end of its content, and that is where the pin treats it as at rest.
     private var tailGap: CGFloat { sizeClass == .regular && !designChat ? MobileLayout.padThreadGutter : MobileLayout.gutter }
 
-    private var historyEnabled: Bool { store.isLive && store.ready && !store.loadingOlder && !presentation.follows }
+    private var historyReady: Bool { store.isLive && store.ready && !store.loadingOlder }
+    private var historyEnabled: Bool { historyReady && !presentation.follows }
+    // A reply still parsing is short only for now.
+    private var historyFillable: Bool {
+        historyReady && presentation.follows && cannotDetach && store.olderCursor != nil
+            && !store.tailAwaitsParse(lastRows: store.listRows.count)
+    }
+    private var fillCursor: String? { historyFillable ? store.olderCursor : nil }
+
+    /// Unlike a page at the top, this keeps no turn in place: the view stays on its tail.
+    private func fillHistory() async {
+        // Rows that just arrived are not measured yet, so `cannotDetach` may still be the last ones'.
+        guard fillCursor != nil, (try? await Task.sleep(for: NativeHistoryPaging.fillSettle)) != nil else { return }
+        guard historyPaging.takeFill(session: store.sessionKey, cursor: store.olderCursor, enabled: historyFillable) else { return }
+        Task { await store.loadOlder() }
+    }
 
     private func loadVisibleHistory() {
         guard historyPaging.takeRequest(session: store.sessionKey, cursor: store.olderCursor, enabled: historyEnabled) else { return }
@@ -679,6 +726,10 @@ struct ThreadTranscript: View {
             pages += 1
         }
         guard let row = holder() else { return }
+        if let message = row.turn.messages.first(where: { $0.entryID == entryID }),
+           row.presentation?.foldHides(message, live: row.live) == true {
+            presentation.openWork.insert(row.id)
+        }
         follow { $0.beginJump(); return false }
         SHRenderProbe.scrollEvent("thread.write.I6", "find", from: tailGuard, target: row.id)
         withSHAnimation(.scroll) { proxy.scrollTo(row.id, anchor: .top) }
@@ -1119,7 +1170,7 @@ private struct ThreadOptionsItems: View {
         }
     }
 
-    /// "+137 −16", "1 running"; nil when there is nothing to say.
+    /// "+137 −16", "1 running", ":5173"; nil when there is nothing to say.
     private func detail(_ tab: PadSidePaneTab) -> String? {
         switch tab {
         case .changes:
@@ -1132,8 +1183,30 @@ private struct ThreadOptionsItems: View {
         case .subagents:
             let running = store.subagents.count { nativeRunPhase($0) == .running }
             return running > 0 ? "\(running) running" : nil
-        case .files, .browser, .sideChat:
+        case .browser:
+            return MobileBrowsers.shared.portLabel(ref)
+        case .files, .sideChat:
             return nil
         }
+    }
+}
+
+/// When a thread asks for older turns. Apart from the transcript's own modifiers, whose chain the compiler gives up on when longer.
+private struct HistoryTriggers: ViewModifier {
+    let enabled: Bool
+    let fillCursor: String?
+    let live: Bool
+    let shown: Bool
+    let load: @MainActor () -> Void
+    let fill: @MainActor () async -> Void
+    let retry: @MainActor () -> Void
+    let again: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: enabled) { _, _ in load() }
+            .task(id: fillCursor) { await fill() }
+            .onChange(of: live) { _, live in if live { retry() } }
+            .onChange(of: shown) { _, shown in if shown { again() } }
     }
 }

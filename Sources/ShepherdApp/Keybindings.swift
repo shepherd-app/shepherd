@@ -50,6 +50,9 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// so ⇧⌘C here never meets the canvas's Copy reference. ⌘T opens a new Browser tab
     /// (BrowserTabs boards).
     case focusAddressBar, selectElement, browserNewTab
+    /// Reload (⌘R) with the pointer over the Browser or the keyboard in its page, and Close Tab
+    /// (⌘W) with the keyboard in the page. Elsewhere those chords stay Rename and Close Terminal.
+    case browserReload, browserCloseTab
     /// Find in Page (⌘F), answered while a Browser page has the keyboard, or its find bar is
     /// open. It shares ⌘F with `findInThread` by routing (see `sharesScope(with:)`), never by
     /// answering the same press.
@@ -107,10 +110,10 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
 
     /// Whether the two can be pressed in the same place, so they can't share a chord: an app-wide
     /// action meets every other; the canvas meets no other scope. The Browser sits beside a
-    /// thread's composer, so those two meet. Find in Thread and Find in Page are the exception
-    /// the scopes cannot spell: focus routes ⌘F to exactly one of them, so they never meet.
+    /// thread's composer, so those two meet. The registry's routed pairs are the exception the
+    /// scopes cannot spell: each press goes to exactly one of the two, so they never meet.
     func sharesScope(with other: ShortcutAction) -> Bool {
-        if Set([self, other]) == [.findInThread, .findInBrowser] { return false }
+        if ActionRegistry.routedPairs.contains([rawValue, other.rawValue]) { return false }
         return scope.sharesScope(with: other.scope)
     }
 

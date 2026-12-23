@@ -167,7 +167,8 @@ public struct ChangesList: Codable, Hashable, Sendable {
     public var files: [ChangesFile]
     public var added: Int
     public var removed: Int
-    /// Untracked files the working tree snapshot left out, too big to hash (`ChangesLimits`).
+    /// What the working tree snapshot left out: untracked files too big to hash (`ChangesLimits`), and an
+    /// untracked repository with no commit ("sub/").
     public var skipped: [String]
 
     public init(scope: ChangesScope, revision: ChangesRevision, comparison: ChangesComparison, files: [ChangesFile], skipped: [String] = []) {

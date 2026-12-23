@@ -29,15 +29,16 @@ extension ShepherdViewModel {
     }
 
     /// Start: runs the script in a new terminal pane of the thread's layout, and opens its page
-    /// once it answers (when the port is known).
+    /// once it answers (when the port is known and was free before).
     func startDevServer(_ server: DevServer, in session: BrowserSession) {
         // On another Mac's host: the command runs in a new terminal pane of the thread's layout
         // there, and the page opens through the tunnel once the port answers.
         if let remote = session.remote {
             Task { @MainActor [weak self, weak session] in
                 do {
+                    let taken = await session?.portTaken(server) ?? false
                     try await remote.start(server)
-                    session?.wait(for: server)
+                    session?.devServerStarted(server, portTaken: taken)
                 } catch let error as RemoteHostClientError {
                     if case .rejected(_, let message) = error { self?.remoteActionError = message } else { self?.remoteActionError = error.description }
                 } catch {
@@ -47,12 +48,15 @@ extension ShepherdViewModel {
             return
         }
         let agentID = session.agentID
-        openTerminalPane(for: agentID, cwd: server.directory, command: server.command) { [weak self, weak session] outcome in
-            MainActor.assumeIsolated {
-                switch outcome {
-                case .opened: session?.wait(for: server)
-                case .failed(_, let message): self?.remoteActionError = message
-                default: break
+        Task { @MainActor [weak self, weak session] in
+            let taken = await session?.portTaken(server) ?? false
+            self?.openTerminalPane(for: agentID, cwd: server.directory, command: server.command) { [weak self, weak session] outcome in
+                MainActor.assumeIsolated {
+                    switch outcome {
+                    case .opened: session?.devServerStarted(server, portTaken: taken)
+                    case .failed(_, let message): self?.remoteActionError = message
+                    default: break
+                    }
                 }
             }
         }

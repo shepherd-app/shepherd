@@ -32,9 +32,18 @@ final class MobileBrowsers {
         return tabs
     }
 
+    /// The thread's tabs if its Browser is open here; never makes one.
+    func existingTabs(_ ref: AgentRef) -> MobileBrowserTabs? { browsers[ref] }
+
+    /// ":5173" for the host's port the thread's open page is on, or is waiting for; nil with no Browser here or a page on the web.
+    func portLabel(_ ref: AgentRef) -> String? {
+        guard let page = existingTabs(ref)?.selectedPage, let url = page.url ?? page.waitingFor,
+              let port = BrowserTunnelTarget.port(of: url) else { return nil }
+        return ":\(port)"
+    }
+
     #if DEBUG
     func existing(_ ref: AgentRef) -> BrowserPage? { existingTabs(ref)?.selectedPage }
-    func existingTabs(_ ref: AgentRef) -> MobileBrowserTabs? { browsers[ref] }
     #endif
 
     func connected(_ host: MobileHost) {

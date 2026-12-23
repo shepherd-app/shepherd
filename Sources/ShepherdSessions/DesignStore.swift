@@ -137,6 +137,8 @@ public final class DesignStore: @unchecked Sendable {
     public static let maxFiles = DesignImport.maxFiles
     /// How many checkpoints, and how many bytes of them, a design keeps (tests lower them).
     var checkpointCaps = (count: DesignCheckpointName.maxPerDesign, bytes: DesignCheckpointName.maxBytesPerDesign)
+    /// Off in a test standing in for a Mac on an older Shepherd, which takes another Mac's comments.json whole.
+    var mergesFleetComments = true
 
     private let queue = DispatchQueue(label: "shepherd.designs", qos: .userInitiated)
 
@@ -349,9 +351,19 @@ public final class DesignStore: @unchecked Sendable {
         // Keep what each board held, so an unwanted change can be undone board by board.
         var kept: [DesignPath: Data] = [:]
         for path in before.keys { if let data = try? Data(contentsOf: self.fileURL(id, path)) { kept[path] = data } }
-        let value = try body()
-        self.forget(id)
-        var design = try self.load(id)
+        let value: T
+        var design: Loaded
+        do {
+            value = try body()
+            self.forget(id)
+            design = try self.load(id)
+        } catch {
+            // A design that no longer reads still keeps what a board held before it changed or went.
+            for (path, data) in kept where (try? Data(contentsOf: self.fileURL(id, path))) != data {
+                _ = try? self.keepVersionData(id, path, data)
+            }
+            throw error
+        }
         let after = try self.files(of: id, &design)
         for (path, hash) in before where after[path] != nil && after[path] != hash {
             if let data = kept[path] { _ = try? self.keepVersionData(id, path, data) }
@@ -364,7 +376,8 @@ public final class DesignStore: @unchecked Sendable {
     /// (`project/…`, `assets/…`, `thread-notes.json`, `comments.json`) with its content, nil to remove it. One step of
     /// the store's queue, in the order they were handed over, so no board write lands half way through and a later
     /// change never lands before an earlier one. A design that isn't here yet gets its folder; one that can't be read
-    /// yet (its canvas hasn't arrived) is written and read once it can. `done` answers whether the design reads now.
+    /// yet (its canvas hasn't arrived) is written and read once it can. `comments.json` is merged with the one here, so
+    /// neither Mac's comments are lost. `done` answers whether the design reads now.
     func applyFleetFiles(_ id: DesignID, _ files: [String: Data?], done: @escaping @Sendable (Result<Bool, Error>) -> Void) {
         queue.async {
             do {
@@ -374,7 +387,10 @@ public final class DesignStore: @unchecked Sendable {
                 guard exists || files.values.contains(where: { $0 != nil }) else { return done(.success(false)) }
                 let write = {
                     for (relative, data) in files.sorted(by: { $0.key < $1.key }) {
-                        if let data { try FleetFileTree.write(data, to: relative, under: folder) }
+                        if var data {
+                            if relative == "comments.json", self.mergesFleetComments { data = Self.keepingOwnComments(data, in: folder) }
+                            try FleetFileTree.write(data, to: relative, under: folder)
+                        }
                         else { try FleetFileTree.remove(relative, under: folder) }
                     }
                 }
@@ -394,6 +410,24 @@ public final class DesignStore: @unchecked Sendable {
                 done(.failure(error))
             }
         }
+    }
+
+    /// What to write for another Mac's `comments.json`: its own bytes, unless the one here holds comments or replies it
+    /// lacks (`DesignComments.adding`). Either file unreadable leaves it as it came.
+    private static func keepingOwnComments(_ incoming: Data, in folder: URL) -> Data {
+        let decoder = JSONDecoder()
+        guard let own = try? Data(contentsOf: folder.appendingPathComponent("comments.json")),
+              let local = try? decoder.decode(DesignComments.self, from: own),
+              let theirs = try? decoder.decode(DesignComments.self, from: incoming),
+              let merged = theirs.adding(local),
+              let data = try? encodedComments(merged) else { return incoming }
+        return data
+    }
+
+    private static func encodedComments(_ file: DesignComments) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
+        return try encoder.encode(file)
     }
 
     /// `keepVersion` for content already read (the board as it was before git replaced it).
@@ -2390,10 +2424,8 @@ public final class DesignStore: @unchecked Sendable {
     /// Bumps the comments' revision and writes them atomically.
     private func saveComments(_ file: inout DesignComments, _ id: DesignID) throws {
         file.revision += 1
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
         do {
-            try encoder.encode(file).write(to: try commentsURL(id), options: .atomic)
+            try Self.encodedComments(file).write(to: try commentsURL(id), options: .atomic)
         } catch {
             file.revision -= 1
             throw DesignStoreError.io("could not write comments.json: \(error.localizedDescription)")

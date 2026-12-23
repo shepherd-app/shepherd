@@ -14,6 +14,18 @@ struct ProseFileLinkTests {
         ("/tmp/a.md", "/work", "/tmp/a.md"),
         ("file:///tmp/a.md", "/work", "/tmp/a.md"),
         ("~/notes.md", "/work", FileManager.default.homeDirectoryForCurrentUser.appending(path: "notes.md").path),
+        // The line (and column) an agent writes after a path is not part of the file's name.
+        ("Sources/App/ThreadView.swift:42", "/work", "/work/Sources/App/ThreadView.swift"),
+        ("Sources/App/ThreadView.swift:42:7", "/work", "/work/Sources/App/ThreadView.swift"),
+        ("/tmp/a.swift:42", "/work", "/tmp/a.swift"),
+        ("~/notes.md:3", "/work", FileManager.default.homeDirectoryForCurrentUser.appending(path: "notes.md").path),
+        ("file:///tmp/a.md:42", "/work", "/tmp/a.md"),
+        ("ThreadView.swift:42", "/work", "/work/ThreadView.swift"),
+        ("ThreadView.swift:42:7", "/work", "/work/ThreadView.swift"),
+        ("ThreadView.swift:42", nil, nil),
+        // A host and port is not a file.
+        ("localhost:3000", "/work", nil),
+        ("example.com:8080", "/work", nil),
         // Web and other schemes are not files.
         ("https://example.com/PLAN.md", "/work", nil),
         ("mailto:a@b.c", "/work", nil),
@@ -27,6 +39,17 @@ struct ProseFileLinkTests {
         let url = try #require(URL(string: link))
         let resolved = SHProseFileLinks.resolve(url, root: root.map { URL(fileURLWithPath: $0, isDirectory: true) })
         #expect(resolved?.path == path.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+    }
+
+    @Test(arguments: [
+        ("Sources/A.swift:42", "file:///work/Sources/A.swift"),
+        ("A.swift:42:7", "file:///work/A.swift"),
+        ("file:///tmp/a.md:42", "file:///tmp/a.md"),
+    ])
+    func aLinkNamingALineStaysALinkAndOpensTheFile(link: String, destination: String) throws {
+        let text = SHProseInline.styled("[here](\(link))")
+        let url = try #require(text.runs.compactMap(\.link).first, "drawn as a link")
+        #expect(SHProseLink.destination(url, root: URL(fileURLWithPath: "/work", isDirectory: true))?.absoluteString == destination)
     }
 
     @Test func aRemoteAgentsFileLinkIsOnlyWords() {

@@ -3,6 +3,7 @@ import Observation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import enum SwiftUI.ScenePhase
 
 /// Terminals on the phone and iPad: one `MobileTerminalSession` per host session, attached
 /// while its view is on screen, and each thread's chosen tab. The terminals and their shells are the host's; this never spawns or resizes
@@ -331,9 +332,9 @@ final class MobileTerminalSession {
     private(set) var title: String?
     /// The terminal has the keyboard: the key row shows.
     var focused = false
-    /// The pane view whose window shows the screen. A UIView lives in one window, so when two
-    /// iPad windows show the same thread, the first to appear keeps it until it leaves.
-    private(set) var viewer: UUID?
+    /// The pane view whose window shows the screen (`TerminalViewerClaim`).
+    private(set) var screenClaim = TerminalViewerClaim()
+    var viewer: UUID? { screenClaim.viewer }
 
     /// The live view, made by `TerminalSurface` and kept here across remounts.
     @ObservationIgnored var surface: TerminalSurfaceView?
@@ -361,7 +362,7 @@ final class MobileTerminalSession {
     var isCanned: Bool { canned != nil }
 
     /// Keeps the session attached through `client` while the caller runs (its view is on screen,
-    /// the app active, the host connected); detaches when the last holder leaves.
+    /// the app not in the background, the host connected); detaches when the last holder leaves.
     func hold(_ client: RemoteHostClient) async {
         guard canned == nil else { return }
         if self.client !== client {
@@ -390,12 +391,21 @@ final class MobileTerminalSession {
         }
     }
 
-    func claim(_ view: UUID) {
-        if viewer == nil { viewer = view }
-    }
+    /// An inactive scene (Control Center, notifications, the app switcher) is still on screen:
+    /// only the background lets the terminal go.
+    static func keepsAttached(in phase: ScenePhase) -> Bool { phase != .background }
 
-    func letGo(_ view: UUID) {
-        if viewer == view { viewer = nil }
+    func claim(_ view: UUID) { updateClaim { $0.claim(view) } }
+
+    func report(_ view: UUID, inFront: Bool) { updateClaim { $0.report(view, inFront: inFront) } }
+
+    func letGo(_ view: UUID) { updateClaim { $0.letGo(view) } }
+
+    /// Written only when it changed, so a view that asks in vain invalidates nothing.
+    private func updateClaim(_ change: (inout TerminalViewerClaim) -> Void) {
+        var claim = screenClaim
+        change(&claim)
+        if claim != screenClaim { screenClaim = claim }
     }
 
     /// The view laid out at a grid; the host hears it once it settles.

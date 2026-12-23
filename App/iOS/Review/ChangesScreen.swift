@@ -14,14 +14,17 @@ struct ChangesScreen: View {
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @FocusState private var editorFocused: Bool
 
     var body: some View {
-        VerticalBars { verticalBars in content(inline: verticalBars && sizeClass == .regular) }
+        VerticalBars { verticalBars in content(verticalBars: verticalBars) }
     }
 
-    /// `inline`: the bars run down the side (iPhone Duo's inner display), so the head starts at the top edge (DuoBookChanges).
-    @ViewBuilder private func content(inline: Bool) -> some View {
+    @ViewBuilder private func content(verticalBars: Bool) -> some View {
+        // The bars run down the side (iPhone Duo's inner display), so the head starts at the top edge (DuoBookChanges).
+        let inline = verticalBars && sizeClass == .regular
         let store = ReviewStores.shared.store(for: ref)
+        let presentation = navigator.reviewPresentation.state(for: ref)
         let host = hosts.host(ref.host)
         let agent = host?.agent(ref.agent)
         ScrollView {
@@ -46,13 +49,22 @@ struct ChangesScreen: View {
                         .buttonStyle(.plain)
                     }
                 }
-                // Also over an empty or failed diff: Send still sends them.
-                if !store.comments.isEmpty {
-                    ReviewSectionHead(title: "Your comments", count: "\(store.comments.count)")
-                    ForEach(store.comments) { comment in
-                        ReviewCommentCard(comment: comment, showsFile: true,
-                                          onEdit: { open(comment, store: store) },
-                                          onDelete: { store.deleteComment(fileID: comment.fileID, lineID: comment.lineID) })
+                // Also over an empty or failed diff: Send still sends them. One being written on a file the diff leaves out has only
+                // this list to be in.
+                let unlisted = store.unlistedComments
+                let comments = store.comments + unlisted.filter { note in !store.comments.contains { $0.id == note.id } }
+                if !comments.isEmpty {
+                    ReviewSectionHead(title: "Your comments", count: store.comments.isEmpty ? nil : "\(store.comments.count)")
+                    ForEach(comments) { comment in
+                        if store.selection == ReviewStore.LineKey(fileID: comment.fileID, lineID: comment.lineID),
+                           unlisted.contains(where: { $0.id == comment.id }) {
+                            SHCommentEditor(text: store.draftBinding, isFocused: $editorFocused, onSave: { store.saveDraft() },
+                                            onCancel: { store.clearSelection() })
+                        } else {
+                            ReviewCommentCard(comment: comment, showsFile: true,
+                                              onEdit: { open(comment, store: store) },
+                                              onDelete: { store.deleteComment(fileID: comment.fileID, lineID: comment.lineID) })
+                        }
                     }
                 }
             }
@@ -68,24 +80,17 @@ struct ChangesScreen: View {
                 if sent { finishReview() }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if inline {
-                ChangesTitle(store: store, pickBase: { store.pickingBase = true }, alignment: .leading)
-                    .shBarTitleType()
-                    .padding(.horizontal, MobileLayout.padThreadGutter)
-                    .frame(maxWidth: .infinity, minHeight: SHPadPaneMetrics.duoHeadHeight, alignment: .leading)
-                    .background(Color.sh.bgWindow)
-            }
-        }
-        .ignoresSafeArea(.container, edges: inline ? .top : [])
-        .toolbar(.hidden, for: .tabBar)
+        .modifier(DuoColumnHead(shown: verticalBars, leading: inline) {
+            ChangesTitle(store: store, pickBase: { presentation.pickingBase = true }, alignment: inline ? .leading : .center)
+        })
+        .toolbar(verticalBars ? .automatic : .hidden, for: .tabBar)
         .navigationTitle("Changes")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(removing: inline ? .title : nil)
+        .toolbar(removing: verticalBars ? .title : nil)
         .toolbar {
-            if !inline {
+            if !verticalBars {
                 ToolbarItem(placement: .principal) { Group {
-                    ChangesTitle(store: store) { store.pickingBase = true }
+                    ChangesTitle(store: store) { presentation.pickingBase = true }
                 }.shBarTitleType() }
             }
             // The system's ••• menu, which overflows with the bar where it runs down the side.
@@ -94,8 +99,8 @@ struct ChangesScreen: View {
                                    askAgentToCommit: CommitHooks.available(host: host) ? finishReview : nil)
             }
         }
-        .sheet(isPresented: Binding(get: { store.pickingBase }, set: { store.pickingBase = $0 })) {
-            ChangesBasePicker(store: store) { store.pickingBase = false }
+        .sheet(isPresented: Binding(get: { presentation.pickingBase }, set: { presentation.pickingBase = $0 })) {
+            ChangesBasePicker(store: store) { presentation.pickingBase = false }
         }
         .task(id: host?.session) { await store.loadIfNeeded(hosts: hosts) }
         .reviewViewer(ref)
@@ -106,9 +111,10 @@ struct ChangesScreen: View {
         if !navigator.finishQueuedReview(ref, hosts: hosts) { dismiss() }
     }
 
-    /// A comment in the list opens its file's diff with its line selected.
+    /// A comment in the list opens its file's diff with its line selected; with no file here to open, it is edited in the list.
     private func open(_ comment: ReviewComment, store: ReviewStore) {
         store.select(fileID: comment.fileID, lineID: comment.lineID)
+        guard store.entry(comment.fileID) != nil else { return }
         navigator.open(.review(.diff(ref, path: comment.filePath)))
     }
 }

@@ -1307,6 +1307,10 @@ struct RemoteAgentThreadPane: View {
         .environment(\.threadLinkSelf, ref.agentID.rawValue)
         // Its hook rows, proposals and glyph open and count the host's hooks.
         .environment(\.hookPresenter, HookPresenter(model: vm))
+        // A local thread's are `ThreadBanners`'.
+        .modifier(ThreadAnnouncements(store: vm.remoteThreadStores.store(for: ref)) {
+            vm.isWatching(.remote(ref)) && ($0 != .turnFinished || vm.settings.notifyOnTurnFinished)
+        })
         // The branch card's column at the thread's right, naming the Mac it runs on.
         .modifier(BranchCardDock(store: branch.map { _ in vm.remoteBranchCardStore(for: ref) }, branch: branch?.branch,
                                  changedFiles: branch?.changedFiles ?? 0, active: active, runsOn: hostName,
@@ -1368,8 +1372,9 @@ struct RemoteTerminalPane: View {
 }
 
 /// Whether a remote agent's pane says its host is reconnecting (SHStatus): the host was
-/// connected earlier this launch and Shepherd is trying it again. A host that never connected, or
-/// a failure that won't retry (a refused token, another protocol), keeps its own placeholder.
+/// connected earlier this launch and Shepherd is trying it again. A host that never connected, a
+/// failure that won't retry (a refused token, another protocol) or a workspace too large to send
+/// keeps its own placeholder.
 /// The host on this Mac (`thisMac`) is the app's own background service: a drop it comes back from
 /// within `thisMacGrace` (an update's restart) shows nothing.
 enum HostAway {
@@ -1379,7 +1384,7 @@ enum HostAway {
         guard let lastSeen, !thisMac || now.timeIntervalSince(lastSeen) >= thisMacGrace else { return false }
         switch phase {
         case .connecting: return true
-        case .failed(let failure): return failure.retries
+        case .failed(let failure): return failure.readsAsAway
         case .connected, .disconnected: return false
         }
     }

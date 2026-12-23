@@ -129,7 +129,7 @@ extension ShepherdViewModel {
     }
 
     /// The subagents the host's threads published, as this app's own threads' (`applyAgentChildren`).
-    /// The host sweeps stale rows as it answers, so none are swept here (`syncChildSweepTimer`).
+    /// The host sweeps stale rows itself, so none are swept here (`syncChildSweepTimer`).
     func syncLocalHostChildren() {
         guard let host = localHost else { return }
         let published = host.children

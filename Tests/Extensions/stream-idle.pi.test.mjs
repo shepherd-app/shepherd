@@ -95,7 +95,8 @@ test("a connection reset before any response names the cause, the host and the e
     const turn = await pi.prompt("hello", 30000);
     const error = turn.events.findLast(e => e.type === "message_end" && e.message.role === "assistant");
     assert.equal(error.message.stopReason, "error");
-    assert.match(error.message.errorMessage, /ECONNRESET/);
+    // undici names a server that hung up either way, by platform.
+    assert.match(error.message.errorMessage, /ECONNRESET|UND_ERR_SOCKET/);
     assert.match(error.message.errorMessage, /couldn't reach 127\.0\.0\.1:\d+ after \d+s/);
   });
 });

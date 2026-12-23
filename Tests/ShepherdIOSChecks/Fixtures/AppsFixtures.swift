@@ -17,7 +17,7 @@ extension FixtureCatalog {
             FixtureScreen(name: "settings-app", hosts: AppsFixtureData.hosts(), routes: [.settings(.apps), app("space-acme-web/Web app")], tab: .settings),
             FixtureScreen(name: "settings-app-exited", hosts: AppsFixtureData.hosts(), routes: [.settings(.apps), app("space-acme-web/Storybook")], tab: .settings),
             FixtureScreen(name: "settings-app-idle", hosts: AppsFixtureData.hosts(), routes: [.settings(.apps), app("space-acme-web/iOS app")], tab: .settings),
-            // A run whose app was taken out of its file: its Stop is off, and says why.
+            // A run whose app was taken out of its file: it can still be stopped.
             FixtureScreen(name: "settings-app-removed", hosts: AppsFixtureData.hosts(), routes: [.settings(.apps), app("space-acme-api/Legacy worker")], tab: .settings,
                           prepare: { _ in await AppsFixtureData.removed() }),
             // A Mac too old for apps.v2, and one that is offline, beside one that serves them.
@@ -64,7 +64,7 @@ enum AppsFixtureData {
                              run: RemoteAppRun(status: .exited(code: 1), command: "pnpm storybook", directory: "~/code/acme-web", revision: 6)),
             RemoteAppProcess(spaceID: api.id, name: "API",
                              run: RemoteAppRun(status: .failed("Its folder doesn’t exist."), command: "go run ./cmd/api", directory: "~/code/acme-api")),
-            // Running, but taken out of its file since: the host can't stop it.
+            // Running, but taken out of its file since.
             RemoteAppProcess(spaceID: api.id, name: "Legacy worker",
                              run: RemoteAppRun(status: .running, command: "go run ./cmd/legacy", directory: "~/code/acme-api", revision: 2)),
         ]
@@ -138,12 +138,12 @@ enum AppsFixtureData {
         return theirs.map { ($0, false) } + own.map { ($0, true) }
     }
 
-    /// The Stop of a run whose app was removed is off: the host would refuse it, so none is sent.
+    /// The Stop of a live run whose app was removed stays on: the host stops it.
     @MainActor static func removed() async {
         SidebarAutomationsCheck.enableAccessibility()
         await FixtureCheck.wait("the Legacy worker's button", seconds: 12) { TriggerFlowCheck.element("Stop Legacy worker", prefix: false) != nil }
-        let off = TriggerFlowCheck.element("Stop Legacy worker", prefix: false)?.accessibilityTraits.contains(.notEnabled) == true
-        FixtureCheck.report("FIXTURE CHECK \(off ? "ok" : "FAILED"): Stop is off for a run whose app was removed")
+        let on = TriggerFlowCheck.element("Stop Legacy worker", prefix: false)?.accessibilityTraits.contains(.notEnabled) == false
+        FixtureCheck.report("FIXTURE CHECK \(on ? "ok" : "FAILED"): Stop is on for a live run whose app was removed")
     }
 
     /// Run, Stop and Restart pressed through the accessibility tree as VoiceOver presses them: what the host

@@ -10,6 +10,16 @@ import UIKit
 extension FixtureCatalog {
     static var home: [FixtureScreen] {
         let settle: @MainActor (MobileApp) async -> Void = { app in await HomeFeed.of(app.hosts).refresh() }
+        let answers: @MainActor (MobileApp) async -> Void = { app in
+            await settle(app)
+            guard app.navigator.layout != .pad else { return }
+            SidebarAutomationsCheck.enableAccessibility()
+            await FixtureCheck.wait("the question", seconds: 10) { SidebarAutomationsCheck.labels().contains("Is this a regression from #231?") }
+            let labels = SidebarAutomationsCheck.labels()
+            FixtureCheck.report("FIXTURE CHECK \(labels.contains(HomeFixtureData.triageMessage) ? "ok" : "FAILED"): a confirm shows what it approves")
+            let asked = labels.count { $0 == "Is this a regression from #231?" }
+            FixtureCheck.report("FIXTURE CHECK \(asked == 1 ? "ok" : "FAILED"): the question is asked once (\(asked))")
+        }
         let fleet = HomeFixtureData.fleet()
         var icons = FixtureData.hosts()
         let format = UIGraphicsImageRendererFormat()
@@ -54,16 +64,9 @@ extension FixtureCatalog {
             FixtureScreen(name: "thread-groups-new", hosts: HomeFixtureData.grouped(),
                           presented: .search(.nameGroup(threads: [FixtureData.ref(FixtureData.extensions)], group: nil)), prepare: settle),
             // The phone's Home answers in place: a confirm says what it approves, once, though its thread is in a group too.
-            FixtureScreen(name: "home-answers", hosts: HomeFixtureData.groupedAsking(), prepare: { app in
-                await settle(app)
-                guard app.navigator.layout != .pad else { return }
-                SidebarAutomationsCheck.enableAccessibility()
-                await FixtureCheck.wait("the question", seconds: 10) { SidebarAutomationsCheck.labels().contains("Is this a regression from #231?") }
-                let labels = SidebarAutomationsCheck.labels()
-                FixtureCheck.report("FIXTURE CHECK \(labels.contains(HomeFixtureData.triageMessage) ? "ok" : "FAILED"): a confirm shows what it approves")
-                let asked = labels.count { $0 == "Is this a regression from #231?" }
-                FixtureCheck.report("FIXTURE CHECK \(asked == 1 ? "ok" : "FAILED"): the question is asked once (\(asked))")
-            }),
+            FixtureScreen(name: "home-answers", hosts: HomeFixtureData.groupedAsking(), prepare: answers),
+            // The same when another thread started the one that asks, so it is listed under its starter too.
+            FixtureScreen(name: "home-answers-started", hosts: HomeFixtureData.startedAsking(), prepare: answers),
             FixtureScreen(name: "home-fleet", hosts: fleet, prepare: { app in
                 await settle(app)
                 await HostNoticeCheck.run(app, label: "Retry MacBook Air") { app in app.hosts.host(FixtureData.laptop)?.phase == .connecting }
@@ -484,6 +487,15 @@ enum HomeFixtureData {
     static func groupedAsking() -> [FixtureHostData] {
         var hosts = grouped()
         hosts[1].state.agents[2].group = hosts[1].state.agents[0].group
+        return hosts
+    }
+
+    /// The fleet with build-01's asking thread started by another of its threads.
+    static func startedAsking() -> [FixtureHostData] {
+        var hosts = fleet()
+        let starter = hosts[1].state.agents[0]
+        hosts[1].state.automations.removeAll { $0.agentID == triage }
+        hosts[1].state.agents[2].startedBy = StartedBy(agentID: starter.id, agentTitle: starter.name, at: FixtureData.start, depth: 1)
         return hosts
     }
 

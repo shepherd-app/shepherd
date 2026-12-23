@@ -42,7 +42,7 @@ private struct AppsGroupView: View {
                 let key = AppKey(scope: group.scope, name: app.name)
                 AppRow(app: app, process: model.process(key),
                        run: { vm.runApp(app, key: key) }, stop: { vm.stopApp(key) }, restart: { vm.restartApp(key) },
-                       edit: { model.edit(app, scope: group.scope) }, remove: { model.remove(key) })
+                       edit: { model.edit(app, scope: group.scope) }, remove: { vm.removeApp(key) })
             }
             if !group.suggestions.isEmpty {
                 AppSuggestionRow(scripts: group.suggestions.map(\.script)) { model.addSuggestions(group) }

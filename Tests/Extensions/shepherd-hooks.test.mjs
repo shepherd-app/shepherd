@@ -54,7 +54,7 @@ function settings(hooksDir, { off = [], readers } = {}) {
   writeJSON(file, { version: 1, off: hashes, ...(readers ? { readers } : {}) });
 }
 
-function load(hooksDir, env = {}) {
+function load(hooksDir, env = {}, api = {}) {
   const saved = { ...process.env };
   // The runner may itself be a Shepherd agent: start from none of the flags the extension reads.
   for (const key of ["SHEPHERD_DEFER_TOOLS", "SHEPHERD_AUTOMATION", "SHEPHERD_PROJECT_CONTEXT", "SHEPHERD_PROJECT_COORDINATOR", "SHEPHERD_DESIGN_ID"]) delete process.env[key];
@@ -63,6 +63,7 @@ function load(hooksDir, env = {}) {
   const handlers = {}, tools = new Map(), sent = [], listeners = {};
   try {
     hooks.default({
+      ...api,
       on: (name, fn) => (handlers[name] ??= []).push(fn),
       registerTool: (tool) => tools.set(tool.name, tool),
       sendMessage: (message, options) => sent.push({ ...message, options }),
@@ -317,6 +318,38 @@ test("a hook gets the event on stdin, runs in the root with its variables; exit 
   assert.equal(pi.sent.at(-1).details.kind, "failed");
   assert.equal(pi.sent.at(-1).details.name, "Slow check");
   assert.match(pi.sent.at(-1).details.meta, /timed out/);
+});
+
+test("a JSON answer past 64 KiB is read whole, and one past 4 MiB is a failed hook", async () => {
+  const { project, hooksDir, macFile } = fixture();
+  const answer = (bytes) => `printf '{"hookSpecificOutput":{"permissionDecision":"deny","updatedInput":{"content":"'; head -c ${bytes} /dev/zero | tr '\\0' x; printf '"}}}'`;
+  writeJSON(macFile, { hooks: { PreToolUse: [
+    { matcher: "Edit", hooks: [{ type: "command", command: answer(100000) }] },
+    { matcher: "Write", hooks: [{ type: "command", command: answer(5 << 20) }] },
+  ] } });
+  const pi = load(hooksDir);
+  const ctx = context(project);
+  assert.equal((await pi.emit("tool_call", editCall(), ctx))?.block, true, "the deny is read");
+
+  assert.equal(await pi.emit("tool_call", { type: "tool_call", toolName: "write", toolCallId: "c2", input: { path: "x", content: "" } }, ctx), undefined);
+  assert.equal(pi.sent.at(-1).details.kind, "failed");
+  assert.deepEqual(pi.sent.at(-1).details.lines, ["output over 4 MiB"]);
+});
+
+test("a run's text is cut at 64 KiB, but a changed input is whole", async () => {
+  const long = "x".repeat(100000);
+  const read = (json) => hooks.interpret("PreToolUse", { exit: 0, stdout: JSON.stringify(json), stderr: "" });
+  const denied = read({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: long, updatedInput: { content: long } }, systemMessage: long, continue: false, stopReason: long });
+  assert.deepEqual([denied.reason, denied.systemMessage, denied.stopReason].map((text) => text.length), [65536, 65536, 65536]);
+  assert.equal(denied.updatedInput.content.length, 100000);
+  assert.equal(read({ decision: "block", reason: long }).reason.length, 65536);
+
+  const { project, hooksDir, macFile } = fixture();
+  writeJSON(macFile, { hooks: { SessionStart: [{ hooks: [{ type: "command", command: `printf '{"additionalContext":"'; head -c 100000 /dev/zero | tr '\\0' x; printf '"}'` }] }] } });
+  const pi = load(hooksDir);
+  await pi.emit("session_start", { type: "session_start", reason: "startup" }, context(project));
+  const row = pi.sent.find((message) => message.details.kind === "context");
+  assert.deepEqual(row.details.lines.map((line) => line.length), [65536]);
 });
 
 test("a hook never inherits the agent's socket, identity, secrets, process markers or Shepherd's pi", async () => {
@@ -703,6 +736,29 @@ test("inert without SHEPHERD_HOOKS_DIR; no proposals in automations; the tool is
   assert.ok(load(hooksDir, { SHEPHERD_PROJECT_CONTEXT: "{}", SHEPHERD_PROJECT_COORDINATOR: "1" }).tools.has("hook_propose"), "the coordinator's thread is the person's");
   assert.equal(load(hooksDir, { SHEPHERD_DEFER_TOOLS: "1" }).tools.get("hook_propose").exposure, "deferred");
   assert.equal(load(hooksDir).tools.get("hook_propose").exposure, undefined);
+});
+
+test("an mcp_tool hook reaches a tool registered under a shortened name", async () => {
+  const { project, hooksDir, macFile } = fixture();
+  writeJSON(macFile, { hooks: { PreToolUse: [{ hooks: [{ type: "mcp_tool", server: "docs", tool: "a-long-tool" }] }] } });
+  const registered = { name: "mcp__docs__a_0123abcd", annotations: { shepherdFullName: "mcp__docs__a_long_tool" } };
+  const run = load(hooksDir, {}, { getAllTools: () => [registered] });
+  const called = [];
+  const ctx = { ...context(project), executeTool: async (name) => { called.push(name); return { result: { content: [] } }; } };
+  await run.emit("tool_call", editCall(), ctx);
+  assert.deepEqual(called, [registered.name]);
+});
+
+test("a matcher naming the whole MCP tool still denies it under a shortened name", async () => {
+  const registered = { name: "mcp__docs__delete_0123abcd", annotations: { shepherdFullName: "mcp__docs__delete_repository" } };
+  const call = { type: "tool_call", toolName: registered.name, toolCallId: "m1", input: {} };
+  for (const matcher of ["mcp__docs__delete_repository", "mcp__.*__delete_repository", registered.name]) {
+    const { project, hooksDir, macFile } = fixture();
+    writeJSON(macFile, { hooks: { PreToolUse: [{ matcher, hooks: [{ type: "command", command: "cat > in.json; echo no >&2; exit 2" }] }] } });
+    const run = load(hooksDir, {}, { getAllTools: () => [registered] });
+    assert.deepEqual(await run.emit("tool_call", call, context(project)), { block: true, reason: "no" }, matcher);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(project, "in.json"), "utf8")).tool_name, "mcp__docs__delete_repository");
+  }
 });
 
 test("mcp_tool input placeholders expand from the event", () => {

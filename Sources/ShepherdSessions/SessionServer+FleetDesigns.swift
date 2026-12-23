@@ -29,6 +29,7 @@ extension SessionServer {
                     case .success(true):
                         Task { [weak self] in
                             await self?.designFilesReplaced(id)
+                            if files.keys.contains("comments.json") { await self?.designCommentsChanged(id) }
                             if files.keys.contains("thread-notes.json") { self?.designNotesChanged(id) }
                         }
                     case .success(false): break

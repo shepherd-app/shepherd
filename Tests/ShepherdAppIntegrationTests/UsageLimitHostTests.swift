@@ -65,6 +65,8 @@ struct UsageLimitHostTests {
         let observer = ThreadBanners(server: host.server, state: { host.server.state }, sink: .init(
             post: { banner in banners.withValue { $0.append(banner) } }, remove: { _ in },
             isWatching: { _ in false }, notifyOnTurnFinished: { true }))
+        // A busy machine can take longer to hand over the checkpoint than a person should wait for the banner.
+        observer.checkpointDelay = defaultWaitTimeout
         observer.observeServer()
 
         let socket = host.dir.appendingPathComponent("h.sock").path
@@ -106,6 +108,7 @@ struct UsageLimitHostTests {
         try await eventuallyOnMain("the app's row to read failed") {
             s.connection.state.agents.first { $0.id == s.ref.agentID }?.lastFailure?.contains("rate_limit_error") == true
         }
+        #expect(s.vm.failedTurns.contains(s.ref.agentID), "the push that said done said it failed, so the app's banner does too")
         try await eventuallyOnMain("the host's Turn failed banner") {
             s.banners.current.contains { $0.subtitle == "Turn failed" && $0.actions.contains(.retry) && $0.recovery != nil }
         }

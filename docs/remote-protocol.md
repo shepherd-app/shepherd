@@ -50,6 +50,8 @@ the rules the types don't show.
 - Client request timeout is 10 s by default, longer for slow operations (`RemoteHostClient`). On TCP
   a timeout closes the connection. On the local socket only that request fails; the handshake gets
   60 s. A mutation is never cancellable: its outcome is known only from its reply or a timeout.
+  A request that waits on slow work on the host (`slowRequest`) keeps the connection when it times
+  out; while it waits, the client asks for the host's state, and that unanswered closes TCP.
 - Reconnect backoff is 1, 2, 4 s up to 30 s (`RemoteReconnectBackoff`).
 
 ## Capabilities and compatibility
@@ -103,7 +105,7 @@ a new worktree's thread before it makes the checkout).
   notes a paired device's `fileWrite` itself.
 - **Banners:** an app listing `local.threads.v1` shows the host's threads as its own and posts their
   turn, question, notify and automation banners, so the host doesn't while it is connected.
-  `focusThread` names the thread and pane it shows (phone pushes stay quiet; `terminal_list` marks it
+  `focusThread` names the thread and pane it shows (phone pushes wait until the Mac is idle; `terminal_list` marks it
   focused).
 - **Relays:** a headless host has no web view. It hands an agent's unclaimed browser call
   (`browserDrive`), drawing and export jobs (`designRelay`, needs `designRelay.v2`) and window-only
@@ -175,7 +177,7 @@ the owning host (`SidebarIconResolver`) and never saved to `state.json`. A push 
 | `native.thread.stalled.v1` | A host answers `native_stalled` for a start that is stuck (no CPU over 2 s past a 3 s grace, or no harness within 5 s). Still a start: poll on, hold sends. Clients time it themselves on older hosts. |
 | `native.preview.v1` | A snapshot of a thread with no running harness is read from its saved conversation without starting it: `preview == true`, no `supportedActions`, a `generation` no request can name. A client that doesn't list it starts the harness. A stopped harness's preview carries `startProblem`, and the client wakes nothing. |
 | `native.transcript.v1` | Pages saved user and assistant text, pre-compaction too, never starting a harness. Follow `olderCursor` with the first page's `piSessionID`; discard the copy if session or generation changes. |
-| `native.revisions.v1` | `nativeThreadSubscribe` replaces the watch set (64 visible ordinary threads; empty unsubscribes). `nativeThreadChanged` is an invalidation, at most one per thread per 250 ms, never a snapshot or permission to send. Reconnect starts unsubscribed; keep fallback polling. |
+| `native.revisions.v1` | `nativeThreadSubscribe` replaces the watch set (64 visible ordinary threads; empty unsubscribes). `nativeThreadChanged` is an invalidation, at most one per thread per 250 ms (33 ms to this Mac's app over `host.sock`), never a snapshot or permission to send. Reconnect starts unsubscribed; keep fallback polling. |
 | `native.fleetDigest.v1` | Home metadata without messages. 4 concurrent and 64 requests/s per connection (`busy`), replies capped at 32 KiB (`too_large`, never truncated: use a snapshot). Previews always return a digest. |
 | `native.queue.v1`, `native.queueSubagent.v1` | The host holds messages sent while a turn runs. A client listing nothing gets one queued message per turn. Subagent start waits up to 65 s for the host. |
 | `native.interrupt.v1` | Steer now stops the turn and sends at once. Return queues (`followUp`); clients offer no steer choice. `.steer` stays on the wire for older clients and as the fallback on older hosts. |
@@ -202,6 +204,8 @@ without restarting agents or clearing saved goals; On leaves them Paused.
 - `agent.sideChat.v1` (`/btw`): the host forks a read-only side chat, unlisted and deleted with its
   thread, replacing any previous one. Every close sends `deleteKeepingWorktree` on it.
 - `push.mute.v1`: the host keeps the mute (`Agent.pushMuted`).
+- `agent.children.v1`: a client that lists it is pushed each thread's subagent rows as they change
+  (`agentChildrenChanged`, empty clears), and every thread's as it connects. It asks older hosts.
 - `agent.restart.v1`: Retry for a stopped harness, never for a missing folder.
 - Commit from review (`review.commit.v1`) is an operation polled with `worktreeStatus`.
 
@@ -275,7 +279,8 @@ show it read-only. A file the host can't read is never treated as empty: replies
   `eventID` is made from the question (`NotificationAnswer.eventID`), so an answer from the phone
   reaches that one or none; for an older host's random id the phone answers only when the alert's words
   single out one waiting question. A damaged registration file answers
-  `push_registration` and suspends delivery.
+  `push_registration` and suspends delivery. An alert skipped only because the Mac isn't idle yet is
+  held in memory, one a thread, and sent once it is, unless it stopped being news.
 - **`host.update.v1`** (only an installed, supported app has it; a headless host relays to the app):
   install needs explicit confirmation of the current offer (expires in 5 min); no channel switch or
   force install. Installs use Sparkle's signed feed. Clients poll, and never retry an install after a
@@ -335,7 +340,9 @@ app over `host.sock`.
   hash; the host shares it with other members (`devices.json`, tombstones included, revocation always
   wins). A revoked device ID can't pair again (`device_revoked`).
 - The app connects to another Mac only as a fleet member (`FleetConnections`); older non-fleet saved
-  hosts are listed to add by code, not connected.
+  hosts are listed to add by code, not connected. It tries every route the fleet holds for that Mac,
+  asking who answers first, and asks a silent connection `fleetIdentify` so a dead one is noticed.
+- A Mac's saved name follows what it calls itself (`hello` when it dials, `fleetIdentity` when dialled).
 - Older hosts with Fleet switched off answer `fleetEnabled: false` and refuse `fleet_off`.
 - **Pairing link** `<scheme>://fleet/join?...` (`shepherd`, `shepherd-nightly`, `shepherd-dev` per
   edition; iOS registers all and takes only `use=device`). Untrusted input, strictly parsed
@@ -380,7 +387,8 @@ An append-only op log per origin Mac plus content-addressed blobs (`FleetSyncWir
 - Sign-ins (`credential:`, `mcpAuth:`) sync to fleet Macs only, unsealed, never to a device. Before a
   harness starts, the host catches up on rotated credentials (at most 3 s).
   `fleet/credentials-excluded.json` keeps providers out.
-- Designs (`fleet.designs.v2`) sync; revision counters, checkpoints, agents and Recents stay local.
+- Designs (`fleet.designs.v2`) sync; revision counters, checkpoints, agents and Recents stay local. A
+  design's `comments.json` is merged by comment and reply id as it is written, and the merge sent back.
 - `fleet.sync.compact.v1` folds ops every known peer acked into a snapshot. Ops older than 30 days
   fold past a silent peer that has the capability; it resyncs from the snapshot. A peer without it
   blocks folding past its last ack and is never sent a snapshot. With no known peer nothing folds, so
@@ -437,7 +445,11 @@ Shapes are in `FleetDispatchWire.swift`, `FleetSnapshotTransferWire.swift`, `Fle
   (`has_dispatches`); older Macs are `target_old` or `sender_old`. The sender writes the tombstone
   (`Agent.movedTo`) before `commit`, so **exactly one Mac ever holds the thread live**: a tombstone is
   never started or shown, and a receiver never starts before the handover. `moveID` makes it
-  idempotent. Terminals and browser tabs stay behind.
+  idempotent. Terminals and browser tabs stay behind. Queued messages don't travel, so a move that
+  would leave any is refused (one that waits for the turn lets a running queue go first), as is a
+  Muse Code or Claude Code thread. A message still on its way to pi, such as a new thread's first one, isn't queued:
+  the move waits until its turn has begun, then stops pi. An in-place host update carries a move that
+  only waits and holds off for one that has stopped its turn.
 - **Update** (`fleet.update.v1`; `fleet.update.view.v1` for clients): the asked host relays
   `hostUpdate` to the target and follows it. Each Mac installs only from its own signed Sparkle feed;
   nothing is copied between Macs. The job is in memory only and ends after twelve hours; a target that

@@ -8,10 +8,8 @@ import ShepherdRemote
 /// Edit and Delete and long-presses for Steer now, Edit, Move to top and Delete; a steering row
 /// has Back to the queue. The ••• menu steers or sends everything, picks how the queue goes when
 /// the turn ends, and clears it. Every change goes to the host (`NativeThreadStore`'s queue
-/// actions), which every device viewing the agent shares.
+/// actions), which every device viewing the agent shares. Its editor is the composer's (`QueueEditorHost`).
 struct QueueSection: View {
-    /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
-    @Environment(\.threadDetailActive) private var detailActive
     let store: NativeThreadStore
     let state: ComposerState
     let presentation: ComposerPresentation
@@ -48,21 +46,6 @@ struct QueueSection: View {
             .shTransition(.list)
             // A goal folds Up next to its header on iPhone; the iPad draws it in full (GoalStates, iPadGoal).
             .onChange(of: store.goalID, initial: true) { _, id in collapsed = id != nil && sizeClass != .regular }
-            .onDisappear { closeEditor(save: false) }
-            .sheet(item: Binding(get: { presentation.editing }, set: { if $0 == nil { closeEditor(save: false) } }).whenActive(detailActive)) { message in
-                QueueEditorSheet(number: (state.queuedIndex(message.id) ?? 0) + 1, text: Binding(get: { presentation.editText }, set: { presentation.editText = $0 }),
-                                 save: { closeEditor(save: true) }, cancel: { closeEditor(save: false) })
-            }
-            // The host holds the queue while the editor is open and lets a hold lapse after two
-            // minutes: Edit holds it, and this renews the hold for as long as the editor stays open,
-            // as the Mac does.
-            .task(id: presentation.editing?.id) {
-                guard let id = presentation.editing?.id else { return }
-                while true {
-                    do { try await Task.sleep(for: MobileLayout.queueHoldRenewal) } catch { return }
-                    await store.holdQueued(id, true)
-                }
-            }
         }
     }
 
@@ -116,8 +99,46 @@ struct QueueSection: View {
             }
         }
     }
+}
 
-    private func closeEditor(save: Bool) {
+/// The editor on a queued message, held by the composer rather than the Up next card: a question takes the card away and
+/// the subagent tray rebuilds it, and neither may close the editor or release the host's hold.
+struct QueueEditorHost: ViewModifier {
+    /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
+    @Environment(\.threadDetailActive) private var detailActive
+    let store: NativeThreadStore
+    let state: ComposerState
+    let presentation: ComposerPresentation
+    /// False for a Project's conversation, which has no native queue.
+    let queued: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: Binding(get: { queued ? presentation.editing : nil }, set: { if $0 == nil { close(save: false) } })
+                .whenActive(detailActive)) { message in
+                QueueEditorSheet(number: (state.queuedIndex(message.id) ?? 0) + 1, text: Binding(get: { presentation.editText }, set: { presentation.editText = $0 }),
+                                 allowsEmpty: NativeCaptureCard.parse(message.text) != nil,
+                                 save: { close(save: true) }, cancel: { close(save: false) })
+            }
+            // The host holds the queue while the editor is open and lets a hold lapse after two
+            // minutes: Edit holds it, and this renews the hold for as long as the editor stays open,
+            // as the Mac does.
+            .task(id: presentation.editing?.id) {
+                guard queued, let id = presentation.editing?.id else { return }
+                while true {
+                    do { try await Task.sleep(for: MobileLayout.queueHoldRenewal) } catch { return }
+                    await store.holdQueued(id, true)
+                }
+            }
+            // The queue emptied: the editor doesn't outlive its message.
+            .onChange(of: state.rows.isEmpty) { _, empty in
+                if empty { close(save: false) }
+            }
+            .onDisappear { close(save: false) }
+    }
+
+    private func close(save: Bool) {
+        guard queued else { return }
         Task { await state.closeQueueEdit(presentation: presentation, store: store, save: save) }
     }
 }
@@ -211,6 +232,7 @@ private struct QueuedRowActions: ViewModifier {
 private struct QueueEditorSheet: View {
     let number: Int
     @Binding var text: String
+    let allowsEmpty: Bool
     let save: () -> Void
     let cancel: () -> Void
     @FocusState private var focused: Bool
@@ -230,7 +252,7 @@ private struct QueueEditorSheet: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save", action: save)
-                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(!allowsEmpty && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
                 .onAppear { focused = true }

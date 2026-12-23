@@ -276,6 +276,33 @@ struct FleetSyncTests {
         #expect(try b.piJSON()["theme"] as? String == "dark", "and nothing else was reverted")
     }
 
+    /// A settings.json with a typing mistake is not a file with every choice removed: its Mac waits until it reads.
+    @Test func aPiSettingsFileThatDoesNotParseIsWaitedOutNeverReadAsNothingChosen() async throws {
+        let (a, b) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        _ = try PiSettingsFile(url: a.piSettings).update { $0["defaultModel"] = "first"; return [] }
+        try await eventually("B to have the model") { try b.piJSON()["defaultModel"] as? String == "first" }
+
+        let broken = Data(#"{"defaultModel": "first""#.utf8)
+        try broken.write(to: a.piSettings, options: .atomic)
+        // Whatever A says after this comes from a look that saw the broken file.
+        try await a.save(.agents, "after the typo")
+        try await b.waitForText(.agents, "after the typo")
+        #expect(try b.piJSON()["defaultModel"] as? String == "first")
+
+        // A choice made on B stays there, and A's file is left as the person wrote it.
+        _ = try PiSettingsFile(url: b.piSettings).update { $0["defaultModel"] = "second"; return [] }
+        try await b.save(.appendSystem, "after the choice")
+        try await a.waitForText(.appendSystem, "after the choice")
+        #expect(try Data(contentsOf: a.piSettings) == broken)
+        #expect(try b.piJSON()["defaultModel"] as? String == "second")
+
+        // Repaired, A takes what was chosen meanwhile.
+        try Data(#"{"defaultModel": "first"}"#.utf8).write(to: a.piSettings, options: .atomic)
+        try await eventually("A to take B's model") { try a.piJSON()["defaultModel"] as? String == "second" }
+        #expect(try b.piJSON()["defaultModel"] as? String == "second")
+    }
+
     @Test func aKeyShepherdManagesIsNeverSyncedEvenIfAPeerSendsIt() async throws {
         let (a, b) = try await Self.pair()
         defer { a.stop(); b.stop() }

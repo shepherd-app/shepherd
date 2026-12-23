@@ -38,6 +38,8 @@ final class ComposerPresentation {
     var openWork: Set<String> = []
     var editing: NativeQueuedMessage?
     var editText = ""
+    /// Where the field's caret is: for dictation's words, and for a field built again with the keyboard.
+    let caret = DictationCaret()
     private(set) var findRequest: ThreadFindRequest?
     /// ⌘/ (Thread ▸ Focus Composer): the field takes the keyboard.
     private(set) var focusRequest = 0

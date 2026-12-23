@@ -489,11 +489,17 @@ struct OnboardingView: View {
         .onDisappear { vm.fleet.stopFinding() }
     }
 
+    /// Only a git checkout can give the first thread its own worktree.
+    static func readyLead(space: String?, isRepo: Bool) -> String {
+        guard let space else { return "Start your first thread. It runs on this Mac." }
+        return "Start your first thread in \(space). It runs on this Mac\(isRepo ? " in its own worktree" : "")."
+    }
+
     private var ready: some View {
         let space = vm.state.spaces.first { $0.id == model.addedSpace }
         return VStack(spacing: 0) {
-            heading("You’re ready", space.map { Text("Start your first thread in \($0.name). It runs on this Mac in its own worktree.") }
-                    ?? Text("Start your first thread. It runs on this Mac."), top: AppLayout.onboardingMarkTop)
+            heading("You’re ready", Text(Self.readyLead(space: space?.name, isRepo: space.map(vm.spaceIsRepo) == true)),
+                    top: AppLayout.onboardingMarkTop)
             VStack(alignment: .leading, spacing: SH.Space.l) {
                 TextField("What should it work on?", text: Binding(get: { model.prompt }, set: { model.prompt = $0 }), axis: .vertical)
                     .textFieldStyle(.plain).font(.shSans(AppLayout.onboardingLeadSize)).foregroundStyle(Color.sh.textPrimary).lineLimit(1...4)

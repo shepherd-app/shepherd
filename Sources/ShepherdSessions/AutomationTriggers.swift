@@ -377,6 +377,10 @@ public actor AutomationTriggers {
         try checkStorage()
         guard file.allPaused != paused else { return }
         file.allPaused = paused
+        if !paused {
+            let now = clock().timeIntervalSince1970
+            for id in file.records.keys.map({ $0 }) { Self.dropMissedSchedule(&file.records[id]!, now: now) }
+        }
         save()
         host?.changed()
     }
@@ -396,6 +400,7 @@ public actor AutomationTriggers {
             $0.retryReason = nil
             $0.lastCheckedAt = nil
             $0.baselineAt = now
+            Self.dropMissedSchedule(&$0, now: now)
             // A loop paused by failed readings reads again on the next tick.
             $0.watch?.failures = 0
             $0.watch?.nextReadingAt = nil
@@ -406,6 +411,11 @@ public actor AutomationTriggers {
             }
         }
         reads = [:]
+    }
+
+    /// A time that came due while paused doesn't fire: the next tick counts from now.
+    private static func dropMissedSchedule(_ record: inout Record, now: Double) {
+        if let next = record.nextRunAt, next <= now { record.nextRunAt = nil }
     }
 
     public func dismiss(_ id: AutomationID, eventID: String) throws {
@@ -588,6 +598,8 @@ public actor AutomationTriggers {
                 if time >= next {
                     // Missed runs (the Mac slept, the app was closed) collapse into this one.
                     let title = "Scheduled run"
+                    // So do ticks that could not start: only the latest one waits.
+                    record.pending.removeAll { $0.event.id.hasPrefix("schedule:") }
                     record.pending.append(Pending(event: AutomationEvent(id: "schedule:\(Int(next))", title: title, occurredAt: next), queuedAt: time))
                     record.nextRunAt = schedule.next(after: now, calendar: calendar)?.timeIntervalSince1970
                 }

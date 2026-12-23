@@ -5,23 +5,37 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSidebar
 
+/// What the Work screen and the inspector show.
+enum OrchestratorWorkTab: String, CaseIterable { case work = "Work", files = "Files", usage = "Usage" }
+
+/// The control that chooses between them.
+private struct OrchestratorWorkTabPicker: View {
+    @Binding var tab: OrchestratorWorkTab
+
+    var body: some View {
+        Picker("Inspector", selection: $tab) {
+            ForEach(OrchestratorWorkTab.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
 /// The team's work, grouped by status: who has what, and where it stands. Choosing a row opens that assignment's record.
 struct OrchestratorWorkList: View {
     let client: OrchestratorClient
-    private enum Tab: String, CaseIterable { case work = "Work", files = "Files", usage = "Usage" }
-    @State private var tab: Tab = .work
+    /// The inspector's choice, whose control is in its head (OrchestratorComposer); nil keeps the control in the page (iPhone).
+    var headTab: Binding<OrchestratorWorkTab>?
+    @State private var pageTab: OrchestratorWorkTab = .work
     @State private var query = ""
     @FocusState private var searching: Bool
 
     var body: some View {
+        let tab = headTab?.wrappedValue ?? pageTab
         let work = OrchestratorWork(client.thread, query: query, names: ModelNames.shared.lookup)
         let activity = (client.thread?.activity ?? []).filter { $0.kind == (tab == .files ? .file : .usage) }
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
-                Picker("Inspector", selection: $tab) {
-                    ForEach(Tab.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
-                }
-                .pickerStyle(.segmented)
+                if headTab == nil { OrchestratorWorkTabPicker(tab: $pageTab) }
                 if tab == .work && client.thread?.assignments.isEmpty == false {
                     OrchestratorScheduleHeader(client: client)
                     SHTouchSearchField(OrchestratorWork.searchPrompt, text: $query, focus: $searching)
@@ -141,6 +155,9 @@ struct OrchestratorEvidenceHeader: View {
 struct OrchestratorInspector: View {
     let host: UUID
     let client: OrchestratorClient
+    /// The head's height: the conversation's where the two heads stand side by side.
+    var headHeight: CGFloat = SH.Height.touch
+    @State private var tab: OrchestratorWorkTab = .work
 
     var body: some View {
         VStack(spacing: 0) {
@@ -148,16 +165,19 @@ struct OrchestratorInspector: View {
                 if client.inspecting != nil {
                     Button { client.inspect(nil) } label: { Label("Work", systemImage: "chevron.left") }
                         .buttonStyle(.sh(.secondary))
+                    Spacer(minLength: 0)
                 } else {
-                    Text("Work").font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
+                    OrchestratorWorkTabPicker(tab: $tab)
                 }
-                Spacer(minLength: 0)
             }
             .padding(.horizontal, MobileLayout.gutter)
-            .frame(minHeight: SH.Height.touch)
+            .frame(minHeight: headHeight)
             SHHairline(.horizontal)
-            if client.inspecting != nil { OrchestratorEvidence(host: host, client: client) } else { OrchestratorWorkList(client: client) }
+            if client.inspecting != nil {
+                OrchestratorEvidence(host: host, client: client)
+            } else {
+                OrchestratorWorkList(client: client, headTab: $tab)
+            }
         }
         .background(Color.sh.bgWindow)
     }

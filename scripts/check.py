@@ -95,9 +95,17 @@ def built_record(target):
     return BUILD / "check" / target
 
 
+def frameworks():
+    """The frameworks beside the test bundles, which load them as they start. Building a target that needs none deletes them."""
+    return {path.name for path in (BUILD / "debug").glob("*.framework")}
+
+
 def is_built(target):
     record = built_record(target)
-    return record.exists() and bundle(target).exists() and record.read_text() == fingerprint()
+    if not (record.exists() and bundle(target).exists()):
+        return False
+    built_from, *needed = record.read_text().splitlines()
+    return built_from == fingerprint() and frameworks().issuperset(needed)
 
 
 def build(target, verbose):
@@ -204,10 +212,11 @@ def build_if_changed(target, verbose, rebuild):
         before, record = fingerprint(), built_record(target)
         record.unlink(missing_ok=True)
         status = build(target, verbose)
+        needed = sorted(frameworks())  # before another target's build in this folder can delete one
     # An edit made while it built may have missed the compiler, so that build doesn't count.
     if not status and before and before == fingerprint():
         record.parent.mkdir(parents=True, exist_ok=True)
-        record.write_text(before)
+        record.write_text("\n".join([before, *needed]))
     return status
 
 

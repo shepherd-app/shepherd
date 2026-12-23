@@ -17,9 +17,12 @@ extension RemoteHostClient {
         if request == .extensions, !supports(.hostExtensions) {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to see its extensions from here.")
         }
-        // Listing MCP servers connects every one of them on the host.
-        let timeout: TimeInterval = request == .mcp ? 120 : RemoteHostClient.requestTimeout
-        let reply = try await self.request(timeout: timeout) { .hostInventory(id: $0, request: request) }
+        // Listing MCP servers connects every one of them on the host; sign-ins and extensions are read by helpers there.
+        let make: (Int) -> RemoteRequest = { .hostInventory(id: $0, request: request) }
+        let reply = switch request {
+        case .mcp, .providers, .extensions, .harnessAccounts: try await slowRequest(timeout: 120, make)
+        default: try await self.request(make)
+        }
         switch reply {
         case .hostInventory(_, let result): return result
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)

@@ -186,25 +186,32 @@ public enum AppTools {
         case .restart(_, let name):
             let key = key(name, mac: request.spaceID == nil)
             guard let ended = await apps.snapshots()[key], !ended.status.isLive else { break }
-            let address = all.first { $0.key == key }?.app.url
+            // The command as the file has it now, so an edit takes; the run's own once the app is gone. The folder
+            // stays the run's: it may be a worktree thread's.
+            let app = all.first { $0.key == key }?.app
+            let command = app.flatMap { $0.command.isEmpty ? nil : $0.command } ?? ended.command
             let started = await withCheckedContinuation { continuation in
-                apps.start(key, command: ended.command, directory: ended.directory, address: address) { continuation.resume(returning: $0) }
+                apps.start(key, command: command, directory: ended.directory, address: app?.url) { continuation.resume(returning: $0) }
             }
             if case .failed(let why) = started.status { return .failure(Refusal(code: "start_failed", message: why)) }
-        case .run(_, let name, let mac, _), .stop(_, let name, let mac):
+        case .stop(_, let name, let mac):
+            // A live run stops even when its file no longer has the app (renamed or removed since).
+            let key = key(name, mac: mac)
+            let live = await apps.snapshots()[key]?.status.isLive == true
+            guard live || all.contains(where: { $0.key == key }) else {
+                return .failure(Refusal(code: "no_such_app", message: "\(name) isn't one of \(space?.name ?? "This Mac")'s apps."))
+            }
+            await withCheckedContinuation { continuation in apps.stop(key) { continuation.resume() } }
+        case .run(_, let name, let mac, _):
             let key = key(name, mac: mac)
             guard let app = all.first(where: { $0.key == key })?.app else {
                 return .failure(Refusal(code: "no_such_app", message: "\(name) isn't one of \(space?.name ?? "This Mac")'s apps."))
             }
-            if case .stop = request {
-                await withCheckedContinuation { continuation in apps.stop(key) { continuation.resume() } }
-            } else {
-                let directory = app.directory(root: key.scope == .mac ? nil : place.cwd ?? space?.root, home: place.home)
-                let started = await withCheckedContinuation { continuation in
-                    apps.start(key, command: app.command, directory: directory, address: app.url) { continuation.resume(returning: $0) }
-                }
-                if case .failed(let why) = started.status { return .failure(Refusal(code: "start_failed", message: why)) }
+            let directory = app.directory(root: key.scope == .mac ? nil : place.cwd ?? space?.root, home: place.home)
+            let started = await withCheckedContinuation { continuation in
+                apps.start(key, command: app.command, directory: directory, address: app.url) { continuation.resume(returning: $0) }
             }
+            if case .failed(let why) = started.status { return .failure(Refusal(code: "start_failed", message: why)) }
         }
         let states = await apps.snapshots()
         return .success(RemoteAppsResult(space: space?.name ?? "", apps: all.map { key, app in

@@ -41,7 +41,7 @@ struct OrchestratorLateFolderTests {
     }
 
     @Test func aCheckoutCreatedBeforePinStaysHeldThroughStopRestartAndExactlyOneRelease() throws {
-        let f = try Fixture()
+        let f = try Fixture(on: .system)
         let repo = URL(fileURLWithPath: f.space.path)
         try "base".write(to: repo.appendingPathComponent("tracked"), atomically: true, encoding: .utf8)
         _ = try git(["init", "-q", "-b", "main"], in: repo)
@@ -60,7 +60,7 @@ struct OrchestratorLateFolderTests {
         let prepared = try #require(launch.isolation).prepare()
         #expect(FileManager.default.fileExists(atPath: path))
         let spelled = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        try #require(spelled != path, "the scratch root must be reached through /private (TMPDIR) to give the folder two spellings")
+        try #require(spelled != path, "a folder on the system disk must have two spellings")
         #expect(OrchestratorOwner.writerKeys(path).first == launch.keys.first, "the same name before and after mkdir")
         #expect(OrchestratorOwner.writerKeys(spelled) == OrchestratorOwner.writerKeys(path))
         let inside = URL(fileURLWithPath: spelled).appendingPathComponent("Sources")
@@ -112,7 +112,7 @@ struct OrchestratorLateFolderTests {
     /// the managed folder is created with a plain mkdir after dispatch and before pin, and pinned with the keys `prepare()`
     /// would record. Then Stop until exit, an unknown restart and exactly one release, over the owner's SQLite store.
     @Test func aFolderMadeBeforePinIsHeldUnderEverySpellingThroughPinStopRestartAndOneRelease() throws {
-        let f = try Fixture()
+        let f = try Fixture(on: .system)
         let repo = URL(fileURLWithPath: f.space.path)
         try Data("base".utf8).write(to: repo.appendingPathComponent("tracked"))
         for arguments in [["init", "-q", "-b", "main"], ["add", "tracked"],
@@ -139,7 +139,7 @@ struct OrchestratorLateFolderTests {
         // The actual mkdir, before pin.
         try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         let spelled = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        try #require(spelled != path, "the scratch root must be reached through /private (TMPDIR) to give the folder two spellings")
+        try #require(spelled != path, "a folder on the system disk must have two spellings")
         let inside = URL(fileURLWithPath: spelled).appendingPathComponent("Sources")
         try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: false)
         let checkout = Space(name: "Checkout", path: spelled), nested = Space(name: "Inside", path: inside.path)
@@ -200,10 +200,10 @@ struct OrchestratorLateFolderTests {
     /// Stored isolation keys match today's keys only for the same folder: an older host's "/var/…" spelling is
     /// accepted, while a replaced or renamed folder, a redirected symlink or a symlink put in its place is not.
     @Test func sameFolderAcceptsOnlyTheLegacySpellingOfTheSameInode() throws {
-        let f = try Fixture()
+        let f = try Fixture(on: .system)
         let path = PiHome.canonical(try folder(f, "Checkout").path)
         let spelled = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        try #require(spelled != path, "the scratch root must be reached through /private (TMPDIR) to give the folder two spellings")
+        try #require(spelled != path, "a folder on the system disk must have two spellings")
         let stored = OrchestratorOwner.writerKeys(path)
         let legacy = ["path:\(spelled)"] + stored.dropFirst()
         #expect(OrchestratorOwner.sameFolder(stored, OrchestratorOwner.writerKeys(path)))
@@ -241,11 +241,11 @@ struct OrchestratorLateFolderTests {
     /// An older host stored the "/var/…" spelling of an existing folder. After an upgrade and restart, a writer
     /// in a subfolder spelled "/private/var/…" still waits, while a sibling with a shared name prefix runs.
     @Test func aReservationStoredWithAnOlderSpellingHoldsNestedFoldersAfterRestart() throws {
-        let f = try Fixture()
+        let f = try Fixture(on: .system)
         let work = try f.assign("Rowan").id
         let canonical = PiHome.canonical(f.space.path)
         let spelled = URL(fileURLWithPath: canonical).resolvingSymlinksInPath().path
-        try #require(spelled != canonical, "the scratch root must be reached through /private (TMPDIR) to give the folder two spellings")
+        try #require(spelled != canonical, "a folder on the system disk must have two spellings")
         let db = try OrchestratorStore(directory: f.root.appendingPathComponent("orchestrators"))
         var team = try JSONDecoder().decode(OrchestratorTeam.self, from: #require(try db.load(f.id)))
         let keys = try #require(team.writerFolders?[work.rawValue])

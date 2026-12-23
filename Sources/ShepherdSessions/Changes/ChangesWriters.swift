@@ -3,12 +3,13 @@ import ShepherdCore
 import ShepherdProtocol
 
 /// Who wrote in a working tree, and when: the evidence a turn's own files are cut by
-/// (`TurnAttribution`). In memory only, behind `ChangesService.writers`; every append is O(1)
-/// and no git runs under its lock. Nothing is persisted: no turn spans a relaunch, so a record
-/// settled before one keeps the files it was cut to.
-struct WriterLog {
+/// (`TurnAttribution`). In memory, behind `ChangesService.writers`; every append is O(1)
+/// and no git runs under its lock. Nothing is persisted: no turn spans a restart, so a record
+/// settled before one keeps the files it was cut to. Turns do span an update taken in place, which
+/// hands the log to the next build (`HostHandoff`).
+struct WriterLog: Codable {
     /// One agent's turn, from the start of its baseline to the end of its end capture.
-    struct Window: Equatable {
+    struct Window: Codable, Equatable {
         var agent: AgentID
         var turn: UUID
         var cwd: String
@@ -17,7 +18,7 @@ struct WriterLog {
         var settled: Settled?
     }
 
-    struct Settled: Equatable {
+    struct Settled: Codable, Equatable {
         var startTree: String
         /// The working tree when the turn ended, whatever else wrote in it.
         var realEnd: String
@@ -28,7 +29,7 @@ struct WriterLog {
     }
 
     /// An `edit` or `write` call, from its start to its end, as the host read the events.
-    struct Call: Equatable {
+    struct Call: Codable, Equatable {
         var id: String
         var agent: AgentID
         /// The turn it ran in, when the agent's turn was open.
@@ -44,7 +45,7 @@ struct WriterLog {
 
     /// A subagent run of an agent, as its publisher last reported it: a writer that outlives the
     /// turn that started it, and whose files arrive up to seconds after it wrote them.
-    struct Run: Equatable {
+    struct Run: Codable, Equatable {
         /// The run's id and its attempt: a resume is a new stretch of the same run.
         var key: String
         var agent: AgentID
@@ -60,7 +61,7 @@ struct WriterLog {
     /// Shepherd writing files for the person: an Undo, a Redo, a Revert, a Save. Or, as a tree
     /// event, running something that rewrites a whole working tree under them: a branch switch,
     /// an update from the base, a commit that runs hooks.
-    struct Span: Equatable {
+    struct Span: Codable, Equatable {
         var id: UUID
         /// Absolute. None for a tree event.
         var paths: [String]
@@ -218,6 +219,35 @@ struct WriterLog {
         windows[index].settled = settled
     }
 
+    // MARK: Another build
+
+    /// This build took over from the one that kept the log. `running` are the turns recorded as
+    /// running; `logged` is false when that build handed no log over.
+    mutating func takeOver(running: [(agent: AgentID, record: TurnRecord)], logged: Bool, at time: Double) {
+        // Whoever began these (an app's connection, a host task) is gone, and nobody will end them.
+        for i in spans.indices where spans[i].interval.end == nil { spans[i].interval.end = max(time, spans[i].interval.start) }
+        var unknownSince: Double?
+        for (agent, record) in running {
+            if record.turn.endedAt != nil {
+                // Its end capture went with that build.
+                closeWindow(turn: record.turn.id, at: time)
+            } else if !logged {
+                let start = TurnAttribution.windowStart(promptedAt: nil, receivedAt: record.turn.startedAt)
+                windows.append(Window(agent: agent, turn: record.turn.id, cwd: record.cwd, interval: .init(start: start)))
+                unknownSince = min(unknownSince ?? start, start)
+                sequence += 1
+            }
+        }
+        // Who wrote during those turns before now is unknown: they own nothing.
+        if let unknownSince { lost.append(.init(start: unknownSince, end: max(time, unknownSince))) }
+    }
+
+    /// Ends whatever the agents outside `agents` had open: they were not handed over.
+    mutating func endAgents(except agents: Set<AgentID>, at time: Double) {
+        let logged = Set(windows.map(\.agent) + calls.map(\.agent) + runs.map(\.agent))
+        for agent in logged.subtracting(agents) { agentEnded(agent, at: time) }
+    }
+
     // MARK: Questions
 
     /// The agents whose latest turn is settled and overlaps `interval`: a writer that arrived
@@ -283,6 +313,16 @@ struct WriterLog {
 
 extension ChangesService {
     static func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
+
+    /// Takes up the writer log of the build this host took over from, nil from one that hands
+    /// none over. Before anything can write in it: the server's init.
+    func adopt(_ log: WriterLog?) {
+        let running = turnStore.running()
+        writers.withValue { current in
+            if let log { current = log }
+            current.takeOver(running: running, logged: log != nil, at: Self.nowMs())
+        }
+    }
 
     /// Server queue. The host is about to prompt `agentID`: the turn it starts begins now,
     /// before any write the prompt can cause.

@@ -28,6 +28,7 @@ extension ShepherdViewModel {
     /// Tells the background host which local thread you are watching, so its phone pushes stay quiet too.
     func syncFocusedThread() {
         let watched = selectedAgentID.flatMap { isWatching(.agent($0)) ? $0 : nil }
+        if let watched { threadBanners.shown(watched) }
         if localHost != nil { remoteHosts.focusLocalThread(watched, pane: focusedPaneID) }
     }
 
@@ -69,7 +70,7 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The agent is gone: its question's banner goes with it. A subagent's question never posts
+    /// The agent is gone: its banners go with it. A subagent's question never posts
     /// one: it goes to its parent, which asks the user in its own thread when it must.
     func forgetNotifications(of agentID: AgentID) {
         threadBanners.forget(agentID)

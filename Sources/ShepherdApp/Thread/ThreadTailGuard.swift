@@ -365,7 +365,12 @@ final class ThreadTailGuard {
     private(set) var readerPlace: ThreadBookmark.Place?
 
     func rememberPlace() {
-        guard let scroll = scrollView() else { return }
+        if let first = placeOnScreen() { readerPlace = first }
+    }
+
+    /// The first row on screen and where its top is, from the top of the visible area.
+    func placeOnScreen() -> ThreadBookmark.Place? {
+        guard let scroll = scrollView() else { return nil }
         var first: ThreadBookmark.Place?
         for id in visible where rowIDs.contains(id) {
             guard let top = rowTop(id, in: scroll), top < first?.top ?? .infinity,
@@ -373,7 +378,7 @@ final class ThreadTailGuard {
                   top < scroll.contentView.bounds.height else { continue }
             first = .init(rowID: id, top: top)
         }
-        if let first { readerPlace = first }
+        return first
     }
 
     func rowTop(_ id: String, in scroll: NSScrollView) -> CGFloat? {

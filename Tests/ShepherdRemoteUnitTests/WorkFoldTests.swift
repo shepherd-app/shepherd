@@ -73,6 +73,20 @@ struct WorkFoldTests {
         #expect(bursts.map(\.showsBoard) == [true, false])
     }
 
+    @Test func aJumpKnowsWhatAClosedFoldHides() {
+        let said = F.assistant("The cause is the retry loop.")
+        let read = F.tool("read")
+        var board = F.tool("design_show")
+        board.designBoard = UUID()
+        let reply = F.assistant("Fixed it.")
+        let presentation = nativeTurnPresentation([board, said, read, reply], live: false)
+        #expect(presentation.foldHides(said, live: false))
+        #expect(presentation.foldHides(read, live: false))
+        #expect(!presentation.foldHides(board, live: false), "a board stays in sight")
+        #expect(!presentation.foldHides(reply, live: false))
+        #expect(!presentation.foldHides(said, live: true), "a live turn folds nothing")
+    }
+
     @Test func theLineSaysHowLongTheTurnTook() {
         #expect(nativeWorkedForText(startedAt: 1_000, endedAt: 382_000) == "Worked for 6m 21s")
         #expect(nativeWorkedForText(startedAt: 1_000, endedAt: 49_000) == "Worked for 48s")
@@ -89,5 +103,34 @@ struct WorkFoldTests {
         let open = NativeRowHeight.presentation(presentation, live: true)
         #expect(folded < open)
         #expect(folded == NativeRowHeight.line + NativeRowHeight.item(presentation.items.last!))
+    }
+}
+
+/// Previous Turn and Next Turn count from where the reader is, and from their last jump only while they stay there.
+@Suite("Previous and next turn")
+struct TurnTargetTests {
+    static let rows = ["u1", "a1", "u2", "a2", "u3", "a3"]
+    static let turns = ["u1", "u2", "u3"]
+
+    @Test(arguments: [
+        // At the tail.
+        (false, nil, nil, false, "u3"),
+        (true, nil, nil, false, nil),
+        // Scrolled by hand to a reply, or into a turn's own message.
+        (false, nil, "a2", true, "u2"),
+        (true, nil, "a1", false, "u2"),
+        (false, nil, "u2", false, "u1"),
+        (false, nil, "u2", true, "u2"),
+        (true, nil, "u2", true, "u3"),
+        (true, nil, "a3", true, nil),
+        (false, nil, "u1", false, "u1"),
+        // A repeated press, while the thread is still moving.
+        (false, "u3", "a3", true, "u2"),
+        (true, "u2", "a1", true, "u3"),
+        (true, "u3", "a3", false, nil),
+    ] as [(Bool, String?, String?, Bool, String?)])
+    func theTargetComesFromTheLastJumpElseFromTheScreen(forward: Bool, jumped: String?, first: String?, cutOff: Bool, target: String?) {
+        #expect(nativeTurnTarget(forward: forward, turns: Self.turns, rows: Self.rows, jumped: jumped,
+                                 place: first.map { (rowID: $0, cutOff: cutOff) }) == target)
     }
 }

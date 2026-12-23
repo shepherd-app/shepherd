@@ -721,13 +721,18 @@ final class PadDesignCanvas {
     /// Variations: asks the design agent for variations of `path`, the record naming it selected.
     @discardableResult
     func askForVariations(of path: DesignPath) -> Task<Void, Never>? {
-        guard let ask, var record = viewRecord, record.mode == .canvas else { return nil }
+        guard var record = viewRecord, record.mode == .canvas else { return nil }
+        let noAgent = "This design has no agent to ask. Start one in Chat, or open the design on its host."
+        guard let ask else {
+            problem = noAgent
+            return nil
+        }
         record.selectedBoards = [path.viewName]
         record.selected = []
         record.selection = []
         return Task {
             if !(await ask(Self.variationsMessage, record)) {
-                problem = "The design has no agent to ask. Open it on its host to start one."
+                problem = noAgent
             }
         }
     }

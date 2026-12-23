@@ -150,6 +150,22 @@ struct CaptureTextTests {
         #expect(NativeCaptureCard.queuePreview("Fix the pay button") == "Fix the pay button")
     }
 
+    @Test func editingAQueuedCaptureChangesOnlyItsNote() {
+        let block = "[capture 0:05 · Screen · /f]\n- #1 (0:05)"
+        let text = block + "\n\nThe button clips."
+        #expect(NativeCaptureCard.queueEditText(text) == "The button clips.")
+        let edited = NativeCaptureCard.queueEdited("Only on iPad.\n\nSee #1.", original: text)
+        #expect(edited == block + "\n\nOnly on iPad.\n\nSee #1.")
+        #expect(NativeCaptureCard.parse(edited)?.note == "Only on iPad.\n\nSee #1.")
+        #expect(NativeCaptureCard.queueEdited(" The button clips.\n", original: text) == text)
+        #expect(NativeCaptureCard.queueEdited("  ", original: text) == block)
+        #expect(NativeCaptureCard.queueEditText(block) == "")
+        #expect(NativeCaptureCard.queueEdited("", original: block) == block)
+        #expect(NativeCaptureCard.queueEdited("A note", original: block) == block + "\n\nA note")
+        #expect(NativeCaptureCard.queueEditText("One\n\ntwo") == "One\n\ntwo")
+        #expect(NativeCaptureCard.queueEdited("Three", original: "One\n\ntwo") == "Three")
+    }
+
     /// Away from the recording Mac, the poster is the first marked frame, else the sheet's first cell.
     @Test func thePosterComesFromAMarkedFrameElseTheSheetsFirstCell() {
         #expect(CapturePoster.source(images: 0) == nil)

@@ -37,8 +37,12 @@ extension ShepherdViewModel {
             throw PiSessionFile.ForkFailure(message: "The subagent's session file is not known.")
         }
         let cwd = run.cwd ?? agentCwd(agent)
-        let sessionID = try PiSessionFile.fork(sessionFile: file, cwd: cwd, sessionsRoot: pi.sessionsRoot)
-        var config = NewAgentConfig(spaceID: agent.spaceID, workingDirectory: cwd, model: run.model ?? agent.model,
+        let (model, root) = (run.model ?? agent.model, pi.sessionsRoot)
+        // Kestrel copies its own sessions, in a process of its own.
+        let sessionID = try await Task.detached(priority: .userInitiated) {
+            try SubagentFork.session(model: model, file: file, cwd: cwd, sessionsRoot: root, kestrel: .app)
+        }.value
+        var config = NewAgentConfig(spaceID: agent.spaceID, workingDirectory: cwd, model: model,
                                     thinking: run.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? agent.thinkingLevel ?? .medium,
                                     initialPrompt: nil)
         config.initialName = "\(run.role ?? run.label) (fork)"

@@ -26,7 +26,13 @@ final class SidePaneState {
     @ObservationIgnored var openChanged: (() -> Void)?
     /// The thread in the laptop arrangement (DuoLaptop, DuoLaptopOpen): it takes the window, the
     /// transcript above the composer, until Back. Nil otherwise.
-    var arranged: AgentRef?
+    var arranged: AgentRef? {
+        willSet { if newValue != arranged { arrangementWillChange?() } }
+        didSet { if oldValue != nil, arranged == nil { arrangementEnded?() } }
+    }
+    /// Entering or leaving the arrangement rebuilds the thread (`MobileNavigator.keepComposerFocus`).
+    @ObservationIgnored var arrangementWillChange: (() -> Void)?
+    @ObservationIgnored var arrangementEnded: (() -> Void)?
     /// The arrangement shows the thread's terminal above the composer instead of its transcript.
     var arrangedTerminal = false
 
@@ -41,7 +47,9 @@ struct SidePaneDestination: View {
 
     var body: some View {
         switch route {
-        case .files(let ref): ThreadFilesScreen(thread: ref).toolbar(.hidden, for: .tabBar)
+        case .files(let ref):
+            // Where the bars run down the side (iPhone Duo) the tab bar stays on a pushed screen (DuoClosedThreadMenu).
+            VerticalBars { bars in ThreadFilesScreen(thread: ref).toolbar(bars ? .automatic : .hidden, for: .tabBar) }
         case .sideChat(let ref): SideChatPane(thread: ref).navigationTitle("Side chat").navigationBarTitleDisplayMode(.inline)
         }
     }

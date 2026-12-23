@@ -54,6 +54,40 @@ struct HostChildrenTests {
         #expect(runtime.lock.withLock { runtime.pending.isEmpty })
     }
 
+    /// With subagent display off no row says a helper is running: the runtime does. A report-only result then starts no
+    /// turn, and the restart still follows its delivery.
+    @Test func aReplacedKeyWaitsForAHelperNoRowShows() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        var launch = Self.subagents
+        launch.subagentDisplay = false
+        let thread = try await kestrel.startThread(launch: launch)
+        let agentID = thread.agent.id, tabID = thread.agent.tabID, paneID = try #require(thread.agent.paneID)
+        func engine() -> SessionID? { server.state.tabs.first { $0.id == tabID }?.layout.leaf(withID: paneID)?.sessionID }
+        let release = #"n=0; while [ ! -f release ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done"#
+        _ = try await thread.send(Self.call("shepherd_child_start", ["task": Self.call("shell", ["command": release]),
+                                                                     "model": "kestrel:fixture/fixture", "delivery": "report"]),
+                                  from: try await thread.ready())
+        let started = try await thread.settled("the parent's turn over") { $0.messages.contains { $0.role == "toolResult" } }
+        #expect(Self.row(started) == nil)
+        let runtime = try #require(HostChildren.runtime(for: agentID.rawValue))
+        #expect(runtime.lock.withLock { runtime.runs.values.contains { $0.live } })
+
+        let first = engine()
+        await server.kestrelKeyChanged(provider: "fixture")
+        let waiting = try await server.enqueue { server.harnessSwitches[agentID] == nil && server.staleKeyEngines[agentID] != nil }
+        #expect(waiting && engine() == first)
+        #expect(runtime.lock.withLock { runtime.runs.values.contains { $0.live } })
+
+        try Data().write(to: kestrel.project.appendingPathComponent("release"))
+        try await eventually("the engine to start again", timeout: .seconds(60)) { engine() != first }
+        #expect(runtime.lock.withLock { runtime.runs.values.allSatisfy { $0.state == "complete" } })
+        try await eventually("the restart to finish", timeout: .seconds(60)) {
+            try await server.enqueue { server.harnessSwitches[agentID] == nil }
+        }
+    }
+
     @Test func aKestrelThreadsKestrelHelperAsksItsParentAndFinishesWithTheAnswer() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
@@ -151,6 +185,32 @@ struct HostChildrenTests {
         _ = try await thread.send(Self.call("shepherd_workflow", ["workflowScript": "while (true) {}", "async": false]), from: done)
         let stuck = try await thread.settled("the stopped script") { $0.messages.last?.blocks.last?.text.contains("timed out") == true }
         #expect(stuck.messages.last?.blocks.last?.text.contains("Workflow script failed: Script execution timed out after 2000ms") == true)
+    }
+
+    @Test func aCutAnswerAndWorkflowResultSayWhereTheRestIs() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let thread = try await kestrel.startThread(launch: Self.subagents)
+        let ready = try await thread.ready()
+        _ = try await thread.send(Self.call("shepherd_child_start", ["task": "long 20000", "model": "kestrel:fixture/fixture"]), from: ready)
+        // Rows are published up to 0.4 s behind the helper, so its notice can be answered before its row shows.
+        let told = try await thread.settled("the cut answer's notice") {
+            Self.row($0)?.state == "complete" && $0.messages.last?.blocks.last?.text.hasPrefix("read: ") == true
+        }
+        let run = try #require(Self.row(told))
+        let file = try #require(run.sessionFile)
+        let notice = try #require(told.messages.last?.blocks.last?.text)
+        let mark = "[Cut at 16 KiB. The full conversation is in \(file)]"
+        #expect(notice.contains("\(mark)\nSession: \(file)\nAttempt: "), "\(notice)")
+        let runtime = try #require(HostChildren.runtime(for: thread.agent.id.rawValue))
+        let output = try #require(runtime.lock.withLock { runtime.runs[run.runID]?.output })
+        #expect(output.utf8.count <= HostChildren.maxText)
+        #expect(output.hasSuffix("\n\(mark)"))
+
+        _ = try await thread.send(Self.call("shepherd_workflow", ["workflowScript": "return 'x'.repeat(20000);"]), from: told)
+        _ = try await thread.settled("the cut workflow result's notice") {
+            $0.messages.last?.blocks.last?.text.contains("returns the whole output.]") == true
+        }
     }
 
     @Test func theCardsStopAndMessageAHelperOnAKestrelThread() async throws {

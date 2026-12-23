@@ -25,6 +25,8 @@ struct ForgePullRequestContent: View {
     let key: ForgeItemKey
     let layout: ForgeDetailLayout
     let openFile: (String) -> Void
+    /// The iPad head's Back, where the screen needs one of its own.
+    let back: (() -> Void)?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(ThreadStores.self) private var threads
@@ -34,10 +36,11 @@ struct ForgePullRequestContent: View {
     /// The worktree to remove once the merge sheet has gone (Delete Worktree's own confirmation).
     @State private var removing: AgentRef?
 
-    init(key: ForgeItemKey, layout: ForgeDetailLayout, openFile: @escaping (String) -> Void = { _ in }) {
+    init(key: ForgeItemKey, layout: ForgeDetailLayout, openFile: @escaping (String) -> Void = { _ in }, back: (() -> Void)? = nil) {
         self.key = key
         self.layout = layout
         self.openFile = openFile
+        self.back = back
     }
 
     var body: some View {
@@ -50,7 +53,7 @@ struct ForgePullRequestContent: View {
         let sheet = Binding(get: { store.sheet?.key == key ? store.sheet : nil }, set: { if $0 == nil { store.sheet = nil } })
         VStack(spacing: 0) {
             if layout.isPad {
-                ForgePadHead(title: title, subtitle: subtitle, verticalBars: layout.verticalBars) { menu(store, model) }
+                ForgePadHead(title: title, subtitle: subtitle, verticalBars: layout.verticalBars, back: back) { menu(store, model) }
             } else if layout.verticalBars {
                 // The bars run down the side (iPhone Duo closed): a plain centred title (DuoClosedPR).
                 ForgeTitle(title: title, subtitle: subtitle).frame(maxWidth: .infinity).padding(.vertical, SH.Space.s)
@@ -62,7 +65,7 @@ struct ForgePullRequestContent: View {
                         SHTouchSegments("Pull request", selection: tab, options: [
                             .init(value: .summary, title: "Summary"),
                             .init(value: .changes, title: "Changes", note: "\(model.detail.changedFiles)"),
-                            .init(value: .checks, title: "Checks", note: Self.checksNote(model)),
+                            .init(value: .checks, title: "Checks", note: Self.checksNote(model), failed: !model.failing.isEmpty),
                         ])
                         if let failure = store.failure {
                             SHBanner(.failed, title: failure) {

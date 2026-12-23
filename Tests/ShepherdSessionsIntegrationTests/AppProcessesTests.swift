@@ -113,7 +113,18 @@ struct AppProcessesTests {
         apps.start(two, command: "sleep 300 & echo \"child $!\"; wait", directory: dir.path)
         let first = try await child(apps, one), second = try await child(apps, two)
         apps.stopAll(grace: 0.5)
-        #expect(!alive(first) && !alive(second))
+        // A real quit ends this process next, so the queue is held: only what `stopAll` sent may end them.
+        // It returns once SIGKILL is sent, and a killed process is gone a moment later.
+        do {
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            apps.snapshots { _ in release.wait() }
+            try await eventually("both apps' children to end") { !alive(first) && !alive(second) }
+        }
+        // Until its exit is seen, starting an app answers with the one that is ending, not with the refusal.
+        try await eventually("both apps to read as ended") {
+            await apps.snapshots().values.allSatisfy { !$0.status.isLive }
+        }
         apps.start(one, command: "sleep 300", directory: dir.path)
         try await eventually("a start after quitting to be refused") {
             if case .failed? = await snapshot(apps, one)?.status { return true }

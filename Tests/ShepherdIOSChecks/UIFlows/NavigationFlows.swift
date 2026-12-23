@@ -127,6 +127,27 @@ final class NavigationFlows: FlowCase {
         }
     }
 
+    /// Where the sidebar overlays (iPad in portrait), a swipe in from the leading edge shows it, and a swipe left on its card
+    /// or on the scrim puts it away.
+    func testSidebarSwipe() throws {
+        launch("thread", settle: 5)
+        try XCTSkipUnless(environment["FLOW_DEVICE"] == "ipad" && environment["FLOW_ORIENTATION"] == "portrait", "the sidebar sits beside the thread")
+        XCTAssertTrue(has(showSidebar), "the sidebar starts away")
+        let window = app.windows.firstMatch
+        let width = window.frame.width
+        func drag(from: CGFloat, to: CGFloat) {
+            let edge = window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.6))
+            edge.withOffset(CGVector(dx: from, dy: 0)).press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: to, dy: 0)))
+        }
+        step("swipe-open", settle: 1.3, watching: []) { drag(from: 1, to: 320) }
+        XCTAssertTrue(has(hideSidebar), "a swipe from the edge shows the sidebar")
+        step("swipe-close-card", settle: 1.3, watching: []) { drag(from: 260, to: 20) }
+        XCTAssertTrue(has(showSidebar), "a swipe left on the card puts it away")
+        step("swipe-open-again", settle: 1.3, watching: []) { drag(from: 1, to: 320) }
+        step("swipe-close-scrim", settle: 1.3, watching: []) { drag(from: width - 40, to: width - 400) }
+        XCTAssertTrue(has(showSidebar), "a swipe left on the scrim puts it away")
+    }
+
     /// The thread's Changes full screen: the boards draw no sidebar beside it; "‹ Thread" brings the thread back.
     func testFullReview() throws {
         launch("review-full", settle: 6, watching: [])

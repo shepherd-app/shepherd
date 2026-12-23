@@ -233,6 +233,10 @@ private enum OutputPattern {
     static let xctest = regex(#"Executed (\d+) tests?, with (\d+) failures?"#)
     static let passed = regex(#"(\d+) (?:tests? |checks? |specs? |examples?, )?passed"#)
     static let failed = regex(#"(\d+) (?:tests? |checks? |specs? )?(?:failed|failures?)"#)
+    static let cargoSummary = regex(#"^test result:.*$"#)
+    static let testsLine = regex(#"^[ \t]*Tests:?[ \t].*$"#)
+    static let suitesLine = regex(#"^[ \t]*Test (?:Suites:|Files)[ \t].*$"#)
+    static let colorCode = regex("\u{1B}\\[[0-9;]*m")
     static let filesChanged = regex(#"(\d+) files? changed"#)
     static let errorWord = regex(#"(?i)\b(?:error|err|fatal|failed|failure|cannot|can't|couldn't|unable|denied|not found|no such|missing|invalid|unknown|exception|panic)\b"#)
     static let errorPrefix = regex(#"(?i)^(?:npm )?(?:\S+?:\d+(?::\d+)?: )?(?:error|err|fatal(?: error)?|failed|exception|panic)(?:: |:|! | - )\s*"#)
@@ -258,18 +262,51 @@ private func outputTail(_ output: String, limit: Int = 64 * 1024) -> String {
 /// Passed and failed test counts from a runner's output (Swift Testing, XCTest, pytest, jest,
 /// cargo, and "N passed" in general). nil where the output does not say.
 public func nativeTestCounts(_ output: String) -> (passed: Int?, failed: Int?) {
-    let text = outputTail(output)
-    if let run = matches(OutputPattern.swiftTestingRun, in: text).last, let total = Int(run[1]) {
+    var text = outputTail(output)
+    // A runner told to force colour puts its codes at the start of a summary line and between its words.
+    if text.utf8.contains(0x1B) {
+        text = OutputPattern.colorCode.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+    }
+    let executed = matches(OutputPattern.xctest, in: text).last
+    // A package with only XCTest tests still ends on Swift Testing's "0 tests".
+    if let run = matches(OutputPattern.swiftTestingRun, in: text).last, let total = Int(run[1]), total > 0 || executed == nil {
         if run[2] == "passed" { return (total, nil) }
         let failures = matches(OutputPattern.swiftTestingFailure, in: text).count
         return failures > 0 ? (max(0, total - failures), failures) : (nil, nil)
     }
-    if let executed = matches(OutputPattern.xctest, in: text).last, let total = Int(executed[1]), let failures = Int(executed[2]) {
+    if let executed, let total = Int(executed[1]), let failures = Int(executed[2]) {
         return (total - failures, failures > 0 ? failures : nil)
     }
-    let passed = matches(OutputPattern.passed, in: text).first.flatMap { Int($0[1]) }
-    let failed = matches(OutputPattern.failed, in: text).first.flatMap { Int($0[1]) }.flatMap { $0 > 0 ? $0 : nil }
+    // Cargo prints one summary per test binary (the last is often the doc tests' zero).
+    let cargo = summedCounts(matches(OutputPattern.cargoSummary, in: text).map { $0[0] })
+    // Jest and Vitest count files on their own line above the tests; a file that would not load fails only there.
+    var tests = summedCounts(matches(OutputPattern.testsLine, in: text).map { $0[0] })
+    if tests.passed != nil || tests.failed != nil {
+        tests.failed = tests.failed ?? summedCounts(matches(OutputPattern.suitesLine, in: text).map { $0[0] }).failed
+    }
+    // One command can run both: add them, so neither runner's failures go missing.
+    let runners = [cargo, tests]
+    let ranPassed = runners.compactMap { $0.passed }, ranFailed = runners.compactMap { $0.failed }
+    if !ranPassed.isEmpty || !ranFailed.isEmpty {
+        return (ranPassed.isEmpty ? nil : ranPassed.reduce(0, +), ranFailed.isEmpty ? nil : ranFailed.reduce(0, +))
+    }
+    let summary = text.split(whereSeparator: \.isNewline).reversed().lazy.map { summedCounts([String($0)]) }
+        .first { $0.passed != nil || $0.failed != nil }
+    // What the last summary does not say, an earlier line may: a failure above it (Playwright's own line, another run's) still counts.
+    let passed = summary?.passed ?? matches(OutputPattern.passed, in: text).last.flatMap { Int($0[1]) }
+    let failed = summary?.failed ?? matches(OutputPattern.failed, in: text).compactMap { Int($0[1]) }.last(where: { $0 > 0 })
     return (passed, failed)
+}
+
+/// The "N passed" and "N failed" of each summary line, added up. nil where no line says, and for a failure total of zero.
+private func summedCounts(_ lines: [String]) -> (passed: Int?, failed: Int?) {
+    var passed: Int?
+    var failed: Int?
+    for line in lines {
+        if let count = matches(OutputPattern.passed, in: line).first.flatMap({ Int($0[1]) }) { passed = (passed ?? 0) + count }
+        if let count = matches(OutputPattern.failed, in: line).first.flatMap({ Int($0[1]) }) { failed = (failed ?? 0) + count }
+    }
+    return (passed, failed == 0 ? nil : failed)
 }
 
 /// pi's bash tool ends a failed run with "Command exited with code N".

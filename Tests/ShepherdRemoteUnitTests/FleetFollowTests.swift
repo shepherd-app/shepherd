@@ -18,6 +18,13 @@ struct FleetFollowTests {
                          group: ungrouped ? nil : group ?? self.group, ownsToken: own)
     }
 
+    @Test func aMacThePersonNamedKeepsTheNameAndTakesTheRoutes() throws {
+        var here = saved(laptop, "Work", "10.77.10.5")
+        here.named = true
+        let plan = try #require(FleetFollow.plan(source: here.id, members: [member(laptop, "MacBook Pro", "10.77.30.9")], saved: [here]))
+        #expect(plan.update.map(\.name) == ["Work"] && plan.update.first?.routes.map(\.host) == ["10.77.30.9"])
+    }
+
     @Test func aMacThatJoinedTheFleetIsAdded() throws {
         let here = saved(laptop, "MacBook Pro", "10.77.10.5")
         let plan = try #require(FleetFollow.plan(source: here.id, members: [member(laptop, "MacBook Pro", "10.77.10.5"), member(mini, "Mac mini", "10.77.20.10")], saved: [here]))

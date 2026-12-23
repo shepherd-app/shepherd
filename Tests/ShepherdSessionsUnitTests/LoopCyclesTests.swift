@@ -23,6 +23,19 @@ struct LoopCyclesTests {
         LoopCycles.Context(name: "Checkout latency", spec: spec, now: now, openPRs: openPRs)
     }
 
+    /// A build that takes over reads what the one before it held, which may not know of held settles.
+    @Test func aRuntimeFromABuildThatHeldNoSettlesIsRead() throws {
+        var runtime = LoopRuntime()
+        runtime.buildSettled[Self.builder] = 1_000
+        runtime.heldSettles = [Self.suggester]
+        let data = try JSONEncoder().encode(runtime)
+        #expect(try JSONDecoder().decode(LoopRuntime.self, from: data).heldSettles == [Self.suggester])
+        var older = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        older["heldSettles"] = nil
+        let read = try JSONDecoder().decode(LoopRuntime.self, from: JSONSerialization.data(withJSONObject: older))
+        #expect(read.heldSettles.isEmpty && read.buildSettled == [Self.builder: 1_000])
+    }
+
     static let suggestions = [
         LoopSuggestion(id: "x", title: "Cache tax rates per region", evidence: ["trace 42"], impact: "p95 −80 ms", confidence: .high),
         LoopSuggestion(id: "y", title: "Batch inventory lookups", impact: "p95 −30 ms"),
@@ -130,6 +143,20 @@ struct LoopCyclesTests {
         #expect(!effects.contains { if case .startStep = $0 { true } else { false } })
     }
 
+    @Test(arguments: [LoopCycle.PRState.merged, .closed])
+    func aStoppedCyclesPullRequestStillEnds(_ end: LoopCycle.PRState) throws {
+        let cycle = try Self.picking()
+        let (stopped, _) = try Self.run(cycle, [.pick(optionID: "s1-b", text: nil, by: .person),
+                                                .stepStarted(.build, agentID: Self.builder, suggestionID: "s1"),
+                                                .pullRequest(url: Self.pr, state: .open),
+                                                .stop])
+        #expect(stopped.phase == .stopped && stopped.prState == .open)
+        let (ended, effects) = try Self.run(stopped, [.pullRequest(url: Self.pr, state: end)])
+        #expect(ended.phase == .stopped && ended.prState == end)
+        #expect(!effects.contains { if case .startStep = $0 { true } else { false } })
+        #expect(try Self.run(stopped, [.pullRequest(url: Self.pr + "9", state: end)]).0 == stopped)
+    }
+
     @Test func aStepThatSettlesWithoutItsReportFailsAndAsks() throws {
         let (start, _) = LoopCycles.start(number: 3, trigger: nil, now: 900)
         let (cycle, effects) = try Self.run(start, [.stepStarted(.suggest, agentID: Self.suggester, suggestionID: nil), .settled(Self.suggester)])
@@ -158,6 +185,74 @@ struct LoopCyclesTests {
         #expect(cycle.steps.first?.failure?.contains("budget") == true)
         #expect(effects.contains(.stopThread(Self.suggester)))
         #expect(effects.contains { if case .notify(.guardrail, _, _) = $0 { true } else { false } })
+
+        let error = #expect(throws: LoopCycles.Refusal.self, "a retry would fail at once") {
+            try LoopCycles.next(cycle, .retry(.suggest), tight)
+        }
+        #expect(error?.message == "Cycle 3 used its 100K tokens. Raise Tokens a cycle in the loop's limits, then retry.")
+        let raised = try LoopCycles.next(cycle, .retry(.suggest), Self.context(Self.spec(tokens: 200_000)))
+        #expect(raised.1 == [.startStep(.suggest, suggestionID: nil)])
+    }
+
+    @Test func aStepsTimeDoesNotCountItsWaitForAnAnswer() throws {
+        let (start, _) = LoopCycles.start(number: 3, trigger: nil, now: 900)
+        let (working, _) = try Self.run(start, [.stepStarted(.suggest, agentID: Self.suggester, suggestionID: nil)])
+        let (asking, _) = try Self.run(working, [.asks(Self.suggester)])
+        let morning = Self.context(now: 1_000 + 30_000)
+        let (waited, quiet) = try Self.run(asking, [.tick], morning)
+        #expect(waited.steps.first?.state == .needsYou && quiet.isEmpty, "a question waits however long it takes")
+        let (answered, _) = try Self.run(waited, [.works(Self.suggester)], morning)
+        #expect(answered.steps.first?.startedAt == 31_000 && answered.steps.first?.askedAt == nil)
+        #expect(try Self.run(answered, [.tick], Self.context(now: 31_000 + 7_200)).0.steps.first?.state == .running)
+        #expect(try Self.run(answered, [.tick], Self.context(now: 31_000 + 7_201)).0.steps.first?.state == .failed)
+    }
+
+    @Test func aBuildThatSettlesWithItsQuestionGoneTimesOutAgain() throws {
+        let cycle = try Self.picking()
+        let (asking, _) = try Self.run(cycle, [.pick(optionID: "s1-b", text: nil, by: .person),
+                                               .stepStarted(.build, agentID: Self.builder, suggestionID: "s1"),
+                                               .asks(Self.builder)])
+        let (settled, _) = try Self.run(asking, [.settled(Self.builder)], Self.context(now: 31_000))
+        let step = try #require(settled.steps.last)
+        #expect(step.state == .running && step.startedAt == 31_000 && step.askedAt == nil)
+        #expect(try Self.run(settled, [.tick], Self.context(now: 31_000 + 7_201)).0.steps.last?.state == .failed)
+    }
+
+    @Test func aStepsTimeDoesNotCountTheMacsSleep() throws {
+        let (start, _) = LoopCycles.start(number: 3, trigger: nil, now: 900)
+        let (working, _) = try Self.run(start, [.stepStarted(.suggest, agentID: Self.suggester, suggestionID: nil)])
+        let woke = Self.context(now: 1_000 + 10_800)
+        let (kept, effects) = try Self.run(working, [.slept(10_800), .tick], woke)
+        #expect(kept.steps.first?.state == .running && kept.steps.first?.startedAt == 11_800 && effects.isEmpty)
+
+        // Asleep while it waited for an answer: the sleep comes off once.
+        let (asking, _) = try Self.run(working, [.asks(Self.suggester)])
+        let (answered, _) = try Self.run(asking, [.slept(10_800), .works(Self.suggester)], woke)
+        #expect(answered.steps.first?.startedAt == 11_800)
+    }
+
+    @Test func closingASolutionsThreadReopensItsSuggestionAndOffersWhatWasSolved() throws {
+        let (start, _) = LoopCycles.start(number: 3, trigger: nil, now: 900)
+        let other = AgentID(rawValue: "other-solutions-thread")
+        let (solving, _) = try Self.run(start, [.stepStarted(.suggest, agentID: Self.suggester, suggestionID: nil),
+                                                .suggested(Self.suggestions, by: Self.suggester),
+                                                .stepStarted(.solutions, agentID: other, suggestionID: "s1"),
+                                                .stepStarted(.solutions, agentID: Self.solver, suggestionID: "s2"),
+                                                .solved(Self.options, by: Self.solver)], Self.context(Self.spec(explore: .all)))
+        let (cycle, _) = try Self.run(solving, [.gone(other)], Self.context(Self.spec(explore: .all)))
+        #expect(cycle.phase == .picking)
+        #expect(cycle.suggestions.map(\.state) == [.open, .solved])
+
+        let (alone, effects) = try Self.run(start, [.stepStarted(.suggest, agentID: Self.suggester, suggestionID: nil),
+                                                    .suggested(Self.suggestions, by: Self.suggester),
+                                                    .stepStarted(.solutions, agentID: Self.solver, suggestionID: "s1"),
+                                                    .gone(Self.solver)])
+        #expect(alone.phase == .solving && alone.suggestions.map(\.state) == [.open, .open], "nothing to pick yet")
+        #expect(!effects.contains { if case .notify = $0 { true } else { false } })
+
+        // Dismissed after its thread was closed: a retry must not bring it back.
+        let (dismissed, _) = try Self.run(alone, [.dismiss(suggestionID: "s1", reason: nil)])
+        #expect(throws: LoopCycles.Refusal.self) { try LoopCycles.next(dismissed, .retry(.solutions), Self.context()) }
     }
 
     @Test func aRestartInterruptsLiveStepsAndKeepsAPendingPick() throws {

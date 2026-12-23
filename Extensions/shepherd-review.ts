@@ -131,7 +131,7 @@ export default function shepherdReview(pi: ExtensionAPI) {
       "Their line comments and summary arrive later as a regular message when they submit. " +
       "Use cwd to review another repository or worktree without changing the agent's directory. " +
       "Reuses the agent's review and reloads it. " +
-      "Changing cwd discards the previous review comments and summary. Use before finalizing substantial changes.",
+      "Changing cwd discards the previous review, unless it holds unsent comments: then the request is not shown. Use before finalizing substantial changes.",
     promptSnippet: DEFER ? undefined : "Ready a native diff review in Shepherd's Changes tab; pass cwd to target another repository or worktree",
     ...(DEFER ? { exposure: "deferred" as const, namespace: NAMESPACE } : {}),
     parameters: Type.Object({

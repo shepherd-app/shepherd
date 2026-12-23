@@ -7,7 +7,9 @@
   that). Extension-socket and TCP frames are capped at 1 MiB; the app's `host.sock` allows 16 MiB.
 - **Replay** into a fresh surface is a `SessionScreen.snapshot()`: an ANSI reconstruction (up to 2000
   lines of styled scrollback, the alt screen, cursor and modes), not raw bytes. Cosmetic artifacts
-  are acceptable; lost bytes are not. The watermark protocol prevents duplication and loss.
+  are acceptable; lost bytes are not. The watermark protocol prevents duplication and loss. A paired
+  device is replayed the newest 500 lines, and one too slow for a terminal's output skips to the
+  current screen instead of receiving every byte.
 - **Shared skills and subagent profiles live outside the pi home.** Settings ▸ Skills installs into
   `<support>/skills/installed`; disabled and removed skills, git caches and records stay under
   `<support>/skills/`. Profiles live in `<support>/agents`. `PiHome` migrates the old `pi/skills` and

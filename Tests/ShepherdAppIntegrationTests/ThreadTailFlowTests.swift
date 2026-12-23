@@ -860,7 +860,12 @@ struct ThreadTailFlowTests {
             deck.model.liveResizing = false
             deck.layout()
             try await deck.expectTail("the live resize over")
-            #expect(builtRows(in: deck.page) >= full - 2, "the full eager tail is built again")
+            // The tail grows back a few rows an update (`ThreadView.returnEagerTail`), however long each update takes.
+            try await eventuallyOnMain("the full eager tail to be built again") {
+                deck.layout()
+                return builtRows(in: deck.page) >= full - 2
+            }
+            try await deck.expectTail("the full eager tail back")
         }
     }
 

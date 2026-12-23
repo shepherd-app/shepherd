@@ -3,6 +3,30 @@ import Observation
 import ShepherdProtocol
 import ShepherdCore
 
+/// An MCP server being added (`replacing` nil) or edited as `{"mcpServers": …}` JSON. It outlives
+/// the editor's view, which is rebuilt each time the Mac reconnects.
+public struct MCPEditor: Equatable, Sendable {
+    /// The Mac it was opened for, the only one it is saved to.
+    public var hostID: UUID
+    public var replacing: String?
+    /// The text as typed.
+    public var json: String
+    /// The server as the Mac held it when the editor opened.
+    public var opened: String
+
+    public static let template = "{\n  \"mcpServers\": {\n    \"name\": { \"type\": \"http\", \"url\": \"https://\" }\n  }\n}"
+
+    public init(hostID: UUID, replacing: String?, json: String) {
+        self.hostID = hostID
+        self.replacing = replacing
+        self.json = json
+        opened = json
+    }
+
+    /// Its Mac, connected or not.
+    public func host(in hosts: [SettingsHost]) -> SettingsHost? { hosts.first { $0.id == hostID } }
+}
+
 /// Each host's MCP servers, subagent profiles and provider sign-ins as a client's Settings shows
 /// and changes them (`hostInventory.v1` to read, `hostConfig.v1` to change). Every answer lands
 /// in one place, so a page shows the host as it is after the last change. A secret the person
@@ -48,9 +72,15 @@ public final class ClientHostConfig {
     public private(set) var signIns: [UUID: HostSignInProgress] = [:]
     private var loginPage: [UUID: Page] = [:]
     private var harnessLoginProvider: [UUID: String] = [:]
+    /// Polls that got no answer, by sign-in: true when the host was only slow.
+    @ObservationIgnored private var unanswered: [UUID: Bool] = [:]
 
     public func progress(on host: SettingsHost, page: Page) -> HostSignInProgress? {
         loginPage[host.id] == page ? signIns[host.id] : nil
+    }
+    /// The host whose sign-in on `page` is still under way, or says why it failed.
+    public func signingHost(in hosts: [SettingsHost], page: Page) -> SettingsHost? {
+        hosts.first { host in progress(on: host, page: page).map { $0.phase != .done } == true }
     }
     /// What failed last, per host and page, in words.
     public private(set) var problems: [UUID: String] = [:]
@@ -153,6 +183,35 @@ public final class ClientHostConfig {
         return nil
     }
 
+    public enum MCPSave: Equatable, Sendable {
+        case saved, failed
+        /// The server changed on the Mac since the editor opened: nothing was saved. Saving again
+        /// with this as `opened` replaces it.
+        case changed(String)
+    }
+
+    /// Saves an editor's server. The host takes a whole entry, so an edit reads the server again
+    /// first and doesn't silently undo a change made elsewhere.
+    public func save(_ editor: MCPEditor, secrets: [String: String], on host: SettingsHost) async -> MCPSave {
+        if let name = editor.replacing {
+            guard case .mcpEntry(let current)? = await perform(.mcpEntry(name: name), on: host) else { return .failed }
+            if current != editor.opened {
+                problems[host.id] = "\(name) changed on \(host.name). Save again to replace it with what you typed."
+                return .changed(current)
+            }
+        }
+        let request = RemoteHostConfigRequest.mcpSave(json: editor.json, secrets: secrets, replacing: editor.replacing)
+        return await perform(request, on: host) == nil ? .failed : .saved
+    }
+
+    /// What a profile's editor holds after reading the file again (the Mac reconnected): a draft the
+    /// person changed stays, with the version it started from, so it isn't saved over a newer file.
+    public static func reread(_ read: HostSubagentProfileText, loaded: HostSubagentProfileText?,
+                              draft: String) -> (loaded: HostSubagentProfileText, draft: String) {
+        guard let loaded, draft != loaded.text, draft != read.text else { return (read, read.text) }
+        return (loaded, draft)
+    }
+
     /// Sends one change and keeps what the host answers. Returns the answer, nil when it failed
     /// (the reason is in `problems`) or the host can't take it.
     @discardableResult
@@ -206,6 +265,18 @@ public final class ClientHostConfig {
             return result
         } catch {
             guard !forgotten.contains(host.id) else { return nil }
+            // A poll the host never answered says nothing about the sign-in; only its refusal ends it.
+            if case .signIn(let id, .poll) = request {
+                switch error as? RemoteHostClientError {
+                case .rejected?: break
+                case .timeout?:
+                    unanswered[id] = true
+                    return nil
+                default:
+                    unanswered[id] = false
+                    return nil
+                }
+            }
             problems[host.id] = settingsProblem(error)
             return nil
         }
@@ -221,18 +292,22 @@ public final class ClientHostConfig {
     }
 
     /// Asks about the host's sign-in until it ends (or `pollLimit` asks), then reads the page it
-    /// changes again. Cancelled with the task that runs it.
+    /// changes again. Cancelled with the task that runs it. A lost connection leaves the sign-in as it
+    /// was, to be followed again with the host's new connection.
     public func follow(signInOn host: SettingsHost, page: Page) async {
         // Leave time to cancel Claude before the host expires the challenge at 330s.
         let limit = page == .claude ? 180 : Self.pollLimit
         for _ in 0..<limit {
             guard let progress = progress(on: host, page: page), progress.phase == .starting || progress.phase == .waiting else { break }
             try? await Task.sleep(for: pollInterval)
-            guard !Task.isCancelled, signIns[host.id]?.id == progress.id else { return }
-            guard await perform(.signIn(id: progress.id, action: .poll), on: host) != nil else {
-                if signIns[host.id]?.id == progress.id { signIns[host.id] = nil }
+            guard !Task.isCancelled, signIns[host.id]?.id == progress.id, canEdit(host) else { return }
+            guard await perform(.signIn(id: progress.id, action: .poll), on: host) == nil else { continue }
+            if let slow = unanswered.removeValue(forKey: progress.id) {
+                if slow { continue }
                 return
             }
+            if signIns[host.id]?.id == progress.id { signIns[host.id] = nil }
+            return
         }
         if page == .muse || page == .claude, let current = progress(on: host, page: page), current.phase == .starting || current.phase == .waiting {
             // The device approval expired before the host reported a result. Release its

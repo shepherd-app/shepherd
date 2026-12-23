@@ -31,7 +31,8 @@ async function servicesFor(sdk, ai, args, context, manager, activeSession) {
   const modelRuntime = await createModelRuntime(sdk, { agentDir, compat: ai });
   const requested = args.extensions ?? [];
   const { builtInExtensions } = await import(pathToFileURL(join(process.env.PI_PACKAGE_DIR, 'dist/extensions/index.js')).href);
-  const factories = builtInExtensions.map(input => input.name === 'mcp' ? { ...input, factory: mcpExtension() } : input);
+  const mcpSDK = await import(pathToFileURL(join(process.env.PI_PACKAGE_DIR, 'node_modules/@earendil-works/pi-mcp/dist/index.js')).href);
+  const factories = builtInExtensions.map(input => input.name === 'mcp' ? { ...input, factory: mcpExtension({ sdk: mcpSDK }) } : input);
   // These helpers aren't exported by Pi's extension API. Share the SDK's own
   // functions after extension registration, never the prompt or its arguments.
   const { loadPromptTemplates, expandPromptTemplate } = await import(pathToFileURL(join(process.env.PI_PACKAGE_DIR, 'dist/core/prompt-templates.js')).href);

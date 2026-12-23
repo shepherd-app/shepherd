@@ -415,9 +415,9 @@ final class DesignLiveBoard {
     }
 
     /// Takes the host's new copy of the board in place (no reload, no blank frame).
-    func reload() async {
+    func reload(props: String) async {
         guard let view, booted, let text = try? await source.source(path) else { return }
-        if (try? await view.replaceSource(text)) != nil { drawn += 1 }
+        if (try? await view.replaceSource(text, props: props)) != nil { drawn += 1 }
     }
 
     func zoom(_ zoom: CGFloat) {

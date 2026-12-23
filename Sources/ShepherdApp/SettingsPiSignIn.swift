@@ -65,7 +65,10 @@ struct PiSignInSettings<SubscriptionsFooter: View>: View {
                 auth.focus = nil
             }
         }
-        .task { await yourPi.refresh() }
+        .task {
+            await auth.forgetReplacedCredentials()
+            await yourPi.refresh()
+        }
         .task(id: yourPi.survey?.extensions) {
             await auth.refreshProviders()
             await auth.refreshAccounts()

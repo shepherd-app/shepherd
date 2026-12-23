@@ -6,6 +6,29 @@ public enum HookTester {
     /// Per-stream cap on what a hook's output keeps.
     public static let outputCap = 64 << 10
 
+    /// What a run's stdout is read as: a JSON answer whole, since cut short it says nothing; anything else cut at `outputCap`.
+    static func answer(_ output: Data, exit: Int32) -> String {
+        if exit == 0 {
+            let whole = String(decoding: output, as: UTF8.self)
+            if whole.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") { return whole }
+        }
+        return String(decoding: output.prefix(outputCap), as: UTF8.self)
+    }
+
+    /// `text` cut at `outputCap` bytes, never inside a character.
+    static func cut(_ text: String) -> String { HostChildren.clip(text, outputCap) }
+
+    /// A test's result goes to another device in one frame, so the outcome's text is cut like the streams.
+    private static func cut(_ outcome: HookOutcome) -> HookOutcome {
+        switch outcome {
+        case .blocked(let reason): .blocked(reason: cut(reason))
+        case .ask(let reason): .ask(reason: cut(reason))
+        case .context(let text): .context(cut(text))
+        case .failed(let why): .failed(cut(why))
+        case .allowed, .timedOut: outcome
+        }
+    }
+
     /// A sample of what `event` sends on stdin, with Claude Code's field names. Tool events pick
     /// the first agent tool `matcher` matches (a file tool when `file` is given) and send `file`
     /// as its path.
@@ -83,9 +106,10 @@ public enum HookTester {
                                                 environment: environment, input: Data(input.canonical.utf8),
                                                 timeout: limit, outputLimit: 4 << 20)
             let stdout = String(decoding: result.output.prefix(outputCap), as: UTF8.self)
+            let read = answer(result.output, exit: result.status)
             let stderr = String(decoding: result.errors.prefix(outputCap), as: UTF8.self)
             return HookTestResult(exit: result.status, stdout: stdout, stderr: stderr, milliseconds: elapsed(),
-                                  outcome: HookOutcome.interpret(event: event.rawValue, exit: result.status, stdout: stdout, stderr: stderr),
+                                  outcome: cut(HookOutcome.interpret(event: event.rawValue, exit: result.status, stdout: read, stderr: stderr)),
                                   stdoutCut: result.output.count > outputCap, stderrCut: result.errors.count > outputCap)
         } catch BoundedCommand.Failure.timedOut {
             return HookTestResult(exit: nil, stdout: "", stderr: "", milliseconds: elapsed(), outcome: .timedOut)

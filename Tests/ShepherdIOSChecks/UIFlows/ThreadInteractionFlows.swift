@@ -111,7 +111,25 @@ final class ThreadInteractionFlows: FlowCase {
         step("reply-streams", settle: 9, watching: [title, composer, sent]) {}
     }
 
-    /// Return on the hardware keyboard sends as the Send button does; the composer shrinks back as the field empties.
+    /// ⇧↩ on a hardware keyboard adds a line and sends nothing; ↩ sends as the Send button does.
+    func testHardwareReturnSends() {
+        launch("flow-send", settle: 6)
+        let sent = anyElement("sent-message", beginning: "first line")
+        step("focus", watching: [title, composer, send]) { focusComposer() }
+        // The first hardware key only sends the simulator's on-screen keyboard away (testFindInThread).
+        step("hardware-keyboard", watching: [title, composer]) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("type", settle: 1.5, watching: [title, composer]) { type("first line") }
+        step("shift-return", settle: 1.5, watching: [title, composer]) {
+            app.typeKey("\n", modifierFlags: .shift)
+            app.typeText("second")
+        }
+        XCTAssertEqual(composer.find(app).value as? String, "first line\nsecond", "⇧↩ adds a line")
+        step("return", settle: 3, watching: [title, composer, send, sent]) { app.typeKey("\n", modifierFlags: []) }
+        XCTAssertTrue(sent.find(app).waitForExistence(timeout: 5), "↩ sends")
+        XCTAssertNotEqual(composer.find(app).value as? String, "first line\nsecond", "the draft went")
+    }
+
+    /// The composer grows with a long message and shrinks back as the field empties.
     func testComposerGrowAndShrink() {
         launch("flow-send", settle: 6)
         step("focus", watching: [title, composer, send]) { focusComposer() }
@@ -222,6 +240,22 @@ final class ThreadInteractionFlows: FlowCase {
         step("commands-clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3)) }
         step("skills-open", settle: 1.5, watching: watched) { type("$de") }
         step("skills-clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3)) }
+    }
+
+    /// ↩ and Tab on a hardware keyboard pick the open list's first match and send nothing. (Esc can't be delivered here:
+    /// see testFindInThread; `SHComposerKey`'s unit tests cover it.)
+    func testKeyboardPicksFromList() {
+        launch("flow-send", settle: 6)
+        let watched = [title, composer, send]
+        step("focus", watching: watched) { focusComposer() }
+        step("hardware-keyboard", watching: watched) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("type-command", settle: 1.5, watching: watched) { type("/re") }
+        step("return-picks", settle: 1.5, watching: watched) { app.typeKey("\n", modifierFlags: []) }
+        XCTAssertEqual(composer.find(app).value as? String, "/review ", "↩ picks the first command")
+        step("clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8)) }
+        step("type-again", settle: 1.5, watching: watched) { type("/comp") }
+        step("tab-picks", settle: 1.5, watching: watched) { app.typeKey(XCUIKeyboardKey.tab, modifierFlags: []) }
+        XCTAssertEqual(composer.find(app).value as? String, "/compact ", "Tab picks the first command")
     }
 
     // MARK: Images

@@ -111,6 +111,15 @@ struct HarnessHistoryTests {
         #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "s1", cwd: cwd, sessionsRoot: root, model: nil) == 0)
         #expect(try Data(contentsOf: file).split(separator: 10).count == entries.count)
 
+        // The thread's level comes last, after its model, and is no message.
+        #expect(try HarnessHistory.appendToPi(transcript: transcript, sessionID: "s1", cwd: cwd, sessionsRoot: root,
+                                              model: "anthropic/claude", thinking: .high) == 0)
+        let latest = try (try Data(contentsOf: file)).split(separator: 10).suffix(2)
+            .map { try #require(try JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        #expect(latest.map { $0["type"] as? String } == ["model_change", "thinking_level_change"])
+        #expect(latest.last?["thinkingLevel"] as? String == "high")
+        #expect(latest.last?["parentId"] as? String == latest.first?["id"] as? String)
+
         // pi reads it back as its context: the summary, what it kept, and nothing before.
         let seed = try #require(HarnessHistory.seed(piSession: try Data(contentsOf: file)))
         let context = try #require((try JSONSerialization.jsonObject(with: seed) as? [String: Any])?["context"] as? [[String: Any]])
@@ -150,6 +159,18 @@ struct HarnessHistoryTests {
         let file = try #require(PiSessionFile.file(sessionID: "s2", cwd: cwd, sessionsRoot: root))
         #expect(!String(decoding: try Data(contentsOf: file), as: UTF8.self).contains(HarnessHistory.noteType))
         #expect(HarnessHistory.seed(transcript: transcript).map { String(decoding: $0, as: UTF8.self).contains(HarnessHistory.noteType) } == false)
+    }
+
+    /// A level the new model's list leaves out is moved to one it takes; a model the list says nothing of keeps it.
+    @Test func aMovedThreadsLevelIsOneItsNewModelTakes() {
+        let listing = ModelListing(models: ["acme/large", "acme/small"], defaultModel: nil, thinkingLevels: ["acme/large": ["off", "high"]])
+        #expect(SessionServer.handOffLevel(.medium, model: "acme/large", listing: listing) == .high)
+        #expect(SessionServer.handOffLevel(.max, model: "acme/large", listing: listing) == .high)
+        #expect(SessionServer.handOffLevel(.medium, model: "acme/small", listing: listing) == .medium)
+        // Claude Code takes Off on every model with effort levels.
+        let claude = ClaudeHarness.listing([.init(id: "opus", effortLevels: ["low", "high"])])
+        #expect(SessionServer.handOffLevel(.off, model: "anthropic/opus", listing: claude) == .off)
+        #expect(SessionServer.handOffLevel(.medium, model: "anthropic/opus", listing: claude) == .high)
     }
 
     @Test func aSwitchIsAQuietLineWhereItHappenedThatOutlivesTheThread() throws {

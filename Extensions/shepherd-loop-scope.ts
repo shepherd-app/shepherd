@@ -101,7 +101,9 @@ export default function (pi) {
       return { block: true, reason: `${name} isn't one of this loop's MCP servers (${named}), so this step can't use it.` };
     }
     if (writesHere) return undefined;
-    const write = writeTools.length ? writeTools.some((pattern) => pattern.test(name)) : tool?.annotations?.readOnlyHint !== true;
+    // A long tool name is shortened for the model; the patterns name it whole.
+    const full = tool?.annotations?.shepherdFullName ?? name;
+    const write = writeTools.length ? writeTools.some((pattern) => pattern.test(full)) : tool?.annotations?.readOnlyHint !== true;
     if (!write) return undefined;
     const where = writeSteps.length ? writeSteps.join(" and ") : "no step";
     return { block: true, reason: `${name} changes things outside Shepherd, and this loop runs its write tools only in ${where} ` +

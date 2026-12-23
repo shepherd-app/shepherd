@@ -140,7 +140,10 @@ final class MobileDesigns {
                 connections[id] = connection
                 setServing(id, input.serves)
                 changed = true
-                if input.serves { Task { await list(id) } }
+                if input.serves {
+                    Task { await list(id) }
+                    reread(id)
+                }
             }
             if signatures[id] != input.signature {
                 signatures[id] = input.signature
@@ -149,6 +152,14 @@ final class MobileDesigns {
             }
         }
         if changed { derive() }
+    }
+
+    /// A new connection: what the host pushed while this phone was away is lost, so the screens
+    /// watching its designs read them again, as after a push.
+    private func reread(_ host: UUID) {
+        for ref in watchers.keys where ref.host == host {
+            for observer in observers.values { observer(ref, true, true) }
+        }
     }
 
     private func setServing(_ id: UUID, _ serves: Bool) {
@@ -266,12 +277,14 @@ final class MobileDesigns {
 
     // MARK: Changing
 
-    /// Pins a comment on the host, as its own canvas does; answers it as kept.
-    func addComment(_ ref: HostDesignRef, draft: DesignCommentDraft) async throws -> DesignComment {
+    /// Pins a comment on the host, as its own canvas does; answers it as kept, and why it didn't
+    /// reach the design agent when it didn't.
+    func addComment(_ ref: HostDesignRef, draft: DesignCommentDraft) async throws -> (comment: DesignComment, undelivered: String?) {
         try await writeComment(ref) { .addComment(designID: ref.design, draft: draft, baseRevision: $0) }
     }
 
-    func writeComment(_ ref: HostDesignRef, request: (UInt64?) -> RemoteDesignRequest) async throws -> DesignComment {
+    func writeComment(_ ref: HostDesignRef, request: (UInt64?) -> RemoteDesignRequest) async throws
+        -> (comment: DesignComment, undelivered: String?) {
         guard let library = library(ref.host) else { throw MobileDesignsError.offline }
         let base = comments[ref]?.revision
         let result: RemoteDesignResult
@@ -284,8 +297,7 @@ final class MobileDesigns {
         }
         guard case .comment(let comment, let undelivered) = result else { throw MobileDesignsError.unexpected }
         await loadComments(ref)
-        if let undelivered { throw MobileDesignsError.undelivered(undelivered) }
-        return comment
+        return (comment, undelivered)
     }
 
     /// Makes a design on `host` as its New design does; answers the design.
@@ -642,14 +654,11 @@ final class MobileDesigns {
 enum MobileDesignsError: Error, CustomStringConvertible {
     case offline
     case unexpected
-    /// Kept on the host, but it didn't reach the design agent.
-    case undelivered(String)
 
     var description: String {
         switch self {
         case .offline: "The host isn't serving designs right now."
         case .unexpected: "The host answered something unexpected."
-        case .undelivered(let why): "The comment is kept, but it didn't reach the design agent: \(why)"
         }
     }
 

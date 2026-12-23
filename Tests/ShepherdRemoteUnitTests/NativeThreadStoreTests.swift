@@ -1377,6 +1377,18 @@ struct NativeThreadStoreTests {
         #expect(model == "p/other" && level == "high")
     }
 
+    /// A move to another harness waits for the turn, or for helpers, while the host still names the old model:
+    /// picking that model again has to reach it.
+    @Test(arguments: [true, false])
+    func theCurrentModelIsSentWhileAMoveCouldBeWaiting(_ turn: Bool) async {
+        let (store, host, task) = await started(F.snapshot(running: turn, model: "p/current", subagents: turn ? nil : [F.run("helper")]))
+        defer { task.cancel() }
+        host.acceptAll()
+        await store.setModel("p/current")
+        guard host.actions.count == 1, case .setModel(_, _, _, let model) = host.actions[0] else { Issue.record("\(host.actions)"); return }
+        #expect(model == "p/current")
+    }
+
     /// A poll already on its way must not undo a pick. Only the host's answer (including its
     /// clamped level or refusal) settles it. Other composer controls need no guessed values.
     @Test(arguments: ["setModel", "setThinking", "setServiceTier"])
@@ -3168,6 +3180,37 @@ struct NativeThreadStoreTests {
 
         #expect(!sent && store.draft.isEmpty && store.submissions.isEmpty, "known acceptance must not offer an accidental resend")
         #expect(store.notice == "The session changed while the action was pending. Check the thread before trying again.")
+    }
+
+    /// Moving a thread to another harness changes its generation, and a pull can show that before the host answers the
+    /// pick: the answer is what the person hears, a success or the reason the move failed.
+    @Test(arguments: [nil, "Couldn't switch this thread to Kestrel: it did not start in time."] as [String?])
+    func aPickThatMovedTheThreadHearsTheHostsAnswer(_ failure: String?) async {
+        let host = FakeHost(F.snapshot(actions: ["setModel"], model: "p/current"))
+        host.action = { request in
+            guard case .setModel(_, _, let id, _) = request else { return .failure(code: "x", message: "unexpected") }
+            if let failure { return .failure(code: "harness_failed", message: failure) }
+            return .accepted(operationID: id)
+        }
+        let store = manualStore()
+        let gate = Gate()
+        let task = Task {
+            await store.run { request in
+                let result = Result { try host.handle(request) }
+                if case .setModel = request { await gate.hold() }
+                return try result.get()
+            }
+        }
+        defer { task.cancel() }
+        await until { store.ready }
+        let pick = Task { await store.setModel("kestrel:p/new") }
+        await until { gate.held }
+        host.snapshot = F.snapshot(generation: "g2", actions: ["setModel"], model: "p/new")
+        await store.refresh()
+        gate.release()
+        await pick.value
+
+        #expect(store.notice == failure)
     }
 }
 

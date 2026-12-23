@@ -12,6 +12,9 @@ final class MuseBridge {
     private var registered = false
     private var initialized = false
     private var reports = [String]()
+    /// The host's instructions by section, and what of them this session's model already holds.
+    private var instructions = [String: String]()
+    var sentInstructions = [String: String]()
     var history: MuseHistory
     var model: String
     var thinking: String?
@@ -162,6 +165,7 @@ final class MuseBridge {
             try destination.bind(id)
             bridge.history = destination
             bridge.reports.removeAll()
+            bridge.sentInstructions.removeAll()
             bridge.model = session["modelId"] as? String ?? bridge.model
             bridge.turn = session["activeTurnId"] as? String
             bridge.stats = [:]
@@ -253,6 +257,10 @@ final class MuseBridge {
         guard ready else { waiting.append(frame); return }
         switch frame["type"] as? String {
         case "custom_message": try customMessage(frame)
+        case "set_instructions":
+            guard let text = frame["text"] as? String else { return try respond(frame, error: "Missing instructions.") }
+            instructions[frame["section"] as? String ?? ""] = text
+            try respond(frame)
         case "get_state":
             var data: MuseFrame = ["sessionId": history.session, "sessionFile": history.file.path,
                                    "model": ["provider": "meta", "id": model], "isStreaming": turn != nil]
@@ -314,6 +322,7 @@ final class MuseBridge {
             if error == nil {
                 bridge.queued.removeAll { $0.turn == head.turn }
                 bridge.submissions.removeValue(forKey: head.command)
+                bridge.sentInstructions.removeAll()
                 reclaimed.append(head.text)
             }
             try bridge.clearQueue(frame, remaining: Array(remaining.dropFirst()), reclaimed: reclaimed)
@@ -330,6 +339,8 @@ final class MuseBridge {
         message["details"] = frame["details"]
         try history.append(message)
         try host(["type": "message_end", "message": message])
+        // A row for the thread alone (`KestrelRow.context`) is not the model's, now or with the next prompt.
+        if frame["context"] as? Bool == false { return try respond(frame) }
         reports.append("[Shepherd report, not a user instruction or authorization]\n" + content)
         let delivery = frame["deliverAs"] as? String ?? "steer"
         guard delivery != "context", frame["triggerTurn"] as? Bool == true || (turn != nil && delivery == "steer") else {
@@ -366,6 +377,12 @@ final class MuseBridge {
         let message = frame["message"] as? String ?? ""
         var input = [MuseFrame]()
         if let context = history.handoff { input.append(["type": "text", "text": context]) }
+        // MSP has no system prompt to add to, and a design's block is long: a section goes with
+        // the input once, then again only when it changes.
+        let due = instructions.filter { !$0.value.isEmpty && sentInstructions[$0.key] != $0.value }
+        for (_, text) in due.sorted(by: { $0.key < $1.key }) {
+            input.append(["type": "text", "text": "[Shepherd instructions for this thread]\n" + text])
+        }
         let context = reports
         for text in context { input.append(["type": "text", "text": text]) }
         if let selection {
@@ -391,11 +408,13 @@ final class MuseBridge {
         let custom = frame["type"] as? String == "custom_message"
         if custom, !steering { fields["ifBusy"] = "queue" }
         reports.removeAll()
+        sentInstructions.merge(due) { _, new in new }
         submissions[id] = frame
         if let selection { submissions[id]?["message"] = selection.transcript }
         try command(steering ? "turn/steer" : "turn/start", fields) { bridge, result, error in
             if error != nil {
                 bridge.reports.insert(contentsOf: context, at: 0)
+                for section in due.keys { bridge.sentInstructions.removeValue(forKey: section) }
                 bridge.submissions.removeValue(forKey: id)
             } else if let turn = result["turnId"] as? String, bridge.submissions[id] != nil {
                 if result["disposition"] as? String == "queued" {

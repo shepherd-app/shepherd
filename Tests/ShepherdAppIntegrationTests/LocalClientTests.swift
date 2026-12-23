@@ -66,7 +66,7 @@ struct LocalClientTests {
         host.server.hostBuild = "724"
         let asked = Locked(false)
         host.server.onDrainRequest = { asked.withValue { $0 = true } }
-        // Hello still fits but stateFetch drops the connection on the host's frame cap.
+        // Hello still fits but stateFetch is refused: the workspace is over the host's frame cap.
         var space = Fixture.space("acme-web", path: host.dir.path)
         space.name = String(repeating: "x", count: NDJSON.localMaxPayloadBytes)
         try await host.server.putState(ShepherdState(spaces: [space]))
@@ -79,6 +79,26 @@ struct LocalClientTests {
         defer { hosts.removeHost(id: connection.id) }
         try await eventuallyOnMain("the workspace fetch to fail") { connection.phase.failure != nil }
         #expect(asked.current, "the older host was asked to drain before the workspace fetch")
+    }
+
+    @Test func retryingAHostWhoseWorkspaceIsTooLargeKeepsSayingSo() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        var space = Fixture.space("acme-web", path: host.dir.path)
+        space.name = String(repeating: "x", count: NDJSON.localMaxPayloadBytes)
+        try await host.server.putState(ShepherdState(spaces: [space]))
+        let socket = host.dir.appendingPathComponent("h.sock").path
+        try host.server.startLocalListener(path: socket, tokenURL: host.dir.appendingPathComponent("remote-token"))
+
+        let hosts = RemoteHostStore(defaults: ScratchDefaults())
+        let connection = hosts.addLocalHost(name: "This Mac", socket: socket)
+        defer { hosts.removeHost(id: connection.id) }
+        try await eventuallyOnMain("the workspace to be refused") { connection.phase.failure?.kind == .workspaceTooLarge }
+        var phases: [RemoteHostStore.Phase.Kind] = []
+        hosts.onProjectionChanged = { phases.append(connection.phase.kind) }
+        await hosts.retryNow(id: connection.id)
+        #expect(!phases.contains(.connecting))
+        #expect(connection.phase.failure?.kind == .workspaceTooLarge)
     }
 
     @Test func theAppDrawsTheHostsBoardsAndWithNoAppTheHostSaysShepherdIsNotOpen() async throws {

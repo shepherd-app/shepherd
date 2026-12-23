@@ -23,6 +23,15 @@ struct NewThreadSlashCommandsTests {
         #expect(filtered.map(\.name) == ["review"])
     }
 
+    @MainActor @Test func aMuseModelIsNotOfferedGoal() {
+        let draft = NewThreadState()
+        draft.setModel("muse:meta/spark")
+        #expect(!draft.offersGoals(true))
+        draft.setModel("anthropic/claude-sonnet-4-5")
+        #expect(draft.offersGoals(true))
+        #expect(!draft.offersGoals(false))
+    }
+
     @Test func anotherHostOrNoPlaceListsNothingFromThisMac() {
         let remote = NewThreadPlace(host: UUID(), space: SpaceID())
         #expect(NewThreadState.slashCommands(catalog: Self.catalog, hidden: [], skills: true, goals: true, place: remote).isEmpty)

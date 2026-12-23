@@ -493,7 +493,7 @@ final class NewDesignState {
     /// What the line under the card says: a failed start, an upload under way, or an image left out.
     var notice: String? {
         if let uploading { return "Sending the project to the host… \(Int(uploading * 100))%" }
-        return error ?? attachments.error ?? NewThreadPlaces.imagesRefusal(attachments.images, host: nil)
+        return error ?? attachments.error ?? NewThreadPlaces.designImagesRefusal(attachments.images)
     }
 
     /// Import a project with a host chosen: a Claude Design ZIP, uploaded and imported there
@@ -529,7 +529,7 @@ final class NewDesignState {
             if !attachments.images.isEmpty { return "Images go only to a design made on This Mac for now." }
             if RemoteDesignCreate.brief(brief) == nil { return "A brief is at most \(RemoteDesignCreate.maxBriefBytes / 1024) KB." }
         }
-        return NewThreadPlaces.imagesRefusal(attachments.images, host: nil)
+        return NewThreadPlaces.designImagesRefusal(attachments.images)
     }
 
     /// Send: makes the design, starts its agent with the brief, and opens the canvas. The draft

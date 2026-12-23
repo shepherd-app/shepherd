@@ -62,13 +62,26 @@ final class PadDesignMarkup {
 
     func beginReading() { reading = true }
 
-    /// Done went through: the ink joins what was sent.
-    func finishReading(sent: Bool) {
+    /// The read is over. `captured` is the ink that reached the agent (nil: none did): it joins what
+    /// was sent, and whatever was drawn while it was read stays new.
+    func finishReading(sent captured: PKDrawing?) {
         reading = false
-        guard sent else { return }
-        self.sent.append(draft)
-        draft = PKDrawing()
+        guard let captured else { return }
+        sent.append(captured)
+        // By when each was drawn: the ink view's round trip through the screen moves a stroke's transform.
+        let taken = Set(captured.strokes.map(StrokeID.init))
+        draft = PKDrawing(strokes: draft.strokes.filter { !taken.contains(StrokeID($0)) })
         revision &+= 1
+    }
+
+    private struct StrokeID: Hashable {
+        let drawn: Date
+        let seed: UInt32
+
+        init(_ stroke: PKStroke) {
+            drawn = stroke.path.creationDate
+            seed = stroke.randomSeed
+        }
     }
 
     /// The proposals were applied or kept: the ink has served.
@@ -460,7 +473,7 @@ extension PadDesignCanvas {
         return Task {
             guard let record = await PadDesignMarkupReader.read(drawing, boards: boards, host: host,
                                                                 source: { try await source.source($0) }) else {
-                markup.finishReading(sent: false)
+                markup.finishReading(sent: nil)
                 problem = "Nothing in the markup is on a board. Draw on a board, then press Done."
                 return
             }
@@ -469,14 +482,14 @@ extension PadDesignCanvas {
                     throw Self.unexpected
                 }
                 if let undelivered {
-                    markup.finishReading(sent: false)
+                    markup.finishReading(sent: nil)
                     problem = "The markup didn't reach the design agent: \(undelivered)"
                 } else {
-                    markup.finishReading(sent: true)
+                    markup.finishReading(sent: drawing)
                     paneTab = .chat
                 }
             } catch {
-                markup.finishReading(sent: false)
+                markup.finishReading(sent: nil)
                 problem = "Couldn't send the markup: \(Self.message(error))"
             }
         }

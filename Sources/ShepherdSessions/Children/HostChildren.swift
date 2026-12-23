@@ -31,6 +31,8 @@ final class HostChildren: @unchecked Sendable {
         var launcher: ChildLauncher
         /// Tests shorten it, as they do a thread's stall bound.
         var stallBound: TimeInterval = HostChildren.stallBound
+        /// What a helper's silence is measured on, in milliseconds: time awake, so a sleeping Mac is not a silent model.
+        var awakeClock: () -> Double = HostChildren.awake
         /// `SHEPHERD_OWNED_THREAD` of the parent, for its helpers' process ownership.
         var ownedThread: String?
         /// What runs a workflow's script (`WorkflowWorker`): this host's Kestrel command with the worker's argument.
@@ -128,6 +130,7 @@ final class HostChildren: @unchecked Sendable {
     static let askRule = "You never talk to the user: nothing you write reaches them. When you are blocked on a question, or on a decision that is not yours to make, ask your parent, never the user: call shepherd_parent_message with needsReply: true and your question (options: when it has a few possible answers), then finish your turn. Your parent answers it, or asks the user and passes the answer down, and your work continues with the answer. A question inside your final answer is read as a result, not as a question. Don't guess when the answer matters, and don't ask what you can find out yourself."
     static let paceRule = "Work in few round trips: put independent reads, searches and commands in one message so they run together, and don't read a file again unless it changed."
     static let waitRule = "Your parent's messages reach you only between tool calls, so keep each call short: never wait with sleep. Run a long job in the background with its output in a file, then call wait."
+    static let askedJobsNote = "Background jobs you started before asking were stopped when that turn ended; start again any you still need."
     static let uiRefusal = "A child never reaches the user: ask your parent with shepherd_parent_message (needsReply: true) and finish your turn."
     static let parentQuestionGuide = "Each child above that needs a reply asked you, its parent, a question it cannot settle itself. It never reaches the user, so it is waiting on you.\n"
         + "- Answer it yourself if you can, from what you know, the files or your tools: call shepherd_child_resume with the child's id, your answer as message and its questionID (shepherd_child_message takes the same arguments).\n"
@@ -140,6 +143,17 @@ final class HostChildren: @unchecked Sendable {
         var bytes = Array(value.utf8.prefix(limit))
         while !bytes.isEmpty, String(bytes: bytes, encoding: .utf8) == nil { bytes.removeLast() }
         return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// A cut that says so and where the rest is. The marker fits inside the limit, so a later clip keeps it.
+    static func clipMarked(_ text: String, rest: String) -> String {
+        guard text.utf8.count > maxText else { return text }
+        let mark = "\n[Cut at \(maxText / 1024) KiB. \(rest)]"
+        return clip(text, maxText - mark.utf8.count) + mark
+    }
+
+    static func clipAnswer(_ text: String, _ run: Run) -> String {
+        clipMarked(text, rest: "The full conversation is in \(run.sessionFile)")
     }
 
     static func shortReason(_ value: Any?) -> String? {
@@ -199,6 +213,9 @@ final class HostChildren: @unchecked Sendable {
     }
 
     static func now() -> Double { (Date().timeIntervalSince1970 * 1000).rounded(.down) }
+
+    /// Milliseconds awake since boot: `DispatchTime` stops while the Mac sleeps.
+    static func awake() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
 
     static func json(_ value: Any) -> String {
         guard JSONSerialization.isValidJSONObject([value]),
@@ -337,8 +354,11 @@ extension HostChildren {
         var stalled = false
         var preparing = false
         var stderr = ""
-        var lastOutputAt = HostChildren.now()
+        /// On `Configuration.awakeClock`, not wall time.
+        var lastOutputAt = HostChildren.awake()
         var launchCounts = (toolCalls: 0, turns: 0)
+        /// This launch's tokens without cached reads, which `tokens` counts again on every request.
+        var launchTokens = 0
         var controlNotice: String?
         var controlRequestID: String?
         var controlBusy = false

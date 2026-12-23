@@ -84,3 +84,8 @@ extension FleetDispatch {
         save()
     }
 }
+
+extension LoopStepReport {
+    /// The step's own tool was called; notes and a metric alone leave it still to come.
+    var answersStep: Bool { suggestions != nil || options != nil || reflection != nil }
+}

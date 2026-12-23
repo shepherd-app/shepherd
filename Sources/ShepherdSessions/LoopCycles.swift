@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 /// A Goal loop's cycle as a state machine: what an event does to a cycle, and what the host must
 /// then do (`Effect`). Pure, so every rule is testable without a thread; `SessionServer+Loops`
@@ -52,6 +53,8 @@ enum LoopCycles {
         case usage(AgentID, tokens: Int)
         /// The clock: step time budgets and the wait after a merge.
         case tick
+        /// The Mac slept this many seconds since the last tick; no step worked through them.
+        case slept(Double)
         /// A Build thread settled and no pull request showed up.
         case noPullRequest(AgentID)
         case pick(optionID: String?, text: String?, by: LoopPick.By)
@@ -293,7 +296,15 @@ enum LoopCycles {
                 switch cycle.steps[i].step {
                 case .build:
                     // A pull request may show up a moment after the turn; the host waits for it (`noPullRequest`).
-                    guard cycle.pullRequestURL != nil else { return }
+                    guard cycle.pullRequestURL != nil else {
+                        // Its pi went with the question open: nothing asks any more, so its time limit counts again.
+                        if cycle.steps[i].state == .needsYou {
+                            cycle.steps[i].state = .running
+                            if let asked = cycle.steps[i].askedAt { cycle.steps[i].startedAt += now - asked }
+                            cycle.steps[i].askedAt = nil
+                        }
+                        return
+                    }
                     finish(i, .done)
                     if cycle.phase == .building { cycle.phase = .reviewing }
                 default:
@@ -308,10 +319,13 @@ enum LoopCycles {
             case .asks(let agent):
                 guard let i = index(of: agent), cycle.steps[i].state == .running else { return }
                 cycle.steps[i].state = .needsYou
+                cycle.steps[i].askedAt = now
 
             case .works(let agent):
                 guard let i = index(of: agent), cycle.steps[i].state == .needsYou else { return }
                 cycle.steps[i].state = .running
+                if let asked = cycle.steps[i].askedAt { cycle.steps[i].startedAt += now - asked }
+                cycle.steps[i].askedAt = nil
 
             case .gone(let agent):
                 guard let i = index(of: agent), Self.isLive(cycle.steps[i]) else { return }
@@ -319,6 +333,13 @@ enum LoopCycles {
                     finish(i, .done)
                 } else {
                     finish(i, .stopped, failure: "its thread was closed")
+                    guard cycle.steps[i].step == .solutions else { return }
+                    // Its suggestion can be explored again, and the ones already solved can be picked.
+                    if let k = cycle.suggestions.firstIndex(where: { $0.id == cycle.steps[i].suggestionID }),
+                       cycle.suggestions[k].state == .exploring {
+                        cycle.suggestions[k].state = .open
+                    }
+                    afterSolutions()
                 }
 
             case .usage(let agent, let tokens):
@@ -330,12 +351,20 @@ enum LoopCycles {
                 }
 
             case .tick:
-                for i in cycle.steps.indices where Self.isLive(cycle.steps[i])
+                // A step waiting on a person isn't working, so only running ones time out.
+                for i in cycle.steps.indices where cycle.steps[i].state == .running
                     && now - cycle.steps[i].startedAt > Double(spec.budget.stepSeconds) {
                     fail(i, "it ran past its \(spec.budget.stepSeconds / 60) minutes", stop: true)
                 }
                 if waitingToReflect, let merged = cycle.prChangedAt, now - merged >= LoopCycles.reflectWait {
                     startStep(.reflect)
+                }
+
+            case .slept(let seconds):
+                for i in cycle.steps.indices where Self.isLive(cycle.steps[i]) {
+                    cycle.steps[i].startedAt = min(cycle.steps[i].startedAt + seconds, now)
+                    // The wait `works` adds back must not count the sleep twice.
+                    cycle.steps[i].askedAt = cycle.steps[i].askedAt.map { min($0 + seconds, now) }
                 }
 
             case .pick(let optionID, let text, let by):
@@ -395,11 +424,20 @@ enum LoopCycles {
                 guard !cycle.steps.contains(where: { $0.step == step && $0.suggestionID == suggestionID && Self.isLive($0) }) else {
                     throw Refusal("nothing_to_retry", "That step is already running.")
                 }
+                // Closing its thread reopened the suggestion, so a person may have dismissed it since.
+                guard cycle.suggestions.first(where: { $0.id == suggestionID })?.state != .dismissed else {
+                    throw Refusal("no_such_suggestion", "That suggestion isn't waiting to be explored.")
+                }
                 if cycle.phase.isEnded {
                     guard cycle.phase == .interrupted || cycle.phase == .failed else {
                         throw Refusal("cycle_over", "Cycle \(cycle.number) is over.")
                     }
                     cycle.endedAt = nil
+                }
+                // The budget counts every step, the failed one too, so a new thread would fail at its first usage.
+                guard cycle.tokens < spec.budget.tokensPerCycle else {
+                    throw Refusal("token_budget", "Cycle \(cycle.number) used its \(LoopWords.tokens(spec.budget.tokensPerCycle)) tokens. "
+                        + "Raise Tokens a cycle in the loop's limits, then retry.")
                 }
                 switch step {
                 case .suggest: cycle.phase = .suggesting
@@ -421,6 +459,22 @@ enum LoopCycles {
                 end(.stopped)
 
             case .pullRequest(let url, let state):
+                // A stopped cycle never resumes, but its pull request counts against the loop's limit until it ends.
+                if cycle.phase == .stopped {
+                    guard url == cycle.pullRequestURL, cycle.prState != .merged else { return }
+                    switch state {
+                    case .open: return
+                    case .merged:
+                        cycle.prState = .merged
+                        effects.append(.journal(.prMerged, text: url))
+                    case .closed:
+                        guard cycle.prState != .closed else { return }
+                        cycle.prState = .closed
+                        effects.append(.journal(.prClosed, text: url))
+                    }
+                    cycle.prChangedAt = now
+                    return
+                }
                 // Only a cycle that built has a pull request of its own.
                 guard cycle.pick != nil, !(cycle.phase.isEnded && cycle.phase != .interrupted && cycle.phase != .failed) else { return }
                 let build = cycle.steps.lastIndex { $0.step == .build }

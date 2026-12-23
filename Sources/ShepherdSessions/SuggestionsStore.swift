@@ -148,7 +148,8 @@ public final class SuggestionsStore: @unchecked Sendable {
             var stored = try load()
             guard let index = stored.added.firstIndex(where: { $0.id == id }) else { throw StoreError.noSuchSuggestion }
             let added = stored.added.remove(at: index)
-            if let text = InstructionsText.removing(added.line, from: instructions.snapshot()[added.file]) {
+            // Throws for a file that can't be read, so the line isn't dropped from the list while it is still in there.
+            if let text = InstructionsText.removing(added.line, from: try instructions.readableContent(added.file)) {
                 try instructions.save(added.file, content: text, origin: added.sourceName)
             }
             try save(stored)

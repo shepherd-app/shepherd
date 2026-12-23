@@ -89,6 +89,50 @@ struct SettingsLinkScrollTests {
         #expect(config.progress(on: target, page: .kestrel) == nil)
     }
 
+    @Test func theSignInSheetFollowsAgainWhenItsHostReturns() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.dropDuringSignIn() }
+        }
+    }
+
+    @MainActor private static func dropDuringSignIn() async throws {
+        let client = DroppingSignInClient()
+        let link = SignInLink()
+        let config = ClientHostConfig()
+        config.pollInterval = .milliseconds(20)
+        let provider = HostProviderStatus(id: "fixture", name: "Fixture", badge: "Subscription", auth: .notSignedIn)
+        let window = OffscreenWindow(size: CGSize(width: 600, height: 600), dark: false)
+        defer { window.close() }
+        // Mounted directly, and no address is ever handed to a real browser.
+        window.show(SignInFixture(link: link, client: client, config: config, provider: provider)
+            .environment(\.openURL, OpenURLAction { _ in .handled }))
+        let host = link.host(client)
+        try await eventuallyOnMain("the sheet follows the sign-in") {
+            ListPerf.settle(window)
+            return client.polls > 0
+        }
+
+        // The poll fails before the Mac reads as offline, as a dropped socket does.
+        client.drop()
+        try await eventuallyOnMain("a poll finds the connection gone") {
+            ListPerf.settle(window)
+            return client.lost > 0
+        }
+        link.connected = false
+        try await eventuallyOnMain("the sheet's parent reads the Mac as offline") {
+            ListPerf.settle(window)
+            return !link.rendered
+        }
+        #expect(config.progress(on: host, page: .providers)?.phase == .waiting)
+
+        client.approve()
+        link.connected = true
+        try await eventuallyOnMain("the sign-in is followed to its end") {
+            ListPerf.settle(window)
+            return config.progress(on: host, page: .providers)?.phase == .done
+        }
+    }
+
     @Test func addAProviderScrollsPiToExtensions() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.addAProvider() }
@@ -159,5 +203,63 @@ struct SettingsLinkScrollTests {
 
     @MainActor private static func scrollViews(_ view: NSView) -> [NSScrollView] {
         ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
+    }
+}
+
+/// The paired Mac's link, which the sheet's parent reads its host from.
+@MainActor @Observable
+private final class SignInLink {
+    var connected = true
+    /// What the sheet's parent last drew.
+    @ObservationIgnored var rendered = true
+    let id = UUID()
+
+    func host(_ client: any SettingsClient) -> SettingsHost {
+        SettingsHost(id: id, name: "Studio", client: connected ? client : nil,
+                     capabilities: connected ? [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability] : [])
+    }
+}
+
+private struct SignInFixture: View {
+    let link: SignInLink
+    let client: any SettingsClient
+    let config: ClientHostConfig
+    let provider: HostProviderStatus
+
+    var body: some View {
+        HarnessLoginSheet(host: link.host(client), config: config, provider: provider, engine: .pi, remoteName: "Studio")
+            .task(id: link.connected) { link.rendered = link.connected }
+    }
+}
+
+/// A host whose link drops mid sign-in and comes back with the sign-in approved.
+private final class DroppingSignInClient: SettingsClient, @unchecked Sendable {
+    private let lock = NSLock()
+    private let id = UUID()
+    private var dropped = false
+    private var approved = false
+    private var counts = (polls: 0, lost: 0)
+
+    var polls: Int { lock.withLock { counts.polls } }
+    var lost: Int { lock.withLock { counts.lost } }
+    func drop() { lock.withLock { dropped = true } }
+    func approve() { lock.withLock { (dropped, approved) = (false, true) } }
+
+    func skills(_ request: RemoteSkillsRequest) async throws -> RemoteSkillsResult { throw RemoteHostClientError.disconnected }
+    func hostSettings(_ request: RemoteHostSettingsRequest) async throws -> HostSettings { HostSettings() }
+    func instructions(_ request: RemoteInstructionsRequest) async throws -> InstructionsSnapshot { InstructionsSnapshot(directory: "~") }
+    func suggestions(_ request: RemoteSuggestionsRequest) async throws -> SuggestionsSnapshot { SuggestionsSnapshot() }
+    func listModels() async throws -> ModelListing { ModelListing(models: [], defaultModel: nil) }
+
+    func hostConfig(_ request: RemoteHostConfigRequest) async throws -> RemoteHostConfigResult {
+        try lock.withLock {
+            if dropped {
+                counts.lost += 1
+                throw RemoteHostClientError.disconnected
+            }
+            if case .signIn(_, .poll) = request { counts.polls += 1 }
+            return .signIn(HostSignInProgress(id: id, phase: approved ? .done : .waiting, name: "Fixture",
+                                              authorizationURL: "https://example.invalid/authorize"))
+        }
     }
 }

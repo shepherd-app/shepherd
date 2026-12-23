@@ -93,6 +93,34 @@ struct AutomationHostingTests {
         }
     }
 
+    /// An update taken in place restarts nothing, so a run that was stopped stays stopped.
+    @Test func anUpdateStartsNoRunAgainThatWasStopped() async throws {
+        // In a process of its own: a server frozen for good would hold up the tests beside it.
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported { try await AutomationHostingTests.stoppedRunAcrossAHandOver() }
+        }
+    }
+
+    private static func stoppedRunAcrossAHandOver() async throws {
+        try StubPi.installAsEngine()
+        let old = try ScratchServer.fresh()
+        let automation = Automation(name: "watch CI", prompt: "Watch CI", cwd: old.dir.path, enabled: true)
+        try await old.server.addAutomation(automation)
+        AutomationHostingTests().serve(old)
+        await old.server.autoStartAutomations()
+        let run = try #require(old.server.state.automations.first?.agentID)
+        try await old.server.stopAutomation(automation.id)
+        try await eventuallyOnMain("the run to go") { !old.server.state.agents.contains { $0.id == run } }
+
+        let next = try await HostHandoffTests.handOver(old)
+        defer { next.stop() }
+        AutomationHostingTests().serve(next)
+        await next.server.autoStartAutomations()
+        #expect(next.server.state.automations.first?.enabled == true)
+        #expect(next.server.state.automations.first?.agentID == nil)
+        #expect(next.server.state.agents.isEmpty)
+    }
+
     /// A run whose pi stops on its own ends as failed, with why. Its thread stays and says so, and
     /// the automation is free: Run now replaces the stopped run as it replaces a settled one.
     @Test func aManualRunWhosePiStopsOnItsOwnEndsFailedAndRunNowStartsTheNext() async throws {

@@ -524,9 +524,9 @@ final class KestrelGoal {
         return total.isFinite && total >= 0 ? Int(total.rounded(.up)) : 0
     }
 
-    /// A tool that waits on the person (`ask_user`, a question).
+    /// A tool that waits on the person (`ask_user`, a question). A server's `ask_question` asks its server.
     static func waitsOnUser(_ name: String) -> Bool {
-        name.range(of: #"(?:^|[^a-z0-9])(?:ask|question)(?:[^a-z0-9]|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
+        !name.hasPrefix("mcp__") && name.range(of: #"(?:^|[^a-z0-9])(?:ask|question)(?:[^a-z0-9]|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// A message another agent sent (`AgentMessageFraming`): it neither becomes the goal nor carries a stopped one on.

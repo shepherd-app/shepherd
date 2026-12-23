@@ -76,7 +76,8 @@ enum FleetReadiness {
         for (name, value) in servers {
             guard let entry = value as? [String: Any], let command = (entry["command"] as? String)?.trimmingCharacters(in: .whitespaces), !command.isEmpty,
                   (entry["shepherd"] as? [String: Any])?["enabled"] as? Bool != false else { continue }
-            byCommand[command, default: []].append(name)
+            let args = (entry["args"] as? [Any] ?? []).compactMap { $0 as? String }
+            byCommand[MCPPiConfig.program(command: command, args: args), default: []].append(name)
         }
         return byCommand.keys.sorted().map { ($0, byCommand[$0]!.sorted()) }
     }

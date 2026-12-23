@@ -30,7 +30,8 @@ struct HostTerminalLeaf: View {
                     .shTransition(.content)
             }
         }
-        .task(id: isVisible) {
+        // Again when its folder moves: a restored shell refused in a missing folder can start now.
+        .task(id: "\(isVisible) \(pane.cwd)") {
             // The host keeps a shell that already runs; a restored one starts now.
             guard isVisible else { return }
             do { try await vm.remoteHosts.agentAction(ref, action: .startTerminal(paneID: pane.id)) }

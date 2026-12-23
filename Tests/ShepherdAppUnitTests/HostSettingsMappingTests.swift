@@ -357,6 +357,23 @@ struct HostSettingsMappingTests {
         }
     }
 
+    @Test(arguments: ["Bearer ${keychain:gh/Authorization}", "Bearer old"], ["tok", "bearer tok"])
+    func aReplacedTokenKeepsTheHeadersScheme(written: String, typed: String) throws {
+        let secrets = ["Authorization": typed]
+        let entry = try HostConfigMapping.entry(#"{"mcpServers":{"gh":{"url":"https://x.dev/mcp","headers":{"Authorization":"\#(written)"}}}}"#,
+                                                secrets: secrets)
+        #expect(entry.headers["Authorization"] == "Bearer ${keychain:gh/Authorization}")
+        #expect(HostConfigMapping.withoutSchemes(secrets, for: entry) == ["Authorization": "tok"])
+    }
+
+    /// With no scheme in the file, what was typed is the whole header.
+    @Test func aHeaderWithoutASchemeTakesTheSecretAsTyped() throws {
+        let entry = try HostConfigMapping.entry(#"{"mcpServers":{"gh":{"url":"https://x.dev/mcp","headers":{"Authorization":""}}}}"#,
+                                                secrets: ["Authorization": "Bearer tok"])
+        #expect(entry.headers["Authorization"] == "${keychain:gh/Authorization}")
+        #expect(HostConfigMapping.withoutSchemes(["Authorization": "Bearer tok"], for: entry) == ["Authorization": "Bearer tok"])
+    }
+
     /// A remote read never carries a value written literally into the host's file: references and
     /// an auth scheme before one stay, anything else is masked.
     @Test func aRemoteReadMasksLiteralValues() throws {

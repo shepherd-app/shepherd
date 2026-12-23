@@ -4,7 +4,7 @@ import ShepherdUI
 import ShepherdRemote
 
 /// Where other screens reach the app's windows (iPadSplitView, iPadPalette boards): "Open in new
-/// window" for a thread, "Send to…" for text, and the composer's text drop. Where the window
+/// window" for a thread and "Send to…" for text. Where the window
 /// can't open another (`WindowsAvailable`) the window items draw nothing.
 @MainActor
 enum WindowHooks {
@@ -121,30 +121,10 @@ private struct TurnTransfer: ViewModifier {
     }
 }
 
-/// The composer takes text dropped on it: added to the draft after a blank line, the drop
-/// target ringed while text is over it. Text dropped on the field itself lands where it falls.
-private struct ComposerTextDrop: ViewModifier {
-    let thread: AgentRef
-    @Environment(ThreadStores.self) private var threads
-    @State private var targeted = false
-
-    func body(content: Content) -> some View {
-        content
-            .shFocusRing(targeted, radius: SH.Radius.l)
-            .dropDestination(for: String.self) { items, _ in
-                let store = threads.store(for: thread)
-                let draft = items.reduce(store.draft) { ComposerInsertion.inserting($1, into: $0) }
-                guard draft != store.draft else { return false }
-                store.draft = draft
-                return true
-            } isTargeted: { targeted = $0 }
-    }
-}
-
 /// Whether the window a view is in can open another (`WindowAvailability`): on iPhone Duo only
 /// its inner display held upright, though `supportsMultipleWindows` says yes on both displays.
 /// The hinge is SwiftUI's (`MobileNavigator.hingeClosed`), the window's shape the split view's
-/// (`padSidebarOverlays`: taller than wide).
+/// (`padWindowTall`).
 @propertyWrapper
 struct WindowsAvailable: DynamicProperty {
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
@@ -155,7 +135,7 @@ struct WindowsAvailable: DynamicProperty {
         WindowAvailability.canOpenWindows(supportsMultipleWindows: supportsMultipleWindows,
                                           hinge: navigator.hingeClosed != nil,
                                           regularWidth: sizeClass == .regular,
-                                          tallWindow: navigator.padSidebarOverlays)
+                                          tallWindow: navigator.padWindowTall)
     }
 }
 
@@ -163,10 +143,5 @@ extension View {
     /// Copy, "Send to…" and dragging for a turn's text (iPad).
     func turnTransfer(_ row: NativeThreadRow, thread: AgentRef) -> some View {
         modifier(TurnTransfer(row: row, thread: thread))
-    }
-
-    /// Text dropped on a thread's composer joins its draft.
-    func composerTextDrop(_ thread: AgentRef) -> some View {
-        modifier(ComposerTextDrop(thread: thread))
     }
 }

@@ -30,6 +30,7 @@ public enum SHInlineMarkup {
         guard var result = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
             return AttributedString(text)
         }
+        result = SHLinkSchemes.filtered(result)
         for run in result.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
                 result[run.range].font = .shMono(codeSize)

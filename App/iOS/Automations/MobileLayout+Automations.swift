@@ -8,6 +8,10 @@ extension MobileLayout {
     static let automationPromptMinHeight: CGFloat = 140
     /// The detail's readable measure on iPad.
     static let automationDetailMaxWidth: CGFloat = 640
+    /// The narrowest iPad detail column that takes LoopsPad's insets and its five-step strip; a narrower one
+    /// (an open iPhone Duo's) has the phone's gutter and step rows. The width the strip needs grows with the text size,
+    /// so at accessibility sizes it passes `automationDetailMaxWidth` and every column has step rows.
+    static let automationDetailWideWidth: CGFloat = 460
 
     /// A fact's label column and text (iPadAutomations' "Status", "Runs on").
     static let automationFactLabelWidth: CGFloat = 110

@@ -260,6 +260,7 @@ private struct ForgeDestructiveMenuRow: View {
             .onHover { hovering = $0 }
             .onTapGesture(perform: action)
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
     }
 }
 

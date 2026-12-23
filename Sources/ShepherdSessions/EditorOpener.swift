@@ -2,17 +2,59 @@ import AppKit
 import UniformTypeIdentifiers
 
 /// Opens a local file in the editor chosen in Settings ▸ Advanced (a bundle identifier), else the
-/// file's default app, else TextEdit (a file with no default app still opens somewhere).
+/// file's default app, else TextEdit (a file with no default app still opens somewhere). With no editor chosen, a file its default app
+/// would run is never handed to it: a script or launcher opens in a text editor (its default app, when that is one), and an app or
+/// jar is shown in Finder.
 public enum EditorOpener {
-    /// The app that opens `url`: `editor` when it is installed, else the system's choice.
+    /// What a file with no chosen editor does.
+    enum Handling: Equatable { case defaultApp, textEditor, reveal }
+
+    /// By content type, not the executable bit: a checkout can mark an image or a Markdown file executable.
+    static func handling(of type: UTType?) -> Handling {
+        guard let type else { return .defaultApp }
+        // A jar runs (JavaLauncher) and is not text to read.
+        let shown: [UTType] = [.application] + [UTType("com.sun.java-archive")].compactMap { $0 }
+        if shown.contains(where: { type.conforms(to: $0) }) { return .reveal }
+        let runs: [UTType] = [.unixExecutable, .shellScript, .internetLocation]
+            + ["com.apple.terminal.settings", "com.sun.java-web-start"].compactMap { UTType($0) }
+        return runs.contains { type.conforms(to: $0) } ? .textEditor : .defaultApp
+    }
+
+    /// A script keeps its default app when that app is a text editor, which reads it: Xcode, not Terminal.
+    static func keepsDefaultApp(_ handling: Handling, info: [String: Any]?) -> Bool {
+        handling == .defaultApp || handling == .textEditor && isTextEditor(info)
+    }
+
+    /// A link to a script is the script it points at.
+    private static func handling(at url: URL) -> Handling {
+        handling(of: (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.contentTypeKey]))?.contentType)
+    }
+
+    @MainActor private static func chosen(_ editor: String?) -> URL? {
+        editor.flatMap { $0.isEmpty ? nil : NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+    }
+
+    /// The app that opens `url`: `editor` when it is installed, else the system's choice, except for a file that choice would run.
     @MainActor public static func application(for url: URL, editor: String?) -> URL? {
+        if let app = chosen(editor) { return app }
         let workspace = NSWorkspace.shared
-        return editor.flatMap { $0.isEmpty ? nil : workspace.urlForApplication(withBundleIdentifier: $0) }
-            ?? workspace.urlForApplication(toOpen: url)
-            ?? workspace.urlForApplication(withBundleIdentifier: "com.apple.TextEdit")
+        let how = handling(at: url)
+        let app: URL?
+        if how == .reveal {
+            app = workspace.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        } else {
+            let own = workspace.urlForApplication(toOpen: url)
+            let info = own.flatMap { Bundle(url: $0)?.infoDictionary }
+            app = keepsDefaultApp(how, info: info) ? own : workspace.urlForApplication(toOpen: UTType.plainText)
+        }
+        return app ?? workspace.urlForApplication(withBundleIdentifier: "com.apple.TextEdit")
     }
 
     @MainActor public static func open(_ url: URL, editor: String?) async throws {
+        if chosen(editor) == nil, handling(at: url) == .reveal {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
         guard let app = application(for: url, editor: editor) else {
             throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: url])
         }

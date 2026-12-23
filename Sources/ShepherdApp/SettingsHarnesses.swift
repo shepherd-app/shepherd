@@ -198,6 +198,8 @@ struct HarnessLoginSheet: View {
     @State private var input = ""
     @State private var paste = false
     @State private var attempt = 0
+    /// The sign-in this sheet started, once the host answers.
+    @State private var signIn: UUID?
     @State private var verification: MuseVerification?
     @State private var browserProblem: String?
 
@@ -226,6 +228,11 @@ struct HarnessLoginSheet: View {
         if browser.session.start() { browserProblem = nil }
     }
     @State private var saving = false
+
+    private struct Following: Equatable {
+        var signIn: UUID?
+        var connected: Bool
+    }
 
     private var name: String { HarnessModelPicker.name(of: engine) }
     private var key: Bool { provider.badge == "API key" && (engine != .pi || provider.signIn?.keyForm != false) }
@@ -341,6 +348,7 @@ struct HarnessLoginSheet: View {
             verification?.session.cancel()
             verification = nil
             browserProblem = nil
+            signIn = nil
             config.dismissProblem(on: host)
             guard !key else { return }
             paste = false
@@ -350,11 +358,16 @@ struct HarnessLoginSheet: View {
             let request: RemoteHostConfigRequest = engine == .pi
                 ? .providerSignIn(provider: provider.id, method: provider.badge == "API key" ? .apiKey : .oauth)
                 : .harnessAccount(harness: engine.rawValue, provider: provider.id, action: .signIn)
-            await config.perform(request, on: host)
+            let result = await config.perform(request, on: host)
             if Task.isCancelled {
                 if progress != nil { await config.cancelSignIn(on: host) }
                 return
             }
+            if case .signIn(let started) = result { signIn = started.id }
+        }
+        // Following is apart from starting: a lost connection ends a follow, and the host's return starts another.
+        .task(id: Following(signIn: signIn, connected: host.isConnected)) {
+            guard let signIn, progress?.id == signIn else { return }
             await config.follow(signInOn: host, page: page)
             if !Task.isCancelled, progress?.phase == .done { dismiss() }
         }

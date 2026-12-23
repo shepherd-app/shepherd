@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
@@ -65,12 +66,11 @@ struct StatusAdoptionBurstTests {
         return projections
     }
 
-    /// Waits until the host connection has read every thread's subagents once (its first poll publishes an
-    /// empty list for each, and each of those runs the projection), so none comes during a burst.
-    private func pollsSettled(_ fleet: Fleet) async throws {
-        try await eventuallyOnMain("the host's subagents to be read for every thread") {
-            fleet.host.children.count == fleet.ids.count
-        }
+    /// Waits out what the host sent as the app connected (a round trip, then the queued workspaces), so none of it
+    /// comes during a burst.
+    private func settled(_ fleet: Fleet) async throws {
+        _ = try await fleet.vm.remoteHosts.agentQuery(RemoteAgentRef(hostID: fleet.host.id, agentID: fleet.ids[0]), query: .children)
+        try await drained(fleet)
     }
 
     @Test func aBurstOfStatusReportsAdoptsOnce() async throws {
@@ -118,7 +118,7 @@ struct StatusAdoptionBurstTests {
         defer { app.stop() }
         let fleet = try await fleet(32, app)
         let vm = fleet.vm
-        try await pollsSettled(fleet)
+        try await settled(fleet)
         let projections = countProjections(of: fleet)
 
         try report(fleet.ids.map { ($0, .working) }, to: fleet)
@@ -137,7 +137,7 @@ struct StatusAdoptionBurstTests {
         let count = StateAdoption.maxSkips + 8
         let fleet = try await fleet(count, app)
         let vm = fleet.vm
-        try await pollsSettled(fleet)
+        try await settled(fleet)
         let projections = countProjections(of: fleet)
         let adopted = vm.changedAdoptions
 
@@ -159,7 +159,7 @@ struct StatusAdoptionBurstTests {
         defer { app.stop() }
         let fleet = try await fleet(8, app)
         let (vm, host) = (fleet.vm, fleet.host)
-        try await pollsSettled(fleet)
+        try await settled(fleet)
         let projections = countProjections(of: fleet)
         let projected = projections.runs
 
@@ -219,7 +219,7 @@ struct StatusAdoptionBurstTests {
         defer { app.stop() }
         let fleet = try await fleet(3, app)
         let vm = fleet.vm
-        try await pollsSettled(fleet)
+        try await settled(fleet)
         let projections = countProjections(of: fleet)
         let edges = vm.statusEdges
         let (first, second, third) = (fleet.ids[0], fleet.ids[1], fleet.ids[2])

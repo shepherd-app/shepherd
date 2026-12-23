@@ -24,6 +24,9 @@ struct PaletteUpdateTests {
         let remote: Bool
         var selected: [PaletteItem] = []
         var queries: [String] = []
+        /// Keeps the search running after its first row; `later` adds more.
+        @ObservationIgnored var holdsSearch = false
+        @ObservationIgnored var later: AsyncStream<String>.Continuation?
         let fleet = ListFixtures.paletteItems(1000)
 
         init(remote: Bool = false) { self.remote = remote }
@@ -44,15 +47,26 @@ struct PaletteUpdateTests {
         var initialQuery = "fix"
         var searchConversations = false
 
+        private var search: PaletteCard.ContentSearch {
+            { query, _, deliver in
+                fixture.queries.append(query)
+                deliver([PaletteItem(id: "conversation", kind: .action("found"), section: .conversations,
+                                     title: "Found \(query)", contentSnippet: "…\(query)…")])
+                guard fixture.holdsSearch else { return }
+                let (stream, later) = AsyncStream.makeStream(of: String.self)
+                fixture.later = later
+                for await title in stream {
+                    deliver([PaletteItem(id: title, kind: .action("found"), section: .conversations,
+                                         title: title, contentSnippet: "…\(query)…")])
+                }
+            }
+        }
+
         var body: some View {
             // Read unrelated parent state to force a genuine PaletteCard reconstruction.
             let _ = fixture.revision
             PaletteCard(items: fixture.items, run: { fixture.selected.append($0) }, close: {},
-                        contentSearch: searchConversations ? { query, _ in
-                            fixture.queries.append(query)
-                            return [PaletteItem(id: "conversation", kind: .action("found"), section: .conversations,
-                                                title: "Found \(query)", contentSnippet: "…\(query)…")]
-                        } : nil,
+                        contentSearch: searchConversations ? search : nil,
                         initialQuery: initialQuery, highlight: highlight, probe: probe)
         }
     }
@@ -112,6 +126,7 @@ struct PaletteUpdateTests {
         #expect(highlight.index == 2 && probe.layout == layout && probe.query == "fix")
         probe.submit?()
         #expect(fixture.selected.last?.id == probe.rows[2].id)
+        let highlighted = probe.rows[2].id
 
         // Every actual presentation input must still update, without resetting the selection.
         let mutations: [() -> Void] = [
@@ -128,7 +143,10 @@ struct PaletteUpdateTests {
             mutate()
             try await settled(window, probe: probe, query: "fix", fixture: fixture)
             #expect(probe.derivations > before)
-            #expect(highlight.index == 2)
+            try await eventuallyOnMain("the highlight stays on its row") {
+                ListPerf.settle(window)
+                return probe.rows.indices.contains(highlight.index) && probe.rows[highlight.index].id == highlighted
+            }
         }
         probe.setScope?(.commands)
         try await settled(window, probe: probe, query: "fix", scope: .commands, fixture: fixture)
@@ -139,6 +157,40 @@ struct PaletteUpdateTests {
         #expect(highlight.index == 0)
         probe.submit?()
         #expect(fixture.selected.last?.id == probe.rows.first?.id)
+    }
+
+    @Test func returnRunsTheHighlightedRowAfterARowAboveItLeaves() async throws {
+        let fixture = Fixture(), probe = PaletteDerivationProbe(), highlight = PaletteHighlight()
+        let window = window(fixture, probe: probe, highlight: highlight)
+        defer { window.close() }
+        try await settled(window, probe: probe, query: "fix", fixture: fixture)
+        let child = try #require(probe.rows.firstIndex { $0.id == "child" })
+        let below = child + 1
+        try #require(probe.rows.indices.contains(below + 1))
+        let highlighted = probe.rows[below].id
+        highlight.move(to: below)
+        ListPerf.settle(window)
+
+        fixture.includesChild = false
+        try await settled(window, probe: probe, query: "fix", fixture: fixture)
+        try await eventuallyOnMain("the highlight follows its row up") {
+            ListPerf.settle(window)
+            return highlight.index == child
+        }
+        probe.submit?()
+        #expect(fixture.selected.last?.id == highlighted)
+
+        // The highlighted row itself leaving gives the highlight back to the top, not to a neighbor.
+        fixture.includesChild = true
+        try await settled(window, probe: probe, query: "fix", fixture: fixture)
+        highlight.move(to: try #require(probe.rows.firstIndex { $0.id == "child" }))
+        ListPerf.settle(window)
+        fixture.includesChild = false
+        try await settled(window, probe: probe, query: "fix", fixture: fixture)
+        try await eventuallyOnMain("the highlight returns to the top") {
+            ListPerf.settle(window)
+            return highlight.index == 0
+        }
     }
 
     @Test(arguments: [false, true], ["", "fix"])
@@ -189,6 +241,30 @@ struct PaletteUpdateTests {
             return probe.scope == .commands && probe.rows.isEmpty
         }
         #expect(fixture.queries == ["fix", "other"])
+    }
+
+    @Test func conversationRowsShowWhileTheSearchRunsAndLaterOnesLandBelowTheHighlight() async throws {
+        let fixture = Fixture(), probe = PaletteDerivationProbe(), highlight = PaletteHighlight()
+        fixture.holdsSearch = true
+        let window = window(fixture, probe: probe, highlight: highlight, search: true)
+        defer { window.close() }
+        try await eventuallyOnMain("the first row shows before the search ends") {
+            ListPerf.settle(window)
+            return probe.rows.last?.id == "conversation" && probe.searching && fixture.later != nil
+        }
+        let first = probe.rows.count - 1
+        highlight.move(to: first)
+        fixture.later?.yield("later")
+        try await eventuallyOnMain("a later row is added") {
+            ListPerf.settle(window)
+            return probe.rows.last?.id == "later"
+        }
+        #expect(highlight.index == first && probe.rows[first].id == "conversation")
+        fixture.later?.finish()
+        try await eventuallyOnMain("the search ends") {
+            ListPerf.settle(window)
+            return !probe.searching
+        }
     }
 }
 

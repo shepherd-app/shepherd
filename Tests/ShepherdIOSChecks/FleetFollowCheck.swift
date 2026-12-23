@@ -87,6 +87,16 @@ struct FleetFollowCheck {
         try await waitUntil("the rename") { added.name == "Build Studio" && added.record.routes.map(\.host) == ["127.0.0.1"] }
         check(phone.hosts.count == 3 && added.phase == .connected, "renamed in place, still connected")
 
+        // A name the person types stays through the fleet's reads; emptying the field gives the Mac its own name back.
+        try phone.edit(added.id, RemoteHostEntry(name: "Work", address: added.record.address, port: String(added.record.port), token: nil))
+        let both = ["127.0.0.1", "localhost"]
+        tell(studio, [member(studio, both, name: "Build Studio")])
+        tell(mini, [member(mini, local), member(studio, both, name: "Build Studio")])
+        try await waitUntil("the new routes followed") { added.record.routes.map(\.host) == both }
+        check(added.name == "Work", "the person's name is kept")
+        try phone.edit(added.id, RemoteHostEntry(name: "", address: added.record.address, port: String(added.record.port), token: nil))
+        try await waitUntil("the Mac's own name back") { added.name == "Build Studio" }
+
         // Its address changes (a new port stands in for a new address): the fleet reports it and the phone follows it with the same token.
         studio.stop()
         try await waitUntil("the connection lost") { !added.phase.isConnected }
@@ -139,6 +149,31 @@ struct FleetFollowCheck {
         try await Task.sleep(for: .milliseconds(300))
         check(legacy.hosts.count == 1 && !oldFleet.heard.contains { $0.contains("\"fleetRead\"") }, "a Mac without the capability is not read")
         legacy.setForeground(false)
+        // The route that last connected is tried first on the way back, and the ones before it are asked afterwards.
+        let elsewhere = FakeFleet(), own = FakeFleet()
+        let decoy = try FakeMac(name: "Another Mac", fleet: elsewhere)
+        let real = try FakeMac(name: "Mac mini", fleet: own)
+        defer { decoy.stop(); real.stop() }
+        let record = RemoteHostRecord(name: "Mac mini", routes: [RemoteHostRoute(host: "127.0.0.1", port: decoy.port),
+                                                                 RemoteHostRoute(host: "127.0.0.1", port: real.port)])
+        let awayDefaults = scratchDefaults("away"), awayTokens = HostTokens.memory()
+        awayDefaults.set(RemoteHostRecord.encodeList([record]), forKey: MobileHosts.recordsKey)
+        awayDefaults.set([record.id.uuidString: own.hostID.uuidString], forKey: MobileHosts.fleetIDKey)
+        var asked: [UInt16] = []
+        let away = MobileHosts(defaults: awayDefaults, tokens: awayTokens, device: .phone, pause: pause,
+                               probe: { _, port in asked.append(port); return nil })
+        let device = try away.deviceIdentity()
+        try awayTokens.save(device.token, record.id)
+        own.take(FleetDeviceIntroduction(deviceID: device.id, name: "iPhone", kind: .iphone, tokenHash: FleetProtocol.hash(device.token)))
+        away.setForeground(true)
+        try await waitUntil("reached on the second route") { away.hosts[0].phase == .connected }
+        check(away.hosts[0].routeIndex == 1 && elsewhere.heard.count == 1 && asked.isEmpty, "in order the first time")
+        away.setForeground(false)
+        away.setForeground(true)
+        try await waitUntil("back, and the earlier route asked") { away.hosts[0].phase == .connected && asked == [decoy.port] }
+        check(away.hosts[0].routeIndex == 1 && elsewhere.heard.count == 1, "the route that worked is not waited for behind the others")
+        away.setForeground(false)
+
         print("PASS: a phone follows its fleet: a Mac that joins is added with the same token, routed in order, renamed, found at a new address, dropped when it leaves, kept when the user paired it, not added again once forgotten, ignored from a host without the capability, and silent once revoked")
     }
 

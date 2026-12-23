@@ -26,6 +26,9 @@ extension MobileNavigator {
         guard queuedReview == current, selectedThread == current else { return false }
         if layout == .phone {
             guard self[path: tab].last == .review(.changes(current, file: nil)) else { return false }
+        } else if isArranged(current) {
+            // No pane in the laptop arrangement: its Changes are pushed over the thread.
+            guard padPath.last?.sidePaneTab == .changes else { return false }
         } else {
             guard sidePane.isOpen, sidePane.tab == .changes else { return false }
         }

@@ -985,6 +985,9 @@ struct ListPerformanceTests {
         let thread = FakeThread(snapshot, header: true)
         defer { thread.close() }
         try await thread.waitUntilReady()
+        // What loading sets off lands before counting: after a slow load the composer clears its
+        // "Starting…" state in a task that runs once the thread is ready.
+        try await atRest(thread.window)
         ListPerf.settle(thread.window)
         SHRenderProbe.start()
         let rows: [String: Int]

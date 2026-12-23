@@ -243,6 +243,7 @@ final class FleetService: @unchecked Sendable {
     /// Opens a link to every Mac this host is paired with.
     func start() {
         updateEngines()
+        tookOver = false
         advertise()
         changed()
     }
@@ -253,6 +254,9 @@ final class FleetService: @unchecked Sendable {
     private(set) var isActive = false
     /// Server queue: the engines have just started, so what only they need is looked at (the spaces' repository keys).
     var onActive: (() -> Void)?
+    /// This host took over from another build: the dispatch's first start is no restart. Spent by `start`, so a fleet that stops and
+    /// starts again in this process loads as after one.
+    var tookOver = false
 
     private func updateEngines() {
         let want = !stopped && (!peers.members.isEmpty || pairingsInFlight > 0)
@@ -260,7 +264,7 @@ final class FleetService: @unchecked Sendable {
         isActive = want
         if want {
             syncEngine.start()
-            dispatch.start()
+            dispatch.start(tookOver: tookOver)
             startWatchingNetwork()
             for record in peers.members where record.isLinkable { startLink(record.hostID) }
             StartTimeline.mark("fleet.links-started")
@@ -470,12 +474,23 @@ final class FleetService: @unchecked Sendable {
         changed()
     }
 
-    /// A Mac connected with its token from `host`: where to reach it if its address changed.
-    func peerAuthenticated(_ hostID: UUID, from host: String?) {
+    /// A Mac connected with its token from `host`, calling itself `name`: what it is called now, and where to reach it if its
+    /// address changed.
+    func peerAuthenticated(_ hostID: UUID, from host: String?, name: String) {
+        renamed(hostID, to: name)
         guard let host, var record = peers.record(hostID), !record.revoked, let current = record.addresses.first,
               !record.routes.contains(where: { $0.host == host }) else { return }
         record.reached(at: FleetAddress(host: host, port: current.port))
         if (try? save(record)) != nil { changed() }
+    }
+
+    /// A Mac in the fleet said its name (its `hello`, or who it is when this host connected): one renamed since it paired.
+    private func renamed(_ hostID: UUID, to name: String) {
+        let name = Self.cleaned(name)
+        guard !name.isEmpty, var record = peers.record(hostID), !record.revoked, record.name != name else { return }
+        record.name = name
+        do { try save(record) } catch { return ShepherdLog.error("fleet: could not save a peer's name: \(error)") }
+        changed()
     }
 
     // MARK: - Requests (server queue)
@@ -809,7 +824,7 @@ final class FleetService: @unchecked Sendable {
         guard !name.isEmpty, Self.isHash(introduction.tokenHash) else {
             return reply(Self.refusal(id, FleetProtocol.Code.invalid, "That device isn't valid."))
         }
-        // A device that asks again after a lost answer is told the same thing.
+        // A device that asks again after a lost answer, or forgot this Mac and pairs again, is told the same thing.
         let known = devices.record(introduction.deviceID).map { !$0.isRevoked && $0.tokenHash == introduction.tokenHash } ?? false
         if !known {
             guard devices.active.count < FleetProtocol.maxDevices else {
@@ -827,6 +842,18 @@ final class FleetService: @unchecked Sendable {
             }
             devices = updated
             changed()
+        } else {
+            // The code was spent on it, so it paired now: what Add a device reads to say so.
+            var updated = devices
+            updated.pairedAgain(introduction.deviceID, name: name, at: nowMilliseconds)
+            // Its token works already, so a failed save is no refusal.
+            do {
+                try updated.save(to: directory)
+                devices = updated
+                changed()
+            } catch {
+                ShepherdLog.error("fleet: could not save a device: \(error)")
+            }
         }
         let members = peers.members.compactMap { record in
             record.addresses.first.map { FleetMember(hostID: record.hostID, name: record.name, host: $0.host, port: $0.port) }
@@ -1581,6 +1608,7 @@ final class FleetService: @unchecked Sendable {
         link.dialing = .connected
         if let previous, previous !== dialed.client { letGo(previous, of: link) }
         reassess(link)
+        if let name = dialed.client.identifiedName { renamed(link.hostID, to: name) }
         return true
     }
 

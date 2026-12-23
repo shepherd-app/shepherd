@@ -25,6 +25,8 @@ final class FleetSync: @unchecked Sendable {
     /// in a row; after that the op stays pending for the next scan.
     static let retryDelay: TimeInterval = 5
     static let retryLimit = 12
+    /// Runs `body` on the server queue after `delay`.
+    typealias RetryTimer = @Sendable (_ delay: TimeInterval, _ body: @escaping @Sendable () -> Void) -> Void
     /// A Mac about to start pi waits at most this long for its peers' newest sign-ins, then starts with what it has.
     static let fencePatience: TimeInterval = 3
     /// A peer that didn't catch a Mac up within `fencePatience` is not waited for again for this long.
@@ -46,6 +48,7 @@ final class FleetSync: @unchecked Sendable {
     private var retrying = false
     private let retryDelay: TimeInterval
     private let retryLimit: Int
+    private let linkRetryTimer: RetryTimer
     /// Timed retries since a pass last wrote everything, and whether giving up was logged.
     private var retries = 0
     private var gaveUp = false
@@ -74,6 +77,9 @@ final class FleetSync: @unchecked Sendable {
         var helloed = false
         var running = false
         var again = false
+        /// Timed retries since a pass last went through, and the one awaited (nil: none).
+        var retries = 0
+        var retry: UUID?
         init(peer: UUID, client: RemoteHostClient) {
             self.peer = peer
             self.client = client
@@ -108,7 +114,9 @@ final class FleetSync: @unchecked Sendable {
 
     init(queue: DispatchQueue, directory: URL, mac: UUID, name: @escaping () -> String,
          clock: @escaping @Sendable () -> Date = Date.init,
-         retryDelay: TimeInterval = FleetSync.retryDelay, retryLimit: Int = FleetSync.retryLimit) throws {
+         retryDelay: TimeInterval = FleetSync.retryDelay, retryLimit: Int = FleetSync.retryLimit,
+         linkRetryTimer: RetryTimer? = nil) throws {
+        self.linkRetryTimer = linkRetryTimer ?? { delay, body in queue.asyncAfter(deadline: .now() + delay) { body() } }
         self.retryDelay = retryDelay
         self.retryLimit = retryLimit
         self.queue = queue
@@ -290,7 +298,6 @@ final class FleetSync: @unchecked Sendable {
     }
 
     private func run(_ session: Session) async {
-        let failed = Flag()
         repeat {
             await hop { session.again = false }
             do {
@@ -314,25 +321,39 @@ final class FleetSync: @unchecked Sendable {
                 }
                 try await push(to: session)
                 await fetchMissingNow()
+                await hop {
+                    session.retries = 0
+                    session.retry = nil
+                }
             } catch {
-                failed.set()
-                await hop { session.again = false }
+                await hop { self.passFailed(session, error) }
             }
         // Deciding to stop and clearing `running` are one step on the queue: a pump between the two would set
         // `again` on a session that then stops, and its ops would wait for the next unrelated change.
         } while await hop({ () -> Bool in
             if session.again && self.sessions[session.peer] === session { return true }
             session.running = false
-            // A failed hello is tried again at the next link; a link that works is one session.
-            if failed.isSet { session.helloed = false }
             self.onChange?()
             return false
         })
     }
 
-    private final class Flag: @unchecked Sendable {
-        private(set) var isSet = false
-        func set() { isSet = true }
+    /// A pass failed: the next one says hello again. While the link is still up one is timed, further apart each
+    /// time and at most `retryLimit` times in a row, so a peer that always refuses is not asked forever.
+    private func passFailed(_ session: Session, _ error: Error) {
+        session.helloed = false
+        guard sessions[session.peer] === session else { return }
+        ShepherdLog.warning("fleet: sync with \(session.peer) failed: \(error)")
+        guard session.retry == nil, session.retries < retryLimit else { return }
+        let delay = retryDelay * Double(1 << min(session.retries, 6))
+        let token = UUID()
+        session.retries += 1
+        session.retry = token
+        linkRetryTimer(delay) { [weak self] in
+            guard let self, self.sessions[session.peer] === session, session.retry == token else { return }
+            session.retry = nil
+            self.pump(session)
+        }
     }
 
     /// Sends the ops the peer lacks until it holds them all. A peer behind the fold first takes
@@ -340,18 +361,17 @@ final class FleetSync: @unchecked Sendable {
     private func push(to session: Session) async throws {
         while true {
             try await pushSnapshot(to: session)
-            guard let batch = await hop({ () -> (request: FleetSyncRequest, synth: Bool)? in
+            guard let batch = await hop({ () -> (request: FleetSyncRequest, ops: [FleetOp], synth: Bool)? in
                 guard self.sessions[session.peer] === session else { return nil }
                 let ops = session.synth
                     ? self.synthBatch(peerSynth: session.peerSynth, peer: session.peer)
                     : self.store.ops(after: session.peerVector)
                 guard !ops.isEmpty else { return nil }
-                return (ops.count == 1 ? .op(ops[0]) : .ops(ops), session.synth)
+                return (ops.count == 1 ? .op(ops[0]) : .ops(ops), ops, session.synth)
             }) else { return }
             let theirsRaw = try await session.client.fleetSyncState(batch.request)
-            let progressed = await hop { () -> Bool in
+            let tookNothing = await hop { () -> Bool in
                 guard self.sessions[session.peer] === session else { return false }
-                let before = (session.peerVector, session.peerSynth)
                 if batch.synth {
                     session.peerSynth = Self.merged(session.peerSynth, theirsRaw)
                     let real = self.realVector(fromSynth: theirsRaw, peer: session.peer, synth: true)
@@ -363,9 +383,10 @@ final class FleetSync: @unchecked Sendable {
                     self.store.noteAck(session.peer, theirsRaw)
                 }
                 self.maybeCompact()
-                return (session.peerVector, session.peerSynth) != before
+                let held = batch.synth ? session.peerSynth : session.peerVector
+                return batch.ops.allSatisfy { held[$0.mac] < $0.seq }
             }
-            guard progressed else { return }
+            if tookNothing { throw RemoteHostClientError.rejected(code: "protocol", message: "The peer took no ops.") }
         }
     }
 

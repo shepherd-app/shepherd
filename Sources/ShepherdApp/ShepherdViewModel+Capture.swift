@@ -65,6 +65,9 @@ extension ShepherdViewModel {
                   let composer = projectComposer(ref) else { throw AgentStartFailure(message: "That Project is gone.") }
             (store, input) = composer
         }
+        guard !ThreadSubmissions.holdsCapture(store: store, input: input) else {
+            throw AgentStartFailure(message: "That thread's draft already has a capture. Send or remove it first.")
+        }
         // Checked before the draft changes: at least the capture's contact sheet must fit beside the
         // draft's images, by count and bytes (the send takes the frames that still fit).
         let held = input.attachments.items

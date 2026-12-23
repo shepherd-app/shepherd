@@ -103,6 +103,38 @@ struct AutomationOpenRunTests {
         #expect(!(try await pi.snapshot()).messages.isEmpty, "the watcher transcript remains")
     }
 
+    /// A watcher that ends its turn to wait on background helpers is kept while they run. Once they end,
+    /// one their report wakes goes when that turn settles; one nothing wakes goes then.
+    @Test(arguments: [false, true])
+    func aWatcherWaitingOnHelpersIsKeptUntilTheyEnd(wakes: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (pi, idle, automation) = try await watcher(on: h)
+        h.server.setHelperGraceForTests(wakes ? .seconds(600) : .milliseconds(200))
+        let server = h.server, id = pi.agent.id
+        let ext = try ExtensionClient(path: h.socketPath)
+        defer { ext.closeConnection() }
+        try ext.send(.setAgentChildren(agentID: id, children: [ChildRun(runID: "helper", label: "Helper", state: "running")]))
+        try await eventually("the helper") { server.isWaitingOnHelpers(id) }
+        _ = try await pi.send("hello", from: idle)
+        _ = try await pi.snapshot { !$0.running && $0.messages.count > 2 }
+        try await server.enqueue {}
+        try await server.enqueue {}
+        #expect(server.state.automations == [automation])
+
+        try ext.send(.setAgentChildren(agentID: id, children: [ChildRun(runID: "helper", label: "Helper", state: "complete")]))
+        if wakes {
+            try await eventually("the helper to end") {
+                await server.enqueueValue { server.rpcThread(forAgent: id)?.hasUnfinishedSubagents == false }
+            }
+            #expect(server.state.automations == [automation], "the report that wakes it follows")
+            try ext.send(.setAgentStatus(agentID: id, status: .working))
+            try await eventually("it to wake") { server.state.agents.first { $0.id == id }?.status == .working }
+            _ = try await pi.send("report", from: try await pi.snapshot())
+        }
+        try await eventually("one-shot cleanup") { server.state.automations.isEmpty }
+    }
+
     /// A one-shot watcher's own thread (in the hidden Automations space) goes with it, so a finished watcher
     /// never lands in the ordinary thread lists. The test above keeps a thread outside that space.
     @Test func oneShotCleanupDeletesTheWatchersOwnThread() async throws {

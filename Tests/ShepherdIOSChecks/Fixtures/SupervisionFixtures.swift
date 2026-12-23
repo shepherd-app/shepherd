@@ -51,6 +51,21 @@ extension FixtureCatalog {
                 if !advanced || navigator.selectedThread != other || navigator.queuedReview != other {
                     FixtureCheck.fail("Finishing review did not advance: queued=\(String(describing: queued)), phonePath=\(path), targets=\(targets), selected=\(String(describing: navigator.selectedThread))")
                 }
+                if navigator.layout == .pad {
+                    // Laptop pose: Changes is pushed over the arrangement, no pane beside it, and the queue advances from there.
+                    navigator.popToRoot()
+                    navigator.sidePane.isOpen = false
+                    navigator.poseLaptop(true)
+                    navigator.openReviewQueue(hosts: app.hosts)
+                    if !navigator.finishQueuedReview(ref, hosts: app.hosts)
+                        || navigator.padPath != [.review(.changes(other, file: nil))] || navigator.sidePane.arranged != other {
+                        FixtureCheck.fail("Laptop pose: the review queue did not advance from the pushed Changes")
+                    }
+                    navigator.popToRoot()
+                    if navigator.queuedReview != nil { FixtureCheck.fail("Laptop pose: Back from Changes kept the review queue") }
+                    navigator.poseLaptop(false)
+                    navigator.sidePane.arranged = nil
+                }
                 app.navigator.popToRoot()
                 app.navigator.open(.thread(ref))
                 ReviewHooks.open(thread: ref, file: nil, navigator: app.navigator)

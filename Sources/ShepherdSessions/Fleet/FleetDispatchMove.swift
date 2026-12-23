@@ -16,6 +16,21 @@ struct FleetMoveSource: Sendable {
     var kestrelHome: URL? = nil
 }
 
+/// What waits in a thread's queue (`FleetDispatchHost.queuedMessages`). A move takes none of it.
+struct FleetQueuedMessages: Sendable {
+    var count = 0
+    /// The queue won't go by itself: it is paused, a message is held, or the thread has no pi to take one.
+    var waits = false
+    /// A message is on its way to pi (a new thread's first one above all), or its turn has just begun: it isn't in the queue, and
+    /// stopping pi now could lose it.
+    var starting = false
+
+    /// Why a move is refused for them, in the person's words.
+    var moveProblem: String {
+        "This thread has \(count) queued \(count == 1 ? "message" : "messages"). Send or delete \(count == 1 ? "it" : "them") before moving it."
+    }
+}
+
 /// Moving a thread to another Mac (`fleet.move.v1`, `FleetMoveWire.swift`), the sending side. A move is a dispatch of `kind: .move`
 /// whose snapshot is the thread's worktree and whose transcript is its conversation. The thread's pi is stopped for it, the other Mac
 /// builds the worktree and holds it (`FleetMoveStage.staged`), and only then does this Mac write its tombstone (`Agent.movedTo`) and
@@ -27,9 +42,25 @@ extension FleetDispatch {
         outbound.values.contains { $0.kind == .move && $0.move?.agentID == agent && $0.state.isLive && $0.move?.committed != true }
     }
 
+    /// Whether `agent` has work out on other Macs: its result would come back to a thread that moved away.
+    private func hasLiveDispatch(from agent: AgentID) -> Bool {
+        outbound.values.contains { $0.kind == .agentDispatch && $0.parentAgentID == agent && $0.state.isLive }
+    }
+
+    private static let hasDispatchesWords = "This thread has work running on other Macs. Wait for it, or stop it, before moving the thread."
+
     /// The move of `agent` that is under way, if any.
     func liveMove(of agent: AgentID) -> FleetDispatchRecord? {
         outbound.values.first { $0.kind == .move && $0.move?.agentID == agent && $0.state.isLive }
+    }
+
+    /// Whether a move is between its stopped turn and its hand over, with a Mac that answers: an update waits for it, since the next
+    /// build would drop the move and leave the turn cut short. One still waiting for its turn is carried (`settleMovesAfterRestart`).
+    var holdsHandoff: Bool {
+        outbound.values.contains { record in
+            record.kind == .move && record.state.isLive && record.state != .waitingWake && record.move?.committed != true
+                && record.move?.stage != .waitingTurn && record.targetHostID.map(isConnected) == true
+        }
     }
 
     /// Why `agent` can't move, or nil: a project's coordinator or worker, a design's agent and an automation run belong to this Mac.
@@ -38,6 +69,9 @@ extension FleetDispatch {
         if state.isProjectWorker(agent.id) || state.isProjectCoordinator(agent) { return "A project's threads stay on the Mac that runs the project." }
         if state.isDesignAgent(agent) { return "A design's agent stays on this Mac." }
         if unattended.contains(agent.id) { return "A loop run stays on this Mac." }
+        // Its conversation is bound to this Mac: refused before anything is stopped for the move.
+        if agent.engine == .muse { return "Switch this Muse Code thread to Pi before moving it to another Mac." }
+        if agent.engine == .claude { return "Switch this Claude Code thread to Pi before moving it to another Mac." }
         return nil
     }
 
@@ -54,12 +88,13 @@ extension FleetDispatch {
         }
         if let problem = Self.moveProblem(for: agent, in: state, unattended: host.unattended()) { return refuse(FleetDispatchCode.moveRefused, problem) }
         guard liveMove(of: agent.id) == nil else { return refuse(FleetDispatchCode.moveRefused, "This thread is already moving.") }
-        guard !outbound.values.contains(where: { $0.kind == .agentDispatch && $0.parentAgentID == agent.id && $0.state.isLive }) else {
-            return refuse(FleetDispatchCode.hasDispatches, "This thread has work running on other Macs. Wait for it, or stop it, before moving the thread.")
-        }
+        guard !hasLiveDispatch(from: agent.id) else { return refuse(FleetDispatchCode.hasDispatches, Self.hasDispatchesWords) }
         guard let space = state.spaces.first(where: { $0.id == agent.spaceID }), !space.hidden || space.holdsThreads else {
             return refuse(FleetDispatchCode.repoMissing, "This thread's folder isn't a repository another Mac can find.")
         }
+        // A queue that is running empties before a move that waits for the turn; any other would be left behind.
+        let queued = host.queuedMessages(agent.id)
+        if queued.count > 0, request.when == .now || queued.waits { return refuse(FleetDispatchCode.moveRefused, queued.moveProblem) }
         // The Mac, by id or name, and everything about it that a move needs before this thread is touched.
         let probe = FleetDispatchRecord(parentHostID: hostID, parentHostName: hostName(), title: "", task: "", repoKey: space.repoKey ?? "", spaceID: space.id, createdAt: now)
         let macs = placementMacs(for: probe)
@@ -117,6 +152,18 @@ extension FleetDispatch {
         switch info.stage {
         case .waitingTurn:
             if running && info.whenDone { return }
+            // The turn a move waited for may have sent work since it was asked.
+            if hasLiveDispatch(from: agent.id) { return failMove(id, FleetDispatchCode.hasDispatches, Self.hasDispatchesWords) }
+            // Just after a take-over the links are still coming up: a turn that ended during the switch waits for its Mac's.
+            if let until = linksDueBy, ContinuousClock.now < until, let target = record.targetHostID, !isConnected(target) { return scheduleEvaluation() }
+            // Messages can be queued while the move waits: a running queue goes first, any other ends the move.
+            let queued = host.queuedMessages(agent.id)
+            // The conversation has to hold the message first, so "Stop and move" waits for this too.
+            if queued.starting { return scheduleEvaluation() }
+            if queued.count > 0 {
+                if info.whenDone && !queued.waits { return scheduleEvaluation() }
+                return failMove(id, FleetDispatchCode.moveRefused, queued.moveProblem)
+            }
             // A dispatched thread's own result isn't sent for the turn that is cut short here: the sender is told it moved on instead.
             for key in inbound.keys where inbound[key]?.record.remoteAgentID == agent.id && inbound[key]?.record.kind != .move { inbound[key]?.expectsResult = false }
             info.stage = .stopping
@@ -429,7 +476,8 @@ extension FleetDispatch {
         releaseSnapshot(id: id)
         // The other Mac told us it holds no live copy: ours is the thread again.
         if wasCommitted, let agent = record.move?.agentID { _ = host.untombstone(agent, id) }
-        restoreInboundResults(of: record.move?.agentID)
+        // One that waited for the turn had cut nothing short, so the result it owes is untouched.
+        if record.move?.stage != .waitingTurn { restoreInboundResults(of: record.move?.agentID) }
         save()
         if !wasCommitted { sendMoveCancel(id) }
     }
@@ -440,6 +488,8 @@ extension FleetDispatch {
         for key in inbound.keys where inbound[key]?.record.remoteAgentID == agent && inbound[key]?.record.state.isLive == true && inbound[key]?.record.kind != .move {
             inbound[key]?.expectsResult = true
             inbound[key]?.startedWorking = false
+            // The run the result comes from starts here: the turn the move cut short isn't one.
+            inbound[key]?.acceptedAt = now
         }
     }
 
@@ -491,13 +541,18 @@ extension FleetDispatch {
         failMove(id, "cancelled", nil, as: .cancelled)
     }
 
-    /// A restart of this Mac, as the sender: a move that hadn't handed over ends (the thread stays), and the other Mac is told when it can be.
+    /// A restart of this Mac, as the sender: a move that hadn't handed over ends (the thread stays), and the other Mac is told when it can
+    /// be. A take-over carries the turns running, so a move still waiting for one goes on.
     func settleMovesAfterRestart() {
         var changed = false
         for (id, record) in outbound where record.kind == .move && record.state.isLive && record.move?.committed != true {
+            let waiting = record.move?.stage == .waitingTurn
+            if waiting && tookOver { continue }
+            // A move that had cut the turn short leaves a dispatched thread owing its result, as `failMove` does.
+            if !waiting { restoreInboundResults(of: record.move?.agentID) }
             outbound[id]?.state = .failed
             outbound[id]?.failure = FleetDispatchCode.restarted
-            outbound[id]?.move?.cancelPending = record.targetHostID != nil && record.move?.stage != .waitingTurn
+            outbound[id]?.move?.cancelPending = record.targetHostID != nil && !waiting
             outbound[id]?.updatedAt = now
             changed = true
         }

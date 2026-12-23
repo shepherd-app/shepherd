@@ -15,6 +15,7 @@ import ShepherdRemote
 /// the card shows (`.detailOnly` hides it).
 struct PadShell: View {
     @Environment(MobileNavigator.self) private var navigator
+    @Environment(MobileHosts.self) private var hosts
 
     /// False until the first pass has measured the window: the columns are then worked out from the window's shape here, in the
     /// first frame, instead of read from the navigator, which was told nothing yet. The sidebar is never drawn in the wrong place
@@ -34,8 +35,12 @@ struct PadShell: View {
             // Half open (iPhone Duo): the card fills the display on the fold's left and the thread starts on its right.
             let column = fold?.lowerBound ?? (overlays ? MobileLayout.sidebarOverlayWidth : docked)
             let detailLeading = fold?.upperBound ?? column
-            let shown = (measured ? navigator.padColumns : navigator.desiredPadColumns(overlays: overlays)) != .detailOnly
+            let noHosts = hosts.hosts.isEmpty
+            let shown = (measured ? navigator.padColumns : navigator.desiredPadColumns(overlays: overlays, noHosts: noHosts)) != .detailOnly
             let beside = shown && !overlays
+            // Only over the detail's root, where no Back swipe starts at the same edge.
+            let swipes = overlays && navigator.padPath.isEmpty && !navigator.padShowsDesign && !navigator.padShowsForgeWide
+                && !navigator.padShowsFullReview
             // The sidebar beside a screen it opened (iPadAutomations, iPadFleet, iPadHooks): no Back; the sidebar is the way out.
             let hidesBack = navigator.hingeClosed == nil && beside && navigator.padSelection == nil && navigator.padOrchestratorHost == nil && navigator.padPath.count <= 1
             Group {
@@ -44,7 +49,11 @@ struct PadShell: View {
                 } else {
                     ZStack(alignment: .leading) {
                         NavigationStack(path: $navigator.padPath) {
-                            PadDetailRoot().modifier(DuoTopEdge()).mobileDestinations(hidesBack: hidesBack)
+                            PadDetailRoot().modifier(DuoTopEdge())
+                                .gesture(PadSidebarSwipe(opening: true, enabled: swipes && !shown) {
+                                    withSHAnimation(.pane) { navigator.padColumns = .all }
+                                })
+                                .mobileDestinations(hidesBack: hidesBack)
                         }
                         // The detail is laid out at the width it will have, at once, and slides to its place: its text wraps once, not on
                         // every frame of the slide as a padding that animated would make it (the side pane opening or closing).
@@ -55,11 +64,17 @@ struct PadShell: View {
                             Color.sh.scrim
                                 .ignoresSafeArea()
                                 .onTapGesture { withSHAnimation(.pane) { navigator.padColumns = .detailOnly } }
+                                .gesture(PadSidebarSwipe(opening: false, enabled: swipes) {
+                                    withSHAnimation(.pane) { navigator.padColumns = .detailOnly }
+                                })
                                 .accessibilityHidden(true)
                                 .transition(.opacity)
                         }
                         PadSidebar(overlays: overlays, topInset: navigator.hingeClosed == nil ? max(proxy.safeAreaInsets.top, MobileLayout.padSidebarBarTop) : proxy.safeAreaInsets.top)
                             .frame(width: column)
+                            .gesture(PadSidebarSwipe(opening: false, enabled: swipes && shown) {
+                                withSHAnimation(.pane) { navigator.padColumns = .detailOnly }
+                            })
                             .offset(x: shown ? 0 : -(column + SHSidebarMetrics.panelInset * 2))
                             .allowsHitTesting(shown)
                             .accessibilityHidden(!shown)
@@ -73,24 +88,37 @@ struct PadShell: View {
             .onChange(of: overlays, initial: true) { _, overlays in
                 navigator.padWindow = proxy.size
                 navigator.padSidebarOverlays = overlays
-                let columns = navigator.desiredPadColumns(overlays: overlays)
-                if navigator.padColumns != columns { navigator.padColumns = columns }
+                navigator.padHasNoHosts = noHosts
+                navigator.layOutPadColumns(navigator.desiredPadColumns(overlays: overlays))
                 measured = true
             }
             // Folding into the laptop pose with a thread open, or opening one in it, arranges it
             // (DuoLaptop); laid flat it stays so, its composer a card (DuoLaptopOpen), until Back.
-            .onChange(of: laptop ? navigator.padSelection : nil, initial: true) { _, thread in
-                guard let thread, navigator.padPath.isEmpty else { return }
-                navigator.sidePane.arranged = thread
+            .onChange(of: laptop, initial: true) { _, laptop in navigator.poseLaptop(laptop) }
+            .onChange(of: navigator.padSelection) { _, _ in navigator.arrangeLaptop() }
+            // The book pose is the list beside the thread (DuoBook), so it ends the arrangement; turned back to the laptop pose
+            // the thread arranges again. The system's fold alone: a remembered one from the last launch must not end it.
+            .onChange(of: proxy.systemVerticalFold != nil, initial: true) { _, book in
+                if book { navigator.endArrangementForBook() }
             }
             .onChange(of: proxy.size) { _, size in navigator.padWindow = size }
+            // The first Mac added, or the last removed.
+            .onChange(of: noHosts) { _, noHosts in
+                navigator.padHasNoHosts = noHosts
+                navigator.syncPadColumns()
+            }
             // Kept for the next launch's first frame (`FoldMemory`).
             .onChange(of: proxy.systemVerticalFold, initial: true) { _, fold in FoldMemory.shared.remember(fold, width: proxy.size.width) }
-            .onChange(of: FoldMemory.shared.partiallyOpen) { _, _ in FoldMemory.shared.remember(proxy.systemVerticalFold, width: proxy.size.width) }
+            .onChange(of: FoldMemory.shared.partiallyOpen) { _, open in
+                if open == false { navigator.forgetBookReturn() }
+                FoldMemory.shared.remember(proxy.systemVerticalFold, width: proxy.size.width)
+            }
             .onChange(of: navigator.padPath.isEmpty) { _, _ in navigator.syncPadColumns() }
             .onChange(of: navigator.padShowsDesign) { _, _ in navigator.syncPadColumns() }
-            .onChange(of: proxy.verticalFold != nil, initial: true) { _, folded in
+            .onChange(of: proxy.verticalFold != nil, initial: true) { was, folded in
                 navigator.padFolded = folded
+                // Only the act of folding brings the sidebar back, so Hide sidebar while already half open stays.
+                if !folded || !was { navigator.padFoldChanged(folded) }
                 // Laid flat, what half open pushed over the thread is the pane's tab again.
                 if !folded { navigator.takePaneScreens() }
             }
@@ -112,6 +140,7 @@ private struct PadArrangedThread: View {
         @Bindable var navigator = navigator
         NavigationStack(path: $navigator.padPath) {
             ThreadScreen(ref: ref)
+                .id(ref)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Back", systemImage: "chevron.left") { navigator.sidePane.arranged = nil }

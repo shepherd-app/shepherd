@@ -109,7 +109,7 @@ private final class HarnessLocation {
               FileManager.default.isExecutableFile(atPath: executable.path) else { return false }
         if id == "kestrel" || id == "muse" { return true }
         var folder = tree
-        for part in ["Resources", "pi-engine", "dist", "bundle"] {
+        for part in ["Resources", "pi-engine", "dist"] {
             folder.appendPathComponent(part, isDirectory: true)
             guard folder.isHarnessDirectory else { return false }
         }

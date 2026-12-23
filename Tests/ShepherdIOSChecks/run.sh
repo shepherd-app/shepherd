@@ -5,8 +5,8 @@ mode=${1:-all}
 case "$mode" in all|--fast|--sidebar-only) ;; *) echo "Unknown check selection: $mode" >&2; exit 2 ;; esac
 build=$(mktemp -d /tmp/shepherd-ios-check.XXXXXX)
 if [ -n "${GITHUB_ENV:-}" ]; then printf 'MOBILE_CLIENT_CHECK_BUILD=%s\n' "$build" >> "$GITHUB_ENV"; fi
-# Retain compiler outputs on failure; CI collects this owned root with the failing log.
-trap 'result=$?; if [ "$result" -ne 0 ]; then echo "Retained failed client check: $build"; fi' EXIT
+# Retain compiler outputs on failure; CI collects this owned root with the failing log, and removes it itself.
+trap 'result=$?; if [ "$result" -ne 0 ]; then echo "Retained failed client check: $build"; elif [ -z "${GITHUB_ENV:-}" ]; then rm -rf "$build"; fi' EXIT
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 flags=(-j 4 -sdk "$sdk" -target "$(uname -m)-apple-macos26.0" -swift-version 5 -package-name Shepherd -I "$build" -L "$build")
 xcrun swiftc "${flags[@]}" -parse-as-library Tests/ShepherdIOSChecks/Fixtures/FixtureCheck.swift \

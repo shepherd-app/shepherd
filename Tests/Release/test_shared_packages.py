@@ -19,6 +19,7 @@ import machine_queue
 import shared_packages
 
 
+@unittest.skipUnless(sys.platform == "darwin", "it clones with APFS")
 class SharedPackagesTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

@@ -2,23 +2,27 @@ import "./hermetic-env.mjs";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mcpExtension } from '../../Extensions/shepherd-pi/mcp.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 
 const tool = { name: 'mcp__docs__read', original: 'read', label: 'Read', description: 'Read files',
   inputSchema: { type: 'object' }, exposure: 'deferred', annotations: { readOnlyHint: true } };
 const row = { name: 'docs', namespace: { name: 'mcp__docs' }, status: 'docs: connected, 1 tools (deferred)',
   prompt: '- mcp__docs (tool_search)', revision: 'first', tools: [tool] };
-function fixture(registrations = []) {
+const mcpSDK = process.env.PI_PACKAGE_DIR && await import(pathToFileURL(
+  join(process.env.PI_PACKAGE_DIR, 'node_modules/@earendil-works/pi-mcp/dist/index.js')).href);
+
+function fixture(registrations = [], options = {}) {
   const events = {}, sent = [], commands = {}, tools = new Map(), pending = new Map();
   let receive, stopped, active = [], closes = 0;
   const connect = (message, close) => {
     receive = message; stopped = close;
     return { send: message => sent.push(message), close: () => ++closes };
   };
-  mcpExtension({ connect })({
+  mcpExtension({ connect, ...options })({
     getMcpServers: () => registrations,
     registerTool: definition => tools.set(definition.name, definition),
     registerPendingNamespace: (namespace, promise) => pending.set(namespace.name, promise),
@@ -36,7 +40,7 @@ test('host discovery, calls, stale revision fencing, tool withdrawal and prompt'
   f.receive({ servers: [row] }); await start;
   assert.deepEqual(f.active, ['tool_search']);
   const sections = {};
-  f.events.before_agent_start({ systemPromptOptions: { sections } });
+  await f.events.before_agent_start({ systemPromptOptions: { sections } });
   assert.equal(sections.mcp_servers, row.prompt);
   let notice;
   await f.commands.mcp.handler('', { ui: { notify: text => { notice = text; } } });
@@ -147,3 +151,130 @@ test('abort sends cancellation, EOF rejects inflight work and ignores late messa
   f.receive({ servers: [row] });
   assert.equal(f.tools.get(tool.name).exposure, 'hidden');
 });
+
+const connectingDirect = { ...row, connecting: true, direct: true, tools: [] };
+const settled = async promise => {
+  let done = false;
+  promise.then(() => { done = true; });
+  await new Promise(setImmediate);
+  return done;
+};
+
+test('a connecting direct server holds the first prompt, not startup', async () => {
+  const f = fixture([], { directWait: 60_000 });
+  const start = f.events.session_start({}, {});
+  assert.equal(await settled(start), false, 'startup waits for the first snapshot');
+  f.receive({ servers: [connectingDirect] });
+  assert.equal(await settled(start), true);
+  const first = f.events.before_agent_start({});
+  assert.equal(await settled(first), false);
+  f.receive({ servers: [row] });
+  await first;
+  assert.ok(f.tools.has(tool.name));
+  f.events.session_shutdown();
+});
+
+test('a direct server that never answers delays one prompt by the limit, and shutdown ends the wait', async () => {
+  const slow = fixture([], { directWait: 1 });
+  const start = slow.events.session_start({}, {});
+  slow.receive({ servers: [connectingDirect] });
+  assert.equal(await settled(start), true);
+  await slow.events.before_agent_start({});
+  assert.equal(await settled(slow.events.before_agent_start({})), true, 'only the first prompt waits');
+  slow.events.session_shutdown();
+
+  const stopped = fixture([], { directWait: 60_000 });
+  const second = stopped.events.session_start({}, {});
+  stopped.receive({ servers: [connectingDirect] });
+  await second;
+  const prompt = stopped.events.before_agent_start({});
+  stopped.stopped();
+  await prompt;
+});
+
+test('a missing host service does not hold startup', async () => {
+  const events = {};
+  mcpExtension({ connect: () => { throw new Error('missing'); } })({
+    on: (name, fn) => { events[name] = fn; }, registerCommand() {}, registerTool() {},
+    getActiveTools: () => [], setActiveTools() {},
+  });
+  await events.session_start({}, {});
+  await events.before_agent_start({});
+});
+
+test('a loop write pattern names the whole tool when its name was shortened',
+  { skip: !process.env.PI_PACKAGE_DIR && 'requires the pinned SDK' }, async () => {
+    const { createJiti } = createRequire(join(process.env.PI_PACKAGE_DIR, 'package.json'))('jiti');
+    const scope = await createJiti(import.meta.url).import(fileURLToPath(new URL('../../Extensions/shepherd-loop-scope.ts', import.meta.url)));
+    const saved = { ...process.env };
+    const handlers = {};
+    Object.assign(process.env, { SHEPHERD_LOOP_STEP: 'loop:cycle:suggest',
+      SHEPHERD_LOOP_MCP: JSON.stringify({ servers: ['docs'], writes: { tools: ['docs/post-a-long-reply'] } }) });
+    try {
+      (scope.default.default ?? scope.default)({ on: (name, fn) => { handlers[name] = fn; }, getAllTools: () => [{
+        name: 'mcp__docs__post_0123abcd', namespace: { name: 'mcp__docs' },
+        annotations: { readOnlyHint: true, shepherdFullName: 'mcp__docs__post_a_long_reply' } }] });
+    } finally { process.env = saved; }
+    assert.equal(handlers.tool_call({ toolName: 'mcp__docs__post_0123abcd' })?.block, true);
+  });
+
+test('long text, long errors and binary blobs are cut or saved for the model; scripts get them whole',
+  { skip: !mcpSDK && 'requires the pinned SDK' }, async t => {
+    const f = fixture([], { sdk: mcpSDK });
+    const start = f.events.session_start({}, {});
+    f.receive({ servers: [row] }); await start;
+    const saved = [];
+    t.after(() => saved.forEach(path => rmSync(dirname(path), { recursive: true, force: true })));
+    let serial = 0;
+    const call = async (result, id = 'direct') => {
+      const pending = f.tools.get(tool.name).execute(id, {});
+      f.receive({ id: ++serial, result });
+      return pending;
+    };
+    const path = text => { const found = /(?:Full output: |saved to )([^ \]]+)/.exec(text)[1]; saved.push(found); return found; };
+    const long = 'start ' + 'x'.repeat(100_000) + ' end';
+    const image = { type: 'image', mimeType: 'image/png', data: 'aQ==' };
+    const cut = await call({ content: [{ type: 'text', text: long }, image] });
+    assert.ok(cut.content[0].text.length < 22_000);
+    assert.match(cut.content[0].text, /start x+…\d+ chars truncated…x+ end/);
+    assert.deepEqual(cut.content[1], image);
+    const file = path(cut.content[0].text);
+    assert.equal(readFileSync(file, 'utf8'), long);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(dirname(file)).mode & 0o777, 0o700);
+    assert.equal(cut.structuredContent.content[0].text, long);
+
+    await assert.rejects(call({ isError: true, content: [{ type: 'text', text: long }] }), error => {
+      path(error.message);
+      return error.message.length < 22_000 && /chars truncated/.test(error.message);
+    });
+
+    const blob = Buffer.from('binary').toString('base64');
+    const binary = await call({ content: [{ type: 'resource', resource: { uri: 'file:///a.bin', mimeType: 'application/zip', blob } },
+      { type: 'resource_link', uri: 'file:///b', name: 'b' }] });
+    assert.ok(!binary.content[0].text.includes(blob));
+    assert.equal(readFileSync(path(binary.content[0].text), 'utf8'), 'binary');
+    assert.match(binary.content[1].text, /read_mcp_resource \(server "docs"\)/);
+
+    f.events.tool_call({ toolName: tool.name, toolCallId: 'nested', parentToolCallId: 'script' });
+    assert.equal((await call({ content: [{ type: 'text', text: long }] }, 'nested')).content[0].text, long);
+    f.events.session_shutdown();
+  });
+
+test('a declared output schema describes the whole result scripts receive',
+  { skip: !mcpSDK && 'requires the pinned SDK' }, async () => {
+    const f = fixture([], { sdk: mcpSDK });
+    const start = f.events.session_start({}, {});
+    const outputSchema = { type: 'object', properties: { items: { type: 'array', items: { $ref: '#/$defs/item' } } },
+      $defs: { item: { type: 'string' } } };
+    const declared = { ...row, tools: [{ ...tool, outputSchema }, { ...tool, name: 'mcp__docs__text' }] };
+    f.receive({ servers: [declared] }); await start;
+    const first = f.tools.get(tool.name);
+    assert.equal(first.outputSchema.properties.structuredContent.properties.items.items.$ref,
+      '#/properties/structuredContent/$defs/item');
+    assert.ok(first.outputSchema.properties.content);
+    assert.equal(f.tools.get('mcp__docs__text').outputSchema, undefined);
+    f.receive({ servers: [declared] });
+    assert.equal(f.tools.get(tool.name), first);
+    f.events.session_shutdown();
+  });

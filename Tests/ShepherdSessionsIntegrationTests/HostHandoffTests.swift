@@ -25,8 +25,10 @@ struct HostHandoffTests {
         snapshot.messages.filter { $0.role == "assistant" && $0.blocks.contains { $0.text == "Hello line\u{2028}sep world" } }.count
     }
 
-    /// Freezes `old` (never stop it after) and starts the server that takes over from it.
-    static func handOver(_ old: ScratchServer, configure: (SessionServer) -> Void = { _ in }) async throws -> ScratchServer {
+    /// Freezes `old` (never stop it after) and starts the server that takes over from it. `edit` changes what crosses, for a
+    /// build that hands over less.
+    static func handOver(_ old: ScratchServer, configure: @Sendable (SessionServer) -> Void = { _ in },
+                         edit: (inout HostHandoff) -> Void = { _ in }) async throws -> ScratchServer {
         let written = Locked<Int32>(-1)
         frozen.withValue { $0.append(old) }
         try await eventually("an instant the host can hand over at: \(await old.server.enqueueValue { old.server.handoffBlocker } ?? "none")") {
@@ -39,7 +41,9 @@ struct HostHandoffTests {
             return written.current >= 0
         }
         unlink(old.socketPath)
-        let next = try ScratchServer(dir: old.dir, adopting: try HostHandoff.read(written.current))
+        var handoff = try HostHandoff.read(written.current)
+        edit(&handoff)
+        let next = try ScratchServer(dir: old.dir, adopting: handoff)
         configure(next.server)
         await next.server.adoptHandoff()
         return next
@@ -97,6 +101,101 @@ struct HostHandoffTests {
             kill(enginePID, SIGKILL)
             try await eventually("the adopted engine's exit to be seen") { await next.server.sessionInfo(sessionID: pi.sessionID)?.isAlive != true }
             }
+        }
+    }
+
+    /// The build before posted the open question's banner, and it may have been dismissed: the next one posts only new ones.
+    @Test func anOpenQuestionsBannerIsNotPostedAgainByTheNextBuild() async throws {
+        // In a process of its own: a server frozen for good would hold up the tests beside it.
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+            let old = try ScratchServer.fresh()
+            let pi = try await PiAgent.launch(on: old)
+            _ = try await pi.send("select", from: try await pi.ready())
+            try await eventually("the question") { old.server.state.agents.first?.waitingOn == "Pick one" }
+
+            let next = try await HostHandoffTests.handOver(old)
+            defer { next.stop() }
+            let posted = Locked<[String]>([])
+            let removed = Locked<[String]>([])
+            let banners = await MainActor.run {
+                let banners = ThreadBanners(server: next.server, state: { next.server.state }, sink: .init(
+                    post: { banner in posted.withValue { $0.append(banner.subtitle ?? "") } },
+                    remove: { ids in removed.withValue { $0.append(contentsOf: ids) } },
+                    isWatching: { _ in false }, notifyOnTurnFinished: { false }))
+                banners.observeServer()
+                return banners
+            }
+            defer { withExtendedLifetime(banners) {} }
+            try await next.server.renameAgent(pi.agent.id, to: "Renamed")
+            await drainMainQueue()
+            let after = PiAgent(host: next, agent: pi.agent, sessionID: pi.sessionID, log: pi.log)
+            let asking = try await after.snapshot("the same question") { !$0.dialogs.isEmpty }
+            #expect(posted.current.isEmpty)
+
+            let dialog = try #require(asking.dialogs.first)
+            _ = try await after.request(.answer(expectedSessionID: asking.piSessionID, generation: asking.generation,
+                                                operationID: UUID(), dialogID: dialog.id, answer: .select(value: "Allow")))
+            try await eventually("the answered banner to come down") {
+                removed.current.contains(AgentBanners.identifier("question", .agent(pi.agent.id)))
+            }
+            _ = try await after.send("select", from: try await after.snapshot("the answered turn to settle") { !$0.running && $0.dialogs.isEmpty })
+            try await eventually("a new question still posts") { posted.current == ["Question"] }
+            }
+        }
+    }
+
+    /// Two agents in one checkout and a file the person saves, all in one turn each that runs through the update. `logged` false
+    /// is a build that hands no writer log over.
+    static func twoWritersAcrossAHandOver(logged: Bool) async throws {
+        let t = try await ChangesTurnTests.sharedCheckout(files: ["a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n"], prompts: [
+            "edit a": [ChangesTurnTests.hold("a-edit"), ChangesTurnTests.write("a.txt"), ChangesTurnTests.hold("a-end")],
+            "edit b": [ChangesTurnTests.hold("b-edit"), ChangesTurnTests.write("b.txt"), ChangesTurnTests.hold("b-end")],
+        ])
+        try await t.start(t.a, "edit a")
+        try await t.start(t.b, "edit b")
+        try t.repo.write("a.txt", "a edited\n")
+        try t.repo.write("b.txt", "b edited\n")
+        t.open("a-edit")
+        t.open("b-edit")
+        try await t.calls(t.a, 1)
+        try await t.calls(t.b, 1)
+        let save = t.changes.beginWrite(absolute: [t.repo.url.appendingPathComponent("c.txt").path])
+        try t.repo.write("c.txt", "saved by the person\n")
+        t.changes.endWrite(save)
+
+        let next = try await handOver(t.host, edit: { if !logged { $0.writers = nil } })
+        defer { next.stop() }
+        let after = ChangesTurnTests.Shared(host: next, repo: t.repo,
+                                            a: PiAgent(host: next, agent: t.a.agent, sessionID: t.a.sessionID, log: t.a.log),
+                                            b: PiAgent(host: next, agent: t.b.agent, sessionID: t.b.sessionID, log: t.b.log))
+        after.open("a-end")
+        let first = try await after.settled(after.a)
+        if logged {
+            #expect(first.files.map(\.path) == ["a.txt"] && first.canUndo)
+            _ = try await after.changes.undoTurn(agentID: after.a.agent.id, turnID: first.id)
+            #expect(after.repo.read("a.txt") == "a\n")
+        } else {
+            #expect(first.files.isEmpty && !first.canUndo, "who wrote what is unknown, so the turn claims nothing")
+            await #expect(throws: ChangesError.self) { _ = try await after.changes.undoTurn(agentID: after.a.agent.id, turnID: first.id) }
+            #expect(after.repo.read("a.txt") == "a edited\n")
+        }
+        #expect(after.repo.read("b.txt") == "b edited\n" && after.repo.read("c.txt") == "saved by the person\n")
+
+        after.open("b-end")
+        let second = try await after.settled(after.b)
+        #expect(second.files.map(\.path) == (logged ? ["b.txt"] : []))
+    }
+
+    @Test func turnsRunningThroughAnUpdateStillOwnOnlyTheirOwnFiles() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported { try await HostHandoffTests.twoWritersAcrossAHandOver(logged: true) }
+        }
+    }
+
+    @Test func turnsFromABuildThatHandsNoWriterLogOverOwnNothing() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported { try await HostHandoffTests.twoWritersAcrossAHandOver(logged: false) }
         }
     }
 
@@ -219,6 +318,44 @@ struct HostHandoffTests {
         }
     }
 
+    /// A Kestrel thread whose build hid a tool this one offers directly is offered it after the update.
+    @Test(.enabled(if: StagedPiEngine.found != nil, "stage the engine: python3 scripts/pi_engine.py stage"))
+    func aToolNoLongerDeferredIsOfferedByTheNextBuild() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+            let kestrel = try await KestrelHost.launch()
+            var launch = AgentLaunchSettings()
+            launch.deferTools = true
+            let thread = try await kestrel.startThread(launch: launch)
+            _ = try await thread.ready()
+            // As the build before left it: `hook_propose` hidden from direct calls.
+            let hidden = Locked<Set<String>>([])
+            await kestrel.host.server.enqueueValue {
+                guard let features = kestrel.host.server.rpcThread(forAgent: thread.agent.id)?.kestrelFeatures,
+                      var names = features.handoff.sentHidden else { return }
+                names.insert("hook_propose")
+                features.send("set_hidden_tools", ["names": .array(names.sorted().map(JSONValue.string))])
+                hidden.withValue { $0 = names }
+            }
+            #expect(!hidden.current.isEmpty)
+
+            let next = try await HostHandoffTests.handOver(kestrel.host) { $0.harnesses[.kestrel] = KestrelHarness(kestrel.engine) }
+                edit: { handoff in
+                    for index in handoff.agents.indices { handoff.agents[index].features?.sentHidden = hidden.current }
+                }
+            let updated = KestrelHost(host: next, engine: kestrel.engine, project: kestrel.project, provider: kestrel.provider, providerInput: kestrel.providerInput)
+            defer { updated.stop() }
+            let after = try updated.thread(thread.agent.id)
+            _ = try await after.send("call hook_propose {}", from: try await after.ready())
+            let settled = try await after.settled("the answer") {
+                $0.messages.last?.role == "assistant" && $0.messages.last?.blocks.last?.text.isEmpty == false
+            }
+            let answer = settled.messages.last?.blocks.last?.text ?? ""
+            #expect(!answer.hasPrefix("Not offered:"), "\(answer)")
+            }
+        }
+    }
+
     /// A helper the host runs for a Kestrel thread: the next build reads on where this one stopped, mid-frame, and sees it exit.
     @Test func aHelpersProcessIsReadOnByTheNextBuild() async throws {
         let dir = try makeScratchDirectory("handoff-helper")
@@ -260,11 +397,34 @@ struct HostHandoffTests {
         try await eventually("a hand-over of both, only the loud one with a descriptor") {
             guard let handed = old.handoff() else { return false }
             old.resumeAfterHandoff()
-            let quiet = handed.first { $0.name == "Quiet" }, loud = handed.first { $0.name == "Loud" }
+            let quiet = handed.live.first { $0.name == "Quiet" }, loud = handed.live.first { $0.name == "Loud" }
             return quiet != nil && quiet?.reader == nil && loud?.reader != nil
         }
         let apps = await old.snapshots()
         #expect(apps[quiet]?.status.isLive == true && apps[loud]?.status.isLive == true, "a hand-over that didn't happen changes nothing")
+    }
+
+    /// An app that crashed or never started still says why in the next build, with its output.
+    @Test func whatAnEndedAppSaidIsStillThereInTheNextBuild() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                let old = try ScratchServer.fresh()
+                old.server.apps.setLauncher(["/bin/sh", "-c"])
+                let crashed = AppKey(scope: .mac, name: "Docs"), unstarted = AppKey(scope: .mac, name: "Site")
+                old.server.apps.start(crashed, command: "echo boom; exit 1", directory: old.dir.path)
+                old.server.apps.start(unstarted, command: "true", directory: old.dir.appendingPathComponent("gone").path)
+                try await eventually("the app to crash") { await old.server.apps.snapshots()[crashed]?.status == .exited(1) }
+                let before = await old.server.apps.snapshots()
+
+                let next = try await HostHandoffTests.handOver(old)
+                defer { next.stop() }
+                let after = await next.server.apps.snapshots()
+                #expect(after[crashed]?.status == .exited(1))
+                #expect(after[crashed]?.command == "echo boom; exit 1")
+                #expect(await next.server.apps.lines(crashed, tail: 5) == ["boom"])
+                #expect(after[unstarted]?.status == before[unstarted]?.status && after[unstarted] != nil)
+            }
+        }
     }
 
     /// What the server holds for its agents beside their threads crosses too: a message on its way from another thread, and one
@@ -294,6 +454,25 @@ struct HostHandoffTests {
                 #expect(held.continueOnSwitchedAccount == [pi.agent.id])
             }
         }
+    }
+
+    /// A deleted design is held in memory for Undo, so the host waits out that window instead of completing the deletion.
+    @Test func aDeletedDesignHoldsTheUpdateBackUntilUndoCloses() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        host.server.designUndoWindow = 2
+        let design = Design(name: "Checkout funnel", createdAt: 1_000)
+        _ = try await host.server.createDesign(design)
+        func blocker() async -> String? { await host.server.enqueueValue { host.server.handoffBlocker } }
+
+        _ = try await host.server.deleteDesign(design.id)
+        #expect(await blocker() == "keeping a deleted design for Undo")
+        try await host.server.undoDesignDeletion(design.id)
+        try await eventually("nothing to wait for after Undo") { await blocker() == nil }
+
+        _ = try await host.server.deleteDesign(design.id)
+        #expect(await blocker() == "keeping a deleted design for Undo")
+        try await eventually("the window to close") { await blocker() == nil }
     }
 
     /// Only a build that says it can take over is handed anything: an older one would start afresh beside the agents.

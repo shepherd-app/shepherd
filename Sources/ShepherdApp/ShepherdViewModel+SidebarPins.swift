@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdRemote
 import ShepherdSidebar
 
 /// Pinned threads (Sidebar › Pinned): pinning and unpinning, where each is offered, and keeping
@@ -107,20 +108,23 @@ extension ShepherdViewModel {
             var spaces = spacePins
             if spaces.prune(keeping: Set(state.spaces.filter { !$0.hidden }.map(\.id))) { spacePins = spaces }
         }
-        guard didAdopt, !sidebarPins.isEmpty else { return }
+        guard didAdopt, !sidebarPins.isEmpty || sidebarPins.isAwaitingMoves else { return }
         // As a client, This Mac's threads are the host's: never prune them against the app's
         // filtered copy, nor before the host has sent its workspace.
-        var localAgents = Set(state.agents.map(\.id))
-        if let host = localHost {
-            localAgents.formUnion(host.state.agents.map(\.id))
-        }
+        let local = state.agents + (localHost?.state.agents ?? [])
+        let localAgents = Set(local.map(\.id))
         var hostAgents: [UUID: Set<AgentID>] = [:]
+        var moved: [AgentID: PinnedThread] = [:]
         for connection in remoteHosts.connections where connection.phase == .connected {
             hostAgents[connection.id] = Set(connection.state.agents.map(\.id))
+            for agent in connection.state.agents where agent.movedFrom != nil {
+                moved[agent.id] = .remote(RemoteAgentRef(hostID: connection.id, agentID: agent.id))
+            }
         }
+        for agent in local where agent.movedFrom != nil { moved[agent.id] = .local(agent.id) }
         var next = sidebarPins
         if next.prune(localAgents: localAgents, configuredHosts: Set(remoteHosts.connections.map(\.id)),
-                      hostAgents: hostAgents) {
+                      hostAgents: hostAgents, moved: moved) {
             sidebarPins = next
         }
     }

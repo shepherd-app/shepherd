@@ -76,6 +76,31 @@ struct AppsFlowTests {
         try await eventuallyOnMain("the app to stop") { apps.process(key)?.status.isLive == false }
     }
 
+    /// A running app isn't renamed out from under its run, and removing it stops it first.
+    @Test func aRunningAppIsStoppedBeforeItIsRemovedAndRefusesARename() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let space = Fixture.space("ledger", path: app.dir.path)
+        let worker = AppDefinition(name: "Worker", command: "sleep 60")
+        try AppsFile.save([worker], to: AppsFile.url(in: app.dir.path))
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: []))
+        let key = AppKey(scope: .space(space.id), name: "Worker")
+        let apps = vm.apps
+        vm.runApp(worker, key: key)
+        try await eventuallyOnMain("the app to run", timeout: .seconds(20)) { apps.process(key)?.status.isLive == true }
+
+        apps.edit(worker, scope: key.scope)
+        let editor = try #require(apps.editor)
+        editor.name = "Jobs"
+        #expect(await editor.save() == false)
+        #expect(editor.problem == "Worker is running. Stop it before renaming it.")
+        #expect(try AppsFile.load(AppsFile.url(in: app.dir.path)) == [worker])
+
+        vm.removeApp(key)
+        try await eventuallyOnMain("the app to stop") { apps.process(key)?.status.isLive == false }
+        try await eventuallyAsync("the file to drop it") { (try? AppsFile.load(AppsFile.url(in: app.dir.path))) == [] }
+    }
+
     /// From a thread: the output opens on a tab in its panel (no terminal is added to the layout),
     /// and closing that tab leaves the app running.
     @Test func theOutputTabIsAViewThatClosesWithoutStoppingTheApp() async throws {

@@ -1,10 +1,12 @@
 import AppKit
 import Foundation
+import ShepherdCore
 import ShepherdRemote
 
-/// Unsent composer drafts, kept across relaunches: one defaults entry of agent id → text, written
-/// a moment after typing stops, and dropped when a draft is sent or emptied. Switching agents
-/// already keeps a draft (the deck keeps its store); this keeps it through quit, crash and update.
+/// Unsent composer drafts, kept across relaunches: one defaults entry of id → text, written a moment
+/// after typing stops, and dropped when a draft is sent or emptied. The id is an agent's, host/agent
+/// for a paired Mac's thread, or the New thread page's. Switching agents already keeps a draft (the
+/// deck keeps its store); this keeps it through quit, crash and update.
 ///
 /// A send's words leave the draft when the store captures them; until the host accepts them they
 /// are kept here too, as recovery records (`NativeRecoveredSubmission`, text only), written at once
@@ -49,6 +51,15 @@ final class ComposerDrafts {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.flush() }
         }
+    }
+
+    /// Keeps everything typed in the app. One instance for all of it: each write replaces the whole saved
+    /// dictionary with this instance's copy. Called before the first remote store is made.
+    func keep(local: NativeThreadStores<AgentID>, remote: NativeThreadStores<RemoteAgentRef>, newThread: NewThreadState) {
+        local.drafts = self
+        remote.drafts = self
+        remote.draftID = { "\($0.hostID.uuidString)/\($0.agentID.rawValue)" }
+        newThread.keepPrompt(in: self)
     }
 
     /// What `id` had typed when the app last ran, if anything.

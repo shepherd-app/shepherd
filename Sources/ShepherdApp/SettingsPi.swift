@@ -91,6 +91,9 @@ struct PiContextSettings: View {
                         }
                     }
                     .accessibilityLabel(row.label)
+                    // macOS 27.2 drops a native menu button's label, so a group around it says the name too.
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(row.label)
                 }
             case .trimToolOutput: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.trimToolOutput) }
             case .deferTools: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.deferTools) }

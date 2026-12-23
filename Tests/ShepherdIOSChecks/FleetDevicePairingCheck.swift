@@ -77,7 +77,39 @@ struct FleetDevicePairingCheck {
         try await waitUntil("the old shared token refused") { old.phase.failure?.kind == .sharedTokenRetired }
         check(old.phase.failure?.retries == false, "it waits for a new pairing instead of retrying")
         check(!fleet.heard.contains { $0.contains("fleetEnrollDevice") }, "the device never offers a token of its own to a Mac")
+
+        // Add a Mac offers that Mac again, a scan chooses it, and pairing updates the record it has.
+        let repair = MobilePairing(hosts: stale) { update in
+            update([FoundMac(id: "mini", name: "Mac mini", idHash: FleetProtocol.advertisedIDHash(fleet.hostID), address: "127.0.0.1", port: mini.port)])
+            return {}
+        }
+        repair.start()
+        try await waitUntil("the refused Mac offered") { repair.found.map(\.id) == ["mini"] }
+        fleet.code = "555666"
+        check(repair.take(scanned: FleetProtocol.pairLink(code: "555666", advertisedID: FleetProtocol.advertisedIDHash(fleet.hostID))) && repair.ready,
+              "a scan chooses the Mac that refused this device")
+        await repair.pair()
+        guard case .paired = repair.phase else { fatalError("FAILED: the refused Mac didn't pair again: \(repair.phase)") }
+        check(stale.hosts.filter { $0.record.port == mini.port }.map(\.id) == [staleID], "its record is updated, not added again")
+        try await waitUntil("the refused Mac connected") { old.phase == .connected }
+        repair.stop()
         stale.setForeground(false)
+
+        // A Mac that moved is paired again at its new address: that address is tried from now on.
+        let travel = FakeFleet()
+        let before = try FakeMac(name: "Laptop", fleet: travel)
+        let travelled = MobileHosts(defaults: scratchDefaults("moved"), tokens: HostTokens.memory(), device: .phone, pause: { _ in try await Task.sleep(for: .milliseconds(20)) })
+        travel.code = "121212"
+        let first = try await travelled.pair(address: "127.0.0.1", port: before.port, code: "121212")
+        let after = try FakeMac(name: "Laptop", fleet: travel)
+        before.stop()
+        defer { after.stop() }
+        travelled.setForeground(true)
+        travel.code = "343434"
+        let second = try await travelled.pair(address: "127.0.0.1", port: after.port, code: "343434")
+        check(second == first && travelled.hosts.count == 1 && travelled.hosts[0].record.port == after.port, "the address that answered goes first")
+        try await waitUntil("reached where it is now") { travelled.hosts[0].phase == .connected }
+        travelled.setForeground(false)
 
         // The pairing screen's model: found Macs minus the ones held, a scanned QR chooses its Mac and enters its code.
         let model = MobilePairing(hosts: hosts) { update in
@@ -92,6 +124,38 @@ struct FleetDevicePairingCheck {
         check(model.code == "482913" && model.ready, "the code keeps six digits")
         check(!model.take(scanned: "https://example.com/?code=123456"), "another QR isn't a pairing code")
         check(model.take(scanned: FleetProtocol.pairLink(code: "654321", advertisedID: "abcdabcdabcdabcd")) && model.code == "654321" && model.picked == "air", "a scanned QR enters its code and chooses its Mac")
+
+        // A scanned Mac that isn't found yet takes no code to another Mac; it is chosen when it appears, until another row is tapped.
+        let air = FoundMac(id: "air", name: "MacBook Air", idHash: "abcdabcdabcdabcd", address: "192.168.1.61", port: 7434)
+        let den = FoundMac(id: "den", name: "Den Mac", idHash: "1234123412341234", address: "192.168.1.62", port: 7434)
+        var push: (@Sendable ([FoundMac]) -> Void)?
+        let scanning = MobilePairing(hosts: hosts) { update in
+            push = update
+            update([air])
+            return {}
+        }
+        scanning.start()
+        try await waitUntil("one Mac found") { scanning.found == [air] }
+        check(scanning.take(scanned: FleetProtocol.pairLink(code: "654321", advertisedID: "1234123412341234")) && !scanning.ready
+              && scanning.mac == nil && scanning.awaitingScanned, "the only other Mac doesn't get the scanned code")
+        push?([air, den])
+        try await waitUntil("the scanned Mac chosen") { scanning.mac == den }
+        check(scanning.ready, "and can be added")
+        scanning.pick(air)
+        check(scanning.mac == air && scanning.expecting == nil, "tapping another Mac forgets the scan's")
+        scanning.stop()
+
+        // A Mac that isn't the scanned one is never sent the code.
+        fleet.code = "777888"
+        let sent = { fleet.heard.filter { $0.contains("\"fleetPairDevice\"") }.count }
+        let sentBefore = sent()
+        do {
+            _ = try await hosts.pair(address: "127.0.0.1", port: mini.port, code: "777888", expecting: "abcdabcdabcdabcd")
+            fatalError("another Mac than the scanned one paired")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            check(code == FleetProtocol.Code.wrongHost, "it says another Mac answered")
+        }
+        check(sent() == sentBefore, "the code is not spent")
 
         // A pairing link (from Messages or AirDrop, or pasted) names the Mac and its code, whichever edition shared it. Only a device link
         // is taken here; an expired one, a Join link and other text say why not.

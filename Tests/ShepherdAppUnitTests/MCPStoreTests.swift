@@ -369,6 +369,78 @@ struct MCPStoreTests {
         #expect(text.contains("\"direct\""))
     }
 
+    /// Running threads watch pi's file, not the user's.
+    @Test func switchingOffOrTakingAToolAwayRewritesPisFile() async throws {
+        let cli = FakeMCPCLI()
+        let harness = try MCPFixtures.harness(#"{"mcpServers": {"db": {"command": "db-mcp"}}}"#, cli: cli)
+        func written() throws -> String { String(decoding: try #require(harness.written.last), as: UTF8.self) }
+        harness.store.setTools("db", ["read"])
+        await harness.store.settle()
+        let chosen = try written()
+        #expect(chosen.contains("\"hidden\"") && chosen.contains("\"read\""))
+        harness.store.setTools("db", nil)
+        harness.store.setExposure("db", .direct)
+        await harness.store.settle()
+        #expect(try written().contains("\"direct\""))
+        harness.store.setEnabled("db", false)
+        await harness.store.settle()
+        #expect(try written().contains("\"enabled\": false"), "the last server off")
+        #expect(cli.calls.isEmpty)
+    }
+
+    @Test func checkingAgainWithEveryServerOffStillWritesPisFile() async throws {
+        let harness = try MCPFixtures.harness(#"{"mcpServers": {"db": {"command": "db-mcp", "shepherd": {"enabled": false}}}}"#)
+        harness.store.refresh()
+        await harness.store.settle()
+        #expect(harness.written.count == 1)
+    }
+
+    /// The app and the host are two processes with a store each over one file and Keychain.
+    @Test func aTokenReplacedByAnotherStoreReachesTheNextLaunch() throws {
+        let secrets = InMemorySecretStore(["secret/db/T": "old"])
+        let host = try MCPFixtures.harness(#"{"mcpServers": {"db": {"command": "db-mcp", "env": {"T": "${keychain:db/T}"}}}}"#, secrets: secrets)
+        #expect(host.store.launchEnvironment()["SHEPHERD_MCP_SECRET_DB_T"] == "old")
+        try secrets.set("new", for: "secret/db/T")
+        #expect(host.store.launchEnvironment()["SHEPHERD_MCP_SECRET_DB_T"] == "new")
+    }
+
+    /// Other fleet Macs hold the item under the reference the file already has.
+    @Test func aRenameKeepsItsReferencesAndTheOldNamesNextSecretIsKeptApart() throws {
+        let secrets = InMemorySecretStore(["secret/github/TOKEN": "mine"])
+        let store = try MCPFixtures.store(#"{"mcpServers": {"github": {"command": "gh-mcp", "env": {"TOKEN": "${keychain:github/TOKEN}"}}}}"#,
+                                          secrets: secrets)
+        var renamed = try #require(store.entry("github"))
+        renamed.name = "github-work"
+        try store.save(renamed, replacing: "github")
+        #expect(store.entry("github-work")?.env["TOKEN"] == "${keychain:github/TOKEN}")
+        #expect(secrets.value(for: "secret/github/TOKEN") == "mine")
+
+        let added = MCPServerEntry.local("github", command: "gh-mcp", env: ["TOKEN": "${keychain:github/TOKEN}"])
+        try store.save(added, secrets: ["TOKEN": "new"])
+        #expect(store.entry("github")?.env["TOKEN"] == "${keychain:github/TOKEN_2}")
+        try store.save(added, secrets: ["TOKEN": "newer"], replacing: "github")
+        #expect(secrets.value(for: "secret/github/TOKEN_2") == "newer")
+        try store.importEntries([.local("github", command: "gh-mcp", env: ["TOKEN": "imported"])], replace: true)
+        #expect(store.entry("github")?.env["TOKEN"] == "${keychain:github/TOKEN_2}")
+        #expect(secrets.value(for: "secret/github/TOKEN_2") == "imported")
+        #expect(secrets.value(for: "secret/github/TOKEN") == "mine")
+
+        store.remove("github-work")
+        #expect(secrets.value(for: "secret/github/TOKEN") == nil)
+        #expect(secrets.value(for: "secret/github/TOKEN_2") == "imported")
+    }
+
+    @Test func removingAServerKeepsWhatAnotherRefersTo() throws {
+        let secrets = InMemorySecretStore(["secret/github/OWN": "mine", "secret/github/SHARED": "both"])
+        let store = try MCPFixtures.store(#"""
+        {"mcpServers": {"github": {"command": "gh-mcp", "env": {"O": "${keychain:github/OWN}", "S": "${keychain:github/SHARED}"}},
+                        "other": {"command": "x", "env": {"S": "${keychain:github/SHARED}"}}}}
+        """#, secrets: secrets)
+        store.remove("github")
+        #expect(secrets.value(for: "secret/github/OWN") == nil)
+        #expect(secrets.value(for: "secret/github/SHARED") == "both")
+    }
+
     // MARK: Sign-in
 
     @Test func signingInRunsPisLoginAndTellsItsOutputAsTheSheetsSteps() async throws {

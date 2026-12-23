@@ -126,6 +126,114 @@ struct BrowserWebViewTests {
         #expect(left as? Bool == false, "the answer is taken off the page again")
     }
 
+    @Test func aPageThatDoesNotLoadSaysWhyAndReloadTriesAgain() async throws {
+        let port = try unusedLoopbackPort()
+        let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
+        defer { session.close() }
+        session.load(try #require(URL(string: "http://127.0.0.1:\(port)/hello")))
+        try await eventuallyOnMain("the reason in the pane") { session.notice != nil && !session.isLoading }
+        #expect(session.notice?.message.hasPrefix("127.0.0.1:\(port) didn’t load: ") == true, "\(session.notice?.message ?? "")")
+
+        let server = try DevServerFixture(port: port)
+        defer { server.stop() }
+        session.reload()
+        try await eventuallyOnMain("Reload to load the page") {
+            !session.isLoading && session.notice == nil && server.requests.current.contains { $0.hasPrefix("GET /hello") }
+        }
+    }
+
+    @Test func waitingForAServerThatNeverAnswersSaysSo() async throws {
+        let port = try unusedLoopbackPort()
+        let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
+        defer { session.close() }
+        session.waitSeconds = 0.2
+        session.wait(for: try #require(URL(string: "http://127.0.0.1:\(port)")))
+        try await eventuallyOnMain("the wait to end") { session.waitingFor == nil && session.notice != nil }
+        #expect(session.notice?.message == "127.0.0.1:\(port) didn’t answer on this Mac. Start its dev server and try again.")
+    }
+
+    /// Stands in for the sheets: what was asked, and `reply` (nil leaves the question open).
+    @MainActor
+    private final class Asked {
+        var dialogs: [BrowserPageDialog] = []
+        var reply: BrowserDialogAnswer?
+        var takenDown = 0
+
+        func answer(for session: BrowserSession) {
+            session.presentDialog = { [self] dialog, _, answer in
+                dialogs.append(dialog)
+                if let reply { answer(reply) }
+                return { self.takenDown += 1 }
+            }
+        }
+    }
+
+    @Test func thePagesDialogsAreTheUsersUntilAnAgentOrTheScreenTakesThePageAway() async throws {
+        let (session, window) = try await page("<html><head><title>Dialogs</title></head><body><input type=\"file\" id=\"f\"></body></html>")
+        defer { window.close(); session.close() }
+        let asked = Asked()
+        asked.answer(for: session)
+        let view = try #require(session.webView)
+        func run(_ script: String) async throws -> Any? {
+            try await view.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        }
+
+        asked.reply = .ok
+        #expect(try await run("return confirm('Delete everything?')") as? Bool == true)
+        _ = try await run("alert('Saved')")
+        asked.reply = .text("Ada")
+        #expect(try await run("return prompt('Name?', 'x')") as? String == "Ada")
+        asked.reply = .cancel
+        _ = try await run("document.getElementById('f').click()")
+        try await eventuallyOnMain("the file chooser") { asked.dialogs.count == 4 }
+        #expect(asked.dialogs == [.confirm("Delete everything?", from: ""), .alert("Saved", from: ""),
+                                  .prompt("Name?", text: "x", from: ""), .files(multiple: false, folders: false)])
+        #expect(session.events.dialogs.isEmpty, "what the user answered is not the agent's")
+
+        // An agent's request takes the sheet down with the automatic answer, so neither waits on it.
+        // Not awaited: the question holds the page's scripts, and can hold this script's own result with them.
+        let later = "setTimeout(() => { document.title = confirm('Sure?') ? 'yes' : 'no' }, 0)"
+        asked.reply = nil
+        view.evaluateJavaScript(later, completionHandler: nil)
+        try await eventuallyOnMain("the question") { asked.dialogs.count == 5 }
+        guard case .result(let result, _) = await session.perform(.console(clear: false)) else {
+            Issue.record("the request did not answer")
+            return
+        }
+        #expect(result.contains("confirm “Sure?” (dismissed)"), "\(result)")
+        #expect(asked.takenDown == 1)
+        try await eventuallyOnMain("the page to carry on") { session.tabTitle == "no" }
+
+        // While the agent is using the page, nobody is asked.
+        session.agentBegan(note: "clicking")
+        #expect(try await run("return confirm('Again?')") as? Bool == false)
+        #expect(asked.dialogs.count == 5)
+
+        // Hiding the pane takes an open sheet down too, and nothing is asked while it is hidden.
+        session.takeOver()
+        view.evaluateJavaScript("document.title = 'ready'; " + later, completionHandler: nil)
+        try await eventuallyOnMain("the next question") { asked.dialogs.count == 6 }
+        session.paneShown(false)
+        #expect(asked.takenDown == 2)
+        try await eventuallyOnMain("the page to carry on") { session.tabTitle == "no" }
+        #expect(try await run("return confirm('Hidden?')") as? Bool == false)
+        #expect(asked.dialogs.count == 6)
+    }
+
+    @Test func aDownloadTheUserAsksForSaysItWasNotSaved() async throws {
+        let web = try TinyWebServer { _ in
+            TinyWebServer.Response(contentType: "application/octet-stream",
+                                   headers: ["Content-Disposition": "attachment; filename=\"report.csv\""], body: Data("a,b\n".utf8))
+        }
+        try await web.start()
+        defer { web.stop() }
+        let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
+        defer { session.close() }
+        session.load(web.url("/file.bin"))
+        try await eventuallyOnMain("the load to end") { session.notice != nil && !session.isLoading }
+        #expect(session.notice?.message == "report.csv wasn’t downloaded: this browser doesn’t save files. Use Open in your browser.")
+    }
+
     /// The page can't see Shepherd's picker: its world is its own.
     @Test func thePageCannotReachThePicker() async throws {
         let (session, window) = try await page("<html><body><p>hi</p></body></html>")

@@ -71,19 +71,21 @@ public enum SHPhoneDesignMetrics {
 
 /// A design on the Designs screen (MobileDesigns, DuoOpenDesigns): a card at radius 16 with its
 /// first board in a 112pt thumbnail on a `bgHover` wash flush to the top, its name in 15
-/// semibold, and "acme-web · 4 boards · 2m" in 13 `textSecondary`.
+/// semibold, and "4 boards · 2m" in 13 `textSecondary`. `spoken` is read by VoiceOver only.
 public struct SHDesignTile<Thumbnail: View>: View {
     let name: String
     let detail: String
     let host: String?
+    let spoken: String?
     let action: () -> Void
     let thumbnail: Thumbnail
 
-    public init(name: String, detail: String, host: String? = nil, action: @escaping () -> Void,
+    public init(name: String, detail: String, host: String? = nil, spoken: String? = nil, action: @escaping () -> Void,
                 @ViewBuilder thumbnail: () -> Thumbnail) {
         self.name = name
         self.detail = detail
         self.host = host
+        self.spoken = spoken
         self.action = action
         self.thumbnail = thumbnail()
     }
@@ -121,7 +123,7 @@ public struct SHDesignTile<Thumbnail: View>: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([name, detail, host].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([name, spoken, detail, host].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -239,7 +241,7 @@ public struct SHBoardToolbar: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
+        SHBoardToolColumns {
             ForEach(tools) { tool in
                 let on = tool.id == active
                 Button { action(tool.id) } label: {
@@ -267,6 +269,35 @@ public struct SHBoardToolbar: View {
         .padding(SHPhoneDesignMetrics.toolbarInset)
         .frame(height: SHPhoneDesignMetrics.toolbarHeight)
         .glassEffect(.regular, in: Capsule())
+    }
+}
+
+/// The toolbar's columns: equal while each label fits its share; where one doesn't, each tool
+/// takes its label's width and an equal part of the room left, so the labels stay one size.
+struct SHBoardToolColumns: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideals = subviews.map { $0.sizeThatFits(.unspecified) }
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: ideals.reduce(0) { $0 + $1.width }, height: 0)).width
+        return CGSize(width: width, height: ideals.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths(bounds.width, subviews)) {
+            subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width
+        }
+    }
+
+    private func widths(_ total: CGFloat, _ subviews: Subviews) -> [CGFloat] {
+        let ideals = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard let widest = ideals.max() else { return [] }
+        let share = total / CGFloat(ideals.count)
+        if widest <= share { return ideals.map { _ in share } }
+        let sum = ideals.reduce(0, +)
+        // Text too large for the bar: shrink in proportion, down to each label's scale factor.
+        if sum > total { return ideals.map { total * $0 / sum } }
+        return ideals.map { $0 + (total - sum) / CGFloat(ideals.count) }
     }
 }
 

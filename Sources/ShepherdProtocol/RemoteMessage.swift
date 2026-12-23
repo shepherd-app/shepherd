@@ -73,6 +73,8 @@ public enum RemoteProtocol {
     /// host's own ("host speaks protocol 1").
     public static let versionMismatchCode = "protocol_version"
     public static let workspaceRepairRequiredCode = "workspace_repair_required"
+    /// A `stateFetch` refused because the workspace does not fit in one frame.
+    public static let stateTooLargeCode = "too_large"
     public static let pasteCapability = Capability.paste.rawValue
     public static let paneControlCapability = Capability.paneControl.rawValue
     public static let agentActionsCapability = Capability.agentActions.rawValue
@@ -83,6 +85,9 @@ public enum RemoteProtocol {
     /// The host answers `RemoteAgentQuery.moveToCheckout`: a thread re-pointed at another existing
     /// checkout of its repository (the branch picker's "move here"), its pi restarted there.
     public static let worktreeMoveCapability = Capability.worktreeMove.rawValue
+    /// The host pushes a thread's subagent rows as they change (`agentChildrenChanged`), and every thread's as the client
+    /// connects, to a client that lists this in `hello`. Older hosts are asked (`RemoteAgentQuery.children`).
+    public static let agentChildrenCapability = Capability.agentChildren.rawValue
     public static let agentInspectionCapability = Capability.agentInspection.rawValue
     /// The host answers `RemoteAgentQuery.terminals`: what each of an agent's terminal panes runs
     /// and how far its output has got. Older hosts leave a client with plain tabs.
@@ -449,7 +454,7 @@ public enum RemoteProtocol {
         projectSummariesCapability, projectsExperimentCapability,
     ]
 
-    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, projectSummariesCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeThreadStalledCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostSettingsPromptSuggestionsCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, nativeReplyImagesCapability, createAgentServiceTierCapability, createAgentIDCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, orchestratorsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, threadGroupsExperimentCapability, harnessesCapability, harnessAccountsCapability, threadGroupsCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, worktreeStorageCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetSyncCompactCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetMoveHarnessCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, fleetDispatchLoopCapability, orchestratorsCapability, orchestratorComposerCapability, orchestratorThreadsCapability, orchestratorSchedulerCapability]
+    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, projectSummariesCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeThreadStalledCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, agentChildrenCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostSettingsPromptSuggestionsCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, nativeReplyImagesCapability, createAgentServiceTierCapability, createAgentIDCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, orchestratorsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, threadGroupsExperimentCapability, harnessesCapability, harnessAccountsCapability, threadGroupsCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, worktreeStorageCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetSyncCompactCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetMoveHarnessCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, fleetDispatchLoopCapability, orchestratorsCapability, orchestratorComposerCapability, orchestratorThreadsCapability, orchestratorSchedulerCapability]
 
     public static func composedInput(text: String, submit: Bool) -> Data {
         var payload = Data("\u{1B}[200~".utf8)
@@ -780,8 +785,11 @@ public struct RemoteWorktreeOperation: Codable, Hashable, Sendable {
     public var error: String?
     public var progress: [String]
     public var prURL: String?
-    public init(id: UUID, finished: Bool = false, error: String? = nil, progress: [String] = [], prURL: String? = nil) {
-        self.id = id; self.finished = finished; self.error = error; self.progress = progress; self.prURL = prURL
+    /// What a finished operation left for the person to know, such as a branch it kept.
+    public var note: String?
+    public init(id: UUID, finished: Bool = false, error: String? = nil, progress: [String] = [], prURL: String? = nil,
+                note: String? = nil) {
+        self.id = id; self.finished = finished; self.error = error; self.progress = progress; self.prURL = prURL; self.note = note
     }
 }
 
@@ -2176,6 +2184,8 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     /// its threads as its own, as it happens and for every waiting agent when the app connects:
     /// the thread's can't-start and sign-in cards, opened or not.
     case agentStartProblem(agentID: AgentID, problem: NativeStartProblem?)
+    /// A thread's subagent rows, replacing what the client had; empty when it has none (`agentChildrenCapability`).
+    case agentChildrenChanged(agentID: AgentID, children: [ChildRun])
     /// The background host's automations changed: a run's log, a trigger's status, or a loop's
     /// cycle. Pushed only to this Mac's app that shows its threads as its own, which reads them
     /// again. A hint: it names the automation and cycle when one changed, so a client can read
@@ -2206,6 +2216,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case automationID, cycleID, kind
         case page, tool, problem
         case processes
+        case children
         case links, notes
         case request
         case vocabulary
@@ -2225,7 +2236,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case tunnel
         case browserClaimed, browserDrive, logicalProjectRuntime
         case designRelay, agentNotify, appRelay, settingsChanged, toolFinished, threadNotice, agentStartProblem, automationsChanged, automationNotify, designNotesChanged, designGitChanged, designImportProgress, appsChanged
-        case pullRequestLinks
+        case pullRequestLinks, agentChildrenChanged
     }
 
     public init(from decoder: Decoder) throws {
@@ -2275,6 +2286,9 @@ public enum RemoteReply: Codable, Hashable, Sendable {
                                        cycleID: try c.decodeIfPresent(UUID.self, forKey: .cycleID))
         case .appsChanged:
             return .appsChanged(processes: try c.decode([RemoteAppProcess].self, forKey: .processes))
+        case .agentChildrenChanged:
+            return .agentChildrenChanged(agentID: try c.decode(AgentID.self, forKey: .agentID),
+                                         children: try c.decode([ChildRun].self, forKey: .children))
         case .automationNotify:
             // A kind a newer host sends reads as an ordinary banner.
             return .automationNotify(title: try c.decode(String.self, forKey: .title), body: try c.decode(String.self, forKey: .body),
@@ -2693,6 +2707,10 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case .appsChanged(let processes):
             try c.encode(Kind.appsChanged, forKey: .type)
             try c.encode(processes, forKey: .processes)
+        case .agentChildrenChanged(let agentID, let children):
+            try c.encode(Kind.agentChildrenChanged, forKey: .type)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(children, forKey: .children)
         case .automationNotify(let title, let body, let kind, let automationID):
             try c.encode(Kind.automationNotify, forKey: .type)
             try c.encode(title, forKey: .title)

@@ -397,6 +397,7 @@ private struct SkillResultRow: View, Equatable {
         .onHover { hovering = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default, select)
         .accessibilityAction(named: "Install", install)
     }
 
@@ -787,6 +788,8 @@ private struct SkillPickRow: View, Equatable {
         .onTapGesture(perform: select)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        // Named: the press is the row's checkbox.
+        .accessibilityAction(named: "Preview", select)
     }
 }
 

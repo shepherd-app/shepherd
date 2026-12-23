@@ -7,6 +7,15 @@ import Testing
 @Suite("Login shell checkout", .integrationTimeLimit)
 struct LoginShellTests {
     @Test
+    func aCancelledCallerStillReadsTheEnvironment() async {
+        let found = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return LoginShell.readEnvironment()
+        }.value
+        #expect(found?["PATH"] != nil)
+    }
+
+    @Test
     func startupDirectoryChangesCannotRedirectGitReadsOrWrites() async throws {
         let root = try makeScratchDirectory("login")
         defer { try? FileManager.default.removeItem(at: root) }

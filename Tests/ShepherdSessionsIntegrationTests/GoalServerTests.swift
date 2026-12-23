@@ -89,9 +89,18 @@ struct GoalServerTests {
     @Test func goalWidgetsUpdateLiveFleetStateAndNotifyOnlyWithSafeHumanMeta() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }
-        let notices = Locked<[Notice]>([])
-        host.server.onNotify = { _, title, body in notices.withValue { $0.append(Notice(title: title, body: body)) } }
+        let notified = Locked(0)
+        host.server.onNotify = { _, _, _ in notified.withValue { $0 += 1 } }
         let pi = try await launch(host)
+        let notices = Locked<[Notice]>([])
+        let banners = await MainActor.run {
+            let banners = ThreadBanners(server: host.server, state: { host.server.state }, sink: .init(
+                post: { banner in notices.withValue { $0.append(Notice(title: banner.subtitle ?? "", body: banner.body)) } },
+                remove: { _ in }, isWatching: { _ in false }, notifyOnTurnFinished: { true }))
+            banners.observeServer()
+            return banners
+        }
+        defer { withExtendedLifetime(banners) {} }
         _ = try await publish(goal(.working), to: pi)
         let disk = try Data(contentsOf: host.stateURL)
 
@@ -125,6 +134,9 @@ struct GoalServerTests {
         }
         try await eventually("the goal met notification") { notices.current.count == 2 }
         #expect(notices.current.last == Notice(title: "Goal met", body: goal(.met, summary: "PRIVATE_CHECKER_SUMMARY").notificationLabel))
+        await drainMainQueue()
+        #expect(notices.current.count == 2, "one banner a goal event: no second notify, no Turn finished")
+        #expect(notified.current == 0)
         #expect(notices.current.allSatisfy { !$0.body.contains("PRIVATE") && $0.body.utf16.count <= 80 })
         _ = try await publish(nil, to: pi)
         #expect(host.server.state.agents.first?.goalState == nil)
@@ -378,6 +390,61 @@ struct GoalServerTests {
         _ = try await pi.queue(.delete(id: id), from: stopped)
         _ = try await pi.snapshot()
         #expect(actions(pi) == ["yield", "pause"])
+        #expect(prompts(pi) == ["tools:1 build"])
+    }
+
+    /// Resuming a stopped goal ends the Stop: its run steps aside for what is queued, which then goes.
+    @Test func aResumedGoalsRunSendsWhatIsQueuedDuringIt() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await launch(host)
+        let running = try await start(pi)
+        _ = try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+        let stopped = try await pi.snapshot("the stopped goal") { !$0.running && $0.goal?.state == .paused }
+        let paused = try #require(stopped.goal)
+        FileManager.default.createFile(atPath: host.dir.appendingPathComponent("goal-resume-run").path, contents: nil)
+        #expect(try await pi.request(.goal(expectedSessionID: stopped.piSessionID, generation: stopped.generation, operationID: UUID(),
+                                           action: .resume, expectedGoalID: paused.id, expectedGoalRevision: paused.revision,
+                                           expectedGoalState: paused.state)).failureCode == nil)
+        let resumed = try await pi.snapshot("the resumed goal's run") { s in
+            s.running && s.goal?.state == .working && s.provisional.contains { $0.toolCallID == "call_q2" && $0.status == "running" }
+        }
+        let id = UUID()
+        _ = try await pi.send("tools:0 after", operationID: id, from: resumed)
+        try await eventually("the goal to step aside") { actions(pi).last == "yield" }
+        #expect(try await pi.snapshot().queue?.paused == false)
+        pi.finishTool(2)
+        _ = try await pi.snapshot("the queued message to go") { s in
+            !s.running && s.queue?.items.isEmpty == true && s.messages.contains { $0.operationID == id }
+        }
+        #expect(prompts(pi) == ["tools:1 build", "tools:0 after"])
+    }
+
+    /// A queue the Stop left paused cannot go, so the resumed goal keeps working instead of stepping aside for it.
+    @Test func aResumedGoalDoesNotStepAsideForAPausedQueue() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pi = try await launch(host)
+        let running = try await start(pi)
+        let first = UUID()
+        _ = try await pi.send("tools:0 waiting", operationID: first, from: running)
+        _ = try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+        let stopped = try await pi.snapshot("the stopped goal and paused queue") { !$0.running && $0.goal?.state == .paused && $0.queue?.paused == true }
+        let paused = try #require(stopped.goal)
+        FileManager.default.createFile(atPath: host.dir.appendingPathComponent("goal-resume-run").path, contents: nil)
+        #expect(try await pi.request(.goal(expectedSessionID: stopped.piSessionID, generation: stopped.generation, operationID: UUID(),
+                                           action: .resume, expectedGoalID: paused.id, expectedGoalRevision: paused.revision,
+                                           expectedGoalState: paused.state)).failureCode == nil)
+        let resumed = try await pi.snapshot("the resumed goal's run") { s in
+            s.running && s.goal?.state == .working && s.provisional.contains { $0.toolCallID == "call_q2" && $0.status == "running" }
+        }
+        let second = UUID()
+        _ = try await pi.send("tools:0 later", operationID: second, from: resumed)
+        pi.finishTool(2)
+        let done = try await pi.snapshot("the resumed run to end") { !$0.running }
+        #expect(done.queue?.paused == true)
+        #expect(done.queue?.items.map(\.id) == [first, second])
+        #expect(actions(pi) == ["yield", "pause", "resume"])
         #expect(prompts(pi) == ["tools:1 build"])
     }
 

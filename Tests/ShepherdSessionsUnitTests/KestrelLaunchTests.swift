@@ -28,8 +28,8 @@ struct KestrelLaunchTests {
         #expect(tools(automation: true).isDisjoint(with: ["list_apps", "design_list"]))
     }
 
-    /// Shepherd's tools are the host's, over Kestrel's RPC channel: no tool server on the line, a host tool timeout as long as
-    /// the tool server had, and the environment marks the launch for the host (`ShepherdHostTools`).
+    /// Shepherd's tools are the host's, over Kestrel's RPC channel: no tool server on the line, a host tool timeout long enough
+    /// to wait on a person, and the environment marks the launch for the host (`ShepherdHostTools`).
     @Test func shepherdsToolsAreTheHostsNotAToolServerOnTheLine() throws {
         var engine = engine
         engine.shepherdTools = true
@@ -41,7 +41,7 @@ struct KestrelLaunchTests {
                                                 toolEnvironment: ["SHEPHERD_PANES": "1"])
         let script = command.argv.joined(separator: " ")
         #expect(!script.contains(ShepherdToolServer.argument) && !script.contains("--mcp"))
-        #expect(script.contains(" --host-tool-timeout 3600"))
+        #expect(script.contains(" --host-tool-timeout 604800"), "a question waits on the person for days, not an hour")
         #expect(command.env[KestrelLaunch.hostToolsKey] == "1" && command.env["SHEPHERD_AGENT_ID"] == agent.id.rawValue)
 
         engine.shepherdTools = false

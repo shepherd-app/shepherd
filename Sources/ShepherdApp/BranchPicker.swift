@@ -40,7 +40,10 @@ struct BranchPickerList: Equatable {
     /// origin/HEAD are left out. `query` filters by substring. A branch another checkout has can't
     /// be checked out here; with `moves` (Switch branch) choosing it moves the thread there
     /// instead, unless the thread is `busy`.
-    func rows(query: String = "", now: Date = Date(), moves: Bool = false) -> [Row] {
+    ///
+    /// With `choosingBase` (Change base) the branch is only recorded, never checked out: every one
+    /// but the current one can be chosen, and origin's copy stays beside its local one.
+    func rows(query: String = "", now: Date = Date(), moves: Bool = false, choosingBase: Bool = false) -> [Row] {
         let locals = Set(branches.branches.filter { !$0.isRemote }.map(\.name))
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let kept = branches.branches.filter { branch in
@@ -48,16 +51,16 @@ struct BranchPickerList: Equatable {
             guard branch.isRemote else { return true }
             guard let slash = branch.name.firstIndex(of: "/") else { return true }
             let local = String(branch.name[branch.name.index(after: slash)...])
-            return local != "HEAD" && !locals.contains(local)
+            return local != "HEAD" && (choosingBase || !locals.contains(local))
         }
         let ordered = kept.filter { !$0.isRemote }.sorted { $0.committedAt > $1.committedAt }
             + kept.filter(\.isRemote).sorted { $0.committedAt > $1.committedAt }
         return ordered.map { branch in
             let age = ForgePresentation.age(Date(timeIntervalSince1970: branch.committedAt), now: now)
-            guard !branch.isCurrent, let worktree = branch.worktree else {
+            guard !choosingBase, !branch.isCurrent, let worktree = branch.worktree else {
                 return Row(name: branch.name,
                            word: branch.isCurrent ? "HEAD" : branch.isRemote ? "Remote" : age, current: branch.isCurrent,
-                           pick: .checkout, inUse: false)
+                           pick: choosingBase && branch.isCurrent ? .none : .checkout, inUse: false)
             }
             let path = ShepherdViewModel.standard(worktree)
             let holder = threads[path] ?? (path == mainCheckout ? "main checkout" : nil)
@@ -73,10 +76,11 @@ struct BranchPickerList: Equatable {
 /// The Branch picker (GXBranchPicker board): search, an optional first choice ("New branch from
 /// main"), the branches, then "New branch…" and "Fetch from origin". A branch another worktree
 /// has is listed but can't be chosen, except by Switch branch (`moves`), where choosing it moves
-/// the thread to that worktree. Used by the branch card's Switch branch and Change base and by
+/// the thread to that worktree, and by Change base (`choosingBase`), which checks nothing out. Used by the branch card's Switch branch and Change base and by
 /// the new thread's Branch and Base. The card's own branch button and Esc close it.
 struct BranchPickerMenu: View {
     var prompt = "Search branches"
+    var choosingBase = false
     /// A first row before the branches, checked when nothing else is chosen.
     var first: String?
     var selected: String?
@@ -136,7 +140,7 @@ struct BranchPickerMenu: View {
         .onChange(of: query) { remake() }
     }
 
-    private func remake() { rows = list?.rows(query: query, moves: move != nil) ?? [] }
+    private func remake() { rows = list?.rows(query: query, moves: move != nil, choosingBase: choosingBase) ?? [] }
 
     private func pick(_ row: BranchPickerList.Row) {
         if case .move(let path) = row.pick { move?(row.name, path) } else { choose(row.name) }

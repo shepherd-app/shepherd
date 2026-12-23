@@ -240,7 +240,7 @@ struct OrchestratorFlowTests {
         try await eventuallyOnMain("the image-only message at the lead") { host.sent.count == 1 }
         #expect(host.sent[0].lead == lead && host.sent[0].text.isEmpty && host.sent[0].images == 1 && host.sent[0].model == nil)
         try await eventuallyOnMain("the image-only message reaches the native thread") {
-            rig.client.composerStore(for: lead).snapshot?.messages.last(where: { $0.role == "user" })?.blocks.first?.text == "1 image"
+            rig.client.composerStore(for: lead).snapshot?.messages.last(where: { $0.role == "user" })?.blocks.map(\.kind) == [.text, .unsupportedImage]
         }
         try await eventuallyOnMain("the image to leave the composer and show as sent") {
             rig.window.layout()

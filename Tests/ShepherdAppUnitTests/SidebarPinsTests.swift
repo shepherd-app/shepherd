@@ -141,6 +141,40 @@ struct SidebarPinsTests {
         #expect(pins.threads == [remote("s")])
     }
 
+    /// A move takes the pin along, at its old place, however late the new Mac lists the thread.
+    @Test func aMovedThreadKeepsItsPinAndItsPlace() {
+        var pins = SidebarPins([a, b, c])
+        let all: Set<AgentID> = [a.agentID, c.agentID]
+        // This Mac drops it first; the other Mac has not listed it yet.
+        pins.prune(localAgents: all, configuredHosts: [host], hostAgents: [host: []])
+        #expect(pins.threads == [a, c])
+        let there = remote("b")
+        let arrived = pins.prune(localAgents: all, configuredHosts: [host], hostAgents: [host: [b.agentID]],
+                                 moved: [b.agentID: there])
+        #expect(arrived && pins.threads == [a, there, c])
+        // And back, in one step.
+        pins.prune(localAgents: all.union([b.agentID]), configuredHosts: [host], hostAgents: [host: []],
+                   moved: [b.agentID: b])
+        #expect(pins.threads == [a, b, c] && !pins.isAwaitingMoves)
+    }
+
+    /// The other Mac refused the thread, and the one it left lists it again.
+    @Test func anUndoneMoveGivesTheThreadItsPinBack() {
+        var pins = SidebarPins([a, remote("r"), c])
+        pins.prune(localAgents: [c.agentID], configuredHosts: [host], hostAgents: [host: []])
+        #expect(pins.threads == [c])
+        pins.prune(localAgents: [a.agentID, c.agentID], configuredHosts: [host], hostAgents: [host: [AgentID(rawValue: "r")]])
+        #expect(pins.threads == [a, remote("r"), c] && !pins.isAwaitingMoves)
+    }
+
+    @Test func aDeletedThreadsPinDoesNotComeBack() {
+        var pins = SidebarPins([remote("r")])
+        pins.prune(localAgents: [], configuredHosts: [host], hostAgents: [host: []])
+        // The same id listed elsewhere without having moved there is not this thread's new home.
+        let changed = pins.prune(localAgents: [AgentID(rawValue: "r")], configuredHosts: [host], hostAgents: [host: []])
+        #expect(!changed && pins.isEmpty)
+    }
+
     /// Before a host connects this launch, nothing says its threads are gone.
     @Test func aHostThatHasSentNothingKeepsItsPins() {
         var pins = SidebarPins([remote("r")])

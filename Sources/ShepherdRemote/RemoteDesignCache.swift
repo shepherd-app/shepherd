@@ -242,6 +242,8 @@ public final class RemoteDesignSource: DesignFileSource, @unchecked Sendable {
     private let transport: @Sendable () -> (any RemoteDesignTransport)?
     private let lock = NSLock()
     private var lastIndex: RemoteDesignIndex?
+    /// Uploads whose last fetch failed for a reason that may pass.
+    private var unreachedBlobs: Set<String> = []
     private let dependencies = BoardDependencies()
     private let computing = NSLock()
     private var dependencyMemo: (files: [RemoteDesignFileInfo], boards: Set<DesignPath>, digests: [DesignPath: String])?
@@ -414,8 +416,34 @@ public final class RemoteDesignSource: DesignFileSource, @unchecked Sendable {
     public func blob(_ id: String) async -> (name: String, data: Data)? {
         guard !cache.isForgotten(host: key.host) else { return nil }
         if let asset = cache.asset(key, id: id) { return (asset.name, asset.data) }
-        guard let transport = transport() else { return nil }
-        return try? await downloadAsset(id, transport: transport)
+        guard let transport = transport() else {
+            noteBlob(id, unreached: true)
+            return nil
+        }
+        do {
+            let asset = try await downloadAsset(id, transport: transport)
+            noteBlob(id, unreached: false)
+            return asset
+        } catch RemoteHostClientError.rejected(let code, _) where code == RemoteDesignCode.noSuchFile {
+            noteBlob(id, unreached: false)
+            return nil
+        } catch {
+            noteBlob(id, unreached: true)
+            return nil
+        }
+    }
+
+    public func canRetryBlob(_ id: String) -> Bool {
+        lock.lock()
+        let unreached = unreachedBlobs.contains(id)
+        lock.unlock()
+        return unreached && cache.asset(key, id: id) == nil
+    }
+
+    private func noteBlob(_ id: String, unreached: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if unreached { unreachedBlobs.insert(id) } else { unreachedBlobs.remove(id) }
     }
 
     /// Downloads an upload in pieces, from where an earlier try stopped.

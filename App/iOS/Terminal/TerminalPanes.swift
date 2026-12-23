@@ -76,8 +76,8 @@ struct TerminalModel: Equatable {
     }
 }
 
-/// One terminal: the host session's screen, attached while it is on screen, the app is active
-/// and its host is connected. A terminal with no session yet, or one that failed or exited, says
+/// One terminal: the host session's screen, attached while it is on screen, the app is not in the
+/// background and its host is connected. A terminal with no session yet, or one that failed or exited, says
 /// so in the terminal's quiet notice.
 struct TerminalPaneView: View {
     let ref: AgentRef
@@ -112,7 +112,7 @@ struct TerminalPaneView: View {
                 let session = terminals.session(host: ref.host, id: id)
                 let shown = session.viewer == viewer
                 let key = HoldKey(connection: host?.connectedClient == nil ? nil : host?.session,
-                                  active: visible && shown && scenePhase == .active)
+                                  active: visible && shown && MobileTerminalSession.keepsAttached(in: scenePhase))
                 ZStack(alignment: .topLeading) {
                     // SwiftTerm's view is in one window at a time: another iPad window showing
                     // this thread says so instead of taking the screen from it.
@@ -136,10 +136,14 @@ struct TerminalPaneView: View {
                     guard key.active, key.connection != nil, let client = host?.connectedClient else { return }
                     await session.hold(client)
                 }
-                .onAppear { session.claim(viewer) }
+                .onAppear { claim(session) }
                 .onDisappear { session.letGo(viewer) }
-                // The window that had it let go: this one takes it if it is on screen.
-                .onChange(of: session.viewer) { if session.viewer == nil, visible { session.claim(viewer) } }
+                .onChange(of: scenePhase) {
+                    session.report(viewer, inFront: scenePhase != .background)
+                    if visible { claim(session) }
+                }
+                // The window that had it let go or went to the background: this one takes it if it is on screen.
+                .onChange(of: session.screenClaim) { if visible { claim(session) } }
                 // One view per host session. The host gives a terminal a new session when it relaunches
                 // (every terminal respawns its shell): the new one must claim the screen, make its own
                 // surface and report its grid, or it never attaches and the old screen stays up.
@@ -174,6 +178,10 @@ struct TerminalPaneView: View {
                 startError = MobileTerminals.message(error, doing: "start the terminal")
             }
         }
+    }
+
+    private func claim(_ session: MobileTerminalSession) {
+        if scenePhase != .background { session.claim(viewer) }
     }
 
     /// `held`: the terminal is attached while it shows, so a refused attach is being retried.

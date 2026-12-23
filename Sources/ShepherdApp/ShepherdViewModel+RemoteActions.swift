@@ -93,6 +93,8 @@ extension ShepherdViewModel {
                         if let error = operation.error {
                             closingThreads.remove(row)
                             actionError = ActionError(title: "Couldn’t delete the worktree", message: error)
+                        } else if let note = operation.note {
+                            actionError = ActionError(title: "Branch kept", message: note)
                         }
                         return
                     }

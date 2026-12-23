@@ -37,6 +37,10 @@ final class FixtureHost: @unchecked Sendable {
     /// From now on a hello goes unanswered, so the app stays connecting (a reconnect under way).
     func holdHello() { lock.withLock { holdsHello = true } }
     private var holdsHello = false
+
+    /// From now on a hello's token is refused, as after this device was revoked.
+    func refuseToken() { lock.withLock { refusesToken = true } }
+    private var refusesToken = false
     private var announced: [String]?
     private var offered: [String] { lock.withLock { announced } ?? data.capabilities ?? data.defaultCapabilities }
 
@@ -172,7 +176,7 @@ final class FixtureHost: @unchecked Sendable {
         case .hello(let id, let token, _, _, _):
             note("hello")
             if lock.withLock({ holdsHello }) { return [] }
-            guard token == FixtureHostData.token, !data.refusesToken else {
+            guard token == FixtureHostData.token, !data.refusesToken, !lock.withLock({ refusesToken }) else {
                 // A host refuses a token that is no device's with this, the old shared token's too.
                 return [.error(id: id, code: RemoteProtocol.sharedTokenRetiredCode, message: RemoteProtocol.sharedTokenRetiredMessage)]
             }

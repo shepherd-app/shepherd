@@ -150,7 +150,7 @@ struct HostSettingRow: View {
 
     private func model(_ value: String?, imagesOnly: Bool = false, explicitPi: Bool = false,
                        change: @escaping (String?) -> HostSettingChange) -> some View {
-        SettingsControlRow(row.title, note: row.hint) {
+        SettingsControlRow(row.title, note: row.hint, wrappingValue: true) {
             HarnessModelField(title: row.label, selection: Binding(get: { value ?? "" }, set: { post(change($0.isEmpty ? nil : $0)) }),
                               resetTitle: row.unsetTitle, listing: listing, imagesOnly: imagesOnly, explicitPi: explicitPi, hostID: host.id)
         }
@@ -455,16 +455,20 @@ struct HostSettingsBody<Content: View>: View {
 struct SettingsControlRow<Control: View>: View {
     let title: String
     let note: String?
+    /// The control is a value that wraps: it takes its one-line width out of what the title leaves.
+    let wrappingValue: Bool
     @ViewBuilder let control: () -> Control
 
-    init(_ title: String, note: String? = nil, @ViewBuilder control: @escaping () -> Control) {
+    init(_ title: String, note: String? = nil, wrappingValue: Bool = false, @ViewBuilder control: @escaping () -> Control) {
         self.title = title
         self.note = note
+        self.wrappingValue = wrappingValue
         self.control = control
     }
 
     var body: some View {
-        HStack(spacing: SH.Space.l) {
+        let layout = wrappingValue ? AnyLayout(SettingsValueLayout()) : AnyLayout(HStackLayout(spacing: SH.Space.l))
+        layout {
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 Text(title)
                     .font(.sh(.ui))
@@ -477,11 +481,44 @@ struct SettingsControlRow<Control: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            control()
+            if wrappingValue {
+                // One subview for the layout, whatever the control builds.
+                HStack(spacing: SH.Space.l) { control() }
+            } else {
+                control()
+            }
         }
         .padding(.horizontal, MobileLayout.settingsRowInset)
         .padding(.vertical, MobileLayout.settingsRowPadding)
         .frame(maxWidth: .infinity, minHeight: MobileLayout.settingsRowHeight, alignment: .leading)
+    }
+}
+
+/// A title, then a value at the trailing edge. The value has its one-line width while the title's own leaves room for it,
+/// and wraps beyond that; a long title and a long value share the row evenly.
+private struct SettingsValueLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let widths = widths(proposal.width, subviews)
+        let title = subviews[0].sizeThatFits(ProposedViewSize(width: widths.title, height: nil))
+        let value = subviews[1].sizeThatFits(ProposedViewSize(width: widths.value, height: nil))
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? title.width + SH.Space.l + value.width
+        return CGSize(width: width, height: max(title.height, value.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let widths = widths(bounds.width, subviews)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: widths.title, height: nil))
+        subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing,
+                          proposal: ProposedViewSize(width: widths.value, height: nil))
+    }
+
+    private func widths(_ width: CGFloat?, _ subviews: Subviews) -> (title: CGFloat?, value: CGFloat?) {
+        guard let width, width.isFinite else { return (nil, nil) }
+        let room = max(width - SH.Space.l, 0)
+        let left = room - subviews[0].sizeThatFits(.unspecified).width
+        let value = min(subviews[1].sizeThatFits(.unspecified).width, max(left, room / 2))
+        return (room - value, value)
     }
 }
 
@@ -566,7 +603,8 @@ struct SettingsMenuLabel: View {
                 .font(.shSans(MobileLayout.settingsChevronSize, .medium))
                 .foregroundStyle(Color.sh.textTertiary)
         }
-        .frame(maxWidth: MobileLayout.settingsMenuMaxWidth, alignment: .trailing)
+        // The cap is where a value truncates; a wrapping one takes what its row leaves it.
+        .frame(maxWidth: wraps ? nil : MobileLayout.settingsMenuMaxWidth, alignment: .trailing)
         .contentShape(Rectangle())
     }
 }

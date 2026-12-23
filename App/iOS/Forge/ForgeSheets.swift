@@ -70,9 +70,6 @@ struct ForgeReviewSheet: View {
     @Environment(\.dismiss) private var systemDismiss
     @Environment(\.columnSheetClose) private var columnClose
     private func dismiss() { if let columnClose { columnClose() } else { systemDismiss() } }
-    @State private var text = ""
-    @State private var verdict: ForgeReviewVerdict = .comment
-    @State private var sendToAgent: Bool
     @State private var sending = false
     @State private var problem: String?
     @FocusState private var focused: Bool
@@ -80,52 +77,65 @@ struct ForgeReviewSheet: View {
     init(key: ForgeItemKey, model: ForgePullRequestModel) {
         self.key = key
         self.model = model
-        _sendToAgent = State(initialValue: model.thread != nil)
+    }
+
+    private var store: ForgeStore { ForgeStore.of(hosts) }
+    private var draft: ForgeReviewDraft { store.reviewDrafts[key] ?? ForgeReviewDraft() }
+    private var sendToAgent: Bool { draft.sendToAgent ?? (model.thread != nil) }
+
+    private func edit(_ change: (inout ForgeReviewDraft) -> Void) {
+        var next = draft
+        change(&next)
+        store.reviewDrafts[key] = next
     }
 
     var body: some View {
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let verdict = draft.verdict
         // GitHub takes an approval without words, never a comment or a change request.
-        let ready = !sending && (verdict == .approve || !body.isEmpty)
+        let ready = !sending && !store.busy.contains(key) && (verdict == .approve || !body.isEmpty)
         ForgeSheetFrame(title: "Review #\(key.ref.number)", action: "Submit review", ready: ready, problem: problem, submit: submit) {
-            ForgeTextBox(text: $text, prompt: "Leave a comment", focused: $focused)
+            ForgeTextBox(text: Binding(get: { draft.text }, set: { text in edit { $0.text = text } }),
+                         prompt: "Leave a comment", focused: $focused)
             SHListCard {
                 ForEach(ForgeReviewVerdict.allCases, id: \.self) { option in
                     ForgeChoiceRow(title: ForgePresentation.title(option), subtitle: option == .comment ? "Feedback without a verdict" : nil,
-                                   selected: verdict == option) { verdict = option }
+                                   selected: verdict == option) { edit { $0.verdict = option } }
                 }
             }
             SHListCard {
                 ForgeSwitchRow(title: "Also send to the agent",
                                subtitle: model.thread.map { "The thread fixes it on \($0.branch ?? model.detail.summary.headRef)" }
                                    ?? "Starts a thread on \(model.detail.summary.headRef)",
-                               isOn: $sendToAgent)
+                               isOn: Binding(get: { sendToAgent }, set: { on in edit { $0.sendToAgent = on } }))
             }
         }
+        .onCancel { store.reviewDrafts[key] = nil }
     }
 
     private func submit() {
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let verdict = draft.verdict, toAgent = sendToAgent, forge = store
         sending = true
         problem = nil
         Task {
             defer { sending = false }
-            let store = ForgeStore.of(hosts)
-            guard await store.change(.review(ref: key.ref, verdict: verdict, body: body), for: key) else {
-                problem = store.failure
-                store.failure = nil
+            guard await forge.change(.review(ref: key.ref, verdict: verdict, body: body), for: key) else {
+                problem = forge.failure
+                forge.failure = nil
                 return
             }
-            if sendToAgent {
+            forge.reviewDrafts[key] = nil
+            if toAgent {
                 var comments = model.lineComments
                 if !body.isEmpty {
                     comments.append(ForgeLineComment(id: 0, author: model.detail.viewer ?? "me", path: "the pull request", line: nil,
                                                      diffHunk: "", body: body, createdAt: Date()))
                 }
-                let brief = ForgeBriefs.feedbackPrompt(model.detail, comments: comments, repoPath: store.repoPath(key))
+                let brief = ForgeBriefs.feedbackPrompt(model.detail, comments: comments, repoPath: forge.repoPath(key))
                 dismiss()
                 if let problem = await ForgeAgent.run(brief, host: key.host, hosts: hosts, threads: threads, navigator: navigator) {
-                    store.failure = problem
+                    forge.failure = problem
                 }
             } else {
                 dismiss()
@@ -217,19 +227,20 @@ struct ForgeCommentSheet: View {
     @Environment(\.dismiss) private var systemDismiss
     @Environment(\.columnSheetClose) private var columnClose
     private func dismiss() { if let columnClose { columnClose() } else { systemDismiss() } }
-    @State private var text = ""
     @State private var sending = false
     @State private var problem: String?
     @FocusState private var focused: Bool
 
     var body: some View {
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        ForgeSheetFrame(title: "Comment on #\(key.ref.number)", action: "Comment", ready: !sending && !body.isEmpty, problem: problem) {
+        let store = ForgeStore.of(hosts)
+        let body = (store.commentDrafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        ForgeSheetFrame(title: "Comment on #\(key.ref.number)", action: "Comment",
+                        ready: !sending && !store.busy.contains(key) && !body.isEmpty, problem: problem) {
             sending = true
             Task {
                 defer { sending = false }
-                let store = ForgeStore.of(hosts)
                 if await store.change(.comment(ref: key.ref, body: body), for: key) {
+                    store.commentDrafts[key] = nil
                     dismiss()
                 } else {
                     problem = store.failure
@@ -237,8 +248,10 @@ struct ForgeCommentSheet: View {
                 }
             }
         } content: {
-            ForgeTextBox(text: $text, prompt: "Leave a comment", focused: $focused)
+            ForgeTextBox(text: Binding(get: { store.commentDrafts[key] ?? "" }, set: { store.commentDrafts[key] = $0 }),
+                         prompt: "Leave a comment", focused: $focused)
         }
+        .onCancel { store.commentDrafts[key] = nil }
         .onAppear { focused = true }
     }
 }
@@ -256,6 +269,8 @@ struct ForgeSheetFrame<Content: View>: View {
     var fraction: CGFloat = MobileLayout.forgeSheetFraction
     let submit: () -> Void
     @ViewBuilder let content: () -> Content
+    /// What Cancel throws away besides closing.
+    var discard: () -> Void = {}
     @Environment(\.dismiss) private var systemDismiss
     @Environment(\.columnSheetClose) private var columnClose
     private func dismiss() { if let columnClose { columnClose() } else { systemDismiss() } }
@@ -291,8 +306,17 @@ struct ForgeSheetFrame<Content: View>: View {
         }
     }
 
+    func onCancel(_ discard: @escaping () -> Void) -> Self {
+        var frame = self
+        frame.discard = discard
+        return frame
+    }
+
     private var closeButton: some View {
-        Button("Cancel", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).tint(Color.sh.textPrimary)
+        Button("Cancel", systemImage: "xmark") {
+            discard()
+            dismiss()
+        }.labelStyle(.iconOnly).tint(Color.sh.textPrimary)
     }
 
     private var page: some View {
@@ -376,22 +400,6 @@ struct ForgeSwitchRow: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        HStack(spacing: SH.Space.l) {
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text(title).font(.shSans(MobileLayout.touchBodyFont, .medium)).foregroundStyle(Color.sh.textPrimary)
-                if let subtitle {
-                    Text(subtitle).font(.shSans(MobileLayout.touchDetailFont)).foregroundStyle(Color.sh.textSecondary)
-                        .lineLimit(1).truncationMode(.middle)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityHidden(true)
-            Toggle([title, subtitle].compactMap { $0 }.joined(separator: ", "), isOn: $isOn)
-                .labelsHidden()
-                .toggleStyle(.shTouchSwitch)
-        }
-        .padding(.horizontal, MobileLayout.gutter)
-        .padding(.vertical, SH.Space.m + SH.Space.xxs)
-        .frame(maxWidth: .infinity, minHeight: MobileLayout.touchRowHeight, alignment: .leading)
+        CommitOptionRow(title: title, detail: subtitle, isOn: $isOn)
     }
 }

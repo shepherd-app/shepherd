@@ -234,6 +234,34 @@ public enum TerminalKey: String, CaseIterable, Sendable, Identifiable {
     }
 }
 
+/// Which window shows a terminal's screen when several have the thread open: a view lives in one
+/// window at a time. The first keeps it until it leaves, or its window is in the background and
+/// another one asks.
+public struct TerminalViewerClaim: Equatable, Sendable {
+    public private(set) var viewer: UUID?
+    private var inFront = false
+
+    public init() {}
+
+    /// A view whose window is not in the background asks for the screen.
+    public mutating func claim(_ view: UUID) {
+        guard viewer == nil || !inFront else { return }
+        viewer = view
+        inFront = true
+    }
+
+    /// The owner's window went to the background or came back; ignored from any other view.
+    public mutating func report(_ view: UUID, inFront: Bool) {
+        if viewer == view { self.inFront = inFront }
+    }
+
+    public mutating func letGo(_ view: UUID) {
+        guard viewer == view else { return }
+        viewer = nil
+        inFront = false
+    }
+}
+
 /// One remote terminal's attachment to its host session, as a value: the client says what it
 /// wants (on screen and connected, and the grid its view has) and the link answers with the
 /// requests to send. The host resizes the PTY to the smallest attached viewer and replays its

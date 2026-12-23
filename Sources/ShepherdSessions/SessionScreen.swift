@@ -93,7 +93,14 @@ final class SessionScreen {
         // buffer.x may sit one past the last column (deferred wrap); clamp.
         let row = min(cursor.y, terminal.rows - 1) + 1
         let col = min(cursor.x, terminal.cols - 1) + 1
-        out += "\u{1b}[\(row);\(col)H"
+        if terminal.isCurrentBufferAlternate {
+            out += "\u{1b}[\(row);\(col)H"
+        } else {
+            // Up from the last row printed, not an absolute row: on a taller receiver the history
+            // pushes the screen lower than this grid's row numbers. CUU 0 would move one row.
+            let up = terminal.rows - row
+            out += up > 0 ? "\r\u{1b}[\(up)A\u{1b}[\(col)G" : "\r\u{1b}[\(col)G"
+        }
         appendModes(&out)
         return Data(out.utf8)
     }
@@ -114,7 +121,7 @@ final class SessionScreen {
         for i in 0..<total {
             let line = terminal.getScrollInvariantLine(row: top + i)
             let nextWrapped = i + 1 < total
-                && (terminal.getScrollInvariantLine(row: top + i + 1)?.isWrapped ?? false)
+                && continuesPreviousRow(terminal.getScrollInvariantLine(row: top + i + 1))
             appendStyledLine(line, fullWidth: nextWrapped, out: &out, run: &run)
             if i + 1 < total && !nextWrapped {
                 out += "\r\n"
@@ -129,12 +136,19 @@ final class SessionScreen {
         for row in 0..<rows {
             let line = terminal.getLine(row: row)
             let nextWrapped = row + 1 < rows
-                && (terminal.getLine(row: row + 1)?.isWrapped ?? false)
+                && continuesPreviousRow(terminal.getLine(row: row + 1))
             appendStyledLine(line, fullWidth: nextWrapped, out: &out, run: &run)
             if row + 1 < rows && !nextWrapped {
                 out += "\r\n"
             }
         }
+    }
+
+    /// Whether the receiver gets to `line` by wrapping onto it. An erased row keeps its wrapped
+    /// flag but prints nothing, so it needs a line break or the replay comes up a row short.
+    private func continuesPreviousRow(_ line: BufferLine?) -> Bool {
+        guard let line, line.isWrapped else { return false }
+        return styledWidth(of: line) > 0
     }
 
     private func appendStyledLine(

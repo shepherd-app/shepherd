@@ -133,9 +133,9 @@ enum OrchestratorComposerFixtures {
         }
     }
 
-    /// The sheet names a row by its title, the popover by its provider and title.
+    /// A row begins with the readable name the host gives its model.
     private static func pick(_ label: String, until applied: () -> Bool) async {
-        await OrchestratorFixtures.press(anyOf: [label, NativeModelChoices.shortName(label)], prefix: true, "\"\(label)\" is applied", until: applied)
+        await OrchestratorFixtures.press(anyOf: [label], prefix: true, "\"\(label)\" is applied", until: applied)
     }
 
     static let screens: [FixtureScreen] = {
@@ -175,7 +175,7 @@ enum OrchestratorComposerFixtures {
 
                 // The picker: a model with thinking, then a level.
                 await openPicker()
-                await pick("anthropic/claude-sonnet") {
+                await pick("Claude Sonnet") {
                     client.composerModel == "anthropic/claude-sonnet" && !pickerOpen
                 }
                 await openPicker()
@@ -186,7 +186,7 @@ enum OrchestratorComposerFixtures {
 
                 // A model that takes speed but no images and no thinking: the pick follows to the next message.
                 await openPicker()
-                await pick("openai/gpt-5") {
+                await pick("GPT-5") {
                     client.composerModel == "openai/gpt-5" && !pickerOpen
                 }
                 check(client.composerThinking == nil, "a model without thinking drops the level")

@@ -87,6 +87,13 @@ class SkipTests(unittest.TestCase):
                     change()
                     self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
 
+    def test_a_framework_another_build_deleted_builds_again(self):
+        framework = self.root / ".build/debug/Lantern.framework"
+        self.during = lambda: framework.mkdir(parents=True, exist_ok=True)
+        self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
+        framework.rmdir()
+        self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
+
     def test_a_failed_build_is_never_skipped(self):
         self.run_builds()
         self.write("Sources/Atlas.swift", "let one =")

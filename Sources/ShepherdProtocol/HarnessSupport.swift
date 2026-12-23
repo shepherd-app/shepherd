@@ -3,13 +3,14 @@ import Foundation
 /// A Shepherd feature every harness shares in principle (Settings ▸ Agents, Hooks, a space's page), which a harness may
 /// not run yet. Settings says so beside the feature while such a harness is on.
 public enum HarnessFeature: String, CaseIterable, Sendable {
-    case hooks, subagentProfiles
+    case hooks, subagentProfiles, goals
 
     /// How a sentence names it ("Subagent profiles aren’t on Kestrel yet").
     public var title: String {
         switch self {
         case .hooks: "hooks"
         case .subagentProfiles: "subagent profiles"
+        case .goals: "goals"
         }
     }
 }
@@ -17,10 +18,40 @@ public enum HarnessFeature: String, CaseIterable, Sendable {
 /// Which harness lacks which Shepherd feature: the one place Settings asks, on the Mac, iPhone and iPad. Until a harness
 /// reports its own capabilities (on `AgentHarness` and `HostSettings.Harness`), this list is it.
 public enum HarnessSupport {
-    /// Kestrel and Claude Code share the host's hooks and subagents. As with Pi, neither lacks a feature.
+    /// Kestrel and Claude Code share the host's hooks, goals and subagents. As with Pi, neither lacks a feature.
     /// A harness this build doesn't know is assumed to have them, so Settings never names one it can't speak for.
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
-        false
+        switch (id, feature) {
+        case ("muse", .hooks), ("muse", .goals): true
+        default: false
+        }
+    }
+
+    /// Whether `harness` runs hooks on `event`. Muse Code runs only the ones the host fires from a thread's own events; the
+    /// rest need gates that hold the run, which the Muse adapter doesn't have. Claude Code compacts on its own and never
+    /// tells the host.
+    public static func runs(_ event: HookEvent, harness id: String) -> Bool {
+        switch (id, event) {
+        case ("muse", .sessionStart), ("muse", .sessionEnd), ("muse", .preCompact), ("muse", .postCompact), ("muse", .notification): true
+        case ("muse", _), ("claude", .preCompact), ("claude", .postCompact): false
+        default: true
+        }
+    }
+
+    /// Which hooks the harnesses that are on leave out, for Settings ▸ Hooks; nil when they run them all.
+    public static func hooksGap(among harnesses: [HostSettings.Harness]) -> String? {
+        let gaps = harnesses.filter(\.on).compactMap { hooksGap($0) }
+        return gaps.isEmpty ? nil : gaps.joined(separator: " ")
+    }
+
+    private static func hooksGap(_ harness: HostSettings.Harness) -> String? {
+        switch harness.id {
+        case "muse":
+            "On \(harness.name), only thread start, thread end, compaction and notification hooks run. "
+                + "Hooks on messages, tools, stopping and subagents don’t run, so they block nothing there."
+        case "claude": "On \(harness.name), compaction hooks don’t run."
+        default: nil
+        }
     }
 
     /// The features `harness` lacks, in a stable order.
@@ -34,19 +65,26 @@ public enum HarnessSupport {
     }
 
     /// "Not on Kestrel yet" (or "Not on Kestrel or Codex yet") while a harness that lacks `feature` is on; nil otherwise.
+    /// Muse Code runs some hooks, so theirs reads "Partly on Muse Code".
     public static func note(_ feature: HarnessFeature, among harnesses: [HostSettings.Harness]) -> String? {
         let names = lacking(feature, among: harnesses)
         guard !names.isEmpty else { return nil }
+        if feature == .hooks, let muse = harnesses.first(where: { $0.on && $0.id == "muse" }), names == [muse.name] {
+            return "Partly on \(muse.name)"
+        }
         return "Not on \(names.formatted(.list(type: .or))) yet"
     }
 
     /// What a harness's page says it lacks: "Subagent profiles aren’t on Kestrel yet."; nil when it lacks nothing.
     public static func gapSentence(harness: HostSettings.Harness) -> String? {
-        let features = missing(harness: harness.id).map(\.title)
-        guard let first = features.first else { return nil }
+        // Muse Code and Claude Code run some hooks, so theirs have their own words.
+        let partial = hooksGap(harness)
+        let features = missing(harness: harness.id).filter { partial == nil || $0 != .hooks }.map(\.title)
+        guard let first = features.first else { return partial }
         let list = features.formatted(.list(type: .and))
         let sentence = list.prefix(1).uppercased() + list.dropFirst()
-        return "\(sentence) \(features.count == 1 && !first.hasSuffix("s") ? "isn’t" : "aren’t") on \(harness.name) yet."
+        let rest = "\(sentence) \(features.count == 1 && !first.hasSuffix("s") ? "isn’t" : "aren’t") on \(harness.name) yet."
+        return [partial, rest].compactMap { $0 }.joined(separator: " ")
     }
 
     /// The footnote on a harness's own page other than pi's: what it shares of Shepherd, then what it lacks ("Codex uses

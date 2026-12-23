@@ -21,8 +21,14 @@ struct HarnessSupportTests {
         let claude = HostSettings.Harness(id: "claude", name: "Claude Code", note: "", on: true)
         #expect(HarnessSupport.missing(harness: claude.id).isEmpty)
         #expect(HarnessSupport.note(.hooks, among: [claude]) == nil)
+        // Claude Code compacts on its own, and the page says so.
+        let gap = "On Claude Code, compaction hooks don’t run."
+        #expect(HarnessSupport.hooksGap(among: [claude]) == gap)
         #expect(HarnessSupport.pageFootnote(harness: claude)
-            == "Claude Code uses Shepherd’s instructions, skills, tools and MCP servers.")
+            == "Claude Code uses Shepherd’s instructions, skills, tools and MCP servers. " + gap)
+        for event in HookEvent.allCases {
+            #expect(HarnessSupport.runs(event, harness: claude.id) == ![.preCompact, .postCompact].contains(event))
+        }
     }
 
     @Test func noNoteWhileEveryHarnessThatIsOnRunsTheFeature() {
@@ -30,6 +36,24 @@ struct HarnessSupportTests {
             #expect(HarnessSupport.note(feature, among: rows(kestrel: true)) == nil)
             #expect(HarnessSupport.note(feature, among: rows(kestrel: false)) == nil)
             #expect(HarnessSupport.note(feature, among: []) == nil)
+        }
+    }
+
+    @Test func museSaysWhichHooksDoNotRun() {
+        let muse = HostSettings.Harness(id: "muse", name: "Muse Code", note: "1.5.1", on: true)
+        #expect(HarnessSupport.missing(.hooks, harness: "muse"))
+        #expect(!HarnessSupport.missing(.subagentProfiles, harness: "muse"))
+        #expect(HarnessSupport.note(.hooks, among: [muse]) == "Partly on Muse Code")
+        let said = "On Muse Code, only thread start, thread end, compaction and notification hooks run. "
+            + "Hooks on messages, tools, stopping and subagents don’t run, so they block nothing there."
+        #expect(HarnessSupport.hooksGap(among: [muse]) == said)
+        #expect(HarnessSupport.gapSentence(harness: muse) == said + " Goals aren’t on Muse Code yet.")
+        #expect(HarnessSupport.missing(.goals, harness: "muse"))
+        #expect(!HarnessSupport.missing(.goals, harness: "kestrel"))
+        #expect(HarnessSupport.hooksGap(among: rows(kestrel: true)) == nil)
+        for event in [HookEvent.userPromptSubmit, .preToolUse, .postToolUse, .stop, .subagentStart, .subagentStop] {
+            #expect(!HarnessSupport.runs(event, harness: "muse"))
+            #expect(HarnessSupport.runs(event, harness: "kestrel"))
         }
     }
 

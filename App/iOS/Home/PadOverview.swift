@@ -176,6 +176,7 @@ private struct OverviewColumns: View {
                                 SHOverviewRow(row.name, detail: [row.stateWord.sentenceCased, row.place, row.hostTag].compactMap { $0 }.joined(separator: " · "),
                                               detailMono: false)
                                     .equatable()
+                                    .padding(.horizontal, SH.Space.xs)
                             }
                             .buttonStyle(.shRow(radius: 0))
                         }
@@ -206,6 +207,8 @@ private struct OverviewColumns: View {
         return Button { navigator.open(.thread(row.ref.agentRef)) } label: {
             SHOverviewRow(row.title, detail: row.now, time: time, dimmed: row.offline)
                 .equatable()
+                // In line with the list's head.
+                .padding(.horizontal, SH.Space.xs)
         }
         .buttonStyle(.shRow(radius: 0))
         .contextMenu { ThreadRowMenu(thread: row.ref.agentRef) }
@@ -219,6 +222,7 @@ private struct OverviewColumns: View {
                           detailTone: row.failed ? .failed : nil,
                           time: row.lastMoved.map { .text(FleetFinishedDay.stamp($0, now: now)) } ?? .none, dimmed: row.offline)
                 .equatable()
+                .padding(.horizontal, SH.Space.xs)
         }
         .buttonStyle(.shRow(radius: 0))
         .contextMenu { ThreadRowMenu(thread: row.ref.agentRef) }

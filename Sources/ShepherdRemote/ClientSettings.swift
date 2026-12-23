@@ -212,6 +212,8 @@ public final class ClientInstructions {
 
     private var files: [UUID: InstructionsHostFiles] = [:]
     private var drafts: [InstructionFile: String] = [:]
+    /// The saved text each draft was made on.
+    @ObservationIgnored private var bases: [InstructionFile: String] = [:]
     @ObservationIgnored private var editRevisions: [InstructionFile: Int] = [:]
     @ObservationIgnored private var forgotten: Set<UUID> = []
     /// This device in a host's history ("Synced from iPhone").
@@ -251,6 +253,7 @@ public final class ClientInstructions {
         for host in hosts where host.serves(RemoteProtocol.instructionsCapability) {
             await fetch(host)
         }
+        if let snapshot = edited(in: hosts).flatMap({ files(of: $0).snapshot }) { rebaseDrafts(onto: snapshot) }
     }
 
     public func saved(_ file: InstructionFile, in hosts: [SettingsHost]) -> String? {
@@ -267,6 +270,11 @@ public final class ClientInstructions {
         editRevisions[file, default: 0] += 1
         // While a write waits, even returning to the old saved text is a newer edit.
         let draft: String? = !busy && text == saved(file, in: hosts) ? nil : text
+        if draft == nil {
+            bases[file] = nil
+        } else if drafts[file] == nil {
+            bases[file] = saved(file, in: hosts)
+        }
         if drafts[file] != draft { drafts[file] = draft }
     }
 
@@ -277,6 +285,7 @@ public final class ClientInstructions {
     public func revert(_ file: InstructionFile, in hosts: [SettingsHost]) {
         editRevisions[file, default: 0] += 1
         drafts[file] = busy ? saved(file, in: hosts) : nil
+        bases[file] = drafts[file]
     }
 
     /// The saved versions of `file`, newest first.
@@ -286,16 +295,22 @@ public final class ClientInstructions {
 
     // MARK: Saving
 
-    /// Saves the draft of `file` to the host the page edits; the fleet takes it from there.
+    /// Saves the draft of `file` to the host the page edits; the fleet takes it from there. The
+    /// files are read again first: an open page isn't told when they change.
     public func save(_ file: InstructionFile, in hosts: [SettingsHost]) async {
-        guard let text = drafts[file], let edited = edited(in: hosts), !busy else { return }
-        let revision = editRevisions[file, default: 0]
+        guard drafts[file] != nil, let edited = edited(in: hosts), !busy else { return }
         busy = true
         problem = nil
         defer { busy = false }
         do {
-            files[edited.id] = .loaded(try await request(.save(file: file, content: text, origin: origin, sync: false), on: edited))
-            if editRevisions[file, default: 0] == revision { drafts[file] = nil }
+            let current = try await request(.fetch, on: edited)
+            files[edited.id] = .loaded(current)
+            rebaseDrafts(onto: current)
+            guard let text = drafts[file] else { return }
+            let revision = editRevisions[file, default: 0]
+            let written = try await request(.save(file: file, content: text, origin: origin, sync: false), on: edited)
+            files[edited.id] = .loaded(written)
+            settle(file, on: written, since: revision)
         } catch {
             if !forgotten.contains(edited.id) { problem = settingsProblem(error) }
         }
@@ -309,8 +324,9 @@ public final class ClientInstructions {
         problem = nil
         defer { busy = false }
         do {
-            files[edited.id] = .loaded(try await request(.restore(revisionID: entry.id, origin: origin), on: edited))
-            if editRevisions[entry.file, default: 0] == revision { drafts[entry.file] = nil }
+            let restored = try await request(.restore(revisionID: entry.id, origin: origin), on: edited)
+            files[edited.id] = .loaded(restored)
+            settle(entry.file, on: restored, since: revision)
         } catch {
             if !forgotten.contains(edited.id) { problem = settingsProblem(error) }
         }
@@ -321,6 +337,29 @@ public final class ClientInstructions {
     }
 
     // MARK: Private
+
+    /// After a write: its draft goes, and a newer edit made meanwhile now stands on what was written.
+    private func settle(_ file: InstructionFile, on snapshot: InstructionsSnapshot, since revision: Int) {
+        if editRevisions[file, default: 0] == revision { drafts[file] = nil }
+        bases[file] = drafts[file] == nil ? nil : snapshot[file]
+    }
+
+    /// Lines added at the end of a file since its draft was begun join the draft
+    /// (`InstructionsText.rebased`), so saving it keeps them.
+    private func rebaseDrafts(onto snapshot: InstructionsSnapshot) {
+        for (file, draft) in drafts {
+            guard let base = bases[file] else { continue }
+            let new = snapshot[file]
+            let rebased = InstructionsText.rebased(draft, from: base, to: new)
+            if rebased == new {
+                drafts[file] = nil
+                bases[file] = nil
+            } else {
+                bases[file] = new
+                if rebased != draft { drafts[file] = rebased }
+            }
+        }
+    }
 
     private func fetch(_ host: SettingsHost) async {
         guard !forgotten.contains(host.id), host.client != nil else { return }
