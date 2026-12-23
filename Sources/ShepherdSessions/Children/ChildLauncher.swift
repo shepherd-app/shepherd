@@ -11,6 +11,8 @@ struct ChildLauncher: Sendable {
     var kestrel: KestrelEngine?
     var claude: ClaudeHarness? = nil
     var muse: MuseHarness?
+    /// The parent is a Muse thread with full access, as Muse's own subagents would have had from it.
+    var museFullAccess = false
     var codex: CodexHarness?
     /// Settings ▸ Instructions, which a Kestrel helper gets as a Kestrel thread does (pi reads its own).
     var instructionsDirectory: URL = ShepherdPaths.instructionsDirectory()
@@ -132,7 +134,7 @@ struct ChildLauncher: Sendable {
         env["SHEPHERD_MUSE_MODEL"] = String(run.model.dropFirst("meta/".count))
         env["SHEPHERD_MUSE_THINKING"] = run.thinking
         env["SHEPHERD_MUSE_SEED"] = run.seed?.path
-        if readOnly { env["SHEPHERD_MUSE_READ_ONLY"] = "1" }
+        if readOnly { env["SHEPHERD_MUSE_READ_ONLY"] = "1" } else if museFullAccess { env[MuseConfiguration.helperAccessKey] = "1" }
         if let owned = run.ownedThread, let attempt = run.attempt {
             env["SHEPHERD_OWNED_THREAD"] = owned
             env["SHEPHERD_OWNED_BASH"] = attempt

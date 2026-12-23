@@ -16,13 +16,23 @@ struct MuseAdapterTests {
             ["SHEPHERD_MUSE_HOME": directory.path, "SHEPHERD_MUSE_BINARY": "/fixture/muse",
              "SHEPHERD_MUSE_SESSION": "thread", "SHEPHERD_MUSE_MODEL": "spark", "SHEPHERD_MUSE_THINKING": "high"]
         }
-        deinit { try? FileManager.default.removeItem(at: directory) }
+        deinit {
+            // Muse Code's folders are left read-only, which nothing can delete from.
+            for case let url as URL in FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) ?? .init() {
+                if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+                }
+            }
+            try? FileManager.default.removeItem(at: directory)
+        }
 
-        func open(_ extra: [String: String] = [:], savedMode: String? = nil) throws -> MuseBridge {
-            let config = try MuseConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture")
+        func open(_ extra: [String: String] = [:], cwd: String = "/fixture", savedMode: String? = nil,
+                  ready: (MuseBridge) throws -> Void = { _ in }) throws -> MuseBridge {
+            let config = try MuseConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: cwd)
             let bridge = try MuseBridge(configuration: config, host: { [unowned self] in host.append($0) },
                                         server: { [unowned self] in server.append($0) })
             try bridge.initialize()
+            try ready(bridge)
             try bridge.receiveHost(["id": "state", "type": "get_state"])
             try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
                                                           "grantedCapabilities": ["sessionMcp"]] as MuseFrame])
@@ -466,6 +476,20 @@ struct MuseAdapterTests {
         try bridge.receiveHost(["type": "extension_ui_response", "id": dialog, "value": "Two"])
         let reply = try fixture.params("userInput/answer")
         #expect((reply["answers"] as? [MuseFrame])?.first?["selectedLabel"] as? String == "Two")
+    }
+
+    /// The thread's rows and its subagents card know Shepherd's tools by these names; another server's keeps its own.
+    @Test(arguments: [("mcp__shepherd__shepherd_child_start", "shepherd_child_start"), ("mcp__docs__search", "mcp__docs__search")])
+    func shepherdsToolsGoByTheirOwnNames(raw: String, shown: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        var item: MuseFrame = ["kind": "toolCall", "itemId": "tool", "tool": raw, "callId": "call", "args": "{}"]
+        try bridge.event("item/started", ["item": item])
+        try bridge.event("item/delta", ["itemId": "tool", "field": "output", "delta": "text"])
+        item["status"] = "completed"
+        try bridge.event("item/completed", ["item": item])
+        let names = fixture.host.compactMap { $0["toolName"] as? String ?? ($0["message"] as? MuseFrame)?["toolName"] as? String }
+        #expect(names == [shown, shown, shown, shown])
     }
 
     /// A question draws as ask_user's does on every harness: its options with their descriptions, over a field for the

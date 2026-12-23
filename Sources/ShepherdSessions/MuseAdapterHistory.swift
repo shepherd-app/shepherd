@@ -7,6 +7,9 @@ final class MuseHistory {
     private let binding: URL
     private(set) var nativeID: String?
     private(set) var handoff: String?
+    /// The name of Shepherd's folder the native session sits in (`MuseTools.workspace`), which can't change once it has
+    /// started; nil for one that sits in the thread's folder.
+    var workspace: String?
 
     var session: String { transcript.session }
     var file: URL { transcript.file }
@@ -21,12 +24,14 @@ final class MuseHistory {
             }
             nativeID = id
             handoff = saved["handoff"] as? String
+            // It becomes part of a path.
+            workspace = (saved["workspace"] as? String).flatMap { $0.count == 16 && $0.allSatisfy(\.isHexDigit) ? $0 : nil }
         }
         if let seed {
             do {
                 // Stable MSP has no import method: the history goes with the first message, and never starts a turn.
                 if let addition = try transcript.addition(from: seed) {
-                    if addition.whole { (nativeID, handoff) = (nil, nil) }
+                    if addition.whole { (nativeID, handoff, workspace) = (nil, nil, nil) }
                     handoff = (handoff ?? "") + addition.quoted
                     transcript.adopt(addition)
                 }
@@ -38,8 +43,9 @@ final class MuseHistory {
 
     func bind(_ id: String) throws {
         nativeID = id
-        var saved = ["sessionId": id]
+        var saved: MuseFrame = ["sessionId": id]
         saved["handoff"] = handoff
+        saved["workspace"] = workspace
         try AdapterTranscript.save(JSONSerialization.data(withJSONObject: saved), at: binding)
         if handoff != nil || !transcript.exists { try transcript.save() }
     }

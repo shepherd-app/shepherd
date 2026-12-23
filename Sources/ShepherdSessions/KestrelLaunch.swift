@@ -288,6 +288,12 @@ public enum KestrelLaunch {
         return context
     }
 
+    /// For a harness with subagents of its own: only Shepherd's show in the thread, where a person can follow and stop them.
+    static func subagentRules(_ environment: [String: String]) -> String {
+        environment["SHEPHERD_NATIVE_CHILDREN"] == "1"
+            ? "Start subagents only with Shepherd's shepherd_child_start tool, never with subagent tools of your own: only Shepherd's show in the thread." : ""
+    }
+
     /// What a thread is told about Shepherd itself, as the panes extension tells pi's (`shepherd-panes.ts`).
     static let threadRules = "# Working in Shepherd\n\n"
         + "- When an answer explains a flow, loop, architecture, state machine or before/after, draw it rather than describe it: "

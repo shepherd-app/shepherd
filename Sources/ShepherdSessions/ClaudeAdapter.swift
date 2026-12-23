@@ -410,7 +410,9 @@ final class ClaudeAdapter: @unchecked Sendable {
                     "--append-system-prompt-file", system.path, "--tools", tools, "--permission-mode", "bypassPermissions"]
         // Full permissions, as on every harness. Leave out only what needs Claude Code to stay open
         // between turns (Shepherd runs one CLI per turn) or what Shepherd does itself.
-        if tools == "default" { args += ["--disallowedTools", Self.unavailableTools.joined(separator: ",")] }
+        if tools == "default" {
+            args += ["--disallowedTools", Self.disallowedTools(environment: ProcessInfo.processInfo.environment).joined(separator: ",")]
+        }
         if !tools.isEmpty { args += ["--add-dir", workspace] }
         if let effort { args += ["--effort", effort] }
         if let nativeID { args += ["--resume", nativeID] }
@@ -840,6 +842,11 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// notifications are Shepherd's (its terminal, worktree and notify tools).
     static let unavailableTools = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",
                                    "PushNotification", "EnterWorktree", "ExitWorktree"]
+
+    /// Claude Code's own subagents don't show in the thread, so one with Shepherd's uses those.
+    static func disallowedTools(environment: [String: String]) -> [String] {
+        unavailableTools + (HostChildren.tools(environment: environment).isEmpty ? [] : ["Task", "Agent", "Workflow", "SendMessage", "ListAgents"])
+    }
 
     /// Asks the finished turn's CLI for its own context breakdown (the Agent SDK's
     /// `get_context_usage`); the CLI exits once stdin closes. Ten seconds at most.

@@ -124,6 +124,7 @@ struct AntigravityHarness: AgentHarness {
         }
         var sections = [KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome)]
         if env["SHEPHERD_PANES"] != "0" { sections.append(KestrelLaunch.threadRules) }
+        sections.append(KestrelLaunch.subagentRules(launch.toolEnvironment))
         let prompt = sections.filter { !$0.isEmpty }.joined(separator: "\n\n")
         if !prompt.isEmpty {
             let file = KestrelSessionFile.promptURL(sessionID: session, home: home)

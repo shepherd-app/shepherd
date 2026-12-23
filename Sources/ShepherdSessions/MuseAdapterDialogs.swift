@@ -1,10 +1,12 @@
 import Foundation
 
 extension MuseBridge {
-    /// Muse Code's own question tool goes by ask_user's name, so its row and its wait read as every agent's do.
+    /// Tools go by the names every harness gives them, so the thread shows each as itself: Muse Code's own question tool by
+    /// ask_user's, and Shepherd's without their server's.
     static func toolName(_ item: MuseFrame) -> String? {
-        let name = item["tool"] as? String
-        return name == "request_user_input" ? KestrelAsk.tool.name : name
+        guard let name = item["tool"] as? String else { return nil }
+        let server = "mcp__shepherd__"
+        return name == "request_user_input" ? KestrelAsk.tool.name : name.hasPrefix(server) ? String(name.dropFirst(server.count)) : name
     }
 
     /// The same question arrives as a notification and a server request. Issue a distinct

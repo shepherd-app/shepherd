@@ -5,6 +5,8 @@ final class MuseBridge {
     typealias Sink = (MuseFrame) throws -> Void
     typealias Reply = (MuseBridge, MuseFrame, String?) throws -> Void
     let configuration: MuseConfiguration
+    /// Whether the launch wanted Shepherd's tools, so a new session sits in a folder of Shepherd's even when they're withheld.
+    private let wantsTools: Bool
     let host: Sink
     let server: Sink
     let relay: MuseToolRelay
@@ -33,13 +35,31 @@ final class MuseBridge {
     static let levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
 
     init(configuration: MuseConfiguration, host: @escaping Sink, server: @escaping Sink) throws {
+        var configuration = configuration
+        let history = try MuseHistory(home: configuration.historyHome, session: configuration.session, seed: configuration.seed)
+        let wantsTools = configuration.hostTools
+        if wantsTools {
+            if history.nativeID != nil, history.workspace == nil {
+                configuration.withholdTools("This thread started without them, and Muse Code can’t add them later. Start a new thread to use them.")
+            } else {
+                do {
+                    let name = history.workspace ?? MuseTools.workspaceName(configuration.cwd)
+                    if let problem = try MuseTools.workspace(name, in: configuration.home, cwd: configuration.cwd).problem {
+                        configuration.withholdTools(problem)
+                    }
+                } catch {
+                    configuration.withholdTools("Shepherd couldn’t make the folder Muse Code needs for them.")
+                }
+            }
+        }
         self.configuration = configuration
+        self.history = history
+        self.wantsTools = wantsTools
         self.host = host
         self.server = server
         model = configuration.model
         thinking = configuration.thinking
         relay = MuseToolRelay(host: host)
-        history = try MuseHistory(home: configuration.historyHome, session: configuration.session, seed: configuration.seed)
     }
 
     /// UUIDv7 is mandatory for mutating MSP commands. Retain the random RFC variant bits.
@@ -125,7 +145,39 @@ final class MuseBridge {
 
     private func open(_ destination: MuseHistory, replacing: MuseFrame? = nil) throws {
         let resume = destination.nativeID != nil
-        var config = configuration.config
+        var withheld = configuration.withheld
+        if !resume {
+            destination.workspace = nil
+            if wantsTools {
+                // Checked again: /new can come long after the launch, to a thread that has moved since.
+                let name = MuseTools.workspaceName(configuration.cwd)
+                let made = try? MuseTools.workspace(name, in: configuration.home, cwd: configuration.cwd)
+                if configuration.hostTools, made == nil || made?.problem != nil {
+                    let why = made?.problem ?? "Shepherd couldn’t make the folder Muse Code needs for its tools."
+                    guard let replacing else { throw MuseFailure(why) }
+                    return try respond(replacing, error: why)
+                }
+                if made != nil { destination.workspace = name }
+                // What kept them from the launch needn't hold for a later session.
+                if withheld != nil {
+                    withheld = made == nil ? "Shepherd couldn’t make the folder Muse Code needs for them."
+                        : made?.problem ?? "They come back when this thread restarts."
+                }
+            }
+        }
+        let folder = destination.workspace.map { MuseTools.folder($0, in: configuration.home) }
+        var opening = configuration
+        if let withheld {
+            opening.instruct("You have no Shepherd tools in this thread. If the person asks for something that needs them, tell them why: " + withheld)
+        }
+        if folder != nil {
+            let memory = (configuration.cwd as NSString).appendingPathComponent(MuseTools.memoryPath)
+            opening.instruct("Your working folder is \(configuration.cwd). Relative paths and shell commands start there. "
+                + "Where Muse Code names another folder as the workspace root, it means this one. "
+                + "Project memory is kept in \(memory). Your memory tools can’t reach it from here, so read and write project notes "
+                + "there as files, making the folder before the first one if it isn’t there.")
+        }
+        var config = opening.config
         let previous = channel
         if configuration.hostTools {
             try relay.cancelAll()
@@ -145,7 +197,7 @@ final class MuseBridge {
             params["history"] = "snapshot"
         } else {
             params["providerId"] = "meta"
-            params["workspaceRoot"] = configuration.cwd
+            params["workspaceRoot"] = folder?.path ?? configuration.cwd
             params["approvalMode"] = configuration.fullAccess ? "allowAll" : "promptUnmatched"
         }
         try request(resume ? "session/resume" : "session/start", params) { bridge, result, error in
