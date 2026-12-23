@@ -40,6 +40,17 @@ struct AntigravityUsageTests {
         #expect(read == [HostUsageWindow(name: "Week", usedPercent: 50)])
     }
 
+    @Test func limitsOverOneSpanKeepTheirOwnNames() throws {
+        let read = try #require(windows(#"""
+        {"groups":[{"name":"Gemini models","buckets":[
+          {"name":"Pro weekly","window":"weekly","remaining_fraction":0.9},
+          {"name":"Flash weekly","window":"weekly","remaining_fraction":0.1},
+          {"window":"5h","remaining_fraction":1},
+          {"window":"5h","remaining_fraction":1}]}]}
+        """#))
+        #expect(read.map(\.name) == ["Week (Pro weekly)", "Week (Flash weekly)", "5-hour (1)", "5-hour (2)"])
+    }
+
     @Test func aPlanWithOnlyInformationalGroupsHasNoMeter() {
         #expect(windows(#"{"groups":[{"name":"Shared pool","description":"Your organization’s pool.","buckets":[]}]}"#) == [])
         #expect(windows(#"{"groups":[]}"#) == [])

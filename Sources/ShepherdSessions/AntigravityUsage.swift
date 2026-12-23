@@ -110,6 +110,7 @@ final class AntigravityUsage: @unchecked Sendable {
         }
         var windows: [HostUsageWindow] = []
         for group in quota.groups {
+            var metered: [(span: String, bucket: String?, used: Double, reset: Double?)] = []
             for bucket in group.buckets ?? [] {
                 guard bucket.disabled != true, let remaining = bucket.remaining_fraction, (0...1).contains(remaining) else { continue }
                 // The spans other harnesses report read the same here.
@@ -118,10 +119,25 @@ final class AntigravityUsage: @unchecked Sendable {
                 case "weekly": "Week"
                 default: label(bucket.name) ?? label(bucket.window)
                 }
-                guard var name = span else { continue }
-                if quota.groups.count > 1, let group = label(group.name) { name = group + " · " + name }
+                guard let span else { continue }
                 let reset = bucket.reset_time.flatMap { fractional.date(from: $0) ?? plain.date(from: $0) }
-                windows.append(HostUsageWindow(name: name, usedPercent: (1 - remaining) * 100, resetsAt: reset?.timeIntervalSince1970))
+                metered.append((span, label(bucket.name), (1 - remaining) * 100, reset?.timeIntervalSince1970))
+            }
+            var taken: Set<String> = []
+            for window in metered {
+                var name = window.span
+                // Two limits over one span are told apart by their own names, else by number.
+                if metered.filter({ $0.span == window.span }).count > 1 {
+                    name = "\(window.span) (\(window.bucket ?? "1"))"
+                    var number = 1
+                    while taken.contains(name) {
+                        number += 1
+                        name = "\(window.span) (\(window.bucket.map { $0 + " " } ?? "")\(number))"
+                    }
+                }
+                taken.insert(name)
+                if quota.groups.count > 1, let group = label(group.name) { name = group + " · " + name }
+                windows.append(HostUsageWindow(name: name, usedPercent: window.used, resetsAt: window.reset))
             }
         }
         return Array(windows.prefix(12))
