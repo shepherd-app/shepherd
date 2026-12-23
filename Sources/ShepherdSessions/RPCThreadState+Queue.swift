@@ -902,9 +902,10 @@ extension RPCThreadState {
         guard prompt.hasPrefix("/") else { return nil }
         let name = prompt.dropFirst().prefix { !$0.isWhitespace }
         if name == "shepherd-goal" { return .failure(code: "invalid", message: "This is a host control command. Use /goal.") }
-        // These adapters can't hold a run for a goal; without this, /goal would reach the model as ordinary words.
-        if name == "goal", let harness = usesMuseContext ? "Muse Code" : usesCodexContext ? "Codex" : usesAntigravityContext ? "Antigravity" : nil {
-            return .failure(code: "unsupported", message: "Goals don’t work on \(harness) yet. Send your message without /goal.")
+        // With no goal controller (a side chat, or a thread an update adopted) an adapter would send /goal to the model as words.
+        if name == "goal", !session.hasGoalController,
+           let harness = usesMuseContext ? "Muse Code" : usesCodexContext ? "Codex" : usesAntigravityContext ? "Antigravity" : nil {
+            return .failure(code: "unsupported", message: "Goals don’t work in this \(harness) thread. Send your message without /goal.")
         }
         if name == "goal", !goalsEnabled { return .failure(code: "unsupported", message: "Enable Goals in Settings > Experiments.") }
         if hiddenCommands.contains(String(name)) {

@@ -975,6 +975,15 @@ struct CodexAdapterTests {
         #expect(ends(fixture) == [1, 1, 1])
     }
 
+    @Test func theHostsCommandsAreListedWithTheSkills() throws {
+        let (fixture, bridge) = try gated()
+        try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])
+        try bridge.receiveHost(["type": "get_commands", "id": "c"])
+        #expect(fixture.response("r")?["success"] as? Bool == true)
+        let listed = (fixture.response("c")?["data"] as? CodexFrame)?["commands"] as? [CodexFrame]
+        #expect(listed?.first?["name"] as? String == "goal")
+    }
+
     @Test func aContinuationCodexRefusesEndsAsFailed() throws {
         let (fixture, bridge) = try gated()
         try fixture.send(bridge, "go", id: "p")

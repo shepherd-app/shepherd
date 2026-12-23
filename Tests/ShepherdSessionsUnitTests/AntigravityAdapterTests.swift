@@ -717,6 +717,15 @@ struct AntigravityAdapterTests {
         #expect(fixture.prompts.count == 1 && ends(fixture) == [1, 1, 1])
     }
 
+    @Test func theHostsCommandsAreListedWithTheSkills() throws {
+        let (fixture, bridge) = try gated()
+        try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])
+        try bridge.receiveHost(["type": "get_commands", "id": "c"])
+        #expect(fixture.events("response").map { $0["success"] as? Bool } == [true, true])
+        let listed = (fixture.events("response").last?["data"] as? AntigravityFrame)?["commands"] as? [AntigravityFrame]
+        #expect(listed?.first?["name"] as? String == "goal")
+    }
+
     @Test func aGateNobodyAnswersDecidesNothing() throws {
         let (fixture, bridge) = try gated()
         bridge.gates = AdapterGates(timeout: 0)

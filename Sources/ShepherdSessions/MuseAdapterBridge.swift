@@ -12,6 +12,8 @@ final class MuseBridge {
     private var registered = false
     private var initialized = false
     private var reports = [String]()
+    /// The commands the host runs itself (`register_commands`).
+    private var commands = [MuseFrame]()
     var gates = AdapterGates()
     /// The input gate that holds a message.
     private var gatedInput: String?
@@ -301,7 +303,10 @@ final class MuseBridge {
             try respond(frame, data)
         case "get_messages": try respond(frame, history.page(frame))
         case "get_session_stats": try respond(frame, stats)
-        case "get_commands": try respond(frame, ["commands": MuseSkills(configuration.skillRoots).commands])
+        case "register_commands":
+            commands = frame["commands"] as? [MuseFrame] ?? []
+            try respond(frame)
+        case "get_commands": try respond(frame, ["commands": commands + MuseSkills(configuration.skillRoots).commands])
         case "refresh_skills": try respond(frame, ["changed": true])
         case "get_available_thinking_levels": try respond(frame, ["levels": Self.levels])
         case "prompt": try prompt(frame)

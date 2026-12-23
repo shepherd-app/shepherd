@@ -158,6 +158,8 @@ final class AntigravityBridge {
     var permissions: [String: AntigravityPermission] = [:]
     var questions: [String: AntigravityQuestion] = [:]
 
+    /// The commands the host runs itself (`register_commands`).
+    private var commands = [AntigravityFrame]()
     private var pending: [Int: Reply] = [:]
     private var nextID = 0
     var ready = false
@@ -441,7 +443,10 @@ final class AntigravityBridge {
             try respond(frame, data)
         case "get_messages": try respond(frame, history.page(frame))
         case "get_session_stats": try respond(frame, stats)
-        case "get_commands": try respond(frame, ["commands": MuseSkills(configuration.skillRoots).commands])
+        case "register_commands":
+            commands = frame["commands"] as? [AntigravityFrame] ?? []
+            try respond(frame)
+        case "get_commands": try respond(frame, ["commands": commands + MuseSkills(configuration.skillRoots).commands])
         case "refresh_skills":
             composeInstructions()
             try respond(frame, ["changed": true])

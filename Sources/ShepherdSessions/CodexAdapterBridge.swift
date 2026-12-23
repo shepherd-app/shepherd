@@ -102,6 +102,8 @@ final class CodexBridge {
     /// Launch instructions that changed since the thread was given them, for the next turn.
     private var launchDue: String?
     private var reports: [String] = []
+    /// The commands the host runs itself (`register_commands`).
+    private var hostCommands: [CodexFrame] = []
 
     var gates = AdapterGates()
     /// The input gate that holds a message.
@@ -516,7 +518,10 @@ final class CodexBridge {
             try respond(frame, data)
         case "get_messages": try respond(frame, conversation.transcript.page(frame))
         case "get_session_stats": try respond(frame, stats)
-        case "get_commands": try respond(frame, ["commands": MuseSkills(configuration.skillRoots).commands])
+        case "register_commands":
+            hostCommands = frame["commands"] as? [CodexFrame] ?? []
+            try respond(frame)
+        case "get_commands": try respond(frame, ["commands": hostCommands + MuseSkills(configuration.skillRoots).commands])
         case "refresh_skills": try respond(frame, ["changed": true])
         case "get_available_thinking_levels": try respond(frame, ["levels": current?.efforts ?? []])
         case "abort", "abort_retry": try abort(frame)

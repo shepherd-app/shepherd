@@ -609,6 +609,15 @@ struct MuseAdapterTests {
         #expect(gated.starts.count == 1 && gated.ends == [1, 1, 1])
     }
 
+    @Test func theHostsCommandsAreListedWithTheSkills() throws {
+        let gated = try Gated()
+        try gated.bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])
+        try gated.bridge.receiveHost(["type": "get_commands", "id": "c"])
+        #expect(gated.events("response").map { $0["success"] as? Bool } == [true, true])
+        let listed = (gated.events("response").last?["data"] as? MuseFrame)?["commands"] as? [MuseFrame]
+        #expect(listed?.first?["name"] as? String == "goal")
+    }
+
     @Test func aGateNobodyAnswersDecidesNothing() throws {
         let gated = try Gated()
         try gated.bridge.receiveHost(["type": "prompt", "id": "p", "message": "go"])
