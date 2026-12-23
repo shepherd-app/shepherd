@@ -32,7 +32,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var process: Process?
     private var pending = [Frame]()
     /// Steering sent into the running CLI that it has not echoed back yet (`--replay-user-messages`).
-    private var steers = [(sent: String, message: Frame)]()
+    private var steers = [(sent: String, message: Frame, command: Frame)]()
     /// Steering a stopped CLI never read, as it was sent: the host takes it back with `clear_queue`.
     private var unread = [String]()
     /// This turn's failed reply, which `agent_end` carries for the host's Notification hooks.
@@ -269,7 +269,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             }
         case "clear_queue":
             // Steering already went into the running CLI and can't be taken back, except what Stop kept it from reading.
-            // Hook rows and helper reports aren't the person's: they stay for the turn's end.
+            // Hook rows and helper reports aren't the person's: they are kept.
             let messages = followUps, unread = self.unread
             pending.removeAll { !Self.isReport($0) }
             self.unread.removeAll()
@@ -281,6 +281,8 @@ final class ClaudeAdapter: @unchecked Sendable {
                 // Parent reports can arrive while Claude is still running. Hold them
                 // through completion, before the host observes a settled thread.
                 pending.append(command)
+                // Between turns nothing ends the wait for them: one that asks for a turn goes in now.
+                if turnOver, !finished { closeWhenDone() }
                 return reply()
             }
             if busy {
@@ -290,6 +292,7 @@ final class ClaudeAdapter: @unchecked Sendable {
                     do { try steer(command, into: input) } catch {
                         return reply(error: "This skill is no longer available. Remove it or reattach it and retry.")
                     }
+                    closeWhenDone()
                 } else { pending.append(command) }
                 emitQueue()
                 return reply()
@@ -323,7 +326,9 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func steer(_ command: Frame, into input: FileHandle) throws {
-        let text = try ClaudeSkills(skillRoots).expanded(command["message"] as? String ?? "")
+        let custom = Self.isReport(command)
+        let raw = command[custom ? "content" : "message"] as? String ?? ""
+        let text = try custom ? raw : ClaudeSkills(skillRoots).expanded(raw)
         var blocks: [Frame] = [["type": "text", "text": text]]
         for image in command["images"] as? [Frame] ?? [] {
             guard let mime = image["mimeType"] as? String, let data = image["data"] as? String else { continue }
@@ -334,10 +339,23 @@ final class ClaudeAdapter: @unchecked Sendable {
         let line = try JSONSerialization.data(withJSONObject: frame) + Data([10])
         writes.async { try? input.write(contentsOf: line) }
         idle = false
-        let message: Frame = ["role": "user", "timestamp": now,
-                              "content": [["type": "text", "text": command["message"] as? String ?? ""]] + (command["images"] as? [Frame] ?? [])]
-        steers.append((text, message))
-        closeWhenDone()
+        var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now,
+                              "content": [["type": "text", "text": raw]] + (command["images"] as? [Frame] ?? [])]
+        if custom { for key in ["customType", "details", "display"] { message[key] = command[key] } }
+        steers.append((text, message, command))
+    }
+
+    /// Claude Code stays open between turns for background work, so what was held for the turn's end is its next input.
+    private func handOverPending() {
+        guard let input, process != nil else { return }
+        let held = pending
+        pending = []
+        for command in held {
+            let starts = !Self.isReport(command) || command["triggerTurn"] as? Bool == true
+            // One that can't be written (its skill is gone) stays, and `endTurn` says so.
+            if !starts || (try? steer(command, into: input)) == nil { pending.append(command) }
+        }
+        if pending.count != held.count { emitQueue() }
     }
 
     private func endRetry(success: Bool) {
@@ -351,14 +369,19 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// The person's messages that wait for the turn to end.
     private var followUps: [String] { pending.filter { !Self.isReport($0) }.compactMap { $0["message"] as? String } }
 
+    /// The person's messages that are written but not read.
+    private var steered: [String] { steers.filter { !Self.isReport($0.command) }.compactMap { $0.command["message"] as? String } }
+
     private func emitQueue() {
-        let steering = steers.compactMap { (($0.message["content"] as? [Frame])?.first?["text"]) as? String }
+        let steering = steered
         relay.emit(["type": "queue_update", "steering": steering, "followUp": followUps])
     }
 
     private func stop() {
         aborted = true
-        unread += steers.compactMap { (($0.message["content"] as? [Frame])?.first?["text"]) as? String }
+        unread += steered
+        // A report it never read still joins the thread when the turn ends.
+        pending.insert(contentsOf: steers.map(\.command).filter(Self.isReport), at: 0)
         steers.removeAll()
         endRetry(success: false)
         let waiting = gates.takeAll()
@@ -507,11 +530,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         var ending: Frame = ["type": "agent_end"]
         if let lastFailure { ending["messages"] = [lastFailure] }
         relay.emit(ending)
-        // Anything steered that the CLI never took is still the person's: deliver it as a follow-up.
-        for steer in steers.reversed() {
-            let content = steer.message["content"] as? [Frame] ?? []
-            pending.insert(["type": "prompt", "message": content.first?["text"] as? String ?? "", "images": Array(content.dropFirst())], at: 0)
-        }
+        // Anything written that the CLI never took is still to be delivered: it goes first.
+        pending.insert(contentsOf: steers.map(\.command), at: 0)
         steers.removeAll()
         // After a Stop a report joins the thread but doesn't start a turn.
         if aborted { for i in pending.indices where Self.isReport(pending[i]) { pending[i]["triggerTurn"] = nil } }
@@ -552,6 +572,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// (a background command's time limit), and Stop ends all of it.
     private func closeWhenDone() {
         guard turnOver, !finished, !aborted, process != nil else { return }
+        if !background.isEmpty || backgrounded && !idle { handOverPending() }
         resultWait += 1
         guard background.isEmpty else { return setWaiting(on: background.values.sorted().joined(separator: ", ")) }
         if steers.isEmpty, !backgrounded || idle { return askThenClose() }

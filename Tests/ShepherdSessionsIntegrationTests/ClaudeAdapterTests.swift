@@ -251,6 +251,38 @@ struct ClaudeAdapterTests {
         #expect(stats["cost"] as? Double == 3, "each result reports the process's running total")
     }
 
+    /// A helper's report can't wait for background work to end, whether it arrives during the turn or the wait.
+    @Test(arguments: [false, true])
+    func aReportDuringBackgroundWorkIsTakenAtOnce(duringTheWait: Bool) async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Started."}]}}'
+        while [ ! -f go ]; do sleep 0.02; done
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Dev server"}]}'
+        echo '{"type":"result","is_error":false}'
+        record
+        echo '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"helper done"}]}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Read it."}]}}'
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+        echo '{"type":"result","is_error":false}'
+        echo '{"type":"system","subtype":"session_state_changed","state":"idle"}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        func release() throws { try Data().write(to: f.root.appendingPathComponent("go")) }
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("message_end", index: 1)
+        if duringTheWait { try release(); try await f.event("background_wait") }
+        try f.adapter.receive(["type": "custom_message", "triggerTurn": true, "customType": "shepherd-child", "display": false, "content": "helper done"])
+        if !duringTheWait { try release() }
+        try await f.event("agent_settled")
+        let rows = try f.read("messages.jsonl")
+        #expect(rows.compactMap { ($0["content"] as? [Frame])?.first?["text"] as? String } == ["go", "Started.", "helper done", "Read it."])
+        #expect(rows.compactMap { $0["customType"] as? String } == ["shepherd-child"])
+        #expect(try f.events("queue_update").allSatisfy { $0["steering"] as? [String] == [] && $0["followUp"] as? [String] == [] })
+        #expect(try f.events("agent_start").count == 1)
+    }
+
     @Test func stopEndsABackgroundWaitAtOnceAndSaysWhatItStopped() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         record
