@@ -5,8 +5,8 @@ final class MuseBridge {
     typealias Sink = (MuseFrame) throws -> Void
     typealias Reply = (MuseBridge, MuseFrame, String?) throws -> Void
     let configuration: MuseConfiguration
-    /// Where a new session sits instead of the thread's folder; nil without Shepherd's tools.
-    private let privateFolder: URL?
+    /// The name of Shepherd's folder for the thread's, where a new session sits; nil without Shepherd's tools.
+    private let workspaceName: String?
     let host: Sink
     let server: Sink
     let relay: MuseToolRelay
@@ -37,11 +37,13 @@ final class MuseBridge {
     init(configuration: MuseConfiguration, host: @escaping Sink, server: @escaping Sink) throws {
         var configuration = configuration
         let history = try MuseHistory(home: configuration.historyHome, session: configuration.session, seed: configuration.seed)
-        var folder: URL?
+        var workspaceName: String?
         if configuration.hostTools {
             do {
-                folder = try MuseTools.privateFolder(in: configuration.home)
-                if history.nativeID != nil, !history.isPrivate {
+                let name = history.workspace ?? MuseTools.workspaceName(configuration.cwd)
+                try MuseTools.workspace(name, in: configuration.home, cwd: configuration.cwd)
+                workspaceName = MuseTools.workspaceName(configuration.cwd)
+                if history.nativeID != nil, history.workspace == nil {
                     configuration.withholdTools("This thread started before Shepherd’s tools worked with Muse Code. Start a new thread to use them.")
                 }
             } catch {
@@ -50,7 +52,7 @@ final class MuseBridge {
         }
         self.configuration = configuration
         self.history = history
-        privateFolder = folder
+        self.workspaceName = workspaceName
         self.host = host
         self.server = server
         model = configuration.model
@@ -141,11 +143,21 @@ final class MuseBridge {
 
     private func open(_ destination: MuseHistory, replacing: MuseFrame? = nil) throws {
         let resume = destination.nativeID != nil
-        if !resume { destination.isPrivate = privateFolder != nil }
+        if !resume {
+            destination.workspace = workspaceName
+            // A thread that moved since the launch has another folder to make.
+            if let name = workspaceName { try MuseTools.workspace(name, in: configuration.home, cwd: configuration.cwd) }
+        }
+        let folder = destination.workspace.map { MuseTools.folder($0, in: configuration.home) }
         var opening = configuration
-        if destination.isPrivate {
+        if let folder {
+            // A moved thread's notes stay with the folder its session started in, so name where the link leads.
+            let link = folder.appendingPathComponent(MuseTools.memoryPath).path
+            let memory = (try? FileManager.default.destinationOfSymbolicLink(atPath: link))
+                ?? (configuration.cwd as NSString).appendingPathComponent(MuseTools.memoryPath)
             opening.instruct("Your working folder is \(configuration.cwd). Relative paths and shell commands start there. "
-                + "Where Muse Code names another folder as the workspace root, it means this one.")
+                + "Where Muse Code names another folder as the workspace root, it means this one. "
+                + "Project memory is kept in \(memory); make that folder before the first project note if it isn’t there.")
         }
         var config = opening.config
         let previous = channel
@@ -167,7 +179,7 @@ final class MuseBridge {
             params["history"] = "snapshot"
         } else {
             params["providerId"] = "meta"
-            params["workspaceRoot"] = privateFolder?.path ?? configuration.cwd
+            params["workspaceRoot"] = folder?.path ?? configuration.cwd
             params["approvalMode"] = configuration.fullAccess ? "allowAll" : "promptUnmatched"
         }
         try request(resume ? "session/resume" : "session/start", params) { bridge, result, error in

@@ -1,27 +1,79 @@
+import CryptoKit
+import Darwin
 import Foundation
 import ShepherdCore
 
 /// MSP v1 config.mcpServers is a map, not a list. Only the adapter sees this JSON;
 /// it goes to `muse serve` over stdin, not in argv, a settings file, or the shell's environment.
 enum MuseTools {
-    /// The folder Muse sessions with Shepherd's tools sit in. Muse starts no MCP server, a session's own included, unless its
-    /// folder is trusted, and in a trusted repo it also starts the repo's servers and hooks, which nothing can turn off. So
-    /// Shepherd's own empty folder is what's trusted, and each turn names the thread's (`workspaceRoots`).
-    static func privateFolder(in home: URL) throws -> URL {
-        let folder = home.appendingPathComponent("workspace", isDirectory: true), git = folder.appendingPathComponent(".git", isDirectory: true)
-        // As a repository of its own, it takes nothing from one the support folder may be in.
-        for part in ["objects", "refs"] {
-            try FileManager.default.createDirectory(at: git.appendingPathComponent(part), withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-        }
-        let head = git.appendingPathComponent("HEAD")
-        if !FileManager.default.fileExists(atPath: head.path) { try Data("ref: refs/heads/main\n".utf8).write(to: head) }
-        let others = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { ![".git", ".DS_Store"].contains($0) }
-        guard others.isEmpty else {
-            throw MuseFailure("Shepherd’s tools are off in Muse Code, because its folder should be empty and isn’t: \(folder.path)")
-        }
-        return folder
+    /// Muse Code starts no MCP server, a session's own included, unless its folder is trusted, and in a trusted repo it also
+    /// starts the repo's servers and hooks, which nothing can turn off. So a session sits in a folder of Shepherd's, which is
+    /// what's trusted, and each turn names the thread's (`workspaceRoots`). There is one for each folder threads work in,
+    /// as Muse Code keys its private notes by the session's folder.
+    static func workspaceName(_ cwd: String) -> String {
+        String(SHA256.hash(data: Data(cwd.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16))
     }
+
+    static func folder(_ name: String, in home: URL) -> URL {
+        home.appendingPathComponent("workspaces", isDirectory: true).appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// Makes what's missing of the folder and locks it: a session in it can write there without asking. Project memory
+    /// links to the thread's folder, so notes are read from and kept in the repo. Throws when the folder can't be made, or
+    /// holds something Shepherd didn't put there, so it mustn't be trusted.
+    static func workspace(_ name: String, in home: URL, cwd: String) throws {
+        let manager = FileManager.default, folder = Self.folder(name, in: home), all = folder.deletingLastPathComponent()
+        try manager.createDirectory(at: all, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Two threads can start at once, and one mustn't lock the folder while the other is still filling it.
+        let lock = Darwin.open(all.path, O_RDONLY | O_CLOEXEC)
+        guard lock >= 0 else { throw CocoaError(.fileWriteUnknown) }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
+
+        // None of these follow a link.
+        func kind(_ url: URL) -> FileAttributeType? { (try? manager.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType }
+        func allow(_ mode: Int, _ url: URL) throws { try manager.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path) }
+        let git = folder.appendingPathComponent(".git", isDirectory: true), head = git.appendingPathComponent("HEAD")
+        let agents = folder.appendingPathComponent(".agents", isDirectory: true), memory = agents.appendingPathComponent("memory")
+        let ref = Data("ref: refs/heads/main\n".utf8)
+        if kind(folder) == nil { try manager.createDirectory(at: folder, withIntermediateDirectories: false) }
+        guard kind(folder) == .typeDirectory else { throw CocoaError(.fileWriteFileExists) }
+        defer { for directory in [folder, git, agents] where kind(directory) == .typeDirectory { try? allow(0o500, directory) } }
+        // As a repository of its own, it takes nothing from one the support folder may be in.
+        for directory in [git, git.appendingPathComponent("objects"), git.appendingPathComponent("refs"), agents] {
+            let parent = directory.deletingLastPathComponent()
+            guard kind(directory) == nil, kind(parent) == .typeDirectory else { continue }
+            try allow(0o700, parent)
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+        if kind(git) == .typeDirectory {
+            if kind(head) == nil { try allow(0o700, git) }
+            if kind(head) == nil || kind(head) == .typeRegular && (try? Data(contentsOf: head)) != ref { try ref.write(to: head) }
+        }
+        // A thread that moved resumes in the folder it started in, which only that folder's own path can link.
+        if name == workspaceName(cwd), kind(agents) == .typeDirectory, kind(memory) == nil {
+            try allow(0o700, agents)
+            try manager.createSymbolicLink(atPath: memory.path, withDestinationPath: (cwd as NSString).appendingPathComponent(memoryPath))
+        }
+
+        func holdsOnly(_ expected: Set<String>, _ directory: URL) throws -> Bool {
+            try kind(directory) == .typeDirectory
+                && manager.contentsOfDirectory(atPath: directory.path).allSatisfy { expected.contains($0) || $0 == ".DS_Store" }
+        }
+        var linked = kind(memory) == nil
+        if let target = try? manager.destinationOfSymbolicLink(atPath: memory.path), target.hasSuffix("/" + memoryPath) {
+            linked = workspaceName(((target as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent) == name
+        }
+        let clean = try holdsOnly([".git", ".agents"], folder) && holdsOnly(["HEAD", "objects", "refs"], git)
+            && kind(head) == .typeRegular && kind(git.appendingPathComponent("objects")) == .typeDirectory
+            && kind(git.appendingPathComponent("refs")) == .typeDirectory && holdsOnly(["memory"], agents) && linked
+        guard clean else {
+            throw MuseFailure("Shepherd’s tools are off in Muse Code, because its folder holds something Shepherd didn’t put there: \(folder.path)")
+        }
+    }
+
+    /// Where Muse Code keeps project memory, under a session's folder.
+    static let memoryPath = ".agents/memory"
 
     /// `key` is the model provider's variable that no server may inherit; nil for a harness that passes none.
     static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch, withholding key: String? = "META_API_KEY") throws -> String {
