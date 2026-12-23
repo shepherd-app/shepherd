@@ -66,6 +66,25 @@ struct SidebarActivityTests {
         #expect(order([asking, working], designs: [design], projects: false) == [.designs, .needsYou, .working], "Projects off draws no group")
     }
 
+    /// The phone's Home: what needs you leads, the Mac's order holds among the threads, and nothing is lost or listed twice.
+    @Test func thePhonesHomeListsThreadsBeforeThePlacesItsTabsHold() {
+        let space = Fixture.space("workspace")
+        var asking = Fixture.agent("asking", in: space).agent
+        asking.status = .blocked
+        asking.waitingOn = "Approve?"
+        var working = Fixture.agent("working", in: space).agent
+        working.status = .working
+        let pinned = Fixture.agent("pinned", in: space).agent
+        let idle = Fixture.agent("idle", in: space).agent
+        let design = Design(name: "Dashboard", createdAt: 1, lastActiveAt: 2, boardCount: 4)
+        let lists = SidebarDerivation.lists(SidebarSource(local: ShepherdState(spaces: [space], agents: [asking, working, pinned, idle], designs: [design]), designs: true),
+                                            pins: SidebarPins([.local(pinned.id)]))
+        let phone = lists.items(collapsed: [], threadsFirst: true)
+        let headers = phone.compactMap { item -> SidebarActivitySection? in if case .header(let section, _, _) = item { section } else { nil } }
+        #expect(headers == [.needsYou, .working, .pinned, .designs, .projects, .recents])
+        #expect(Set(phone.map(\.id)) == Set(lists.items(collapsed: []).map(\.id)) && phone.count == lists.items(collapsed: []).count)
+    }
+
     @Test func completionGenerationsIgnoreRepeatedDoneAndRefusedSendButCountAnotherTurn() throws {
         var agent = Fixture.agent("worker", in: Fixture.space("workspace")).agent
         agent.status = .done

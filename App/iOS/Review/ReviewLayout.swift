@@ -41,18 +41,8 @@ extension MobileLayout {
     /// The floating bar at the bottom: 52pt, its items split by a 20pt rule.
     static let touchBarHeight: CGFloat = 52
     static let touchBarRuleHeight: CGFloat = 20
-    /// The segmented switch (Summary | Changes | Checks): 36pt, its selected pill inset 3pt.
-    static let touchSegmentHeight: CGFloat = 36
-    static let touchSegmentInset: CGFloat = 3
-    /// The search field and the filter pills under it.
-    static let touchFieldHeight: CGFloat = 40
-    static let touchPillHeight: CGFloat = 36
     /// The glyph column of a status row (the boards' 28).
     static let touchGlyphColumn: CGFloat = SH.Space.xxl + SH.Space.xs
-    /// A sheet's main button.
-    static let touchPrimaryHeight: CGFloat = 50
-    /// The same on iPad, sized to its words.
-    static let touchCompactHeight: CGFloat = 40
     static let touchDisabledOpacity: Double = 0.4
     /// How far the screen fades into the bar's background above it.
     static let touchBarFade: CGFloat = 28

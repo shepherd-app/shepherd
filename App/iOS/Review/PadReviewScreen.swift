@@ -454,7 +454,7 @@ private struct PadSendBar: View {
                             Text(store.sendTitle).shShimmer(active: store.submitting)
                         }
                     }
-                    .buttonStyle(.reviewCompactPill)
+                    .buttonStyle(.shTouchPrimaryCompact)
                     .disabled(!store.canSend)
                     .accessibilityHint("Sends your comments as the agent's next message")
                 }

@@ -46,46 +46,6 @@ struct ThreadGoalChip: View {
     }
 }
 
-/// Structured goal records read as quiet dividers on both the parent and child transcripts.
-struct GoalRecordLine: View {
-    let record: NativeGoalRecord
-
-    init(text: String) { record = NativeGoalRecord(text) }
-
-    var body: some View {
-        // The goal the user set reads as their sent message; checks and outcomes stay quiet dividers.
-        if let submitted = record.submitted { SHSentGoal(submitted) } else { divider }
-    }
-
-    private var divider: some View {
-        VStack(spacing: SH.Space.s) {
-            HStack(spacing: SH.Space.m) {
-                SHHairline().frame(minWidth: SH.Space.l)
-                Text(record.line).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(record.isClosing ? 2 : nil)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .layoutPriority(1)
-                SHHairline().frame(minWidth: SH.Space.l)
-            }
-            if let evidence = record.evidence {
-                DisclosureGroup {
-                    Text(evidence).font(.sh(.mono)).foregroundStyle(Color.sh.textSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                } label: {
-                    if record.showsDetails { Text("Details") } else { Text("Evidence") }
-                }
-                .font(.sh(.caption))
-                .foregroundStyle(Color.sh.textTertiary)
-                .tint(Color.sh.textSecondary)
-            }
-        }
-        .padding(.vertical, SH.Space.xs)
-    }
-}
-
 extension NativeGoal {
     var cardState: SHGoalState {
         switch state {

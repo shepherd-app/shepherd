@@ -146,7 +146,7 @@ struct ForgeFilterChips: View {
                         }
                         .foregroundStyle(Color.sh.textPrimary)
                         .padding(.horizontal, SH.Space.l)
-                        .frame(minHeight: MobileLayout.touchPillHeight - SH.Space.s)
+                        .frame(minHeight: SHTouchControlMetrics.pillHeight - SH.Space.s)
                         .shBorder(Color.sh.lineStrong, in: Capsule())
                         .contentShape(Capsule())
                     }
@@ -157,7 +157,7 @@ struct ForgeFilterChips: View {
                 Button("Clear") { store.clearFilters() }
                     .font(.shSans(MobileLayout.touchBodyFont))
                     .foregroundStyle(Color.sh.textSecondary)
-                    .frame(minHeight: MobileLayout.touchPillHeight - SH.Space.s)
+                    .frame(minHeight: SHTouchControlMetrics.pillHeight - SH.Space.s)
                     .padding(.horizontal, SH.Space.s)
                     .contentShape(Rectangle().inset(by: -SH.Space.s))
                     .accessibilityHint("Back to what's waiting on you")

@@ -396,7 +396,7 @@ final class PiAuthStore {
     /// provider itself ("OAuth refresh failed for anthropic"), or the token endpoint's words come
     /// through alone (`invalid_grant`) and `provider` is the agent's model's.
     func noteTurnError(_ message: String, provider: String? = nil) {
-        guard let provider = PiAuthText.expiredProvider(in: message) ?? (PiAuthText.isSignInFailure(message) ? provider : nil),
+        guard let provider = SignInFailure.expiredProvider(in: message) ?? (SignInFailure.matches(message) ? provider : nil),
               !expired.contains(provider) else { return }
         expired.insert(provider)
     }

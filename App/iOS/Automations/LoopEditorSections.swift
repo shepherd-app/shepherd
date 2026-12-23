@@ -57,7 +57,7 @@ struct LoopKindSection: View {
 
     var body: some View {
         Section {
-            SettingsSegments("Kind", selection: Binding(get: { loop.kind }, set: { kind in
+            SHTouchSegments("Kind", selection: Binding(get: { loop.kind }, set: { kind in
                 if kind == .goal, loop.kind != .goal { switchToGoal() }
                 loop.kind = kind
             }), options: [(.run, "Run"), (.goal, "Goal")])

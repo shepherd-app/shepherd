@@ -23,7 +23,7 @@ for wrapper in MachTaskSelfWrapper FastClusterWrapper; do
 done
 xcrun --sdk iphonesimulator swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
     -target arm64-apple-ios27.0-simulator -swift-version 5 -D DEBUG -Onone -I "$products" "${wrappers[@]}" \
-    "$products/ShepherdCore.o" "$products/ShepherdProtocol.o" "$products/ShepherdRemote.o" "$products/ShepherdSidebar.o" "$products/ShepherdUI.o" \
+    "$products/ShepherdCore.o" "$products/ShepherdProtocol.o" "$products/ShepherdRemote.o" "$products/ShepherdSidebar.o" "$products/ShepherdViews.o" "$products/ShepherdUI.o" \
     "$products/SwiftTerm.o" "$products/DesignSurfaceKit.o" \
     "$products/ShepherdSpeech.o" "$products/FluidAudio.o" "$products/FastClusterWrapper.o" "$products/MachTaskSelfWrapper.o" -lc++ \
     "${sources[@]}" Tests/ShepherdIOSChecks/FakeFleetMacs.swift Tests/ShepherdIOSChecks/PushTests.swift -o "$work/PushChecks"

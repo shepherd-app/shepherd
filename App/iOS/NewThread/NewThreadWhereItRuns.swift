@@ -387,8 +387,8 @@ struct NewThreadWorktreeCard: View {
                           : NewThreadRules.worktreeCaption(base: model.base.base),
                       problem: supported ? nil : model.host.map { "Update Shepherd on \($0.name) to start threads in a new worktree." }) {
                 Toggle("New worktree", isOn: Binding(get: { on }, set: { model.setWorktree($0) }))
-                    // The system's switch, as MobileWorkspace draws it (the merge sheet's are the same).
                     .labelsHidden()
+                    .toggleStyle(.shTouchSwitch)
                     .disabled(!supported || model.noSpace)
             }
             if on {

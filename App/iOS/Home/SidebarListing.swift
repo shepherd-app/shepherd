@@ -26,6 +26,8 @@ extension SidebarThreads {
         var triggerStatuses: [AutomationKey: AutomationTriggerStatus]
         /// Each Goal loop's newest cycle: its step word, a waiting Pick.
         var loopCycles: [AutomationKey: LoopCycle] = [:]
+        /// The phone's Home lists threads before the places its tabs hold.
+        var threadsFirst = false
     }
 
     struct Listing: Equatable {
@@ -66,10 +68,10 @@ extension SidebarThreads {
         let lists = SidebarDerivation.lists(source, pins: SidebarPaired.pins(state), seen: SidebarPaired.seen(state))
         let collapsed = Set(collapsedSections.compactMap(SidebarActivitySection.init(rawValue:)))
         let presented = lists.presented(selected: inputs.selected, shortcuts: false, collapsed: collapsed, openFolds: openFolds)
-        // The Mac's own call (`ShepherdViewModel.sidebarActivityItems`): the same sections in the same order.
+        // The Mac's own call (`ShepherdViewModel.sidebarActivityItems`): the same sections, the phone's threads first.
         let items = presented.items(collapsed: collapsed, openRunGroups: openFolds, projects: inputs.projects, showsProjects: inputs.showsProjects,
                                     archivedProjectsShown: inputs.archivedProjectsShown, selectedAutomation: inputs.selectedAutomation,
-                                    forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem)
+                                    forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem, threadsFirst: inputs.threadsFirst)
         let listing = Listing(items: items, done: presented.done)
         listingCache = Cache(source: source, state: state, inputs: inputs, collapsed: collapsedSections, folds: openFolds, listing: listing)
         // Selecting a sender, or a thread it sent, shows what it sent; selecting a run opens its automation (as the Mac does).

@@ -179,26 +179,11 @@ enum PiAuthText {
         return nil
     }
 
-    /// A turn's failure that means the provider's login no longer works: a refresh token that
-    /// rotated elsewhere (`invalid_grant`), a revoked or expired token.
-    static func isSignInFailure(_ message: String) -> Bool {
-        expiredProvider(in: message) != nil
-            || message.range(of: #"invalid_grant|token (?:has been )?(?:revoked|expired)|refresh token"#, options: [.regularExpression, .caseInsensitive]) != nil
-    }
-
     /// The provider's limit, not a fault: a rate limit (as the thread classifies it), or a
     /// subscription's usage limit or quota, which pi doesn't retry.
     static func isLimit(_ message: String) -> Bool {
         NativeTurnError(text: message).kind == .rateLimit
             || message.range(of: #"usage.?limit|quota|insufficient_quota"#, options: [.regularExpression, .caseInsensitive]) != nil
-    }
-
-    /// "OAuth refresh failed for anthropic" (pi-ai: auth/resolve.js).
-    static func expiredProvider(in message: String) -> String? {
-        let pattern = #"OAuth refresh (?:failed|returned a token that expires too soon) for ([A-Za-z0-9._-]+)"#
-        guard let match = message.range(of: pattern, options: .regularExpression) else { return nil }
-        let text = String(message[match])
-        return text.split(separator: " ").last.map(String.init)
     }
 
     /// The provider a not-signed-in start names ("No API key found for anthropic.", `Model "cpa/x"
