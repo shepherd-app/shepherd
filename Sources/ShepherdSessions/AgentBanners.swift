@@ -155,30 +155,14 @@ public enum AgentBanners {
     }
 
     /// A question the thread asks (a pi dialog, `Agent.waitingOn`): its title as the body and
-<<<<<<< HEAD
-    /// the dock's choices as actions. A loop's run asks as "Loop question".
-||||||| f781dcd20
-    /// the dock's choices as actions. An automation's run asks as "Automation question".
-=======
-    /// the dock's choices as actions. An automation's run asks as "Automation question". `consent`: the words of a hook's, which
+    /// the dock's choices as actions. A loop's run asks as "Loop question". `consent`: the words of a hook's, which
     /// only opens its thread.
->>>>>>> origin/nightly
     public static func question(_ prompt: NativeQuestionPrompt?, asked: String, title: String, target: BannerTarget,
                          automation: Bool, consent: String? = nil) -> AgentBanner {
         AgentBanner(identifier: identifier("question", target), target: target, title: title,
-<<<<<<< HEAD
                     subtitle: automation ? "Loop question" : "Question",
-                    body: quote(prompt?.question) ?? quote(asked) ?? asked, level: .active,
-                    actions: prompt.map(answers) ?? [.open], group: group(target), question: prompt?.id)
-||||||| f781dcd20
-                    subtitle: automation ? "Automation question" : "Question",
-                    body: quote(prompt?.question) ?? quote(asked) ?? asked, level: .active,
-                    actions: prompt.map(answers) ?? [.open], group: group(target), question: prompt?.id)
-=======
-                    subtitle: automation ? "Automation question" : "Question",
                     body: consent ?? quote(prompt?.question) ?? quote(asked) ?? asked, level: .active,
                     actions: consent == nil ? prompt.map(answers) ?? [.open] : [.open], group: group(target), question: prompt?.id)
->>>>>>> origin/nightly
     }
 
     /// The thread waits on you with no question to show (an asking tool that opened no dialog).

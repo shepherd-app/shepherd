@@ -117,8 +117,7 @@ public struct OrchestratorEntryView: View {
             }
             .padding(SH.Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color.sh.bgSelected : Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
-            .shBorder(Color.sh.lineStrong, radius: SH.Radius.l))
+            .shCard(radius: SH.Radius.l, fill: selected ? Color.sh.bgSelected : nil, line: Color.sh.lineStrong))
     }
 
     @ViewBuilder private func opening(_ content: some View) -> some View {
