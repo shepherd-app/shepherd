@@ -20,7 +20,7 @@ struct SpaceIconRow: View {
 
     var body: some View {
         if let host = store.hosts.first(where: { $0.id == hostID }), host.serves(RemoteProtocol.spaceIconCapability),
-           let state = store.mobileHost(hostID)?.state, let icon = SpaceIconFacts(in: state, where: { space.map { id in $0.id == id } ?? ($0.path == directory) }) {
+           let state = store.mobileHost(hostID)?.state, let icon = SpaceIconFacts(in: state, where: { row in space.map { row.id == $0 } ?? (row.path == directory) }) {
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 SHListCard {
                     SettingsControlRow("Icon", note: icon.chosen ? "`\(icon.source)`" : icon.source) {
