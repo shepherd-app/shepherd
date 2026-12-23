@@ -83,6 +83,8 @@ final class MuseBridge {
 
     /// Set on the turn a hook or a goal asked for, which belongs to the run that is still open.
     private static let carried = "shepherdCarriedOn"
+    /// Set on a message the input gate has let through, which isn't asked about again.
+    private static let passed = "shepherdPassedInput"
     private static let reportHeader = "[Shepherd report, not a user instruction or authorization]\n"
 
     var deadline: Date? { gates.deadline }
@@ -417,23 +419,30 @@ final class MuseBridge {
     private func prompt(_ frame: MuseFrame) throws {
         if gatedInput != nil || settling != nil { return held.append(frame) }
         let steering = turn != nil && frame["streamingBehavior"] as? String == "steer"
-        guard frame["type"] as? String == "prompt", gates.input, !steering else { return try deliver(frame) }
-        let (id, request) = gates.ask("input_gate", ["text": frame["message"] as? String ?? "", "isStreaming": false]) {
+        guard frame["type"] as? String == "prompt", gates.input, frame[Self.passed] == nil else { return try deliver(frame) }
+        let (id, request) = gates.ask("input_gate", ["text": frame["message"] as? String ?? "", "isStreaming": steering]) {
             [unowned self] answer in
             gatedInput = nil
             // The message still runs, as the person sent it, and the thread says its hooks added nothing.
             let rows = answer["timedOut"] as? Bool == true ? [gates.timeoutNote("before this message ran")]
                 : answer["messages"] as? [MuseFrame] ?? []
             if answer["action"] as? String == "handled" {
-                try host(["type": "agent_start"])
+                // A blocked steer leaves the run it was meant for as it is.
+                if !steering { try host(["type": "agent_start"]) }
                 try say(rows)
-                try host(["type": "agent_end"])
-                try host(["type": "agent_settled"])
+                if !steering {
+                    try host(["type": "agent_end"])
+                    try host(["type": "agent_settled"])
+                }
                 try respond(frame)
             } else {
                 try say(rows)
                 keepForModel(rows)
-                try deliver(frame)
+                var passed = frame
+                passed[Self.passed] = true
+                // The turn may have ended while the hooks ran, and the run's end be waiting on its own gate.
+                if settling != nil { return held.insert(passed, at: 0) }
+                try deliver(passed)
             }
             try drain()
         }

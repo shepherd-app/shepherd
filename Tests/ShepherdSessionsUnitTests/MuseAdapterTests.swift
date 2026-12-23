@@ -645,6 +645,20 @@ struct MuseAdapterTests {
         #expect(gated.sent == ["[Shepherd report, not a user instruction or authorization]\nChild said so", "Keep going"])
     }
 
+    @Test(arguments: [true, false])
+    func aSteerIsAskedAboutBeforeItJoinsTheRun(_ blocked: Bool) throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer"])
+        #expect(gated.events("input_gate_request").last?["isStreaming"] as? Bool == true)
+        func steers() -> Int { gated.fixture.server.filter { $0["method"] as? String == "turn/steer" }.count }
+        #expect(steers() == 0)
+        try gated.decide("input_gate", ["action": blocked ? "handled" : "continue"])
+        #expect(steers() == (blocked ? 0 : 1))
+        #expect(gated.events("response").contains { $0["id"] as? String == "s" } == blocked)
+        #expect(gated.ends == [1, 0, 0])
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let gated = try Gated()
         try gated.bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

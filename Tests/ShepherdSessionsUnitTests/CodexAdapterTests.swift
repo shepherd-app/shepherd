@@ -1054,6 +1054,21 @@ struct CodexAdapterTests {
         #expect(try fixture.input() == ["[Shepherd report, not a user instruction or authorization]\nChild said so", "Keep going"])
     }
 
+    @Test(arguments: [true, false])
+    func aSteerIsAskedAboutBeforeItJoinsTheRun(_ blocked: Bool) throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.send(bridge, "and this", id: "s", behavior: "steer")
+        #expect(fixture.events("input_gate_request").last?["isStreaming"] as? Bool == true)
+        #expect(fixture.requests("turn/steer").isEmpty && !fixture.answered("s"))
+        try decide(fixture, bridge, "input_gate", ["action": blocked ? "handled" : "continue"])
+        #expect(fixture.requests("turn/steer").count == (blocked ? 0 : 1))
+        #expect(fixture.answered("s") == blocked)
+        #expect(ends(fixture) == [1, 0, 0])
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let (fixture, bridge) = try gated()
         try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

@@ -772,6 +772,35 @@ struct AntigravityAdapterTests {
         #expect(fixture.prompts.last == ["[Shepherd report, not a user instruction or authorization]\nChild said so", "Keep going"])
     }
 
+    @Test(arguments: [true, false])
+    func aSteerIsAskedAboutBeforeItJoinsTheRun(_ blocked: Bool) throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer"])
+        #expect(fixture.events("input_gate_request").last?["isStreaming"] as? Bool == true)
+        #expect(fixture.prompts.count == 1)
+        try decide(fixture, bridge, "input_gate", ["action": blocked ? "handled" : "continue"])
+        #expect(fixture.prompts.count == (blocked ? 1 : 2))
+        #expect(fixture.events("response").contains { $0["id"] as? String == "s" && $0["success"] as? Bool == true })
+        #expect(ends(fixture) == [1, 0, 0])
+    }
+
+    /// The run ends while a steer's hooks run, with another message waiting: the host hears it settled only after that.
+    @Test func aBlockedSteerThatOutlivedItsRunStillLetsItSettle() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer"])
+        let steer = try #require(fixture.events("input_gate_request").last)
+        try fixture.prompt(bridge, "later")
+        try end(fixture, bridge)
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [AntigravityFrame]()])
+        #expect(ends(fixture) == [1, 1, 0])
+        try decide(fixture, bridge, "input_gate", ["action": "handled"], which: steer)
+        #expect(fixture.events("input_gate_request").last?["text"] as? String == "later")
+        try decide(fixture, bridge, "input_gate", ["action": "handled"])
+        #expect(ends(fixture).last == 1)
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let (fixture, bridge) = try gated()
         try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

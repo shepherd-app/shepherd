@@ -174,6 +174,10 @@ final class AntigravityBridge {
     private static let launchSection = "!launch"
     /// Set on the turn a hook or a goal asked for, which belongs to the run that is still open.
     private static let carried = "shepherdCarriedOn"
+    /// Set on a message the input gate has let through, which isn't asked about again.
+    private static let passed = "shepherdPassedInput"
+    /// The run ended without `agent_settled`, for messages still held.
+    private var owesSettle = false
     private static let reportHeader = "[Shepherd report, not a user instruction or authorization]\n"
 
     init(configuration: AntigravityConfiguration, host: @escaping Sink, server: @escaping Sink,
@@ -568,27 +572,36 @@ final class AntigravityBridge {
         try submit(frame, answered: Self.answeredWhenHeld(frame))
     }
 
-    /// Holds the person's own message for the input gate before agy is sent it. A steer into a running turn isn't held.
+    /// Holds the person's own message for the input gate before agy is sent it, a steer into a running turn too.
     private func submit(_ frame: AntigravityFrame, answered: Bool) throws {
-        guard frame["type"] as? String == "prompt", gates.input, !running else { return try send(frame, answered: answered) }
-        let (id, request) = gates.ask("input_gate", ["text": frame["message"] as? String ?? "", "isStreaming": false]) {
+        guard frame["type"] as? String == "prompt", gates.input, frame[Self.passed] == nil else {
+            return try send(frame, answered: answered)
+        }
+        let steering = running
+        let (id, request) = gates.ask("input_gate", ["text": frame["message"] as? String ?? "", "isStreaming": steering]) {
             [unowned self] answer in
             gatedInput = nil
             // The message still runs, as the person sent it, and the thread says its hooks added nothing.
             let rows = answer["timedOut"] as? Bool == true ? [gates.timeoutNote("before this message ran")]
                 : answer["messages"] as? [AntigravityFrame] ?? []
             if answer["action"] as? String == "handled" {
-                try host(["type": "agent_start"])
+                // A blocked steer leaves the run it was meant for as it is.
+                if !steering { try host(["type": "agent_start"]) }
                 try say(rows)
-                try host(["type": "agent_end"])
+                if !steering { try host(["type": "agent_end"]) }
                 if !answered { try respond(frame) }
+                if running { try flushSteers() }
                 while !running, gatedInput == nil, !held.isEmpty { try submitHeld() }
-                if !running, gatedInput == nil { try host(["type": "agent_settled"]) }
+                if !running, gatedInput == nil, !steering || owesSettle { try settle() }
                 return
             }
             try say(rows)
             keepForModel(rows)
-            try send(frame, answered: answered)
+            var passed = frame
+            passed[Self.passed] = true
+            // The run may have moved on while the hooks ran: a message then waits, as one arriving now would.
+            if settling != nil || stopDeadline != nil { return held.insert(passed, at: 0) }
+            try send(passed, answered: answered)
             // What arrived behind the gate: steers into the turn now running, the rest after it.
             try flushSteers()
         }
@@ -597,9 +610,11 @@ final class AntigravityBridge {
     }
 
     private func flushSteers() throws {
-        let steers = held.filter { $0["streamingBehavior"] as? String == "steer" }
-        held.removeAll { $0["streamingBehavior"] as? String == "steer" }
-        for frame in steers { try send(frame, answered: Self.answeredWhenHeld(frame)) }
+        // One at a time past the hooks, in the order they came.
+        while gatedInput == nil, let index = held.firstIndex(where: { $0["streamingBehavior"] as? String == "steer" }) {
+            let frame = held.remove(at: index)
+            try submit(frame, answered: Self.answeredWhenHeld(frame))
+        }
     }
 
     /// The host's rows, in the thread.
@@ -667,6 +682,7 @@ final class AntigravityBridge {
         }
         if !running {
             running = true
+            owesSettle = false
             lastReason = "end_turn"
             turnError = nil
             try host(["type": "agent_start"])
@@ -784,12 +800,17 @@ final class AntigravityBridge {
         } else {
             settles = !held.contains { $0["type"] as? String == "prompt" }
         }
-        if settles { try host(["type": "agent_settled"]) }
+        if settles { try settle() } else if failing == nil { owesSettle = true }
         for frame in stopped { try respond(frame) }
         guard failing == nil, !settles else { return }
         while !running, gatedInput == nil, !held.isEmpty { try submitHeld() }
         // A held report another prompt had already carried starts no turn.
-        if !running, gatedInput == nil { try host(["type": "agent_settled"]) }
+        if !running, gatedInput == nil { try settle() }
+    }
+
+    private func settle() throws {
+        owesSettle = false
+        try host(["type": "agent_settled"])
     }
 
     // MARK: - Time and endings

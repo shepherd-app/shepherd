@@ -584,12 +584,19 @@ final class CodexBridge {
     /// Set on the turn a hook or a goal asked for, which belongs to the run that is still open.
     private static let carried = "shepherdCarriedOn"
     private static func steersNow(_ frame: CodexFrame) -> Bool { steers(frame) && frame[ownTurn] == nil }
+    /// Set on a message the input gate has let through, which isn't asked about again.
+    private static let passed = "shepherdPassedInput"
+    private func asksHooks(_ frame: CodexFrame) -> Bool {
+        frame["type"] as? String == "prompt" && gates.input && frame[Self.passed] == nil
+    }
+    /// A turn is running that takes a steer now.
+    private var takesSteer: Bool { turn != nil && compactionTurn == nil && !starting }
 
     private func prompt(_ frame: CodexFrame) throws {
         for image in frame["images"] as? [CodexFrame] ?? [] {
             guard image["mimeType"] is String, image["data"] is String else { return try respond(frame, error: "Invalid image.") }
         }
-        if Self.steersNow(frame), turn != nil, compactionTurn == nil, !starting { return try steer(frame) }
+        if Self.steersNow(frame), takesSteer, gatedInput == nil { return try steerPastHooks(frame) }
         if busy { return held.append(frame) }
         try submit(frame)
     }
@@ -598,28 +605,51 @@ final class CodexBridge {
     /// send, so the next held one can go.
     @discardableResult
     private func submit(_ frame: CodexFrame) throws -> Bool {
-        guard frame["type"] as? String == "prompt", gates.input else { return try start(frame) }
-        let (id, request) = gates.ask("input_gate", ["text": frame["message"] as? String ?? "", "isStreaming": false], now: now()) {
+        guard asksHooks(frame) else { return try start(frame) }
+        try askHooks(frame, steering: false)
+        return true
+    }
+
+    private func steerPastHooks(_ frame: CodexFrame) throws {
+        if asksHooks(frame) { try askHooks(frame, steering: true) } else { try steer(frame) }
+    }
+
+    private func askHooks(_ frame: CodexFrame, steering: Bool) throws {
+        let (id, request) = gates.ask("input_gate", ["text": frame["message"] as? String ?? "", "isStreaming": steering], now: now()) {
             [unowned self] answer in
             gatedInput = nil
             // The message still runs, as the person sent it, and the thread says its hooks added nothing.
             let rows = answer["timedOut"] as? Bool == true ? [gates.timeoutNote("before this message ran")]
                 : answer["messages"] as? [CodexFrame] ?? []
             if answer["action"] as? String == "handled" {
-                try host(["type": "agent_start"])
+                // A blocked steer leaves the run it was meant for as it is.
+                if !steering { try host(["type": "agent_start"]) }
                 try say(rows)
-                try host(["type": "agent_end"])
-                try host(["type": "agent_settled"])
+                if !steering {
+                    try host(["type": "agent_end"])
+                    try host(["type": "agent_settled"])
+                }
                 try respond(frame)
+                try flushSteers()
                 return try drain()
             }
             try say(rows)
             keepForModel(rows)
-            if try !start(frame) { try drain() }
+            var passed = frame
+            passed[Self.passed] = true
+            // The run may have moved on while the hooks ran: a steer then waits, or opens a turn of its own.
+            if steering, takesSteer {
+                try steer(passed)
+            } else if steering, busy {
+                return held.insert(passed, at: 0)
+            } else if try start(passed) {
+                return
+            }
+            try flushSteers()
+            try drain()
         }
         gatedInput = id
         try host(request)
-        return true
     }
 
     /// The host's rows, in the thread.
@@ -877,10 +907,10 @@ final class CodexBridge {
     }
 
     private func flushSteers() throws {
-        guard turn != nil, compactionTurn == nil else { return }
-        let steers = held.filter(Self.steersNow)
-        held.removeAll(where: Self.steersNow)
-        for frame in steers { try steer(frame) }
+        // One at a time past the hooks, in the order they came.
+        while takesSteer, gatedInput == nil, let index = held.firstIndex(where: Self.steersNow) {
+            try steerPastHooks(held.remove(at: index))
+        }
     }
 
     /// Sends the oldest held message once nothing runs.
