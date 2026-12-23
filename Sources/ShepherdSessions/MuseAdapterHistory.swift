@@ -29,7 +29,7 @@ final class MuseHistory {
         if let seed {
             do {
                 // Stable MSP has no import method: the history goes with the first message, and never starts a turn.
-                if let addition = try transcript.addition(from: seed) {
+                if let addition = try transcript.addition(from: seed, markingResults: [MuseShellOutput.read: true]) {
                     if addition.whole { (nativeID, handoff) = (nil, nil) }
                     handoff = (handoff ?? "") + addition.quoted
                     transcript.adopt(addition)

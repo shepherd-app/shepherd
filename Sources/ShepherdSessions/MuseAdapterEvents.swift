@@ -166,7 +166,7 @@ extension MuseBridge {
             // Execution ends the live row. Like Pi, also announce the saved result so the
             // history fold replaces that row in place instead of trailing the final reply.
             try finish(["role": "toolResult", "toolName": tool, "toolCallId": id, "isError": failed,
-                        "content": content, "timestamp": Date().timeIntervalSince1970 * 1000])
+                        "content": content, "timestamp": Date().timeIntervalSince1970 * 1000, MuseShellOutput.read: true])
         case "compaction":
             let reason: String = switch item["trigger"] as? String {
             case "manual": "manual"

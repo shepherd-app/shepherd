@@ -4,6 +4,8 @@ import Foundation
 /// the command ended in the words Pi's shell uses, which the rows read.
 enum MuseShellOutput {
     static let tools: Set<String> = ["bash", "bash_input"]
+    /// On a saved result that is already what the command printed, which may itself look like an envelope.
+    static let read = "shellRead"
     private static let marker = #"{"chunk_id":""#, output = #","output":""#
 
     /// Nil when `text` isn't the envelope. Muse cuts a long one short, and an older transcript has its failure reason on a
@@ -59,6 +61,7 @@ enum MuseShellOutput {
     /// A transcript saved before the envelope was read.
     static func readable(_ message: MuseFrame) -> MuseFrame {
         guard message["role"] as? String == "toolResult", tools.contains(message["toolName"] as? String ?? ""),
+              message[read] == nil,
               var content = message["content"] as? [MuseFrame], let saved = content.first?["text"] as? String,
               let text = text(saved) else { return message }
         content[0]["text"] = text

@@ -78,4 +78,23 @@ struct MuseShellTests {
         let texts = messages.compactMap { ($0["content"] as? [MuseFrame])?.first?["text"] as? String }
         #expect(texts == ["boom\n\nCommand exited with code 1", saved])
     }
+
+    @Test func aCommandThatPrintedAnEnvelopeRereadsAsItRan() throws {
+        let fixture = MuseAdapterTests.Fixture(), bridge = try fixture.open()
+        let printed = Self.envelope(#""exit_code":1,"terminal_status":"failed","output":"zzz","truncated":false}"#)
+        let quoted = String(decoding: try JSONEncoder().encode(printed), as: UTF8.self)
+        let ran = Self.envelope(#""exit_code":0,"terminal_status":"completed","output":"# + quoted + "}")
+        #expect(try result(tool: "bash", output: ran, status: "completed", bridge, fixture) == [printed, printed])
+        let messages = try #require(try bridge.history.page([:])["messages"] as? [MuseFrame])
+        #expect(messages.compactMap { ($0["content"] as? [MuseFrame])?.first?["text"] as? String }.last == printed)
+
+        // Another harness's result, which was never Muse's envelope.
+        let seed = fixture.directory.appendingPathComponent("seed.json")
+        try JSONSerialization.data(withJSONObject: ["messages": [
+            ["role": "toolResult", "toolName": "bash", "toolCallId": "pi", "timestamp": 1, "content": [["type": "text", "text": printed]]],
+        ]]).write(to: seed)
+        let handed = try MuseHistory(home: fixture.directory, session: "handed", seed: seed)
+        let taken = try #require(try handed.page([:])["messages"] as? [MuseFrame])
+        #expect((taken.first?["content"] as? [MuseFrame])?.first?["text"] as? String == printed)
+    }
 }
