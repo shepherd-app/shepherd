@@ -348,6 +348,18 @@ enum OrchestratorFixtures {
                 await showWork(test.title)
                 TriggerFlowCheck.check(TriggerFlowCheck.element(replay.title, prefix: true) != nil, "the reported assignment is listed")
             }),
+            // The Mac turns Orchestrators off with Work pushed over the chat, which hears of nothing while it is covered.
+            FixtureScreen(name: "orchestrator-work-turned-off", hosts: [shortHost], tab: .projects, prepare: { app in
+                await openLead(app, lead, last: closing.id)
+                await showWork(test.title)
+                TriggerFlowCheck.check(app.navigator.orchestratorPath.contains { $0.isOrchestrator }, "Work is pushed over the chat")
+                FixtureHost.running(FixtureData.studio)?.push(capabilities: shortHost.defaultCapabilities.filter { $0 != RemoteProtocol.orchestratorsCapability })
+                await FixtureCheck.wait("the host stops serving", seconds: 8) { app.orchestrators.session(FixtureData.studio) == nil }
+                await FixtureCheck.wait("its screens leave the stack", seconds: 8) {
+                    !app.navigator.orchestratorPath.contains { $0.isOrchestrator } && app.navigator.padOrchestratorHost == nil && transitionsSettled()
+                }
+                TriggerFlowCheck.check(TriggerFlowCheck.element(test.title, prefix: true) == nil, "no Work is left behind")
+            }, frameWidth: UIDevice.current.userInterfaceIdiom == .pad ? 760 : nil),
             FixtureScreen(name: "orchestrator-older-evidence", hosts: [pagedHost], tab: .projects, prepare: { app in
                 await openLead(app, lead, last: closing.id)
                 guard let client = app.orchestrators.session(FixtureData.studio)?.client else {

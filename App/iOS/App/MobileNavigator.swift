@@ -317,11 +317,17 @@ final class MobileNavigator {
         if padSidebarOverlays { padColumns = .detailOnly }
     }
 
-    /// Leaves an Orchestrator's conversation for the overview (its host stopped serving it).
-    func closeOrchestrator() {
-        guard padOrchestratorHost != nil else { return }
-        padOrchestratorHost = nil
-        padColumns = .all
+    /// Leaves the Orchestrators of every host not in `serving`: their screens have nothing to show. iPad's overview takes the detail
+    /// back; the phone returns to what was under the chat.
+    func closeOrchestrators(except serving: Set<UUID>) {
+        let kept = { (path: [MobileRoute]) in path.filter { route in !route.isOrchestrator || route.host.map(serving.contains) ?? false } }
+        let phone = kept(projectsPath), pad = kept(padPath)
+        if phone != projectsPath { projectsPath = phone }
+        if pad != padPath { padPath = pad }
+        if let host = padOrchestratorHost, !serving.contains(host) {
+            padOrchestratorHost = nil
+            padColumns = .all
+        }
     }
 
     /// Shows `route` from outside the screen on show (a notification, a window's first route):

@@ -86,14 +86,7 @@ struct OrchestratorsScreen: View {
                 }
             }
         }
-        // The tab can stay visible for a second Mac after this one turns off.
-        .onChange(of: pushed.map { store.session($0) == nil } ?? false) { _, gone in
-            if gone { navigator.projectsPath.removeAll(where: \.isOrchestrator) }
-        }
     }
-
-    /// The host whose conversation this stack shows (phone). The lead itself is the client's selection.
-    private var pushed: UUID? { NavigationCarry.takeOrchestrator(path: navigator.projectsPath)?.host }
 
     private func show(_ host: UUID) {
         guard navigator.layout == .phone else { return navigator.openOrchestrator(host: host) }
