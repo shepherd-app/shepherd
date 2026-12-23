@@ -108,7 +108,7 @@ elif args[:2]==['release','upload']: pass
 else: raise RuntimeError(args)
 ''')
         self.program("swift", '''#!/bin/sh
-[ "$#" = 4 ] && [ "$1" = package ] && [ "$2" = --package-path ] && [ "$4" = resolve ] || exit 42
+[ "$#" = 6 ] && [ "$1" = package ] && [ "$2" = --package-path ] && [ "$4" = --cache-path ] && [ "$6" = resolve ] || exit 42
 tools="$3"
 [ -s "$tools/Package.swift" ] || exit 42
 # Native SwiftPM refuses corrupted binary checksums before any executable is run.
@@ -194,6 +194,18 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
                                 env={**self.env, "RUNNER_TEMP": str(temp)}, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
+
+    def test_the_newest_unpacked_archives_stay_and_the_rest_leave_the_startup_disk(self):
+        cache = self.root / "Library" / "Caches" / "Sparkle_generate_appcast"
+        for age in range(12):
+            app = cache / f"archive{age}" / "Shepherd Nightly.app"
+            app.mkdir(parents=True)
+            os.utime(app.parent, (1_700_000_000 - age * 60,) * 2)
+        self.git("init", str(self.root))
+        for _ in range(2):  # a second run finds nothing more to drop
+            subprocess.run(["bash", "-e", "-c", shell_step("Remove the Sparkle key and the publication scratch space")], cwd=self.root,
+                           env={**self.env, "HOME": str(self.root), "RUNNER_TEMP": str(self.root)}, check=True, capture_output=True, timeout=10)
+            self.assertEqual({entry.name for entry in cache.iterdir()}, {f"archive{age}" for age in range(8)})
 
     def test_a_persistent_workspace_publishes_again_over_the_last_publications_leftovers(self):
         releases = [{"tag": "v1.1.0-beta.1"}, {"tag": "v1.0.0"}]
