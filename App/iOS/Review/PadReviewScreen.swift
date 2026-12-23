@@ -20,6 +20,8 @@ struct SidePaneChanges: View {
             PaneCompareRow(store: store)
             if !store.entries.isEmpty { PaneFileSwitcher(store: store) }
             ScrollView {
+                ReviewRefreshError(store: store).padding(store.loadError == nil ? 0 : SH.Space.l)
+                ReviewDetachedComments(store: store, editorFocused: $editorFocused)
                 if let fileID = store.currentFile, store.entry(fileID) != nil {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         PadFileRows(store: store, fileID: fileID, style: padDiffStyle(store, compact: true), editorFocused: $editorFocused)
@@ -203,7 +205,7 @@ private struct PaneFileSwitcher: View {
     }
 
     private func show(_ id: String) {
-        store.clearSelection()
+        store.leaveFile()
         store.currentFile = id
     }
 }
@@ -298,31 +300,7 @@ struct PadDiffOptionItems: View {
                 store.diffStyle = split ? .unified : .split
             }
         }
-        Section("Diff") {
-            Toggle(isOn: Binding(get: { store.wordDiffs }, set: { store.setWordDiffs($0) })) {
-                Label("Word diffs", systemImage: "text.word.spacing")
-            }
-            if store.usesChanges {
-                Toggle(isOn: Binding(get: { store.options.ignoreWhitespace }, set: { store.setIgnoreWhitespace($0) })) {
-                    Label("Hide whitespace changes", systemImage: "space")
-                }
-                Toggle(isOn: Binding(get: { store.options.fullFiles }, set: { store.setFullFiles($0) })) {
-                    Label("Load full files", systemImage: "folder")
-                    Text("Expand past folds without a round trip")
-                }
-            }
-        }
-        if store.usesChanges {
-            Section {
-                Button("Copy git apply command", systemImage: "doc.on.clipboard") { copy(command: true) }
-                Button("Copy as patch", systemImage: "doc.on.doc") { copy(command: false) }
-            }
-            .disabled(store.copyingPatch)
-        }
-    }
-
-    private func copy(command: Bool) {
-        Task { await store.copyPatch(command: command) }
+        ReviewDiffOptionItems(store: store)
     }
 }
 
@@ -340,6 +318,8 @@ private struct PadChangesStack: View {
         let style = padDiffStyle(store, compact: compact)
         ScrollViewReader { proxy in
             ScrollView {
+                ReviewRefreshError(store: store).padding(store.loadError == nil ? 0 : SH.Space.l)
+                ReviewDetachedComments(store: store, editorFocused: $editorFocused)
                 if store.entries.isEmpty {
                     ReviewLoadState(store: store) { store.refresh() }.padding(MobileLayout.gutter)
                 } else {
@@ -378,6 +358,7 @@ private struct PadFileRows: View {
     var body: some View {
         let state = store.state(of: fileID)
         if state == .lines {
+            ReviewDetachedComments(store: store, fileID: fileID, editorFocused: editorFocused)
             if style == .split {
                 ForEach(store.splitRows(fileID)) { row in
                     ReviewSplitRowView(store: store, fileID: fileID, row: row, editorFocused: editorFocused)
@@ -446,19 +427,7 @@ private struct PadSendBar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let notice = store.copyNotice {
-                HStack(spacing: SH.Space.m) {
-                    Text(notice).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
-                    if let command = store.failedCopyCommand {
-                        Button("Retry") { Task { await store.copyPatch(command: command) } }
-                            .buttonStyle(.sh(.secondary))
-                    }
-                    if !store.copyingPatch {
-                        Button("Dismiss") { store.copyNotice = nil }.buttonStyle(.sh(.ghost))
-                    }
-                }
-                .padding(SH.Space.l)
-            }
+            ReviewCopyNotice(store: store)
             if let error = store.actionError {
                 SHBanner(.failed, title: "Couldn't send the comments", message: error) {
                     Button("Dismiss") { store.actionError = nil }.buttonStyle(.sh(.ghost, size: .s))
@@ -522,8 +491,8 @@ private struct PadFullReview: View {
             GeometryReader { proxy in
                 let fold = proxy.verticalFold
                 HStack(spacing: 0) {
+                    // Every file stays in the stack beside the list, so a comment being written keeps its editor, as on the Mac.
                     PadFileList(store: store) { id in
-                        store.clearSelection()
                         store.currentFile = id
                         scrollTarget = id
                     }

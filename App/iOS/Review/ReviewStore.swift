@@ -45,6 +45,7 @@ final class ReviewStores {
     func disappeared(_ ref: AgentRef) {
         guard let store = stores[ref] else { return }
         store.viewers = max(0, store.viewers - 1)
+        if store.viewers == 0 { store.left() }
         trim()
     }
 
@@ -111,6 +112,10 @@ final class ReviewStore {
     private(set) var list: ChangesList? { didSet { deriveMenus() } }
     /// The scope the reviewer picked; nil follows the host's default.
     private(set) var pickedScope: ChangesScope?
+    /// The picked scope's list has not come: what is on hand is another scope's.
+    private(set) var awaitsScope = false
+    /// That list's load was cancelled, so nothing is on its way.
+    var scopeIdle: Bool { awaitsScope && loadCancelled && !loading }
     private(set) var options = ChangesOptions()
     /// Changed words get a stronger tint (the More menu's Word diffs).
     private(set) var wordDiffs = true
@@ -157,10 +162,14 @@ final class ReviewStore {
     private(set) var chips: [SHFileStrip.Item] = []
     /// Comments by file, then line, so a line finds its comment without a scan.
     private(set) var commentsByFile: [String: [Int: ReviewComment]] = [:]
-    private(set) var expandedRuns: [String: Set<String>] = [:]
+    /// Unchanged lines the reader opened, by file (old line numbers), kept across reloads.
+    private(set) var revealed: [String: IndexSet] = [:]
 
-    /// The line being commented on, and the comment as written so far.
-    private(set) var selection: LineKey?
+    /// The line being commented on, as the comment there or one with no text yet: it names its
+    /// line by side, number and text, so a reload moves it with the comments (`reanchor`).
+    private var selected: ReviewComment?
+    var selection: LineKey? { selected.map { LineKey(fileID: $0.fileID, lineID: $0.lineID) } }
+    /// The comment as written so far.
     var draft = ""
 
     /// iPad: beside the thread or full screen, and the file shown. `diffStyle` is the reviewer's
@@ -217,8 +226,8 @@ final class ReviewStore {
     typealias PrepareText = @Sendable (DiffFile, ReviewTextPalette, Bool) -> [Int: AttributedString]
     @ObservationIgnored private let prepareText: PrepareText
     @ObservationIgnored private var loadID = UUID()
-    /// The connection and side the files were loaded for: showing the review again reloads
-    /// only when either changed.
+    /// The connection and side the files were loaded for; nil once they may be out of date (the
+    /// last screen showing them left), so showing the review again loads what is there now.
     @ObservationIgnored private var loadedKey: LoadKey?
     /// Hunks by the revision and options they came from: never stale, so switching back to a
     /// scope whose trees did not move costs no request.
@@ -256,7 +265,7 @@ final class ReviewStore {
 
     private struct CachedRows<Row> {
         let version: Int
-        let expanded: Set<String>
+        let revealed: IndexSet
         let gaps: Bool
         let rows: [Row]
     }
@@ -311,15 +320,26 @@ final class ReviewStore {
         splitCache = [:]
         diffCache.removeAll()
         for id in fileVersions.keys { fileVersions[id, default: 0] &+= 1 }
-        keepFoldsOnReload = true
     }
 
-    /// An older host's next load keeps the unfolded runs a shed review had.
-    @ObservationIgnored private var keepFoldsOnReload = false
+    /// The last screen showing the review left: what it holds stays to draw at once, and the
+    /// next screen checks it against the host (`loadIfNeeded`).
+    func left() {
+        loadedKey = nil
+    }
+
+    /// The agent's latest turn changed while the review is on screen: one that ended, was undone
+    /// or redone loads the scope again where it can change it, as the Mac's pane does.
+    func turnChanged(from old: ChangesTurn?, to turn: ChangesTurn?) {
+        // What the reviewer picked, before its list has come: sending comments picks Last turn while the old scope is still shown.
+        guard usesChanges, let turn, turn.settled(since: old), (pickedScope ?? scope)?.followsTurns == true else { return }
+        refresh()
+    }
 
     // MARK: Loading
 
-    /// Loads unless the files on hand came from this connection and side.
+    /// Loads unless the files on hand came from this connection and side, with the review on
+    /// screen since.
     func loadIfNeeded(hosts: MobileHosts) async {
         guard LoadKey(session: hosts.host(ref.host)?.session, pullRequest: pullRequest) != loadedKey || loadError != nil else { return }
         await load(hosts: hosts)
@@ -329,7 +349,7 @@ final class ReviewStore {
     func load(hosts: MobileHosts) async {
         self.hosts = hosts
         guard let host = hosts.host(ref.host), host.connectedClient != nil else {
-            loadError = hosts.host(ref.host).map { "\($0.name) is offline." } ?? "This host was forgotten."
+            loadFailed(hosts.host(ref.host).map { "\($0.name) is offline." } ?? "This host was forgotten.")
             return
         }
         usesChanges = host.supports(RemoteProtocol.changesCapability)
@@ -352,18 +372,21 @@ final class ReviewStore {
         do {
             let (files, reference) = try remoteReviewFiles(try await query(.review(pullRequest: pullRequest)))
             guard loadID == id else { return }
-            // The same diff again after a shed: its unfolded runs still name the same lines.
-            let runs = keepFoldsOnReload && filesArePR == pullRequest && self.reference == reference ? expandedRuns : [:]
-            keepFoldsOnReload = false
+            if filesArePR != pullRequest { revealed = [:] }
             self.reference = reference
             filesArePR = pullRequest
-            resetFiles()
-            expandedRuns = runs.filter { id, _ in files.contains { $0.id == id } }
-            diffs = Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            diffCosts = diffs.mapValues { Self.cost(ChangesFileDiff(file: $0)) }
+            let next = Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let same = Set(next.filter { diffs[$0.key] == $0.value }.keys)
+            resetFiles(keeping: same)
+            diffs = next
+            diffCosts = next.mapValues { Self.cost(ChangesFileDiff(file: $0)) }
+            for (id, file) in next where !same.contains(id) { reanchor(in: file) }
+            awaitsScope = false
             entries = files.map(ChangesFile.init(listing:))
+            resolveFocus()
             loaded = true
-            loadedKey = LoadKey(session: host.session, pullRequest: pullRequest)
+            noteLoaded(host)
+            for id in wantedFiles { ensure(id) }
             // A whole diff that lands after its screen left counts against the budget at once.
             grew()
         } catch is CancellationError {
@@ -371,8 +394,19 @@ final class ReviewStore {
             if loadID == id { loadCancelled = true }
         } catch {
             guard loadID == id else { return }
-            loadError = reviewErrorText(error)
+            loadFailed(reviewErrorText(error))
         }
+    }
+
+    /// The diff on hand stays under the error, unless it is another scope's than the one asked for: then the error stands alone,
+    /// as on the Mac. The comments stay either way.
+    private func loadFailed(_ message: String) {
+        loadError = message
+        guard awaitsScope, loaded else { return }
+        list = nil
+        resetFiles()
+        entries = []
+        loaded = false
     }
 
     /// The scope's list, with the overview (the scope menu, the default scope) alongside it. A
@@ -385,14 +419,17 @@ final class ReviewStore {
         do {
             let list = try await changesList(guess, options: options)
             guard loadID == id else { return }
-            apply(list, options: options)
-            loadedKey = LoadKey(session: host.session, pullRequest: pullRequest)
+            let read = await filesOnHand(at: list, options: options)
+            try Task.checkCancellation()
+            guard loadID == id else { return }
+            apply(list, options: options, read: read)
+            noteLoaded(host)
         } catch is CancellationError {
             // The screen left or a newer load took over: not a failure, and the files on hand stay.
             if loadID == id { loadCancelled = true }
         } catch {
             guard loadID == id else { return }
-            loadError = reviewErrorText(error)
+            loadFailed(reviewErrorText(error))
         }
         if case .changesOverview(let overview)? = await overviewReply, loadID == id {
             self.overview = overview
@@ -411,39 +448,94 @@ final class ReviewStore {
         return list
     }
 
-    /// Shows `list`: its files, and the hunks already fetched for its revision.
-    private func apply(_ list: ChangesList, options: ChangesOptions) {
+    /// What was loaded is current for as long as a screen shows it.
+    private func noteLoaded(_ host: MobileHost) {
+        loadedKey = viewers > 0 ? LoadKey(session: host.session, pullRequest: pullRequest) : nil
+    }
+
+    /// The files on hand, read again where a reload of the same scope moved: they land with its
+    /// list in one step, so the reader keeps their place and never sees the diff empty out.
+    private func filesOnHand(at list: ChangesList, options: ChangesOptions) async -> [FileKey: ChangesFileDiff] {
+        guard let shown = self.list, shown.scope == list.scope, shown.revision != list.revision, listOptions == options else { return [:] }
+        let keys = list.files.filter { diffs[$0.id] != nil && !$0.isBinary }.map { fileKey($0, list: list) }
+        return await withTaskGroup(of: (FileKey, ChangesFileDiff)?.self) { group in
+            var pending = keys.makeIterator()
+            func next() {
+                guard let key = pending.next() else { return }
+                group.addTask { @MainActor in
+                    guard case .changesFile(let diff)? = try? await self.query(.changesFile(revision: key.revision, path: key.path, oldPath: key.oldPath,
+                                                                                            options: key.options)) else { return nil }
+                    return (key, diff)
+                }
+            }
+            // As many at once as the Mac asks for.
+            for _ in 0..<4 { next() }
+            var read: [FileKey: ChangesFileDiff] = [:]
+            while let result = await group.next() {
+                if let (key, diff) = result { read[key] = diff }
+                next()
+            }
+            return read
+        }
+    }
+
+    /// Shows `list`: its files, with the hunks `read` or already fetched for its revision. A file
+    /// whose hunks did not change keeps its colors and rows.
+    private func apply(_ list: ChangesList, options: ChangesOptions, read: [FileKey: ChangesFileDiff] = [:]) {
         let moved = list.revision != self.list?.revision || list.scope != self.list?.scope || listOptions != options
+        if list.scope != self.list?.scope {
+            revealed = [:]
+            wholeFiles = []
+        }
         self.list = list
         listOptions = options
         if moved {
-            resetFiles()
+            for (key, diff) in read { diffCache.insert(diff, cost: Self.cost(diff), for: key) }
+            var next: [String: ChangesFileDiff] = [:]
             for file in list.files {
-                if let cached = diffCache.value(for: fileKey(file, list: list)) { setDiff(cached, for: file.id) }
+                let key = fileKey(file, list: list)
+                next[file.id] = read[key] ?? diffCache.value(for: key)
             }
+            let same = Set(next.filter { diffs[$0.key] == $0.value.file && truncated.contains($0.key) == $0.value.truncated }.keys)
+            resetFiles(keeping: same)
+            for (id, diff) in next where !same.contains(id) { setDiff(diff, for: id) }
         }
+        // A file with a half-written comment that comes back into the diff is shown again: the words are in it.
+        if pendingFocus == nil, !draft.isEmpty, let id = selected?.fileID, entry(id) == nil, list.files.contains(where: { $0.id == id }) {
+            currentFile = id
+        }
+        awaitsScope = false
         if entries != list.files { entries = list.files }
+        resolveFocus()
         loaded = true
         wantedFiles.formIntersection(Set(list.files.map(\.id)))
         for id in wantedFiles { ensure(id) }
     }
 
-    private func resetFiles() {
-        diffs = [:]
-        texts = [:]
-        diffCosts = [:]
-        textCosts = [:]
+    /// Lets go of every file's hunks and what was drawn from them, but for the files in `kept`.
+    private func resetFiles(keeping kept: Set<String> = []) {
+        diffs = diffs.filter { kept.contains($0.key) }
+        texts = texts.filter { kept.contains($0.key) }
+        diffCosts = diffCosts.filter { kept.contains($0.key) }
+        textCosts = textCosts.filter { kept.contains($0.key) }
         fileErrors = [:]
-        truncated = []
+        truncated.formIntersection(kept)
         fileLoads = [:]
         cancelledFiles = []
-        cancelTextLoads()
-        wholeFiles = []
-        expandedRuns = [:]
+        for (id, load) in textLoads where !kept.contains(id) { load.task.cancel() }
+        textLoads = textLoads.filter { kept.contains($0.key) }
         // Rows hold their lines' text and colors: they go with the hunks they were drawn from.
-        unifiedCache = [:]
-        splitCache = [:]
-        for id in fileVersions.keys { fileVersions[id, default: 0] &+= 1 }
+        unifiedCache = unifiedCache.filter { kept.contains($0.key) }
+        splitCache = splitCache.filter { kept.contains($0.key) }
+        for id in fileVersions.keys where !kept.contains(id) { fileVersions[id, default: 0] &+= 1 }
+    }
+
+    /// `file`'s lines were fetched again: its comments, and the one being written, follow the
+    /// lines they were written on.
+    private func reanchor(in file: DiffFile) {
+        var moved = ChangesRows.reanchor(comments + (selected.map { [$0] } ?? []), in: file, detaches: true)
+        if selected != nil, let last = moved.popLast(), last != selected { selected = last }
+        if moved != comments { comments = moved }
     }
 
     /// Asks the host for the scope's files again (Refresh).
@@ -475,6 +567,7 @@ final class ReviewStore {
     /// where the new one lists the same file.
     func pick(_ scope: ChangesScope) {
         pickedScope = scope
+        awaitScope()
         reloadList()
     }
 
@@ -485,24 +578,34 @@ final class ReviewStore {
     /// the PR's diff on an older one. A review already on screen reloads.
     func show(_ scope: ChangesScope) {
         pullRequest = scope == .pullRequest
-        guard pickedScope != scope else { return }
+        // Asked for again after it failed to load, it is tried again.
+        guard pickedScope != scope || loadError != nil || scopeIdle else { return }
         pickedScope = scope
+        awaitScope()
+        // A load under way is for the scope left behind.
+        loadID = UUID()
         loadedKey = nil
-        if loaded { refresh() }
+        // Off screen, the review loads as it is shown.
+        if viewers > 0 { refresh() }
+    }
+
+    /// The picked scope's list is on its way, unless it is the one on hand, which stays if this load fails. A file still waited
+    /// for belonged to the scope left behind.
+    private func awaitScope() {
+        awaitsScope = usesChanges ? list == nil || list?.scope != pickedScope : filesArePR != pullRequest
+        pendingFocus = nil
+        loadCancelled = false
     }
 
     /// A changes card's Review: the turn it ended.
-    func show(turn id: UUID) {
-        guard pickedScope != .turn(id: id) else { return }
-        pickedScope = .turn(id: id)
-        loadedKey = nil
-    }
+    func show(turn id: UUID) { show(.turn(id: id)) }
 
     private func reloadList() {
         guard let hosts, let host = hosts.host(ref.host) else { return }
         let id = UUID()
         loadID = id
         loading = true
+        loadError = nil
         loadCancelled = false
         Task {
             defer { if loadID == id { loading = false } }
@@ -567,7 +670,7 @@ final class ReviewStore {
         defer { copyingPatch = false }
         do {
             let patch = try await patch()
-            UIPasteboard.general.string = command ? "git apply <<'PATCH'\n\(patch)\(patch.hasSuffix("\n") ? "" : "\n")PATCH\n" : patch
+            UIPasteboard.general.string = command ? changesApplyCommand(patch) : patch
             copyNotice = command ? "Command copied" : "Patch copied"
         } catch is CancellationError {
             copyNotice = nil
@@ -579,9 +682,10 @@ final class ReviewStore {
 
     func patch() async throws -> String {
         guard let revision = list?.revision else { throw RemoteReviewError.notReady }
-        guard case .changesPatch(let text, _) = try await query(.changesPatch(revision: revision, options: options)) else {
+        guard case .changesPatch(let text, let truncated) = try await query(.changesPatch(revision: revision, options: options)) else {
             throw RemoteReviewError.unexpectedReply
         }
+        guard !truncated else { throw RemoteReviewError.rejected(changesPatchTooBig) }
         return text
     }
 
@@ -628,7 +732,9 @@ final class ReviewStore {
         resolveFocus()
     }
 
+    /// Waits for the picked scope's list: the one on hand can hold a file whose path only ends the same.
     private func resolveFocus() {
+        guard !awaitsScope else { return }
         if let path = pendingFocus, let match = entry(matching: path) {
             pendingFocus = nil
             if currentFile != match.id { currentFile = match.id }
@@ -686,10 +792,19 @@ final class ReviewStore {
             guard isCurrent() else { return }
             setDiff(diff, for: file.id)
         } catch is CancellationError {
-            if owned() { cancelledFiles.insert(file.id) }
+            guard owned() else { return }
+            wholeFiles.remove(file.id)
+            cancelledFiles.insert(file.id)
         } catch {
             guard isCurrent() else { return }
-            fileErrors[file.id] = reviewErrorText(error)
+            // A gap that failed to open asks again on its next tap. The lines on hand stay, so the notice says why.
+            let opening = wholeFiles.remove(file.id) != nil
+            if opening, diffs[file.id] != nil {
+                copyNotice = "Couldn’t read the changes: \(reviewErrorText(error))"
+                failedCopyCommand = nil
+            } else {
+                fileErrors[file.id] = reviewErrorText(error)
+            }
         }
     }
 
@@ -715,13 +830,21 @@ final class ReviewStore {
         texts[id] = nil
         textLoads.removeValue(forKey: id)?.task.cancel()
         fileVersions[id, default: 0] &+= 1
+        reanchor(in: diff.file)
         prepare(id)
         grew()
     }
 
-    /// A gap row tapped: asks for the file whole, so every unchanged line comes with it.
+    /// Opens a fold. Lines between hunks came without the diff, so the file is fetched whole.
+    func reveal(_ span: ChangesFoldSpan, in fileID: String) {
+        revealed[fileID, default: []].insert(integersIn: span.lines)
+        if !span.loaded { loadWhole(fileID) }
+    }
+
+    /// Asks for the file whole, so every unchanged line comes with it.
     func loadWhole(_ id: String) {
         guard usesChanges, listOptions == options, !wholeFiles.contains(id), let list, let file = entry(id) else { return }
+        copyNotice = nil
         wholeFiles.insert(id)
         wantedFiles.insert(id)
         let requestID = UUID()
@@ -730,6 +853,9 @@ final class ReviewStore {
         let epoch = epoch
         Task { await loadFile(file, key: key, requestID: requestID, epoch: epoch) }
     }
+
+    /// Whether the file's lines on hand are the whole file's, for checks.
+    func isWhole(_ id: String) -> Bool { wholeFiles.contains(id) && fileLoads[id] == nil && diffs[id] != nil }
 
     /// Whether a gap row can open (the host sends whole files).
     var opensGaps: Bool { usesChanges && !options.fullFiles }
@@ -790,52 +916,47 @@ final class ReviewStore {
 
     var allCollapsed: Bool { !entries.isEmpty && entries.allSatisfy { collapsed.contains($0.id) } }
 
-    func expand(_ key: String, in fileID: String) {
-        expandedRuns[fileID, default: []].insert(key)
-    }
-
-    /// A file's unified rows with its current folds; with `gaps`, a hunk's head is the count of
-    /// unchanged lines before it (the iPad's), else its header (the phone's). The same array
-    /// until the file, its text or its folds change.
+    /// A file's unified rows with its current folds. With `gaps` (the iPad's) the unchanged lines
+    /// between hunks are a fold too; the phone's hunk header stands for them. The same array until
+    /// the file, its text or its folds change.
     func unifiedRows(_ fileID: String, gaps: Bool) -> [ReviewUnifiedRow] {
         guard let file = diffs[fileID] else { return [] }
-        let expanded = expandedRuns[fileID] ?? []
+        let revealed = revealed[fileID] ?? []
         // Read before the cache answers: a view that drew the rows uncolored must hear the
         // colors arrive (the cache and its version are invisible to Observation).
         let colors = texts[fileID] ?? [:]
         let version = fileVersions[fileID] ?? 0
-        if let cached = unifiedCache[fileID], cached.version == version, cached.expanded == expanded, cached.gaps == gaps { return cached.rows }
-        let gapsBefore = gaps ? reviewHunkGaps(file) : [:]
-        let rows: [ReviewUnifiedRow] = reviewRows(file, expandedRuns: expanded).map { row in
-            switch row.kind {
-            case .hunk(let header): return .hunk(id: row.id, header: header, gap: gaps ? gapsBefore[row.id] ?? 0 : nil)
-            case .line(let line): return .line(content(line, id: row.id, colors: colors))
-            case .collapsed(let key, let count, let kind, let range): return .fold(id: key, count: count, kind: SHDiffLineKind(kind), range: range)
+        if let cached = unifiedCache[fileID], cached.version == version, cached.revealed == revealed, cached.gaps == gaps { return cached.rows }
+        let rows: [ReviewUnifiedRow] = ChangesRows.rows(file, split: false, revealed: revealed, hunkHeads: true).compactMap { row in
+            switch row {
+            case .hunk(let id, let header): .hunk(id: id, header: header)
+            case .line(let line): .line(content(line, id: "\(fileID)\u{0}\(line.id)", colors: colors))
+            case .fold(let span, _, _): gaps || span.loaded ? .fold(id: ChangesRows.foldID(fileID: fileID, span: span), span: span) : nil
+            case .pair: nil
             }
         }
-        unifiedCache[fileID] = CachedRows(version: version, expanded: expanded, gaps: gaps, rows: rows)
+        unifiedCache[fileID] = CachedRows(version: version, revealed: revealed, gaps: gaps, rows: rows)
         return rows
     }
 
     /// A file's rows side by side.
     func splitRows(_ fileID: String) -> [ReviewSplitDisplayRow] {
         guard let file = diffs[fileID] else { return [] }
-        let expanded = expandedRuns[fileID] ?? []
+        let revealed = revealed[fileID] ?? []
         let colors = texts[fileID] ?? [:]
         let version = fileVersions[fileID] ?? 0
-        if let cached = splitCache[fileID], cached.version == version, cached.expanded == expanded { return cached.rows }
-        let gapsBefore = reviewHunkGaps(file)
-        let rows: [ReviewSplitDisplayRow] = reviewSplitRows(file, expandedRuns: expanded).map { row in
-            switch row.kind {
-            case .hunk(let header): return .hunk(id: row.id, header: header, gap: gapsBefore[row.id] ?? 0)
+        if let cached = splitCache[fileID], cached.version == version, cached.revealed == revealed { return cached.rows }
+        let rows: [ReviewSplitDisplayRow] = ChangesRows.rows(file, split: true, revealed: revealed).compactMap { row in
+            switch row {
             case .pair(let old, let new):
-                return .pair(id: row.id, old: old.map { content($0, id: "\(row.id)\u{0}o", colors: colors) },
-                             new: new.map { content($0, id: "\(row.id)\u{0}n", colors: colors) })
-            case .collapsed(let key, let count, let kind, let range, let side):
-                return .fold(id: row.id, key: key, count: count, kind: SHDiffLineKind(kind), range: range, side: SHSplitFoldRow.Side(side))
+                let id = "\(fileID)\u{0}p\((old ?? new)?.id ?? 0)"
+                return .pair(id: id, old: old.map { content($0, id: "\(id)\u{0}o", colors: colors) },
+                             new: new.map { content($0, id: "\(id)\u{0}n", colors: colors) })
+            case .fold(let span, _, _): return .fold(id: ChangesRows.foldID(fileID: fileID, span: span), span: span)
+            case .hunk, .line: return nil
             }
         }
-        splitCache[fileID] = CachedRows(version: version, expanded: expanded, gaps: true, rows: rows)
+        splitCache[fileID] = CachedRows(version: version, revealed: revealed, gaps: true, rows: rows)
         return rows
     }
 
@@ -850,10 +971,33 @@ final class ReviewStore {
 
     /// Selects a line to comment on, with its comment (if any) as the draft.
     func select(fileID: String, lineID: Int) {
-        let key = LineKey(fileID: fileID, lineID: lineID)
-        guard selection != key else { return }
-        selection = key
-        draft = comment(fileID: fileID, lineID: lineID)?.text ?? ""
+        guard selection != LineKey(fileID: fileID, lineID: lineID) else { return }
+        let comment = comment(fileID: fileID, lineID: lineID)
+        selected = comment ?? diffs[fileID]?.hunks.lazy.flatMap(\.lines).first { $0.id == lineID }.map { line in
+            ReviewComment(fileID: fileID, lineID: lineID, filePath: entry(fileID)?.path ?? fileID, lineNumber: line.newLine ?? line.oldLine ?? 0,
+                          marker: line.kind.reviewMarker, content: line.text, text: "")
+        }
+        draft = comment?.text ?? ""
+    }
+
+    /// The file's comments, and the one being written, whose line is gone from the diff: drawn
+    /// above its lines on iPad, which lists comments nowhere else.
+    func detachedComments(_ fileID: String) -> [ReviewComment] {
+        guard let file = diffs[fileID] else { return [] }
+        var notes = comments.filter { $0.fileID == fileID }
+        if let selected, selected.fileID == fileID, !notes.contains(where: { $0.lineID == selected.lineID }) { notes.append(selected) }
+        guard !notes.isEmpty else { return [] }
+        let lines = Set(file.hunks.lazy.flatMap(\.lines).map(\.id))
+        return notes.filter { !lines.contains($0.lineID) }
+    }
+
+    /// The comments, and the one being written, on files the diff no longer lists: still sent, so iPad draws them over the files.
+    var unlistedComments: [ReviewComment] {
+        let listed = Set(entries.map(\.id))
+        var notes = comments.filter { !listed.contains($0.fileID) }
+        if let selected, !listed.contains(selected.fileID),
+           !notes.contains(where: { $0.fileID == selected.fileID && $0.lineID == selected.lineID }) { notes.append(selected) }
+        return notes
     }
 
     /// The draft as a binding, for an editor.
@@ -862,23 +1006,21 @@ final class ReviewStore {
     }
 
     func clearSelection() {
-        selection = nil
+        selected = nil
         draft = ""
     }
 
-    private func line(_ key: LineKey) -> DiffLine? {
-        diffs[key.fileID]?.hunks.lazy.flatMap(\.lines).first { $0.id == key.lineID }
+    /// Moving to another file keeps a half-written comment, as scrolling the Mac's one list does.
+    func leaveFile() {
+        if draft.isEmpty { clearSelection() }
     }
 
     /// Saves the draft on the selected line; a blank draft removes its comment.
     func saveDraft() {
-        guard let selection, let line = line(selection) else { return }
-        let path = entry(selection.fileID)?.path ?? selection.fileID
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let comment = text.isEmpty ? nil : ReviewComment(fileID: selection.fileID, lineID: line.id, filePath: path,
-                                                         lineNumber: line.newLine ?? line.oldLine ?? 0, marker: line.kind.reviewMarker,
-                                                         content: line.text, text: text)
-        setComment(comment, fileID: selection.fileID, lineID: selection.lineID)
+        guard var comment = selected else { return }
+        comment.text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        comment.createdAt = Date()
+        setComment(comment.text.isEmpty ? nil : comment, fileID: comment.fileID, lineID: comment.lineID)
         clearSelection()
     }
 
@@ -901,10 +1043,7 @@ final class ReviewStore {
     }
 
     /// "line 16": the number a reader cites for the selected line.
-    var selectionLabel: String? {
-        guard let selection, let line = line(selection) else { return nil }
-        return "line \(line.newLine ?? line.oldLine ?? 0)"
-    }
+    var selectionLabel: String? { selected.map { "line \($0.lineNumber)" } }
 
     // MARK: Sending
 
@@ -950,7 +1089,8 @@ final class ReviewStore {
         comments = []
         viewed = []
         collapsed = []
-        expandedRuns = [:]
+        revealed = [:]
+        wholeFiles = []
         if usesChanges { pickedScope = .lastTurn }
         clearSelection()
         return true
@@ -980,16 +1120,16 @@ final class ReviewStore {
     }
 }
 
-/// A row of a file's unified diff, ready to draw: a hunk's head (its header, or on iPad the
-/// unchanged lines before it), a line, or a fold.
+/// A row of a file's unified diff, ready to draw: a hunk's header, a line, or a fold of
+/// unchanged ones.
 enum ReviewUnifiedRow: Identifiable, Equatable {
-    case hunk(id: String, header: String, gap: Int?)
+    case hunk(id: String, header: String)
     case line(SHDiffLineContent)
-    case fold(id: String, count: Int, kind: SHDiffLineKind, range: String)
+    case fold(id: String, span: ChangesFoldSpan)
 
     var id: String {
         switch self {
-        case .hunk(let id, _, _), .fold(let id, _, _, _): id
+        case .hunk(let id, _), .fold(let id, _): id
         case .line(let line): line.id
         }
     }
@@ -997,13 +1137,12 @@ enum ReviewUnifiedRow: Identifiable, Equatable {
 
 /// A row of a file's diff side by side, ready to draw.
 enum ReviewSplitDisplayRow: Identifiable, Equatable {
-    case hunk(id: String, header: String, gap: Int)
     case pair(id: String, old: SHDiffLineContent?, new: SHDiffLineContent?)
-    case fold(id: String, key: String, count: Int, kind: SHDiffLineKind, range: String, side: SHSplitFoldRow.Side)
+    case fold(id: String, span: ChangesFoldSpan)
 
     var id: String {
         switch self {
-        case .hunk(let id, _, _), .pair(let id, _, _), .fold(let id, _, _, _, _, _): id
+        case .pair(let id, _, _), .fold(let id, _): id
         }
     }
 }
@@ -1115,16 +1254,6 @@ extension SHFileStatus {
     }
 }
 
-extension SHSplitFoldRow.Side {
-    init(_ side: ReviewSplitRow.Side) {
-        switch side {
-        case .old: self = .old
-        case .new: self = .new
-        case .both: self = .both
-        }
-    }
-}
-
 extension SHReviewFileRow.Item {
     init(_ summary: ReviewFileSummary) {
         self.init(name: summary.name, directory: summary.directory, status: SHFileStatus(summary.status), added: summary.added,
@@ -1134,10 +1263,30 @@ extension SHReviewFileRow.Item {
 
 extension View {
     /// Counts this screen among the review's viewers while it is on screen, so a review shown
-    /// anywhere keeps what it fetched (`ReviewStores.retainedReviews`).
+    /// anywhere keeps what it fetched (`ReviewStores.retainedReviews`), and follows the agent's
+    /// turns, keeping its thread live over the thread's own screen.
     func reviewViewer(_ ref: AgentRef) -> some View {
         onAppear { ReviewStores.shared.appeared(ref) }
             .onDisappear { ReviewStores.shared.disappeared(ref) }
+            .modifier(ReviewFollowsTurns(ref: ref))
+            .keepsThreadLive(ref)
+    }
+}
+
+/// Tells the review of each change to the agent's latest turn. The first snapshot is no change.
+private struct ReviewFollowsTurns: ViewModifier {
+    let ref: AgentRef
+    @Environment(ThreadStores.self) private var threads
+
+    private struct Latest: Equatable {
+        let turn: ChangesTurn?
+    }
+
+    func body(content: Content) -> some View {
+        content.onChange(of: threads.store(for: ref).snapshot.map { Latest(turn: $0.turnChanges?.last) }) { old, latest in
+            guard let old, let latest else { return }
+            ReviewStores.shared.store(for: ref).turnChanged(from: old.turn, to: latest.turn)
+        }
     }
 }
 
