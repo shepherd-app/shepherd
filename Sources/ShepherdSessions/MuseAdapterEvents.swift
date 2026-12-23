@@ -131,7 +131,7 @@ extension MuseBridge {
             let value = summary ?? item["text"] as? String ?? ""
             try finish(assistant([["type": key, key: value]]))
         case "toolCall":
-            guard let id = item["callId"] as? String, let tool = item["tool"] as? String else { return }
+            guard let id = item["callId"] as? String, let tool = Self.toolName(item) else { return }
             if first {
                 let raw = item["args"] as? String ?? "{}"
                 let args = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? MuseFrame ?? ["input": raw]
@@ -193,7 +193,7 @@ extension MuseBridge {
             // The final item carries the bounded visibleOutput. Keep only a tail while streaming.
             let tail = String(((items[id]?["streamed"] as? String ?? "") + text).suffix(8192))
             items[id]?["streamed"] = tail
-            try host(["type": "tool_execution_update", "toolName": items[id]?["tool"] as? String ?? "",
+            try host(["type": "tool_execution_update", "toolName": items[id].flatMap(Self.toolName) ?? "",
                       "toolCallId": call, "partialResult": ["content": [["type": "text", "text": tail]]]])
         } else if (kind == "agentMessage" && field == "text") || (kind == "reasoning" && field.hasPrefix("summary.")) {
             let type = kind == "reasoning" ? "thinking_delta" : "text_delta"

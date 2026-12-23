@@ -475,6 +475,9 @@ struct MuseAdapterTests {
                       ("Ask me tomorrow", "freeText", "Ask me tomorrow")])
     func aQuestionOffersItsOptionsAndTheirOwnWords(value: String, field: String, answer: String) throws {
         let fixture = Fixture(), bridge = try fixture.open()
+        let call: MuseFrame = ["kind": "toolCall", "itemId": "tool", "tool": "request_user_input", "callId": "call", "args": "{}"]
+        try bridge.event("item/started", ["item": call])
+        #expect(fixture.host.last?["toolName"] as? String == "ask_user")
         let options: [MuseFrame] = [["label": "Reset and pull again (Recommended)", "description": "Throws away the half-finished files."],
                                     ["label": "Leave it for now"]]
         try bridge.event("userInput/requested", ["userInputId": "ask", "questions": [["id": "q", "question": "May I reset?", "options": options] as MuseFrame]])

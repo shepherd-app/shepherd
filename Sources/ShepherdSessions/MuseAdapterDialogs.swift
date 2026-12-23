@@ -1,6 +1,12 @@
 import Foundation
 
 extension MuseBridge {
+    /// Muse Code's own question tool goes by ask_user's name, so its row and its wait read as every agent's do.
+    static func toolName(_ item: MuseFrame) -> String? {
+        let name = item["tool"] as? String
+        return name == "request_user_input" ? KestrelAsk.tool.name : name
+    }
+
     /// The same question arrives as a notification and a server request. Issue a distinct
     /// dialog id for each stage, so an old answer can never authorize a new requirement.
     func present(_ params: MuseFrame) throws {
