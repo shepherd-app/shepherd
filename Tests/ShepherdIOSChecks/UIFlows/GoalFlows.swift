@@ -37,8 +37,12 @@ final class GoalFlows: FlowCase {
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         step("open-panel", watching: [composer]) { tap(chip("Resting")) }
         step("wake-now", watching: [composer]) { tap(.label("wake-now", "Wake now")) }
+        // Wake now leaves the panel open over the chip and the end of the transcript: a tap outside closes it.
+        XCTAssertTrue(chip("Working").find(app).waitForExistence(timeout: 5), "the goal is working again")
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForNonExistence(timeout: 5), "the panel closed")
         XCTAssertTrue(has(chip("Working")))
-        XCTAssertTrue(progress.exists)
+        XCTAssertTrue(progress.isHittable, "the progress is still in view")
         XCTAssertFalse(app.buttons["Jump to latest"].exists)
     }
 
