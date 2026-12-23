@@ -39,7 +39,7 @@ struct DesignSmallPictureTests {
         #expect(max(first.width, first.height) <= Int(AppLayout.designThumbnailPixelWidth))
         #expect(max(board.width, board.height) <= Int(AppLayout.referenceRowPicturePixels))
         #expect(rasterizer.images.bytes == [first, second, board].reduce(0) { $0 + DesignImageCache.cost($1) })
-        #expect(DesignElementCropTests.middle(first).0 > 200 && DesignElementCropTests.middle(second).2 > 200)
+        #expect(middle(first).0 > 200 && middle(second).2 > 200)
         local.demand(id, visible: false); remote.demand(id, visible: false)
         boards.demand(id, path, visible: false, consumer: "picker")
         #expect(rasterizer.images.bytes == 0)
@@ -49,7 +49,7 @@ struct DesignSmallPictureTests {
         localSurface = surface("#00ff00")
         local.update(id, snapshot: snapshot(2))
         #expect(local.image(id) == nil, "A support-only revision invalidates the old board hash")
-        try await eventuallyOnMain("the new revision") { local.image(id).map { DesignElementCropTests.middle($0).1 > 200 } ?? false }
+        try await eventuallyOnMain("the new revision") { local.image(id).map { middle($0).1 > 200 } ?? false }
         local.update(id, snapshot: snapshot(1))
         #expect(local.entries[id]?.revision == 2, "Late metadata cannot roll back a revision")
         local.prune(keeping: []); remote.prune(keeping: []); boards.prune(keeping: [])
@@ -62,7 +62,7 @@ struct DesignSmallPictureTests {
         localSurface = remoteSurface
         local.update(id, snapshot: snapshot(3)); local.demand(id, visible: true)
         try await eventuallyOnMain("only the replacement owner to land") { rasterizer.isIdle && local.image(id) != nil }
-        #expect(DesignElementCropTests.middle(try #require(local.image(id))).2 > 200)
+        #expect(middle(try #require(local.image(id))).2 > 200)
         #expect(rasterizer.images.count == 1)
         local.prune(keeping: [])
         #expect(rasterizer.images.bytes == 0)

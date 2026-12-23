@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import ShepherdUI
 import ShepherdRemote
+import ShepherdCore
 
 /// The + beside the field (the boards' `.gt-att`): a menu of Photos and Files, where images come from, and Commands, which puts a
 /// slash in an empty field. Up to the images a message still has room for are taken, resized for the send as they arrive
@@ -74,23 +75,26 @@ struct AttachButton: View {
 
 /// The model chip (the boards' `.md`): the current model in 13pt `textSecondary`, then the thinking level where the pill has room
 /// for it (iPad, iPhone Duo open), then a chevron. It opens the picker sheet when the agent can change model, and is plain text
-/// otherwise. `short` draws the model's short name (a design's chat, iPadDesign: "opus").
+/// otherwise. The harness stays visible even when the model name truncates.
 struct ModelChip: View {
+    let harness: AgentEngine?
     let model: String?
     /// The thinking level's title, drawn after the name.
     var thinking: String?
     let canChange: Bool
-    var short = false
     let open: () -> Void
 
     var body: some View {
-        let title = model.map(short ? NativeModelChoices.compactName : NativeModelChoices.shortName) ?? "Model"
+        // What its harness calls it, where a listing said; else the id without its provider.
+        let name = model.flatMap { ModelNames.shared.name(of: $0) }
+        let title = model.map { NativeModelChoices.chipTitle($0, name: name) } ?? "Model"
+        let identity = harness.map { HarnessModelPicker.name(of: $0) + ", " } ?? ""
         Button(action: open) {
-            SHTouchModelChipLabel(model: title, thinking: thinking, changeable: canChange)
+            SHTouchModelChipLabel(model: title, harness: harness?.rawValue, thinking: thinking, changeable: canChange)
         }
         .buttonStyle(.plain)
         .disabled(!canChange)
-        .accessibilityLabel("Model, \(model ?? title)" + (thinking.map { ", thinking \($0)" } ?? ""))
+        .accessibilityLabel("Model, \(identity)\(name ?? model ?? title)" + (thinking.map { ", thinking \($0)" } ?? ""))
         .accessibilityHint(canChange ? "Choose the agent's model, thinking level and speed" : "")
     }
 }

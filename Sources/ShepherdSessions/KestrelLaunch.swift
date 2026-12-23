@@ -6,7 +6,7 @@ import ShepherdProtocol
 /// the command that serves one thread over stdio, and the folder its threads keep their files in.
 public struct KestrelEngine: Sendable, Equatable {
     /// The argument that makes Shepherd's executable serve a Kestrel thread instead of starting the app.
-    public static let version = "0.1.18"
+    public static let version = "0.1.20"
     public static let argument = "--kestrel-rpc"
 
     /// What starts Kestrel's RPC server; the launch appends its flags.
@@ -117,7 +117,8 @@ public enum KestrelLaunch {
 
     /// Kestrel's provider for each of the catalog's that it serves.
     static let providers = ["anthropic": "anthropic", "openai-codex": "openai", "openai": "openai-api",
-                            "google": "gemini", "deepseek": "deepseek", "kimi-coding": "kimi", "moonshot": "kimi"]
+                            "google": "gemini", "deepseek": "deepseek", "kimi-coding": "kimi", "moonshot": "kimi",
+                            "opencode-go": "opencode-go"]
 
     /// Kestrel's id for a catalog provider ("openai-codex" → "openai"), as Settings ▸ Kestrel lists its accounts; one it doesn't
     /// serve by another name keeps its own.
@@ -131,7 +132,7 @@ public enum KestrelLaunch {
         }
         let label = String(id[..<slash])
         guard let provider = providers[label] ?? (endpointProviders.contains(label) ? label : nil) else {
-            throw Unsupported(description: "Kestrel can't use \(label) models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, "
+            throw Unsupported(description: "Kestrel can't use \(label) models yet. Pick an Anthropic, OpenAI, DeepSeek, Kimi or OpenCode Go model, "
                                 + "or pick a Pi model.")
         }
         return Model(provider: provider, label: label, id: String(id[id.index(after: slash)...]))

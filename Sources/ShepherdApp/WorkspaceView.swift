@@ -211,7 +211,7 @@ struct AgentLayoutModel: Equatable {
         /// The line or card at the end of an agent's thread.
         private func notice(_ agent: Agent) -> ThreadAuthNotice? {
             if let stopped = notSignedIn[agent.id] {
-                return .notSignedIn(provider: stopped.provider, model: (agent.model ?? defaultModel).map(NativeModelChoices.shortName),
+                return .notSignedIn(provider: stopped.provider, model: (agent.model ?? defaultModel).map { ModelNames.shared.title($0) },
                                     at: stopped.at)
             }
             return nil
@@ -627,8 +627,14 @@ struct PaneLeafView: View, Equatable {
                 // A login that no longer works: the error card's Sign in again opens the provider's sign-in.
                 .environment(\.turnErrorSignIn, { [vm] in vm.openSignIn(vm.provider(of: agentID), origin: .agentCard, agentID: agentID) })
                 // The branch card's column at the thread's right; the transcript keeps its identity.
+                // The thread details card at the thread's right: where it runs, its branch, its subagents.
                 .modifier(BranchCardDock(store: model.branch.map { _ in vm.branchCardStore(for: agentID) }, branch: model.branch,
-                                         active: model.isVisible))
+                                         active: model.isVisible,
+                                         subagents: ThreadDetailsSubagents(
+                                            store: vm.threadStores.store(for: agentID),
+                                            inspect: { [vm] in vm.toggleSubagentInspector(agentID: agentID, runID: $0.runID) },
+                                            steer: { [vm] in vm.steerSubagent(agentID: agentID, runID: $0.runID) }),
+                                         location: ThreadDetailsLocation(mac: "This Mac", directory: pane.cwd)))
             } else if let host, let agentID = model.threadAgentID ?? vm.state.agents.first(where: { $0.tabID == tab.id })?.id {
                 HostTerminalLeaf(vm: vm, connection: host, ref: RemoteAgentRef(hostID: host.id, agentID: agentID), pane: pane,
                                  isFocused: model.isFocused, isVisible: model.isVisible,
@@ -1302,7 +1308,20 @@ struct RemoteAgentThreadPane: View {
         .environment(\.hookPresenter, HookPresenter(model: vm))
         // The branch card's column at the thread's right, naming the Mac it runs on.
         .modifier(BranchCardDock(store: branch.map { _ in vm.remoteBranchCardStore(for: ref) }, branch: branch?.branch,
-                                 changedFiles: branch?.changedFiles ?? 0, active: active, runsOn: hostName))
+                                 changedFiles: branch?.changedFiles ?? 0, active: active, runsOn: hostName,
+                                 subagents: designChat ? nil : ThreadDetailsSubagents(
+                                    store: vm.remoteThreadStores.store(for: ref),
+                                    inspect: { run in
+                                        if vm.subagentInspector.remoteRuns[ref] == run.runID {
+                                            vm.subagentInspector.remoteRuns.removeValue(forKey: ref)
+                                        } else {
+                                            vm.subagentInspector.remoteRuns[ref] = run.runID
+                                        }
+                                    },
+                                    steer: { run in
+                                        vm.subagentInspector.remoteRuns[ref] = run.runID
+                                        vm.subagentInspector.steerRun = run.runID
+                                    })))
     }
 }
 

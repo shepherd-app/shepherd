@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Keycaps for a real, wired shortcut: `SHKeycap("⇧⌘B")` draws one cap per key. Menus, the
 /// palette, and settings only; never under the composer (the question dock's footer hints are
-/// the one exception, drawn smaller by its own `SHQuestionKeycap`), never for an unwired chord.
+/// one exception, drawn smaller by its own `SHQuestionKeycap`; Tab after a suggested prompt in the field is the other), never for an unwired chord.
 public struct SHKeycap: View {
     let keys: [String]
     @Environment(\.displayScale) private var displayScale

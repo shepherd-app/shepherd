@@ -976,7 +976,7 @@ struct ListPerformanceTests {
         }
     }
 
-    @Test func clientGoalClockTicksRedrawOnlyPills() async throws {
+    @Test func clientGoalClockTicksRedrawOnlyTheChip() async throws {
         var snapshot = ThreadFixture.snapshot(ThreadFixture.history(120), running: false)
         snapshot.goal = NativeGoal(id: "00000000-0000-0000-0000-0000000000AA", text: "Tests pass", state: .working,
                                    elapsedSeconds: 400, tokensUsed: 71_000, runningSince: Date().timeIntervalSince1970 * 1000)
@@ -989,10 +989,9 @@ struct ListPerformanceTests {
         SHRenderProbe.start()
         let rows: [String: Int]
         do {
-            try await eventuallyOnMain("two local chip and header clock ticks", timeout: .seconds(10)) {
+            try await eventuallyOnMain("two local chip clock ticks", timeout: .seconds(10)) {
                 ListPerf.settle(thread.window)
-                let counts = SHRenderProbe.counts
-                return counts["goal.clock", default: 0] >= 2 && counts["goal.headerClock", default: 0] >= 2
+                return SHRenderProbe.counts["goal.clock", default: 0] >= 2
             }
             rows = SHRenderProbe.stop()
         } catch {

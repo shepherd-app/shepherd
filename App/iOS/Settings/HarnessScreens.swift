@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -55,17 +56,19 @@ struct PiScreen: View {
     }
 }
 
-/// Settings ▸ Kestrel: its switch, then its subscriptions and API keys.
-struct KestrelScreen: View {
+/// A harness's switch, then its subscriptions and API keys.
+struct HarnessAccountScreen: View {
+    let engine: AgentEngine
     @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
         let store = SettingsStore.of(hosts)
-        SettingsPageScaffold("Kestrel", store: store) {
-            HarnessSwitchSection(store: store, harness: "kestrel", name: "Kestrel")
-            KestrelAccountSections(store: store)
-            if let kestrel = store.harness("kestrel"), let footnote = HarnessSupport.gapSentence(harness: kestrel) {
-                SettingsFootnote(footnote)
+        let name = HarnessModelPicker.name(of: engine)
+        SettingsPageScaffold(name, store: store) {
+            HarnessSwitchSection(store: store, harness: engine.rawValue, name: name)
+            if let entry = store.harness(engine.rawValue), entry.installed != false {
+                HarnessAccountSections(store: store, engine: engine)
+                if let footnote = HarnessSupport.gapSentence(harness: entry) { SettingsFootnote(footnote) }
             }
         }
     }
@@ -87,9 +90,13 @@ struct HarnessSwitchSection: View {
                         SettingsSwitchRow(entry.name, note: Self.note(entry, host: host, several: store.hosts.count > 1), isOn: entry.on) { on in
                             store.hostSettings.post(.harness(id: harness, on: on), on: host)
                         }
-                        .disabled(!host.serves(RemoteProtocol.harnessesCapability))
+                        .disabled(entry.installed == false || !host.serves(RemoteProtocol.harnessesCapability))
                     }
-                    SettingsFootnote("Existing threads keep working when disabled.")
+                    if entry.installed == false {
+                        SettingsFootnote("Install \(entry.name) on \(host.name) in Shepherd Settings before signing in.")
+                    } else {
+                        SettingsFootnote("Existing threads keep working when disabled.")
+                    }
                 } else if harness != "pi", store.hostSettings.settings(of: host) != nil {
                     // Settings read, and this host doesn't run it.
                     SettingsFootnote("\(name) isn't available on \(host.name).")
@@ -107,18 +114,16 @@ struct HarnessSwitchSection: View {
 
     /// The installed version belongs to the Mac, not to this client.
     static func note(_ entry: HostSettings.Harness, host: SettingsHost, several: Bool) -> String? {
-        if entry.id == "kestrel" || entry.id == "muse", entry.note.first?.isNumber == true { return "\(entry.note) on \(host.name)" }
+        if ["kestrel", "muse", "claude"].contains(entry.id), entry.note.first?.isNumber == true { return "\(entry.note) on \(host.name)" }
         let parts = [entry.note, several ? host.name : ""].filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
-// MARK: Kestrel's accounts
+// MARK: Harness accounts
 
-/// What Kestrel's rows say, as the host reports them (`HostProviderStatus`, a harness's own store).
-enum KestrelAccounts {
-    static let harness = "kestrel"
-
+/// Account rows as the host reports them (`HostProviderStatus`, a harness's own store).
+enum HarnessAccounts {
     /// The subscriptions to show: every one the host signed in, and those it offers a sign-in for. A provider whose sign-in the host
     /// doesn't advertise stays off the page.
     static func subscriptions(_ providers: [HostProviderStatus]) -> [HostProviderStatus] {
@@ -127,7 +132,7 @@ enum KestrelAccounts {
         }
     }
 
-    /// The keys that are set, whether saved in Kestrel or read from the environment.
+    /// The keys that are set, whether saved in the harness or read from the environment.
     static func keys(_ providers: [HostProviderStatus]) -> [HostProviderStatus] {
         HostInventoryPresentation.providerPage(providers).groups["API key"] ?? []
     }
@@ -148,12 +153,12 @@ enum KestrelAccounts {
     }
 
     /// A key's line: "Key saved in Kestrel", or the variable the host reads it from ("From DEEPSEEK_API_KEY").
-    static func keyLine(_ provider: HostProviderStatus) -> String {
+    static func keyLine(_ provider: HostProviderStatus, harnessName: String) -> String {
         switch provider.auth {
         case .environment:
             let name = provider.detail?.trimmingCharacters(in: CharacterSet(charactersIn: "$ "))
             return name.flatMap { $0.isEmpty ? nil : "From \($0)" } ?? "From the host’s environment"
-        default: return "Key saved in Kestrel"
+        default: return "Key saved in \(harnessName)"
         }
     }
 
@@ -165,22 +170,25 @@ enum KestrelAccounts {
     }
 }
 
-/// Kestrel's subscriptions and API keys: each subscription signs in or out on the host (its page opens here, then its code or
+/// Subscriptions and API keys: each subscription signs in or out on the host (its page opens here, then its code or
 /// address goes back); keys show only once set, with Add an API key for the rest.
-private struct KestrelAccountSections: View {
+private struct HarnessAccountSections: View {
     let store: SettingsStore
+    let engine: AgentEngine
+    private var harnessName: String { HarnessModelPicker.name(of: engine) }
+    private var page: ClientHostConfig.Page { .accounts(for: engine) }
     @State private var keyFor: String?
     @State private var key = ""
 
     var body: some View {
         let config = store.hostConfig
-        HostConfigBody(store: store, configPage: .kestrel, explanation: nil) { host in
+        HostConfigBody(store: store, configPage: page, explanation: nil) { host in
             if !host.serves(RemoteProtocol.harnessAccountsCapability) {
-                SettingsFootnote("Update Shepherd on \(host.name) to sign in to Kestrel.")
-            } else if let providers = config.kestrel[host.id] {
+                SettingsFootnote("Update Shepherd on \(host.name) to sign in to \(harnessName).")
+            } else if let providers = config.accounts(on: host, page: page) {
                 accounts(providers, config: config, host: host)
             } else {
-                SettingsFootnote("Reading Kestrel’s sign-ins on \(host.name)…")
+                SettingsFootnote("Reading \(harnessName)’s sign-ins on \(host.name)…")
             }
         }
     }
@@ -189,10 +197,10 @@ private struct KestrelAccountSections: View {
     private func accounts(_ providers: [HostProviderStatus], config: ClientHostConfig, host: SettingsHost) -> some View {
         let editable = config.canEdit(host)
         let busy = config.busy.contains(host.id)
-        let subscriptions = KestrelAccounts.subscriptions(providers)
-        let keys = KestrelAccounts.keys(providers)
-        let addable = KestrelAccounts.addableKeys(providers)
-        HostSignInPanel(config: config, host: host, page: .kestrel,
+        let subscriptions = HarnessAccounts.subscriptions(providers)
+        let keys = HarnessAccounts.keys(providers)
+        let addable = HarnessAccounts.addableKeys(providers)
+        HostSignInPanel(config: config, host: host, page: page,
                         codePrompt: "After signing in, paste the code (or the whole address) the page shows.")
         if !subscriptions.isEmpty {
             SettingsSection("Subscriptions") {
@@ -200,18 +208,18 @@ private struct KestrelAccountSections: View {
                     ForEach(subscriptions) { provider in
                         let signedIn = provider.auth == .signedIn
                         HStack(spacing: SH.Space.s) {
-                            SettingsRow(provider.name, subtitle: provider.problem ?? KestrelAccounts.subscriptionLine(provider), subtitleMono: false,
+                            SettingsRow(provider.name, subtitle: provider.problem ?? HarnessAccounts.subscriptionLine(provider), subtitleMono: false,
                                         subtitleTone: provider.problem != nil ? .failed : provider.auth == .expired ? .attention : nil,
                                         chevron: false, wrapsText: true)
                             if editable {
-                                Button(KestrelAccounts.subscriptionAction(provider)) {
+                                Button(HarnessAccounts.subscriptionAction(provider)) {
                                     let action: HarnessAccountAction = signedIn ? .signOut : .signIn
-                                    Task { await config.perform(.harnessAccount(harness: KestrelAccounts.harness, provider: provider.id, action: action), on: host) }
+                                    Task { await config.perform(.harnessAccount(harness: engine.rawValue, provider: provider.id, action: action), on: host) }
                                 }
                                 .buttonStyle(.settingsLink)
                                 .fixedSize()
                                 .disabled(busy)
-                                .accessibilityLabel(signedIn ? "Sign out of \(provider.name)" : "\(KestrelAccounts.subscriptionAction(provider)) with \(provider.name)")
+                                .accessibilityLabel(signedIn ? "Sign out of \(provider.name)" : "\(HarnessAccounts.subscriptionAction(provider)) with \(provider.name)")
                                 .padding(.trailing, SH.Space.l)
                             }
                         }
@@ -224,12 +232,12 @@ private struct KestrelAccountSections: View {
                 SettingsCard {
                     ForEach(keys) { provider in
                         HStack(spacing: SH.Space.s) {
-                            SettingsRow(provider.name, subtitle: provider.problem ?? KestrelAccounts.keyLine(provider), subtitleMono: false,
+                            SettingsRow(provider.name, subtitle: provider.problem ?? HarnessAccounts.keyLine(provider, harnessName: harnessName), subtitleMono: false,
                                         subtitleTone: provider.problem != nil ? .failed : nil,
                                         trailing: provider.auth == .environment ? .value("Environment") : .none, chevron: false)
                             if editable, provider.auth == .apiKey {
                                 Button("Remove") {
-                                    Task { await config.perform(.harnessAccount(harness: KestrelAccounts.harness, provider: provider.id, action: .signOut), on: host) }
+                                    Task { await config.perform(.harnessAccount(harness: engine.rawValue, provider: provider.id, action: .signOut), on: host) }
                                 }
                                 .buttonStyle(.settingsLink)
                                 .fixedSize()
@@ -257,7 +265,7 @@ private struct KestrelAccountSections: View {
             keyForm(provider: provider, name: name, config: config, host: host)
         }
         if subscriptions.isEmpty, keys.isEmpty, addable.isEmpty {
-            SettingsFootnote("\(host.name) has no Kestrel sign-ins to show yet.")
+            SettingsFootnote("\(host.name) has no \(harnessName) sign-ins to show yet.")
         }
     }
 
@@ -278,7 +286,7 @@ private struct KestrelAccountSections: View {
                     let value = key
                     key = ""
                     Task {
-                        if await config.perform(.harnessAccount(harness: KestrelAccounts.harness, provider: provider, action: .saveKey(value)), on: host) != nil {
+                        if await config.perform(.harnessAccount(harness: engine.rawValue, provider: provider, action: .saveKey(value)), on: host) != nil {
                             keyFor = nil
                         }
                     }
@@ -287,7 +295,7 @@ private struct KestrelAccountSections: View {
                 .disabled(key.isEmpty || config.busy.contains(host.id))
                 Button("Cancel") { key = ""; keyFor = nil }.buttonStyle(.settingsPill)
             }
-            SettingsFootnote("The host saves it for Kestrel only. Pi’s keys are separate.")
+            SettingsFootnote("The host saves it for \(harnessName) only. Pi’s keys are separate.")
         }
         .padding(SH.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)

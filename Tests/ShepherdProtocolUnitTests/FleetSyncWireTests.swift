@@ -142,6 +142,7 @@ struct FleetSyncWireTests {
         settings.defaultThinking = .high
         settings.defaultServiceTier = .fast
         settings.textGenerationModel = nil
+        settings.promptSuggestions = false
         settings.compactAtPercent = 80
         settings.queueDelivery = .oneAtATime
         settings.worktreeBase = .head

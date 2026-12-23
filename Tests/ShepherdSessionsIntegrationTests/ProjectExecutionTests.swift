@@ -260,8 +260,7 @@ struct ProjectExecutionTests {
         #expect(refused.model == nil, "the refused model choice is not kept")
         #expect(rig.receipt(assignment)?.phase == .settled)
         refuse.withValue { $0 = false }
-        // The refusal wake tried to launch this owner stub's coordinator and failed, pausing the
-        // Project as a failed launch does; a real coordinator launch would have kept it running.
+        // This Project has no coordinator, so the refusal launched and paused nothing.
         try await perform(.resume)
         try await perform(.followUp(taskID: assignment.taskID, operationID: UUID(), text: "hello again"))
         // The executor settles the retry; this harness has no app hint for it, so reconcile as
@@ -274,6 +273,63 @@ struct ProjectExecutionTests {
         #expect(pi.stdin("prompt").count == 2)
         try await perform(.resolve(taskID: assignment.taskID, operationID: UUID()))
         try await eventually("task resolved") { ownerTask(rig, projectID)?.phase == .resolved }
+    }
+
+    /// A change hint that lands while a follow-up's execute is still on its way must not read the executor: it holds
+    /// no receipt yet, and that answer would refuse the follow-up.
+    @Test func aReconcileWhileTheFollowupExecuteIsHeldDoesNotRevertIt() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let (projectID, assignment, host) = try await ownerWithSettledTask(rig)
+        let client = try await rig.remote.typed(); defer { client.disconnect() }
+        let held = Locked<(@Sendable () -> Void)?>(nil), reads = Locked(0)
+        rig.owner.server.onProjectPlacement = { _, request, completion in
+            let send: @Sendable () -> Void = {
+                Task {
+                    do { completion(.success(try await client.projectExecution(request))) }
+                    catch { completion(.failure(error)) }
+                }
+            }
+            if case .snapshot = request { reads.withValue { $0 += 1 } }
+            if case .execute = request { held.withValue { $0 = send } } else { send() }
+        }
+        let followUp = UUID()
+        _ = try await rig.owner.server.projectRuntime(projectID, expectedRevision: rig.owner.server.state.projects.first { $0.id == projectID }!.revision,
+            request: .followUp(taskID: assignment.taskID, operationID: followUp, text: "hello again"))
+        try await eventually("follow-up execute held") { held.current != nil }
+        rig.owner.server.reconcileProjectExecutions(host: host)
+        // The reconcile has run, and any read it sent has reached the transport.
+        try await rig.owner.server.enqueue {}
+        await MainActor.run {}
+        #expect(reads.current == 0)
+        #expect(ownerTask(rig, projectID)?.operationID == followUp)
+        #expect(ownerTask(rig, projectID)?.phase == .reserved)
+        held.current?()
+        try await eventually("held follow-up settled on the real executor") {
+            rig.owner.server.reconcileProjectExecutions(host: host)
+            return ownerTask(rig, projectID)?.phase == .settled && ownerTask(rig, projectID)?.executionReceipt?.previousOperationID == assignment.key.operationID
+        }
+    }
+
+    /// An executor still saving an execute's first receipt answers a read as busy, which keeps the owner's reservation;
+    /// "no such execution" would be a definite refusal.
+    @Test func aReadWhileTheReceiptIsStillBeingSavedIsBusy() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let assignment = try await rig.assignment("hello")
+        let gate = DispatchSemaphore(value: 0), entered = Locked(false)
+        defer { gate.signal() }
+        rig.host.server.logicalProjectFiles.async { entered.withValue { $0 = true }; gate.wait() }
+        try await eventually("held receipt writer") { entered.current }
+        // Not `async let`: a failure above the signal would await it while the writer is still held.
+        let executed = Task { try await rig.host.server.projectExecution(.execute(assignment)) }
+        try await eventually("reservation pending") {
+            try await rig.host.server.enqueue { rig.host.server.executionPending.contains(assignment.key) }
+        }
+        await #expect {
+            _ = try await rig.host.server.projectExecution(.snapshot(key: assignment.key, watch: false))
+        } throws: { ($0 as? LogicalProjectsError)?.code == "execution_busy" }
+        gate.signal()
+        _ = try await executed.value
+        try await eventually("executor settled") { rig.receipt(assignment)?.phase == .settled }
     }
 
     /// A task left reserved/unknown by an older refusal, with no receipt ever reaching this

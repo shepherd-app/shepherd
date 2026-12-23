@@ -30,8 +30,11 @@ public struct HostSettings: Codable, Hashable, Sendable {
         public var note: String
         /// Off hides its models from pickers; threads already on it keep working.
         public var on: Bool
+        /// Missing on earlier hosts, which only listed available runtimes.
+        public var installed: Bool?
 
-        public init(id: String, name: String, note: String, on: Bool) {
+        public init(id: String, name: String, note: String, on: Bool, installed: Bool? = nil) {
+            self.installed = installed
             self.id = id
             self.name = name
             self.note = note
@@ -96,6 +99,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var defaultServiceTier: ServiceTier
     /// Settings ▸ Agents ▸ Text generation model; nil for Automatic.
     public var textGenerationModel: String?
+    /// Settings ▸ Models ▸ Suggested prompts: a finished turn offers a next prompt in the empty composer
+    /// (`RemoteProtocol.hostSettingsPromptSuggestionsCapability`). Older hosts omit it; they make none.
+    public var promptSuggestions: Bool
     /// Settings ▸ Agents ▸ Image reading model; nil for Automatic. Older hosts omit it
     /// (`RemoteProtocol.hostSettingsVisionModelCapability`).
     public var visionModel: String?
@@ -213,7 +219,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
 
     public init(shepherdVersion: String? = nil, piVersion: String? = nil,
                 defaultModel: String? = nil, defaultThinking: ThinkingLevel = .medium,
-                defaultServiceTier: ServiceTier = .standard, textGenerationModel: String? = nil, visionModel: String? = nil, compactAtPercent: Int? = nil,
+                defaultServiceTier: ServiceTier = .standard, textGenerationModel: String? = nil, promptSuggestions: Bool = true, visionModel: String? = nil, compactAtPercent: Int? = nil,
                 queueDelivery: NativeQueueMode = .all,
                 goalCrossProviderEvaluation: Bool = false, goalsEnabled: Bool = false, projectsEnabled: Bool = false, orchestratorsEnabled: Bool = false,
                 worktreeBase: WorktreeBase = .fresh, fetchBeforeCreating: Bool = true, commitRemainingWork: Bool = true,
@@ -236,6 +242,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         self.defaultThinking = defaultThinking
         self.defaultServiceTier = defaultServiceTier
         self.textGenerationModel = textGenerationModel
+        self.promptSuggestions = promptSuggestions
         self.visionModel = visionModel
         self.compactAtPercent = compactAtPercent
         self.queueDelivery = queueDelivery
@@ -282,7 +289,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public static func clampedThreadCap(_ cap: Int) -> Int { min(fleetThreadCapRange.upperBound, max(fleetThreadCapRange.lowerBound, cap)) }
 
     private enum CodingKeys: String, CodingKey {
-        case shepherdVersion, piVersion, defaultModel, defaultThinking, defaultServiceTier, textGenerationModel, visionModel, compactAtPercent
+        case shepherdVersion, piVersion, defaultModel, defaultThinking, defaultServiceTier, textGenerationModel, promptSuggestions, visionModel, compactAtPercent
         case queueDelivery, goalCrossProviderEvaluation, goalsEnabled, projectsEnabled, orchestratorsEnabled
         case worktreeBase, fetchBeforeCreating, commitRemainingWork, generatePRDescriptions
         case deleteLocalBranch, mergePRAutomatically, mergeMethod, closeOnMerge, backgroundService, listenerPort, listenerProblem, listenerProblemDetail, bundledExtensions, installedExtensions
@@ -300,6 +307,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         // A tier this client does not know reads as Standard.
         defaultServiceTier = (try? c.decodeIfPresent(ServiceTier.self, forKey: .defaultServiceTier)) ?? nil ?? .standard
         textGenerationModel = try c.decodeIfPresent(String.self, forKey: .textGenerationModel)
+        promptSuggestions = try c.decodeIfPresent(Bool.self, forKey: .promptSuggestions) ?? true
         visionModel = try c.decodeIfPresent(String.self, forKey: .visionModel)
         compactAtPercent = try c.decodeIfPresent(Int.self, forKey: .compactAtPercent)
         queueDelivery = try c.decode(NativeQueueMode.self, forKey: .queueDelivery)
@@ -355,6 +363,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case .defaultThinking(let level): defaultThinking = level
         case .defaultServiceTier(let tier): defaultServiceTier = tier
         case .textGenerationModel(let model), .namingModel(let model): textGenerationModel = model
+        case .promptSuggestions(let on): promptSuggestions = on
         case .visionModel(let model): visionModel = model
         case .compactAtPercent(let percent): compactAtPercent = percent
         case .queueDelivery(let mode): queueDelivery = mode
@@ -419,6 +428,8 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
     /// The text generation model; nil for Automatic.
     /// `RemoteProtocol.hostSettingsTextGenerationModelCapability`.
     case textGenerationModel(String?)
+    /// `RemoteProtocol.hostSettingsPromptSuggestionsCapability`.
+    case promptSuggestions(Bool)
     /// The image reading model; nil for Automatic.
     /// `RemoteProtocol.hostSettingsVisionModelCapability`.
     case visionModel(String?)
@@ -498,6 +509,7 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
         case .fleetCheckIgnore: RemoteProtocol.fleetCheckCapability
         case .defaultServiceTier, .namingModel, .compactAtPercent: RemoteProtocol.hostSettingsAgentDefaultsCapability
         case .textGenerationModel: RemoteProtocol.hostSettingsTextGenerationModelCapability
+        case .promptSuggestions: RemoteProtocol.hostSettingsPromptSuggestionsCapability
         case .visionModel: RemoteProtocol.hostSettingsVisionModelCapability
         case .designToolEnabled: RemoteProtocol.designToolExperimentCapability
         case .threadsStartThreads, .subThreadPlace: RemoteProtocol.hostSettingsSubThreadsCapability

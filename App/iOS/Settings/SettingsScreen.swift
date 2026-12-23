@@ -38,8 +38,7 @@ extension SettingsStore {
         case .experiments: experimentsValue
         case .fleet: if case .value(let text) = fleetValue { text } else { nil }
         case .pi: harnessValue("pi")
-        case .kestrel: harnessValue("kestrel")
-        case .muse: harnessValue("muse")
+        case .kestrel, .muse, .claude: harnessValue(page.rawValue)
         case .general, .agents, .spaces, .git, .apps, .advanced: nil
         }
     }
@@ -50,6 +49,7 @@ extension SettingsStore {
             switch page {
             case .hooks: showsHooks
             case .pi: showsPi
+            case .claude: showsHarnesses && harness("claude") != nil
             case .muse: showsMuse
             case .kestrel: showsHarnesses && (settings.map { $0.harnesses.isEmpty || $0.harnesses.contains { $0.id == "kestrel" } } ?? true)
             default: true
@@ -75,7 +75,7 @@ private struct SettingsList: View {
         @Bindable var selection = navigator.settingsSelection
         let query = selection.searchQuery
         let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks, showsHarnesses: store.showsHarnesses, harnessLayout: store.harnessLayout,
-                                       showsPi: store.showsPi, showsMuse: store.showsMuse)
+                                       showsPi: store.showsPi, showsMuse: store.showsMuse).filter { $0.page != .claude || store.harness("claude") != nil }
         VStack(spacing: 0) {
         if pad { PadColumnBar("Settings", inset: MobileLayout.settingsPadBarInset) }
         ScrollView {
@@ -236,6 +236,7 @@ struct AppearanceScreen: View {
     @Environment(MobileAppearance.self) private var appearance
 
     var body: some View {
+        @Bindable var appearance = appearance
         SettingsPageScaffold("Appearance") {
             SettingsCard {
                 ForEach(MobileAppearance.Mode.allCases) { mode in
@@ -258,6 +259,13 @@ struct AppearanceScreen: View {
                 }
             }
             SettingsFootnote("System follows this device's appearance. Shepherd on a Mac keeps its own.")
+            SettingsCard {
+                SettingsControlRow("Edited files", note: "Show the files a reply edited, with Review, at the end of it.") {
+                    Toggle("Edited files", isOn: $appearance.showsEditedFiles)
+                        .toggleStyle(.settingsSwitch)
+                        .labelsHidden()
+                }
+            }
         }
     }
 }

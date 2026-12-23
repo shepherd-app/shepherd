@@ -11,10 +11,7 @@ import ShepherdTestSupport
 struct DesignDuplicateTests {
     private func serverWithDesign() async throws -> (h: ScratchServer, design: Design) {
         let h = try ScratchServer.fresh()
-        let space = Fixture.space()
-        try await h.seed(Fixture.workspace([Fixture.agent(in: space)], space: space))
-        let design = Design(name: "Checkout funnel", createdAt: 1_000)
-        _ = try await h.server.createDesign(design)
+        let design = try await h.emptyDesign()
         try await DesignFixtures.draw(DesignFixtures.checkout, in: design.id, on: h.server, perRow: 3)
         return (h, design)
     }

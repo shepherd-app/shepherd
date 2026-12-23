@@ -458,7 +458,8 @@ private struct OrchestratorAssignmentDetail: View {
             .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
             .frame(height: SHLeadMetrics.toolbarHeight)
             if let assignment {
-                Text([engineer, OrchestratorWork.word(assignment.phase), assignment.model].compactMap { $0 }.joined(separator: " · "))
+                Text([engineer, OrchestratorWork.word(assignment.phase), assignment.model.map { ModelNames.shared.name(of: $0) ?? $0 }]
+                        .compactMap { $0 }.joined(separator: " · "))
                     .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
                     .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
                     .padding(.bottom, SH.Space.m)

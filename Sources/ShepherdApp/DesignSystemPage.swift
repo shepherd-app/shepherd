@@ -122,6 +122,7 @@ struct DesignSystemChatPane: View {
                     workingDirectory: pane.cwd,
                     restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
                     designChat: true)
+                .environment(\.threadHarness, thread.engine ?? .pi)
             }
         }
     }

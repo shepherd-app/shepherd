@@ -7,6 +7,22 @@ import Testing
 struct ProseStoreTests {
     typealias F = Fixture
 
+    /// The pictures a turn's prose shows are the latest reply's for each source, from a host that serves them; an older one's prose keeps chips.
+    @Test func aTurnsReplyPicturesComeOnlyFromAHostThatServesThem() async {
+        func image(_ source: String, _ id: String) -> NativeReplyImage {
+            NativeReplyImage(source: source, imageID: id, mimeType: "image/png", width: 8, height: 8, byteCount: 90)
+        }
+        var first = F.assistant("![A](a.png)\n\n![B](b.png)", id: "a"), second = F.assistant("![A](a.png)", id: "b")
+        first.blocks[0].replyImages = [image("a.png", "1"), image("b.png", "2")]
+        second.blocks[0].replyImages = [image("a.png", "3")]
+        for (actions, ids) in [(["send", "replyImages"], ["3", "2"]), (["send"], [])] {
+            let store = manualStore()
+            let task = await start(store, FakeHost(F.snapshot(actions: actions, messages: [F.user("show", id: "u"), first, second])))
+            defer { task.cancel() }
+            #expect(store.rows.last?.presentation?.replyImages.map(\.imageID) == ids)
+        }
+    }
+
     @Test func aGrowingReplyReusesFinishedProseAndParsesOnlyTheTailOfItsFinalText() async {
         let messages = [F.user("check the runner", id: "u"),
                         F.assistant("**Checking** the config.", id: "a"),

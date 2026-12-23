@@ -61,7 +61,8 @@ public struct SHProseTable: Equatable, Sendable {
 }
 
 /// `![alt](source)`: a local file draws as a thumbnail when this device can read it
-/// (`shProseFileRoot`); anything else, and every remote URL, is a chip that is never fetched.
+/// (`shProseFileRoot`), and one on the agent's machine when the app can bring it (`shProsePictures`); anything else, and
+/// every remote URL, is a chip that is never fetched.
 public struct SHProseImage: Equatable, Sendable {
     public var alt: String
     public var source: String
@@ -85,8 +86,25 @@ public struct SHProseFootnote: Equatable, Sendable {
 extension EnvironmentValues {
     /// The folder local image and file-link paths in prose resolve against (the agent's working directory),
     /// nil where the agent's files are not on this device (a remote host's agent, the iOS
-    /// client): its images show as chips.
+    /// client): its images are the app's to bring (`shProsePictures`), or chips.
     @Entry public var shProseFileRoot: URL? = nil
+    /// The pictures the app can draw for images whose files are not on this device; nil draws their chips.
+    @Entry public var shProsePictures: SHProsePictures? = nil
+}
+
+/// Draws the images in prose that are on the agent's machine, by the source the prose gives them. Equal while `key` is, so
+/// prose is not drawn again for a closure that was only made again.
+public struct SHProsePictures: Equatable {
+    let key: AnyHashable
+    let view: @MainActor (SHProseImage) -> AnyView?
+
+    /// `view` returns nil for an image it has no picture of, which stays a chip.
+    public init(key: AnyHashable, view: @escaping @MainActor (SHProseImage) -> AnyView?) {
+        self.key = key
+        self.view = view
+    }
+
+    public static func == (a: Self, b: Self) -> Bool { a.key == b.key }
 }
 
 /// How a fenced block in prose is drawn: the app picks the renderer (`SHCodeBlock`, or one that highlights it). A type

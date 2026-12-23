@@ -38,6 +38,19 @@ struct PreviewTests {
         try await renderThread("thread-running", ThreadFixture(Threads.running))
     }
 
+    @Test(arguments: [AgentEngine.pi, .kestrel, .muse])
+    func runningComposerHarness(_ engine: AgentEngine) async throws {
+        var snapshot = Threads.running
+        snapshot.model = "anthropic/claude-opus-5-6"
+        snapshot.thinking = "medium"
+        let fixture = ThreadFixture(snapshot)
+        defer { fixture.store.stop() }
+        try await Preview.render("composer-harness-" + engine.rawValue, size: CGSize(width: 780, height: 580),
+                                 ready: { fixture.store.ready }) {
+            fixture.thread().environment(\.threadHarness, engine)
+        }
+    }
+
     func threadQuestion() async throws {
         try await renderThread("thread-question", ThreadFixture(Threads.question))
     }

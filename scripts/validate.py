@@ -711,7 +711,8 @@ def run_case(name, anchor_off=None, ios_frames=None):
     wrapper = [path] if (path := os.environ.get("SHEPHERD_BUILD_WRAPPER")) else []
     command = wrapper + (["xcodebuild", "-project",
                 "Shepherd.xcodeproj", "-scheme", "Shepherd (Dev)", "-destination", "platform=macOS",
-                "-derivedDataPath", str(ROOT / ".build/scroll-dev"), "-onlyUsePackageVersionsFromResolvedFile",
+                "-derivedDataPath", str(ROOT / ".build/scroll-dev"),
+                "-clonedSourcePackagesDirPath", str(ROOT / ".build"), "-onlyUsePackageVersionsFromResolvedFile",
                 "-jobs", "4", "build"] if scroll else ["swift", "test", "-j", "4", "--filter", case.test])
     result = {"case": f"mac/{name}", "selected_checks": [case.test], "command": command,
               "log": LOG, "source": None, "toolchain": None, "exit_status": None, "build_test_seconds": None}

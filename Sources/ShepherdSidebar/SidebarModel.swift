@@ -69,6 +69,19 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var leading: SHSidebarRow.Leading
     public var accessory: SHSidebarRow.Accessory
     public var context: SHSidebarRow.ThreadContext?
+    /// The project a thread is in, by identity: names and paths can repeat or differ for one project.
+    struct ThreadSpace: Equatable {
+        let host: UUID
+        let id: SpaceID
+        /// The repository's canonical key, the same on every Mac (`Space.repoKey`).
+        let repoKey: String?
+
+        /// Space ids belong to one host, so across hosts only a shared repository says two are the same project.
+        func isSameProject(as other: ThreadSpace) -> Bool {
+            host == other.host ? id == other.id : repoKey != nil && repoKey == other.repoKey
+        }
+    }
+    var threadSpace: ThreadSpace?
     public var hasGoal = false
     public var selected = false
     /// One extra project level in the project sidebar, never in Activity.
@@ -600,7 +613,11 @@ public enum SidebarDerivation {
         func names(_ spaces: [Space]) -> [SpaceID: String] {
             Dictionary(spaces.lazy.filter { !$0.hidden }.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         }
+        func repos(_ spaces: [Space]) -> [SpaceID: String] {
+            Dictionary(spaces.lazy.compactMap { space in space.repoKey.map { (space.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        }
         let localNames = names(source.local.spaces)
+        let localRepos = repos(source.local.spaces)
         let workers = source.local.projectWorkerIDs
         for (index, agent) in source.local.agents.enumerated() {
             // A Project's coordinator is its conversation, never an ordinary thread row.
@@ -618,7 +635,9 @@ public enum SidebarDerivation {
                                opening: source.openingTurns.contains(agent.id), since: source.statusSince[agent.id])
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
             row.group = agent.group
-            row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue)
+            row.threadSpace = .init(host: PageHost.localID, id: agent.spaceID, repoKey: localRepos[agent.spaceID])
+            row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
+                                icon: source.local.sidebarIcons?[agent.spaceID.rawValue])
             if let info = sentInfo(of: agent, source) { sent[row.id] = info }
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
             // A manual automation's watcher run folds under it while live; a triggered run's thread is ordinary but
@@ -658,6 +677,7 @@ public enum SidebarDerivation {
                                       uniquingKeysWith: { first, _ in first })
             let automations = Dictionary(host.state.automations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let hostNames = names(host.state.spaces)
+            let hostRepos = repos(host.state.spaces)
             let hostWorkers = host.state.projectWorkerIDs
             // A host sends no design's agent (`withoutDesigns`); one from before that is no thread either.
             for (index, agent) in host.state.agents.enumerated() where host.state.isSidebarThread(agent, workers: hostWorkers) {
@@ -677,7 +697,9 @@ public enum SidebarDerivation {
                 var row = remoteRow(agent, host: host, automation: watcher != nil, needsYou: needsYou, folded: parent != nil,
                                     namesHost: source.namesHosts)
                 row.group = agent.group
-                row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue)
+                row.threadSpace = .init(host: host.id, id: agent.spaceID, repoKey: hostRepos[agent.spaceID])
+                row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
+                                    icon: host.state.sidebarIcons?[agent.spaceID.rawValue])
                 if let info = sentInfo(of: agent, host: host.id, source) { sent[row.id] = info }
                 if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
                 if let parent {

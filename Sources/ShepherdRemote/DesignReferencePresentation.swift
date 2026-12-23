@@ -3,8 +3,8 @@ import ShepherdCore
 import ShepherdProtocol
 
 /// The words of design references in a thread and on the canvas (DesignRefStates), shared by
-/// the Mac and the iOS client: what a send will carry, what the chip's preview says the agent
-/// gets, and which design_get calls one "Looked at…" line stands for.
+/// the Mac and the iOS client: what a send will carry, and what the chip's preview says the agent
+/// gets.
 public enum DesignReferencePresentation {
     /// A sent chip's crumbs, from the record its message carries: design › page or board › element.
     public static func crumbs(_ record: DesignReferenceRecord) -> [String] {
@@ -216,36 +216,5 @@ public enum DesignReferencePresentation {
     static func list(_ parts: [String]) -> String {
         guard parts.count > 1 else { return parts.first ?? "" }
         return parts.dropLast().joined(separator: ", ") + " and " + parts[parts.count - 1]
-    }
-}
-
-/// A run of design_get calls on one reference, which the thread draws as one "Looked at…" line.
-public struct DesignReferenceCall: Hashable, Sendable {
-    public var ref: String
-    public var aspects: Set<DesignReferenceAspect>
-    /// The tool rows it stands for, in order.
-    public var entryIDs: [String]
-
-    /// The design_get rows among `messages`, consecutive calls on the same ref joined. A call is
-    /// read from its arguments (`{"ref": …, "what": …}`); one whose arguments don't read is left out.
-    public static func calls(in messages: [NativeThreadMessage]) -> [DesignReferenceCall] {
-        var out: [DesignReferenceCall] = []
-        var previousWasCall = false
-        for message in messages {
-            guard message.toolName == "design_get", let arguments = message.argumentsText,
-                  let object = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any],
-                  let ref = object["ref"] as? String, let what = (object["what"] as? String).flatMap(DesignReferenceAspect.init) else {
-                if message.role != "toolResult" || message.toolName != nil { previousWasCall = false }
-                continue
-            }
-            if previousWasCall, let last = out.last, last.ref == ref {
-                out[out.count - 1].aspects.insert(what)
-                out[out.count - 1].entryIDs.append(message.entryID)
-            } else {
-                out.append(DesignReferenceCall(ref: ref, aspects: [what], entryIDs: [message.entryID]))
-            }
-            previousWasCall = true
-        }
-        return out
     }
 }

@@ -421,7 +421,7 @@ final class PalettePreviewStore {
         let agent = host.agent(ref.agent)
         let space = agent.flatMap { agent in host.state.spaces.first { $0.id == agent.spaceID }?.name }
         let preview = cache[ref]?.preview
-        let model = preview?.model.map { $0.split(separator: "/").last.map(String.init) ?? $0 }
+        let model = preview?.model.map { ModelNames.shared.name(of: $0) ?? $0.split(separator: "/").last.map(String.init) ?? $0 }
         let thread = Thread(title: agent?.name ?? "Thread", state: AgentState(agent?.status ?? .idle),
                             meta: [host.name, space, model].compactMap { $0 }.joined(separator: " · "))
         set(State(thread: thread, lines: preview?.lines ?? [], loading: loading, note: note))

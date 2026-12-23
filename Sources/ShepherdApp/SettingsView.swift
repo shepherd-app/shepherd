@@ -14,6 +14,7 @@ struct SettingsView: View {
     var kestrelPreview: [HostProviderStatus]? = nil
     private var themes: ThemeManager { .shared }
     @State private var searchText: String
+    @State private var toast: SHToast?
 
     /// `search` starts the field with words in it, for previews of a search.
     init(vm: ShepherdViewModel, kestrelPreview: [HostProviderStatus]? = nil, search: String = "") {
@@ -225,6 +226,7 @@ struct SettingsView: View {
         case .appearance: AppearanceSettings(vm: vm)
         case .keyboard: KeyboardSettings(vm: vm)
         case .kestrel: HarnessAccountSettings(vm: vm, preview: kestrelPreview).id(vm.harnessSettingsHostID)
+        case .claude: HarnessAccountSettings(vm: vm, engine: .claude).id(vm.harnessSettingsHostID)
         case .muse: HarnessAccountSettings(vm: vm, engine: .muse).id(vm.harnessSettingsHostID)
         case .pi where vm.harnessSettingsHostID != nil:
             HarnessAccountSettings(vm: vm, engine: .pi).id(vm.harnessSettingsHostID)
@@ -238,8 +240,8 @@ struct SettingsView: View {
         case .agents: AgentSettings(settings: vm.settings, profiles: vm.subagentDefinitions.definitions.map(\.name)) { vm.settingsSection = .subagents }
         case .subagents: SubagentsSettings(model: vm.subagentDefinitions, settings: vm.settings)
         case .instructions: InstructionsSettings(model: vm.instructions)
-        case .skills: SkillsSettings(vm: vm, model: vm.skills)
-        case .tools: ToolsSettings(vm: vm, store: vm.mcp, settings: vm.settings)
+        case .skills: SkillsSettings(vm: vm, model: vm.skills, toast: $toast)
+        case .tools: ToolsSettings(vm: vm, store: vm.mcp, settings: vm.settings, toast: $toast)
         case .piSlashCommands: SlashCommandsSettings(model: vm.slashCommands, settings: vm.settings)
         case .hooks: HooksSettings(model: vm.hooks, harnesses: vm.settings.harnessRows)
         case .projects: ProjectsSettings(vm: vm, model: vm.projects)
@@ -298,6 +300,8 @@ struct SettingsView: View {
                         .shAnimation(.content, value: vm.settingsSection)
                 }
                 .scrollContentBackground(.hidden)
+                // The confirmation belongs to the viewport, not a row that can scroll away.
+                .shToast(item: $toast, headerHeight: AppLayout.settingsTop + AppLayout.settingsGroupHeaderHeight)
                 .overlay(alignment: .bottom) {
                     // The page fades into the modal's foot (the board's 32pt `gs-scroll` shade).
                     LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .bottom)
@@ -320,6 +324,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .onChange(of: vm.settingsSection) { toast = nil }
         .shAnimation(.content, value: vm.settingsSection == .projects && vm.projects.selected != nil)
         .background(Color.sh.bgWindow)
     }
@@ -474,7 +479,7 @@ struct SettingsSearchHit: Identifiable, Hashable {
 enum SettingsSection: String, CaseIterable, Identifiable {
     // The nav's order, then the pages under another.
     case general, appearance, keyboard
-    case pi, kestrel, muse, models, agents, instructions, skills, tools, hooks
+    case pi, kestrel, muse, claude, models, agents, instructions, skills, tools, hooks
     case projects, worktrees, apps, fleet
     case advanced, experiments
     case subagents, piSlashCommands
@@ -484,7 +489,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// The nav's groups: a label for each run of pages, or none.
     static let groups: [(title: String?, sections: [SettingsSection])] = [
         (nil, [.general, .appearance, .keyboard]),
-        ("Harnesses", [.pi, .kestrel, .muse]),
+        ("Harnesses", [.pi, .kestrel, .muse, .claude]),
         ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.projects, .worktrees, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
@@ -510,6 +515,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .pi: return "Pi"
         case .kestrel: return "Kestrel"
         case .muse: return "Muse Code"
+        case .claude: return "Claude Code"
         case .models: return "Models"
         case .agents: return "Agents"
         case .instructions: return "Instructions"
@@ -531,16 +537,17 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var items: [String] {
         switch self {
         case .general: ["Keep agents running", "Turn finished", "Open files in", "By file type", "Channel", "Check automatically", "Version"]
-        case .appearance: ["Mode", "Sidebar rows", "Density", "Text size", "Sidebar width", "Organize by", "Keep idle threads",
+        case .appearance: ["Mode", "Sidebar rows", "Density", "Text size", "Sidebar width", "Organize by", "Keep idle threads", "Edited files",
                            "Font", "Size", "Shell"]
         case .kestrel: ["Kestrel", "Subscriptions", "OpenAI", "Google Cloud", "API keys", "Add an API key"]
+        case .claude: ["Claude Code", "Subscriptions", "API keys", "Add an API key"]
         case .muse: ["Muse Code", "Subscription", "Sign in with Meta", "Sign out", "API keys", "Add API key"]
         case .pi: ["Pi", "Subscriptions", "Anthropic", "OpenAI Codex", "GitHub Copilot", "xAI", "Kimi", "Radius", "Subscription usage",
                        "API keys", "Add an API key", "Add a provider", "Custom providers", "Extensions", "Commands in the / menu", "APPEND_SYSTEM.md",
                        "Compact at", "Trim old tool output", "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand",
                        "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context",
                        "Shepherd's pi", "Models"]
-        case .models: ["Model", "Thinking", "Speed", "Titles and commit messages", "Describe images for"]
+        case .models: ["Model", "Thinking", "Speed", "Short text", "Suggested prompts", "Describe images for"]
         case .agents: ["Send queued messages", "Threads can start threads", "Where they work", "Profiles"]
         case .worktrees: ["Worktree storage", "Branch from", "Fetch first", "Draft commit messages", "Close the thread when its PR merges", "Worktree"]
         case .subagents: ["New profile", "Restore defaults", "Folder"]
@@ -565,6 +572,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// Words people search for that aren't row titles ("dark" → Appearance).
     private var keywords: [String: [String]] {
         switch self {
+        case .claude: ["Claude Code": ["engine", "agent", "harness", "Anthropic", "install", "update"],
+                       "Subscriptions": ["login", "sign in", "sign out"]]
         case .muse: ["Muse Code": ["engine", "agent", "harness", "Meta", "install"], "Subscription": ["usage", "limits", "login"]]
         case .kestrel: ["Kestrel": ["engine", "agent", "harness", "swift"], "OpenAI": ["ChatGPT", "login", "sign in", "sign out"],
                         "Google Cloud": ["Gemini", "login", "sign in"], "API keys": ["Anthropic", "Kimi", "DeepSeek"]]
@@ -575,10 +584,11 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                         "Check automatically": ["updates", "sparkle"], "Version": ["check for updates"]]
         case .appearance: ["Mode": ["dark", "light", "color", "shepherd design", "theme"], "Text size": ["font", "zoom", "scale"], "Sidebar rows": ["row height", "comfortable"], "Density": ["compact", "spacing"],
                            "Organize by": ["spaces", "activity", "folders", "sidebar style", "tree"],
-                           "Keep idle threads": ["archive", "idle"],
+                           "Keep idle threads": ["archive", "idle"], "Edited files": ["review", "changes", "diff", "undo"],
                            "Font": ["ghostty", "monospace", "terminal", "font family"], "Size": ["terminal", "font size"],
                            "Shell": ["zsh", "bash", "fish", "terminal"]]
-        case .models: ["Model": ["claude", "gpt", "provider", "default model"], "Titles and commit messages": ["name", "title", "rename", "haiku", "naming", "session naming", "generate", "text generation"],
+        case .models: ["Model": ["claude", "gpt", "provider", "default model"], "Short text": ["titles and commit messages", "name", "title", "rename", "haiku", "naming", "session naming", "generate", "text generation"],
+                       "Suggested prompts": ["suggestion", "next prompt", "follow up", "autocomplete"],
                        "Describe images for": ["vision", "images", "screenshots", "pictures", "describe", "multimodal", "image reading"], "Thinking": ["reasoning", "effort", "default thinking level"],
                        "Speed": ["fast", "fast mode", "priority", "service tier", "codex", "openai", "standard", "speed for new threads"]]
         case .pi: ["Pi": ["engine", "agent", "harness"], "Add a provider": ["sign-in extension", "provider extension", "custom sign-in"],

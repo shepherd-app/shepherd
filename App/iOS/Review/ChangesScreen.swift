@@ -10,7 +10,6 @@ import ShepherdRemote
 /// its next turn or commit on the host.
 struct ChangesScreen: View {
     let ref: AgentRef
-    let file: String?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
@@ -25,49 +24,41 @@ struct ChangesScreen: View {
         let store = ReviewStores.shared.store(for: ref)
         let host = hosts.host(ref.host)
         let agent = host?.agent(ref.agent)
-        let highlighted = store.entry(matching: file)?.id
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: MobileLayout.reviewCardSpacing) {
-                    if let problem = store.overview?.turnHistoryProblem {
-                        SHBanner(.failed, title: "Turn history", message: problem, stacked: true) {
-                            Button("Refresh") { store.refresh() }.buttonStyle(.sh(.ghost, size: .s))
-                        }
-                    }
-                    if let error = store.loadError, store.loaded {
-                        SHBanner(.failed, title: "Couldn't refresh the changes", message: error)
-                    }
-                    let branch = store.overview?.branch ?? agent?.worktreeBranch
-                    if !store.entries.isEmpty || branch != nil {
-                        ReviewSummaryCard(totals: store.totals, branch: branch, status: (ref, BranchStatusStore.of(ref), host))
-                    }
-                    ReviewLoadState(store: store) { store.refresh() }
-                    if !store.entries.isEmpty {
-                        ReviewSectionHead(title: "Files", note: "Tap a line in a diff to comment on it", shortNote: "Tap a line to comment")
-                        ReviewLazyCard(store.summaries) { summary in
-                            Button { navigator.open(.review(.diff(ref, path: summary.path))) } label: {
-                                SHReviewFileRow(SHReviewFileRow.Item(summary), selected: summary.id == highlighted).equatable()
-                            }
-                            .buttonStyle(.plain)
-                            .id(summary.id)
-                        }
-                        if !store.comments.isEmpty {
-                            ReviewSectionHead(title: "Your comments", count: "\(store.comments.count)")
-                            ForEach(store.comments) { comment in
-                                ReviewCommentCard(comment: comment, showsFile: true,
-                                                  onEdit: { open(comment, store: store) },
-                                                  onDelete: { store.deleteComment(fileID: comment.fileID, lineID: comment.lineID) })
-                            }
-                        }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: MobileLayout.reviewCardSpacing) {
+                if let problem = store.overview?.turnHistoryProblem {
+                    SHBanner(.failed, title: "Turn history", message: problem, stacked: true) {
+                        Button("Refresh") { store.refresh() }.buttonStyle(.sh(.ghost, size: .s))
                     }
                 }
-                .padding(.horizontal, MobileLayout.gutter)
-                .padding(.top, SH.Space.xs)
-                .padding(.bottom, SH.Space.xl)
+                ReviewRefreshError(store: store)
+                let branch = store.overview?.branch ?? agent?.worktreeBranch
+                if !store.entries.isEmpty || branch != nil {
+                    ReviewSummaryCard(totals: store.totals, branch: branch, status: (ref, BranchStatusStore.of(ref), host))
+                }
+                ReviewLoadState(store: store) { store.refresh() }
+                if !store.entries.isEmpty {
+                    ReviewSectionHead(title: "Files", note: "Tap a line in a diff to comment on it", shortNote: "Tap a line to comment")
+                    ReviewLazyCard(store.summaries) { summary in
+                        Button { navigator.open(.review(.diff(ref, path: summary.path))) } label: {
+                            SHReviewFileRow(SHReviewFileRow.Item(summary)).equatable()
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                // Also over an empty or failed diff: Send still sends them.
+                if !store.comments.isEmpty {
+                    ReviewSectionHead(title: "Your comments", count: "\(store.comments.count)")
+                    ForEach(store.comments) { comment in
+                        ReviewCommentCard(comment: comment, showsFile: true,
+                                          onEdit: { open(comment, store: store) },
+                                          onDelete: { store.deleteComment(fileID: comment.fileID, lineID: comment.lineID) })
+                    }
+                }
             }
-            .onChange(of: store.summaries.count, initial: true) { _, _ in
-                if let highlighted { proxy.scrollTo(highlighted, anchor: .center) }
-            }
+            .padding(.horizontal, MobileLayout.gutter)
+            .padding(.top, SH.Space.xs)
+            .padding(.bottom, SH.Space.xl)
         }
         .background(Color.sh.bgWindow)
         .task(id: host?.session) { await BranchStatusStore.of(ref).load(host) }
@@ -141,6 +132,7 @@ struct ReviewActionBar: View {
                 }
                 .padding(.horizontal, MobileLayout.gutter)
             }
+            ReviewCopyNotice(store: store)
             ReviewGlassBar {
                 ReviewGlassBarItem(title: store.sendTitle) {
                     Task { finished(await store.sendComments(hosts: hosts)) }
@@ -163,9 +155,9 @@ struct ReviewActionBar: View {
     }
 }
 
-/// The review's options, in the bar's ••• menu: refresh, Discard comments, Ask agent to commit
-/// where Commit… commits directly (`askAgentToCommit` runs once the agent took it). What to
-/// compare is the title's menu.
+/// The review's options, in the bar's ••• menu: refresh, the diff's options and Copy patch,
+/// Discard comments, Ask agent to commit where Commit… commits directly (`askAgentToCommit` runs
+/// once the agent took it). What to compare is the title's menu.
 struct ReviewOptionsItems: View {
     @Bindable var store: ReviewStore
     var askAgentToCommit: (() -> Void)? = nil
@@ -173,6 +165,7 @@ struct ReviewOptionsItems: View {
 
     var body: some View {
         Button("Refresh", systemImage: "arrow.clockwise") { store.refresh() }
+        ReviewDiffOptionItems(store: store)
         if !store.comments.isEmpty {
             Button("Discard comments", systemImage: "trash", role: .destructive) { store.discardComments() }
         }

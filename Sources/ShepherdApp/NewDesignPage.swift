@@ -142,7 +142,7 @@ struct NewDesignPage: View {
             if draft.host == nil {
                 Button { openModels() } label: {
                     // The harness leads the chip on its own ("Kestrel gpt-6"), as on New thread: the name is the model as its harness knows it.
-                    SHModelSettingsLabel(model: NewThreadRules.shortModel(AgentEngine.parse(draft.model).model),
+                    SHModelSettingsLabel(model: ModelNames.shared.name(of: draft.model) ?? NewThreadRules.shortModel(AgentEngine.parse(draft.model).model),
                                          thinking: draft.thinkingLevels().isEmpty ? nil : draft.thinking.clamped(to: draft.thinkingLevels()).title,
                                          harness: draft.harnessName)
                 }

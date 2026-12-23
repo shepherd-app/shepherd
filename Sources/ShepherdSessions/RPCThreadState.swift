@@ -34,7 +34,7 @@ final class RPCThreadState {
     static let widgetAggregateBytes = 32 * 1024
     static let operationTableSize = 256
     static let supportedActions = ["send", "abort", "answer", "setModel", "setThinking", "sendImages", "subagents", "queue", "compact", "designContext",
-                                   "designReferences", "browserElements", "retry", "interrupt", "setServiceTier", "images", "queueSubagent"]
+                                   "designReferences", "browserElements", "retry", "interrupt", "setServiceTier", "images", "replyImages", "queueSubagent"]
     /// pi answers `compact` only once the summary is written, which takes as long as a reply.
     static let compactTimeout: TimeInterval = 600
     /// Bytes of a child session file the transcript reader will scan (tail); older is unreachable.
@@ -51,7 +51,7 @@ final class RPCThreadState {
     /// One row of the run pi is streaming, in the order pi produced it: its assistant messages,
     /// tool calls, the user messages it read, and prompts it has not read yet (pending).
     struct LiveItem {
-        enum Kind: Equatable {
+        enum Kind: Equatable, Codable {
             case assistant(Int)
             case tool(String)
             case user
@@ -81,10 +81,10 @@ final class RPCThreadState {
     }
 
     private final class Operation {
-        let fingerprint: SHA256.Digest
+        let fingerprint: Data
         var result: NativeThreadResult?
         var waiters: [(NativeThreadResult) -> Void] = []
-        init(fingerprint: SHA256.Digest) { self.fingerprint = fingerprint }
+        init(fingerprint: Data) { self.fingerprint = fingerprint }
     }
 
     let session: RPCSession
@@ -138,7 +138,7 @@ final class RPCThreadState {
     private var verifyingStats = 0
     private(set) var historyFoldCount = 0, historyFoldedMessageCount = 0, historyReadMessageCount = 0
     /// Tests: a fold or read is due or in flight, or a verifying stats answer is outstanding.
-    var historyWorkPending: Bool { foldDue || foldToken != nil || verifyingStats > 0 || readCouldInstall }
+    var historyWorkPending: Bool { foldDue || foldToken != nil || foldAfterFold || verifyingStats > 0 || readCouldInstall }
     static let signposter = OSSignposter(subsystem: "com.shepherd.sessions", category: "Thread work")
     private static let historySlots = DispatchSemaphore(value: 4)
     private var activeHistoryJobs = 0
@@ -255,6 +255,10 @@ final class RPCThreadState {
     /// Installed by SessionServer: pi's compaction settings for a model ("provider/id"), read
     /// from pi's settings files (never written).
     var usesMuseContext = false
+    var usesClaudeContext = false
+    /// Claude Code's own breakdown of its context after the latest turn (`get_context_usage`).
+    var claudeContext: ClaudeContextBreakdown?
+    var nativeContextPolicy: Bool { usesMuseContext || usesClaudeContext }
     private(set) var contextPressure: String?
     var compactionSettings: (String?) -> PiCompactionSettings = { _ in PiCompactionSettings() }
     /// The settings for `settingsModel`, read once per model.
@@ -413,8 +417,9 @@ final class RPCThreadState {
     private var askingCalls: [(id: String, reason: String?)] = []
 
     /// What the thread asks first: a question's title, and the agent's word or two for it
-    /// ("retention?") when its asking tool gave one.
+    /// ("retention?") when its asking tool gave one. Its dialog's id tells it from the next question in the same words.
     struct AgentQuestion: Equatable {
+        var id: String
         var title: String
         var reason: String?
     }
@@ -423,7 +428,7 @@ final class RPCThreadState {
     static func question(in dialogs: [NativeThreadDialog], reasons: [String: String] = [:]) -> AgentQuestion? {
         for dialog in dialogs {
             let title = dialog.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !title.isEmpty { return AgentQuestion(title: title, reason: reasons[dialog.id]) }
+            if !title.isEmpty { return AgentQuestion(id: dialog.id, title: title, reason: reasons[dialog.id]) }
         }
         return nil
     }
@@ -514,6 +519,7 @@ final class RPCThreadState {
     // Ephemeral push eligibility: restored history/recovery never replays notifications.
     var pushRunArmed = false
     var pushAwaitingStart = false
+    /// The dialog id of the question last pushed.
     var pushQuestion: String?
     /// The user stopped this run: pi ends a run stopped mid-tool-call with an error reply,
     /// which is not a turn that failed.
@@ -550,6 +556,24 @@ final class RPCThreadState {
     var stallBound = RPCThreadState.defaultStallBound
     /// Replies Shepherd stopped because the run stalled, by pi's timestamp: failed, with this message.
     var stalledReplies: [Double: String] = [:]
+
+    // Suggested prompts (RPCThreadState+Suggestion.swift).
+    /// Settings ▸ Models ▸ Suggested prompts, for a thread a person types in.
+    var suggests = false {
+        didSet {
+            guard suggests != oldValue else { return }
+            if !suggests { dropSuggestion() }
+            commit()
+        }
+    }
+    /// A person types in this thread (`SessionServer.suggestsPrompts`).
+    var takesSuggestions = false
+    var suggestedPrompt: String?
+    /// The turn a suggestion was last asked for.
+    var suggestedTurn = 0
+    var suggestionAsk: UUID?
+    /// Installed by SessionServer: one reply from the text generation model, outside the conversation.
+    var onSuggest: ((String, @escaping (String?) -> Void) -> Void)?
 
     // Queue state (RPCThreadState+Queue.swift).
     /// Server-queue admission fence while an explicitly authorized host update is installing.
@@ -650,7 +674,7 @@ final class RPCThreadState {
     var onSettingChanged: ((_ model: String?, _ thinking: String?) -> Void)?
     /// Unlike startup idle or agent_end, pi has actually settled this turn.
     private(set) var actualTurnSettled = false
-    private var turnSequence = 0
+    private(set) var turnSequence = 0
     var discardPreparedTurn: (() -> Void)?
     var settleCapture: UUID?
     var preparingPrompts: [UUID: (NativeThreadResult) -> Void] = [:]
@@ -753,8 +777,9 @@ final class RPCThreadState {
 
     /// pi may not read stdin until startup finishes. Bound readiness, not its lifetime: keep
     /// late answers so a slow pi can still serve and take its opening prompt, without retries.
-    func bootstrap(timeout: TimeInterval = 60) {
-        if session.hasGoalController { setGoalsEnabled(goalsEnabled) }
+    /// `adopted`: an engine a previous build started, which already has its goal policy.
+    func bootstrap(timeout: TimeInterval = 60, adopted: Bool = false) {
+        if !adopted, session.hasGoalController { setGoalsEnabled(goalsEnabled) }
         refreshState(timeout: timeout, acceptLateResponse: true)
         refreshMessages(timeout: timeout, bootstrap: true)
         refreshStats(timeout: timeout, acceptLateResponse: true, verifiesHistory: true)
@@ -909,7 +934,7 @@ final class RPCThreadState {
         if case .messageEnd(let message) = event { readSaved(message) }
         switch event {
         case .sessionStatsChanged:
-            if usesMuseContext { refreshStats() }
+            if nativeContextPolicy { refreshStats() }
         case .skillsChanged:
             skillsNeedRefresh = true
             skillRefreshFailures = 0
@@ -920,6 +945,7 @@ final class RPCThreadState {
             onBoundaryHeld?()
         case .agentStart:
             turnSequence += 1
+            dropSuggestion()
             actualTurnSettled = false
             diagnosticTimings.removeAll(keepingCapacity: true)
             beginDiagnostic("agent.turn", operation: "agent.turn")
@@ -1357,7 +1383,7 @@ final class RPCThreadState {
                 completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
                 return
             }
-            let fingerprint: SHA256.Digest
+            let fingerprint: Data
             do { fingerprint = try Self.operationFingerprint(request) }
             catch {
                 completion(.failure(code: "invalid", message: "The request could not be encoded."))
@@ -1403,7 +1429,7 @@ final class RPCThreadState {
 
     /// Retain only 32 bytes per operation, not its text and image payloads. Request strings use
     /// Swift's canonical Unicode equality; the only floating-point request fields also equate ±0.
-    static func operationFingerprint(_ request: NativeThreadRequest) throws -> SHA256.Digest {
+    static func operationFingerprint(_ request: NativeThreadRequest) throws -> Data {
         var normalized = request.withDesignReferences(request.designReferences?.map { reference in
             var reference = reference
             if reference.width == 0 { reference.width = 0 }
@@ -1419,7 +1445,7 @@ final class RPCThreadState {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(normalized)
         let text = String(decoding: data, as: UTF8.self).precomposedStringWithCanonicalMapping
-        return SHA256.hash(data: Data(text.utf8))
+        return Data(SHA256.hash(data: Data(text.utf8)))
     }
 
     static func dispatchFailure(_ result: Result<RPCResponse, RPCError>) -> NativeThreadResult? {
@@ -1651,8 +1677,14 @@ final class RPCThreadState {
 
     // MARK: - Images
 
-    /// One piece of an image pi saved in this thread. Nothing a client sends names a file: the id must be one the thread's
-    /// history named, and pi returns the bytes for its hash from its own saved history (`get_image`). Server queue in, server
+    /// Whether the thread's history names `imageID`: an image pi saved, or a file one of its replies shows.
+    private func names(_ imageID: String) -> Bool {
+        history.contains { $0.blocks.contains { $0.imageID == imageID || $0.replyImages?.contains { $0.imageID == imageID } == true } }
+    }
+
+    /// One piece of an image of this thread. Nothing a client sends names a file: the id must be one the thread's
+    /// history named, and pi returns the bytes for its hash from its own saved history (`get_image`), or the host reads the
+    /// file its own copy of the reply names (`ReplyImages`). Server queue in, server
     /// queue out: the decode, the hash and the header read run on a utility queue, and the answer is given only if the session
     /// is still the one asked about.
     private func serveImage(_ imageID: String, offset: Int, completion: @escaping (NativeThreadResult) -> Void) {
@@ -1663,8 +1695,7 @@ final class RPCThreadState {
                        ?? .failure(code: NativeImageCode.unknown, message: "That part of the image is past its end."))
             return
         }
-        guard let want = ThreadImages.parse(imageID), offset >= 0,
-              history.contains(where: { $0.blocks.contains { $0.imageID == imageID } }) else {
+        guard let want = ThreadImages.parse(imageID), offset >= 0, names(imageID) else {
             completion(notHere)
             return
         }
@@ -1673,7 +1704,7 @@ final class RPCThreadState {
         let stale = NativeThreadResult.failure(code: "stale_session", message: "Refresh the thread before acting.")
         let answer: (VerifiedImage?) -> Void = { [weak self] found in
             guard let self, generation == self.generation, sessionID == self.piSessionID else { completion(stale); return }
-            guard self.history.contains(where: { $0.blocks.contains { $0.imageID == imageID } }), let found else {
+            guard self.names(imageID), let found else {
                 completion(notHere); return
             }
             if let chunk = ThreadImages.chunk(imageID, mimeType: found.mimeType, data: found.data, offset: offset) {
@@ -1697,6 +1728,25 @@ final class RPCThreadState {
             completion(notHere); return
         }
         imageReads[imageID] = [answer]
+        if let shown = history.lazy.flatMap(\.blocks).compactMap(\.replyImages).joined().first(where: { $0.imageID == imageID }) {
+            let directory = session.cwd, hook = beforeImageVerification
+            DispatchQueue.global(qos: .utility).async { [self, reservation] in
+                hook?()
+                let read = ReplyImages.load(shown.source, directory: directory)
+                queue.async { [self, reservation] in
+                    defer { withExtendedLifetime(reservation) {} }
+                    guard generation == self.generation else { return }
+                    if let read, read.meta.hash == want.hash {
+                        finishImageRead(imageID, found: (read.meta.mimeType, read.data))
+                    } else {
+                        // The file is not what the snapshot described: the thread names what is there now, or nothing.
+                        renameReplyImage(imageID, as: ReplyImages.renamed(shown, meta: read?.meta))
+                        finishImageRead(imageID, found: nil)
+                    }
+                }
+            }
+            return
+        }
         // Retain the owner through this bounded request so deletion still answers every waiter.
         session.request(.getImage(sha256: want.hash), timeout: 30) { [self, reservation] result in
             defer { withExtendedLifetime(reservation) {} }
@@ -1720,6 +1770,16 @@ final class RPCThreadState {
         }
     }
 
+    private func renameReplyImage(_ imageID: String, as image: NativeReplyImage?) {
+        guard let row = history.firstIndex(where: { $0.blocks.contains { $0.replyImages?.contains { $0.imageID == imageID } == true } }),
+              let block = history[row].blocks.firstIndex(where: { $0.replyImages?.contains { $0.imageID == imageID } == true }) else { return }
+        let images = history[row].blocks[block].replyImages?.compactMap { $0.imageID == imageID ? image : $0 } ?? []
+        history[row].blocks[block].replyImages = images.isEmpty ? nil : images
+        historyBytes[row] = -1
+        historyVersion += 1
+        commit()
+    }
+
     private func finishImageRead(_ imageID: String, found: VerifiedImage?) {
         if let found {
             while verifiedImageBytes + found.data.count > Self.verifiedImageCacheBytes || verifiedImageOrder.count >= 4 {
@@ -1733,6 +1793,9 @@ final class RPCThreadState {
         let waiting = imageReads.removeValue(forKey: imageID) ?? []
         waiting.forEach { $0(found) }
     }
+
+    /// Forgets the image bytes held, as the shared budget does under pressure (tests).
+    func dropVerifiedImages() { resetVerifiedImages() }
 
     private func resetVerifiedImages() {
         readCache.remove(owner: readCacheOwner)
@@ -1791,8 +1854,8 @@ final class RPCThreadState {
         struct Entry: Decodable { let type: String; let id: String?; let message: RPCMessage? }
         let decoder = JSONDecoder()
         var entries: [(id: String, message: RPCMessage)] = []
-        // A Kestrel helper's transcript holds its messages bare, one a line, each named by its time.
-        let bare = file.hasSuffix(".harness-transcript")
+        // Non-Pi helpers store bare messages, one a line, each named by its time.
+        let bare = file.hasSuffix(".harness-transcript") || file.hasSuffix("/messages.jsonl")
         for line in data.split(separator: UInt8(ascii: "\n")) {
             if bare {
                 guard let message = try? decoder.decode(RPCMessage.self, from: line), !message.role.isEmpty, message.role != "compactionSummary" else { continue }
@@ -2146,7 +2209,7 @@ final class RPCThreadState {
             let stopped = self.stoppedReplies, stalled = self.stalledReplies
             let sentReferences = self.origins.compactMapValues(\.references)
             let adjust = self.historyAdjuster()
-            let sessionID = self.session.id
+            let sessionID = self.session.id, directory = self.session.cwd
             self.enqueueHistoryProjection(sequence: sequence, superseded: { measured(result) }) { [weak self] in
                 guard let self else { return }
                 self.historyProjectionCount += 1
@@ -2162,7 +2225,8 @@ final class RPCThreadState {
                     var projector = HistoryProjector()
                     let all = extra.isEmpty ? ordered : ordered + Self.markingStopped(extra, stopped: stopped, stalled: stalled)
                     let images = ThreadImages.hasImages(all) ? ThreadImages.table(for: projector.shown(all)) : [:]
-                    let history = projector.append(all, sentReferences: sentReferences, images: images, adjust: adjust)
+                    var history = projector.append(all, sentReferences: sentReferences, images: images, adjust: adjust)
+                    ReplyImages.name(in: &history, directory: directory)
                     let estimate = projector.estimator.estimate()
                     Self.signposter.endInterval("History projection", interval)
                     Self.historySlots.signal()
@@ -2522,17 +2586,18 @@ final class RPCThreadState {
         let box = ProjectorBox(projector)
         projector = HistoryProjector()
         let adjust = historyAdjuster(), stopped = stoppedReplies, stalled = stalledReplies, sent = origins.compactMapValues(\.references)
-        let generation = generation, applied = appliedHistorySequence
+        let generation = generation, applied = appliedHistorySequence, directory = session.cwd
         let work: () -> Fold = {
             let interval = Self.signposter.beginInterval("History fold", id: Self.signposter.makeSignpostID())
             defer { Self.signposter.endInterval("History fold", interval) }
             let marked = Self.markingStopped(messages, stopped: stopped, stalled: stalled)
             let images = ThreadImages.hasImages(marked) ? ThreadImages.table(for: box.value.shown(marked)) : [:]
-            let rows = box.value.append(marked, sentReferences: sent, images: images, adjust: adjust)
+            var rows = box.value.append(marked, sentReferences: sent, images: images, adjust: adjust)
+            ReplyImages.name(in: &rows, directory: directory)
             return Fold(rows: rows, messages: messages, projector: box.value, estimate: box.value.estimator.estimate(),
                         generation: generation, applied: applied, token: nil)
         }
-        if messages.count <= 256, bytes <= 512 << 10, !ThreadImages.hasImages(messages) {
+        if messages.count <= 256, bytes <= 512 << 10, !ThreadImages.hasImages(messages), !ReplyImages.mentioned(in: messages) {
             installFold(work())
         } else {
             let token = UUID()
@@ -2617,6 +2682,7 @@ final class RPCThreadState {
             guard !acceptLateResponse || self.generation == generation,
                   case .success(let response) = result, response.success, let data = response.data else { return }
             self.contextPressure = self.usesMuseContext ? data["contextUsage"]?["pressure"]?.stringValue : nil
+            if self.usesClaudeContext { self.claudeContext = ClaudeContextBreakdown(data["contextBreakdown"]) }
             self.stats = Self.projectStats(data, zeroIsKnown: self.usesMuseContext)
             if verifiesHistory, self.generation == generation { self.verifyHistoryCount(SavedMessageCounts(stats: data)) }
             self.updateContext()
@@ -2771,6 +2837,9 @@ final class RPCThreadState {
         stagingOpenings = []
         historyPending = true
         generation = UUID().uuidString
+        // The turn that finished was the last conversation's.
+        dropSuggestion()
+        suggestedTurn = turnSequence
         diagnosticTimings.removeAll(keepingCapacity: true)
         // The first caller lives in its operation's completion; drain duplicate callers when
         // discarding the old generation. Clear them before invoking reentrant completions.
@@ -2840,7 +2909,7 @@ final class RPCThreadState {
         estimate = nil
         compactingRun = nil
         compactionNotes.removeAll()
-        if usesMuseContext { stats = nil; contextPressure = nil }
+        if nativeContextPolicy { stats = nil; contextPressure = nil }
         context = nil
         retryDispatch = nil
         checkpointRecovery = nil
@@ -3375,6 +3444,18 @@ final class RPCThreadState {
         commit()
     }
 
+    /// pi auto-resolves a timed dialog on its side; we only stop showing it, and the thread says it went unanswered.
+    private func expireDialog(_ id: String, after delay: DispatchTimeInterval) {
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, let index = self.dialogs.firstIndex(where: { $0.id == id }) else { return }
+            self.recordQuestion(self.dialogs.remove(at: index), answer: nil)
+            self.commit()
+            // pi may already have settled and its fold beaten this timer.
+            // Place the record in history even when no later turn will fold.
+            self.requestFold()
+        }
+    }
+
     private func handleUIRequest(_ request: RPCExtensionUIRequest) {
         switch request.method {
         case "select", "confirm", "input", "editor":
@@ -3432,18 +3513,7 @@ final class RPCThreadState {
                     self?.queue.async { self?.questionPicturesDrawn(dialogID, drawing: drawing, drawn) }
                 }
             }
-            if let delay = Self.dialogTimeout(request.timeout) {
-                // pi auto-resolves on its side; we only stop showing it, and the thread says it
-                // went unanswered.
-                queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    guard let self, let index = self.dialogs.firstIndex(where: { $0.id == request.id }) else { return }
-                    self.recordQuestion(self.dialogs.remove(at: index), answer: nil)
-                    self.commit()
-                    // pi may already have settled and its fold beaten this timer.
-                    // Place the record in history even when no later turn will fold.
-                    self.requestFold()
-                }
-            }
+            if let delay = Self.dialogTimeout(request.timeout) { expireDialog(request.id, after: delay) }
         case "setWidget":
             guard let key = request.widgetKey else { return }
             let text = request.widgetLines.map { $0.map(Self.stripANSI).joined(separator: "\n") }
@@ -3616,6 +3686,7 @@ final class RPCThreadState {
         hasher.combine(liveRequest)
         hasher.combine(hookStatus)
         hasher.combine(parkedForUpdate)
+        hasher.combine(offeredSuggestion)
         hasher.combine(queueHash())
         #if DEBUG
         bytesHashedByLastCommit = bytesHashedSinceCommit
@@ -3626,6 +3697,7 @@ final class RPCThreadState {
             signature = next
             bumpRevision()
         }
+        suggestIfReady()
     }
 
     private func bumpRevision() {
@@ -3680,7 +3752,7 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !usesClaudeContext || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,
@@ -3691,6 +3763,7 @@ final class RPCThreadState {
         )
         base.hookStatus = running ? hookStatus : nil
         base.parkedForUpdate = running && parkedForUpdate ? true : nil
+        base.suggestedPrompt = offeredSuggestion
         base.originsProblem = originsProblem
         // The rest encodes without the queue, which adds `,"queue":` and its cached size.
         let queue = queueValue
@@ -4146,6 +4219,303 @@ final class RPCThreadState {
 
     private static func json(_ value: JSONValue) -> String {
         (try? argumentEncoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+}
+
+// MARK: - Handing over to another build
+
+/// What an update carries of a live thread to the next build of the host (`HostHandoff`): what the engine is in the middle of
+/// saying and what this host holds for it. The conversation itself is not here: the next build reads it from the engine, which
+/// never stopped, exactly as a bootstrap does. Every field is optional, so a build that adds one still takes an older build's
+/// threads.
+extension RPCThreadState {
+    struct Handoff: Codable {
+        struct Row: Codable {
+            var kind: LiveItem.Kind
+            var value: NativeThreadMessage
+            var raw: RPCMessage?
+            var ended: Bool
+        }
+        struct Span: Codable { var start: Double; var end: Double? }
+        struct Asking: Codable { var id: String; var reason: String? }
+        struct Widget: Codable { var id: String; var value: NativeThreadWidget }
+        struct Deleted: Codable { var item: QueueItem; var index: Int }
+        struct Input: Codable { var id: UUID; var input: NativeProjectInput }
+        /// A send this host already took: the same operation asked again after the update still answers the same.
+        struct Taken: Codable { var id: String; var fingerprint: Data; var result: NativeThreadResult }
+
+        // The run.
+        var running: Bool?
+        var hookStatus: String?
+        var retry: NativeThreadRetry?
+        var compactingRun: NativeCompactionRun?
+        var compactionNotes: [CompactionNote]?
+        var runFailed: Bool?
+        var runError: String?
+        var turnDiskFailure: String?
+        var stopRequested: Bool?
+        var stoppedCalls: Set<String>?
+        var stoppedReplies: Set<Double>?
+        var stalledReplies: [Double: String]?
+        var stallMessage: String?
+        var fileCalls: Set<String>?
+        var runningTools: Set<String>?
+        var runningCommands: Set<String>?
+        var turnSequence: Int?
+        var actualTurnSettled: Bool?
+        /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
+        var suggestedPrompt: String?
+        var suggestedTurn: Int?
+        var doneHeld: Bool?
+        // What it is writing now.
+        var live: [Row]?
+        var liveLeftOut: Int?
+        var sequence: Int?
+        var currentAssistant: Int?
+        var streamingThinking: [Int: StreamingThinking]?
+        var streamingCalls: [String: StreamingToolArguments]?
+        var toolStarts: [String: Double]?
+        var toolParents: [String: String]?
+        var thinkingSpans: [Int: Span]?
+        var thinkingByTimestamp: [Double: Double]?
+        var timingByTimestamp: [Double: NativeResponseTiming]?
+        var request: NativeResponseTiming?
+        var requestSeq: Int?
+        var requestKey: Int?
+        // What it asks and shows.
+        var dialogs: [NativeThreadDialog]?
+        var dialogReasons: [String: String]?
+        var questionPictureData: [String: [String: Data]]?
+        var askingCalls: [Asking]?
+        var askedAt: [String: Double]?
+        var widgets: [Widget]?
+        var goal: NativeGoal?
+        var goalsAvailable: Bool?
+        var goalYields: Bool?
+        var subagents: [NativeSubagent]?
+        var commandNotices: [CommandNotice]?
+        // What waits for it.
+        var items: [QueueItem]?
+        var deleted: [Deleted]?
+        var paused: Bool?
+        var queueNotice: String?
+        var mode: NativeQueueMode?
+        var unboundSteers: [UUID]?
+        var piSteering: [String]?
+        var piFollowUp: [String]?
+        var unknownQueueChildren: Set<UUID>?
+        var operations: [Taken]?
+        var operationsByEntry: [String: UUID]?
+        var projectInputMark: String?
+        var projectInputs: [Input]?
+        var projectResultDeliveryID: UUID?
+        var parentInputWaiting: Bool?
+        var lastInputFromPerson: Bool?
+        var pushRunArmed: Bool?
+        var pushAwaitingStart: Bool?
+        var pushQuestion: String?
+        var inputOutcomeUnknown: Bool?
+        // A turn an earlier restart is still recovering.
+        var recoveryAttempts: Int?
+        var recoveryDispatchID: UUID?
+        var recoveryToken: String?
+        var recoveryFence: String?
+        var recoveryResumePending: Bool?
+        var serviceTier: ServiceTier?
+    }
+
+    /// Why this thread can't be handed over right now, nil when it can: a message on its way to the engine, a stop being
+    /// answered, a turn being captured. Each settles in moments. A question left open, a queue, a steer the engine has not
+    /// read, a running tool or helper is no blocker: those are carried. Must run under the session's queue hierarchy.
+    var handoffBlocker: String? {
+        // An engine that never became ready is handed over as it is, and asked again by the next build.
+        guard bootstrapFailure == nil else { return nil }
+        if !isServable || !openingPrompts.isEmpty || !stagingOpenings.isEmpty { return "starting" }
+        if restoringRecovery, recoveryAtLaunch != nil { return "resuming after a restart" }
+        if inputActive || !waitingInputs.isEmpty || !dispatches.isEmpty || !preparingPrompts.isEmpty || steersInFlight > 0
+            || settleAwaitingSteers || !sendingDesignPayloads.isEmpty || startingQueueChild != nil || !commandWindows.isEmpty {
+            return "taking a message"
+        }
+        if retryDispatch != nil || recoveryPending != nil || !recoveryPreparations.isEmpty || recoveryWritePending { return "continuing" }
+        if interrupting != nil || interruptAbortPending { return "stopping its turn" }
+        if settleCapture != nil || sendAfterCapture != nil { return "recording its turn" }
+        if goalCommand != nil || pendingGoalPolicy != nil || pendingGoalDisable { return "changing its goal" }
+        return pendingOriginChanges.isEmpty ? nil : "saving where its messages came from"
+    }
+
+    /// Must run under the session's queue hierarchy, in the queue turn that ends in `execve`.
+    var handoff: Handoff {
+        var out = Handoff()
+        out.projectInputMark = projectInputMark
+        guard bootstrapFailure == nil else { return out }
+        out.running = running
+        out.hookStatus = hookStatus
+        out.retry = retry
+        out.compactingRun = compactingRun
+        out.compactionNotes = compactionNotes
+        out.runFailed = runFailed
+        out.runError = runError
+        out.turnDiskFailure = turnDiskFailure
+        out.stopRequested = stopRequested
+        out.stoppedCalls = stoppedCalls
+        out.stoppedReplies = stoppedReplies
+        out.stalledReplies = stalledReplies
+        out.stallMessage = stallMessage
+        out.fileCalls = fileCalls
+        out.runningTools = runningTools
+        out.runningCommands = runningCommands
+        out.turnSequence = turnSequence
+        out.actualTurnSettled = actualTurnSettled
+        out.suggestedPrompt = suggestedPrompt
+        // An answer still on its way ends with this build: the next asks again.
+        out.suggestedTurn = suggestionAsk == nil ? suggestedTurn : nil
+        out.doneHeld = doneHeld
+        out.live = live.map { Handoff.Row(kind: $0.kind, value: $0.value, raw: $0.raw, ended: $0.ended) }
+        out.liveLeftOut = liveLeftOut
+        out.sequence = sequence
+        out.currentAssistant = currentAssistant
+        out.streamingThinking = streamingThinking
+        out.streamingCalls = streamingCalls
+        out.toolStarts = toolStarts
+        out.toolParents = toolParents
+        out.thinkingSpans = thinkingSpans.mapValues { Handoff.Span(start: $0.start, end: $0.end) }
+        out.thinkingByTimestamp = thinkingByTimestamp
+        out.timingByTimestamp = timingByTimestamp
+        out.request = request
+        out.requestSeq = requestSeq
+        out.requestKey = requestKey
+        out.dialogs = dialogs
+        out.dialogReasons = dialogReasons
+        out.questionPictureData = questionPictureData
+        out.askingCalls = askingCalls.map { Handoff.Asking(id: $0.id, reason: $0.reason) }
+        out.askedAt = askedAt
+        out.widgets = widgets.map { Handoff.Widget(id: $0.id, value: $0.value) }
+        out.goal = goal
+        out.goalsAvailable = goalsAvailable
+        out.goalYields = goalYieldGeneration == generation
+        out.subagents = subagents
+        out.commandNotices = commandNotices
+        out.items = items
+        out.deleted = deleted.map { Handoff.Deleted(item: $0.item, index: $0.index) }
+        out.paused = paused
+        out.queueNotice = queueNotice
+        out.mode = modeOverride
+        out.unboundSteers = unboundSteers
+        out.piSteering = piSteering
+        out.piFollowUp = piFollowUp
+        out.unknownQueueChildren = unknownQueueChildren
+        out.operations = operations.compactMap { entry in
+            entry.operation.result.map { Handoff.Taken(id: entry.id, fingerprint: entry.operation.fingerprint, result: $0) }
+        }
+        out.operationsByEntry = operationsByEntry
+        out.projectInputs = projectInputs.map { Handoff.Input(id: $0.id, input: $0.input) }
+        out.projectResultDeliveryID = projectResultDeliveryID
+        out.parentInputWaiting = parentInputWaiting
+        out.lastInputFromPerson = lastInputFromPerson
+        out.pushRunArmed = pushRunArmed
+        out.pushAwaitingStart = pushAwaitingStart
+        out.pushQuestion = pushQuestion
+        out.inputOutcomeUnknown = inputOutcomeUnknown
+        out.recoveryAttempts = recoveryAttempts
+        out.recoveryDispatchID = recoveryDispatchID
+        out.recoveryToken = recoveryToken
+        out.recoveryFence = recoveryFence
+        out.recoveryResumePending = recoveryResumePending
+        out.serviceTier = serviceTier
+        return out
+    }
+
+    /// Takes up where the previous build stood, before the bootstrap reads the conversation: the engine's next event continues
+    /// the reply it was writing. Must run before the session is read (`RPCSession.start`).
+    func adopt(_ saved: Handoff) {
+        // Nothing here is a restart: no turn is resumed and no message sent again.
+        restoringRecovery = false
+        recoveryAtLaunch = nil
+        projectInputMark = saved.projectInputMark
+        running = saved.running ?? false
+        hookStatus = saved.hookStatus
+        retry = saved.retry
+        compactingRun = saved.compactingRun
+        compactionNotes = saved.compactionNotes ?? []
+        runFailed = saved.runFailed ?? false
+        runError = saved.runError
+        turnDiskFailure = saved.turnDiskFailure
+        stopRequested = saved.stopRequested ?? false
+        stoppedCalls = saved.stoppedCalls ?? []
+        stoppedReplies = saved.stoppedReplies ?? []
+        stalledReplies = saved.stalledReplies ?? [:]
+        stallMessage = saved.stallMessage
+        fileCalls = saved.fileCalls ?? []
+        runningTools = saved.runningTools ?? []
+        runningCommands = saved.runningCommands ?? []
+        turnSequence = saved.turnSequence ?? 0
+        actualTurnSettled = saved.actualTurnSettled ?? false
+        suggestedPrompt = saved.suggestedPrompt
+        suggestedTurn = saved.suggestedTurn ?? 0
+        doneHeld = saved.doneHeld ?? false
+        live = (saved.live ?? []).map { LiveItem(kind: $0.kind, value: $0.value, raw: $0.raw, ended: $0.ended) }
+        liveLeftOut = saved.liveLeftOut ?? 0
+        sequence = saved.sequence ?? 0
+        currentAssistant = saved.currentAssistant
+        streamingThinking = saved.streamingThinking ?? [:]
+        streamingCalls = saved.streamingCalls ?? [:]
+        toolStarts = saved.toolStarts ?? [:]
+        toolParents = saved.toolParents ?? [:]
+        toolParentOrder = Array(toolParents.keys)
+        thinkingSpans = (saved.thinkingSpans ?? [:]).mapValues { ($0.start, $0.end) }
+        thinkingByTimestamp = saved.thinkingByTimestamp ?? [:]
+        timingByTimestamp = saved.timingByTimestamp ?? [:]
+        request = saved.request
+        requestSeq = saved.requestSeq
+        requestKey = saved.requestKey
+        askingCalls = (saved.askingCalls ?? []).map { ($0.id, $0.reason) }
+        askedAt = saved.askedAt ?? [:]
+        // Set ahead of the dialogs they belong to, which prune what no open dialog has.
+        questionPictureData = saved.questionPictureData ?? [:]
+        dialogReasons = saved.dialogReasons ?? [:]
+        dialogs = saved.dialogs ?? []
+        for dialog in dialogs {
+            guard case .milliseconds(let bound)? = Self.dialogTimeout(dialog.timeout) else { continue }
+            let waited = Date().timeIntervalSince1970 * 1000 - (askedAt[dialog.id] ?? 0)
+            expireDialog(dialog.id, after: .milliseconds(max(0, bound - (Int(reportedCount: waited) ?? 0))))
+        }
+        widgets = (saved.widgets ?? []).map { ($0.id, $0.value) }
+        goal = saved.goal
+        goalsAvailable = saved.goalsAvailable ?? false
+        goalYieldGeneration = saved.goalYields == true ? generation : nil
+        subagents = saved.subagents ?? []
+        commandNotices = saved.commandNotices ?? []
+        items = saved.items ?? []
+        deleted = (saved.deleted ?? []).map { ($0.item, $0.index) }
+        paused = saved.paused ?? false
+        queueNotice = saved.queueNotice
+        modeOverride = saved.mode
+        unboundSteers = saved.unboundSteers ?? []
+        piSteering = saved.piSteering ?? []
+        piFollowUp = saved.piFollowUp ?? []
+        unknownQueueChildren = saved.unknownQueueChildren ?? []
+        operations = (saved.operations ?? []).map { taken in
+            let operation = Operation(fingerprint: taken.fingerprint)
+            operation.result = taken.result
+            return (taken.id, operation)
+        }
+        operationsByEntry = saved.operationsByEntry ?? [:]
+        projectInputs = (saved.projectInputs ?? []).map { ($0.id, $0.input) }
+        projectResultDeliveryID = saved.projectResultDeliveryID
+        parentInputWaiting = saved.parentInputWaiting
+        lastInputFromPerson = saved.lastInputFromPerson
+        pushRunArmed = saved.pushRunArmed ?? false
+        pushAwaitingStart = saved.pushAwaitingStart ?? false
+        pushQuestion = saved.pushQuestion
+        inputOutcomeUnknown = saved.inputOutcomeUnknown ?? false
+        recoveryAttempts = saved.recoveryAttempts ?? 0
+        recoveryDispatchID = saved.recoveryDispatchID
+        recoveryToken = saved.recoveryToken
+        recoveryFence = saved.recoveryFence
+        recoveryResumePending = saved.recoveryResumePending ?? false
+        serviceTier = saved.serviceTier ?? .standard
+        if !runningCommands.isEmpty { onCommandActivity?(true) }
+        if running { watchForStall() }
     }
 }
 

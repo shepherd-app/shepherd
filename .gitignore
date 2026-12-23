@@ -10,6 +10,7 @@ dist/
 __pycache__/
 # Generated review captures belong in PR attachments, not source control.
 docs/design/evidence/
+docs/design/previews/
 
 # Per-machine MCP servers (may hold credentials)
 .shepherd/mcp.json

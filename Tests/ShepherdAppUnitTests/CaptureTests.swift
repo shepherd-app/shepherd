@@ -206,7 +206,6 @@ struct CaptureTests {
             Look
             """)
         #expect(manifest.frameLines().map(\.text) == ["The start.", "Clicked “Apply”. Drew ✎① pin 1.", "The end."])
-        #expect(manifest.frameLines().map(\.marked) == [false, true, false])
     }
 
     @Test func theSuggestionFollowsSendTo() {

@@ -54,6 +54,7 @@ struct ProjectConversationModelCheck {
         await pick("unlisted", project)
         project.current = other
         precondition(project.modelID(store, engine: .kestrel) == other)
+        precondition(project.shownHarness(store, engine: .pi) == .kestrel)
         precondition(project.levels(store, engine: .kestrel, listing: listing, allLevels: true).map(\.id) == ["off", "low"])
         precondition(project.levels(store, engine: .kestrel, listing: nil, allLevels: true) == NativeThinkingLevel.fallback)
         await project.pickThinking("low", store: store)
@@ -99,6 +100,7 @@ struct ProjectConversationModelCheck {
         let live = ProjectConversationModel.liveModel(store, engine: .kestrel)
         precondition(live == "kestrel:\(first)" && picker.openingTab(current: live) == .harness(.kestrel))
         precondition(project.modelID(store, engine: .kestrel) == live)
+        precondition(project.shownHarness(store, engine: .kestrel) == .kestrel)
         let matches = picker.sections(tab: .recent, query: "first", current: live).flatMap(\.rows)
         precondition(matches.count == 2 && matches.filter(\.isCurrent).map(\.id) == ["kestrel:\(first)"], "Only the serving harness is checked")
         await pick(other, project)

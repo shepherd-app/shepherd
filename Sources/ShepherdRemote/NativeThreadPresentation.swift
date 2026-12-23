@@ -315,6 +315,8 @@ public struct NativeSentCommand: Equatable, Sendable {
     public var text: String
     /// What the user wrote after the command; empty when they sent it alone.
     public var words: String
+    /// Additional attachment cards in the same message. Only the first carries the user's words.
+    public private(set) var additionalSkills: [NativeSentCommand] = []
 
     /// "SKILL.md · 6.1k chars", or "38 lines" for a template.
     public var meta: String {
@@ -328,7 +330,15 @@ public struct NativeSentCommand: Equatable, Sendable {
     /// pi's skill block (`parseSkillBlock` in pi's agent-session), else the template `typed`
     /// expanded to `text`, else nil: a message the user wrote out in full.
     public static func parse(_ text: String, typed: String?) -> NativeSentCommand? {
-        if let skill = skill(text) { return skill }
+        var remainder = text[...]
+        if var first = skill(&remainder) {
+            var names: Set<String> = [first.name]
+            while let next = skill(&remainder) {
+                if names.insert(next.name).inserted { first.additionalSkills.append(next) }
+            }
+            first.words = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+            return first
+        }
         guard let typed, typed.hasPrefix("/"), !typed.hasPrefix("/skill:"), typed != text else { return nil }
         let body = typed.dropFirst()
         let name = body.prefix { !$0.isWhitespace }
@@ -340,7 +350,7 @@ public struct NativeSentCommand: Equatable, Sendable {
     /// pi's skill block, read as pi's `parseSkillBlock` does: `<skill name="…" location="…">`, a
     /// line break, the body, the first `\n</skill>` that ends the text or is followed by a blank
     /// line and the user's words.
-    private static func skill(_ text: String) -> NativeSentCommand? {
+    private static func skill(_ text: inout Substring) -> NativeSentCommand? {
         let open = "<skill name=\"", between = "\" location=\"", head = "\">\n", close = "\n</skill>"
         guard text.hasPrefix(open) else { return nil }
         let afterOpen = text.dropFirst(open.count)
@@ -358,8 +368,8 @@ public struct NativeSentCommand: Equatable, Sendable {
                 // pi's own first line, not the skill's.
                 var body = rest[..<found.lowerBound]
                 if body.hasPrefix("References are relative to "), let line = body.range(of: "\n\n") { body = body[line.upperBound...] }
-                return NativeSentCommand(kind: .skill, name: String(name), location: String(location), text: String(body),
-                                         words: after.trimmingCharacters(in: .whitespacesAndNewlines))
+                text = after.drop(while: { $0.isWhitespace })
+                return NativeSentCommand(kind: .skill, name: String(name), location: String(location), text: String(body), words: "")
             }
             from = found.upperBound
         }

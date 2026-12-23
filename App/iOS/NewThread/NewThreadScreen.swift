@@ -249,16 +249,17 @@ private struct NewThreadForm: View {
 
     /// "claude-opus ⌄", with the thinking level after it on iPad: opens the sheet (popover on iPad) that chooses both.
     private var modelChip: some View {
-        let short = NewThreadRules.shortModel(model.defaults.model)
+        let short = ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
+            ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
         return Button { open(.model) } label: {
-            // The harness, quiet before the model, where the host offers more than one ("Kestrel gpt-6"). The row's 44pt and wider
-            // inset, where a thread's pill uses 42 and 4.
-            SHTouchModelChipLabel(model: short, harness: model.harnessName,
+            // The harness's mark before the model. The row's 44pt and wider inset, where a thread's pill uses 42 and 4.
+            SHTouchModelChipLabel(model: short, harness: model.selectedHarness?.rawValue,
                                   thinking: pad && model.offersThinking ? model.thinking.title : nil,
                                   padding: SH.Space.m, minHeight: SH.Height.touch)
         }
         .keyboardShortcut(MobileShortcut.chooseModel.shortcut)
         .accessibilityLabel(model.offersThinking ? "Model and thinking" : "Model")
+        .accessibilityValue([model.selectedHarness.map { HarnessModelPicker.name(of: $0) }, short].compactMap { $0 }.joined(separator: ", "))
         .popover(isPresented: pad ? panel(.model) : .constant(false), arrowEdge: .top) {
             // The picker with its harness rail (PickerIPad), at its own width.
             NewThreadModelPopover(model: model, picker: harnessPicker)

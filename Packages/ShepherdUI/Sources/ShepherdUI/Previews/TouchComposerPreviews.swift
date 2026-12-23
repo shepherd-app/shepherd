@@ -31,7 +31,7 @@ import SwiftUI
     }
 }
 
-/// The shared + and model chip: a thread's pill (42pt, 4 inset), and New thread's row (44pt, 8 inset, the harness named).
+/// The shared + and model chip: a thread's pill (42pt, 4 inset), and New thread's row (44pt, 8 inset, the harness's mark).
 #Preview("Attach and model chip") {
     SHPreviewBoth {
         VStack(alignment: .leading, spacing: SH.Space.l) {
@@ -42,7 +42,7 @@ import SwiftUI
             }
             HStack(spacing: SH.Space.s) {
                 SHTouchAttachLabel(side: SH.Height.touch)
-                SHTouchModelChipLabel(model: "gpt-6", harness: "Kestrel", padding: SH.Space.m, minHeight: SH.Height.touch)
+                SHTouchModelChipLabel(model: "gpt-6", harness: "kestrel", padding: SH.Space.m, minHeight: SH.Height.touch)
             }
         }
         .padding(SH.Space.l)

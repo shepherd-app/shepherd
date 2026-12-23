@@ -53,7 +53,7 @@ extension RPCThreadState {
     static let imageTokens = 2_100
 
     /// A compaction this host saw finish.
-    struct CompactionNote: Equatable {
+    struct CompactionNote: Equatable, Codable {
         var summary: String
         var reason: NativeCompactionReason
         var before: Int?
@@ -105,6 +105,10 @@ extension RPCThreadState {
     /// while pi is idle; the answer is the dispatch (pi reports the compaction as events).
     func compact(instructions: String?, operationID: UUID, completion: @escaping (NativeThreadResult) -> Void) {
         let text = instructions?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if usesClaudeContext {
+            completion(.failure(code: "unsupported", message: "Claude Code manages compaction automatically."))
+            return
+        }
         if usesMuseContext, text?.isEmpty == false {
             completion(.failure(code: "unsupported", message: "Muse Code doesn’t support custom compaction instructions."))
             return
@@ -138,31 +142,60 @@ extension RPCThreadState {
     /// Muse reports pressure directly. Pi supplies a reserve and a keep-recent policy instead.
     func updateContext() {
         let model = self.model
-        if !usesMuseContext && (settingsFor == nil || settingsFor?.model != model) {
+        if !nativeContextPolicy && (settingsFor == nil || settingsFor?.model != model) {
             settingsFor = (model, compactionSettings(model))
         }
-        let settings = usesMuseContext ? nil : settingsFor?.value
+        let settings = nativeContextPolicy ? nil : settingsFor?.value
         let window = stats?.contextWindow
         let tokens = stats?.contextTokens
         var estimateAfter: Int?
-        if !usesMuseContext, tokens == nil, let estimate, estimate.summaryEntryID != nil {
+        if !nativeContextPolicy, tokens == nil, let estimate, estimate.summaryEntryID != nil {
             // Until pi's next reply: pi's own estimate after the compaction, else ours.
             estimateAfter = compactionNotes.last(where: { $0.summary == estimate.summary })?.after
                 ?? (estimate.total > 0 ? estimate.total : nil)
         }
         let total = tokens ?? estimateAfter
-        let scaled = estimate.flatMap { Self.scaled($0, to: total) }
+        let measured = usesClaudeContext ? estimate.map { Self.measured($0, by: claudeContext) } : estimate
+        let scaled = measured.flatMap { Self.scaled($0, to: total) }
         let split = scaled?.split
         let largest = scaled?.largest ?? []
-        let auto = usesMuseContext ? nil : (autoCompaction ?? settings?.enabled)
+        let auto = nativeContextPolicy ? nil : (autoCompaction ?? settings?.enabled)
         let next = NativeThreadContext(
             tokens: tokens, window: window,
             autoCompactAt: auto == true ? settings.flatMap { policy in window.map { max(0, $0 - policy.reserveTokens) } } : nil,
             autoCompact: auto, keepRecent: settings?.keepRecentTokens,
-            pressure: contextPressure, supportsCompactInstructions: usesMuseContext ? false : nil, estimate: estimateAfter,
+            pressure: contextPressure, supportsCompactInstructions: nativeContextPolicy ? false : nil,
+            supportsManualCompaction: usesClaudeContext ? false : nil, estimate: estimateAfter,
             before: estimate?.before, split: split, largest: largest, compacting: compactingRun,
             summaryEntryID: estimate?.summaryEntryID)
         if next != context { context = next }
+    }
+
+    /// Claude Code counts its own prompt, tools and instructions, and the messages as a whole. Those
+    /// replace Shepherd's sizing; the estimate still splits the messages into text, tool results and calls.
+    static func measured(_ estimate: ContextEstimate, by claude: ClaudeContextBreakdown?) -> ContextEstimate {
+        guard let claude else { return estimate }
+        var result = estimate
+        result.system = claude.system
+        result.instructions = claude.instructions
+        result.systemParts = claude.systemParts.sorted { $0.tokens > $1.tokens }
+        result.instructionParts = claude.instructionParts.sorted { $0.tokens > $1.tokens }
+        result.baseline = nil
+        if let messages = claude.messages {
+            let sized = estimate.messages + estimate.toolResults + estimate.toolCalls + estimate.reasoning + estimate.images
+            func share(_ value: Int) -> Int { sized > 0 ? Int((Double(value) * Double(messages) / Double(sized)).rounded()) : 0 }
+            if sized > 0 {
+                result.toolResults = share(estimate.toolResults); result.toolCalls = share(estimate.toolCalls)
+                result.reasoning = share(estimate.reasoning); result.images = share(estimate.images)
+                result.messages = messages - result.toolResults - result.toolCalls - result.reasoning - result.images
+                result.largest = estimate.largest.map {
+                    NativeContextItem(entryID: $0.entryID, kind: $0.kind, label: $0.label, tokens: share($0.tokens))
+                }
+            } else {
+                result.messages = messages
+            }
+        }
+        return result
     }
 
     /// The estimate held against pi's `total`: the fixed part (prompt, tools, instruction files)
@@ -380,5 +413,29 @@ extension RPCThreadState.CompactionNote {
     init(summary: String, reason: NativeCompactionReason, result: RPCCompactionResult) {
         self.init(summary: summary, reason: reason, before: result.tokensBefore.flatMap(Int.init(reportedCount:)),
                   after: result.estimatedTokensAfter.flatMap(Int.init(reportedCount:)))
+    }
+}
+
+/// What Claude Code reports filling its context (`get_context_usage`), by its own categories.
+struct ClaudeContextBreakdown: Equatable {
+    var system: Int
+    var instructions: Int
+    var messages: Int?
+    var systemParts: [NativeContextPart]
+    var instructionParts: [NativeContextPart]
+
+    init?(_ value: JSONValue?) {
+        guard let value, let system = value["system"]?.countValue, let instructions = value["instructions"]?.countValue else { return nil }
+        func parts(_ key: String) -> [NativeContextPart] {
+            (value[key]?.arrayValue ?? []).compactMap { part in
+                guard let label = part["label"]?.stringValue, let tokens = part["tokens"]?.countValue, tokens > 0 else { return nil }
+                return NativeContextPart(label: label, tokens: tokens)
+            }
+        }
+        self.system = system
+        self.instructions = instructions
+        messages = value["messages"]?.countValue
+        systemParts = parts("systemParts")
+        instructionParts = parts("instructionParts")
     }
 }

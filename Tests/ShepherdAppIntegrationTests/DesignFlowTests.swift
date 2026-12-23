@@ -158,7 +158,7 @@ struct DesignFlowTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data(#"{"v":3,"title":"Imported","boards":{}}"#.utf8).write(to: folder.appendingPathComponent("canvas.json"))
 
-        vm.importDesignFolder(folder)
+        vm.importDesignProject(folder)
 
         try await eventuallyOnMain("the imported design on screen") { vm.shownDesign?.name == "Imported" }
         #expect(vm.remoteActionError == nil)
@@ -186,22 +186,10 @@ struct DesignFlowTests {
     private func openCanvas(_ app: AppHarness, boards: [DesignFixtures.Board] = DesignFixtures.checkout, perRow: Int = 3,
                             size: CGSize = CGSize(width: 1400, height: 900)) async throws
         -> (vm: ShepherdViewModel, window: OffscreenWindow, design: Design, drawer: AgentFixture, other: AgentFixture) {
-        let space = Fixture.space(path: app.dir.path)
-        var drawer = try await app.liveAgent("Checkout", in: space, order: 0)
-        let other = try await app.liveAgent("thread", in: space, order: 1)
-        let design = Design(name: "Checkout", agentID: drawer.agent.id, createdAt: 1_000)
-        drawer.agent.designID = design.id
-        let (vm, _) = try await start(app, agents: [drawer, other])
-        _ = try await app.server.createDesign(design)
-        try await DesignFixtures.draw(boards, in: design.id, on: app.server, perRow: perRow)
-        vm.selectAgent(drawer.agent.id)
-        let window = OffscreenWindow(size: size, dark: true, WorkspaceView(vm: vm))
-        let screen = vm.designScreen(design.id)
-        try await eventuallyOnMain("the canvas to draw every board on screen", timeout: .seconds(60)) {
-            window.layout()
-            return screen.isDrawn && !screen.visibleBoards.isEmpty
+        let canvas = try await app.openDesignCanvas(besideThread: true, size: size) { design in
+            try await DesignFixtures.draw(boards, in: design.id, on: app.server, perRow: perRow)
         }
-        return (vm, window, design, drawer, other)
+        return (canvas.vm, canvas.window, canvas.design, canvas.drawer, try #require(canvas.thread))
     }
 
     /// Switching to another agent and back keeps the design's layout mounted: its hosting view is

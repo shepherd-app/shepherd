@@ -97,6 +97,8 @@ final class BranchCardStore {
     private(set) var status: BranchCardStatus?
     /// Bumped to read again now (a turn ended).
     private(set) var refreshRequest = 0
+    /// The commits a push the card started sends, while it runs: the card shows "Pushing 1 commit" until it lands.
+    var pushing: Int?
     @ObservationIgnored let handle: BranchCardHandle
 
     init(handle: BranchCardHandle) { self.handle = handle }
@@ -250,7 +252,9 @@ extension ShepherdViewModel {
         case .renameBranch: branchSheet = .renameBranch(id)
         case .push:
             guard let card = branchCard(id), let cwd = card.directory else { return }
-            branchGit(id, "Couldn’t push \(card.branch)") { try BranchGit.push(cwd: cwd, branch: card.branch) }
+            let store = branchCardStores[id]
+            store?.pushing = max(1, store?.status?.git.ahead ?? 1)
+            branchGit(id, "Couldn’t push \(card.branch)", finished: { store?.pushing = nil }) { try BranchGit.push(cwd: cwd, branch: card.branch) }
         case .switchBranch(let name):
             guard let cwd = checkoutDirectory(of: id) else { return }
             branchGit(id, "Couldn’t switch to \(name)", rewritesTree: true, record: { local in (local, nil) }) { try BranchGit.switchBranch(cwd: cwd, to: name) }
@@ -274,8 +278,9 @@ extension ShepherdViewModel {
     /// One `BranchGit` change off the main thread: its failure in words, then the checkout read
     /// again and, for a worktree, the branch Shepherd records for it (`record` → branch, base).
     /// `rewritesTree`: it changes the working tree under a turn running there, which the host is told.
+    /// `finished` runs once it ends, either way, before the card reads again.
     func branchGit<T: Sendable>(_ id: AgentID, _ failure: String, rewritesTree: Bool = false, record: ((T) -> (String?, String?))? = nil,
-                                _ work: @escaping @Sendable () throws -> T) {
+                                finished: (@MainActor () -> Void)? = nil, _ work: @escaping @Sendable () throws -> T) {
         Task {
             var end: (@MainActor () -> Void)?
             if rewritesTree { end = await personWriteBegan(id) }
@@ -289,6 +294,7 @@ extension ShepherdViewModel {
             } catch {
                 actionError = ActionError(title: failure, message: ActionError.describe(error))
             }
+            finished?()
             readCheckoutOnHost(id)
             branchCardStores[id]?.requestRefresh()
         }

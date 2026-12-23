@@ -357,6 +357,42 @@ struct ThreadScrollingTests {
         #expect(thread.distanceFromBottom >= -1 && thread.distanceFromBottom < 2, "scrolled past the end: \(thread.distanceFromBottom)")
     }
 
+    @Test(arguments: [false, true])
+    func goalRestAndWakePreserveTheReadersPlace(detached: Bool) async throws {
+        let thread = ThreadHarness(messages: 2, running: true, paragraphs: 60)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        var next = thread.snapshot
+        next.goal = NativeGoal(id: UUID().uuidString, text: "Check the build", state: .working)
+        next.messages.append(NativeThreadMessage(entryID: "build", role: "toolResult", blocks: [],
+                                                 toolName: "bash", toolCallID: "check", status: "complete"))
+        next.messages.append(NativeThreadMessage(entryID: "wait", role: "assistant",
+                                                 blocks: [NativeThreadBlock(kind: .text, text: "Waiting for the build.")]))
+        next.revision += 1
+        await thread.publish(next)
+        try await thread.settle()
+        if detached {
+            thread.scrollUp(by: 800)
+            try await thread.settle()
+            #expect(thread.distanceFromBottom > 700)
+        }
+        let top = thread.scrollView.contentView.bounds.minY
+        for resting in [true, false] {
+            next.running = !resting
+            next.goal?.restingUntil = resting ? 2_000_000_000_000 : nil
+            next.revision += 1
+            await thread.publish(next)
+            try await eventuallyOnMain("the run state to settle") { thread.store.settledRunning == !resting }
+            try await thread.settle()
+            if detached {
+                #expect(abs(thread.scrollView.contentView.bounds.minY - top) < 2)
+            } else {
+                #expect(abs(thread.distanceFromBottom) < 2)
+                #expect(thread.trailingSpace <= AppLayout.turnSpacing * 2 + 13)
+            }
+        }
+    }
+
     @Test(.needsTextRecognition) func streamingGrowthKeepsThePinnedTailInViewWithoutThePill() async throws {
         let thread = ThreadHarness(messages: 2, running: true)
         defer { thread.close() }

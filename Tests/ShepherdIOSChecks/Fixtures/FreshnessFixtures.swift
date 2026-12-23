@@ -287,12 +287,13 @@ extension FixtureCatalog {
         store.toggleViewed(files[2])
         store.toggleCollapsed(files[3])
 
-        // Revision replaced: the old rows go with their hunks at once; the new revision's fill the
-        // cache past its budget and push the old revision's hunks out. Every row is the new text.
+        // Revision replaced: the files on hand land with the new list in one step, never emptied out, and the old rows go
+        // with their hunks. Fetching the rest fills the cache past its budget and pushes the old revision's hunks out.
         box.secondRevision = true
         await store.load(hosts: app.hosts)
-        check(store.list?.revision == second && store.cachedRowFiles == 0 && store.diffs.isEmpty && store.texts.isEmpty,
-              "a new revision lets go of the old rows, hunks and text at once")
+        check(store.list?.revision == second && store.cachedRowFiles == 0 && store.diffs.count == 40
+              && store.diffs.values.allSatisfy { $0.hunks[0].lines[0].text.contains("rev2_") },
+              "a new revision replaces every file on hand at once and lets go of the old rows")
         await fill(store)
         let shown = sources(store)
         check(!shown.isEmpty && shown.allSatisfy { $0.contains("rev2_") }, "every drawn row is the new revision's text")

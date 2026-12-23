@@ -54,16 +54,12 @@ struct DesignBoardActionsFlowTests {
     /// A design drawn by a live stub agent that logs what it receives, on screen in a window.
     private func open(boards: [DesignPath: String]? = nil) async throws -> Opened {
         let app = try AppHarness()
-        app.settings.designToolEnabled = true
-        let space = Fixture.space(path: app.dir.path)
         let log = app.dir.appendingPathComponent("pi.log")
-        var drawer = try await app.liveAgent("Checkout", in: space, order: 0, log: log)
-        let design = Design(name: "Checkout", agentID: drawer.agent.id, createdAt: 1_000)
-        drawer.agent.designID = design.id
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [drawer]))
-        vm.designNetwork = .none
-        _ = try await app.server.createDesign(design)
-        if let boards {
+        let canvas = try await app.openDesignCanvas(log: log) { design in
+            guard let boards else {
+                try await DesignFixtures.draw(DesignFixtures.checkout, in: design.id, on: app.server, perRow: 3)
+                return
+            }
             _ = try await app.server.writeDesignBoards(design.id, sources: boards)
             var entries: [String: JSONValue] = [:]
             for (index, path) in boards.keys.sorted().enumerated() {
@@ -71,17 +67,8 @@ struct DesignBoardActionsFlowTests {
                                                   "is_interactive": .bool(true)])
             }
             _ = try await app.server.updateDesignIndex(design.id, patch: .object(["boards": .object(entries)]))
-        } else {
-            try await DesignFixtures.draw(DesignFixtures.checkout, in: design.id, on: app.server, perRow: 3)
         }
-        vm.selectAgent(drawer.agent.id)
-        let window = OffscreenWindow(size: CGSize(width: 1400, height: 900), dark: true, WorkspaceView(vm: vm))
-        let screen = vm.designScreen(design.id)
-        try await eventuallyOnMain("the canvas to draw every board on screen", timeout: .seconds(60)) {
-            window.layout()
-            return screen.isDrawn && !screen.visibleBoards.isEmpty
-        }
-        return Opened(app: app, vm: vm, window: window, design: design, log: log, agent: drawer)
+        return Opened(app: app, vm: canvas.vm, window: canvas.window, design: canvas.design, log: log, agent: canvas.drawer)
     }
 
     /// A drag writes nothing until it ends, then writes the board's new place once: one revision,

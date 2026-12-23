@@ -289,8 +289,8 @@ final class FleetMaterializer {
                 }
                 // A divergent copy this Mac only seeded, replaced by another's: the sync line says so. A copy
                 // the fleet already held (it made the same seed) replaced nothing.
-                let replacedSeed = current != "-"
-                    && store.lastOwnOp(of: unit)?.seed == true && winner.mac != store.mac && !store.otherMacsHeld(hash: current, in: unit)
+                let replacedSeed = current != "-" && winner.mac != store.mac
+                    && store.lastOwnOpWasSeed(of: unit) && !store.otherMacsHeld(hash: current, in: unit)
                 // Set before writing: the write may call back into a scan.
                 observed[unit] = wanted
                 if source.writesAsynchronously {

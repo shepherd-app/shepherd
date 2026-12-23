@@ -120,7 +120,10 @@ struct UserTurn: View, Equatable {
                         } else {
                         SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
                                      timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
-                            if let command = bubble.command { SentCommandLine(command: command) }
+                            if let command = bubble.command {
+                                SentCommandLine(command: command)
+                                ForEach(command.additionalSkills, id: \.name) { skill in SentCommandLine(command: skill) }
+                            }
                             if !bubble.references.isEmpty { SentReferenceChips(records: bubble.references) }
                             // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
                             if !bubble.imageRefs.isEmpty {
@@ -386,7 +389,7 @@ struct AgentTurn: View, Equatable {
             if thinking { liveLine }
             if !live, !presentation.items.isEmpty {
                 Group {
-                    if let changes = cardChanges { changesCard(changes) }
+                    if AppSettings.shared.showsEditedFiles, let changes = cardChanges { changesCard(changes) }
                     // The ProjectLead boards draw no footer under the coordinator's replies (a hidden one still reserves 40pt of the
                     // column); worker threads and every ordinary thread keep theirs.
                     if footer, projectCards == nil, !presentation.endsInError { turnFooter }
@@ -438,6 +441,7 @@ struct AgentTurn: View, Equatable {
             // The fence a streaming reply is writing is colored as it grows, not on every chunk.
             Prose(prose: prose, maxWidth: projectCards != nil || workerStyle != nil ? SHLeadMetrics.columnWidth : AppLayout.proseMaxWidth, writingFence: live && prose.endsInOpenFence).equatable()
                 .environment(\.shProseHTML, true)
+                .environment(\.shProsePictures, SHProsePictures(presentation.replyImages))
         case .activity(_, let bursts):
             let lines = ActivityLinesView(bursts: bursts, review: review, cards: projectCards, planCallID: planCallID)
             if !lines.drawsNothing { lines.equatable() }

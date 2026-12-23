@@ -36,13 +36,7 @@ struct DesignBoardEditStoreTests {
 
     private func serverWithDesign() async throws -> (h: ScratchServer, design: Design) {
         let h = try ScratchServer.fresh()
-        let space = Fixture.space()
-        try await h.seed(Fixture.workspace([Fixture.agent(in: space)], space: space))
-        let design = Design(name: "Checkout funnel", createdAt: 1_000)
-        _ = try await h.server.createDesign(design)
-        await drainMainQueue()
-        h.broadcasts.withValue { $0.removeAll() }
-        return (h, design)
+        return (h, try await h.emptyDesign())
     }
 
     private func files(_ h: ScratchServer, _ design: Design) -> [String: Data] {
@@ -238,24 +232,10 @@ struct DesignBoardEditStoreTests {
 /// The same tool over the extension socket, as the design extension sends it.
 @Suite("Design board edits over the socket", .integrationTimeLimit)
 struct DesignBoardEditSocketTests {
-    private func workspace(_ h: ScratchServer) async throws -> (design: DesignID, drawer: AgentID, stranger: AgentID) {
-        let space = Fixture.space()
-        let designID = DesignID()
-        var drawer = Fixture.agent(in: space, name: "Checkout funnel")
-        drawer.agent.designID = designID
-        var stranger = Fixture.agent(in: space, name: "another design agent")
-        stranger.agent.designID = DesignID()
-        try await h.seed(Fixture.workspace([drawer, stranger], space: space))
-        _ = try await h.server.createDesign(Design(id: designID, name: "Checkout funnel", agentID: drawer.agent.id, createdAt: 1_000))
-        await drainMainQueue()
-        h.broadcasts.withValue { $0.removeAll() }
-        return (designID, drawer.agent.id, stranger.agent.id)
-    }
-
     @Test func anAgentEditsItsBoardAndGetsHowManyMatchesEachEditReplaced() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let (design, drawer, _) = try await workspace(h)
+        let (design, drawer, _) = try await h.drawnDesign()
         let agent = try ExtensionClient(path: h.socketPath)
         try agent.send(.designWriteBoard(id: 1, agentID: drawer, designID: design, path: "A.dc.html",
                                          source: DesignBoardEditStoreTests.board(), baseRevision: nil))
@@ -278,7 +258,7 @@ struct DesignBoardEditSocketTests {
     @Test func badEditsAreAnsweredWithTheirCodeAndTheConnectionKeepsServing() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
-        let (design, drawer, stranger) = try await workspace(h)
+        let (design, drawer, stranger) = try await h.drawnDesign()
         let agent = try ExtensionClient(path: h.socketPath)
         let board = DesignBoardEditStoreTests.board()
         try agent.send(.designWriteBoard(id: 1, agentID: drawer, designID: design, path: "A.dc.html", source: board, baseRevision: nil))

@@ -69,11 +69,6 @@ final class TerminalImageDropTests {
         #expect(resized.map { Size($0.width, $0.height) } == expected)
     }
 
-    /// A URL-only destination is what made screenshot drags no-ops.
-    @Test func dropsAcceptFilesAndRawImageData() {
-        #expect(TerminalImageDrop.acceptedTypes == [.fileURL, .image])
-    }
-
     @Test(arguments: [UTType.png, .jpeg])
     func readableFormatsWithinBudgetKeepTheirExactBytes(type: UTType) throws {
         let data = try Images.encoded(width: 8, height: 8, as: type)

@@ -53,13 +53,14 @@ struct KestrelLaunchTests {
     @Test func aCatalogModelNamesKestrelsProviderAndKeepsTheCatalogsNameForIt() throws {
         #expect(try KestrelLaunch.model("anthropic/claude-sonnet-5") == .init(provider: "anthropic", label: "anthropic", id: "claude-sonnet-5"))
         #expect(try KestrelLaunch.model("openai-codex/gpt-6") == .init(provider: "openai", label: "openai-codex", id: "gpt-6"))
+        #expect(try KestrelLaunch.model("opencode-go/glm-5.3") == .init(provider: "opencode-go", label: "opencode-go", id: "glm-5.3"))
         #expect(try KestrelLaunch.model("openai/gpt-6") == .init(provider: "openai-api", label: "openai", id: "gpt-6"))
         #expect(try KestrelLaunch.model("kimi-coding/org/model") == .init(provider: "kimi", label: "kimi-coding", id: "org/model"),
                 "a model id keeps its own slashes")
     }
 
     @Test func aProviderKestrelDoesNotServeOrNoModelIsRefusedWithWhatToDo() {
-        #expect(throws: KestrelLaunch.Unsupported(description: "Kestrel can't use github-copilot models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, "
+        #expect(throws: KestrelLaunch.Unsupported(description: "Kestrel can't use github-copilot models yet. Pick an Anthropic, OpenAI, DeepSeek, Kimi or OpenCode Go model, "
                                                    + "or pick a Pi model.")) {
             _ = try KestrelLaunch.model("github-copilot/gpt-6")
         }
@@ -93,6 +94,15 @@ struct KestrelLaunchTests {
         #expect(listing.offeredServiceTiers("kestrel:openai-codex/gpt-6") == [.standard, .fast])
         #expect(listing.offeredServiceTiers("kestrel:anthropic/claude-sonnet-5").isEmpty)
         #expect(listing.offeredServiceTiers("openai-codex/gpt-6") == [.standard, .fast], "pi's own stay as they were")
+    }
+
+    /// Each harness names its own models: New thread reads Kestrel's names under its qualified ids, beside pi's.
+    @Test func newThreadNamesAHarnesssModelsUnderItsOwnId() {
+        var listing = ModelListing(models: ["openai-codex/gpt-6"], defaultModel: nil, names: ["openai-codex/gpt-6": "GPT-6"])
+        listing.add(ModelListing(models: ["openai/gpt-6", "anthropic/claude-sonnet-5"], defaultModel: nil,
+                                 names: ["openai/gpt-6": "GPT-6 (ChatGPT)"]), of: .kestrel)
+        #expect(listing.names == ["openai-codex/gpt-6": "GPT-6", "kestrel:openai/gpt-6": "GPT-6 (ChatGPT)"])
+        #expect(listing.name(of: "kestrel:anthropic/claude-sonnet-5") == nil)
     }
 
     /// Fast goes to ChatGPT and OpenAI's API, which take it; Kestrel refuses the flag for any other provider, and
@@ -253,9 +263,10 @@ struct KestrelLaunchTests {
     @Test func harnessRowsArePiThenTheOthersEachAsSwitchedOrAsItShips() {
         #expect(AgentHarnesses.rows(switched: [:]) == [
             HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
+            HostSettings.Harness(id: "claude", name: "Claude Code", note: "Not installed", on: false, installed: false),
             HostSettings.Harness(id: "kestrel", name: "Kestrel", note: KestrelEngine.version, on: false),
         ])
-        #expect(AgentHarnesses.rows(switched: ["pi": false, "kestrel": true]).map(\.on) == [false, true])
+        #expect(AgentHarnesses.rows(switched: ["pi": false, "kestrel": true]).map(\.on) == [false, false, true])
     }
 
     /// A fork, a side chat, a thread moved here, an automation's run and a design's agent continue or start on Kestrel like

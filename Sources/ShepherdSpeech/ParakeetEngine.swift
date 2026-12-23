@@ -94,7 +94,7 @@ public final class ParakeetEngine: SpeechToTextEngine, @unchecked Sendable {
 
     public func append(_ buffer: AVAudioPCMBuffer, at time: TimeInterval) {
         // The recorder reuses its buffers: the manager gets its own copy.
-        guard let copy = Self.copy(buffer) else { return }
+        guard let copy = buffer.ownedCopy() else { return }
         lock.withLock {
             if firstSampleTime == nil { firstSampleTime = time }
             if timedSamples != nil, let samples = try? converter.resampleBuffer(copy) { timedSamples?.append(contentsOf: samples) }
@@ -145,14 +145,17 @@ public final class ParakeetEngine: SpeechToTextEngine, @unchecked Sendable {
         }
         return words
     }
+}
 
-    private static func copy(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return nil }
-        copy.frameLength = buffer.frameLength
-        let channels = Int(buffer.format.channelCount), frames = Int(buffer.frameLength)
-        if let from = buffer.floatChannelData, let to = copy.floatChannelData {
+extension AVAudioPCMBuffer {
+    /// Its own samples, for a buffer whose producer reuses it.
+    func ownedCopy() -> AVAudioPCMBuffer? {
+        guard let copy = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameLength) else { return nil }
+        copy.frameLength = frameLength
+        let channels = Int(format.channelCount), frames = Int(frameLength)
+        if let from = floatChannelData, let to = copy.floatChannelData {
             for channel in 0..<channels { to[channel].update(from: from[channel], count: frames) }
-        } else if let from = buffer.int16ChannelData, let to = copy.int16ChannelData {
+        } else if let from = int16ChannelData, let to = copy.int16ChannelData {
             for channel in 0..<channels { to[channel].update(from: from[channel], count: frames) }
         } else {
             return nil

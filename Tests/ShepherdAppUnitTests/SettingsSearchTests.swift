@@ -42,11 +42,12 @@ struct SettingsSearchTests {
         ("zoom", .appearance, ["Text size"]),
         ("iphone", .fleet, ["Phones and tablets"]),
         ("registerCommand", .piSlashCommands, ["Extensions"]),
-        ("session naming", .models, ["Titles and commit messages"]),
+        ("session naming", .models, ["Short text"]),
         (".mcp.json", .tools, ["Also use a repo’s .mcp.json"]),
         ("concurrency", .pi, ["Run at most"]),
         ("tool_search", .pi, ["Load rarely used tools on demand"]),
         ("claude code", .hooks, [".claude/settings.json"]),
+        ("sign in", .claude, ["Subscriptions"]),
         ("config.toml", .hooks, [".codex/hooks.json"]),
         ("where they live", .subagents, ["Folder"]),
     ] as [(String, SettingsSection, [String])])
