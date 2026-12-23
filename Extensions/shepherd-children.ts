@@ -1307,17 +1307,25 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   // A host queue can be withdrawn even after settle. Don't consume its wake until
   // the actual turn takes the result, or the host releases the queue fence.
   const available = () => [...pendingNotices].filter(([, n]) => !n.restored && !(userInputWaiting && n.wake));
-  function flushIdleNotices() {
+  // The host is about to move this idle thread to another harness, which ends this process. A result that a Stop, a
+  // failed turn or a queued message keeps from waking the parent goes in as context, or it would hold the move forever.
+  // The host asks again until nothing is pending, so a wake on its way is left alone until its timer has judged it.
+  function deliverForMove() {
+    if (!(parentInterrupted || userInputWaiting) || (startingNotice && noticeTimer) || sessionContext?.isIdle?.() === false) return;
+    flushIdleNotices(true);
+  }
+  function flushIdleNotices(moving = false) {
+    if (moving) clearTimeout(noticeTimer);
     noticeTimer = undefined;
-    if (!active || parentWorking || parentInterrupted) return;
+    if (!active || parentWorking || (parentInterrupted && !moving)) return;
     if (sessionContext?.isIdle?.() === false) { scheduleNotices(250); return; }
     // Pi's void sendMessage catches asynchronous preflight failures internally. Idle
     // again without a matching before_agent_start means it never started the turn.
     if (startingNotice) { startingNotice = undefined; sendFailures++; }
-    const batch = available();
+    const batch = moving ? [...pendingNotices] : available();
     if (!batch.length) return;
     const notices = batch.map(([, n]) => n);
-    const triggerTurn = !directInputWaiting && notices.some((n) => n.wake);
+    const triggerTurn = !moving && !directInputWaiting && notices.some((n) => n.wake);
     const message = noticeMessage(compose(notices));
     const deliveryID = randomUUID();
     message.details.deliveryID = deliveryID;
@@ -1337,14 +1345,14 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       startingNotice = undefined; sendFailures++; scheduleNotices(retryDelay); retryDelay = Math.min(5000, retryDelay * 2);
       return;
     }
-    delivered(batch, triggerTurn);
+    delivered(batch, triggerTurn, moving);
   }
-  function delivered(batch, triggerTurn) {
+  function delivered(batch, triggerTurn, moving = false) {
     if (triggerTurn) for (const [id, notice] of batch) {
       const scope = (runs.get(id) ?? workflows.get(id))?.projectScope;
       if (scope && notice.wake) continuationScopes.add(scopeKey(scope));
     }
-    consume(batch, triggerTurn || userInputWaiting || directInputWaiting);
+    consume(batch, triggerTurn || moving || userInputWaiting || directInputWaiting);
   }
   const noticeMessage = (content) => ({ customType: "shepherd-child", content,
     display: false, details: { backgroundReport: true } });
@@ -1839,7 +1847,10 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           }
           bash.stopAll(); return;
         }
-        if (frame?.type === "parentInput") { if (control === s) parentInput(frame.waiting); return; }
+        if (frame?.type === "parentInput") {
+          if (control === s) { if (frame.moving === true) deliverForMove(); else parentInput(frame.waiting); }
+          return;
+        }
         if (["childScope", "error"].includes(frame?.type) && scopeRequests.has(frame.id)) {
           const request = scopeRequests.get(frame.id); scopeRequests.delete(frame.id); clearTimeout(request.timer);
           if (frame.type === "error") { request.reject(Error(frame.message)); return; }
@@ -2369,7 +2380,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       }
       w.done = (async () => {
         try {
-          w.output = await executeWorkflow(p.workflowScript, call, { signal: w.controller.signal, timeoutMs: (p.timeoutSeconds ?? 1800) * 1000, stateEnabled: false });
+          w.output = await executeWorkflow(p.workflowScript, call, { signal: w.controller.signal, timeoutMs: (p.timeoutSeconds ?? 1800) * 1000 });
           guard();
           if (w.starts.size || [...runs.values()].some((r) => r.workflowId === w.id && ["running", "queued"].includes(r.state))) throw Error("Workflow returned with unfinished children");
           w.state = "complete";

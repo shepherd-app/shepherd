@@ -54,7 +54,7 @@ function workflowWorker() {
       status: (key) => request("status", { key }),
       cancel: (key) => request("cancel", { key })
     });
-    const state = ${workerData.stateEnabled ? 'Object.freeze({ get: (key) => request("state.get", { key }), set: (key, value) => request("state.set", { key, value }) })' : 'undefined'};
+    const state = undefined;
     function receive() {
       const message = JSON.parse(incoming);
       const entry = pending.get(message.id);
@@ -101,9 +101,9 @@ function workflowWorker() {
   } catch (error) { parentPort.postMessage({ type: "done", text: failure(error) }); }
 }
 
-export async function executeWorkflow(script, call, { signal, timeoutMs = 30 * 60 * 1000, stateEnabled = false } = {}) {
+export async function executeWorkflow(script, call, { signal, timeoutMs = 30 * 60 * 1000 } = {}) {
   signal?.throwIfAborted();
-  const worker = new Worker(`(${workflowWorker.toString()})()`, { eval: true, workerData: { script, stateEnabled }, env: {},
+  const worker = new Worker(`(${workflowWorker.toString()})()`, { eval: true, workerData: { script }, env: {},
     resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 } });
   let timer, abort, ended = false, count = 0;
   try {

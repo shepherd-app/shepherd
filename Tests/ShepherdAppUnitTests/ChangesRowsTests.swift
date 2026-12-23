@@ -41,7 +41,7 @@ private enum Outbox {
      }
     """
 
-    static var file: DiffFile { GitDiff.parse(diff)[0] }
+    static var file: DiffFile { DiffFile.parse(diff)[0] }
 
     static func rows(_ layout: ChangesLayout, revealed: IndexSet = []) -> [SHChangesRow] {
         ChangesRows.rows(file, layout: layout, revealed: revealed, truncated: false, colors: nil, words: nil, tints: (.green, .red))

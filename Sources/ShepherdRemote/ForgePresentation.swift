@@ -114,6 +114,19 @@ public enum ForgePrimaryAction: String, Hashable, Sendable {
     }
 }
 
+/// The person or label filter a filter menu is asking for.
+public enum ForgeFilterAsk: String, Identifiable, Sendable {
+    case author, assignee, label
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .author: "Filter by author"
+        case .assignee: "Filter by assignee"
+        case .label: "Filter by label"
+        }
+    }
+}
+
 /// Words, tones and lines both Issues & PRs UIs draw from the forge models.
 public enum ForgePresentation {
     // MARK: States
@@ -232,12 +245,28 @@ public enum ForgePresentation {
             : "No issues assigned to you, mentioning you, or from loops in \(repoName)."
     }
 
-    // MARK: Rows
+    // MARK: Filters
 
-    /// "baily · 2h"; "mara · Triage Sentry · 30m" for an automation's issue.
-    public static func byline(author: String, updatedAt: Date, automation: String? = nil, now: Date = Date()) -> String {
-        [author, automation, age(updatedAt, now: now)].compactMap { $0 }.joined(separator: " · ")
+    /// A browse's active filters as chips: each one's words and what removing it does to the filter; "Everything", when none
+    /// is set, has no removal of its own and clears the browse.
+    public static func filterChips(_ filter: ForgeFilter) -> [(title: String, remove: ((inout ForgeFilter) -> Void)?)] {
+        func person(_ login: String) -> String { login == "@me" ? "me" : login }
+        var chips: [(title: String, remove: ((inout ForgeFilter) -> Void)?)] = []
+        if filter.state != .open { chips.append((filter.state.rawValue.capitalized, { $0.state = .open })) }
+        if let author = filter.author { chips.append(("Author: \(person(author))", { $0.author = nil })) }
+        if let assignee = filter.assignee { chips.append(("Assignee: \(person(assignee))", { $0.assignee = nil })) }
+        if let label = filter.label { chips.append(("Label: \(label)", { $0.label = nil })) }
+        if filter.mine { chips.append(("Involving me", { $0.mine = false })) }
+        switch filter.sort {
+        case .created: chips.append(("Newest", { $0.sort = .updated }))
+        case .comments: chips.append(("Most commented", { $0.sort = .updated }))
+        case .updated: break
+        }
+        if chips.isEmpty { chips.append(("Everything", nil)) }
+        return chips
     }
+
+    // MARK: Rows
 
     /// A list row's quiet byline (IssueSidebarA3): "payments #34 · 1h", "#29 · devon · 5h". The
     /// repository only across every repository; the author only when it says something (a pull
@@ -245,11 +274,6 @@ public enum ForgePresentation {
     public static func rowByline(_ ref: ForgeItemRef, author: String?, updatedAt: Date, showsRepo: Bool, now: Date = Date()) -> String {
         let number = showsRepo ? "\(ref.repoName) #\(ref.number)" : "#\(ref.number)"
         return [number, author, age(updatedAt, now: now)].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// "#29 · devon · 5h" (a mobile row).
-    public static func numberedByline(number: Int, author: String, updatedAt: Date, now: Date = Date()) -> String {
-        "#\(number) · \(author) · \(age(updatedAt, now: now))"
     }
 
     /// A pinned row's trailing word: "changes", "failing", "review", "draft", "merged", else "#34".

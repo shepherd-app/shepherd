@@ -129,8 +129,6 @@ final class ProjectCoordinatorController {
         return try await hosting.executors.place(host, request)
     }
 
-    func conversationStore(agentID: AgentID) -> NativeThreadStore? { hosting.threadStore(agentID) }
-
     func launch(_ request: ProjectRuntimeLaunch) async throws -> AgentID {
         guard hosting.settings.projectsEnabled else { throw LogicalProjectsError("unsupported", "Enable Projects in Settings > Experiments.") }
         let server = hosting.server

@@ -200,24 +200,10 @@ private struct SidebarItemView: View, Equatable {
                     .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityValue(row.contextDescription)
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
-                    .modifier(SentFoldAction(vm: vm, fold: row.fold))
+                    .modifier(SentFoldAction(fold: row.fold) { vm.toggleRunGroup($0) })
                     .contextMenu { SidebarRowMenu(vm: vm, row: row) }
                     .threadDraggable(row.id)
             }
-        }
-    }
-}
-
-/// A sender's chevron as a named VoiceOver action: the row is one element, so its button isn't reachable on its own.
-struct SentFoldAction: ViewModifier {
-    var vm: ShepherdViewModel
-    let fold: SidebarFold?
-
-    func body(content: Content) -> some View {
-        if let fold {
-            content.accessibilityAction(named: fold.open ? "Hide threads it started" : "Show threads it started") { vm.toggleRunGroup(fold.key) }
-        } else {
-            content
         }
     }
 }

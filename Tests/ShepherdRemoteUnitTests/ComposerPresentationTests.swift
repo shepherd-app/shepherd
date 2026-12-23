@@ -4,7 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdRemote
 
-/// What a touch composer and thread header draw: the meta line, Up next rows, slash matches,
+/// What a touch composer and thread header draw: Up next rows, slash matches,
 /// model choices, thinking levels and question options.
 @Suite("Composer presentation")
 struct ComposerPresentationTests {
@@ -15,13 +15,6 @@ struct ComposerPresentationTests {
     private func message(_ id: UUID, _ text: String, state: NativeQueuedMessage.State = .queued, images: [String?] = []) -> NativeQueuedMessage {
         NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: "image/png", name: $0) }, sentAt: 0,
                             state: state)
-    }
-
-    // MARK: Header
-
-    @Test func aRunningTurnShowsItsElapsedTime() {
-        #expect(NativeThreadMeta(runningSince: 10_000, now: 31_000).elapsed == "21s")
-        #expect(NativeThreadMeta(runningSince: nil, now: 31_000).elapsed == nil)
     }
 
     // MARK: Up next

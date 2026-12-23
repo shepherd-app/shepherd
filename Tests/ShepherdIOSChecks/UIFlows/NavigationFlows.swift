@@ -17,13 +17,6 @@ final class NavigationFlows: FlowCase {
     var hideSidebar: FlowElement { .label("hide-sidebar", "Hide sidebar") }
     var showSidebar: FlowElement { .label("show-sidebar", "Show sidebar") }
 
-    /// A button in a scroll view (a sidebar or Home row) whose label starts with `title`.
-    func row(_ title: String) -> FlowElement {
-        FlowElement(name: "row-\(title)") { app in
-            app.scrollViews.descendants(matching: .button).matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
-        }
-    }
-
     /// A button outside the lists (the footer's, a bar's) whose label starts with `title`.
     func button(_ title: String) -> FlowElement {
         FlowElement(name: "button-\(title)") { app in

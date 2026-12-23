@@ -57,44 +57,6 @@ struct TurnTests {
         #expect(turns.flatMap(\.messages).map(\.entryID) == ["u", "t", "e", "tr", "i"])
     }
 
-    @Test func consecutiveToolsCollapseAndProseSplitsThem() {
-        let prose = F.assistant("Doing it.", thinking: "hmm")
-        let a = F.tool("read"), b = F.tool("edit"), c = F.tool("bash")
-        #expect(nativeTurnItems([prose, a, b, prose, c]) == [
-            .thinking("hmm"), .prose("Doing it."), .tools([a, b]), .thinking("hmm"), .prose("Doing it."), .tools([c]),
-        ])
-    }
-
-    @Test func repeatedIdenticalProviderFailuresFoldIntoACount() {
-        let failed = { F.assistant("503 no available server", status: "error") }
-        #expect(nativeTurnItems([failed(), failed(), F.assistant("Done.")]) == [
-            .error("503 no available server", count: 2), .prose("Done."),
-        ])
-        #expect(nativeTurnItems([failed(), F.assistant("other", status: "error")]).count == 2)
-        #expect(nativeTurnItems([NativeThreadMessage(entryID: "e", role: "assistant", blocks: [], status: "error")])
-            == [.error("Request failed", count: 1)])
-    }
-
-    @Test func otherRolesBecomeNotesNamedByTheirRole() {
-        #expect(nativeTurnItems([F.message("custom", "Workflow w1: done")]) == [.note("Workflow w1: done")])
-        #expect(nativeTurnItems([F.message("branch_summary", "Went left")]) == [.note("branch summary · Went left")])
-    }
-
-    @Test func imagesAndTruncationBecomeNotes() {
-        let image = NativeThreadMessage(entryID: "i", role: "user", blocks: [NativeThreadBlock(kind: .unsupportedImage, text: "")])
-        let cut = NativeThreadMessage(entryID: "c", role: "assistant", blocks: [NativeThreadBlock(kind: .text, text: "partial")], truncated: true)
-        #expect(nativeTurnItems([image, cut]) == [.note("Image attached"), .prose("partial"), .note("Output truncated")])
-    }
-
-    @Test func toolGroupSummaryCountsInFirstSeenOrder() {
-        let read = F.tool("read"), edit = F.tool("edit"), bash = F.tool("bash")
-        #expect(nativeToolGroupSummary([read]) == "1 tool call · read 1")
-        #expect(nativeToolGroupSummary([bash, read, bash, edit, edit, edit]) == "6 tool calls · bash 2 · read 1 · edit 3")
-        let unnamed = NativeThreadMessage(entryID: "x", role: "toolResult", blocks: [])
-        #expect(nativeToolGroupSummary([unnamed, unnamed]) == "2 tool calls · result 2")
-        #expect(nativeToolGroupSummary([]) == "0 tool calls")
-    }
-
     @Test func touchedPathsAreTheCurrentTurnsEditsAndWritesWhileRunning() {
         let messages = [
             F.tool("edit", args: #"{"path":"old.swift"}"#), F.user(),

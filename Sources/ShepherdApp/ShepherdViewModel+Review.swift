@@ -671,13 +671,15 @@ extension ShepherdViewModel {
 
     private func runTurn(_ owner: SidePaneOwner, turnID: UUID, redo: Bool) async -> String? {
         do {
+            let target: RemoteAgentRef
             switch owner {
             case .local(let agentID):
                 guard let ref = localRef(agentID) else { throw BackgroundHostClient.HostStarting() }
-                _ = try await remoteHosts.agentQuery(ref, query: redo ? .changesRedoTurn(turnID: turnID) : .changesUndoTurn(turnID: turnID))
-            case .remote(let target):
-                _ = try await remoteHosts.agentQuery(target, query: redo ? .changesRedoTurn(turnID: turnID) : .changesUndoTurn(turnID: turnID))
+                target = ref
+            case .remote(let ref):
+                target = ref
             }
+            _ = try await remoteHosts.agentQuery(target, query: redo ? .changesRedoTurn(turnID: turnID) : .changesUndoTurn(turnID: turnID))
             return nil
         } catch let error as ChangesError {
             return changesTurnRefusal(error, redo: redo)

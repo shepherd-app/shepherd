@@ -6,6 +6,8 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
+private func check(_ ok: Bool, _ what: String) { FixtureCheck.check(ok, what) }
+
 // The November mobile audit's surfaces: Home's lazy Pinned card with many pins, a thread while
 // its host reconnects and while it is offline (one line and one button in the same place), and
 // iPad thread switches that flip visibility instead of remounting.
@@ -54,11 +56,6 @@ extension FixtureCatalog {
 }
 
 @MainActor enum FreshnessFixtures {
-    static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-        fflush(stdout)
-    }
-
     /// One host with `count` idle threads, each with a long-ish name.
     static func manyThreads(_ count: Int) -> [FixtureHostData] {
         let agents = (1...count).map { index in
@@ -278,11 +275,6 @@ extension FixtureCatalog {
     /// What the older host's whole diff costs the review once it lands.
     static var legacyCost: Int { legacyFiles.reduce(0) { $0 + ReviewStore.cost(ChangesFileDiff(file: $1)) } }
 
-    static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-        fflush(stdout)
-    }
-
     /// Fetches, colors and draws the review's files (as its screen does) until it holds more than `floor`.
     static func fill(_ store: ReviewStore, above floor: Int = .max) async {
         for entry in store.entries {
@@ -445,10 +437,6 @@ extension FixtureCatalog {
         """).first!
     }
 
-    private static func check(_ ok: Bool, _ message: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(message)")
-    }
-
     static func run(_ app: MobileApp) async {
         let palette = ReviewTextPalette(Color.sh)
         // Every cancellation checkpoint must discard partial output, including mid-file work.
@@ -575,11 +563,6 @@ extension FixtureCatalog {
                 : .nativeThread(id: id, result: .failure(code: "busy", message: "The agent is busy. Try again."))
         }
         return hosts
-    }
-
-    static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-        fflush(stdout)
     }
 
     nonisolated static let recoveredIDs = (UUID(), UUID())
@@ -719,11 +702,6 @@ extension FixtureCatalog {
             return .nativeThread(id: id, result: .failure(code: "busy", message: "The agent is busy. Try again."))
         }
         return hosts
-    }
-
-    static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-        fflush(stdout)
     }
 
     /// Sends the draft once the shared store is running, again if a scene change refused it

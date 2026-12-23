@@ -383,9 +383,8 @@ struct ReviewOptionItems: View {
             Divider()
         }
         Button("Copy Review as Text") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(formatChangesReview(fileIDs: session.files.map(\.id), comments: session.comments,
-                                                               scopeTitle: session.scopeTitle), forType: .string)
+            ShepherdViewModel.copyToPasteboard(formatChangesReview(fileIDs: session.files.map(\.id), comments: session.comments,
+                                                                   scopeTitle: session.scopeTitle))
         }
         .disabled(session.files.isEmpty)
     }
@@ -408,15 +407,10 @@ private struct ReviewCompactItems: View {
             if let open = model.actions.open { Button("Open in Your Editor") { open(file) } }
             Button("Show Whole File") { model.revealWholeFile(file.id) }
                 .disabled(file.isBinary)
-            if canRevert, let revert = model.actions.revert {
-                Button("Revert File…") {
-                    if AppSettings.shared.skipped(.revertFile) != nil { revert(file, model.cwd) } else { model.reverting = file }
-                }
+            if model.canRevert {
+                Button("Revert File…") { model.requestRevert(file) }
             }
-            Button("Copy Path") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(file.displayPath, forType: .string)
-            }
+            Button("Copy Path") { ShepherdViewModel.copyToPasteboard(file.displayPath) }
             Divider()
         }
         let files = session.files.count
@@ -438,8 +432,6 @@ private struct ReviewCompactItems: View {
         Button(model.layout == .split ? "Show Unified Diff" : "Show Split Diff") { model.toggleLayout() }
         Button("Diff Options…") { model.toggleMenu(.options) }
     }
-
-    private var canRevert: Bool { session.canRevertFiles }
 }
 
 extension ReviewPaneModel {

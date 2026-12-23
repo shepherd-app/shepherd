@@ -287,3 +287,10 @@ test("a message forwarded from another agent neither starts a goal nor carries a
   await f.emit("before_agent_start", { messageType: "user", prompt: peer });
   assert.equal(f.goal.state, "met"); assert.equal(f.goal.text, "Port the ledger to gRPC");
 });
+
+test("a resume keeps the deadline a move hands back", async () => {
+  const f = fixture({ entries: legacy({ state: "paused", deadline: 1 }) });
+  const deadline = Date.now() + 60000;
+  await f.action({ action: "resume", expectedGoalID: ID, deadline });
+  assert.equal(f.goal.state, "working"); assert.equal(f.goal.deadline, deadline);
+});

@@ -175,18 +175,6 @@ struct SpaceResourceEditorView: View {
     }
 }
 
-struct SpaceResourceCloseButton: View {
-    let label: String
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark").font(.shSans(SHSettingsControlMetrics.popupChevronSize, .semibold)).foregroundStyle(Color.sh.textSecondary)
-                .frame(width: AppLayout.spaceSheetClose, height: AppLayout.spaceSheetClose)
-                .background(Color.sh.bgHover, in: Circle()).contentShape(Circle())
-        }.buttonStyle(.plain).shFocusRing(radius: AppLayout.spaceSheetClose / 2, color: .sh.running).accessibilityLabel(label)
-    }
-}
-
 /// A multi-line field (`gspcs-area`): a 1pt line at radius 8, 8pt over 10pt inside.
 struct SpaceResourceTextArea: View {
     let label: String

@@ -13,11 +13,6 @@ extension AppLayout {
     static let fleetDigitSize: CGFloat = 22
     /// A way's controls sit 10pt under what it says.
     static let fleetWayGap: CGFloat = 10
-    /// The sheet's rows of Macs found: a 16pt monitor glyph, then the name over its address.
-    static let fleetFoundGlyphSize: CGFloat = 16
-    /// What the new Mac gets: a 16pt column holding a 14pt tick or cross.
-    static let fleetGetsColumn: CGFloat = 16
-    static let fleetGetsGlyphSize: CGFloat = 14
     /// Join a fleet (FleetStates): the code in mono at 40pt, its two groups of three a space apart.
     static let fleetJoinWidth: CGFloat = 460
     static let fleetJoinCodeSize: CGFloat = 28
@@ -68,10 +63,6 @@ extension AppLayout {
     static let fleetExcludeLine: CGFloat = 19
     static let fleetExcludeEditorPadding: CGFloat = 34
     static let fleetExcludeMaxLines = 6
-    /// A repo tag.
-    static let fleetTagHeight: CGFloat = 16
-    /// A Mac's tag ("mini") is mono 10 (FleetDispatch, FleetSidebar).
-    static let fleetTagFont: CGFloat = 10
     /// The sidebar's Fleet corner (the boards' `.flt`): the header 30pt tall, a Mac's row 26pt.
     static let fleetCornerHeaderHeight: CGFloat = 30
     static let fleetCornerRowHeight: CGFloat = 26
@@ -90,17 +81,10 @@ extension AppLayout {
     static let fleetCheckRowHeight: CGFloat = 42
     /// The grid's columns: the thing's name is this many times a Mac's column.
     static let fleetCheckNameWeight: CGFloat = 1.5
-    /// A group's label is tracked wide (the board's .05em of 10.5pt).
-    static let fleetCheckGroupTracking: CGFloat = 0.5
-    /// A line of the panel's prose sits at the board's 1.5 line height.
-    static let fleetCheckProseSpacing: CGFloat = 4
 
     // Dispatch cards in a thread (FleetDispatch, FleetStates) and the dispatched thread (FleetRemote).
-    /// A dispatch row's tile: 28pt.
-    static let fleetRowTile: CGFloat = 28
-    /// The From box's dash, and the result card's tick.
+    /// The From box's dash.
     static let fleetFromDash: [CGFloat] = [4, 3]
-    static let fleetResultTick: CGFloat = 12
     /// A sent thread as one line in the thread that sent it (FleetDispatch): 36pt tall, its arrow in a 14pt slot.
     static let fleetCompactRowHeight: CGFloat = 32
     static let fleetCompactRowGlyph: CGFloat = 14

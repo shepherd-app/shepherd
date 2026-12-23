@@ -233,6 +233,7 @@ struct DesignChatPane: View {
                     workingDirectory: pane.cwd,
                     restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
                     designChat: true)
+                .announcesUnsentMessages(of: vm.threadStores.store(for: agentID)) { [vm] in vm.isWatching(.agent(agentID)) }
                 .environment(\.threadHarness, thread.engine ?? .pi)
                 .environment(\.designCommentCards, screen.commentCards)
                 // The Git merge's card after the last turn (GitDesignMerge); the agent's own

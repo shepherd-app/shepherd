@@ -22,7 +22,6 @@ struct BranchCardTests {
         #expect(read.additions == additions && read.deletions == deletions)
     }
 
-
     @Test func otherBranchesListAskingThenRunningThenRecentOncePerBranch() {
         let space = SpaceID(), elsewhere = SpaceID(), tab = TabID()
         let now = Date(timeIntervalSince1970: 1_000_000)

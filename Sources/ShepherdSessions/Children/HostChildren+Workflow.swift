@@ -275,7 +275,7 @@ extension HostChildren {
             if process.isRunning { process.terminate() }
             try? input.fileHandleForWriting.close()
         }
-        send(["script": script, "stateEnabled": false])
+        send(["script": script])
         Thread.detachNewThread {
             var count = 0
             var buffer = Data()

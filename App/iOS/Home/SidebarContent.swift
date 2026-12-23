@@ -271,7 +271,7 @@ struct SidebarFooterBar: View {
     var body: some View {
         let settings = SettingsStore.of(hosts)
         let fleetRows = settings.fleetRows
-        SHSidebarFooter(name: "", detail: fleetRows.isEmpty ? "" : "Fleet · \(FleetDeviceList.footer(fleetRows).detail)",
+        SHSidebarFooter(name: "", detail: fleetRows.isEmpty ? "" : "Fleet · \(FleetDeviceList.footerDetail(fleetRows))",
                         openDetail: { navigator.open(.settings(.fleet)) },
                         settings: { navigator.open(.settings(.root)) })
             .equatable()

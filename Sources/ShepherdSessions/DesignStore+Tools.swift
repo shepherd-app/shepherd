@@ -543,7 +543,7 @@ extension DesignStore {
             var files = try self.files(of: id, &design)
             var restored: [DesignPath] = [], recreated: [DesignPath] = []
             for (path, data) in held.sorted(by: { $0.key < $1.key }) {
-                if files[path] == nil { recreated.append(path) } else if files[path] != Self.sha256(data) { restored.append(path) }
+                if files[path] == nil { recreated.append(path) } else if files[path] != FleetSyncProtocol.hash(data) { restored.append(path) }
             }
             let removed = files.keys.filter { held[$0] == nil }.sorted()
             if restored.isEmpty, recreated.isEmpty, removed.isEmpty, index == design.index, !systemsChanged {
@@ -631,7 +631,7 @@ extension DesignStore {
                 if files[path] != nil { _ = try self.keepVersion(id, path) }
                 try self.writeFile(id, path, data)
                 changedBoards.append(path)
-                files[path] = Self.sha256(data)
+                files[path] = FleetSyncProtocol.hash(data)
             }
             for path in removed {
                 try FileManager.default.removeItem(at: self.fileURL(id, path))

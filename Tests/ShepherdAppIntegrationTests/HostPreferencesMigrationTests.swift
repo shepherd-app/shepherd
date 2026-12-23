@@ -16,6 +16,64 @@ private func onQueue<T>(_ queue: DispatchQueue, _ body: @escaping () -> T) async
     }
 }
 
+/// One change and what it does to a group's copy.
+private struct MigrationStep<Group> {
+    let label: String
+    let expect: (inout Group) -> Void
+}
+
+/// (a) The Mac's own writes, each followed by the host. `check` takes the copy the group should now hold.
+@MainActor
+private func runDirect<Group: Equatable>(_ steps: [MigrationStep<Group>], _ expected: inout Group, stored: @MainActor () throws -> Group,
+                                         check: @MainActor (Group, String) throws -> Void) async throws {
+    for step in steps {
+        // `expect` also makes the write, once: the Mac's own settings are what it changes.
+        let before = expected
+        step.expect(&expected)
+        #expect(expected != before, "\(step.label) changes something")
+        let want = expected
+        try await eventuallyOnMain("the host's copy to take \(step.label)") { (try? stored()) == want }
+        try check(want, "direct \(step.label)")
+    }
+}
+
+/// (c) A peer's Fleet ops, delivered to the host's own fleet: no request, no reply.
+@MainActor
+private func runFleetSync<Group: Equatable>(_ harness: AppHarness, _ synced: [(unit: String, json: String, step: MigrationStep<Group>)],
+                                            _ expected: inout Group, stored: @MainActor () throws -> Group,
+                                            check: @MainActor (Group, String) throws -> Void) async throws {
+    let server = harness.server
+    let engine = try #require(await onQueue(server.queue) { server.fleet?.syncEngine })
+    await onQueue(server.queue) { engine.start() }
+    let hostSettings = try #require(harness.hostSettings)
+    func reported() async throws {
+        try await eventuallyAsync("the host to report its settings to the fleet") {
+            await onQueue(server.queue) { server.fleetSettings } == HostSettingsMapping.settings(from: hostSettings, shepherdVersion: nil, piVersion: nil)
+        }
+    }
+    try await reported()
+    // The host's own ops so far. A synced setting is the fleet's value, so applying it must not come back out as one of ours.
+    let localOps = await onQueue(server.queue) { engine.store.vector[engine.store.mac] }
+    let peer = try #require(UUID(uuidString: "00000000-0000-4000-8000-0000000000C3"))
+    let base = UInt64(Date().timeIntervalSince1970 * 1000) + 3_600_000
+    for (index, (unit, json, step)) in synced.enumerated() {
+        let before = expected
+        step.expect(&expected)
+        #expect(expected != before, "fleet sync \(step.label) changes something")
+        let seq = UInt64(index + 1)
+        let op = FleetOp(mac: peer, seq: seq, hlc: FleetHLC(wallMs: base + seq), unit: unit, change: .value(json), macName: "Peer")
+        await onQueue(server.queue) { _ = engine.serve(.op(op), from: peer) }
+        let want = expected
+        try await eventuallyOnMain("the host's copy to take the synced \(step.label)") { (try? stored()) == want }
+        try check(want, "fleet sync \(step.label)")
+        try await reported()
+        // Scan again now that the setting is applied: an echo would be a new op of this Mac's, and so a loop between the Macs.
+        await onQueue(server.queue) { engine.localChanged() }
+        let after = await onQueue(server.queue) { engine.store.vector[engine.store.mac] }
+        #expect(after == localOps, "fleet sync \(step.label): the host appended no outgoing op of its own")
+    }
+}
+
 /// C-MIGRATE for the Agents group (docs/plans/foundation-audit.md R3): the host keeps its copy of the
 /// group in `host-preferences.json` and still writes the old UserDefaults keys, so the previous release,
 /// reading only those keys, sees every change made through any path that setting has. Paths per setting
@@ -69,11 +127,7 @@ struct HostPreferencesMigrationTests {
         try StoredHostPreferences.decode(Data(contentsOf: file)).agents
     }
 
-    /// One change and what it does to the group's copy.
-    private struct Step {
-        let label: String
-        let expect: (inout Agents) -> Void
-    }
+    private typealias Step = MigrationStep<Agents>
 
     @Test func everyAgentsSettingReachesTheFileAndTheOldKeysThroughEachPathItHas() async throws {
         let harness = try AppHarness()
@@ -87,7 +141,7 @@ struct HostPreferencesMigrationTests {
         #expect(expected.defaultModel == "acme/seed" && expected.compactAtPercent == 70)
         #expect(try Self.stored(file) == expected)
 
-        func check(_ label: String) throws {
+        func check(_ expected: Agents, _ label: String) throws {
             let now = try Self.stored(file)
             #expect(now == expected, "\(label): the host's copy")
             #expect(Self.previousRelease(harness.defaults) == expected, "\(label): the old keys, as the previous release reads them")
@@ -112,14 +166,7 @@ struct HostPreferencesMigrationTests {
             Step(label: "compactAtPercent") { app.compactAtPercent = 60; $0.compactAtPercent = 60 },
             Step(label: "compactAtPercent.cleared") { app.compactAtPercent = nil; $0.compactAtPercent = nil },
         ]
-        for step in direct {
-            // `expect` also makes the write, once: the Mac's own settings are what it changes.
-            let before = expected
-            step.expect(&expected)
-            #expect(expected != before, "\(step.label) changes something")
-            try await eventuallyOnMain("the host's copy to take \(step.label)") { (try? Self.stored(file)) == expected }
-            try check("direct \(step.label)")
-        }
+        try await runDirect(direct, &expected, stored: { try Self.stored(file) }, check: check)
 
         // (b) A client's request over the host's socket, answered with the settings afterwards.
         let client = RemoteHostClient(localSocket: harness.hostSocket)
@@ -144,24 +191,10 @@ struct HostPreferencesMigrationTests {
         for (change, step) in wire {
             step.expect(&expected)
             _ = try await client.hostSettings(.change(change))
-            try check("request \(step.label)")
+            try check(expected, "request \(step.label)")
         }
 
-        // (c) A peer's Fleet op, delivered to the host's own fleet: no request, no reply. Seven of the group sync.
-        let server = harness.server
-        let engine = try #require(await onQueue(server.queue) { server.fleet?.syncEngine })
-        await onQueue(server.queue) { engine.start() }
-        let hostSettings = try #require(harness.hostSettings)
-        func reported() async throws {
-            try await eventuallyAsync("the host to report its settings to the fleet") {
-                await onQueue(server.queue) { server.fleetSettings } == HostSettingsMapping.settings(from: hostSettings, shepherdVersion: nil, piVersion: nil)
-            }
-        }
-        try await reported()
-        // The host's own ops so far. A synced setting is the fleet's value, so applying it must not come back out as one of ours.
-        let localOps = await onQueue(server.queue) { engine.store.vector[engine.store.mac] }
-        let peer = try #require(UUID(uuidString: "00000000-0000-4000-8000-0000000000C3"))
-        let base = UInt64(Date().timeIntervalSince1970 * 1000) + 3_600_000
+        // (c) Eight of the group sync by Fleet.
         let synced: [(FleetHostSetting, String, Step)] = [
             (.defaultModel, "\"acme/c\"", Step(label: "defaultModel") { $0.defaultModel = "acme/c" }),
             (.defaultThinking, "\"low\"", Step(label: "defaultThinking") { $0.defaultThinking = .low }),
@@ -172,21 +205,8 @@ struct HostPreferencesMigrationTests {
             (.compactAtPercent, "90", Step(label: "compactAtPercent") { $0.compactAtPercent = 90 }),
             (.queueDelivery, "\"all\"", Step(label: "queueDelivery") { $0.queueDelivery = .all }),
         ]
-        for (index, (setting, json, step)) in synced.enumerated() {
-            step.expect(&expected)
-            let seq = UInt64(index + 1)
-            let op = FleetOp(mac: peer, seq: seq, hlc: FleetHLC(wallMs: base + seq), unit: setting.unit, change: .value(json), macName: "Peer")
-            await onQueue(server.queue) { _ = engine.serve(.op(op), from: peer) }
-            try await eventuallyOnMain("the host's copy to take the synced \(step.label)") { (try? Self.stored(file)) == expected }
-            try check("fleet sync \(step.label)")
-            try await reported()
-            // Scan again now that the setting is applied: an echo would be a new op of this Mac's, and so a loop between the Macs.
-            await onQueue(server.queue) { engine.localChanged() }
-            let after = await onQueue(server.queue) { engine.store.vector[engine.store.mac] }
-            #expect(after == localOps, "fleet sync \(step.label): the host appended no outgoing op of its own")
-        }
+        try await runFleetSync(harness, synced.map { (unit: $0.0.unit, json: $0.1, step: $0.2) }, &expected, stored: { try Self.stored(file) }, check: check)
     }
-
 
     /// Upgrade, change, downgrade (the old release edits its keys), upgrade: the old release's edit is in effect,
     /// and a change after that reaches both again.
@@ -259,10 +279,7 @@ struct HostPreferencesWorktreesMigrationTests {
         [w.baseMode.rawValue, "\(w.fetchBeforeCreate)", "\(w.generatePRDescription)", "\(w.closeOnMerge)", w.deleteAction.rawValue]
     }
 
-    private struct Step {
-        let label: String
-        let expect: (inout Worktrees) -> Void
-    }
+    private typealias Step = MigrationStep<Worktrees>
 
     @Test func everyWorktreesSettingReachesTheFileAndTheOldKeysThroughEachPathItHas() async throws {
         let harness = try AppHarness()
@@ -276,7 +293,7 @@ struct HostPreferencesWorktreesMigrationTests {
         #expect(expected.baseMode == .head && expected.closeOnMerge && expected.deleteAction == .keepWorktree)
         #expect(try Self.stored(file) == expected)
 
-        func check(_ label: String) throws {
+        func check(_ expected: Worktrees, _ label: String) throws {
             #expect(try Self.stored(file) == expected, "\(label): the host's copy")
             #expect(Self.previousRelease(harness.defaults) == expected, "\(label): the old keys, as the previous release reads them")
         }
@@ -290,13 +307,7 @@ struct HostPreferencesWorktreesMigrationTests {
             Step(label: "closeOnMerge") { app.worktreeCloseOnMerge = false; $0.closeOnMerge = false },
             Step(label: "deleteAction") { app.worktreeDeleteAction = .removeWorktree; $0.deleteAction = .removeWorktree },
         ]
-        for step in direct {
-            let before = expected
-            step.expect(&expected) // also makes the write, once
-            #expect(expected != before, "\(step.label) changes something")
-            try await eventuallyOnMain("the host's copy to take \(step.label)") { (try? Self.stored(file)) == expected }
-            try check("direct \(step.label)")
-        }
+        try await runDirect(direct, &expected, stored: { try Self.stored(file) }, check: check)
 
         // (b) A client's request over the host's socket, answered with the settings afterwards.
         let client = RemoteHostClient(localSocket: harness.hostSocket)
@@ -313,24 +324,10 @@ struct HostPreferencesWorktreesMigrationTests {
             step.expect(&expected)
             let reply = try await client.hostSettings(.change(change))
             #expect(Self.reply(reply) == Self.fields(expected), "request \(step.label): the reply")
-            try check("request \(step.label)")
+            try check(expected, "request \(step.label)")
         }
 
-        // (c) A peer's Fleet op, delivered to the host's own fleet: no request, no reply.
-        let server = harness.server
-        let engine = try #require(await onQueue(server.queue) { server.fleet?.syncEngine })
-        await onQueue(server.queue) { engine.start() }
-        let hostSettings = try #require(harness.hostSettings)
-        func reported() async throws {
-            try await eventuallyAsync("the host to report its settings to the fleet") {
-                await onQueue(server.queue) { server.fleetSettings } == HostSettingsMapping.settings(from: hostSettings, shepherdVersion: nil, piVersion: nil)
-            }
-        }
-        try await reported()
-        // The host's own ops so far. A synced setting is the fleet's value, so applying it must not come back out as one of ours.
-        let localOps = await onQueue(server.queue) { engine.store.vector[engine.store.mac] }
-        let peer = try #require(UUID(uuidString: "00000000-0000-4000-8000-0000000000C3"))
-        let base = UInt64(Date().timeIntervalSince1970 * 1000) + 3_600_000
+        // (c) All five sync by Fleet.
         let synced: [(FleetHostSetting, String, Step)] = [
             (.worktreeBase, "\"fresh\"", Step(label: "baseMode") { $0.baseMode = .fresh }),
             (.fetchBeforeCreating, "true", Step(label: "fetchBeforeCreate") { $0.fetchBeforeCreate = true }),
@@ -338,21 +335,8 @@ struct HostPreferencesWorktreesMigrationTests {
             (.closeOnMerge, "false", Step(label: "closeOnMerge") { $0.closeOnMerge = false }),
             (.worktreeDeleteAction, "\"ask\"", Step(label: "deleteAction") { $0.deleteAction = .ask }),
         ]
-        for (index, (setting, json, step)) in synced.enumerated() {
-            step.expect(&expected)
-            let seq = UInt64(index + 1)
-            let op = FleetOp(mac: peer, seq: seq, hlc: FleetHLC(wallMs: base + seq), unit: setting.unit, change: .value(json), macName: "Peer")
-            await onQueue(server.queue) { _ = engine.serve(.op(op), from: peer) }
-            try await eventuallyOnMain("the host's copy to take the synced \(step.label)") { (try? Self.stored(file)) == expected }
-            try check("fleet sync \(step.label)")
-            try await reported()
-            // Scan again now that the setting is applied: an echo would be a new op of this Mac's, and so a loop between the Macs.
-            await onQueue(server.queue) { engine.localChanged() }
-            let after = await onQueue(server.queue) { engine.store.vector[engine.store.mac] }
-            #expect(after == localOps, "fleet sync \(step.label): the host appended no outgoing op of its own")
-        }
+        try await runFleetSync(harness, synced.map { (unit: $0.0.unit, json: $0.1, step: $0.2) }, &expected, stored: { try Self.stored(file) }, check: check)
     }
-
 
     /// Upgrade, change, downgrade (the old release edits its keys), upgrade: the old release's edit is in effect,
     /// and a change after that reaches both again.
@@ -418,10 +402,7 @@ struct HostPreferencesExperimentsMigrationTests {
 
     private static func fields(_ e: Experiments) -> [Bool] { [e.goals, e.projects, e.designTool, e.computerUse, e.threadGroups] }
 
-    private struct Step {
-        let label: String
-        let expect: (inout Experiments) -> Void
-    }
+    private typealias Step = MigrationStep<Experiments>
 
     @Test func everyExperimentsSettingReachesTheFileAndTheOldKeysThroughEachPathItHas() async throws {
         let harness = try AppHarness()
@@ -435,7 +416,7 @@ struct HostPreferencesExperimentsMigrationTests {
         #expect(Self.fields(expected) == [true, true, true, true, true])
         #expect(try Self.stored(file) == expected)
 
-        func check(_ label: String) throws {
+        func check(_ expected: Experiments, _ label: String) throws {
             #expect(try Self.stored(file) == expected, "\(label): the host's copy")
             #expect(Self.previousRelease(harness.defaults) == expected, "\(label): the old keys, as the previous release reads them")
         }
@@ -449,13 +430,7 @@ struct HostPreferencesExperimentsMigrationTests {
             Step(label: "computerUse") { app.computerUseEnabled = false; $0.computerUse = false },
             Step(label: "threadGroups") { app.threadGroupsEnabled = false; $0.threadGroups = false },
         ]
-        for step in direct {
-            let before = expected
-            step.expect(&expected) // also makes the write, once
-            #expect(expected != before, "\(step.label) changes something")
-            try await eventuallyOnMain("the host's copy to take \(step.label)") { (try? Self.stored(file)) == expected }
-            try check("direct \(step.label)")
-        }
+        try await runDirect(direct, &expected, stored: { try Self.stored(file) }, check: check)
 
         // (b) A client's request over the host's socket, answered with the settings afterwards.
         let client = RemoteHostClient(localSocket: harness.hostSocket)
@@ -473,10 +448,9 @@ struct HostPreferencesExperimentsMigrationTests {
             step.expect(&expected)
             let reply = try await client.hostSettings(.change(change))
             #expect(Self.reply(reply) == Self.fields(expected), "request \(step.label): the reply")
-            try check("request \(step.label)")
+            try check(expected, "request \(step.label)")
         }
     }
-
 
     /// Upgrade, change, downgrade (the old release edits its keys), upgrade: the old release's edit is in effect,
     /// and a change after that reaches both again.
@@ -565,10 +539,7 @@ struct HostPreferencesFleetMigrationTests {
         return f
     }
 
-    private struct Step {
-        let label: String
-        let expect: (inout Fleet) -> Void
-    }
+    private typealias Step = MigrationStep<Fleet>
 
     @Test func everyFleetSettingReachesTheFileAndTheOldKeysThroughEachPathItHas() async throws {
         let harness = try AppHarness()
@@ -586,7 +557,7 @@ struct HostPreferencesFleetMigrationTests {
         #expect(expected.autoDispatch == false && !expected.batteryCountsHalf && expected.snapshotExcludes.count == 1 && expected.checkIgnores.count == 1)
         #expect(try Self.stored(file) == expected)
 
-        func check(_ label: String) throws {
+        func check(_ expected: Fleet, _ label: String) throws {
             #expect(try Self.stored(file) == expected, "\(label): the host's copy")
             #expect(Self.previousRelease(harness.defaults) == expected, "\(label): the old keys, as the previous release reads them")
         }
@@ -607,13 +578,7 @@ struct HostPreferencesFleetMigrationTests {
             Step(label: "autoDispatch.cleared") { app.fleetAutoDispatch = nil; $0.autoDispatch = nil },
             Step(label: "batteryCountsHalf") { app.fleetBatteryCountsHalf = true; $0.batteryCountsHalf = true },
         ]
-        for step in direct {
-            let before = expected
-            step.expect(&expected) // also makes the write, once
-            #expect(expected != before, "\(step.label) changes something")
-            try await eventuallyOnMain("the host's copy to take \(step.label)") { (try? Self.stored(file)) == expected }
-            try check("direct \(step.label)")
-        }
+        try await runDirect(direct, &expected, stored: { try Self.stored(file) }, check: check)
 
         // (b) A client's request over the host's socket, answered with the settings afterwards.
         let client = RemoteHostClient(localSocket: harness.hostSocket)
@@ -637,24 +602,10 @@ struct HostPreferencesFleetMigrationTests {
             #expect(expected != before, "request \(step.label) changes something")
             let reply = try await client.hostSettings(.change(change))
             #expect(Self.reply(reply) == expected, "request \(step.label): the reply")
-            try check("request \(step.label)")
+            try check(expected, "request \(step.label)")
         }
 
-        // (c) A peer's Fleet op, delivered to the host's own fleet: no request, no reply. All eight sync.
-        let server = harness.server
-        let engine = try #require(await onQueue(server.queue) { server.fleet?.syncEngine })
-        await onQueue(server.queue) { engine.start() }
-        let hostSettings = try #require(harness.hostSettings)
-        func reported() async throws {
-            try await eventuallyAsync("the host to report its settings to the fleet") {
-                await onQueue(server.queue) { server.fleetSettings } == HostSettingsMapping.settings(from: hostSettings, shepherdVersion: nil, piVersion: nil)
-            }
-        }
-        try await reported()
-        // The host's own ops so far. A synced setting is the fleet's value, so applying it must not come back out as one of ours.
-        let localOps = await onQueue(server.queue) { engine.store.vector[engine.store.mac] }
-        let peer = try #require(UUID(uuidString: "00000000-0000-4000-8000-0000000000C3"))
-        let base = UInt64(Date().timeIntervalSince1970 * 1000) + 3_600_000
+        // (c) All eight sync by Fleet.
         let synced: [(unit: String, json: String, step: Step)] = [
             (FleetWeightSetting.unit(hostID: Self.macA), "\"prefer\"", Step(label: "weights") { $0.weights[weightKey] = .prefer }),
             (FleetHostSetting.fleetThreadsCanSend.unit, "false", Step(label: "threadsCanSend") { $0.threadsCanSend = false }),
@@ -666,23 +617,8 @@ struct HostPreferencesFleetMigrationTests {
             (FleetHostSetting.fleetAutoDispatch.unit, "true", Step(label: "autoDispatch") { $0.autoDispatch = true }),
             (FleetHostSetting.fleetBatteryCountsHalf.unit, "true", Step(label: "batteryCountsHalf") { $0.batteryCountsHalf = true }),
         ]
-        for (index, (unit, json, step)) in synced.enumerated() {
-            let before = expected
-            step.expect(&expected)
-            #expect(expected != before, "fleet sync \(step.label) changes something")
-            let seq = UInt64(index + 1)
-            let op = FleetOp(mac: peer, seq: seq, hlc: FleetHLC(wallMs: base + seq), unit: unit, change: .value(json), macName: "Peer")
-            await onQueue(server.queue) { _ = engine.serve(.op(op), from: peer) }
-            try await eventuallyOnMain("the host's copy to take the synced \(step.label)") { (try? Self.stored(file)) == expected }
-            try check("fleet sync \(step.label)")
-            try await reported()
-            // Scan again now that the setting is applied: an echo would be a new op of this Mac's, and so a loop between the Macs.
-            await onQueue(server.queue) { engine.localChanged() }
-            let after = await onQueue(server.queue) { engine.store.vector[engine.store.mac] }
-            #expect(after == localOps, "fleet sync \(step.label): the host appended no outgoing op of its own")
-        }
+        try await runFleetSync(harness, synced, &expected, stored: { try Self.stored(file) }, check: check)
     }
-
 
     /// Upgrade, change, downgrade (the old release edits its keys), upgrade: the old release's edit is in effect,
     /// and a change after that reaches both again.

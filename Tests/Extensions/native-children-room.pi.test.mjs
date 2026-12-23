@@ -5,26 +5,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { projectConfigHost } from "./fixtures/project-config-host.mjs";
-import { childrenSource, harness, providerServer, scratchHome, tempDir, until, withEnv } from "./fixtures/children-harness.mjs";
+import { harness, until, withFixtureParent } from "./fixtures/children-harness.mjs";
 
 const OWNER = "parent-fixture";
-const PARENT = (dir, home) => ({
-  HOME: dir, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", SHEPHERD_CLIPROXYAPI_CONFIG: undefined,
-  SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: path.join(dir, "shepherd.sock"), SHEPHERD_EXT_CHILDREN: childrenSource,
-});
 // `respond` answers the helpers' model calls; a promise that never settles keeps a helper running.
-async function withParent(label, respond, fn) {
-  const dir = tempDir(label), fixture = providerServer(respond);
-  const port = await fixture.listen();
-  const host = await projectConfigHost(path.join(dir, "shepherd.sock"));
-  try {
-    const home = scratchHome(dir, { port });
-    return await withEnv(PARENT(dir, home), async () => {
-      return await fn(dir, []);
-    });
-  } finally { await host.close(); await fixture.close(); fs.rmSync(dir, { recursive: true, force: true }); }
-}
+const withParent = (label, respond, fn) => withFixtureParent(label, respond, ({ dir }) => fn(dir, []));
 // A helper a previous parent session left behind: its persisted descriptor and its status.json.
 function seed(dir, entries, index, status) {
   const id = `native-seed-${String(index).padStart(3, "0")}`, childDir = path.join(dir, "children", id);

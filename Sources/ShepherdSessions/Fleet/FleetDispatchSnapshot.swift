@@ -29,11 +29,16 @@ extension FleetDispatch {
     }
 
     /// Works out `id`'s snapshot off the queue (from the warm index when this host has one for the checkout, else from a scan of
-    /// it) and keeps it for the transfer and for a resend. `done` runs on the queue.
+    /// it) and keeps it for the transfer and for a resend. One it already keeps for this target stands while the checkout is as it was
+    /// and the target still holds what it leaves out. `done` runs on the queue.
     func buildSnapshot(_ id: UUID, done: @escaping (Result<Void, FleetDispatchRefusal>) -> Void) {
         // The target has no checkout and couldn't clone one, and this dispatch carries no edits (the setting leaves them behind): the
         // repository is the whole transfer.
         if let record = outbound[id], repoBundles.contains(id), !wantsSnapshot(record), let pin = pins[id], let commit = record.commitSHA {
+            if snapshots[id]?.header.repoOnly == true {
+                snapshots[id]?.waited = false
+                return done(.success(()))
+            }
             return buildRepositoryOnly(id, root: pin.root, commit: commit, rev: incrementalBundles.contains(id) ? pin.rev : nil, done: done)
         }
         guard let record = outbound[id], let pin = pins[id], let service = indexService, let target = record.targetHostID, let commit = record.commitSHA else {
@@ -47,17 +52,31 @@ extension FleetDispatch {
         let spaceID = record.spaceID ?? record.parentAgentID.flatMap { agent in state.agents.first { $0.id == agent }?.spaceID }
         let excludes = spaceID.flatMap { host.settings()?.fleetSnapshotExcludes[FleetSnapshotExcludes.settingKey(spaceID: $0.rawValue)] } ?? FleetSnapshotExcludes()
         let outgoing = directory.appendingPathComponent("outgoing", isDirectory: true)
-        let classifier = service.classifier
+        let isCheckout = service.isCheckout
         let caps = self.caps
         let began = ContinuousClock.now
         // The target couldn't clone the repository: this snapshot carries the repository itself.
         // The target has the repository and lacks a commit: only those commits go (`incremental`), never every ref.
         let incremental = incrementalBundles.contains(id), wholeRepository = repoBundles.contains(id) && !incremental
+        let kept = snapshots[id]
         Task.detached { [weak self] in
+            if let kept, let source, let checkout = kept.checkout, Self.root(of: source.index) == checkout,
+               kept.plan.manifest.directories.allSatisfy({ held?.contains($0.hash) == true }) {
+                self?.queue.async {
+                    // A dispatch that was stopped meanwhile dropped it.
+                    guard self?.snapshots[id] != nil else {
+                        return done(.failure(.init(code: FleetDispatchCode.invalid, message: "The dispatch ended.")))
+                    }
+                    self?.snapshots[id]?.waited = false
+                    done(.success(()))
+                }
+                return
+            }
             var temporary: FleetContentIndex?
             let index: FleetContentIndex
             if let source {
                 index = source.index
+                await index.retryForDispatch()
                 // A checkout still on its first scan: wait for it, as long as a scan takes.
                 let deadline = ContinuousClock.now + .seconds(300)
                 while index.stateNow != .ready, ContinuousClock.now < deadline {
@@ -68,7 +87,7 @@ extension FleetDispatch {
                 // This host doesn't keep an index of that checkout (a thread's worktree it hasn't been told of yet): scan it now.
                 let overrides = FleetExclusions.Overrides(excluded: excludes.excluded, included: excludes.included)
                 let scratch = FleetContentIndex(root: pin.root, storage: outgoing.appendingPathComponent("index-\(id.uuidString.lowercased())", isDirectory: true),
-                                                exclusions: FleetExclusions(overrides: overrides), classifier: classifier, latency: 0.05)
+                                                exclusions: FleetExclusions(overrides: overrides), isCheckout: isCheckout, latency: 0.05)
                 scratch.queue.sync { scratch.start() }
                 temporary = scratch
                 index = scratch
@@ -100,12 +119,20 @@ extension FleetDispatch {
         }
     }
 
+    /// The checkout's hash as it is on disk now, brought up to date as a build does it. Off the queue; nil while the index isn't ready.
+    private static func root(of index: FleetContentIndex) -> FleetHash? {
+        guard index.stateNow == .ready else { return nil }
+        index.settle()
+        return index.queue.sync { _ = index.catchUp(); return index.snapshotView()?.tree.root }
+    }
+
     private func snapshotBuilt(_ id: UUID, _ built: FleetSnapshotSender.Built, done: (Result<Void, FleetDispatchRefusal>) -> Void) {
         guard outbound[id]?.state.isLive == true else {
             if let bundle = built.bundle { try? FileManager.default.removeItem(at: bundle.url) }
             return done(.failure(.init(code: FleetDispatchCode.invalid, message: "The dispatch ended.")))
         }
         var built = built
+        built.madeFor = outbound[id]?.targetHostID
         // A move's conversation goes with the worktree: named in the header, asked for by the receiver first, sent before the files.
         if let transcript = moveTranscripts[id] {
             built.transcript = transcript
@@ -145,6 +172,17 @@ extension FleetDispatch {
         repoBundles.remove(id)
         incrementalBundles.remove(id)
         awaitingRepository.remove(id)
+    }
+
+    /// Drops the snapshot made for one Mac, and what `record` says was sent of it: it leaves out what that Mac holds, so the next
+    /// send makes one for the Mac it goes to, from the checkout as it is then.
+    func forgetSnapshot(of record: inout FleetDispatchRecord) {
+        releaseSnapshot(id: record.id)
+        record.snapshotBytes = nil
+        record.snapshotProgress = nil
+        record.snapshotFiles = nil
+        record.sendWarning = false
+        record.clone = nil
     }
 
     /// Whether the target can be sent the repository itself: this Mac still holds the checkout the dispatch was pinned at, and it hasn't
@@ -216,7 +254,7 @@ extension FleetDispatch {
         Task.detached { [weak self] in
             do {
                 try await Self.push(built, over: link, wire: wire,
-                                    live: { await self?.onQueue { self?.outbound[id]?.state == .preparing } ?? false },
+                                    live: { await self?.queue.run { self?.outbound[id]?.state == .preparing } ?? false },
                                     progress: { sent in self?.queue.async { self?.progressed(id, sent) } })
                 let millis = Int((ContinuousClock.now - began) / .milliseconds(1))
                 self?.queue.async { self?.transferring.remove(id); self?.timings[id]?.transfer = millis }
@@ -296,22 +334,13 @@ extension FleetDispatch {
     func askTarget(_ id: UUID, _ target: UUID) {
         let take: @Sendable (Result<FleetDispatchRecord, Error>) -> Void = { [weak self] result in
             self?.queue.async {
-                guard let self, var record = self.outbound[id], record.state == .preparing, case .success(let theirs) = result else { return }
+                guard let self, var record = self.outbound[id], record.state == .preparing, self.speaks(target, for: record), case .success(let theirs) = result else { return }
                 self.merge(theirs, into: &record)
                 self.outbound[id] = record
                 self.save()
             }
         }
-        if target == hostID {
-            control(id, .status, from: hostID) { result in
-                switch result {
-                case .success(let theirs): take(.success(theirs))
-                case .failure(let refusal): take(.failure(RemoteHostClientError.rejected(code: refusal.code, message: refusal.message)))
-                }
-            }
-        } else if let link = client(target) {
-            Task { do { take(.success(try await link.fleetDispatchControl(id, .status))) } catch { take(.failure(error)) } }
-        }
+        askThread(on: target, id, .status, then: take)
     }
 
     private func transferFailed(_ id: UUID, _ error: Error) {
@@ -430,9 +459,13 @@ extension FleetDispatch {
         let parts = snap.parts, header = snap.header, blobs = self.blobs
         Task.detached { [weak self] in
             guard let self else { return }
-            let indexes = await self.onQueue { self.indexService?.indexes() ?? [] }
+            let indexes = await self.queue.run { self.indexService?.indexes() ?? [] }
             let outcome = Self.assemble(parts: parts, header: header, blobs: blobs, indexes: indexes)
             self.queue.async {
+                // Dropped meanwhile, and the dispatch may be here again as a new try: this says nothing of that one.
+                guard self.snapshotsIn[id] === snap else {
+                    return done(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That snapshot is no longer arriving.")))
+                }
                 switch outcome {
                 case .failure(let failure):
                     self.failInbound(id, failure.code, failure.detail)
@@ -513,11 +546,11 @@ extension FleetDispatch {
                     if complete { snap.needs?.remove(chunk.hash) }
                     let left = snap.needs?.count ?? 0
                     reply(.success(FleetSnapshotAck(dispatchID: id, parts: snap.held, needsCount: left, complete: left == 0)))
-                    if complete, left == 0 { self.startBuild(id) }
+                    if complete, left == 0, self.snapshotsIn[id] === snap { self.startBuild(id) }
                 }
             } catch FleetSnapshotBlobs.Failure.mismatch {
                 self?.queue.async {
-                    self?.failInbound(id, FleetDispatchCode.snapshotMismatch, "a content doesn't match its hash")
+                    if let self, self.snapshotsIn[id] === snap { self.failInbound(id, FleetDispatchCode.snapshotMismatch, "a content doesn't match its hash") }
                     reply(.failure(Self.refusal(FleetDispatchCode.snapshotMismatch, "a content doesn't match its hash")))
                 }
             } catch {

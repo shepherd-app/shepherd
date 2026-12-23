@@ -7,20 +7,8 @@ import ShepherdRemote
 /// browse's filters (state, author, assignee, label, sort) on a host that browses, and Refresh.
 struct ForgeFilterMenu: View {
     @Bindable var store: ForgeStore
-    @State private var asking: Ask?
+    @State private var asking: ForgeFilterAsk?
     @State private var draft = ""
-
-    private enum Ask: String, Identifiable {
-        case author, assignee, label
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .author: "Filter by author"
-            case .assignee: "Filter by assignee"
-            case .label: "Filter by label"
-            }
-        }
-    }
 
     var body: some View {
         Menu {
@@ -106,7 +94,7 @@ struct ForgeFilterMenu: View {
         Toggle("Only involving me", isOn: edit(\.mine))
     }
 
-    @ViewBuilder private func people(_ path: WritableKeyPath<ForgeFilter, String?>, ask kind: Ask) -> some View {
+    @ViewBuilder private func people(_ path: WritableKeyPath<ForgeFilter, String?>, ask kind: ForgeFilterAsk) -> some View {
         Picker(kind == .author ? "Author" : "Assignee", selection: edit(path)) {
             Text("Anyone").tag(String?.none)
             Text("Me").tag(String?.some("@me"))
@@ -123,7 +111,7 @@ struct ForgeFilterMenu: View {
         })
     }
 
-    private func ask(_ kind: Ask) {
+    private func ask(_ kind: ForgeFilterAsk) {
         draft = ""
         asking = kind
     }
@@ -166,21 +154,9 @@ struct ForgeFilterChips: View {
     }
 
     private var chips: [(title: String, remove: () -> Void)] {
-        let filter = store.filter
-        func person(_ login: String) -> String { login == "@me" ? "me" : login }
-        var chips: [(String, () -> Void)] = []
-        if filter.state != .open { chips.append((filter.state.rawValue.capitalized, { store.filter.state = .open })) }
-        if let author = filter.author { chips.append(("Author: \(person(author))", { store.filter.author = nil })) }
-        if let assignee = filter.assignee { chips.append(("Assignee: \(person(assignee))", { store.filter.assignee = nil })) }
-        if let label = filter.label { chips.append(("Label: \(label)", { store.filter.label = nil })) }
-        if filter.mine { chips.append(("Involving me", { store.filter.mine = false })) }
-        switch filter.sort {
-        case .created: chips.append(("Newest", { store.filter.sort = .updated }))
-        case .comments: chips.append(("Most commented", { store.filter.sort = .updated }))
-        case .updated: break
+        ForgePresentation.filterChips(store.filter).map { chip in
+            (chip.title, { if let remove = chip.remove { remove(&store.filter) } else { store.clearFilters() } })
         }
-        if chips.isEmpty { chips.append(("Everything", { store.clearFilters() })) }
-        return chips
     }
 }
 
@@ -188,6 +164,7 @@ struct ForgeFilterChips: View {
 struct ForgeNewIssueSheet: View {
     let store: ForgeStore
     let opened: (ForgeItemKey) -> Void
+    @Environment(MobileNavigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
     @State private var sending = false
     @State private var problem: String?
@@ -203,7 +180,7 @@ struct ForgeNewIssueSheet: View {
         let title = store.issueDraft.title, text = store.issueDraft.text
         let picked = store.repos.first { $0.id == choice }
         let ready = !sending && !store.openingIssue && picked != nil && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        ForgeSheetFrame(title: "New issue", action: "Open issue", ready: ready, problem: problem, fraction: MobileLayout.forgeSheetFraction) {
+        ForgeSheetFrame(title: "New issue", action: "Open issue", ready: ready, problem: problem) {
             guard let picked, store.hostBrowses(picked.host) else {
                 problem = "Update Shepherd on \(picked.map { store.hostName($0.host) } ?? "the Mac") to open issues from here."
                 return
@@ -214,7 +191,7 @@ struct ForgeNewIssueSheet: View {
                 if let key = await store.createIssue(host: picked.host, repo: picked.repo.nameWithOwner, title: title, body: text) {
                     store.issueDraft = ForgeIssueDraft()
                     // A sheet built again while this one sent closes too.
-                    store.composingIssue = false
+                    navigator.forgeWindow.composingIssue = false
                     dismiss()
                     opened(key)
                 } else if let failure = store.failure {

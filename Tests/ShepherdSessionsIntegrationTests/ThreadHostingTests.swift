@@ -16,10 +16,7 @@ import ShepherdTestSupport
 struct ThreadHostingTests {
     private func host(threadsStartThreads: Bool = false) throws -> (ScratchServer, path: String, token: String) {
         let h = try ScratchServer.fresh()
-        h.server.serveThreads(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false, threadsStartThreads: threadsStartThreads)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        h.server.serveStubThreads(threadsStartThreads: threadsStartThreads)
         let path = h.dir.appendingPathComponent("h.sock").path
         let tokenURL = h.dir.appendingPathComponent("remote-token")
         try h.server.startLocalListener(path: path, tokenURL: tokenURL)

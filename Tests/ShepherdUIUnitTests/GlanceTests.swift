@@ -112,4 +112,55 @@ struct GlanceTests {
         #expect(glance.summary == "1 needs you · 40 working")
         #expect(try JSONEncoder().encode(glance).count < 4096)
     }
+
+    static func working(_ agent: String, call: Int) -> SHGlance.Item {
+        var item = item(agent, .running, minutesAgo: 10)
+        item.command = "call \(call)"
+        item.since = now.addingTimeInterval(Double(call))
+        return item
+    }
+
+    /// Running threads' new calls (which also reorder them) are one held write, however many.
+    @Test func progressIsHeldAndWrittenOnce() {
+        let first = SHGlance(items: [Self.working("a", call: 0), Self.working("b", call: 1)], hosts: [], updated: Self.now)
+        var pacer = SHGlancePacer(published: first)
+        var newest = first
+        for call in 2..<62 {
+            newest = SHGlance(items: [Self.working("a", call: call.isMultiple(of: 2) ? call : call - 1),
+                                      Self.working("b", call: call.isMultiple(of: 2) ? call - 1 : call)],
+                              hosts: [], updated: Self.now.addingTimeInterval(Double(call)))
+            #expect(pacer.offer(newest) == .hold)
+        }
+        #expect(pacer.published == first)
+        #expect(pacer.release() == newest)
+        #expect(pacer.release() == nil)
+        #expect(pacer.offer(newest) == .nothing)
+    }
+
+    /// A question, a state change, a thread gone and a host going offline are written at once,
+    /// and take the held glance's place.
+    @Test func newsIsWrittenAtOnce() {
+        let hosts = [SHGlance.Host(name: "Studio", online: true)]
+        let items = [Self.working("a", call: 0), Self.working("b", call: 1)]
+        let first = SHGlance(items: items, hosts: hosts, updated: Self.now)
+        var asking = items[0]
+        asking.state = .needsYou
+        asking.question = "Keep it?"
+        var finished = items[0]
+        finished.state = .done
+        let news = [
+            SHGlance(items: [asking, items[1]], hosts: hosts, updated: Self.now),
+            SHGlance(items: [finished, items[1]], hosts: hosts, updated: Self.now),
+            SHGlance(items: [items[1]], hosts: hosts, updated: Self.now),
+            SHGlance(items: items, hosts: [.init(name: "Studio", online: false)], updated: Self.now),
+        ]
+        for next in news {
+            var pacer = SHGlancePacer(published: first)
+            #expect(pacer.offer(SHGlance(items: [Self.working("a", call: 5), items[1]], hosts: hosts, updated: Self.now)) == .hold)
+            #expect(pacer.offer(next) == .publish)
+            #expect(pacer.held == nil && pacer.published == next)
+        }
+        var pacer = SHGlancePacer(published: first)
+        #expect(pacer.offer(first, force: true) == .publish, "a heartbeat marks the same glance fresh")
+    }
 }

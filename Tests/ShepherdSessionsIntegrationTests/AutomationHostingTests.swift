@@ -93,6 +93,28 @@ struct AutomationHostingTests {
         }
     }
 
+    /// A launch run that can't start leaves a failed run saying why, and the next automation still starts.
+    @Test func aLaunchRunThatCantStartIsRecordedAsFailed() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let gone = h.dir.appendingPathComponent("gone").path
+        let broken = Automation(name: "watch docs", prompt: "Watch docs", cwd: gone, enabled: true)
+        let good = Automation(name: "watch CI", prompt: "Watch CI", cwd: h.dir.path, enabled: true)
+        try await h.server.addAutomation(broken)
+        try await h.server.addAutomation(good)
+        serve(h)
+        await h.server.autoStartAutomations()
+
+        let runs = await h.server.automationRuns(broken.id)
+        let run = try #require(runs.first)
+        #expect(runs.count == 1 && run.result == .failed && run.endedAt != nil && run.unread && run.agentID == nil)
+        #expect(run.failure?.contains(gone) == true)
+        #expect(h.server.state.automations.first { $0.id == broken.id }?.agentID == nil)
+        let started = try #require(h.server.state.automations.first { $0.id == good.id }?.agentID)
+        #expect(h.server.state.agents.map(\.id) == [started])
+    }
+
     /// An update taken in place restarts nothing, so a run that was stopped stays stopped.
     @Test func anUpdateStartsNoRunAgainThatWasStopped() async throws {
         // In a process of its own: a server frozen for good would hold up the tests beside it.
@@ -213,6 +235,32 @@ struct AutomationHostingTests {
         }
     }
 
+    @Test func aSavedScheduleKeepsItsAnchorUntilItsRuleChanges() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        serve(h)
+        let handler = try #require(h.server.onAutomationRequest)
+        func ask(_ request: AutomationRequest) async -> AutomationOutcome {
+            await withCheckedContinuation { done in handler(request) { done.resume(returning: $0) } }
+        }
+        func start() -> Double? {
+            guard case .schedule(let schedule) = h.server.state.automations.first?.trigger else { return nil }
+            return schedule.start
+        }
+        let automation = Automation(name: "once", prompt: "Triage", cwd: h.dir.path,
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;COUNT=1")))
+        func save(_ rrule: String) async -> AutomationOutcome {
+            await ask(.update(automationID: automation.id, name: nil, prompt: nil, cwd: nil, enabled: nil,
+                              settings: AutomationSettings(trigger: .schedule(AutomationSchedule(rrule: rrule)))))
+        }
+        #expect(await ask(.create(automation: automation, start: false)) == .ok)
+        let created = try #require(start())
+        #expect(await save("FREQ=DAILY;COUNT=1") == .ok)
+        #expect(start() == created)
+        #expect(await save("FREQ=DAILY;COUNT=2") == .ok)
+        #expect(try #require(start()) > created)
+    }
+
     /// Record what reaches the harness, before the test RPC process reports its own fixture model.
     private struct RunHarness: AgentHarness {
         let id = AgentEngine.kestrel
@@ -263,6 +311,67 @@ struct AutomationHostingTests {
         #expect(harness.launches.withValue { $0[inherited.id] } == "acme/large")
         let fallback = try await run(pin: "kestrel:acme/retired")
         #expect(launch(of: fallback.id)?.argv.contains("stub/model-a") == true)
+    }
+
+    private func sender(to agentID: AgentID, in dir: URL) -> Automation {
+        Automation(name: "brief", prompt: "Brief me.", cwd: dir.path,
+                   trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY")), destination: .thread(agentID))
+    }
+
+    /// After a host start a thread nobody opened has no engine yet.
+    @Test func anAutomationStartsItsThreadsEngineBeforeSendingToIt() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.serveStubThreads()
+        serve(h)
+        let space = Space(name: "acme-web", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let id = AgentID()
+        let pane = LeafPane(cwd: h.dir.path, agentID: id)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        try await h.server.addAgent(Agent(id: id, name: "brief", spaceID: space.id, tabID: tab.id, paneID: pane.id), withTab: tab)
+        let automation = sender(to: id, in: h.dir)
+        try await h.server.addAutomation(automation)
+
+        let server = h.server
+        let run = Task { @MainActor in try await server.startTriggeredRun(automation, events: []) }
+        try await eventuallyOnMain("the thread's engine to launch") { launch(of: id) != nil }
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.helloAgent(agentID: id))
+        try await run.value
+
+        guard case .message(_, let text, _) = try reporter.readReply() else { Issue.record("expected the message"); return }
+        #expect(text.hasPrefix("Brief me."))
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue }.count == 1)
+        let runs = await h.server.automationRuns(automation.id)
+        #expect(runs.count == 1 && runs.first?.endedAt == nil && runs.first?.failure == nil)
+    }
+
+    @Test func anAutomationLeavesAStoppedThreadToRetry() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.serveStubThreads()
+        serve(h)
+        let space = Space(name: "acme-web", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: h.dir.path, model: "stub/model-a", thinking: .low)
+        let id = try await h.server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard)
+        let agent = try #require(h.server.state.agents.first { $0.id == id })
+        let session = try #require(paneSession(agent, on: h))
+        try await eventually("the thread to serve", timeout: .seconds(20)) { @Sendable in await h.server.threadServes(sessionID: session) }
+        let pid = try await h.server.enqueue { @Sendable in try #require(h.server.rpcThread(forAgent: id)).session.processIdentifier }
+        #expect(kill(pid, SIGKILL) == 0)
+        try await eventually("the engine to stop") { @Sendable in await h.server.sessionInfo(sessionID: session)?.isAlive != true }
+
+        let automation = sender(to: id, in: h.dir)
+        let error = await #expect(throws: AgentStartFailure.self) {
+            try await h.server.startTriggeredRun(automation, events: [])
+        }
+        #expect(error?.message == "The loop's thread isn't running")
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue }.count == 1)
     }
 
     @Test func aTriggeredRunStartsItsThreadOnAWorktree() async throws {

@@ -52,14 +52,6 @@ enum ReviewAuthor {
     static let initial = "Y"
 }
 
-/// "just now", "12m ago", then the clock time: when a comment was written.
-func reviewCommentAge(_ date: Date, now: Date = Date()) -> String {
-    let seconds = now.timeIntervalSince(date)
-    if seconds < 60 { return "just now" }
-    if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
-    return nativeClockText(date.timeIntervalSince1970 * 1000)
-}
-
 /// A line comment as a card: in the changes list with its file (MobileChanges, Edit and Delete
 /// under the text), under its line without (MobileDiff's "You line 33 · Not sent"; on iPad
 /// `showsActions` puts Delete · Edit at its edge, on the phone the card is tapped to edit).

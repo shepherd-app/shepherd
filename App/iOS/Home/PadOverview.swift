@@ -65,7 +65,7 @@ struct PadOverview: View {
                 }
                 .refreshable {
                     hosts.retryAll()
-                    await feed.refresh()
+                    await feed.refresh(rereadQuiet: true)
                 }
             }
         }
@@ -257,14 +257,5 @@ private struct OverviewColumns: View {
             .frame(maxWidth: .infinity, minHeight: SH.Height.touch, alignment: .leading)
             .padding(.horizontal, SH.Space.l)
             .shCard(radius: SHListMetrics.cardRadius)
-    }
-}
-
-/// A running thread's glyph (iPadOverview, iPadHosts): a dot, the branch while its
-/// subagents work, or its state's dot while it waits on you.
-enum RunningGlyph {
-    static func of(_ row: FleetThreadRow) -> SHListRow.Leading {
-        guard row.status == .working else { return .state(AgentState(row.status)) }
-        return row.subagents > 0 ? .symbol(SHGlyph.gitBranch.symbolName, .running) : .glyph(.running)
     }
 }

@@ -159,6 +159,11 @@ final class ReviewSession: Identifiable {
         removedCount = files.reduce(0) { $0 + $1.removedCount }
     }
 
+    /// The engine's list by file id, for what the diff's files don't carry.
+    var listedFiles: [String: ChangesFile] {
+        Dictionary((list?.files ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// Whether Revert File may be offered: only a diff of the working tree against HEAD shows everything a
     /// revert would discard. The files on screen can be another scope's until a load lands, so they count too.
     var canRevertFiles: Bool {
@@ -282,14 +287,6 @@ extension ChangesScope {
         case .pullRequest: .pullRequest
         }
     }
-}
-
-/// "just now", "12m ago", then the clock time: when a comment was written.
-func reviewCommentAge(_ date: Date, now: Date = Date()) -> String {
-    let seconds = now.timeIntervalSince(date)
-    if seconds < 60 { return "just now" }
-    if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
-    return nativeClockText(date.timeIntervalSince1970 * 1000)
 }
 
 /// A file's syntax colors by line id. Hunks are highlighted one at a time (each is a fragment of
@@ -481,10 +478,11 @@ final class ReviewPaneModel {
         splitWidths = splitWidths.filter { live.contains($0.key) }
     }
 
-    /// A legacy review's Local | PR control.
-    var pullRequestMode: Bool {
-        get { session.isPRMode }
-        set { actions.setPullRequest(newValue) }
+    var canRevert: Bool { actions.revert != nil && session.canRevertFiles }
+
+    /// Revert File: asks first, unless its "Don't ask again" was taken.
+    func requestRevert(_ file: DiffFile) {
+        if AppSettings.shared.skipped(.revertFile) != nil { actions.revert?(file, cwd) } else { reverting = file }
     }
 
     func isFolded(_ fileID: String) -> Bool {
@@ -686,14 +684,9 @@ final class ReviewPaneModel {
         keyFocusRequest = byKey ? session.focusRequest : nil
     }
 
-    /// The compact pane's row: that file's diff is the one on show. A file already viewed stays viewed.
+    /// The compact pane's row, or a click on a file's header: that file is current, and its diff is the one on show. A file
+    /// already viewed stays viewed.
     func show(_ fileID: String) {
-        movedByKey = false
-        currentFile = fileID
-    }
-
-    /// A click on a file's header makes it current.
-    func point(at fileID: String) {
         movedByKey = false
         currentFile = fileID
     }

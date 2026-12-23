@@ -70,10 +70,6 @@ public struct SHSubagentTrayMetrics: Sendable {
         nameWidth: 68, nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
         showsDiff: false, cardRadius: SHTouchQueueMetrics.cardRadius)
 
-    /// The state cells in the header.
-    public static let cellSize: CGFloat = 6
-    public static let cellRadius: CGFloat = 2
-    public static let cellSpacing: CGFloat = 2
     /// A finished row's chevron.
     public static let chevron: CGFloat = 10
     /// "Show N more" starts under the names.

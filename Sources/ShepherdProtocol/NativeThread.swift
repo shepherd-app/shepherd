@@ -676,7 +676,6 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     /// (false) on pi's own snapshots and from older hosts.
     public var preview: Bool?
 
-    public var isRPC: Bool { runtime == "rpc" }
     public var isPreview: Bool { preview == true }
 
     public init(

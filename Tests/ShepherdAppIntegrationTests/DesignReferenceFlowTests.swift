@@ -590,18 +590,25 @@ struct DesignReferenceFlowTests {
         #expect(server.state.agents.first { $0.id == agent.id }?.designGrants.count == 1)
     }
 
-    /// Copy reference: the piece pinned, its string on the pasteboard (the test's own), a toast.
-    @Test func copyingAReferencePutsItsStringOnThePasteboard() async throws {
-        let w = try await workspace()
-        defer { w.app.stop() }
+    /// Copy Reference on the picked button: the string it put on the pasteboard (the test's own).
+    private func copyButtonReference(_ w: Workspace) async throws -> String {
         var copied: [String] = []
         w.vm.copyToPasteboard = { copied.append($0) }
         let screen = w.vm.designScreen(w.design.id)
         await screen.refresh()
         screen.setSelection([.init(board: try DesignPath.validate("Hero.dc.html"), element: try buttonPick())])
         screen.copySelectionReference(designName: w.design.name)
+        try await eventuallyOnMain("the copy") { !copied.isEmpty }
+        return try #require(copied.first)
+    }
+
+    /// Copy reference: the piece pinned, its string on the pasteboard (the test's own), a toast.
+    @Test func copyingAReferencePutsItsStringOnThePasteboard() async throws {
+        let w = try await workspace()
+        defer { w.app.stop() }
+        let copied = try await copyButtonReference(w)
         try await eventuallyOnMain("the toast") { w.vm.referenceToast != nil }
-        let reference = try #require(copied.first.flatMap { DesignReference(string: $0) })
+        let reference = try #require(DesignReference(string: copied))
         #expect(reference.element == Self.button && reference.revision != nil, "pinned when copied")
         #expect(w.vm.referenceToast?.kind == .copied && w.vm.referenceToast?.piece == "button “Pay now”")
     }
@@ -725,14 +732,7 @@ struct DesignReferenceFlowTests {
     @Test func aCopiedReferencePastedIntoAThreadGoesAsItsChip() async throws {
         let w = try await workspace()
         defer { w.app.stop() }
-        var copied: [String] = []
-        w.vm.copyToPasteboard = { copied.append($0) }
-        let screen = w.vm.designScreen(w.design.id)
-        await screen.refresh()
-        screen.setSelection([.init(board: try DesignPath.validate("Hero.dc.html"), element: try buttonPick())])
-        screen.copySelectionReference(designName: w.design.name)
-        try await eventuallyOnMain("the copy") { !copied.isEmpty }
-        let string = try #require(copied.first)
+        let string = try await copyButtonReference(w)
 
         let id = w.thread.agent.id
         let store = w.vm.threadStores.store(for: id)

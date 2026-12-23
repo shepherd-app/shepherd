@@ -184,7 +184,7 @@ enum LoopCycles {
             let step = cycle.steps[i]
             finish(i, .failed, failure: reason)
             if stop, let agent = step.agentID { effects.append(.stopThread(agent)) }
-            effects.append(.notify(.guardrail, title: title, body: "\(Self.label(step.step)) needs you: \(reason)."))
+            effects.append(.notify(.guardrail, title: title, body: "\(LoopWords.title(step.step)) needs you: \(reason)."))
         }
 
         mutating func end(_ phase: LoopCycle.Phase) {
@@ -194,17 +194,6 @@ enum LoopCycles {
 
         mutating func startStep(_ step: LoopStep, suggestionID: String? = nil) {
             effects.append(.startStep(step, suggestionID: suggestionID))
-        }
-
-        static func label(_ step: LoopStep) -> String {
-            switch step {
-            case .suggest: "Suggest"
-            case .solutions: "Solutions"
-            case .pick: "Pick"
-            case .build: "Build"
-            case .reflect: "Reflect"
-            case .run: "Run"
-            }
         }
 
         mutating func apply(_ event: Event) throws(Refusal) {
@@ -418,7 +407,7 @@ enum LoopCycles {
             case .retry(let step):
                 guard let i = cycle.steps.lastIndex(where: { $0.step == step }),
                       [.failed, .stopped, .interrupted].contains(cycle.steps[i].state) else {
-                    throw Refusal("nothing_to_retry", "Cycle \(cycle.number) has no \(Self.label(step)) step to retry.")
+                    throw Refusal("nothing_to_retry", "Cycle \(cycle.number) has no \(LoopWords.title(step)) step to retry.")
                 }
                 let suggestionID = cycle.steps[i].suggestionID
                 guard !cycle.steps.contains(where: { $0.step == step && $0.suggestionID == suggestionID && Self.isLive($0) }) else {

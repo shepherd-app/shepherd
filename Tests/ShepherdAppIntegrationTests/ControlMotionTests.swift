@@ -253,7 +253,7 @@ struct ControlMotionTests {
         let strip = CGRect(x: 0, y: size.height / 2, width: size.width, height: 1)
 
         let toTwo = await MotionProbe.record(window, region: strip, timeout: 1) { vm.selectAgent(two) }
-        #expect(vm.isReviewPaneShowing)
+        #expect(vm.rightPaneContent == .review)
         #expect(!toTwo.settled.matches(toTwo.before), "agent two's toolbar showed")
         #expect(toTwo.inBetween.isEmpty, "switching never animates the toolbar")
         let toOne = await MotionProbe.record(window, region: strip, timeout: 1) { vm.selectAgent(one) }
@@ -265,7 +265,7 @@ struct ControlMotionTests {
         vm.selectAgent(one)
 
         let opening = await MotionProbe.record(window, region: strip) { vm.openUserReview() }
-        #expect(vm.isReviewPaneShowing)
+        #expect(vm.rightPaneContent == .review)
         #expect(!opening.inBetween.isEmpty, "the review toggle lights up as a fade")
     }
 

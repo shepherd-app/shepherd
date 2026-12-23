@@ -87,17 +87,6 @@ public enum SkillsPresentation {
         return (SkillsText.shortCommit(update.commit), [update.committedAt.map(date), files].compactMap { $0 }.joined(separator: " · "))
     }
 
-    /// The In every prompt card's note: "6 automatic skills. Full files load only when used."
-    public static func automaticCount(_ skills: [InstalledSkill]) -> String {
-        automaticCount(skills.filter { $0.isOn && $0.invocation == .automatic }.count)
-    }
-
-    /// The same for a count of automatic skills the agent loads.
-    public static func automaticCount(_ count: Int) -> String {
-        guard count > 0 else { return "No automatic skills. Only /skill loads one." }
-        return "\(count) automatic \(count == 1 ? "skill" : "skills"). Full files load only when used."
-    }
-
     // MARK: pi's own skills
 
     /// A read-only group's title.
@@ -105,14 +94,6 @@ public enum SkillsPresentation {
         switch kind {
         case .setup: "External skills"
         case .packages: "Packages"
-        }
-    }
-
-    /// Why a group is read-only, for its tooltip.
-    public static func groupNote(_ kind: PiSkillGroup.Kind) -> String {
-        switch kind {
-        case .setup: "External skills are read-only here."
-        case .packages: "Installed and updated with their packages."
         }
     }
 

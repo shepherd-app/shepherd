@@ -30,12 +30,12 @@ public enum DesignSystemPresentation {
 
     /// A type style's size and weight: "26/700", "14".
     public static func detail(_ style: DesignSystemTokens.TypeStyle) -> String {
-        number(style.size) + (style.weight.map { "/\($0)" } ?? "")
+        DesignTokenCheck.number(style.size) + (style.weight.map { "/\($0)" } ?? "")
     }
 
     /// A step's value: "16px · tokens.css:20".
     public static func detail(_ step: DesignSystemTokens.Length) -> String {
-        number(step.px) + "px" + (step.source.map { " · " + $0.label } ?? "")
+        DesignTokenCheck.number(step.px) + "px" + (step.source.map { " · " + $0.label } ?? "")
     }
 
     // MARK: Colors
@@ -144,9 +144,5 @@ public enum DesignSystemPresentation {
 
     private static func count(_ n: Int, _ noun: String) -> String {
         "\(n) \(noun)\(n == 1 ? "" : "s")"
-    }
-
-    private static func number(_ value: Double) -> String {
-        Int(exactly: value).map(String.init) ?? String(value)
     }
 }

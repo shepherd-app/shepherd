@@ -114,6 +114,10 @@ extension FixtureCatalog {
                 await FixtureWindows.wait("the next board to draw", seconds: 20) { model.live?.path == DesignsFixtures.trend && model.live?.booted == true }
                 print("FIXTURE CHECK ok: the next board drew")
             }),
+            FixtureScreen(name: "design-board-left", hosts: quiet,
+                          routes: [.designs(.design(checkout)), .designs(.board(checkout, path: phone))], prepare: { app in
+                await DesignsFixtures.leftBoard(app)
+            }),
             FixtureScreen(name: "design-comment", hosts: updating,
                           routes: [.designs(.design(checkout)), .designs(.board(checkout, path: phone))], prepare: { app in
                 guard let model = await DesignsFixtures.board() else { return }
@@ -129,6 +133,11 @@ extension FixtureCatalog {
                     FixtureCheck.fail("Comment tap did not pick Checkout started on the phone board")
                 }
                 print("FIXTURE CHECK ok: picked \(pick.tag)")
+            }),
+            // A comment and a reply half written, across iPhone Duo's poses (run posed). The second screen's part runs everywhere.
+            FixtureScreen(name: "duo-keep-design-comment", hosts: unreachable,
+                          routes: [.designs(.design(checkout)), .designs(.board(checkout, path: phone))], prepare: { app in
+                await DesignsFixtures.keptAcrossPoses(app)
             }),
             // The host keeps the comment but can't hand it to the agent: the editor closes and says so.
             FixtureScreen(name: "design-comment-undelivered", hosts: unreachable,
@@ -383,18 +392,8 @@ enum DesignsFixtures {
     /// Two comments on the phone board, pinned on its first step and its Steps list.
     static func comments(now: Double) -> DesignComments {
         let source = String(decoding: Boards.phone, as: UTF8.self)
-        func anchor(_ marker: String) -> (tid: Int, path: [Int]) {
-            guard let template = DesignTemplate(board: source) else { FixtureCheck.fail("Invalid phone board template") }
-            let bytes = Array(source.utf8)
-            let element = template.elements.first { element in
-                guard let range = element.tagRange else { return false }
-                return String(decoding: bytes[range], as: UTF8.self).contains(marker)
-            }
-            guard let element else { FixtureCheck.fail("Missing required phone element: \(marker)") }
-            return (element.tid, element.path)
-        }
-        let cart = anchor(#"data-el="Cart viewed""#)
-        let steps = anchor(#"data-el="Steps list""#)
+        let cart = DesignPadFixtures.element("Cart viewed", in: source)
+        let steps = DesignPadFixtures.element("Steps list", in: source)
         return DesignComments(revision: 2, comments: [
             DesignComment(id: cartComment, number: 1, board: phone, tid: cart.tid, path: cart.path, label: "100.0%", target: "Cart viewed",
                           rect: DesignCommentRect(x: 300, y: 262, w: 58, h: 18), text: "Round the bar ends.",
@@ -450,6 +449,80 @@ enum DesignsFixtures {
         await FixtureWindows.wait("design listing", seconds: 10) { !designs.model.tiles.isEmpty }
     }
 
+    @MainActor static func keptAcrossPoses(_ app: MobileApp) async {
+        guard let model = await board() else { return }
+        await model.pickForComment(at: CGPoint(x: 120, y: 330))
+        let words = "Label the drop-off between each step"
+        model.draftText = words
+        guard let tid = model.draft?.tid else { FixtureCheck.fail("Nothing picked to comment on") }
+
+        // What another screen of the same route holds is this one's, and a send from either clears both.
+        let other = DesignBoardModel(ref: model.ref, designs: model.designs, window: app.navigator.boardWindow, initial: DesignsFixtures.phone)
+        await other.load()
+        FixtureCheck.check(other.draft?.tid == tid && other.draftText == words && other.commenting,
+                           "a board screen built again has the comment being written")
+        other.close()
+
+        @MainActor func again() async -> DesignBoardModel {
+            await FixtureWindows.wait("the board screen again", seconds: 10) { DesignBoardModel.onScreen?.current != nil }
+            guard let model = DesignBoardModel.onScreen else { FixtureCheck.fail("No board screen") }
+            return model
+        }
+        await PoseDraftFixtures.shutAndOpen(app) { when in
+            let now = await again()
+            FixtureCheck.check(now.current == DesignsFixtures.phone && now.draft?.tid == tid && now.draftText == words,
+                               "\(when), the comment being written stays")
+        }
+        await again().sendDraft()
+        FixtureCheck.check(other.draft == nil && other.draftText.isEmpty, "a sent comment is gone from every screen of the board")
+
+        let sent = await again()
+        guard sent.selected != nil else { FixtureCheck.fail("The sent comment's card is not up") }
+        // The fixture host doesn't list the comment it was just sent, so the reply is written on one it does.
+        sent.selected = stepsComment
+        sent.replyText = "And the totals"
+        await PoseDraftFixtures.shutAndOpen(app) { when in
+            let now = await again()
+            FixtureCheck.check(now.selected == stepsComment && now.replyText == "And the totals", "\(when), the reply stays")
+        }
+        await again().step(-1)
+        await PoseDraftFixtures.shutAndOpen(app) { when in
+            let now = await again()
+            FixtureCheck.check(now.current == DesignsFixtures.trend, "\(when), the board swiped to stays")
+        }
+    }
+
+    /// Another board swiped to and an element picked there: covered it all stays, left it goes, and the board asked for opens.
+    @MainActor static func leftBoard(_ app: MobileApp) async {
+        guard let model = await board() else { return }
+        let navigator = app.navigator
+        @MainActor func back() {
+            if navigator.layout == .phone { navigator[path: navigator.tab].removeLast() } else { navigator.padPath.removeLast() }
+        }
+        @MainActor func gone() async {
+            await FixtureWindows.wait("the board screen to go", seconds: 10) { DesignBoardModel.onScreen == nil }
+            // Past the wait for a screen built in its place.
+            try? await Task.sleep(for: .seconds(1))
+        }
+        model.step(-1)
+        await FixtureWindows.wait("the next board to draw", seconds: 20) { model.live?.path == trend && model.live?.booted == true }
+        await model.pickForComment(at: CGPoint(x: 120, y: 104))
+        guard let tid = model.draft?.tid else { FixtureCheck.fail("Nothing picked on the next board") }
+
+        navigator.open(.designs(.design(model.ref)))
+        await gone()
+        back()
+        guard let uncovered = await board() else { return }
+        FixtureCheck.check(uncovered.current == trend && uncovered.draft?.tid == tid, "a board that was covered keeps its pick")
+
+        back()
+        await gone()
+        navigator.open(.designs(.board(model.ref, path: phone.rawValue)))
+        guard let reopened = await board() else { return }
+        FixtureCheck.check(reopened.current == phone && reopened.draft == nil && reopened.draftText.isEmpty && !reopened.commenting,
+                           "a board left and opened again shows itself, with nothing picked")
+    }
+
     @MainActor static func synced(_ app: MobileApp, _ ref: HostDesignRef) async {
         let designs = MobileDesigns.of(app.hosts)
         await FixtureWindows.wait("design index \(ref)", seconds: 10) { designs.indexes[ref] != nil }
@@ -493,32 +566,8 @@ enum DesignsFixtures {
 /// own light system (acme), and a settings page in Shepherd Design.
 private enum Boards {
     static func board(_ title: String, width: Int, height: Int, style: String, body: String) -> Data {
-        Data("""
-        <!doctype html>
-        <html lang="en">
-        <head>
-        <meta charset="utf-8">
-        <title>\(title)</title>
-        <script src="./support.js"></script>
-        </head>
-        <body>
-        <x-dc>
-        <helmet>
-        <style>
-        body{margin:0;font-family:-apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-        \(style)
-        </style>
-        </helmet>
-        \(body)
-        </x-dc>
-        <script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":\(width),"height":\(height)}}'>
-        class Component extends DCLogic {
-          renderVals() { return {}; }
-        }
-        </script>
-        </body>
-        </html>
-        """.utf8)
+        Data(DesignPadBoards.file(title: title, width: width, height: height, body: body,
+                                  style: "body{margin:0;font-family:-apple-system,system-ui,sans-serif;-webkit-font-smoothing:antialiased}\n\(style)").utf8)
     }
 
     static let acme = """

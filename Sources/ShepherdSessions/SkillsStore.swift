@@ -518,11 +518,6 @@ public final class SkillsStore: @unchecked Sendable {
         }
     }
 
-    /// The folder of a skill here, on or off.
-    func syncedFolder(_ name: String) -> URL? {
-        lock.withLock { locate(name)?.folder }
-    }
-
     func syncedAutoUpdate() throws -> Bool {
         try lock.withLock { try loadRecords().autoUpdate }
     }
@@ -963,31 +958,12 @@ public final class SkillsStore: @unchecked Sendable {
             }
             entries.append(SkillFileEntry(name: name, isDirectory: true, fileCount: count))
         }
-        return sorted(entries)
+        return SkillsText.sorted(entries)
     }
 
     /// The same for a folder in a repository.
     static func entries(_ files: [SkillsGit.Entry], under path: String) -> [SkillFileEntry] {
-        var top: [String: SkillFileEntry] = [:]
-        for file in files {
-            let relative = path.isEmpty ? file.path : String(file.path.dropFirst(path.count + 1))
-            let parts = relative.split(separator: "/", maxSplits: 1).map(String.init)
-            guard let first = parts.first, !first.hasPrefix(".") else { continue }
-            if parts.count == 1 {
-                top[first] = SkillFileEntry(name: first)
-            } else {
-                top[first, default: SkillFileEntry(name: first, isDirectory: true, fileCount: 0)].fileCount += 1
-            }
-        }
-        return sorted(Array(top.values))
-    }
-
-    private static func sorted(_ entries: [SkillFileEntry]) -> [SkillFileEntry] {
-        entries.sorted { a, b in
-            if (a.name == "SKILL.md") != (b.name == "SKILL.md") { return a.name == "SKILL.md" }
-            if a.isDirectory != b.isDirectory { return !a.isDirectory }
-            return a.name.localizedStandardCompare(b.name) == .orderedAscending
-        }
+        SkillsText.entries(paths: files.map { path.isEmpty ? $0.path : String($0.path.dropFirst(path.count + 1)) })
     }
 
     static func skillText(in folder: URL) -> String {

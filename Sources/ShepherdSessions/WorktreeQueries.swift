@@ -397,7 +397,10 @@ extension SessionServer {
             defer { storageQueries?.branchOperations[span] = nil; changes.endWrite(span); onThreadFocused?(agentID) }
             // Read here: a detached task carries no task-local value.
             let limit = BranchGit.deviceUpdateTimeout
-            let outcome = try await Task.detached { try BranchGit.update(cwd: cwd, base: base, rebase: rebase, timeout: limit) }.value
+            // The device's dialog says the base is fetched first, and it shows nothing but a failure.
+            let outcome = try await Task.detached {
+                try BranchGit.update(cwd: cwd, base: base, rebase: rebase, timeout: limit, requiresFetch: true)
+            }.value
             if case .conflict(let stopped) = outcome { return .branchUpdate(conflict(stopped)) }
             return .branchUpdate(nil)
         case .branchAbort:

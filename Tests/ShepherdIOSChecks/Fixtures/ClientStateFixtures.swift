@@ -43,12 +43,14 @@ enum ClientStateChecks {
               && MobileRoute.thread(ref).diagnosticScreen == "thread",
               "diagnostic screen labels discard paths, queries and thread identifiers")
         sceneOwnershipAndForget(app)
+        lookingBelongsToItsWindow(app)
         windowsInFront()
         reviewBelongsToItsWindow()
         await selectedHostSummaries(app)
         await sentImagesKeepTheNextAttachment()
         await commitAndQueueOwnership()
         await creation(app)
+        await heldStartAcrossBackground(app)
         await review(app)
         await reviewColors(app)
         await reviewCancellation(app)
@@ -419,18 +421,19 @@ enum ClientStateChecks {
         guard let gone = app.hosts.hosts.first(where: { !$0.state.automations.isEmpty }),
               let automation = gone.state.automations.first else { check(false, "automation fixture has a host"); return }
         let key = AutomationKey(host: gone.id, automation: automation.id)
-        store.chosen = key
-        store.confirming = .init(key: key, kind: .stop)
+        let window = app.navigator.loopWindow
+        window.chosen = key
+        window.confirming = .init(key: key, kind: .stop)
         let task = Task { await store.refreshRuns() }
         await FixtureWindows.wait(seconds: 5) { gate.isWaiting }
         guard gate.isWaiting else { check(false, "automation read reached gate"); return }
         AutomationsStore.forget(host: gone.id, in: app.hosts)
         gate.finish(.success([]))
         await task.value
-        AutomationsStore.choose(key)
-        store.chosen = key
-        store.confirming = .init(key: key, kind: .stop)
-        check(store.chosen == nil && store.confirming == nil && store.details.keys.allSatisfy { $0.host != gone.id },
+        window.forget(host: gone.id)
+        window.chosen = key
+        window.confirming = .init(key: key, kind: .stop)
+        check(window.chosen == nil && window.confirming == nil && store.details.keys.allSatisfy { $0.host != gone.id },
               "forgotten automation replies and selection cannot recreate host state")
         check(store.model.rows.allSatisfy { $0.key.host != gone.id } && !store.model.rows.isEmpty,
               "forget removes only one host's automations")
@@ -466,6 +469,36 @@ enum ClientStateChecks {
               "forget keeps other hosts' drafts and reviews")
         ComposerStates.shared.forget(host: kept.host)
         ReviewStores.shared.forget(host: kept.host)
+    }
+
+    /// Two windows over one set of hosts choose, open and ask on their own.
+    static func lookingBelongsToItsWindow(_ app: MobileApp) {
+        let a = MobileNavigator(), b = MobileNavigator()
+        let store = ForgeStore(hosts: app.hosts)
+        let item = ForgeItemKey(host: FixtureData.studio, ref: ForgeItemRef(kind: .pullRequest, repo: "acme/payments", number: 31))
+        let loop = AutomationKey(host: FixtureData.studio, automation: AutomationID(rawValue: "acme-loop"))
+        let board = DesignBoardKey(ref: DesignsFixtures.ref(DesignsFixtures.checkout), route: DesignsFixtures.phone)
+        a.forgeWindow.choose(item, in: store)
+        a.forgeWindow.sheet = ForgeSheet(key: item, kind: .merge)
+        a.forgeWindow.mergeDraft.deleteBranch = false
+        b.forgeWindow.sheet = ForgeSheet(key: item, kind: .merge)
+        check(b.forgeWindow.mergeDraft == ForgeMergeDraft(), "merge choices are made in one window only")
+        b.forgeWindow.sheet = nil
+        check(a.forgeWindow.mergeDraft.deleteBranch == false, "closing another window's sheet keeps this one's choices")
+        a.forgeWindow.padFile = "ledger/outbox.go"
+        a.loopWindow.chosen = loop
+        a.loopWindow.confirming = .init(key: loop, kind: .stop)
+        let work = a.boardWindow.work(board)
+        work.board = DesignsFixtures.trend
+        work.text = "Label the drop-off"
+        check(b.forgeWindow.chosen == nil && b.forgeWindow.sheet == nil && b.forgeWindow.padFile == nil,
+              "an item, its sheet and its file open in one window only")
+        check(b.loopWindow.chosen == nil && b.loopWindow.confirming == nil, "a loop is chosen and asked about in one window only")
+        check(a.boardWindow.work(board) === work && b.boardWindow.work(board).board == nil && b.boardWindow.work(board).text.isEmpty,
+              "a board is swiped to and commented on in one window only")
+        a.forget(host: FixtureData.studio)
+        check(a.forgeWindow.chosen == nil && a.forgeWindow.sheet == nil && a.forgeWindow.padFile == nil
+              && a.loopWindow.chosen == nil && a.loopWindow.confirming == nil && a.boardWindow.work(board) !== work, "forget clears what the window was looking at")
     }
 
     static func navigation() {
@@ -518,6 +551,12 @@ enum ClientStateChecks {
         check(nav.padPath == [.settings(.root)], "the empty Settings stack is Settings, not Home")
         nav.adopt(.phone)
         check(nav.tab == .settings && nav.settingsPath.isEmpty, "Settings root round trips")
+        nav.adopt(.pad)
+        nav.settingsSelection.page = .instructions
+        nav.listDrawn(.settings(.root), beside: true)
+        nav.adopt(.phone)
+        check(nav.settingsPath == [.settings(.instructions)], "a page chosen beside the Settings list stays as the window narrows")
+        nav.settingsPath = []
         nav.tab = .home
         nav.homePath = [.home(.needsYou)]
         nav.adopt(.pad)
@@ -737,6 +776,59 @@ enum ClientStateChecks {
         restored.restore(MobileNavigator.Restoration(pad: false, tab: .home, homePath: [.home(.more), .thread(a)], settingsPath: [],
                                                      padSelection: nil, padPath: []), hosts: [a.host])
         check(restored.homePath == [.thread(a)], "a saved More on Home's stack is dropped")
+    }
+
+    /// The phone locks while a new thread's start is held: the answer is lost, and the host's state after it is back decides.
+    static func heldStartAcrossBackground(_ app: MobileApp) async {
+        let route = MobileRoute.newThread(.compose(host: nil))
+        let original = FixtureData.ref(FixtureData.preview)
+        guard app.hosts.host(original.host)?.supports(RemoteProtocol.createAgentIDCapability) == true,
+              let fixture = FixtureHost.running(original.host) else { check(false, "held start fixture prepared"); return }
+        await FixtureWindows.wait(seconds: 5) { app.hosts.host(original.host)?.phase == .connected }
+        for started in [true, false] {
+            let nav = MobileNavigator()
+            nav.open(.thread(original))
+            nav.present(route)
+            let gate = ClientStateGate<AgentID>()
+            var chosen: AgentID?
+            let model = NewThreadModel(hosts: app.hosts, threads: app.threads, navigator: nav, preferredHost: original.host,
+                                       context: original, create: { _, _, _, id in
+                chosen = id
+                return try await gate.wait()
+            })
+            model.begin()
+            model.setWorktree(false)
+            model.prompt = "Start across a lock"
+            await FixtureWindows.wait(seconds: 5) { model.blocker == nil }
+            let starting = model.start()
+            await FixtureWindows.wait(seconds: 5) { gate.isWaiting }
+            guard gate.isWaiting, let chosen, let spaceID = model.spaceID else { check(false, "held start reached the gate"); return }
+            app.hosts.setForeground(false)
+            gate.finish(.failure(RemoteHostClientError.disconnected))
+            try? await Task.sleep(for: .milliseconds(500))
+            check(model.starting && model.errorText == nil, "a start whose answer is lost in the background is not yet a failure")
+            if started {
+                var state = fixture.data.state
+                let tabID = TabID(rawValue: "tab-held")
+                let pane = LeafPane(sessionID: SessionID(), cwd: "/tmp", agentID: chosen)
+                state.tabs.append(ShepherdCore.Tab(id: tabID, spaceID: spaceID, order: 99, layout: .leaf(pane)))
+                state.agents.append(Agent(id: chosen, name: "Held start", spaceID: spaceID, tabID: tabID, paneID: pane.id, nameIsFinal: true))
+                fixture.serveState(state)
+            }
+            app.hosts.setForeground(true)
+            await starting?.value
+            if started {
+                check(model.errorText == nil && !model.starting && nav.presented == nil && nav.selectedThread?.agent == chosen,
+                      "a thread the host started opens with no error")
+            } else {
+                check(model.errorText != nil && !model.starting && model.prompt == "Start across a lock" && nav.selectedThread == original,
+                      "a thread the host never started keeps the draft and says why")
+            }
+            fixture.serveState(nil)
+            app.hosts.retry(original.host)
+            // The next round, and the checks after this one, use this host.
+            await FixtureWindows.wait("the held start's host to be back", seconds: 5) { app.hosts.host(original.host)?.phase == .connected }
+        }
     }
 
     static func creation(_ app: MobileApp) async {

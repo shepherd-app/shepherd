@@ -170,29 +170,7 @@ extension ShepherdViewModel {
         rebuildSurfaces()
     }
 
-    // MARK: Agent config
-
-    /// Pure construction kept separate from process startup so the shortcut's
-    /// shared-checkout contract can be regression-tested without spawning pi.
-    static func quickAgentConfig(
-        for space: Space,
-        defaults: AgentDefaults = .piDefaults
-    ) -> NewAgentConfig {
-        NewAgentConfig(
-            spaceID: space.id,
-            workingDirectory: space.path,
-            model: defaults.model,
-            thinking: defaults.thinking,
-            initialPrompt: nil
-        )
-    }
-
     // MARK: New agent
-
-    func sessionCaption() async -> String {
-        let count = state.tabs.flatMap(\.layout.leaves).filter { $0.sessionID != nil }.count
-        return "\(count) session\(count == 1 ? "" : "s") running"
-    }
 
     /// Create and spawn an agent. `selectAfter: false` (remote requests)
     /// leaves the host GUI's selection and window focus alone — an agent

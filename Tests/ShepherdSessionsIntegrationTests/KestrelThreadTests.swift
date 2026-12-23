@@ -631,16 +631,8 @@ struct KestrelHost {
         let project = directory.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         let node = try #require(StagedPiEngine.found).node
-        let provider = Process()
-        provider.executableURL = node
-        provider.arguments = [StagedPiEngine.repository.appendingPathComponent("Tests/Extensions/engine-provider.mjs").path]
-        provider.currentDirectoryURL = project
-        let input = Pipe(), output = Pipe()
-        provider.standardInput = input
-        provider.standardOutput = output
-        try provider.run()
-        let first = try #require(String(data: output.fileHandleForReading.availableData, encoding: .utf8)?.split(separator: "\n").first)
-        let port = try #require((try JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any])?["port"] as? Int)
+        let scripted = try await ScriptedProvider.start(node: node, repository: StagedPiEngine.repository, directory: project)
+        let (provider, input, port) = (scripted.process, scripted.input, scripted.port)
 
         var command = [try #require(binary, "shepherd-kestrel-engine was not built beside the tests").path]
         if let listedModels {

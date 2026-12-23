@@ -89,6 +89,19 @@ extension RPCThreadState {
         var context: String?
         /// The page elements a direct send carries, for its row if it goes back to the queue.
         var elements: [BrowserElement] = []
+
+        /// The dispatch as the one queued message it goes back to: its id stays the operation pi's history names.
+        var queueItem: QueueItem {
+            if items.count == 1 { return items[0] }
+            var words = text
+            if let context, words.hasPrefix(context) { words.removeFirst(context.count) }
+            let entry = NativeQueuedMessage(id: id, text: words,
+                                            images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
+                                            sentAt: sentAt, elements: elements)
+            // It was a prompt of its own, so it stays one.
+            return QueueItem(entry: entry, images: images, goesAlone: true, context: context,
+                             designPayloads: designPayloads, fleetResultID: fleetResultID)
+        }
     }
 
     var effectiveMode: NativeQueueMode { modeOverride ?? defaultQueueMode }
@@ -122,7 +135,7 @@ extension RPCThreadState {
     /// A goal yields to host input, not to an empty queue or a paused one, which cannot go. Keep that intent until
     /// the last queued or pending row lands, including commands that never start a user message.
     func yieldGoalToQueue() {
-        guard goal?.isActive == true, !stopRequested, !paused else { return }
+        guard goal?.isActive == true, !stopRequested, !paused || goalYieldsToMove else { return }
         let generation = generation
         goalYieldGeneration = generation
         session.request(.prompt(message: "/shepherd-goal {\"action\":\"yield\"}", streamingBehavior: .steer),
@@ -136,10 +149,29 @@ extension RPCThreadState {
         }
     }
 
+    /// A move to another harness waits for the run to end, which a goal would go on putting off: the goal lets it end, and
+    /// goes on after the move (`resumeCarriedGoal`).
+    func yieldGoalToMove() {
+        goalYieldsToMove = true
+        yieldGoalToQueue()
+    }
+
+    /// The move was called off: the goal goes on here, once what is queued has gone. A paused queue never goes.
+    func endGoalYieldToMove() {
+        guard goalYieldsToMove else { return }
+        goalYieldsToMove = false
+        if paused, goalYieldGeneration == generation, goal?.isActive == true, !stopRequested { unyieldGoal() }
+        else { unyieldGoalIfQueueEmpty() }
+    }
+
     private func unyieldGoalIfQueueEmpty() {
-        guard goalYieldGeneration == generation, goal?.isActive == true, !stopRequested, !paused,
+        guard goalYieldGeneration == generation, goal?.isActive == true, !goalYieldsToMove, !stopRequested, !paused,
               isServable, session.isAlive, items.isEmpty, dispatches.isEmpty, preparingPrompts.isEmpty,
               steersInFlight == 0, interrupting == nil, !interruptAbortPending, settleCapture == nil else { return }
+        unyieldGoal()
+    }
+
+    private func unyieldGoal() {
         goalYieldGeneration = nil
         session.send(.prompt(message: "/shepherd-goal {\"action\":\"unyield\"}", streamingBehavior: .steer))
     }
@@ -703,11 +735,12 @@ extension RPCThreadState {
         stopRequested = false
         let expectsMessage = !isExtensionCommand(prompt)
         let sentAt = preparedAt ?? Date().timeIntervalSince1970 * 1000
+        let dispatched = Dispatch(id: id, text: prompt, images: images, sentAt: sentAt,
+                                  parts: parts, items: batch, expectsMessage: expectsMessage,
+                                  designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery, fleetResultID: fleetResultID,
+                                  context: context, elements: elements)
         if expectsMessage, preparedAt == nil {
-            let item = QueueItem(entry: NativeQueuedMessage(id: id, text: prompt,
-                                images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) }, sentAt: sentAt),
-                                 images: images, designPayloads: designPayloads + batch.flatMap(\.designPayloads), fleetResultID: fleetResultID)
-            var candidate = checkpointForInput(item, pending: true)
+            var candidate = checkpointForInput(dispatched.queueItem, pending: true)
             candidate.items.removeAll { item in batch.contains { $0.entry.id == item.entry.id } }
             prepareRecovery(candidate, operation: id, expiresAt: expiresAt, authorization: authorization) { [weak self] saved in
                 guard let self else { return }
@@ -722,10 +755,7 @@ extension RPCThreadState {
             return
         }
         items.removeAll { item in batch.contains { $0.entry.id == item.entry.id } }
-        dispatches.append(Dispatch(id: id, text: prompt, images: images, sentAt: sentAt,
-                                   parts: parts, items: batch, expectsMessage: expectsMessage,
-                                   designPayloads: designPayloads + batch.flatMap(\.designPayloads), delivery: delivery, fleetResultID: fleetResultID,
-                                   context: context, elements: elements))
+        dispatches.append(dispatched)
         if expectsMessage {
             var row = NativeThreadMessage.pendingSend(operationID: id, text: text, images: images.count,
                                                       timestamp: Date().timeIntervalSince1970 * 1000)
@@ -1156,17 +1186,7 @@ extension RPCThreadState {
     func reclaimHeld(_ prompt: String) {
         var back: [QueueItem] = []
         if let dispatch = dispatches.first(where: { $0.expectsMessage && markedPrompt($0.text, id: $0.id) == prompt }) {
-            back = dispatch.items
-            if back.isEmpty {
-                var text = dispatch.text
-                if let context = dispatch.context, text.hasPrefix(context) { text.removeFirst(context.count) }
-                let entry = NativeQueuedMessage(id: dispatch.id, text: text,
-                                                images: dispatch.images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
-                                                sentAt: dispatch.sentAt, elements: dispatch.elements)
-                // It was a prompt of its own, so it stays one.
-                back = [QueueItem(entry: entry, images: dispatch.images, goesAlone: true, context: dispatch.context,
-                                  designPayloads: dispatch.designPayloads, fleetResultID: dispatch.fleetResultID)]
-            }
+            back = dispatch.items.isEmpty ? [dispatch.queueItem] : dispatch.items
             dropDispatch(dispatch.id)
             discardPreparedTurn?()
         } else if let index = items.firstIndex(where: { $0.entry.state == .steering && ($0.piText ?? $0.promptText) == prompt }) {
@@ -1349,10 +1369,7 @@ extension RPCThreadState {
     /// pi started a user message: it read it now, at this point in the run. It joins the thread
     /// here, carrying where it came from.
     func userMessageStarted(_ message: RPCMessage) {
-        let text = message.content.compactMap { block -> String? in
-            if case .text(let text) = block { return text }
-            return nil
-        }.joined()
+        let text = message.texts.joined()
         var origin: NativeMessageOrigin?
         var operationID: UUID?
         var kept: [UUID] = []

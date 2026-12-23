@@ -166,18 +166,19 @@ public final class TerminalSurfaceModel {
     /// AppKit acquired this surface as first responder (click, selection drag, or programmatic).
     public var onFocusAcquired: (() -> Void)?
     private var focusObservation: AnyCancellable?
+    /// What VoiceOver names the surface. Set before there is a view, it waits for the surface to be
+    /// ready (`confirmSurfaceReady`), so it only touches the view already found.
+    public var accessibilityLabel = "Terminal" {
+        didSet { cachedSurfaceView?.spokenName = accessibilityLabel }
+    }
     public var maximumDropBytes: Int?
     public var onFileDropError: ((String) -> Void)?
     public var onFileDrop: (([URL]) -> Void)?
     public var onInput: ((Data) -> Void)?
     public var onResize: ((_ cols: Int, _ rows: Int) -> Void)?
-    /// Fired when a NEW ghostty surface becomes ready after the first one.
-    /// The generation identifies that exact replacement so a stale async
-    /// replay cannot land in a newer surface.
-    public var onSurfaceReplaced: ((_ generation: UInt64) -> Void)?
-
     /// Snapshot-owning hosts stop streaming on nil and attach atomically when a
-    /// generation becomes ready. Unlike onSurfaceReplaced, includes the first view.
+    /// generation becomes ready, including the first view's. The generation identifies that exact
+    /// surface so a stale async replay cannot land in a newer one.
     public var onSurfaceAttachmentChanged: ((_ generation: UInt64?) -> Void)?
 
     let viewState: TerminalViewState
@@ -424,7 +425,7 @@ public final class TerminalSurfaceModel {
 
     public func feed(_ data: Data, completion: (@Sendable () -> Void)? = nil) {
         // Trust our SwiftUI-view generation rather than TerminalViewState's
-        // weak surface pointer. During split collapse, an old Ghostty view can
+        // weak surface pointer. During view replacement, an old Ghostty view can
         // detach after its replacement attached and incorrectly clear that
         // shared pointer even though the in-memory session owns a live surface.
         guard attachment.isReady else {
@@ -472,7 +473,10 @@ public final class TerminalSurfaceModel {
                 guard let self, self.attachment.isActive(id) else { return }
                 if self.session.readViewportText() != nil {
                     self.observeSelection()
-                    if let view = self.surfaceView { TerminalSurfaceDrop.install(on: view, model: self) }
+                    if let view = self.surfaceView {
+                        TerminalSurfaceDrop.install(on: view, model: self)
+                        view.spokenName = self.accessibilityLabel
+                    }
                     self.handleSurfaceReadiness(self.attachment.becameReady(id))
                 } else if remainingAttempts > 1 {
                     self.confirmSurfaceReady(id, remainingAttempts: remainingAttempts - 1)
@@ -561,8 +565,6 @@ public final class TerminalSurfaceModel {
         case .replacement(let generation):
             if let onSurfaceAttachmentChanged {
                 onSurfaceAttachmentChanged(generation)
-            } else if let onSurfaceReplaced {
-                onSurfaceReplaced(generation)
             } else if attachment.finishReplacement(generation: generation) {
                 flushPendingOutput()
             }

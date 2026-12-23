@@ -339,7 +339,7 @@ public enum DesignExtraction {
             throw Failure("\(piece) is not beside or below \(board)")
         }
         var attributes = ["name=\"\(name)\""]
-        attributes.append("hint-size=\"\(number(size.width))px,\(number(size.height))px\"")
+        attributes.append("hint-size=\"\(DesignTokenCheck.number(size.width))px,\(DesignTokenCheck.number(size.height))px\"")
         for replacement in replacements {
             attributes.append("\(attributeName(replacement.name))=\"\(isHole(replacement.text) ? replacement.text.trimmingCharacters(in: .whitespaces) : attributeValue(replacement.text))\"")
         }
@@ -427,10 +427,6 @@ public enum DesignExtraction {
         return flat.count > 40 ? String(flat.prefix(39)) + "…" : flat
     }
 
-    private static func number(_ value: Double) -> String {
-        Int(exactly: value).map(String.init) ?? String(value)
-    }
-
     /// The piece's `.dc.html`: the source board's head (so a design system's links still resolve),
     /// its helmets (so the piece draws alone as it does in its board), the element as the template's
     /// root, and a script that reads each prop with its old text as the default.
@@ -445,7 +441,7 @@ public enum DesignExtraction {
         out += "</head>\n<body>\n<x-dc>\n"
         for helmet in helmets { out += helmet + "\n" }
         out += markup + "\n</x-dc>\n"
-        out += "<script type=\"text/x-dc\" data-dc-script data-props='{\"$preview\":{\"width\":\(number(size.width)),\"height\":\(number(size.height))}}'>\n"
+        out += "<script type=\"text/x-dc\" data-dc-script data-props='{\"$preview\":{\"width\":\(DesignTokenCheck.number(size.width)),\"height\":\(DesignTokenCheck.number(size.height))}}'>\n"
         out += "class Component extends DCLogic {\n"
         if props.isEmpty {
             out += "  renderVals() { return {}; }\n"

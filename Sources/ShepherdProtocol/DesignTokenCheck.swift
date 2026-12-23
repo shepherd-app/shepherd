@@ -341,7 +341,8 @@ public enum DesignTokenCheck {
         return (r, g, b)
     }
 
-    static func number(_ value: Double) -> String {
+    /// A number without a needless ".0".
+    public static func number(_ value: Double) -> String {
         Int(exactly: value).map(String.init) ?? String(value)
     }
 

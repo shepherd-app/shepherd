@@ -42,6 +42,5 @@ struct CommandReportTests {
         let row = try #require(s.messages.last)
         #expect(row.role == "custom" && row.blocks == [NativeThreadBlock(kind: .text, text: "workflow w · complete")])
         #expect(!s.running && s.provisional.isEmpty)
-        #expect(nativeTurnItems([row]) == [.note("workflow w · complete")])
     }
 }

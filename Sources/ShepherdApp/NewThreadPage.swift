@@ -288,19 +288,23 @@ struct NewThreadPage: View {
             .onComposerKey(.upArrow) {
                 if commandQuery != nil {
                     commandIndex = max(0, commandIndex - 1)
+                    SHRowSpeech.voiceOver.say { spokenMenuRow }
                     return .handled
                 }
                 guard mentionShown else { return .ignored }
                 mentions.move(-1)
+                SHRowSpeech.voiceOver.say { spokenMenuRow }
                 return .handled
             }
             .onComposerKey(.downArrow) {
                 if commandQuery != nil {
                     commandIndex = min(max(0, commandMatches.count - 1), commandIndex + 1)
+                    SHRowSpeech.voiceOver.say { spokenMenuRow }
                     return .handled
                 }
                 guard mentionShown else { return .ignored }
                 mentions.move(1)
+                SHRowSpeech.voiceOver.say { spokenMenuRow }
                 return .handled
             }
             // → drills into a design or a board; ← and ⌫ with nothing typed after the breadcrumb go back a level.
@@ -556,7 +560,7 @@ struct NewThreadPage: View {
             },
             onAdd: { section in
                 menu = nil
-                if let host = NewThreadPlaces.host(of: section) { vm.remoteSpacePickerHostID = host } else { vm.addSpaceFromPanel() }
+                if let host = NewThreadPlaces.host(of: section) { vm.spacePickerTarget = .host(host) } else { vm.addSpaceFromPanel() }
             },
             onWorktree: { draft.worktree = $0 },
             onChooseBranch: { menu = .branch },
@@ -633,6 +637,23 @@ struct NewThreadPage: View {
 
     // MARK: Design references
 
+    /// What was typed for the open list; nil with none open.
+    private var typedMenuQuery: String? {
+        if let commandQuery { return "/" + commandQuery }
+        return mentionShown ? mentions.mention.map { "@" + $0.text } : nil
+    }
+
+    /// The row ↵ would run in the open list, as that row is labelled.
+    private var spokenMenuRow: String? {
+        if commandQuery != nil { return slash.rows.indices.contains(commandIndex) ? slash.rows[commandIndex].spokenLabel : nil }
+        return mentionShown ? mentions.highlightedRow?.spokenLabel : nil
+    }
+
+    private var emptyMenuWords: String? {
+        if let commandQuery { return SHSlashMenu.emptyText(query: commandQuery) }
+        return mentionShown ? mentions.content.empty?.words : nil
+    }
+
     /// The slash menu or the @ picker, under the card as the page's other menus are: the commands
     /// for "/…", or designs, then a design's boards and a board's elements, or what it says before
     /// it has rows.
@@ -661,6 +682,7 @@ struct NewThreadPage: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .background { ComposerMenuRegion(dismissal: dismissal) }
+        .shSpeaksAfterTyping(typedMenuQuery) { spokenMenuRow ?? emptyMenuWords }
         .alignmentGuide(.bottom) { $0[.top] - AppLayout.menuGap }
         .shAnimation(.overlay, value: menu == nil ? openMenu : .none)
     }

@@ -86,7 +86,7 @@ public enum DesignReferenceReading {
             lines.append("element: \(element)" + (payload.elementLabel.map { " (\($0))" } ?? ""))
         }
         if let width = payload.width, let height = payload.height {
-            lines.append("size: \(number(width)) × \(number(height)) px")
+            lines.append("size: \(DesignTokenCheck.number(width)) × \(DesignTokenCheck.number(height)) px")
         }
         if let boards = payload.boards {
             let titles = boards.map { $0.title ?? $0.board.stem }.joined(separator: ", ")
@@ -172,16 +172,16 @@ public enum DesignReferenceReading {
                 add([DesignSystemTokens.cssName(color.name)], value: value, kind: "color", source: color.source)
             }
             for step in tokens.spacing {
-                add(lengthNames(step.name, prefix: "space-"), value: "\(number(step.px))px", kind: "spacing", source: step.source)
+                add(lengthNames(step.name, prefix: "space-"), value: "\(DesignTokenCheck.number(step.px))px", kind: "spacing", source: step.source)
             }
             for step in tokens.radii {
-                add(lengthNames(step.name, prefix: "radius-"), value: "\(number(step.px))px", kind: "radius", source: step.source)
+                add(lengthNames(step.name, prefix: "radius-"), value: "\(DesignTokenCheck.number(step.px))px", kind: "radius", source: step.source)
             }
             for style in tokens.type {
                 let base = DesignSystemTokens.cssName("text-" + style.name)
-                add([base + "-size"], value: "\(number(style.size))px", kind: "type", source: style.source)
+                add([base + "-size"], value: "\(DesignTokenCheck.number(style.size))px", kind: "type", source: style.source)
                 if let weight = style.weight { add([base + "-weight"], value: "\(weight)", kind: "type", source: style.source) }
-                if let height = style.lineHeight { add([base + "-line-height"], value: number(height), kind: "type", source: style.source) }
+                if let height = style.lineHeight { add([base + "-line-height"], value: DesignTokenCheck.number(height), kind: "type", source: style.source) }
             }
             for font in tokens.fonts {
                 add([DesignSystemTokens.cssName("font-" + font.name)], value: font.family, kind: "font", source: nil)
@@ -424,10 +424,6 @@ public enum DesignReferenceReading {
         }
         if lines.isEmpty { lines.append("- the element itself is unchanged; the board changed elsewhere") }
         return lines
-    }
-
-    static func number(_ value: Double) -> String {
-        Int(exactly: value).map(String.init) ?? String(value)
     }
 
     private static let variablePattern = try! NSRegularExpression(pattern: "var\\(\\s*(--[A-Za-z0-9_-]+)")

@@ -152,6 +152,7 @@ struct KestrelLaunchTests {
         #expect(readers("kestrel:deepseek/blind").isEmpty)
         #expect(readers("pi:openai/reader") == ["@host:openai/reader"])
         #expect(readers("pi:deepseek/blind").isEmpty)
+        #expect(readers("muse:meta/spark").isEmpty, "Muse Code reads no pictures for another model (`HarnessSupport.does`)")
         let command = try #require(KestrelLaunch.visionCommand("kestrel:openai/reader", engine: engine, offered: offered))
         #expect(command == engine.command + ["--provider", "openai-api", "--provider-label", "openai", "--model", "reader",
                                              "--no-tools", "--no-session", "--max-turns", "1"])
@@ -177,24 +178,6 @@ struct KestrelLaunchTests {
         context = KestrelLaunch.context(model: "anthropic/claude-haiku-5", trimToolOutput: false, compactAtPercent: nil, visionModel: "",
                                         kestrel: kestrel, catalog: catalog)
         #expect(context.describers.isEmpty && context.contextWindow == 1_000_000, "a model that sees needs no describer")
-    }
-
-    /// A side chat reads and searches and changes nothing, with none of Shepherd's tools or features.
-    @Test func aSideChatIsReadOnly() throws {
-        var agent = Agent(name: "Side chat", spaceID: SpaceID(), tabID: TabID())
-        agent.sideChatOf = AgentID()
-        var tools = engine
-        tools.shepherdTools = true
-        tools.home = try makeScratchDirectory("kestrel-side-chat")
-        defer { try? FileManager.default.removeItem(at: tools.home) }
-        let command = try KestrelLaunch.command(for: agent, cwd: "/work", engine: tools, model: "deepseek/flash", thinking: nil,
-                                                instructionsDirectory: URL(fileURLWithPath: "/nowhere"), userHome: "/Users/someone",
-                                                socketPath: "/tmp/s.sock")
-        #expect(command.argv.joined(separator: " ").contains(" --read-only"))
-        #expect(command.env[KestrelLaunch.hostToolsKey] == nil)
-        let env = AgentHarnessLaunch.tools(for: agent, settings: AgentLaunchSettings(), isAutomation: false)
-        #expect(env[AskExtension.environmentKey] == nil && env["SHEPHERD_GOALS_ENABLED"] == "0")
-        #expect(env[HostChildren.environmentKey] == nil, "a side chat starts no helpers")
     }
 
     @Test func instructionsUseOnlyGlobalAndNearestRepositoryAgentsFiles() throws {
@@ -374,6 +357,9 @@ struct KestrelLaunchTests {
         let script = command.argv.joined(separator: " ")
         #expect(script.contains(" --read-only") && !script.contains("--host-tool-timeout") && !script.contains("--mcp"))
         #expect(command.env[KestrelLaunch.hostToolsKey] == nil)
+        let env = AgentHarnessLaunch.tools(for: agent, settings: AgentLaunchSettings(), isAutomation: false)
+        #expect(env[AskExtension.environmentKey] == nil && env["SHEPHERD_GOALS_ENABLED"] == "0")
+        #expect(env[HostChildren.environmentKey] == nil, "a side chat starts no helpers")
         let prompt = try? String(contentsOf: home.appendingPathComponent("prompts/\(agent.effectivePiSessionID).md"), encoding: .utf8)
         #expect(prompt?.contains("# Working in Shepherd") != true)
     }

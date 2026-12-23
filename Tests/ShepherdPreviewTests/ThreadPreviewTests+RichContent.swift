@@ -27,12 +27,12 @@ extension ThreadPreviewTests {
     /// The reported reply: its table draws as a table at the prose width, the long column
     /// wrapping, code spans as the thread styles them.
     func threadRichTable() async throws {
-        try await renderThread("thread-rich-table", Self.reply(MarkdownFixtures.toolsReply), size: CGSize(width: 1180, height: 820))
+        try await render("thread-rich-table", Self.reply(MarkdownFixtures.toolsReply), size: CGSize(width: 1180, height: 820))
     }
 
     /// The same reply in a thread narrower than the prose measure: columns shrink and wrap.
     func threadRichTableNarrow() async throws {
-        try await renderThread("thread-rich-table-narrow", Self.reply(MarkdownFixtures.toolsReply), size: CGSize(width: 460, height: 1100))
+        try await render("thread-rich-table-narrow", Self.reply(MarkdownFixtures.toolsReply), size: CGSize(width: 460, height: 1100))
     }
 
     /// Task list, three-level nested list, strikethrough and an autolink, a local image drawn
@@ -82,7 +82,7 @@ extension ThreadPreviewTests {
     /// A table wider than the thread scrolls inside its card; a keycap; mermaid and math fences
     /// drawn as labelled source.
     func threadRichWide() async throws {
-        try await renderThread("thread-rich-wide", Self.reply(MarkdownFixtures.wideReply), size: CGSize(width: 1180, height: 820))
+        try await render("thread-rich-wide", Self.reply(MarkdownFixtures.wideReply), size: CGSize(width: 1180, height: 820))
     }
 
     /// Every part on its own, at the prose measure: the table's header and hairlines, alignment,
@@ -125,14 +125,6 @@ extension ThreadPreviewTests {
             .padding(SH.Space.xxxl)
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .background(Color.sh.bgWindow)
-        }
-    }
-
-    private func renderThread(_ surface: String, _ snapshot: NativeThreadSnapshot, size: CGSize) async throws {
-        let fixture = ThreadFixture(snapshot)
-        defer { fixture.store.stop() }
-        try await Preview.render(surface, size: size, ready: { fixture.store.ready && !fixture.store.rows.isEmpty }) {
-            fixture.thread()
         }
     }
 

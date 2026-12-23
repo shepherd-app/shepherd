@@ -43,13 +43,13 @@ struct AgentModelGroups: View {
             }
             SettingsGroup(title: "Small jobs") {
                 SettingsRow(title: "Short text", subtitle: "Titles, commit messages and suggested prompts") {
-                    HarnessModelField(title: "Text generation model", selection: $settings.textGenerationModel, resetTitle: "Automatic", explicitHarness: true)
+                    HarnessModelField(title: "Text generation model", selection: $settings.textGenerationModel, resetTitle: "Automatic", job: .shortText, explicitHarness: true)
                 }
                 SettingsRow(title: "Suggested prompts", subtitle: "Shows a next prompt in the empty composer when a turn ends") {
                     SettingsSwitch(label: "Suggested prompts", isOn: $settings.promptSuggestions)
                 }
                 SettingsRow(title: "Describe images for", subtitle: "Used when a thread’s model can’t see images") {
-                    HarnessModelField(title: "Image reading model", selection: $settings.visionModel, resetTitle: "Automatic", imagesOnly: true, explicitHarness: true)
+                    HarnessModelField(title: "Image reading model", selection: $settings.visionModel, resetTitle: "Automatic", imagesOnly: true, job: .imageReading, explicitHarness: true)
                 }
             }
         }
@@ -102,10 +102,5 @@ struct AgentSettings: View {
                 }
             }
         }
-    }
-
-    /// "Default", or "80%": the label for a Compact at choice.
-    static func compactAtTitle(_ percent: Int?, defaultLabel: String = "Default") -> String {
-        percent.map { "\($0)%" } ?? defaultLabel
     }
 }

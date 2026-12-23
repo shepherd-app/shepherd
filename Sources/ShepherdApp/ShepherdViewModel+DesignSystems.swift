@@ -12,9 +12,6 @@ import ShepherdSessions
 // chat. The repository is only read.
 
 extension ShepherdViewModel {
-    /// The words a system build's agent starts from.
-    static let systemBuildBrief = DesignBrief.systemBuild
-
     var designSystemReader: DesignSystemReader {
         // The background host's systems are the page's own, read through it.
         let library = localDesigns

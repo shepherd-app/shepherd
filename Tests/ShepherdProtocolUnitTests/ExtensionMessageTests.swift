@@ -75,6 +75,7 @@ struct ExtensionMessageTests {
             ChildRun(runID: "r2", label: "reviewer", state: "queued", role: "worker", name: "card-network-rules", attempt: "fresh-attempt",
                      projectScope: .init(key: Wire.projectKey, workerAgentID: agent, sessionID: "session", generation: "generation")),
         ]),
+        .setAgentChildren(agentID: agent, children: [ChildRun(runID: "r3", label: "scout", state: "complete")], resultPending: true),
         .notify(agentID: agent, title: "CI passed", body: "PR #42 is green"),
         .helloAgent(agentID: agent),
         .helloChildren(agentID: agent, projectScopes: true),
@@ -539,6 +540,7 @@ struct ExtensionReplyTests {
         .projectResult(id: 71, space: nil, created: false),
         .parentInput(),
         .parentInput(waiting: false),
+        .parentInput(moving: true),
         .stopManagedBash(),
         .drainingForUpdate,
         .childStart(id: 1, requestID: "queued-1", text: "Review this", images: [NativeImage(mimeType: "image/png", data: Data([1, 2]))]),
@@ -760,6 +762,8 @@ struct ExtensionReplyTests {
         #expect(try Wire.decode(ExtensionReply.self, #"{"type":"parentInput"}"#) == .parentInput(waiting: true))
         #expect(try Wire.object(ExtensionReply.parentInput()) as NSDictionary == ["type": "parentInput"] as NSDictionary)
         #expect(try Wire.object(ExtensionReply.parentInput(waiting: false)) as NSDictionary == ["type": "parentInput", "waiting": false] as NSDictionary)
+        #expect(try Wire.decode(ExtensionReply.self, #"{"type":"parentInput","waiting":false,"moving":true}"#) == .parentInput(waiting: false, moving: true))
+        #expect(try Wire.object(ExtensionReply.parentInput(moving: true)) as NSDictionary == ["type": "parentInput", "moving": true] as NSDictionary)
     }
 
     @Test func peerReportsCarryDeliveryAndTasksKeepTheLegacyWireShape() throws {
@@ -863,7 +867,7 @@ struct ChildRunTests {
          {"runID":"native-4","label":"docs","state":"failed","needsAttention":false,"exitReason":"exit 1 · context limit"}
         ]}
         """#
-        guard case .setAgentChildren(_, let rows) = try Wire.decode(ExtensionMessage.self, json) else {
+        guard case .setAgentChildren(_, let rows, _) = try Wire.decode(ExtensionMessage.self, json) else {
             Issue.record("expected setAgentChildren"); return
         }
         #expect(rows.count == 5)

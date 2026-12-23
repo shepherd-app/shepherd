@@ -96,36 +96,9 @@ extension ShepherdViewModel {
 
     /// A design's Tweak tab through the host.
     static func remoteDesignTweak(_ library: RemoteDesignLibrary, _ id: DesignID) -> DesignTweakIO {
-        let source = library.source(id)
-        return DesignTweakIO(
-            snapshot: { try await source.sync().snapshot },
-            board: { path in
-                let text = try await source.source(path)
-                let index = source.index
-                return DesignBoardSource(path: path, source: text, sha256: index?.snapshot.boards[path] ?? "",
-                                         revision: index?.snapshot.revision ?? 0)
-            },
-            writeBoards: { sources, base in
-                let raw = Dictionary(uniqueKeysWithValues: sources.map { ($0.key.rawValue, $0.value) })
-                guard case .boardsWritten(let write) = try await Self.remoteDesign(library, .writeBoards(designID: id, sources: raw, baseRevision: base)) else {
-                    throw RemoteDesignReply.unexpected
-                }
-                return write.write
-            },
-            updateIndex: { patch, base in try await Self.remoteIndexUpdate(library, id, patch, base) },
-            restore: { versions, current in
-                let raw = Dictionary(uniqueKeysWithValues: versions.map { ($0.key.rawValue, $0.value) })
-                let ifCurrent = current.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value) }) }
-                guard case .boardsWritten(let write) = try await Self.remoteDesign(library, .restoreVersions(designID: id, versions: raw,
-                                                                                                             ifCurrent: ifCurrent)) else {
-                    throw RemoteDesignReply.unexpected
-                }
-                return write.write
-            },
-            // The project's stylesheets as this Mac synced them (its systems' `tokens.css` among them).
-            projectTokens: { await source.projectTokens() },
-            // A stale revision reads as the local store's (`remoteDesign`).
-            isStale: { if case DesignStoreError.stale = $0 { true } else { false } })
+        // A stale revision reads as the local store's (`remoteDesign`).
+        library.tweakIO(id, request: { try await Self.remoteDesign(library, $0) },
+                        isStale: { if case DesignStoreError.stale = $0 { true } else { false } })
     }
 
     /// Duplicate and moves through the host, and messages to its design agent over the native

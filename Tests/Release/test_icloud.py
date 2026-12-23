@@ -3,7 +3,6 @@ without the secret. CloudKit itself is not reachable from here. Run: python3 -m 
 """
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
 import base64
-import importlib.util
 import os
 import plistlib
 import re
@@ -17,11 +16,8 @@ from types import SimpleNamespace
 from workflow_text import script
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_spec = importlib.util.spec_from_file_location("release_icloud", os.path.join(ROOT, "scripts", "release.py"))
-assert _spec is not None and _spec.loader is not None
-release = importlib.util.module_from_spec(_spec)
-sys.modules["release_icloud"] = release
-_spec.loader.exec_module(release)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import release
 
 TEAM = "ABCDE12345"
 CONTAINER = "iCloud.com.bailycase.shepherd"

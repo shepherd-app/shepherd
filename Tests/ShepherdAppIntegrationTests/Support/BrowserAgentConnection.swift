@@ -9,29 +9,19 @@ final class AgentConnection: @unchecked Sendable {
     let client: ExtensionClient
     let agentID: AgentID
     private var next = 0
-    private let diagnostic: (@Sendable (String) -> Void)?
 
-    init(socketPath: String, agent: AgentID, diagnostic: (@Sendable (String) -> Void)? = nil) throws {
-        self.diagnostic = diagnostic
-        diagnostic?("extension-socket.before")
+    init(socketPath: String, agent: AgentID) throws {
         client = try ExtensionClient(path: socketPath)
-        diagnostic?("extension-socket.after")
         agentID = agent
-        diagnostic?("extension-hello.before")
         try client.send(.helloBrowser(agentID: agent))
-        diagnostic?("extension-hello.after")
     }
 
     /// One request, and its reply (the main actor answers it, so the wait is off the actor).
     func ask(_ request: BrowserRequest, as agent: AgentID? = nil) async throws -> ExtensionReply {
         next += 1
-        diagnostic?("extension-request.before")
         try client.send(.browser(id: next, agentID: agent ?? agentID, request: request))
-        diagnostic?("extension-request.after")
         let client = client
-        diagnostic?("extension-result.before")
         let reply = try await Task.detached { try client.readReply(timeout: .seconds(60)) }.value
-        diagnostic?("extension-result.after")
         return reply
     }
 

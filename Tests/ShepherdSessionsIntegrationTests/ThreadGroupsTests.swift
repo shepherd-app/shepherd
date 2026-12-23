@@ -14,10 +14,7 @@ struct ThreadGroupsTests {
         let host = try ScratchServer.fresh()
         defer { host.stop() }
         await MainActor.run {
-            host.server.serveThreads(ThreadHosting(defaults: {
-                ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                       worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-            }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+            host.server.serveStubThreads()
         }
         let socket = host.dir.appendingPathComponent("h.sock").path, tokenURL = host.dir.appendingPathComponent("remote-token")
         try host.server.startLocalListener(path: socket, tokenURL: tokenURL)

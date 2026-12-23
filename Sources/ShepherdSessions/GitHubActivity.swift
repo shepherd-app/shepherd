@@ -1,10 +1,11 @@
 import Foundation
 import ShepherdCore
+import ShepherdRemote
 
-/// Recent activity on one repository, read in a single GraphQL call: the 20 issues and 20 pull
-/// requests updated most recently, each with its latest labels, comments, reviews and merge.
-/// Ordering by update time is what makes one query enough: labeling, commenting, reviewing,
-/// pushing and merging all bump an item's `updatedAt`.
+/// Recent activity on one repository: the issues and pull requests updated most recently, 20 of
+/// each per GraphQL call, each with its latest labels, comments, reviews and merge. Ordering by
+/// update time is what makes one call usually enough: labeling, commenting, reviewing, pushing and
+/// merging all bump an item's `updatedAt`, so a page reaching back past the last check ends it.
 public struct GitHubItem: Hashable, Sendable {
     public enum Activity: Hashable, Sendable {
         case labeled(label: String, actor: String?)
@@ -32,15 +33,18 @@ public struct GitHubItem: Hashable, Sendable {
     public var body: String
     public var url: String?
     public var createdAt: Date
+    public var updatedAt: Date?
     public var author: String?
     public var association: String
     public var labels: [String]
     /// A pull request's head commit.
     public var headOID: String?
+    /// When the head commit was committed (not pushed), nil when GitHub didn't say.
+    public var headCommittedAt: Date?
     public var events: [Event]
 
     public init(repo: String, number: Int, isPullRequest: Bool, title: String, body: String, url: String?, createdAt: Date,
-                author: String?, association: String, labels: [String], headOID: String?, events: [Event]) {
+                author: String?, association: String, labels: [String], headOID: String?, headCommittedAt: Date? = nil, updatedAt: Date? = nil, events: [Event]) {
         self.repo = repo
         self.number = number
         self.isPullRequest = isPullRequest
@@ -48,10 +52,12 @@ public struct GitHubItem: Hashable, Sendable {
         self.body = body
         self.url = url
         self.createdAt = createdAt
+        self.updatedAt = updatedAt
         self.author = author
         self.association = association
         self.labels = labels
         self.headOID = headOID
+        self.headCommittedAt = headCommittedAt
         self.events = events
     }
 
@@ -61,18 +67,21 @@ public struct GitHubItem: Hashable, Sendable {
 
 public enum GitHubActivity {
     static let query = """
-    query($owner: String!, $name: String!) {
+    query($owner: String!, $name: String!, $withIssues: Boolean!, $issuesAfter: String, $withPulls: Boolean!, $pullsAfter: String) {
       repository(owner: $owner, name: $name) {
-        issues(first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) {
+        issues(first: 20, after: $issuesAfter, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withIssues) {
+          pageInfo { hasNextPage endCursor }
           nodes {
-            number title body url createdAt authorAssociation author { login }
+            number title body url createdAt updatedAt authorAssociation author { login }
             labels(first: 20) { nodes { name } }
             timelineItems(last: 25, itemTypes: [LABELED_EVENT, ISSUE_COMMENT]) { nodes { ...Activity } }
           }
         }
-        pullRequests(first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) {
+        pullRequests(first: 20, after: $pullsAfter, orderBy: {field: UPDATED_AT, direction: DESC}) @include(if: $withPulls) {
+          pageInfo { hasNextPage endCursor }
           nodes {
-            number title body url createdAt authorAssociation author { login } headRefOid
+            number title body url createdAt updatedAt authorAssociation author { login } headRefOid
+            commits(last: 1) { nodes { commit { committedDate } } }
             labels(first: 20) { nodes { name } }
             timelineItems(last: 25, itemTypes: [LABELED_EVENT, ISSUE_COMMENT, PULL_REQUEST_REVIEW, MERGED_EVENT]) { nodes { ...Activity } }
           }
@@ -88,11 +97,67 @@ public enum GitHubActivity {
     }
     """
 
+    /// Calls one check of a repository makes at most.
+    static let pageLimit = 5
+
+    /// What a call reads of one connection.
+    public enum Cursor: Equatable, Sendable {
+        case top
+        case after(String)
+        case finished
+    }
+
+    /// Where one connection's page ended.
+    public struct Connection: Equatable, Sendable {
+        public var hasNextPage = false
+        public var endCursor: String?
+        /// The update time of the least recently updated item on the page.
+        public var oldest: Date?
+    }
+
+    public struct Page: Equatable, Sendable {
+        public var items: [GitHubItem]
+        public var issues: Connection
+        public var pulls: Connection
+    }
+
     /// The `gh api graphql --input -` body for a repository ("owner/name").
-    public static func request(repo: String) -> Data {
+    public static func request(repo: String, issues: Cursor, pulls: Cursor) -> Data {
         let parts = repo.split(separator: "/", maxSplits: 1).map(String.init)
-        let body: [String: Any] = ["query": query, "variables": ["owner": parts.first ?? "", "name": parts.last ?? ""]]
+        var variables: [String: Any] = ["owner": parts.first ?? "", "name": parts.last ?? "",
+                                        "withIssues": issues != .finished, "withPulls": pulls != .finished]
+        if case .after(let cursor) = issues { variables["issuesAfter"] = cursor }
+        if case .after(let cursor) = pulls { variables["pullsAfter"] = cursor }
+        let body: [String: Any] = ["query": query, "variables": variables]
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+    }
+
+    /// Where to read a connection on from after `read` calls: finished once a page reaches back to
+    /// `since`, there is no next page, or the calls are spent.
+    static func next(after page: Connection, since: Date, read: Int) -> Cursor {
+        guard read < pageLimit, page.hasNextPage, let oldest = page.oldest, oldest > since,
+              let cursor = page.endCursor else { return .finished }
+        return .after(cursor)
+    }
+
+    /// Everything updated after `since`, each item once (items can move between pages while
+    /// reading). A call that fails fails the whole read.
+    static func read(repo: String, since: Date,
+                     page: @Sendable (_ issues: Cursor, _ pulls: Cursor) async throws -> Page) async throws -> [GitHubItem] {
+        var issues = Cursor.top, pulls = Cursor.top
+        var items: [GitHubItem] = [], keys: Set<String> = []
+        var calls = 0
+        repeat {
+            let result = try await page(issues, pulls)
+            calls += 1
+            items += result.items.filter { keys.insert($0.key).inserted }
+            issues = issues == .finished ? .finished : next(after: result.issues, since: since, read: calls)
+            pulls = pulls == .finished ? .finished : next(after: result.pulls, since: since, read: calls)
+            if calls == pageLimit, [result.issues, result.pulls].contains(where: { next(after: $0, since: since, read: 0) != .finished }) {
+                ShepherdLog.warning("\(repo): stopped after \(calls) pages of GitHub activity; older changes since the last check are skipped")
+            }
+        } while issues != .finished || pulls != .finished
+        return items
     }
 
     public struct ResponseError: Error, Equatable, CustomStringConvertible {
@@ -103,6 +168,11 @@ public enum GitHubActivity {
 
     /// Items from a GraphQL response. Missing optional fields read as empty.
     public static func parse(_ data: Data, repo: String) throws -> [GitHubItem] {
+        try page(data, repo: repo).items
+    }
+
+    /// One response with where its connections go on. A connection without `pageInfo` is at its end.
+    static func page(_ data: Data, repo: String) throws -> Page {
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw ResponseError(description: "GitHub answered with something other than JSON.", permanent: false)
         }
@@ -148,10 +218,20 @@ public enum GitHubActivity {
                 author: (node["author"] as? [String: Any])?["login"] as? String,
                 association: node["authorAssociation"] as? String ?? "NONE",
                 labels: nodes(node["labels"]).compactMap { $0["name"] as? String },
-                headOID: node["headRefOid"] as? String, events: events)
+                headOID: node["headRefOid"] as? String,
+                headCommittedAt: date((nodes(node["commits"]).first?["commit"] as? [String: Any])?["committedDate"]),
+                updatedAt: date(node["updatedAt"]),
+                events: events)
         }
-        return nodes(repository["issues"]).compactMap { item($0, isPR: false) }
-            + nodes(repository["pullRequests"]).compactMap { item($0, isPR: true) }
+        let issues = nodes(repository["issues"]).compactMap { item($0, isPR: false) }
+        let pulls = nodes(repository["pullRequests"]).compactMap { item($0, isPR: true) }
+        func connection(_ any: Any?, _ items: [GitHubItem]) -> Connection {
+            let info = (any as? [String: Any])?["pageInfo"] as? [String: Any]
+            return Connection(hasNextPage: info?["hasNextPage"] as? Bool ?? false, endCursor: info?["endCursor"] as? String,
+                              oldest: items.compactMap(\.updatedAt).min())
+        }
+        return Page(items: issues + pulls, issues: connection(repository["issues"], issues),
+                    pulls: connection(repository["pullRequests"], pulls))
     }
 
     private static func date(_ any: Any?) -> Date? {

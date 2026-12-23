@@ -29,7 +29,6 @@ extension ShepherdViewModel {
             if statuses != automationTriggerStatuses { automationTriggerStatuses = statuses }
             if allPaused != automationTriggersAllPaused { automationTriggersAllPaused = allPaused }
             await loadLocalAutomationRuns()
-            await findRunPullRequests()
             await loadLoops(host: PageHost.localID)
         }
     }
@@ -37,32 +36,6 @@ extension ShepherdViewModel {
     /// `loop` and `kind`: a loop's banner, which opens the loop (a Pick, its pick sheet).
     func postAutomationBanner(title: String, body: String, loop: AutomationID? = nil, kind: AutomationNotifyKind? = nil) {
         notifications.post(AgentBanners.automation(title: title, body: body, loop: loop, kind: kind))
-    }
-
-    /// Finished worktree runs: the PR their branch opened, read once per run through `gh`.
-    private func findRunPullRequests() async {
-        for (automationID, runs) in localAutomationRuns {
-            for run in runs where run.pullRequestURL == nil && run.settledAt != nil {
-                guard let agentID = run.agentID, !checkedRunPullRequests.contains(agentID),
-                      let agent = state.agents.first(where: { $0.id == agentID }), agent.automationOrigin != nil,
-                      let branch = agent.worktreeBranch else { continue }
-                checkedRunPullRequests.insert(agentID)
-                let cwd = worktreeCheckoutPath(agent)
-                let output = await LoginShell.run("gh pr view \(shellQuoted(branch)) --json url --jq .url", cwd: cwd, timeout: 20)
-                let url = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-                if output.status == 0, url.hasPrefix("https://") {
-                    if let key = localAutomationKey(automationID) {
-                        _ = try? await remoteHosts.automation(key, request: .setRunPullRequest(agentID: agentID, url: url))
-                    }
-                } else {
-                    // Look again after its next turn.
-                    Task { @MainActor [weak self] in
-                        try? await Task.sleep(for: .seconds(600))
-                        self?.checkedRunPullRequests.remove(agentID)
-                    }
-                }
-            }
-        }
     }
 
     /// The user opened a run's thread: its unread dot goes.

@@ -114,6 +114,11 @@ public struct SHQuestionPictureCard: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        // On the button, which VoiceOver lands on; the container keeps "Look closer" its own.
+        .accessibilityLabel(option.title)
+        .accessibilityValue(option.detail ?? "")
+        .accessibilityHint(option.recommended ? "Recommended" : "")
+        .accessibilityAddTraits(picked ? .isSelected : [])
         .overlay(alignment: .topTrailing) {
             if let look, option.hasPicture { lookButton(look).padding(M.cornerInset) }
         }
@@ -121,10 +126,6 @@ public struct SHQuestionPictureCard: View {
         .shAnimation(.hover, value: hovering)
         .shAnimation(.hover, value: picked)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(option.title)
-        .accessibilityValue(option.detail ?? "")
-        .accessibilityHint(option.recommended ? "Recommended" : "")
-        .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
         #if os(macOS)
         .help("\(option.title) (\(option.number))")
         #endif

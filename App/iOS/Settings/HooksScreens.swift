@@ -149,7 +149,7 @@ private struct HookRow: View {
                 Group {
                     if pad {
                         HStack(spacing: SH.Space.l) {
-                            HookChip(text: row.matcher, any: row.matcherIsAny, height: MobileLayout.hookPadChipHeight)
+                            HookChip(text: row.matcher, any: row.matcherIsAny)
                             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                                 Text(row.command).font(.shMono(MobileLayout.hookFieldMonoSize)).foregroundStyle(sh.textPrimary).lineLimit(1)
                                     .truncationMode(.tail)
@@ -192,7 +192,6 @@ private struct HookRow: View {
 struct HookChip: View {
     let text: String
     let any: Bool
-    let height: CGFloat
 
     var body: some View {
         let sh = Color.sh

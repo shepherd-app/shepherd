@@ -210,6 +210,61 @@ enum HarnessHistory {
         message["role"] as? String == "custom" && message["customType"] as? String == noteType
     }
 
+    // MARK: - The goal
+
+    private static let goalType = "shepherd.goal"
+
+    /// The goal pi's current branch holds, as `shepherd-goal.ts` restores it: the newest record, whose text may be an
+    /// earlier one's. Nil for none, a cleared one or a record that can't be read.
+    static func goal(piSession data: Data) -> NativeGoal? {
+        var texts: [String: String] = [:]
+        var goal: NativeGoal?
+        for entry in piBranch(data).branch where entry.type == "custom" && entry.fields["customType"] as? String == goalType {
+            goal = nil
+            guard let record = entry.fields["data"] as? [String: Any], var fields = record["goal"] as? [String: Any],
+                  let id = fields["id"] as? String else { continue }
+            if let text = fields["text"] as? String { texts[id] = text } else { fields["text"] = texts[id] }
+            guard let bytes = try? JSONSerialization.data(withJSONObject: fields),
+                  let decoded = try? JSONDecoder().decode(NativeGoal.self, from: bytes), decoded.isValid else { continue }
+            goal = decoded
+        }
+        return goal
+    }
+
+    /// Writes `goal`, or that there is none, as the newest leaf of pi's session.
+    static func appendGoal(_ goal: NativeGoal?, sessionID: String, cwd: String, sessionsRoot: URL) throws {
+        if goal != nil, !PiSessionFile.exists(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot),
+           !PiSessionFile.seedIfMissing(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot) {
+            throw Failure(description: "Pi's session could not be written.")
+        }
+        let file = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot)
+        let existing = file.flatMap { try? Data(contentsOf: $0) }
+        // Nothing to clear where pi never had one.
+        if goal == nil, existing.flatMap(self.goal(piSession:)) == nil { return }
+        guard let file, let existing else { throw Failure(description: "Pi's session could not be read.") }
+        let (branch, used) = piBranch(existing)
+        var id: String
+        repeat { id = String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(8)) } while used.contains(id)
+        let value: Any = try goal.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) } ?? NSNull()
+        let parent: Any = branch.last?.id ?? NSNull()
+        let line: [String: Any] = ["type": "custom", "customType": goalType, "data": ["version": 2, "goal": value], "id": id,
+                                   "parentId": parent, "timestamp": iso(Date().timeIntervalSince1970 * 1000)]
+        try append([line], to: file, after: existing)
+    }
+
+    /// `goal` as a move carries it: paused, as a stop leaves it, for the new engine to resume.
+    static func carried(_ goal: NativeGoal?) -> NativeGoal? {
+        guard var goal else { return nil }
+        if goal.isActive {
+            goal.state = .paused
+            goal.reason = KestrelGoal.pausedReason
+        }
+        goal.runningSince = nil
+        goal.restingUntil = nil
+        goal.waitingFor = nil
+        return goal
+    }
+
     // MARK: - Into pi's session
 
     /// Appends to pi's session for `sessionID` in `cwd` the messages of another harness's `transcript` newer than pi's
@@ -299,6 +354,11 @@ enum HarnessHistory {
             _ = add("thinking_level_change", at: Date().timeIntervalSince1970 * 1000, ["thinkingLevel": thinking.rawValue])
         }
         guard !lines.isEmpty else { return 0 }
+        try append(lines, to: file, after: existing)
+        return added
+    }
+
+    private static func append(_ lines: [[String: Any]], to file: URL, after existing: Data) throws {
         var bytes = Data()
         for line in lines {
             bytes.append(try JSONSerialization.data(withJSONObject: line, options: [.sortedKeys, .withoutEscapingSlashes]))
@@ -315,6 +375,5 @@ enum HarnessHistory {
         } catch {
             throw Failure(description: "Pi's session could not be written.")
         }
-        return added
     }
 }

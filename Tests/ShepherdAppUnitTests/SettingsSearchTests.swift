@@ -5,7 +5,6 @@ import Testing
 /// section with a match.
 @Suite("Settings search")
 struct SettingsSearchTests {
-
     /// Sub-pages open from a page and highlight it in the nav.
     @Test func subPagesHighlightTheirParent() {
         #expect(SettingsSection.allCases.filter { $0.parent != nil } == [.subagents, .piSlashCommands])
@@ -87,7 +86,6 @@ struct SettingsSearchTests {
         #expect(SettingsSection.experiments.items.contains("Projects"))
     }
 
-
     /// Naming the page lists everything on it.
     @Test(arguments: SettingsSection.allCases)
     func matchingASectionTitleListsAllItsRows(section: SettingsSection) {
@@ -100,8 +98,6 @@ struct SettingsSearchTests {
         #expect(SettingsSection.tools.matches(for: "stdio", rows: ["postgres"]) == ["Add server"])
         #expect(SettingsSection.fleet.matches(for: "lin").isEmpty)
     }
-
-
 
     /// Pi's own settings are found on Pi, Shepherd's on Tools and Agents, each row on one page only.
     @Test func harnessOwnedRowsAreFoundOnPi() {

@@ -27,9 +27,14 @@ public enum NavigationCarry {
     /// The last screen owned by a tab picks the compact stack. Home keeps the screens under
     /// it; other tabs start at their last owned screen, omitting any tab root.
     /// `orchestrator`: the host whose conversation is the detail's root.
-    public static func narrow(selection: AgentRef?, orchestrator: UUID? = nil, path: [MobileRoute], presented: MobileRoute?)
+    ///
+    /// `detail` is what the list on top showed beside it, which regular width never pushed: it is pushed over that list here,
+    /// and only there.
+    public static func narrow(selection: AgentRef?, orchestrator: UUID? = nil, path: [MobileRoute], presented: MobileRoute?,
+                              detail: [MobileRoute] = [])
         -> (tab: MobileTab, path: [MobileRoute], search: MobileRoute?) {
-        let stack = (selection.map { [MobileRoute.thread($0)] } ?? orchestrator.map { [.projects(.orchestrator(host: $0))] } ?? []) + path
+        var stack = (selection.map { [MobileRoute.thread($0)] } ?? orchestrator.map { [.projects(.orchestrator(host: $0))] } ?? []) + path
+        if let root = detail.first.flatMap(listRoot(of:)), path.last == root { stack += detail }
         let search: MobileRoute? = switch presented {
         case .search(.palette(let query))?, .search(.goTo(let query))?: .search(.search(query: query))
         default: nil
@@ -42,6 +47,16 @@ public enum NavigationCarry {
             return (owner, owner == .home ? stack : Array(stack[start...].drop(while: \.isTabRoot)), search)
         }
         return (.home, stack, search)
+    }
+
+    /// The list that regular width shows `route` beside; nil for a screen it only ever pushes.
+    private static func listRoot(of route: MobileRoute) -> MobileRoute? {
+        switch route {
+        case .forge(.pullRequest), .forge(.issue): .forge(.list)
+        case .automations(.detail): .home(.automations)
+        case .settings(let page) where page != .root: .settings(.root)
+        default: nil
+        }
     }
 
     /// An Orchestrator's conversation carried from a compact window: on iPad it is the detail's root, with what was over it pushed.

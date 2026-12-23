@@ -53,7 +53,7 @@ struct DesignBoardScreen: View {
         }
         .onAppear {
             let designs = MobileDesigns.of(hosts)
-            let made = model ?? DesignBoardModel(ref: ref, designs: designs, initial: path)
+            let made = model ?? DesignBoardModel(ref: ref, designs: designs, window: navigator.boardWindow, initial: path)
             model = made
             DesignBoardModel.onScreen = made
             made.appeared()
@@ -66,6 +66,7 @@ struct DesignBoardScreen: View {
         .onDisappear {
             MobileDesigns.of(hosts).watch(ref, on: false, token: watchToken)
             model?.close()
+            model?.disappeared()
             if DesignBoardModel.onScreen === model { DesignBoardModel.onScreen = nil }
         }
         .onChange(of: MobileDesigns.of(hosts).page(ref)) { model?.pageChanged() }
@@ -112,24 +113,43 @@ final class DesignBoardModel {
     var tweak: DesignTweakModel? {
         if let madeTweak { return madeTweak }
         guard let library = designs.library(ref.host) else { return nil }
-        let model = DesignTweakModel(designID: ref.design, io: PadDesignCanvas.tweakIO(library, source: library.source(ref.design),
-                                                                                       design: ref.design), host: self)
+        let model = DesignTweakModel(designID: ref.design, io: PadDesignCanvas.tweakIO(library, design: ref.design), host: self)
         model.previewed = { [weak self] _ in Task { await self?.measurePins() } }
         if let system = designs.design(ref)?.systemNamespace { model.systemName = system }
         madeTweak = model
         return model
     }
     @ObservationIgnored private var madeTweak: DesignTweakModel?
-    /// The comment whose card is up.
+    /// The comment whose card is up, the words being written and the send under way: `work`'s, which outlives this screen.
     var selected: UUID? {
-        didSet { if selected != oldValue { replyText = "" } }
+        get { work.selected }
+        set {
+            guard newValue != work.selected else { return }
+            work.selected = newValue
+            work.reply = ""
+        }
     }
-    var replyText = ""
+    var replyText: String {
+        get { work.reply }
+        set { work.reply = newValue }
+    }
     /// The element a comment is being written on, and its words.
-    private(set) var draft: DesignPick?
-    var draftText = ""
-    private(set) var sending = false
-    private(set) var problem: String?
+    private(set) var draft: DesignPick? {
+        get { work.pick }
+        set { work.pick = newValue }
+    }
+    var draftText: String {
+        get { work.text }
+        set { work.text = newValue }
+    }
+    private(set) var sending: Bool {
+        get { work.sending }
+        set { work.sending = newValue }
+    }
+    private(set) var problem: String? {
+        get { work.problem }
+        set { work.problem = newValue }
+    }
     /// Where each pinned comment's element is drawn now (board points).
     private(set) var pinRects: [UUID: CGRect] = [:]
     /// The fitted board's zoom multiple (1 fits) and pan, at rest.
@@ -139,6 +159,8 @@ final class DesignBoardModel {
     var shared: SharedFile?
 
     @ObservationIgnored private let initial: DesignPath?
+    @ObservationIgnored private let window: DesignBoardWindow
+    @ObservationIgnored private let work: DesignBoardWork
     @ObservationIgnored private var opened = false
     /// The board on screen changed in a way only a new page takes, with no host to load it from.
     @ObservationIgnored private var outdated = false
@@ -147,11 +169,17 @@ final class DesignBoardModel {
     /// The board screen showing now (the screenshot fixtures reach it here).
     static weak var onScreen: DesignBoardModel?
 
-    init(ref: HostDesignRef, designs: MobileDesigns, initial: DesignPath?) {
+    init(ref: HostDesignRef, designs: MobileDesigns, window: DesignBoardWindow, initial: DesignPath?) {
         self.ref = ref
         self.designs = designs
+        self.window = window
         self.initial = initial
+        work = window.work(DesignBoardKey(ref: ref, route: initial))
+        // A comment half written comes back with Comment on, as the toolbar had it.
+        commenting = work.pick != nil
     }
+
+    private var key: DesignBoardKey { DesignBoardKey(ref: ref, route: initial) }
 
     var index: DesignIndex? { designs.indexes[ref]?.snapshot.index }
     /// The boards of the shown board's page (every board on a canvas without pages): the dots and
@@ -171,11 +199,17 @@ final class DesignBoardModel {
         if current == nil, let index {
             // The route's board opens once; back on an empty page, the page's first board (none).
             let boards = RemoteDesignPresentation.boards(index.snapshot.index)
-            show((opened ? nil : initial).flatMap { boards.contains($0) ? $0 : nil } ?? self.boards.first)
+            // A screen built again opens the board that was on screen instead.
+            let route = opened ? nil : [work.board, initial].compactMap { $0 }.first { boards.contains($0) }
+            show(route ?? self.boards.first)
             // Nothing shows while the host is away: the route's board still has to open.
             opened = current != nil || self.boards.isEmpty
         } else if live == nil {
             reopen()
+        }
+        // The comment whose card was up may be gone by now.
+        if current != nil, let selected, designs.comments[ref] != nil, !pins.contains(where: { $0.id == selected }) {
+            self.selected = nil
         }
         await measurePins()
     }
@@ -209,9 +243,10 @@ final class DesignBoardModel {
         current = path
         zoom = 1
         pan = .zero
-        draft = nil
-        draftText = ""
-        selected = nil
+        if work.board != path {
+            work.discardComment()
+            work.board = path
+        }
         tweakPick = nil
         pinRects = [:]
         live = DesignLiveBoard(ref: ref, path: path, size: CGSize(width: board.w, height: board.h), source: source)
@@ -236,9 +271,8 @@ final class DesignBoardModel {
             live?.close()
             live = nil
             current = nil
-            draft = nil
-            draftText = ""
-            selected = nil
+            work.board = nil
+            work.discardComment()
             tweakPick = nil
             tweaking = false
             commenting = false
@@ -290,7 +324,12 @@ final class DesignBoardModel {
         show(boards[next])
     }
 
-    func appeared() { closed = false }
+    func appeared() {
+        closed = false
+        window.appeared(key, screen: ObjectIdentifier(self), work: work)
+    }
+
+    func disappeared() { window.disappeared(key, screen: ObjectIdentifier(self)) }
 
     func close() {
         closed = true
@@ -671,7 +710,7 @@ private struct DesignBoardContent: View {
             }
         }
         .sheet(item: $model.shared) { file in
-            DesignShareSheet(url: file.url).ignoresSafeArea()
+            DesignShareSheet(items: [file.url]).ignoresSafeArea()
         }
     }
 
@@ -867,12 +906,12 @@ enum DesignBoardTools {
     ]
 }
 
-/// The system's share sheet for an exported board.
+/// The system's share sheet for exported boards.
 struct DesignShareSheet: UIViewControllerRepresentable {
-    let url: URL
+    let items: [URL]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}

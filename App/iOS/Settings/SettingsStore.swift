@@ -121,9 +121,6 @@ final class SettingsStore {
                                   RemoteProtocol.designToolExperimentCapability, RemoteProtocol.computerUseExperimentCapability,
                                   RemoteProtocol.threadGroupsExperimentCapability]
 
-    /// The hosts whose harnesses a client switches (Settings ▸ Harnesses).
-    var harnessHosts: [SettingsHost] { hosts.filter { $0.serves(RemoteProtocol.harnessesCapability) } }
-
     /// The hosts with any experiment a client switches.
     var experimentHosts: [SettingsHost] {
         hosts.filter { host in Self.hostExperiments.contains { host.serves($0) } }

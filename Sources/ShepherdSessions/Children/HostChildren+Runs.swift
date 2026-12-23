@@ -718,17 +718,18 @@ extension HostChildren {
     }
 
     /// One batch in flight. A new attempt or a question can replace an entry before its acknowledgement arrives.
-    func flushNotices() {
-        let batch: ([Notice], Int)? = lock.withLock {
-            guard active, !sending, !parentWorking, !parentCompacting, !parentInterrupted, !userInputWaiting else { return nil }
+    /// `moving`: what a Stop or a waiting message holds goes in too, as context that starts no turn.
+    func flushNotices(moving: Bool = false) {
+        let batch: ([Notice], Int, Bool)? = lock.withLock {
+            let held = parentInterrupted || userInputWaiting
+            guard active, !sending, !parentWorking, !parentCompacting, moving || !held else { return nil }
             let notices = pendingOrder.compactMap { pending[$0] }.filter { !$0.uncertain }
             guard !notices.isEmpty else { return nil }
             sending = true
-            return (notices, parentGeneration)
+            return (notices, parentGeneration, !held && notices.contains { $0.wake })
         }
-        guard let (notices, generation) = batch else { return }
+        guard let (notices, generation, trigger) = batch else { return }
         let content = Self.compose(notices)
-        let trigger = notices.contains { $0.wake }
         host.deliver(content, trigger) { [weak self] result in
             guard let self else { return }
             self.lock.withLock {
@@ -758,6 +759,12 @@ extension HostChildren {
                 self.ticks.async { [weak self] in self?.flushNotices() }
             }
         }
+    }
+
+    /// The idle parent is about to change harness, which ends this runtime: a result waiting for the parent's next turn
+    /// would hold the move with no end, so it goes into the conversation first.
+    func deliverForMove() {
+        ticks.async { [weak self] in self?.flushNotices(moving: true) }
     }
 
     // MARK: - The parent's run

@@ -152,7 +152,7 @@ extension DesignPreviewTests {
         let snapshot = try #require(ready)
         _ = try await server.nativeThread(agentID: agent.id, request: .send(
             expectedSessionID: snapshot.piSessionID, generation: snapshot.generation, operationID: UUID(),
-            text: ShepherdViewModel.systemBuildBrief, delivery: .followUp))
+            text: DesignBrief.systemBuild, delivery: .followUp))
         await vm.loadDesignSpecimens("acme-web")
         let specimens = vm.designRendering.specimens
         let store = vm.threadStores.store(for: agent.id)

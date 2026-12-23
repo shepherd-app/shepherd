@@ -137,7 +137,7 @@ public enum KestrelMCP {
                 var environment = object["env"] as? [String: String] ?? [:]
                 for variable in all where !words.contains("${\(variable)}") && environment[variable] == nil { environment[variable] = "" }
                 if !environment.isEmpty { object["env"] = environment }
-                command[0] = expandingHome(command[0], home: userHome)
+                command[0] = MCPPiConfig.expandingHome(command[0], home: userHome)
                 object["command"] = command
             }
             guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { continue }
@@ -218,7 +218,7 @@ public enum KestrelMCP {
         for (key, raw) in entry["env"] as? [String: Any] ?? [:] { if let text = raw as? String { environment[key] = value(text) } }
         if !environment.isEmpty { object["env"] = environment }
         if var folder {
-            folder = expandingHome(folder, home: userHome)
+            folder = MCPPiConfig.expandingHome(folder, home: userHome)
             if case .owned(let root) = candidate.source, !folder.hasPrefix("/") {
                 // An owned worktree's servers start in the space's own folder, never from the branch's files.
                 folder = URL(fileURLWithPath: root).appendingPathComponent(folder).standardizedFileURL.path
@@ -419,10 +419,5 @@ public enum KestrelMCP {
         let steps = (writes?["steps"] as? [Any])?.compactMap { $0 as? String } ?? ["build", "reflect"]
         let tools = (writes?["tools"] as? [Any])?.compactMap { $0 as? String }.filter { $0.contains("/") } ?? []
         return LoopScope(servers: Set(servers.compactMap { $0 as? String }.map(namespace)), writeSteps: steps, writeTools: tools)
-    }
-
-    private static func expandingHome(_ word: String, home: String) -> String {
-        if word == "~" { return home }
-        return word.hasPrefix("~/") ? home + word.dropFirst() : word
     }
 }

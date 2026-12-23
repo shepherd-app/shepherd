@@ -12,7 +12,6 @@ extension ForgeTone {
     /// Merged has no agent state: it draws in the syntax keyword's purple, as the boards do.
     @MainActor public var color: Color { agentState?.color ?? Color.sh.synKeyword }
     @MainActor public var textColor: Color { agentState?.textColor ?? Color.sh.synKeyword }
-    @MainActor public var fill: Color { agentState?.tint ?? Color.sh.bgSelected }
 }
 
 /// A row's state dot.

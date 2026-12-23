@@ -8,12 +8,6 @@ import ShepherdTestKit
 /// A thread's conversation carried between pi's session and another harness's (`HarnessHistory`).
 @Suite("A conversation carried between harnesses")
 struct HarnessHistoryTests {
-    private func scratch() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("harness-history-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
     private func jsonl(_ objects: [[String: Any]]) throws -> Data {
         var data = Data()
         for object in objects {
@@ -70,7 +64,7 @@ struct HarnessHistoryTests {
     }
 
     @Test func aTranscriptAppendsToPisSessionOnlyWhatIsNewer() throws {
-        let root = try scratch()
+        let root = try makeScratchDirectory("harness-history")
         defer { try? FileManager.default.removeItem(at: root) }
         let cwd = root.appendingPathComponent("work").path
         try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
@@ -146,7 +140,7 @@ struct HarnessHistoryTests {
         #expect(HarnessHistory.withNote(talk, text: "note") == talk)
 
         // Kestrel's transcript, with the note it was given, back to pi: everything but the note.
-        let root = try scratch()
+        let root = try makeScratchDirectory("harness-history")
         defer { try? FileManager.default.removeItem(at: root) }
         let cwd = root.appendingPathComponent("work").path
         try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
@@ -174,7 +168,7 @@ struct HarnessHistoryTests {
     }
 
     @Test func aSwitchIsAQuietLineWhereItHappenedThatOutlivesTheThread() throws {
-        let directory = try scratch()
+        let directory = try makeScratchDirectory("harness-history")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ThreadOriginStore(directory: directory)
         let mark = ThreadOriginStore.HarnessSwitch(at: 1_500, harness: "Kestrel", model: "anthropic/claude")
@@ -189,6 +183,44 @@ struct HarnessHistoryTests {
         let row = RPCThreadState.message(mark)
         #expect(row.role == "custom" && row.blocks.first?.text == "Switched to Kestrel · anthropic/claude")
         #expect(RPCThreadState.isRecordRow(row))
+    }
+
+    private func goalRecord(_ id: String, _ parent: String, _ goal: Any) -> [String: Any] {
+        entry(id, parent, "custom", ["customType": "shepherd.goal", "data": ["version": 2, "goal": goal]])
+    }
+
+    @Test func pisNewestGoalTakesItsTextFromTheRecordThatSetIt() throws {
+        let id = "00000000-0000-0000-0000-000000000001"
+        var fields: [String: Any] = ["id": id, "revision": 1, "text": "ship it", "state": "working", "elapsedSeconds": 1.0,
+                                     "tokensUsed": 2, "deadline": 9_000.0]
+        let set = goalRecord("g1", "e5", fields)
+        fields["revision"] = 2
+        fields["text"] = nil
+        let later = goalRecord("g2", "g1", fields)
+        let goal = try #require(HarnessHistory.goal(piSession: try jsonl(piSession + [set, later])))
+        #expect(goal.id == id && goal.revision == 2 && goal.text == "ship it" && goal.deadline == 9_000)
+        let carried = try #require(HarnessHistory.carried(goal))
+        #expect(carried.state == .paused && carried.deadline == 9_000)
+        #expect(HarnessHistory.goal(piSession: try jsonl(piSession + [set, later, goalRecord("g3", "g2", NSNull())])) == nil)
+    }
+
+    @Test func aCarriedGoalOrItsAbsenceBecomesPisNewestLeaf() throws {
+        let root = try makeScratchDirectory("harness-goal")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cwd = root.appendingPathComponent("work").path
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        func contents() -> Data {
+            PiSessionFile.file(sessionID: "s3", cwd: cwd, sessionsRoot: root).flatMap { try? Data(contentsOf: $0) } ?? Data()
+        }
+        // Nothing to clear: no session is made for it.
+        try HarnessHistory.appendGoal(nil, sessionID: "s3", cwd: cwd, sessionsRoot: root)
+        #expect(contents().isEmpty)
+        let goal = NativeGoal(id: "00000000-0000-0000-0000-000000000002", revision: 3, text: "ship it", state: .paused, deadline: 9_000)
+        try HarnessHistory.appendGoal(goal, sessionID: "s3", cwd: cwd, sessionsRoot: root)
+        #expect(HarnessHistory.goal(piSession: contents()) == goal)
+        try HarnessHistory.appendGoal(nil, sessionID: "s3", cwd: cwd, sessionsRoot: root)
+        #expect(HarnessHistory.goal(piSession: contents()) == nil)
+        #expect(HarnessHistory.piBranch(contents()).branch.last?.fields["customType"] as? String == "shepherd.goal")
     }
 
     @Test func aSwitchNoteNamesTheModelAsItsHarnessDidAndAnOlderNoteKeepsTheID() throws {

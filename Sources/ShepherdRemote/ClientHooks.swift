@@ -21,15 +21,12 @@ public struct HooksPage: Equatable, Sendable {
     public var sections: [HookScopeSection]
     /// Every hook ("8 hooks" beside the host).
     public var hookCount: Int
-    /// Files that exist ("6 files" beside Sources).
-    public var fileCount: Int
 
     public init(_ snapshot: HookCatalogSnapshot) {
         self.snapshot = snapshot
         groups = HooksPresentation.groups(snapshot.entries, home: snapshot.home)
         sections = HooksPresentation.sections(snapshot, home: snapshot.home)
         hookCount = snapshot.entries.count
-        fileCount = HooksPresentation.fileCount(snapshot)
     }
 
     public var readers: HookSettings.Readers { snapshot.settings.readers }

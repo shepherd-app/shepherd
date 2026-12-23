@@ -36,7 +36,7 @@ struct ShellMotionTests {
             try await eventuallyOnMain("\(agent.agent.name)'s thread to load", timeout: .seconds(20)) { store.ready }
         }
         vm.toggleRightPane()
-        #expect(vm.isReviewPaneShowing)
+        #expect(vm.rightPaneContent == .review)
         _ = await MotionProbe.record(window, timeout: 1) {}
 
         let column = CGFloat(app.settings.sidebarWidth) + AppLayout.dividerWidth

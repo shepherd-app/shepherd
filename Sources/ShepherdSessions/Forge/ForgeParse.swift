@@ -19,7 +19,6 @@ enum ForgeParse {
     // MARK: gh shapes
 
     struct User: Decodable { var login: String? }
-    struct Actor: Decodable { var login: String?; var name: String? }
     struct Check: Decodable {
         var __typename: String?
         var name: String?, context: String?

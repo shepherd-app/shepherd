@@ -274,12 +274,4 @@ struct AutomationPresentationTests {
     func durationsReadShort(_ seconds: Double, _ text: String) {
         #expect(AutomationsModel.duration(seconds) == text)
     }
-
-    @Test(arguments: [
-        (0.0, "Today 02:00"), (-86_400, "Yesterday 02:00"),
-    ])
-    func theLastRunSaysTodayOrYesterday(_ offset: Double, _ text: String) {
-        let date = Date(timeIntervalSince1970: Self.t0 + offset)
-        #expect(AutomationsModel.dayTime(date, now: Date(timeIntervalSince1970: Self.t0 + 3600), timeZone: Self.utc, locale: Self.posix) == text)
-    }
 }

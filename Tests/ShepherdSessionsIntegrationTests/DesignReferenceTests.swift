@@ -52,14 +52,14 @@ struct DesignReferenceIntegrationTests {
             reads.withValue { $0.append(count) }
             return try handle.read(upToCount: count) ?? Data()
         }
-        let sha = RemoteDesignService.sha256(picture)
+        let sha = FleetSyncProtocol.hash(picture)
         var received = Data()
         while received.count < picture.count {
             let piece = try #require(try await reader.piece(file: file, root: root, offset: received.count))
             #expect(piece.sha256 == sha && piece.total == picture.count && piece.offset == received.count)
             received.append(piece.data)
         }
-        #expect(received == picture && RemoteDesignService.sha256(received) == sha)
+        #expect(received == picture && FleetSyncProtocol.hash(received) == sha)
         #expect(reads.current == [picture.count] + Array(repeating: RemoteProtocol.designChunkBytes, count: 63))
         let eof = try #require(try await reader.piece(file: file, root: root, offset: picture.count))
         #expect(eof.data.isEmpty && eof.sha256 == sha && reads.current.count == 64)
@@ -72,11 +72,11 @@ struct DesignReferenceIntegrationTests {
         try replacement.write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
         let changed = try #require(try await reader.piece(file: file, root: root, offset: 0))
-        #expect(changed.sha256 == RemoteDesignService.sha256(replacement) && changed.sha256 != sha)
+        #expect(changed.sha256 == FleetSyncProtocol.hash(replacement) && changed.sha256 != sha)
         #expect(reads.current.last == picture.count && reads.current.count == 65, "same-size, same-mtime replacement must rehash")
         try Data().write(to: file)
         let empty = try #require(try await reader.piece(file: file, root: root, offset: 0))
-        #expect(empty.data.isEmpty && empty.total == 0 && empty.sha256 == RemoteDesignService.sha256(Data()))
+        #expect(empty.data.isEmpty && empty.total == 0 && empty.sha256 == FleetSyncProtocol.hash(Data()))
         #expect(try await reader.piece(file: root.appendingPathComponent("missing"), root: root, offset: 0) == nil)
         #expect(try await reader.piece(file: root, root: root, offset: 0) == nil)
         let oversized = try FileHandle(forWritingTo: file)
@@ -805,7 +805,7 @@ struct DesignReferenceIntegrationTests {
         guard case .chunk(let eof)? = try await ask(33, .referencePicture(agentID: pi.agent.id, payloadID: payloadID, offset: large.count)) else {
             Issue.record("expected EOF chunk"); return
         }
-        #expect(eof.data.isEmpty && eof.sha256 == RemoteDesignService.sha256(pieces))
+        #expect(eof.data.isEmpty && eof.sha256 == FleetSyncProtocol.hash(pieces))
     }
 
     @Test func rawRemoteProjectTransportsCannotCaptureLocalDesigns() async throws {

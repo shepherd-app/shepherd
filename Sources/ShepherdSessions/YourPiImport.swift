@@ -167,11 +167,6 @@ public struct YourPiSurvey: Equatable, Sendable {
         copies.filter { $0.kind == kind }
     }
 
-    /// Whether any provider can start an agent: a login in Shepherd's pi or a custom provider.
-    public var canStartAgents: Bool {
-        logins.contains { $0.shepherd != nil } || !shepherdCustomProviders.isEmpty
-    }
-
     /// The providers `models` (`provider/model` references) name that nothing in Shepherd's pi
     /// can sign in to: no login and no custom provider of that name. Only providers Shepherd
     /// knows, and never one that signs in with cloud credentials pi doesn't store
@@ -473,12 +468,6 @@ public struct YourPiImport: Sendable {
     }
 
     /// pi's reason, on one line and short enough for a row.
-    /// Why a file of theirs couldn't be read, in the parser's words where it gave some ("Unexpected
-    /// character '}' around line 31, column 5."), never the file's contents.
-    static func parserReason(_ error: Error) -> String {
-        (error as? YourPiFileError).map { $0.detail ?? $0.description } ?? String(describing: error)
-    }
-
     static func shortened(_ reason: String) -> String {
         let line = reason.split(whereSeparator: \.isNewline).first.map(String.init) ?? reason
         let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -539,8 +528,4 @@ public struct YourPiImport: Sendable {
         }.sorted { ($0.name.lowercased(), $0.provider) < ($1.name.lowercased(), $1.provider) }
         return survey
     }
-}
-
-private extension String {
-    func ifEmpty(_ other: String) -> String { isEmpty ? other : self }
 }

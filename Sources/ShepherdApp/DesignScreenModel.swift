@@ -232,7 +232,7 @@ final class DesignScreenModel {
 
     static func boards(_ index: DesignIndex, page: String? = nil, selected: Set<DesignPath>, tokens: [DesignPath: Int],
                        rooms: [String: SHLabelRoom] = [:], usage: DesignUsageIndex = DesignUsageIndex()) -> [SHCanvasBoard] {
-        canvasOrder(index).compactMap { path in
+        DesignReferenceReading.canvasOrder(index).compactMap { path in
             guard let board = index.boards[path], index.isOnPage(path, page) else { return nil }
             let title = board.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             return SHCanvasBoard(id: path.rawValue, frame: CGRect(x: board.x, y: board.y, width: board.w, height: board.h),
@@ -254,11 +254,6 @@ final class DesignScreenModel {
             SHCanvasNote(id: id, kind: note.shown == .title ? .title : .sticky, origin: origin,
                          width: note.width.map { CGFloat($0) }, text: text)
         }
-    }
-
-    /// The boards back to front, as the canvas draws them.
-    static func canvasOrder(_ index: DesignIndex) -> [DesignPath] {
-        DesignReferenceReading.canvasOrder(index)
     }
 
     /// The boards on screen, nearest the middle of the view first.
@@ -912,7 +907,7 @@ final class DesignScreenModel {
     private func record(selecting picks: [Pick]) -> DesignViewRecord? {
         guard let snapshot else { return nil }
         let visible = Set(Self.onScreen(boards, viewport: viewport, size: canvasSize))
-        return Self.viewRecord(order: Self.canvasOrder(snapshot.index), visible: visible, picks: picks,
+        return Self.viewRecord(order: DesignReferenceReading.canvasOrder(snapshot.index), visible: visible, picks: picks,
                                page: page, pageName: pageName)
     }
 

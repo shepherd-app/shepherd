@@ -424,7 +424,7 @@ enum Reviews {
 
     @MainActor
     static func session() -> ReviewSession {
-        let files = GitDiff.parse(diff)
+        let files = DiffFile.parse(diff)
         let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp/Shepherd", reference: nil)
         session.files = files
         session.isLoading = false

@@ -75,16 +75,6 @@ public struct ReviewTotals: Equatable, Sendable {
     public var viewedText: String { "\(viewed) of \(files) viewed" }
 }
 
-/// Each file's row and the totals, in the diff's order. Viewed marks and comments for files no
-/// longer in the diff are ignored.
-public func reviewSummaries(files: [DiffFile], comments: [ReviewComment], viewed: Set<String>) -> (rows: [ReviewFileSummary], totals: ReviewTotals) {
-    let counts = comments.reduce(into: [String: Int]()) { $0[$1.fileID, default: 0] += 1 }
-    let rows = files.map { ReviewFileSummary(file: $0, comments: counts[$0.id] ?? 0, viewed: viewed.contains($0.id)) }
-    let totals = ReviewTotals(files: rows.count, added: rows.reduce(0) { $0 + $1.added }, removed: rows.reduce(0) { $0 + $1.removed },
-                              viewed: rows.filter(\.viewed).count)
-    return (rows, totals)
-}
-
 /// "working tree vs HEAD", or the reference a PR review diffed against.
 public func reviewScopeText(pullRequest: Bool, reference: String?) -> String {
     guard let reference, !reference.isEmpty else { return pullRequest ? "the pull request" : "working tree vs HEAD" }

@@ -1,7 +1,10 @@
 import AppKit
 import Foundation
+import ImageIO
 import ShepherdProtocol
+import ShepherdTestSupport
 import Testing
+import UniformTypeIdentifiers
 @testable import ShepherdApp
 
 /// The images a composer holds (the thread's and the New thread page's): what a send takes, and
@@ -182,6 +185,65 @@ struct ImageViewerStateTests {
         try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?
             .representation(using: type, properties: [:]))
+    }
+
+    struct Misnamed: Sendable, CustomTestStringConvertible {
+        let name: String
+        let bytes: NSBitmapImageRep.FileType
+        /// The types the file may go as.
+        let sends: Set<String>
+        var testDescription: String { name }
+    }
+
+    @Test(arguments: [Misnamed(name: "shot.png", bytes: .jpeg, sends: ["image/jpeg"]),
+                      Misnamed(name: "shot.jpg", bytes: .png, sends: ["image/png"]),
+                      Misnamed(name: "shot.png", bytes: .tiff, sends: ["image/png", "image/jpeg"])])
+    func aFileGoesAsTheTypeItsBytesAreNotItsName(_ file: Misnamed) throws {
+        let url = try makeScratchDirectory("attachments").appendingPathComponent(file.name)
+        let written = try Self.flat(64, type: file.bytes)
+        try written.write(to: url)
+        let read = try #require(ImageFile(url: url))
+        #expect(file.sends.contains(read.mimeType))
+        let source = try #require(CGImageSourceCreateWithData(read.data as CFData, nil))
+        #expect(UTType(try #require(CGImageSourceGetType(source)) as String)?.preferredMIMEType == read.mimeType)
+        if file.bytes != .tiff { #expect(read.data == written, "bytes a send can name go as they are") }
+    }
+
+    /// A photo-like picture saved as PNG stays over the limit after the resize: it is shrunk on the way in, the user's file untouched.
+    @Test func aPictureOverTheByteLimitIsShrunkToSend() throws {
+        let folder = try makeScratchDirectory("attachments")
+        let url = folder.appendingPathComponent("noise.png")
+        let written = try Self.noise(1200)
+        #expect(written.count > NativeImage.maxBytes)
+        try written.write(to: url)
+        let file = try #require(ImageFile(url: url))
+        #expect(file.data.count <= NativeImage.maxBytes)
+        let source = try #require(CGImageSourceCreateWithData(file.data as CFData, nil))
+        #expect(UTType(try #require(CGImageSourceGetType(source)) as String)?.preferredMIMEType == file.mimeType)
+        let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        #expect(file.pixels == CGSize(width: try #require(properties[kCGImagePropertyPixelWidth] as? Int),
+                                      height: try #require(properties[kCGImagePropertyPixelHeight] as? Int)))
+        #expect(!ImageAttachment(file).isOversize)
+        #expect(try Data(contentsOf: url) == written)
+
+        let small = folder.appendingPathComponent("small.png")
+        let kept = try Self.flat(64)
+        try kept.write(to: small)
+        #expect(ImageFile(url: small)?.data == kept, "an image within the limit goes byte for byte")
+    }
+
+    /// Seeded random RGB, which PNG cannot compress.
+    static func noise(_ side: Int) throws -> Data {
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
+                                                samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+                                                bytesPerRow: 0, bitsPerPixel: 0))
+        let pixels = try #require(rep.bitmapData)
+        var seed: UInt64 = 0x5EED
+        for index in 0..<(rep.bytesPerRow * side) {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1
+            pixels[index] = UInt8(truncatingIfNeeded: seed >> 33)
+        }
+        return try #require(rep.representation(using: .png, properties: [:]))
     }
 
     /// The viewer holds the one bound the host and client hold, `NativeImage.maxPixels` (4096 × 4096): an image the thread accepted is

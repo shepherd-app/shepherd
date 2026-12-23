@@ -5,11 +5,6 @@ public enum GitDiff {
     /// A patch the parser can read whatever the person's `diff.*` settings say: no external diff program, `a/` and `b/` paths.
     static let patchArguments = ["--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"]
 
-    /// The parser lives with `DiffFile` (ShepherdProtocol), which every review client shares.
-    public static func parse(_ unified: String) -> [DiffFile] {
-        DiffFile.parse(unified)
-    }
-
     /// Resolve the ref spec for "the changes sitting in this branch's PR":
     /// merge-base diff against the PR base branch (gh), falling back to the
     /// remote default branch when gh is missing or there is no PR.
@@ -29,9 +24,6 @@ public enum GitDiff {
         return "origin/HEAD...HEAD"
     }
 
-    /// Discard the working-tree changes to one file (the review pane's confirmed Revert). A
-    /// tracked file returns to HEAD; a new untracked file moves to the Trash rather than being
-    /// deleted; a rename restores the old path and trashes the new one. Blocking.
     /// The working tree's top level (diff paths are relative to it); `cwd` if git can't say.
     public static func repositoryRoot(cwd: String) -> String {
         guard let result = try? runGit(["rev-parse", "--show-toplevel"], cwd: cwd), result.status == 0 else { return cwd }
@@ -39,6 +31,9 @@ public enum GitDiff {
         return path.isEmpty ? cwd : path
     }
 
+    /// Discard the working-tree changes to one file (the review pane's confirmed Revert). A
+    /// tracked file returns to HEAD; a new untracked file moves to the Trash rather than being
+    /// deleted; a rename restores the old path and trashes the new one. Blocking.
     public static func revert(_ file: DiffFile, cwd: String) throws {
         let cwd = repositoryRoot(cwd: cwd)
         let root = URL(fileURLWithPath: cwd, isDirectory: true)
@@ -102,7 +97,7 @@ public enum GitDiff {
                     command: commandDescription(diffArguments), status: tracked.status, stderr: tracked.stderr
                 )
             }
-            files = parse(tracked.stdout)
+            files = DiffFile.parse(tracked.stdout)
         }
         guard reference == nil else { return files }
 
@@ -126,7 +121,7 @@ public enum GitDiff {
                     command: commandDescription(arguments), status: result.status, stderr: result.stderr
                 )
             }
-            files.append(contentsOf: parse(result.stdout))
+            files.append(contentsOf: DiffFile.parse(result.stdout))
         }
         return files
     }
@@ -162,7 +157,7 @@ public enum GitDiff {
         let whole = "--unified=1000000"
         func diff(_ arguments: [String], allowed: Set<Int32> = [0]) -> DiffFile? {
             guard let result = try? runGit(["-c", "core.quotepath=off"] + arguments, cwd: realRoot), allowed.contains(result.status) else { return nil }
-            return parse(result.stdout).first
+            return DiffFile.parse(result.stdout).first
         }
 
         let tracked = (try? runGit(["ls-files", "--error-unmatch", "--", relative], cwd: realRoot))?.status == 0

@@ -27,7 +27,6 @@ extension FixtureCatalog {
             // Threads muted from their long-press menus, found again here with Unmute.
             FixtureScreen(name: "notifications-muted", hosts: FixtureData.mutedThreads(), routes: [.settings(.notifications)], tab: .settings),
             FixtureScreen(name: "diagnostics", routes: [.settings(.diagnostics)], tab: .settings),
-            // Hosts became Fleet (`fleet`, `fleet-off`, `fleet-forget`): a paired host's form is no longer reachable.
             // Add a Mac: the Macs Bonjour found, the code half entered, and the ways it can go wrong.
             FixtureScreen(name: "addhost", routes: [.settings(.fleet), .settings(.host(nil))], tab: .settings,
                           setup: { FixtureData.pairing(code: "4829") }),
@@ -152,20 +151,11 @@ extension FixtureData {
         }
     }
 
-    /// The usual hosts, with the studio's background service turned off in Login Items.
     /// Two of the studio's threads muted on the host (`Agent.pushMuted`).
     static func mutedThreads() -> [FixtureHostData] {
         hosts().map { host in
             var host = host
             if host.id == studio { for index in host.state.agents.indices.prefix(2) { host.state.agents[index].pushMuted = true } }
-            return host
-        }
-    }
-
-    static func serviceOff() -> [FixtureHostData] {
-        hosts().map { host in
-            var host = host
-            if host.id == studio { host.hostSettings?.backgroundService = false }
             return host
         }
     }

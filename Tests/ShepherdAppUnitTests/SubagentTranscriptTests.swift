@@ -4,27 +4,11 @@ import ShepherdRemote
 import Testing
 @testable import ShepherdApp
 
-/// The inspector's transcript pages: a reload keeps what the reader already paged in.
+/// The inspector's transcript: what redraws its list.
 @Suite("Subagent transcript")
 struct SubagentTranscriptTests {
     private static func message(_ id: String) -> NativeThreadMessage {
         NativeThreadMessage(entryID: id, role: "assistant", blocks: [NativeThreadBlock(kind: .text, text: id)])
-    }
-
-    @Test func aFreshNewestPageKeepsTheOlderPagesAlreadyLoaded() {
-        let current = ["a", "b", "c", "d"].map(Self.message)
-        let page = NativeSubagentTranscript(runID: "r", messages: ["c", "d", "e"].map(Self.message), olderCursor: "c", earlierCount: 2)
-        let spliced = SubagentTranscriptModel.splice(current, newest: page)
-        #expect(spliced.messages.map(\.entryID) == ["a", "b", "c", "d", "e"])
-        #expect(!spliced.replaced)
-    }
-
-    @Test func aPageThatDoesNotOverlapReplacesTheTranscript() {
-        let current = ["a", "b"].map(Self.message)
-        let page = NativeSubagentTranscript(runID: "r", messages: ["x", "y"].map(Self.message))
-        let spliced = SubagentTranscriptModel.splice(current, newest: page)
-        #expect(spliced.messages.map(\.entryID) == ["x", "y"])
-        #expect(spliced.replaced)
     }
 
     /// A poll that moves only the run's counters (tokens, context fill, step, turns) leaves the transcript's turn list alone:

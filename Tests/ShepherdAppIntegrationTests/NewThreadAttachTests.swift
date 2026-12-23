@@ -119,9 +119,9 @@ struct NewThreadAttachTests {
         let space = Fixture.space("remote", path: remote.host.dir.path)
         // Its view model answers the page's defaults, so nothing else stands in Send's way.
         try await remote.host.start(with: ShepherdState(spaces: [space]))
-        let requests = RecordedCreates()
+        let requests = Locked<[RemoteCreateAgentRequest]>([])
         remote.host.server.onRemoteCreateAgent = { request, completion in
-            requests.append(request)
+            requests.withValue { $0.append(request) }
             completion(.success(AgentID()))
         }
         let vm = try await local.start()
@@ -141,7 +141,7 @@ struct NewThreadAttachTests {
                                                     thinking: nil, initialPrompt: draft.prompt, initialImages: draft.attachments.images)
         }
         #expect(error?.rejectionCode == "update_required")
-        #expect(requests.all.isEmpty && remote.host.server.state.agents.isEmpty)
+        #expect(requests.current.isEmpty && remote.host.server.state.agents.isEmpty)
 
         // Without the images the same thread starts there.
         draft.attachments.removeAll()

@@ -299,14 +299,14 @@ final class FleetSync: @unchecked Sendable {
 
     private func run(_ session: Session) async {
         repeat {
-            await hop { session.again = false }
+            await queue.run { session.again = false }
             do {
-                if await hop({ !session.helloed }) {
-                    let hello = await hop { () -> (vector: FleetVersionVector, synth: Bool) in
+                if await queue.run({ !session.helloed }) {
+                    let hello = await queue.run { () -> (vector: FleetVersionVector, synth: Bool) in
                         (self.vectorForPeer(session.peer, session.synth, self.store.vector), session.synth)
                     }
                     let theirsRaw = try await session.client.fleetSyncState(.hello(vector: hello.vector))
-                    await hop {
+                    await queue.run {
                         session.peerSynth = Self.merged(session.peerSynth, theirsRaw)
                         let real = self.realVector(fromSynth: theirsRaw, peer: session.peer, synth: session.synth)
                         session.peerVector = Self.merged(session.peerVector, real)
@@ -321,16 +321,16 @@ final class FleetSync: @unchecked Sendable {
                 }
                 try await push(to: session)
                 await fetchMissingNow()
-                await hop {
+                await queue.run {
                     session.retries = 0
                     session.retry = nil
                 }
             } catch {
-                await hop { self.passFailed(session, error) }
+                await queue.run { self.passFailed(session, error) }
             }
         // Deciding to stop and clearing `running` are one step on the queue: a pump between the two would set
         // `again` on a session that then stops, and its ops would wait for the next unrelated change.
-        } while await hop({ () -> Bool in
+        } while await queue.run({ () -> Bool in
             if session.again && self.sessions[session.peer] === session { return true }
             session.running = false
             self.onChange?()
@@ -361,7 +361,7 @@ final class FleetSync: @unchecked Sendable {
     private func push(to session: Session) async throws {
         while true {
             try await pushSnapshot(to: session)
-            guard let batch = await hop({ () -> (request: FleetSyncRequest, ops: [FleetOp], synth: Bool)? in
+            guard let batch = await queue.run({ () -> (request: FleetSyncRequest, ops: [FleetOp], synth: Bool)? in
                 guard self.sessions[session.peer] === session else { return nil }
                 let ops = session.synth
                     ? self.synthBatch(peerSynth: session.peerSynth, peer: session.peer)
@@ -370,7 +370,7 @@ final class FleetSync: @unchecked Sendable {
                 return (ops.count == 1 ? .op(ops[0]) : .ops(ops), ops, session.synth)
             }) else { return }
             let theirsRaw = try await session.client.fleetSyncState(batch.request)
-            let tookNothing = await hop { () -> Bool in
+            let tookNothing = await queue.run { () -> Bool in
                 guard self.sessions[session.peer] === session else { return false }
                 if batch.synth {
                     session.peerSynth = Self.merged(session.peerSynth, theirsRaw)
@@ -393,7 +393,7 @@ final class FleetSync: @unchecked Sendable {
     /// Sends the whole fold to a snapshot-capable peer still behind it. No-op for a synth peer,
     /// which `synthBatch` resyncs instead; returns when the peer holds the fold as of sending.
     private func pushSnapshot(to session: Session) async throws {
-        let fold = await hop { () -> (base: FleetVersionVector, chunks: [(ops: [FleetOp], final: Bool)])? in
+        let fold = await queue.run { () -> (base: FleetVersionVector, chunks: [(ops: [FleetOp], final: Bool)])? in
             guard self.sessions[session.peer] === session, !session.synth,
                   self.store.isBehindBase(session.peerVector) else { return nil }
             return (self.store.base, self.store.snapshotChunks())
@@ -402,7 +402,7 @@ final class FleetSync: @unchecked Sendable {
         var progressed = false
         for chunk in fold.chunks {
             let theirs = try await session.client.fleetSyncState(.snapshotChunk(base: fold.base, ops: chunk.ops, final: chunk.final))
-            progressed = await hop({ () -> Bool in
+            progressed = await queue.run({ () -> Bool in
                 guard self.sessions[session.peer] === session else { return false }
                 let before = session.peerVector
                 session.peerVector = Self.merged(session.peerVector, theirs)
@@ -412,7 +412,7 @@ final class FleetSync: @unchecked Sendable {
             }) || progressed
         }
         // The peer's own hello can state the fold before this reply is read; what matters is that it holds it.
-        if !progressed, await !hop({ session.peerVector.covers(fold.base) }) {
+        if !progressed, await !queue.run({ session.peerVector.covers(fold.base) }) {
             throw RemoteHostClientError.rejected(code: "protocol", message: "The peer took no snapshot.")
         }
     }
@@ -538,7 +538,7 @@ final class FleetSync: @unchecked Sendable {
     /// With no peer connected, or none ahead, it returns at once. A peer that doesn't catch this Mac up in
     /// time is not waited for again for a minute; the watcher reconciles whatever arrives later.
     func catchUpCredentials(patience: TimeInterval = FleetSync.fencePatience) async {
-        let targets = await hop { () -> [Session] in
+        let targets = await queue.run { () -> [Session] in
             guard self.started, !self.stopped else { return [] }
             self.scanCredentials()
             let now = self.clock()
@@ -549,23 +549,23 @@ final class FleetSync: @unchecked Sendable {
         await withTaskGroup(of: Void.self) { group in
             for session in targets { group.addTask { await self.catchUp(from: session, until: deadline) } }
         }
-        await hop { self.applyStore() }
+        await queue.run { self.applyStore() }
     }
 
     private func catchUp(from session: Session, until deadline: ContinuousClock.Instant) async {
-        let ours = await hop { self.vectorForPeer(session.peer, session.synth, self.store.vector) }
+        let ours = await queue.run { self.vectorForPeer(session.peer, session.synth, self.store.vector) }
         let theirsRaw = await Self.within(deadline) { try? await session.client.fleetSyncState(.hello(vector: ours, fresh: true)) }
         guard let theirsRaw else { return await skip(session) }
-        let theirs = await hop { self.realVector(fromSynth: theirsRaw, peer: session.peer, synth: session.synth) }
+        let theirs = await queue.run { self.realVector(fromSynth: theirsRaw, peer: session.peer, synth: session.synth) }
         while ContinuousClock.now < deadline {
-            if await hop({ self.store.vector.covers(theirs) || self.sessions[session.peer] !== session }) { return }
+            if await queue.run({ self.store.vector.covers(theirs) || self.sessions[session.peer] !== session }) { return }
             try? await Task.sleep(for: .milliseconds(25))
         }
-        if await !hop({ self.store.vector.covers(theirs) }) { await skip(session) }
+        if await !queue.run({ self.store.vector.covers(theirs) }) { await skip(session) }
     }
 
     private func skip(_ session: Session) async {
-        await hop { self.fenceSkips[session.peer] = self.clock().addingTimeInterval(Self.fenceBackoff) }
+        await queue.run { self.fenceSkips[session.peer] = self.clock().addingTimeInterval(Self.fenceBackoff) }
     }
 
     /// `work`'s answer, or nil once `deadline` passes: a peer that doesn't answer holds nobody up. `work` is
@@ -675,7 +675,7 @@ final class FleetSync: @unchecked Sendable {
 
     /// Fetches each blob the store's winners need from the first connected peer that has it.
     private func fetchMissingNow() async {
-        let wanted = await hop { () -> [(hash: String, size: Int, clients: [RemoteHostClient])] in
+        let wanted = await queue.run { () -> [(hash: String, size: Int, clients: [RemoteHostClient])] in
             let clients = self.sessions.values.map(\.client)
             let missing = self.store.missingBlobs().filter { !self.fetching.contains($0.hash) }
             for blob in missing { self.fetching.insert(blob.hash) }
@@ -685,11 +685,11 @@ final class FleetSync: @unchecked Sendable {
         for blob in wanted {
             for client in blob.clients {
                 guard let data = try? await client.fleetBlob(hash: blob.hash, size: blob.size) else { continue }
-                if await hop({ self.store.putBlob(data, named: blob.hash) }) { arrived = true; break }
+                if await queue.run({ self.store.putBlob(data, named: blob.hash) }) { arrived = true; break }
             }
-            await hop { self.fetching.remove(blob.hash) }
+            await queue.run { self.fetching.remove(blob.hash) }
         }
-        if arrived { await hop { self.localChanged() } }
+        if arrived { await queue.run { self.localChanged() } }
     }
 
     // MARK: Status (server queue)
@@ -712,12 +712,6 @@ final class FleetSync: @unchecked Sendable {
             "peer \($0.peer): helloed \($0.helloed), running \($0.running), holds \($0.peerVector.seqs)"
         }
         return "store \(store.vector.seqs), missing blobs \(store.missingBlobs().count); " + rows.joined(separator: "; ")
-    }
-
-    // MARK: Queue hop
-
-    private func hop<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: body()) } }
     }
 }
 

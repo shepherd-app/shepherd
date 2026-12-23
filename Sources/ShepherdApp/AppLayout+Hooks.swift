@@ -4,34 +4,18 @@ import ShepherdUI
 /// Settings › Hooks, its sheets, a space's Hooks tab and the hook rows in a thread (Hooks* and
 /// HookThreadScene boards).
 extension AppLayout {
-    /// The event rail: 210pt, rows 30pt.
-    static let hooksRailWidth: CGFloat = 210
-    static let hooksRailRowHeight: CGFloat = 30
-    /// A hook row: at least 46pt; a file row 42pt; a reader row 52pt.
+    /// A hook row: at least 46pt.
     static let hooksRowHeight: CGFloat = 46
-    static let hooksFileRowHeight: CGFloat = 42
-    static let hooksReaderRowHeight: CGFloat = 52
-    /// The source column of a hook row (240pt on the page, 160pt in a space's tab).
-    static let hooksSourceWidth: CGFloat = 240
+    /// The source column of a hook row in a space's tab.
     static let hooksSpaceSourceWidth: CGFloat = 160
-    /// The Sources table's columns: format 84, count 64, state 260, action 92.
-    static let hooksFormatWidth: CGFloat = 84
-    static let hooksCountWidth: CGFloat = 64
-    static let hooksStateWidth: CGFloat = 260
-    static let hooksActionWidth: CGFloat = 92
     /// A matcher chip: 20pt tall.
     static let hooksChipHeight: CGFloat = 20
     /// The dimmed rows of files not read.
     static let hooksOffOpacity: Double = 0.6
-    /// The state dot in a file row.
-    static let hooksDotSize: CGFloat = 6
     /// The Edit sheet: 640pt wide, 840pt tall.
     static let hooksSheetWidth: CGFloat = 600
     static let hooksSheetHeight: CGFloat = 700
-    /// The sheets' close button: a 26pt circle.
-    static let hooksCloseSize: CGFloat = 26
-    /// The command editor's height and the time limit field's width.
-    static let hooksCommandHeight: CGFloat = 52
+    /// The time limit field's width.
     static let hooksTimeoutWidth: CGFloat = 64
     static let hooksTimeoutColumn: CGFloat = 120
     static let hooksJSONHeight: CGFloat = 520

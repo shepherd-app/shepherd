@@ -260,7 +260,7 @@ struct HarnessLoginSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             SHSheetHeader(key ? "API key for \(provider.name)" : "Sign in to \(provider.name)",
                           subtitle: remoteName.map { "For \(name) on \($0)" } ?? (engine == .kestrel && provider.id == "openai" ? "With your ChatGPT plan, for Kestrel" : "For \(name)"),
-                          leading: .badge(PiSignInCatalog.badge(provider.id)), close: { if !saving { dismiss() } })
+                          close: { if !saving { dismiss() } })
             VStack(alignment: .leading, spacing: SHPiSignInMetrics.bodyGap) {
                 if let failure { SHFailureBox(key ? "Couldn’t save key" : "Sign-in failed", detail: failure) }
                 if key {

@@ -59,19 +59,6 @@ struct TextFormattingTests {
         #expect(nativeTurnTimeText(startedAt: 0, endedAt: .greatestFiniteMagnitude)?.hasSuffix("m") == true)
     }
 
-    @Test func headTruncationKeepsTheFilename() {
-        let path = "Sources/ShepherdApp/DesktopNativeThreadView.swift"
-        #expect(nativeHeadTruncated(path, max: 33) == "…pp/DesktopNativeThreadView.swift")
-        #expect(nativeHeadTruncated(path, max: 20).count == 20)
-        #expect(nativeHeadTruncated(path, max: path.count) == path)
-        #expect(nativeHeadTruncated("", max: 5) == "")
-    }
-
-    @Test(arguments: [0, 1])
-    func degenerateWidthsLeaveThePathAlone(max: Int) {
-        #expect(nativeHeadTruncated("abc", max: max) == "abc")
-    }
-
     @Test func firstSentenceStopsAtSentencePunctuationFollowedBySpace() {
         #expect(nativeFirstSentence("One. Two.") == "One.")
         #expect(nativeFirstSentence("Really?! Yes.") == "Really?!")
@@ -84,29 +71,5 @@ struct TextFormattingTests {
         let text = nativeFirstSentence(String(repeating: "a", count: 100), limit: 10)
         #expect(text == "aaaaaaaaa…" && text.count == 10)
         #expect(nativeFirstSentence("abcd efgh ijkl", limit: 6) == "abcd…", "trailing space before the ellipsis is trimmed")
-    }
-}
-
-@Suite("Agent pill")
-struct AgentPillTests {
-    @Test(arguments: [
-        (false, false, false, false, NativeAgentPill.idle),
-        (true, false, false, false, .running),
-        (true, true, false, false, .needsApproval),
-        (false, true, false, true, .needsApproval),
-        (true, true, true, false, .error),
-        (false, false, true, true, .error),
-        (false, false, false, true, .stopped),
-        (true, false, false, true, .running),
-    ])
-    func errorOutranksAQuestionWhichOutranksRunningWhichOutranksStopped(
-        running: Bool, awaiting: Bool, error: Bool, stopped: Bool, expected: NativeAgentPill
-    ) {
-        #expect(nativeAgentPill(running: running, awaitingAnswer: awaiting, error: error, stopped: stopped) == expected)
-    }
-
-    @Test func labelsMatchTheSpec() {
-        let pills: [NativeAgentPill] = [.idle, .running, .needsApproval, .error, .stopped]
-        #expect(pills.map(\.label) == ["Idle", "Running", "Needs you", "Error", "Stopped"])
     }
 }

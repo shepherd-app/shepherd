@@ -8,7 +8,7 @@ import JavaScriptCore
 /// and its limits: 512 calls, 64 in flight, 64 KiB per request and result, two seconds for one synchronous stretch.
 /// The script reaches nothing but strings it sends the host; this is restricted execution, not an OS sandbox.
 ///
-/// The host writes the start (`{"script","stateEnabled"}`) and then each call's answer (`{"id","value"|"error"}`), one a
+/// The host writes the start (`{"script"}`) and then each call's answer (`{"id","value"|"error"}`), one a
 /// line; the worker writes `{"type":"call","text"}` for each call and `{"type":"done","text"}` once, then exits.
 public enum WorkflowWorker {
     public static let argument = "--internal-workflow-worker"
@@ -33,7 +33,6 @@ public enum WorkflowWorker {
     public static func run() -> Never {
         guard let line = readLine(), let start = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
               let script = start["script"] as? String else { fail("no script") }
-        let stateEnabled = start["stateEnabled"] as? Bool == true
         // One synchronous stretch past the limit, or a heap past 256 MB, ends the workflow.
         Thread.detachNewThread {
             while true {
@@ -60,7 +59,7 @@ public enum WorkflowWorker {
             if let exception { fail(exception) }
             return value
         }
-        _ = evaluate(bootstrap(stateEnabled: stateEnabled))
+        _ = evaluate(bootstrap)
         context.setObject(script, forKeyedSubscript: "__script" as NSString)
         _ = evaluate(#"""
             (async () => { "use strict"; return await (new (Object.getPrototypeOf(async function () {}).constructor)("runs", "state", __script))(runs, state); })()
@@ -88,8 +87,7 @@ public enum WorkflowWorker {
     }
 
     /// The script's API, as the pi runtime's worker defines it.
-    static func bootstrap(stateEnabled: Bool) -> String {
-        #"""
+    static let bootstrap = #"""
         "use strict";
         const pending = new Map();
         const outbox = [];
@@ -111,7 +109,7 @@ public enum WorkflowWorker {
           status: (key) => request("status", { key }),
           cancel: (key) => request("cancel", { key })
         });
-        """# + "\nconst state = " + (stateEnabled ? #"Object.freeze({ get: (key) => request("state.get", { key }), set: (key, value) => request("state.set", { key, value }) })"# : "undefined") + ";\n" + #"""
+        const state = undefined;
         function receive() {
           const message = JSON.parse(incoming);
           const entry = pending.get(message.id);
@@ -124,6 +122,5 @@ public enum WorkflowWorker {
           return encode({ messages, outcome });
         }
         """#
-    }
 }
 #endif

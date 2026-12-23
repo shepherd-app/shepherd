@@ -20,7 +20,6 @@ export const runnerControls = [
   "SHEPHERD_TEST_PI_HOME",       // the home that launcher installed (EngineSmokeTests; cli-subprocess*.test.mjs)
   "SHEPHERD_TEST_SPECKIT_PYTHON", // a Python with upstream specify-cli; unset skips the upstream case (cli-subprocess.pi.test.mjs)
 ];
-// (PI_SMOKE_MODEL and PI_SMOKE_SINGLE belong to native-children.smoke.mjs, which is not a test file and does not import this.)
 
 for (const key of Object.keys(process.env)) if (/^(PI|SHEPHERD)_/.test(key) && !runnerControls.includes(key)) delete process.env[key];
 

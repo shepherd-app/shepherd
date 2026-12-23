@@ -72,7 +72,7 @@ struct GXBoardPreviewTests {
                     modified("Sources/ShepherdApp/Spacing.swift", hunk(8, removed: 2, added: 3, context: 3)),
                     modified("App/iOS/ThreadView.swift", hunk(90, removed: 6, added: 8, context: 3)),
                     modified("Sources/ShepherdCore/Rows.swift", hunk(12, removed: 1, added: 2, context: 3))].joined(separator: "\n")
-        let files = GitDiff.parse(diff)
+        let files = DiffFile.parse(diff)
         let list = ChangesBoard.listed(files, scope: .branch(base: nil), comparison: ChangesBoard.branchComparison)
         let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/Users/alex/shepherd", reference: nil)
         session.engine = ChangesBoard.engine(files, list: list)

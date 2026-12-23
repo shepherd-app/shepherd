@@ -28,9 +28,6 @@ struct RuntimeHosting {
     /// Paired Macs a Project may place work on: the app's connections, or the headless host's
     /// relay through this Mac's app while it runs (`relayed`).
     var executors = ProjectExecutors()
-    /// The app's own: open a thread, and its thread store. The headless host shows nothing.
-    var selectAgent: (AgentID) -> Void = { _ in }
-    var threadStore: (AgentID) -> NativeThreadStore? = { _ in nil }
 
     /// The paired Macs a Project reaches, each addressed only by its exact host and binding: never
     /// another host, never a local path.

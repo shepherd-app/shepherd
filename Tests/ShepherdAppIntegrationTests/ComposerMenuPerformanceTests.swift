@@ -11,8 +11,7 @@ import Testing
 
 /// The composer's menus stay cheap over a full catalog (`ModelCatalogFixture`: hundreds of
 /// models) and pi's full command list. Budgets are counted in rows drawn
-/// (`SHMenuDiagnostics`, debug builds), which no machine's speed changes; the one timed budget
-/// takes the best of several runs, so a busy machine only adds headroom.
+/// (`SHMenuDiagnostics`, debug builds), which no machine's speed changes.
 @Suite("Composer menu performance", .serialized, .mainActorExclusive)
 @MainActor
 struct ComposerMenuPerformanceTests {
@@ -72,61 +71,6 @@ struct ComposerMenuPerformanceTests {
 
         #expect(drawn.contains { $0 > 0 }, "the results changed")
         #expect(drawn.allSatisfy { $0 <= Self.rowBudget }, "rows drawn per keystroke: \(drawn)")
-    }
-
-
-    /// Well over what the picker needs on a slow machine (about 15ms in a debug build here), and
-    /// well under what a list that builds every row took (250ms and more).
-    static let frameBudget = 0.12
-
-    /// Scrolling the whole list under a still pointer: each row that passes under it takes the
-    /// highlight (as `onHover` does). Only the rows scrolling in, and the two the highlight moves
-    /// between, redraw; and the highlight never scrolls the list against the reader.
-    @Test func scrollingUnderAStillPointerRedrawsOnlyWhatChanges() async throws {
-        let model = HighlightModel()
-        let window = OffscreenWindow(size: PickerHost.size, dark: false, PickerHost(model: model, sections: Self.sections))
-        defer { window.close() }
-        try await eventuallyOnMain("the list to load") { window.layout(); return Self.menuScroll(in: window) != nil }
-        let scroll = try #require(Self.menuScroll(in: window))
-        let clip = scroll.contentView
-        let end = try #require(scroll.documentView).bounds.height - clip.bounds.height
-        let step = 3 * SHComposerMetrics.modelRowHeight
-        // A menu holds its list at the top while it grows in; wait until a scroll stays put.
-        var held = 0
-        try await eventuallyOnMain("the list to keep a scroll") {
-            if abs(clip.bounds.origin.y - step) > 0.5 {
-                held = 0
-                clip.scroll(to: NSPoint(x: 0, y: step))
-                scroll.reflectScrolledClipView(clip)
-            } else {
-                held += 1
-            }
-            window.layout()
-            return held >= 3
-        }
-
-        var drawn: [Int] = []
-        var fought: [CGFloat] = []
-        var y: CGFloat = 0
-        while y <= end {
-            SHMenuDiagnostics.rowBodies = 0
-            clip.scroll(to: NSPoint(x: 0, y: y))
-            scroll.reflectScrolledClipView(clip)
-            window.layout()
-            // The pointer rests 100pt down the list: the model there takes the highlight.
-            model.selection = Self.option(at: y + 100)
-            window.layout()
-            try? await Task.sleep(for: .milliseconds(1))
-            window.layout()
-            drawn.append(SHMenuDiagnostics.rowBodies)
-            if abs(clip.bounds.origin.y - y) > 0.5 { fought.append(clip.bounds.origin.y - y) }
-            y += step
-        }
-
-        #expect(drawn.count > 100, "scrolled through \(drawn.count) steps")
-        #expect(drawn.allSatisfy { $0 <= 2 + 2 * Int(step / SHComposerMetrics.menuHeaderHeight) + 2 },
-                "rows drawn per step: max \(drawn.max() ?? 0), total \(drawn.reduce(0, +))")
-        #expect(fought.isEmpty, "the highlight moved the list \(fought.count) times")
     }
 
     /// A highlight moving in the slash menu (the pointer, ↑↓) redraws the two rows it moves
@@ -191,35 +135,6 @@ struct ComposerMenuPerformanceTests {
         }
         #expect(drawn.allSatisfy { $0 <= 2 }, "rows drawn per move: \(drawn)")
         #expect(drawn.allSatisfy { $0 >= 1 }, "the highlight moved: \(drawn)")
-    }
-
-    /// The same in the model picker: a highlight moving redraws two rows, and ↓ held down past
-    /// the visible rows keeps the highlighted model in view.
-    @Test func movingThePickersHighlightRedrawsTwoRowsAndShowsIt() async throws {
-        let model = HighlightModel()
-        let window = OffscreenWindow(size: PickerHost.size, dark: false, PickerHost(model: model, sections: Self.sections))
-        defer { window.close() }
-        try await eventuallyOnMain("the list to load") { window.layout(); return Self.menuScroll(in: window) != nil }
-        let clip = try #require(Self.menuScroll(in: window)).contentView
-
-        var drawn: [Int] = []
-        for index in 1...6 {
-            SHMenuDiagnostics.rowBodies = 0
-            model.selection = index
-            window.layout()
-            drawn.append(SHMenuDiagnostics.rowBodies)
-        }
-        #expect(drawn.allSatisfy { $0 <= 2 }, "rows drawn per move: \(drawn)")
-
-        // ↓ a model at a time, well past the first screenful and across sections.
-        var hidden: [Int] = []
-        for position in 7...60 {
-            model.selection = position
-            window.layout()
-            let top = Self.top(ofOption: position)
-            if clip.bounds.minY > top + 1 || top + Self.height(ofOption: position) > clip.bounds.maxY + 1 { hidden.append(position) }
-        }
-        #expect(hidden.isEmpty, "highlighted models out of view: \(hidden)")
     }
 
     // MARK: The composer around its menus
@@ -370,45 +285,6 @@ struct ComposerMenuPerformanceTests {
 
     // MARK: Fixtures
 
-    /// The catalog as the picker lists it: one section per provider.
-    static let sections: [SHModelSection] = {
-        var order: [String] = []
-        var byProvider: [String: [SHModelOption]] = [:]
-        for entry in ModelCatalogFixture.entries {
-            if byProvider[entry.provider] == nil { order.append(entry.provider) }
-            byProvider[entry.provider, default: []].append(SHModelOption(id: entry.id, title: nativeModelShortName(entry.id), note: entry.context))
-        }
-        return order.map { SHModelSection(title: $0, options: byProvider[$0] ?? []) }
-    }()
-
-    /// The list as the picker draws it: rows take the height their content sets (`SHModelList.Row.height`).
-    static let list = SHModelList(sections: sections)
-
-    /// The model at `y` down the list.
-    static func option(at y: CGFloat) -> Int {
-        var top: CGFloat = 0
-        for row in list.rows {
-            top += row.height
-            if y < top, let position = row.position { return position }
-        }
-        return list.options.count - 1
-    }
-
-    /// How far down the list the model at `position` starts.
-    static func top(ofOption position: Int) -> CGFloat {
-        var top: CGFloat = 0
-        for row in list.rows {
-            if row.position == position { return top }
-            top += row.height
-        }
-        return top
-    }
-
-    /// The height of the row of the model at `position`.
-    static func height(ofOption position: Int) -> CGFloat {
-        list.rows.first { $0.position == position }?.height ?? 0
-    }
-
     static func menuScroll(in window: OffscreenWindow) -> NSScrollView? {
         func find(_ view: NSView) -> NSScrollView? {
             if let scroll = view as? NSScrollView { return scroll }
@@ -422,17 +298,6 @@ struct ComposerMenuPerformanceTests {
 private final class HighlightModel {
     var query = ""
     var selection = 0
-}
-
-private struct PickerHost: View {
-    static let size = CGSize(width: 400, height: 480)
-    @Bindable var model: HighlightModel
-    let sections: [SHModelSection]
-
-    var body: some View {
-        SHModelPicker(query: $model.query, sections: sections, selection: $model.selection, onChoose: { _ in }, onClose: {})
-            .frame(width: Self.size.width, height: Self.size.height)
-    }
 }
 
 private struct SlashHost: View {

@@ -30,6 +30,18 @@ struct AutomationTriggerTests {
         #expect(schedule.next(after: Self.date(after), calendar: Self.utc) == Self.date(expected))
     }
 
+    @Test(arguments: [
+        ("FREQ=MINUTELY;INTERVAL=30", "2026-10-30T10:37:12Z"),
+        ("FREQ=MINUTELY;INTERVAL=30;BYHOUR=9", "2026-10-31T09:07:12Z"),
+        ("FREQ=MINUTELY;INTERVAL=7", "2026-10-30T10:10:12Z"),
+        ("FREQ=MINUTELY;INTERVAL=30;COUNT=2", nil),
+        ("FREQ=MINUTELY;INTERVAL=30;UNTIL=20261030T103000Z", nil),
+    ] as [(String, String?)])
+    func aMinutelyScheduleSavedYearsAgoKeepsItsGrid(rrule: String, expected: String?) {
+        let schedule = AutomationSchedule(rrule: rrule, start: Self.date("2019-03-04T00:07:12Z").timeIntervalSince1970)
+        #expect(schedule.next(after: Self.date("2026-10-30T10:10:00Z"), calendar: Self.utc) == expected.map(Self.date))
+    }
+
     @Test func countAndUntilEndTheSchedule() {
         let start = Self.date("2026-10-01T09:00:00Z").timeIntervalSince1970
         let counted = AutomationSchedule(rrule: "FREQ=DAILY;COUNT=2", start: start)

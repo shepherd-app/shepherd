@@ -120,10 +120,10 @@ final class KestrelNamer {
         switch event {
         // Muse Code has no input gate. Its adapter reports every prompt it accepted, images and long ones included.
         case .messageEnd(let message) where message.role == "user" && features.onMuse:
-            opening(message.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n"))
+            opening(message.texts.joined(separator: "\n"))
         case .messageEnd(let message) where message.role == "assistant":
             lastFailed = message.stopReason == "error"
-            let text = message.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
+            let text = message.texts.joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { reply = text }
             for case .toolCall(_, let name, let arguments) in message.content {

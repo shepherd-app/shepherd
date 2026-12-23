@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 
 /// design_check: the colors and px sizes in a board that no token names (`shepherd-design.ts`). The tokens are an installed design
 /// system's, or else the CSS custom properties the project's stylesheets declare.
@@ -59,20 +60,6 @@ extension ShepherdTools {
         return "#" + hex
     }
 
-    /// `#4f46e5` as a color token's value is, or nil for what is not a hex color.
-    private static func hexOf(_ value: String) -> String? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("#"), [4, 5, 7, 9].contains(trimmed.count), trimmed.dropFirst().allSatisfy(\.isHexDigit) else { return nil }
-        return normalizeHex(String(trimmed.dropFirst()))
-    }
-
-    /// A token's name as a board writes it: a custom property stays one; `bg.canvas` reads `--bg-canvas`.
-    private static func cssName(_ name: String) -> String {
-        if name.hasPrefix("--") { return name }
-        let dashed = name.replacingOccurrences(of: #"[^A-Za-z0-9_]+"#, with: "-", options: .regularExpression)
-        return "--" + dashed.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-    }
-
     /// What design_check checks against when the design has systems installed: their tokens.
     static func systemTokens(_ installed: [[String: Any]]) -> DesignTokens {
         var tokens = DesignTokens(system: true)
@@ -82,7 +69,10 @@ extension ShepherdTools {
             for color in objects(read["colors"]) {
                 tokens.count += 1
                 for value in [color["value"], color["dark"]] {
-                    if let value = value as? String, let hex = hexOf(value) { tokens.addColor(hex, cssName(scalarText(color["name"]))) }
+                    if let value = value as? String,
+                       let hex = ShepherdProtocol.DesignTokens.normalizedHex(value.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        tokens.addColor(hex, DesignSystemTokens.cssName(scalarText(color["name"])))
+                    }
                 }
             }
             var sized: [(String, Double?)] = []
@@ -90,7 +80,7 @@ extension ShepherdTools {
             for style in objects(read["type"]) { sized.append(("\(scalarText(style["name"])) text", number(style["size"]))) }
             for (name, px) in sized {
                 tokens.count += 1
-                if let px { tokens.addSize(abs(px), cssName(name)) }
+                if let px { tokens.addSize(abs(px), DesignSystemTokens.cssName(name)) }
             }
         }
         return tokens

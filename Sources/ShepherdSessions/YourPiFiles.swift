@@ -219,12 +219,6 @@ public enum YourPiFiles {
         return "\(provider)/\(model)"
     }
 
-    static func absolute(_ path: String, agentDirectory: URL, home: String) -> String {
-        let expanded = path == "~" ? home : path.hasPrefix("~/") ? home + path.dropFirst() : path
-        let full = expanded.hasPrefix("/") ? expanded : agentDirectory.path + "/" + expanded
-        return (full as NSString).standardizingPath
-    }
-
     // MARK: Instructions
 
     /// The global context file pi would load from `directory`: the first of `contextFileNames` that
@@ -283,19 +277,6 @@ public enum PiProviders {
     /// application default credentials), so Shepherd can't tell they're missing.
     public static let ambient: Set<String> = ["amazon-bedrock", "google-vertex"]
 
-    /// Every variable name above, sorted.
-    public static var allEnvironmentKeys: [String] { Array(Set(environmentKeys.values.joined())).sorted() }
-
     /// The provider's name as people know it, else its id.
     public static func name(_ id: String) -> String { names[id] ?? id }
-
-    /// The providers whose key one of `found` (variable names) supplies.
-    public static func providers(withKeys found: Set<String>) -> [String: [String]] {
-        var providers: [String: [String]] = [:]
-        for (provider, keys) in environmentKeys {
-            let present = keys.filter(found.contains)
-            if !present.isEmpty { providers[provider] = present }
-        }
-        return providers
-    }
 }

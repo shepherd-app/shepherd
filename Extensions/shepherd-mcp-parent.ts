@@ -24,7 +24,7 @@ import * as os from "node:os";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** A parent's servers and skills apply unless it is the home folder (pi's own global config). */
-function trusted(parent: string, _cwd?: string, _ownedWorktree = false): boolean {
+function trusted(parent: string): boolean {
   return fs.realpathSync(parent) !== fs.realpathSync(os.homedir());
 }
 
@@ -34,12 +34,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function projectServers(root: string): Record<string, unknown> {
   const servers: Record<string, unknown> = {};
-  for (const base of [".shepherd"]) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(root, base, "mcp.json"), "utf8"));
-      if (isObject(parsed) && isObject(parsed.mcpServers)) Object.assign(servers, parsed.mcpServers);
-    } catch { /* Missing or invalid files contribute no servers. */ }
-  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(root, ".shepherd", "mcp.json"), "utf8"));
+    if (isObject(parsed) && isObject(parsed.mcpServers)) Object.assign(servers, parsed.mcpServers);
+  } catch { /* Missing or invalid files contribute no servers. */ }
   return servers;
 }
 
@@ -85,19 +83,17 @@ export function parentPrompts(parent: string | undefined, cwd: string, excluded:
   const root = parentRoot(parent, cwd);
   if (!root) return [];
   const found: string[] = [];
-  for (const base of [".shepherd"]) {
-    const folder = path.join(root, base, "prompts");
-    let names: string[] = [];
+  const folder = path.join(root, ".shepherd", "prompts");
+  let names: string[] = [];
+  try {
+    if (fs.lstatSync(folder).isSymbolicLink()) return found;
+    names = fs.readdirSync(folder).sort();
+  } catch { return found; }
+  for (const name of names) {
+    if (name.startsWith(".") || !name.endsWith(".md") || excluded.includes(name.slice(0, -3))) continue;
     try {
-      if (fs.lstatSync(folder).isSymbolicLink()) continue;
-      names = fs.readdirSync(folder).sort();
-    } catch { continue; }
-    for (const name of names) {
-      if (name.startsWith(".") || !name.endsWith(".md") || excluded.includes(name.slice(0, -3))) continue;
-      try {
-        if (fs.lstatSync(path.join(folder, name)).isFile()) found.push(path.join(folder, name));
-      } catch { /* Gone since the listing. */ }
-    }
+      if (fs.lstatSync(path.join(folder, name)).isFile()) found.push(path.join(folder, name));
+    } catch { /* Gone since the listing. */ }
   }
   return found;
 }
@@ -152,7 +148,7 @@ export default function shepherdMcpParent(pi: ExtensionAPI) {
         const here = standsIn(owner, checkout, event.cwd);
         const skillPaths = parentSkills(parent, here, excluded.skills);
         const promptPaths = parentPrompts(parent, here, excluded.prompts);
-        if ((skillPaths.length === 0 && promptPaths.length === 0) || !trusted(parent, event.cwd)) return;
+        if ((skillPaths.length === 0 && promptPaths.length === 0) || !trusted(parent)) return;
         return { skillPaths, promptPaths };
       } catch {
         return;
@@ -167,8 +163,8 @@ export default function shepherdMcpParent(pi: ExtensionAPI) {
       // The owning space's own server of a name wins over its parent's, as a subproject's does.
       const servers = { ...inherited, ...owned };
       if (Object.keys(servers).length === 0) return;
-      if (Object.keys(owned).length > 0 && !trusted(owner, ctx.cwd, true)) return;
-      if (Object.keys(inherited).length > 0 && !trusted(parent, ctx.cwd)) return;
+      if (Object.keys(owned).length > 0 && !trusted(owner)) return;
+      if (Object.keys(inherited).length > 0 && !trusted(parent)) return;
       for (const [name, entry] of Object.entries(servers)) {
         if (!isObject(entry)) continue;
         try {

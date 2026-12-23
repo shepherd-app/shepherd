@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 @testable import ShepherdRemote
 import ShepherdTestSupport
 import Testing
@@ -22,27 +23,54 @@ struct ComposerDraftsTests {
         let relaunched = ComposerDrafts(defaults: defaults)
         #expect(relaunched.restore("a") == "Half a thought")
         relaunched.note("a", draft: "")
-        relaunched.note("b", draft: String(repeating: "x", count: ComposerDrafts.maxLength + 1))
+        relaunched.note("b", draft: "")
         relaunched.flush()
-        #expect(defaults.object(forKey: ComposerDrafts.key) == nil, "a sent draft and a document-sized one are not kept")
+        #expect(defaults.object(forKey: ComposerDrafts.key) == nil, "sent drafts are not kept")
     }
 
-    @Test func aDocumentSizedDraftIsDroppedWhenWrittenAndNeverRestored() {
-        let drafts = ComposerDrafts(defaults: defaults)
+    private static let document = String(repeating: "x", count: ComposerDrafts.maxLength + 1)
+
+    private func saved() -> [String: String]? { defaults.dictionary(forKey: ComposerDrafts.key) as? [String: String] }
+
+    @Test func aDocumentSizedDraftIsKeptInItsFileNotInDefaults() throws {
+        let file = try makeScratchDirectory("drafts").appendingPathComponent("long-drafts.json")
+        let drafts = ComposerDrafts(defaults: defaults, longFile: file)
         drafts.note("short", draft: "Another agent's words")
         drafts.note("replaced", draft: "Saved earlier")
-        drafts.flush()
+        drafts.flushAndWait()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
 
-        let document = String(repeating: "x", count: ComposerDrafts.maxLength + 1)
-        drafts.note("long", draft: document)
-        drafts.note("replaced", draft: document)
-        #expect(drafts.restore("long") == nil, "an over-length draft is not handed back before its write either")
-        #expect(drafts.restore("replaced") == nil)
-        #expect(drafts.restore("short") == "Another agent's words")
+        drafts.note("long", draft: Self.document)
+        drafts.note("replaced", draft: Self.document)
+        #expect(drafts.restore("long") == Self.document)
+        drafts.flushAndWait()
+        #expect(saved() == ["short": "Another agent's words"])
+        #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o600)
 
-        drafts.flush()
-        #expect(defaults.dictionary(forKey: ComposerDrafts.key) as? [String: String] == ["short": "Another agent's words"])
-        #expect(ComposerDrafts(defaults: defaults).restore("long") == nil)
+        let relaunched = ComposerDrafts(defaults: defaults, longFile: file)
+        #expect(relaunched.restore("long") == Self.document)
+        #expect(relaunched.restore("replaced") == Self.document, "not lost, and not the earlier version")
+
+        // Sent, and shortened below the limit: neither stays in the file.
+        relaunched.note("long", draft: "")
+        relaunched.note("replaced", draft: "Short again")
+        relaunched.flushAndWait()
+        #expect(saved() == ["short": "Another agent's words", "replaced": "Short again"])
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(ComposerDrafts(defaults: defaults, longFile: file).restore("long") == nil)
+    }
+
+    @Test func aLongDraftThatCannotBeFiledKeepsItsEarlierVersion() throws {
+        // A file where the folder should be: nothing can be written under it.
+        let blocked = try makeScratchDirectory("drafts").appendingPathComponent("blocked")
+        try Data().write(to: blocked)
+        let drafts = ComposerDrafts(defaults: defaults, longFile: blocked.appendingPathComponent("long-drafts.json"))
+        drafts.note("a", draft: "Saved earlier")
+        drafts.flushAndWait()
+        drafts.note("a", draft: Self.document)
+        drafts.flushAndWait()
+        #expect(saved() == ["a": "Saved earlier"])
+        #expect(drafts.restore("a") == Self.document)
     }
 
     @Test func aDraftIsCountedInCharactersNotBytes() {
@@ -61,8 +89,9 @@ struct ComposerDraftsTests {
     /// Typing notes the draft on every key, so noting costs nothing in its length: the check
     /// belongs to the write, which a pause (not a key) brings. Asserted as scaling, not a wall-clock
     /// budget: a draft 100 times longer must not make a note meaningfully slower.
-    @Test(.timingSensitive) func notingADraftOnEveryKeystrokeCountsNothing() {
-        let drafts = ComposerDrafts(defaults: defaults)
+    @Test(.timingSensitive) func notingADraftOnEveryKeystrokeCountsNothing() throws {
+        let file = try makeScratchDirectory("drafts").appendingPathComponent("long-drafts.json")
+        let drafts = ComposerDrafts(defaults: defaults, longFile: file)
         func best(characters: Int) -> Duration {
             let draft = String(repeating: "é", count: characters)
             return (0..<5).map { _ in
@@ -73,8 +102,8 @@ struct ComposerDraftsTests {
         let long = best(characters: 500_000)
         // Counting Characters scales ~100x; a note that only stores the string stays level.
         #expect(long < short * 10 + .milliseconds(1), "200 keystrokes noted in \(long) on a long draft vs \(short) on a short one")
-        drafts.flush()
-        #expect(defaults.object(forKey: ComposerDrafts.key) == nil, "the document-sized draft is dropped when written")
+        drafts.flushAndWait()
+        #expect(defaults.object(forKey: ComposerDrafts.key) == nil, "the document-sized draft goes to its file")
     }
 
     @Test func aStoreRestoresItsAgentsDraftAndNotesWhatIsTyped() async throws {
@@ -99,6 +128,143 @@ struct ComposerDraftsTests {
         let remote = NativeThreadStores<Int>()
         remote.drafts = ComposerDrafts(defaults: defaults)
         #expect(remote.store(for: 7).draft.isEmpty)
+    }
+
+    enum Held: String, CaseIterable, Sendable {
+        case image, file, reference
+    }
+
+    private static func attach(_ held: Held, to store: NativeThreadStore, input: ThreadInput) throws {
+        switch held {
+        case .image: input.attachments.add([ComposerAttachmentsTests.image("shot.png")])
+        case .file: store.attach(files: [NativeAttachedFile(name: "notes.txt", path: "/acme-web/notes.txt")])
+        case .reference:
+            let reference = try #require(DesignReference(designID: DesignID()))
+            #expect(store.attach(reference: NativeAttachedReference(reference: reference, label: "Checkout")))
+        }
+    }
+
+    private static func detach(from store: NativeThreadStore, input: ThreadInput) {
+        input.attachments.removeAll()
+        for file in store.attachedFiles { store.detachFile(file.id) }
+        for reference in store.attachedReferences { store.detachReference(reference.id) }
+    }
+
+    /// Attachments are not kept across launches, so a restored draft says they are gone.
+    @Test(arguments: Held.allCases)
+    func aDraftThatHadAttachmentsSaysTheyAreGone(_ held: Held) async throws {
+        let id = AgentID()
+        let first = app()
+        let store = first.local.store(for: id)
+        store.draft = "Fix the layout in this"
+        try Self.attach(held, to: store, input: first.local.input(for: id))
+        try await eventuallyOnMain("both are noted") {
+            first.drafts.restore(id.rawValue) != nil && first.drafts.hadAttachments(id.rawValue)
+        }
+        first.drafts.flush()
+
+        // Still said after a second relaunch with nothing done about it.
+        for _ in 0..<2 {
+            let next = app()
+            #expect(next.local.store(for: id).draft == "Fix the layout in this")
+            #expect(next.local.input(for: id).attachments.error == ComposerAttachments.unsavedMessage)
+            next.drafts.flush()
+        }
+
+        // Attached again: the line goes in the same run, though a file or a design piece never touches the images.
+        let last = app()
+        let again = last.local.store(for: id)
+        let input = last.local.input(for: id)
+        #expect(input.attachments.error == ComposerAttachments.unsavedMessage)
+        try Self.attach(held, to: again, input: input)
+        try await eventuallyOnMain("the line to go") { input.attachments.error == nil }
+        #expect(again.draft == "Fix the layout in this")
+    }
+
+    /// Only the relaunch's own line goes with the draft; another refusal stays as it did.
+    @Test func emptyingTheDraftKeepsAnotherRefusal() async throws {
+        let id = AgentID()
+        let run = app()
+        let store = run.local.store(for: id)
+        let input = run.local.input(for: id)
+        store.draft = "Words"
+        run.newThread.prompt = "Words"
+        try await eventuallyOnMain("the words are noted") {
+            run.drafts.restore(id.rawValue) == "Words" && run.drafts.restore(NewThreadState.draftID) == "Words"
+        }
+        input.attachments.add([("notes.txt", nil)])
+        run.newThread.attachments.add([("notes.txt", nil)])
+        store.draft = ""
+        run.newThread.prompt = ""
+        try await eventuallyOnMain("the emptied drafts are noted") {
+            run.drafts.restore(id.rawValue) == nil && run.drafts.restore(NewThreadState.draftID) == nil
+        }
+        #expect(input.attachments.error == "notes.txt is not an image Shepherd can attach.")
+        #expect(run.newThread.attachments.error == "notes.txt is not an image Shepherd can attach.")
+    }
+
+    enum Ending: String, CaseIterable, Sendable {
+        case neverAttached, removed, sent, emptiedAfterRelaunch
+    }
+
+    @Test(arguments: Ending.allCases)
+    func aDraftWithNothingToMissSaysNothing(_ ending: Ending) async throws {
+        let id = AgentID()
+        let first = app()
+        let store = first.local.store(for: id)
+        let input = first.local.input(for: id)
+        store.draft = "Words"
+        try await eventuallyOnMain("the words are noted") { first.drafts.restore(id.rawValue) == "Words" }
+        if ending != .neverAttached {
+            try Self.attach(.image, to: store, input: input)
+            try await eventuallyOnMain("the image is noted") { first.drafts.hadAttachments(id.rawValue) }
+        }
+        if ending == .removed || ending == .sent {
+            if ending == .sent { store.draft = "" }
+            Self.detach(from: store, input: input)
+            try await eventuallyOnMain("nothing is held") { !first.drafts.hadAttachments(id.rawValue) }
+        }
+        first.drafts.flush()
+        if ending == .emptiedAfterRelaunch {
+            let between = app()
+            let store = between.local.store(for: id)
+            let input = between.local.input(for: id)
+            #expect(input.attachments.error == ComposerAttachments.unsavedMessage)
+            store.draft = ""
+            try await eventuallyOnMain("nothing is held") { !between.drafts.hadAttachments(id.rawValue) }
+            #expect(input.attachments.error == nil, "the line goes with the draft it is about")
+            between.drafts.flush()
+        }
+
+        let next = app()
+        _ = next.local.store(for: id)
+        #expect(next.local.input(for: id).attachments.error == nil)
+    }
+
+    @Test func theNewThreadPageSaysItsAttachmentsAreGone() async throws {
+        let first = app()
+        first.newThread.prompt = "Match this"
+        first.newThread.attachments.add([ComposerAttachmentsTests.image("shot.png")])
+        try await eventuallyOnMain("both are noted") {
+            first.drafts.restore(NewThreadState.draftID) != nil && first.drafts.hadAttachments(NewThreadState.draftID)
+        }
+        first.drafts.flush()
+
+        let second = app()
+        #expect(second.newThread.attachments.error == ComposerAttachments.unsavedMessage)
+        // Emptying the page leaves nothing to miss them.
+        second.newThread.prompt = ""
+        try await eventuallyOnMain("nothing is held") { !second.drafts.hadAttachments(NewThreadState.draftID) }
+        #expect(second.newThread.attachments.error == nil, "the line goes with the prompt it is about")
+
+        // Attached and removed again before the relaunch.
+        second.newThread.prompt = "Another"
+        second.newThread.attachments.add([ComposerAttachmentsTests.image("again.png")])
+        try await eventuallyOnMain("the image is noted") { second.drafts.hadAttachments(NewThreadState.draftID) }
+        for image in second.newThread.attachments.ids { second.newThread.attachments.remove(image) }
+        try await eventuallyOnMain("nothing is held") { !second.drafts.hadAttachments(NewThreadState.draftID) }
+        second.drafts.flush()
+        #expect(app().newThread.attachments.error == nil)
     }
 
     /// iPhone's and iPad's New thread form keeps its prompt under its own key.

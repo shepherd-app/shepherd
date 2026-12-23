@@ -19,3 +19,11 @@ struct ThreadAnnouncements: ViewModifier {
         }
     }
 }
+
+extension View {
+    /// A local thread's sends that failed, said where the person is on it. Its turns and questions
+    /// are `ThreadBanners`'.
+    func announcesUnsentMessages(of store: NativeThreadStore, watched: @escaping @MainActor () -> Bool) -> some View {
+        modifier(ThreadAnnouncements(store: store) { ($0 == .notSent || $0 == .deliveryUnknown) && watched() })
+    }
+}

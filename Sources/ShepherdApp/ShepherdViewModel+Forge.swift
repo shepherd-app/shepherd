@@ -52,8 +52,8 @@ extension ShepherdViewModel {
     /// Review with agent: a new thread reads the diff and reports.
     func forgeReviewWithAgent() {
         guard let detail = forgeStore.pullRequest else { return }
-        runForgeBrief(ForgeBriefs.reviewPrompt(detail, repoPath: forgeStore.path(of: detail.ref.repo)),
-                      name: "Review #\(detail.ref.number)", done: "Started a review of #\(detail.ref.number)")
+        let brief = ForgeBriefs.reviewPrompt(detail, repoPath: forgeStore.path(of: detail.ref.repo))
+        Task { await runForgeBriefNow(brief, name: "Review #\(detail.ref.number)", done: "Started a review of #\(detail.ref.number)") }
     }
 
     /// Ask the agent: the pull request's thread, else a new one.
@@ -145,10 +145,6 @@ extension ShepherdViewModel {
     }
 
     // MARK: Briefs
-
-    private func runForgeBrief(_ brief: ForgeBrief, name: String?, done: String) {
-        Task { _ = await runForgeBriefNow(brief, name: name, done: done) }
-    }
 
     /// Sends the brief to its thread or starts one, then says so over the page.
     @discardableResult

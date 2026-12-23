@@ -254,7 +254,7 @@ private struct FileViewerContent: View {
     let toggleTree: () -> Void
     @Bindable private var settings = AppSettings.shared
     /// The caret's line and column (from 1), for the status bar.
-    @State private var cursor = FileCursor(line: 1, column: 1)
+    @State private var cursor = FileCursor()
 
     private var isMarkdown: Bool {
         let ext = (path as NSString).pathExtension.lowercased()
@@ -484,13 +484,6 @@ private struct FileViewerContent: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
-}
-
-/// The caret's line and column, from 1.
-struct FileCursor: Equatable {
-    var line: Int
-    var column: Int
-    var label: String { "Ln \(line), Col \(column)" }
 }
 
 // MARK: - NSTextView-backed code editor with find bar
@@ -1384,13 +1377,4 @@ private func fileIcon(for name: String) -> String {
     if FileTreeModel.imageExtensions.contains(ext) { return "photo" }
     if CodeHighlight.supports(path: name) { return SHGlyph.document.symbolName }
     return "doc"
-}
-
-private func findNodeInTree(path: String, root: FileNode) -> FileNode? {
-    if root.id == path { return root }
-    guard let children = root.children else { return nil }
-    for child in children {
-        if let found = findNodeInTree(path: path, root: child) { return found }
-    }
-    return nil
 }

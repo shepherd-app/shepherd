@@ -216,12 +216,7 @@ struct QuestionPanel: View {
                 ForEach(prompt.options) { option in
                     SHQuestionRadioRow(SHQuestionDockOption(number: option.number, title: option.title, detail: option.detail,
                                                             recommended: option.recommended),
-                                       picked: picks.picked == option.number, showsNumber: false) {
-                        // Picking another option moves the pick (and empties the field); nothing is answered until Answer.
-                        var next = picks
-                        next.picked = option.number
-                        picks = NativeQuestionPicks.exclusive(picks, next)
-                    }
+                                       picked: picks.picked == option.number, showsNumber: false) { pick(option.number) }
                 }
                 if prompt.allowsText {
                     SHQuestionTextRow(text: Binding(get: { picks.text }, set: { text in

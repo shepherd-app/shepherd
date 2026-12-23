@@ -17,8 +17,6 @@ public struct ReviewComment: Identifiable, Hashable, Sendable {
     public var createdAt = Date()
 
     public var id: String { "\(fileID):\(lineID)" }
-    public var path: String { filePath }
-    public var line: Int { lineNumber }
 
     public init(
         fileID: String,

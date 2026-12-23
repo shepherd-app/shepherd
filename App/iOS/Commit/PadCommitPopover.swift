@@ -26,15 +26,10 @@ private struct PadCommitPopoverPresenter: ViewModifier {
         }
     }
 
-    /// Closing a finished commit (or one whose outcome never came back) reloads the review, so
-    /// what was committed leaves it.
     private func close() {
         guard navigator.commitPopover == ref else { return }
-        navigator.commitPopover = nil
-        let store = CommitStores.shared.store(for: ref, hosts: hosts)
-        let succeeded = if case .succeeded = store.outcome { true } else { false }
-        if store.closed(), !succeeded || !navigator.finishQueuedReview(ref, hosts: hosts) {
-            Task { await ReviewStores.shared.store(for: ref).load(hosts: hosts) }
+        CommitHooks.close(CommitStores.shared.store(for: ref, hosts: hosts), ref: ref, navigator: navigator, hosts: hosts) {
+            navigator.commitPopover = nil
         }
     }
 }
@@ -131,15 +126,7 @@ struct PadCommitPopover: View {
     }
 
     private func askAgent() {
-        let review = ReviewStores.shared.store(for: ref)
-        Task {
-            if await review.commit(hosts: hosts) {
-                close()
-                navigator.finishQueuedReview(ref, hosts: hosts)
-            } else {
-                CommitStores.shared.store(for: ref, hosts: hosts).error = review.actionError
-            }
-        }
+        CommitHooks.askAgent(ref: ref, navigator: navigator, hosts: hosts, dismiss: close)
     }
 }
 

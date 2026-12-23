@@ -3,27 +3,9 @@ import ShepherdCore
 import ShepherdProtocol
 
 // What a touch client's composer and thread header draw, derived from a thread store's values:
-// the header's meta line, the Up next rows, the slash-command matches, the model choices, the
+// the Up next rows, the slash-command matches, the model choices, the
 // thinking levels, and a question's options. Pure, so every rule is a unit test; the Mac keeps
 // its own (keyboard-first) derivations in ShepherdApp.
-
-// MARK: Header
-
-/// The running turn's elapsed time in the iPad header's status pill ("Running · 21s"; iPadThread
-/// board). The turn and context counts left the headers for the branch chip.
-public struct NativeThreadMeta: Equatable, Sendable {
-    /// How long the running turn has run: "21s", "5m 02s".
-    public var elapsed: String?
-
-    public init(elapsed: String? = nil) {
-        self.elapsed = elapsed
-    }
-
-    /// `runningSince` (ms) is the prompt that opened the running turn, nil at rest; `now` in ms.
-    public init(runningSince: Double?, now: Double) {
-        elapsed = runningSince.map { nativeDurationText(max(0, now - $0) / 1000, live: true) }
-    }
-}
 
 // MARK: Up next
 
@@ -36,15 +18,15 @@ public struct NativeQueueUndo: Equatable, Identifiable, Sendable {
     public let index: Int
     public let cleared: Bool
 
-    public init(messages: [NativeQueuedMessage], index: Int, cleared: Bool) {
-        id = cleared ? "cleared:" + (messages.first?.id.uuidString ?? "") : messages.first?.id.uuidString ?? UUID().uuidString
+    public init(id: String? = nil, messages: [NativeQueuedMessage], index: Int, cleared: Bool) {
+        self.id = id ?? (cleared ? "cleared:" + (messages.first?.id.uuidString ?? "") : messages.first?.id.uuidString ?? UUID().uuidString)
         self.messages = messages
         self.index = index
         self.cleared = cleared
     }
 }
 
-/// One row of the touch Up next stack.
+/// One row of the Up next stack (the Mac maps each onto its own row).
 public struct NativeQueueStackRow: Equatable, Identifiable, Sendable {
     public enum Kind: Equatable, Sendable {
         /// Handed to pi, to read once its current tool calls finish.

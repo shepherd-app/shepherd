@@ -383,4 +383,12 @@ struct LoopPresentationTests {
         form.target = "300"
         #expect(form.error == nil)
     }
+
+    @Test func changingTheGitHubSignalAddsOneWithEveryKindOffThenKeepsIt() {
+        var form = LoopSpecForm()
+        form.signals = []
+        form.updateGitHub { $0.alerts = true }
+        form.updateGitHub { $0.filter = "label:bug" }
+        #expect(form.signals == [.github(LoopGitHubSignals(issues: false, pullRequests: false, ciFailures: false, alerts: true, filter: "label:bug"))])
+    }
 }

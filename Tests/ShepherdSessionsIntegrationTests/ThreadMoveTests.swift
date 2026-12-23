@@ -61,6 +61,33 @@ struct ThreadMoveTests {
         #expect(try Data(contentsOf: file).suffix(body.count) == body)
     }
 
+    @Test func aMessageWaitingForThePiToStartPreventsMovingUntilItIsDelivered() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Fixture.space(path: h.dir.path)
+        let saved = Fixture.agent(in: space)
+        try await h.seed(Fixture.workspace([saved], space: space))
+        let other = try await destination(h)
+        let operation = UUID()
+        let send = NativeThreadRequest.send(expectedSessionID: saved.agent.effectivePiSessionID, generation: "preview", operationID: operation,
+                                            text: "tools:0 Picking this back up", delivery: .followUp)
+        #expect(try await h.server.nativeThread(agentID: saved.agent.id, request: send) == .accepted(operationID: operation))
+        do {
+            try await h.server.moveThread(saved.agent.id, to: other.id)
+            Issue.record("Moved past a message waiting for pi")
+        } catch let error as ProjectFileError { #expect(error.code == "thread_active") }
+
+        let log = h.dir.appendingPathComponent("stdin-saved.log")
+        let session = try await h.server.createSession(params: CreateSessionParams(
+            cwd: space.path, command: StubPi.command, env: ["STUB_PI_LOG": log.path], runtime: .rpc))
+        try await h.server.updatePaneSession(tabID: saved.tab.id, paneID: try #require(saved.agent.paneID), sessionID: session.id)
+        let pi = PiAgent(host: h, agent: saved.agent, sessionID: session.id, log: log)
+        _ = try await pi.snapshot("the message's turn to settle") { s in
+            !s.running && s.provisional.isEmpty && s.messages.contains { $0.operationID == operation }
+        }
+        #expect(pi.stdin("prompt").count == 1, "it went to pi once")
+    }
+
     @Test func activeTurnsAndQueuedMessagesAreRefusedWithoutStoppingPi() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

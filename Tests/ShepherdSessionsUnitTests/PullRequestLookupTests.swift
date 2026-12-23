@@ -24,4 +24,34 @@ struct PullRequestLookupTests {
             try ThreadPullRequest.answer(status: status, output: Data(), errors: Data(said.utf8))
         }
     }
+
+    @Test func anEnterprisePullRequestIsNoLinkButKeepsItsAddress() {
+        let json = #"{"url":"https://ghe.acme.test/acme/web/pull/12","state":"OPEN","headRefName":"agent/check"}"#
+        #expect {
+            try ThreadPullRequest.answer(status: 0, output: Data(json.utf8), errors: Data())
+        } throws: { error in
+            let found = (error as? PullRequestLookupFailure)?.elsewhere
+            return found?.host == "ghe.acme.test" && found?.headRefName == "agent/check"
+                && found?.url == "https://ghe.acme.test/acme/web/pull/12"
+        }
+    }
+
+    @Test(arguments: [
+        "https://github.com/acme/web/pull/12", "http://ghe.acme.test/acme/web/pull/12",
+        "https://ghe.acme.test/acme/web/issues/12", "https://ghe.acme.test/acme/web/pull/12/files",
+        "https://ghe.acme.test/acme/web", "https://user@ghe.acme.test/acme/web/pull/12",
+        "https://ghe.acme.test/acme/web/pull/12?tab=1",
+    ])
+    func onlyAPullRequestsAddressElsewhereCounts(_ url: String) {
+        #expect(ForeignPullRequest(json: Data(#"{"url":"\#(url)","headRefName":"agent/check"}"#.utf8)) == nil)
+    }
+
+    @Test func remoteHostsAreReadFromEverySpelling() {
+        let listing = """
+        origin\tgit@GHE.acme.test:acme/web.git (fetch)
+        fork\thttps://github.com/someone/web.git (push)
+        backup\t/tmp/acme-web (fetch)
+        """
+        #expect(ForeignPullRequest.remoteHosts(listing) == ["ghe.acme.test", "github.com"])
+    }
 }

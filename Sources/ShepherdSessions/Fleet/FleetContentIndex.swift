@@ -5,33 +5,8 @@ import os
 import ShepherdCore
 import ShepherdRemote
 
-/// Git's view of a checkout: which paths it tracks and which it would show as untracked. A file in neither is
-/// ignored. Tests bring their own.
-struct FleetGitClassifier {
-    struct Lookup {
-        var tracked: Set<String>
-        var untracked: Set<String>
-    }
-
-    /// Of `paths` (relative to `root`), or of every file when nil. Nil: `root` isn't a git checkout, or git failed.
-    var lookup: (_ root: String, _ paths: [String]?) -> Lookup?
-
-    static let git = FleetGitClassifier { root, paths in
-        if paths?.isEmpty == true { return Lookup(tracked: [], untracked: []) }
-        func names(_ arguments: [String]) -> Set<String>? {
-            let environment = ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"]) { $1 }
-            guard let result = try? BoundedCommand.run(["/usr/bin/git", "--literal-pathspecs", "-C", root] + arguments, environment: environment, timeout: 120),
-                  result.status == 0 else { return nil }
-            return Set(result.output.split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) })
-        }
-        let scope = paths.map { ["--"] + $0 } ?? []
-        guard let tracked = names(["ls-files", "-z"] + scope), let untracked = names(["ls-files", "-z", "-o", "--exclude-standard"] + scope) else { return nil }
-        return Lookup(tracked: tracked, untracked: untracked)
-    }
-}
-
 /// A warm, persisted index of one checkout's files (slice 4b): for each, its content hash, git's blob id for the
-/// content, its size, time and git class; and the Merkle hash of every directory. Built once in the background
+/// content, its size and time; and the Merkle hash of every directory. Built once in the background
 /// and kept current by FSEvents, so a dispatch can say what the checkout holds without reading it.
 ///
 /// Everything here is confined to `queue`, a serial queue at utility priority: hashing never competes with a thread's
@@ -56,9 +31,11 @@ final class FleetContentIndex: @unchecked Sendable {
     /// Files one index takes. A checkout past it is left out and says so, rather than taking a gigabyte of memory.
     static let maxFiles = 500_000
     /// Events that say some were lost walk the tree at most once in this long. A build writing thousands of files overflows the
-    /// stream batch after batch, and each batch walked the whole checkout (and asked git for its classes) again. A loss within it is
+    /// stream batch after batch, and each batch walked the whole checkout again. A loss within it is
     /// owed: one walk at its end covers every batch until then, and `catchUp` (what a dispatch relies on) walks at once.
     static let lostEventsInterval: TimeInterval = 5
+    /// How often a checkout that was over the limit is looked at again when nothing asks for it.
+    static let tooLargeRetryInterval: TimeInterval = 3600
     /// How long after a write a file's modification time can't yet be trusted to change again.
     private static let racyWindow: Int64 = 2_000_000_000
     /// Scans that walk a whole tree at once, across every index in the process.
@@ -68,7 +45,7 @@ final class FleetContentIndex: @unchecked Sendable {
     let root: String
     let queue: DispatchQueue
     private let storage: FleetIndexStorage
-    private let classifier: FleetGitClassifier
+    private let isCheckout: @Sendable (String) -> Bool
     private let clock: @Sendable () -> Date
     private let maxFiles: Int
     private let latency: TimeInterval
@@ -76,6 +53,7 @@ final class FleetContentIndex: @unchecked Sendable {
     /// When events last said they were lost and the tree was walked for it, and whether a loss since is still owed its walk.
     private var lostEventsRescanAt: DispatchTime?
     private var rescanOwed = false
+    private var tooLargeRetriedAt: Date?
     private let buffer = UnsafeMutableRawPointer.allocate(byteCount: 1 << 20, alignment: 16)
 
     private(set) var state: State = .loading {
@@ -95,7 +73,6 @@ final class FleetContentIndex: @unchecked Sendable {
     private var eventID: UInt64?
     private var volume: String?
     private var dirtyPaths: Set<String> = []
-    private var newPaths: Set<String> = []
     private var journalLines = 0
     private var metaSavedAt = Date.distantPast
     private var pendingAdded: [FleetHash] = []
@@ -113,11 +90,13 @@ final class FleetContentIndex: @unchecked Sendable {
     private(set) var filesHashed = 0
     /// Full walks made (the first scan included): what a test reads to tell a rescan from an event.
     private(set) var rescans = 0
+    /// Merkle trees built again to check the one kept: what a test reads to tell a check that had nothing new to look at.
+    private(set) var treeRebuilds = 0
     /// Batches of events that said some were lost (the kernel's buffer overflowed, the root moved): the reason for a rescan nobody asked for.
     private(set) var lostEvents = 0
     /// The index came from disk at start, not from a scan.
     private(set) var loadedFromDisk = false
-    /// How long the first scan took, with git's classes and the save (what a person waits for the first time, in the background).
+    /// How long the first scan took, with the save (what a person waits for the first time, in the background).
     private(set) var firstScan: Duration?
 
     /// Queue: hashes that came into the index and hashes that left it, together (the content hashes of files and the Merkle
@@ -135,13 +114,28 @@ final class FleetContentIndex: @unchecked Sendable {
         return String(cString: resolved)
     }
 
-    init(root: String, storage: URL, exclusions: FleetExclusions = FleetExclusions(), classifier: FleetGitClassifier = .git,
+    /// Whether `root` is a folder of a git checkout: it exists, and it or a folder above it holds `.git` (a folder, or a worktree's
+    /// file). Looked up on disk; no git runs.
+    static func isCheckout(_ root: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else { return false }
+        var folder = root
+        while access((folder as NSString).appendingPathComponent(".git"), F_OK) != 0 {
+            let parent = (folder as NSString).deletingLastPathComponent
+            if parent == folder { return false }
+            folder = parent
+        }
+        return true
+    }
+
+    init(root: String, storage: URL, exclusions: FleetExclusions = FleetExclusions(),
+         isCheckout: @escaping @Sendable (String) -> Bool = FleetContentIndex.isCheckout,
          maxFiles: Int = FleetContentIndex.maxFiles, latency: TimeInterval = 0.05, lostEventsInterval: TimeInterval = FleetContentIndex.lostEventsInterval,
          clock: @escaping @Sendable () -> Date = Date.init) {
         self.root = Self.realPath(root)
         self.storage = FleetIndexStorage(directory: storage)
         self.exclusions = exclusions
-        self.classifier = classifier
+        self.isCheckout = isCheckout
         self.clock = clock
         self.maxFiles = maxFiles
         self.latency = latency
@@ -156,7 +150,7 @@ final class FleetContentIndex: @unchecked Sendable {
     /// Loads what was saved (or scans), then follows events from where the saved index left off.
     func start() {
         guard events == nil, !stopped else { return }
-        let stream = FleetFSEvents(root: root, queue: queue, latency: latency) { [weak self] in self?.ingest($0, classifyingInBackground: true) }
+        let stream = FleetFSEvents(root: root, queue: queue, latency: latency) { [weak self] in self?.ingest($0) }
         if !load() {
             state = .scanning
             onState?()
@@ -208,9 +202,46 @@ final class FleetContentIndex: @unchecked Sendable {
     func setExclusions(_ new: FleetExclusions) {
         guard new != exclusions else { return }
         exclusions = new
+        // What is left out now may bring it under the limit.
+        if state == .tooLarge { return retryIfDropped(asked: true) }
         guard state == .ready else { return }
         rescan()
         persist(force: true)
+    }
+
+    /// Starts again an index that was dropped: its folder is a checkout now, or it was over the limit and may no longer be.
+    /// `asked`: a dispatch or a change of rules, which doesn't wait for `tooLargeRetryInterval`.
+    func retryIfDropped(asked: Bool = false) {
+        guard !stopped else { return }
+        switch state {
+        case .notGit:
+            guard isCheckout(root) else { return }
+        case .tooLarge:
+            let now = clock()
+            if !asked, let last = tooLargeRetriedAt, now.timeIntervalSince(last) < Self.tooLargeRetryInterval { return }
+            tooLargeRetriedAt = now
+            // Names only: a checkout that is still too large is not hashed again.
+            guard !outgrowsLimit() else { return }
+        case .loading, .scanning, .ready:
+            return
+        }
+        events?.stop()
+        events = nil
+        eventID = nil
+        loadedFromDisk = false
+        start()
+    }
+
+    /// For a dispatch, before it reads `stateNow`: a dropped index is tried once more. Returns at once for any other, and
+    /// never blocks the caller's thread.
+    func retryForDispatch() async {
+        guard stateNow == .tooLarge || stateNow == .notGit else { return }
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.retryIfDropped(asked: true)
+                continuation.resume()
+            }
+        }
     }
 
     /// Everything the index contributes to a manifest.
@@ -236,7 +267,7 @@ final class FleetContentIndex: @unchecked Sendable {
         loadedFromDisk = true
         eventID = id
         volume = now
-        finishBatch(classify: false, persistChanges: false)
+        finishBatch(persistChanges: false)
         state = .ready
         onState?()
         return true
@@ -258,14 +289,13 @@ final class FleetContentIndex: @unchecked Sendable {
             onState?()
             return
         }
-        guard let lookup = classifier.lookup(root, nil) else {
+        guard isCheckout(root) else {
             clearAll()
             state = .notGit
             onState?()
             return
         }
-        apply(lookup)
-        finishBatch(classify: false, persistChanges: !initial)
+        finishBatch(persistChanges: !initial)
         if initial {
             do { try storage.writeSnapshot(entries); journalLines = 0; dirtyPaths = [] } catch { ShepherdLog.warning("fleet index: could not save \(root): \(error)") }
         }
@@ -276,17 +306,6 @@ final class FleetContentIndex: @unchecked Sendable {
         if !initial, mutations != before { onDrift?("rescan found changes") }
     }
 
-    /// Gives every entry its class from git's lists.
-    private func apply(_ lookup: FleetGitClassifier.Lookup) {
-        for (path, entry) in entries {
-            let state: FleetGitClass = lookup.tracked.contains(path) ? .tracked : lookup.untracked.contains(path) ? .untracked : .ignored
-            if entry.state != state {
-                entries[path]?.state = state
-                dirtyPaths.insert(path)
-            }
-        }
-    }
-
     private func clearAll() {
         for entry in entries.values { pendingRemoved.append(entry.hash) }
         for directory in tree.directoryHashes { pendingRemoved.append(directory.hash) }
@@ -295,7 +314,6 @@ final class FleetContentIndex: @unchecked Sendable {
         excluded = [:]
         dirStamps = [:]
         dirtyPaths = []
-        newPaths = []
         flushDelta()
         storage.remove()
         journalLines = 0
@@ -341,10 +359,7 @@ final class FleetContentIndex: @unchecked Sendable {
         if stopped { return false }
         let location = absolute(path)
         if !path.isEmpty {
-            let (parent, _) = Self.split(path)
-            let reason = exclusions.reason(forDirectory: path, probe: .init(
-                inside: { access(location + "/" + $0, F_OK) == 0 },
-                beside: { access(self.absolute(parent) + "/" + $0, F_OK) == 0 }))
+            let reason = exclusion(ofDirectory: path)
             removeExcludedMarks(under: path)
             if let reason {
                 removePath(path)
@@ -379,6 +394,35 @@ final class FleetContentIndex: @unchecked Sendable {
         return true
     }
 
+    private func exclusion(ofDirectory path: String) -> FleetExclusions.Reason? {
+        let location = absolute(path), parent = absolute(Self.split(path).parent)
+        return exclusions.reason(forDirectory: path, probe: .init(
+            inside: { access(location + "/" + $0, F_OK) == 0 },
+            beside: { access(parent + "/" + $0, F_OK) == 0 }))
+    }
+
+    /// Whether the root holds more files than one index takes, by the rules `scan` uses, without reading any.
+    private func outgrowsLimit() -> Bool {
+        var count = 0
+        var folders = [""]
+        while let path = folders.popLast() {
+            if stopped { return true }
+            for (name, status) in list(absolute(path))?.items ?? [] {
+                let child = path.isEmpty ? name : path + "/" + name
+                switch status.st_mode & S_IFMT {
+                case S_IFDIR:
+                    if exclusion(ofDirectory: child) == nil { folders.append(child) }
+                case S_IFREG, S_IFLNK:
+                    if !exclusions.excludes(file: child) { count += 1 }
+                    if count > maxFiles { return true }
+                default:
+                    break
+                }
+            }
+        }
+        return false
+    }
+
     private func removeExcludedMarks(under path: String) {
         for key in excluded.keys where key == path || key.hasPrefix(path + "/") { excluded[key] = nil }
     }
@@ -408,7 +452,6 @@ final class FleetContentIndex: @unchecked Sendable {
         }
         guard let (hash, git) = content else { return }
         record(path, FleetIndexEntry(kind: kind, size: size, modified: modified, hash: hash, gitID: git, state: old?.state ?? .untracked), replacing: old)
-        if old == nil { newPaths.insert(path) }
     }
 
     private func record(_ path: String, _ entry: FleetIndexEntry, replacing old: FleetIndexEntry?) {
@@ -427,7 +470,6 @@ final class FleetContentIndex: @unchecked Sendable {
         guard let old = entries.removeValue(forKey: path) else { return }
         pendingRemoved.append(old.hash)
         dirtyPaths.insert(path)
-        newPaths.remove(path)
         mutations += 1
     }
 
@@ -478,67 +520,14 @@ final class FleetContentIndex: @unchecked Sendable {
 
     // MARK: Finishing a batch
 
-    /// Settles what a pass changed: directory hashes, git classes of new files, the delta for the manifest, the disk.
-    ///
-    /// `classifyingInBackground`: the git classes of new files are asked of git beside the index, not in the middle of the batch. A
-    /// file's class says whether it is tracked, untracked or ignored; no hash, tree or manifest depends on it, so a dispatch that
-    /// follows an edit doesn't wait for two git processes to tell it what a new file is.
-    private func finishBatch(classify: Bool = true, persistChanges: Bool = true, classifyingInBackground: Bool = false) {
+    /// Settles what a pass changed: directory hashes, the delta for the manifest, the disk.
+    private func finishBatch(persistChanges: Bool = true) {
         for change in tree.commit() {
             if let old = change.old { pendingRemoved.append(old) }
             if let new = change.new { pendingAdded.append(new) }
         }
-        if classify, !newPaths.isEmpty {
-            if classifyingInBackground {
-                unclassified.formUnion(newPaths)
-                if !classifying { classifyNext() }
-            } else {
-                apply(classes: newPaths)
-            }
-        }
-        newPaths = []
         flushDelta()
         if persistChanges { persist() }
-    }
-
-    /// Files whose class is being (or is about to be) asked of git, and whether a lookup is out.
-    private var unclassified = Set<String>()
-    private(set) var classifying = false
-    /// Counts the times every entry was given its class again; an answer asked for before one is older than it.
-    private var reclassifications = 0
-
-    private func apply(classes paths: Set<String>) {
-        let paths = Array(paths)
-        guard let lookup = paths.count > 400 ? classifier.lookup(root, nil) : classifier.lookup(root, paths) else { return }
-        applyClasses(of: paths, lookup)
-    }
-
-    private func applyClasses(of paths: [String], _ lookup: FleetGitClassifier.Lookup) {
-        for path in paths where entries[path] != nil {
-            let state: FleetGitClass = lookup.tracked.contains(path) ? .tracked : lookup.untracked.contains(path) ? .untracked : .ignored
-            if entries[path]?.state != state { entries[path]?.state = state; dirtyPaths.insert(path) }
-        }
-    }
-
-    /// Asks git for the classes of what is waiting, off the queue, and puts the answer in on it; goes on while more has come.
-    private func classifyNext() {
-        guard !unclassified.isEmpty, !stopped else { classifying = false; return }
-        classifying = true
-        let paths = Array(unclassified)
-        unclassified = []
-        let (root, classifier, asked) = (self.root, self.classifier, reclassifications)
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let lookup = paths.count > 400 ? classifier.lookup(root, nil) : classifier.lookup(root, paths)
-            self?.queue.async {
-                guard let self else { return }
-                // An answer from before a reclassify is older than what the reclassify (which covers these files) put in.
-                if let lookup, !self.stopped, self.reclassifications == asked {
-                    self.applyClasses(of: paths, lookup)
-                    self.persist()
-                }
-                self.classifyNext()
-            }
-        }
     }
 
     private func flushDelta() {
@@ -552,23 +541,18 @@ final class FleetContentIndex: @unchecked Sendable {
     // MARK: Events (queue)
 
     /// Turns a batch of events into the smallest amount of reading that brings the index current.
-    func ingest(_ batch: [FleetFSEvents.Event], classifyingInBackground: Bool = false) {
+    func ingest(_ batch: [FleetFSEvents.Event]) {
         guard state == .ready, !stopped else { return }
         var rescanAll = false
         var deep = Set<String>(), directories = Set<String>(), files = Set<String>()
-        var gitChanged = false
         for event in batch {
             if event.idsWrapped || event.dropped || event.rootChanged || event.isMount { rescanAll = true; lostEvents += 1; continue }
             guard let path = relative(event.path) else { continue }
             if event.mustScan { deep.insert(path); continue }
-            if path == ".git" || path.hasPrefix(".git/") {
-                if path == ".git/index" || path == ".git/info/exclude" { gitChanged = true }
-                continue
-            }
+            if path == ".git" || path.hasPrefix(".git/") { continue }
             let (parent, name) = Self.split(path)
             if path.isEmpty { continue }
             if path.split(separator: "/").contains(".git") { continue }
-            if name == ".gitignore" { gitChanged = true }
             if FleetExclusions.markers.contains(name), event.flags & UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed) != 0 {
                 deep.insert(parent)
             }
@@ -580,8 +564,7 @@ final class FleetContentIndex: @unchecked Sendable {
             for path in deep { scanAfterEvent(path, deep: true) }
             for path in directories.sorted() { scanAfterEvent(path, deep: false) }
             for path in files.sorted() { refreshFile(path) }
-            if gitChanged { reclassify() }
-            finishBatch(classifyingInBackground: classifyingInBackground)
+            finishBatch()
         }
         if let latest = batch.map(\.id).max() { eventID = max(eventID ?? 0, latest) }
         persist()
@@ -659,13 +642,6 @@ final class FleetContentIndex: @unchecked Sendable {
         }
     }
 
-    /// Git's lists changed (a commit, an add, a change to what is ignored): every entry gets its class again.
-    func reclassify() {
-        guard let lookup = classifier.lookup(root, nil) else { return }
-        reclassifications += 1
-        apply(lookup)
-    }
-
     // MARK: Snapshots (slice 4c)
 
     /// What a dispatch reads: the entries and the Merkle tree as they are now (value copies, so reading them costs nothing). Queue.
@@ -736,7 +712,7 @@ final class FleetContentIndex: @unchecked Sendable {
         // Directories first (what is new or gone in them), shallowest first, then the files that are still there and differ.
         for path in changedDirectories.sorted(by: { ($0.split(separator: "/").count, $0) < ($1.split(separator: "/").count, $1) }) { reconcileNames(in: path) }
         for path in changedFiles.sorted() { refreshFile(path) }
-        finishBatch(classifyingInBackground: true)
+        finishBatch()
         return changedFiles.count + changedDirectories.count
     }
 
@@ -803,10 +779,12 @@ final class FleetContentIndex: @unchecked Sendable {
     /// Compares a sample of what the index holds with the disk, and the Merkle tree with one built again from the entries.
     /// Drift found is repaired by a rescan of the root. True when there was any.
     @discardableResult
-    func verify(sample: Int = 64, reclassifying: Bool = false, checkingTree: Bool = true) -> Bool {
+    func verify(sample: Int = 64, checkingTree: Bool = true) -> Bool {
         guard state == .ready, !stopped else { return false }
         var drift: String?
-        if checkingTree {
+        // The same entries and tree agreed already, here or in a dispatch.
+        if checkingTree, treeCheckedAt != mutations {
+            treeRebuilds += 1
             if Self.treeAgrees(entries: entries, tree: tree) { treeCheckedAt = mutations } else { drift = "directory hashes disagree with the entries" }
         }
         if drift == nil {
@@ -837,7 +815,6 @@ final class FleetContentIndex: @unchecked Sendable {
                 }
             }
         }
-        if reclassifying { reclassify() }
         guard let drift else { return false }
         onDrift?(drift)
         rescan()

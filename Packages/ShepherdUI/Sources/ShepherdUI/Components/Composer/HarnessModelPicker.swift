@@ -42,6 +42,11 @@ public struct SHHarnessModelRow: Identifiable, Equatable, Sendable {
         self.fast = fast
         self.isCurrent = isCurrent
     }
+
+    /// What its row is labelled, under Recent with its provider.
+    public func spokenLabel(source: String?) -> String {
+        spoken + (source.map { ", \($0)" } ?? "") + (isCurrent ? ", current" : "") + (fast ? ", offers Fast" : "")
+    }
 }
 
 public struct SHHarnessModelSection: Identifiable, Equatable, Sendable {
@@ -343,6 +348,10 @@ public struct SHHarnessModelPicker: View {
         .onChange(of: tab) { _, _ in highlighted = nil; zone = .list }
         .onChange(of: query) { _, _ in highlighted = nil; zone = .list }
         .onChange(of: items) { _, _ in if let highlighted, !stops.contains(highlighted) { self.highlighted = nil } }
+        .shSpeaksAfterTyping(query.isEmpty ? nil : query) {
+            guard zone == .list else { return nil }
+            return lit.flatMap { spokenLabel($0) } ?? emptyText
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(rail.contains { $0.id == "reset" } ? "Choose model" : "Model, thinking and speed")
     }
@@ -414,7 +423,7 @@ public struct SHHarnessModelPicker: View {
                             .frame(height: SHHarnessPickerMetrics.rowHeight)
                             .id(Self.loadingID)
                     } else if items.isEmpty {
-                        Text(query.isEmpty ? "No recent models" : "No matching models").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                        Text(emptyText).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .padding(.horizontal, SH.Space.m)
                             .frame(height: SHHarnessPickerMetrics.rowHeight)
                     }
@@ -441,6 +450,20 @@ public struct SHHarnessModelPicker: View {
                 listMotion.moved = true
                 proxy.scrollTo(id)
             }
+        }
+    }
+
+    private var emptyText: String {
+        if loading && items.filter(\.selectable).isEmpty { return "Loading models…" }
+        return query.isEmpty ? "No recent models" : "No matching models"
+    }
+
+    private func spokenLabel(_ stop: String) -> String? {
+        if stop == Self.settingsID { return empty?.action }
+        switch items.first(where: { $0.id == stop })?.kind {
+        case .model(let row): return row.spokenLabel(source: items.first { $0.id == stop }?.source)
+        case .signIn(let title): return title
+        case .header, nil: return nil
         }
     }
 
@@ -495,7 +518,9 @@ public struct SHHarnessModelPicker: View {
             let stops = stops
             guard !stops.isEmpty else { return }
             let index = lit.flatMap(stops.firstIndex(of:)) ?? (step > 0 ? -1 : stops.count)
-            highlighted = stops[min(max(0, index + step), stops.count - 1)]
+            let next = stops[min(max(0, index + step), stops.count - 1)]
+            highlighted = next
+            SHRowSpeech.voiceOver.say { spokenLabel(next) }
         case .thinking:
             if step > 0, showsSpeed { zone = .speed } else if step < 0 { zone = .list }
         case .speed:
@@ -722,7 +747,7 @@ struct SHHarnessListRow: View, Equatable {
                 }
                 .shEnabledOpacity(enabled)
                 .help(row.name)
-                .accessibilityLabel(row.spoken + (item.source.map { ", \($0)" } ?? "") + (row.isCurrent ? ", current" : "") + (row.fast ? ", offers Fast" : ""))
+                .accessibilityLabel(row.spokenLabel(source: item.source))
             case .signIn(let title):
                 SHMenuRow(highlighted: highlighted, padding: EdgeInsets(top: 0, leading: SH.Space.m, bottom: 0, trailing: SH.Space.m),
                           height: M.rowHeight, highlight: sh.bgSelected, radius: M.rowRadius, action: choose, onHover: hover) {

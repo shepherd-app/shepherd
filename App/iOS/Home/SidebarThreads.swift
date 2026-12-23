@@ -138,12 +138,6 @@ final class SidebarThreads {
         if let ref, let keys = foldsHoldingSelection?(ref) { open(folds: keys) }
     }
 
-    func markSeen(_ rows: [FleetThreadRow]) {
-        var marks: [(FleetRef, Double)] = []
-        mutate { marks = $0.markSeen(rows.map(\.ref)) }
-        report(marks)
-    }
-
     /// Tells each host which of its completions were seen here, so its other devices drop them from Done. A host
     /// without `completionSeenCapability` is not asked: this device alone remembers, as before.
     private func report(_ marks: [(FleetRef, Double)]) {

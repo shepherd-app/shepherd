@@ -83,7 +83,8 @@
            fails ("529 overloaded") the first time and answers "Recovered: <text>" after that;
            "flaky-hold" also waits for the file `flaky-go` before replying
   "limit"  a "flaky" turn whose failure is Anthropic's usage limit (a 429 rate_limit_error from
-           provider "anthropic"), which pi doesn't retry here
+           provider "anthropic"), which pi doesn't retry here; "limit again" hits it again when the
+           turn is continued
   "stall"  a turn that sends its request and hears nothing back until `abort`, which ends it
            with an aborted reply, as pi ends a request it stopped
   "/shepherd-retry <ms>" Shepherd's Retry, as the status extension runs it in pi: pi answers
@@ -870,6 +871,10 @@ def empty_reply_turn(prompt):
 FLAKY = {"failed": False}
 
 
+USAGE_LIMIT = ('429 {"type":"error","error":{"type":"rate_limit_error",'
+               '"message":"This request would exceed your account\'s rate limit. Please try again later."}}')
+
+
 def flaky_turn(message):
     """A "flaky" turn: the user message persisted at its message_end, as pi does, then a reply
     that fails the first time any flaky turn runs."""
@@ -940,8 +945,7 @@ time.sleep(25)
         final = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 overloaded",
                  "timestamp": now_ms()}
         if text.startswith("limit"):
-            final.update(provider="anthropic", errorMessage='429 {"type":"error","error":{"type":"rate_limit_error",'
-                         '"message":"This request would exceed your account\'s rate limit. Please try again later."}}')
+            final.update(provider="anthropic", errorMessage=USAGE_LIMIT)
     else:
         final = {"role": "assistant", "content": [{"type": "text", "text": f"Recovered: {text}"}], "stopReason": "stop",
                  "timestamp": now_ms()}
@@ -980,6 +984,8 @@ def recover_checkpoint_turn(operation_id):
         wait_for_file("flaky-go")
     final = {"role": "assistant", "content": [{"type": "text", "text": "Recovered: " + text_of(original)}],
              "stopReason": "stop", "timestamp": max(now_ms(), MESSAGES[-1].get("timestamp", 0) + 1)}
+    if text_of(original).startswith("limit again"):
+        final.update(content=[], stopReason="error", provider="anthropic", errorMessage=USAGE_LIMIT)
     MESSAGES.append(final)
     emit({"type": "message_end", "message": final})
     emit({"type": "turn_end", "message": final, "toolResults": []})
@@ -1665,7 +1671,7 @@ def load_extensions():
 
 
 def startup():
-    global messages_file
+    global messages_file, goal_file
     try:
         with open("stub-pi-startup.json") as f:
             config = json.load(f)
@@ -1685,6 +1691,10 @@ def startup():
     # "sessionIdFromArgs": names its conversation by the `--session-id` it was started with, as pi does.
     if config.get("sessionIdFromArgs") and "--session-id" in sys.argv[1:-1]:
         STATE["sessionId"] = sys.argv[sys.argv.index("--session-id") + 1]
+    # "goalFile": as $STUB_PI_GOAL_FILE, for a pi the host launches itself.
+    if isinstance(config.get("goalFile"), str) and not goal_file:
+        goal_file = config["goalFile"]
+        threading.Thread(target=watch_goal, daemon=True).start()
     # "noThinkingLevels": a model that sets no reasoning level (pi answers an empty set), so the composer draws no level chip.
     if config.get("noThinkingLevels"):
         os.environ["STUB_PI_THINKING_LEVELS"] = "{\"*\": []}"

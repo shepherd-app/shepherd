@@ -87,7 +87,7 @@ final class PushNotifications: @unchecked Sendable {
     var transport: Transport
     /// How long a delivery may hang before its request is cancelled (tests shorten it).
     var deliveryBound: TimeInterval = 10
-    /// The thread on screen on this Mac (`SessionServer.setFocusedThread`); it sends no pushes until the Mac is idle.
+    /// The thread on screen on this Mac (`focusThread`); it sends no pushes until the Mac is idle.
     var focused: AgentID?
     /// Whether the person muted this thread's pushes (`Agent.pushMuted`); set by the server.
     var muted: (AgentID) -> Bool = { _ in false }

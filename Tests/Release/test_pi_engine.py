@@ -12,7 +12,6 @@ import copy
 import errno
 import hashlib
 import http.client
-import importlib.util
 import io
 import json
 import os
@@ -21,7 +20,6 @@ import re
 import shutil
 import socket
 import ssl
-import struct
 import subprocess
 import sys
 import tarfile
@@ -30,13 +28,11 @@ import unittest
 import urllib.error
 from unittest.mock import Mock, patch
 from workflow_text import script as run_script
+from macho_fixtures import ARM64, X86_64, fat, macho
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_spec = importlib.util.spec_from_file_location("pi_engine", os.path.join(ROOT, "scripts", "pi_engine.py"))
-assert _spec is not None and _spec.loader is not None
-pi_engine = importlib.util.module_from_spec(_spec)
-sys.modules["pi_engine"] = pi_engine
-_spec.loader.exec_module(pi_engine)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import pi_engine
 
 NODE_VERSION = "24.21.0"
 PI_VERSION = "1.0.0"
@@ -48,8 +44,7 @@ def read(*parts):
 
 
 def thin_macho(arch, version=NODE_VERSION):
-    cputype = {"arm64": 0x0100000C, "x86_64": 0x01000007}[arch]
-    return b"\xcf\xfa\xed\xfe" + struct.pack("<I", cputype) + b"\0" * 24 + f"node v{version}\0".encode()
+    return macho({"arm64": ARM64, "x86_64": X86_64}[arch], f"node v{version}\0".encode())
 
 
 COMPUTER_USE_VERSION = "0.54.0"
@@ -58,19 +53,7 @@ COMPUTER_USE_URL = ("https://github.com/trycua/cua/releases/download/cua-driver-
 
 
 def computer_use_macho(version=COMPUTER_USE_VERSION):
-    return b"\xcf\xfa\xed\xfe" + struct.pack("<I", 0x0100000C) + b"\0" * 24 + f"cua-driver {version} \0".encode()
-
-
-def fat_macho(slices):
-    """What `lipo -create` makes of thin slices: a big-endian fat header, then each slice."""
-    header = struct.pack(">II", 0xCAFEBABE, len(slices))
-    offset = 4096
-    entries, body = b"", b""
-    for data in slices.values():
-        cputype = struct.unpack("<I", data[4:8])[0]
-        entries += struct.pack(">iiIII", cputype, 0, offset + len(body), len(data), 12)
-        body += data
-    return (header + entries).ljust(offset, b"\0") + body
+    return macho(ARM64, f"cua-driver {version} \0".encode())
 
 
 def targz(files, prefix="package/", extra=()):
@@ -150,7 +133,7 @@ class Fixture:
         self.node = tarxz({folder + "bin/node": thin_macho("arm64", NODE_VERSION),
                            folder + "LICENSE": b"Node.js is licensed for use as follows:",
                            folder + "include/node/node.h": b"header"})
-        self.driver = fat_macho({"x86_64": thin_macho("x86_64"), "arm64": computer_use_macho()})
+        self.driver = fat(thin_macho("x86_64"), computer_use_macho())
         self.computer_use = targz({"cua-driver": self.driver, "cua-cursor-theme": b"theme"}, prefix="")
         self.pin = {
             "node": {"version": NODE_VERSION, "dist": f"https://nodejs.org/dist/v{NODE_VERSION}/", "archives": {
@@ -732,7 +715,7 @@ class VerifyTests(unittest.TestCase):
 
     def test_node_is_arm64_only_at_the_pinned_version(self):
         node = os.path.join(self.out, "Helpers", "node")
-        for data, mentioning in ((fat_macho({"arm64": thin_macho("arm64"), "x86_64": thin_macho("x86_64")}),
+        for data, mentioning in ((fat(thin_macho("arm64"), thin_macho("x86_64")),
                                   "has an x86_64 slice"),
                                  (thin_macho("x86_64"), "has no arm64 slice"),
                                  (thin_macho("arm64", "24.20.0"), "arm64 slice is not node")):
@@ -741,7 +724,7 @@ class VerifyTests(unittest.TestCase):
                     f.write(data)
                 self.assertTrue(any(mentioning in p for p in pi_engine.verify(self.out, self.fixture.pin)), mentioning)
         with open(node, "wb") as f:
-            f.write(fat_macho({"arm64": thin_macho("arm64")}))
+            f.write(fat(thin_macho("arm64")))
         self.assertEqual(pi_engine.verify(self.out, self.fixture.pin), [], "a fat file of one arm64 slice is fine")
 
     def test_the_computer_use_driver_is_the_pinned_arm64_one(self):

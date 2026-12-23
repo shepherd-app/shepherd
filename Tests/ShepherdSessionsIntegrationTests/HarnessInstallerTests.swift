@@ -73,8 +73,7 @@ struct HarnessInstallerTests {
     }
 
     @Test func museCatalogWaitsForInitializationBeforeListingModels() async throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        let home = try makeScratchDirectory("muse-catalog")
         defer { try? FileManager.default.removeItem(at: home) }
         let fixture = home.appendingPathComponent("muse")
         let script = #"""

@@ -31,14 +31,34 @@ struct UsageLimitHostTests {
             host.stop()
         }
 
-        func snapshot() async throws -> NativeThreadSnapshot? {
-            if case .snapshot(let value)? = try? await hosts.nativeThread(ref, request: .snapshot()) { return value }
+        func snapshot(_ other: RemoteAgentRef? = nil) async throws -> NativeThreadSnapshot? {
+            if case .snapshot(let value)? = try? await hosts.nativeThread(other ?? ref, request: .snapshot()) { return value }
             return nil
+        }
+
+        /// Another thread on the same account, whose first turn is `prompt`.
+        @MainActor func thread(_ prompt: String) async throws -> RemoteAgentRef {
+            let before = Set(host.server.state.agents.map(\.id))
+            vm.openNewThread(in: try #require(host.server.state.spaces.first).id)
+            vm.newThread.prompt = prompt
+            try await eventuallyOnMain("the host's defaults") { vm.newThread.blocker(vm) == nil }
+            vm.newThread.send(vm)
+            try await eventuallyOnMain("the host's next thread", timeout: .seconds(20)) {
+                vm.selectedAgentID.map { id in !before.contains(id) && host.server.state.agents.contains { $0.id == id } } == true
+            }
+            return RemoteAgentRef(hostID: connection.id, agentID: try #require(vm.selectedAgentID))
+        }
+
+        /// How many of a settled thread's replies failed, once its last reply is `last` (an error when nil).
+        func failures(_ other: RemoteAgentRef, endingIn last: String?) async throws -> Int? {
+            guard let thread = try await snapshot(other), !thread.running, let reply = thread.messages.last,
+                  last.map({ reply.blocks.first?.text == $0 }) ?? (reply.status == "error") else { return nil }
+            return thread.messages.filter { $0.status == "error" }.count
         }
     }
 
     /// `accounts`: two saved Anthropic accounts with rotation on (the second one active), else none.
-    func start(accounts: Bool) async throws -> Setup {
+    func start(accounts: Bool, prompt: String = "limit now") async throws -> Setup {
         try StubPi.installAsEngine()
         _ = NSApplication.shared
         let host = try ScratchServer()
@@ -78,7 +98,7 @@ struct UsageLimitHostTests {
         let (vm, hosts, _, connection, clientDir, _) = try await LocalClientTests.app(socket: socket, token: token, host: host)
 
         vm.openNewThread(in: space.id)
-        vm.newThread.prompt = "limit now"
+        vm.newThread.prompt = prompt
         try await eventuallyOnMain("the host's defaults") { vm.newThread.blocker(vm) == nil }
         vm.newThread.send(vm)
         try await eventuallyOnMain("the host's new thread", timeout: .seconds(20)) {
@@ -129,5 +149,36 @@ struct UsageLimitHostTests {
         let auth = try Data(contentsOf: s.host.server.pi.files.directory.appendingPathComponent("auth.json"))
         let json = try #require(try JSONSerialization.jsonObject(with: auth) as? [String: Any])
         #expect((json["anthropic"] as? [String: Any])?["refresh"] as? String == "A1")
+    }
+
+    @Test func threadsThatHitTheLimitTogetherAllGoOn() async throws {
+        let s = try await start(accounts: true)
+        defer { s.stop() }
+        let second = try await s.thread("limit too")
+        try await eventuallyAsync("both turns to finish on the new account", timeout: .seconds(20)) {
+            let first = try await s.failures(s.ref, endingIn: "Recovered: limit now")
+            let other = try await s.failures(second, endingIn: "Recovered: limit too")
+            return first != nil && other != nil
+        }
+        #expect(try await s.failures(s.ref, endingIn: "Recovered: limit now") == 1)
+        #expect(try await s.failures(second, endingIn: "Recovered: limit too") == 1)
+        let auth = try Data(contentsOf: s.host.server.pi.files.directory.appendingPathComponent("auth.json"))
+        let json = try #require(try JSONSerialization.jsonObject(with: auth) as? [String: Any])
+        #expect((json["anthropic"] as? [String: Any])?["refresh"] as? String == "A1", "one switch: a second would be back on B1")
+        #expect(PiAccounts(home: s.host.server.pi.files).lists()["anthropic"]?.accounts.filter { $0.limitedUntil != nil }.count == 1)
+    }
+
+    @Test func aTurnThatHitsTheNewAccountsLimitAtOnceIsContinuedOnlyOnce() async throws {
+        let s = try await start(accounts: true, prompt: "limit again")
+        defer { s.stop() }
+        try await eventuallyAsync("the continued turn to fail too", timeout: .seconds(20)) {
+            try await s.failures(s.ref, endingIn: nil) == 2
+        }
+        // A later thread's whole continuation: a third try of the first would have gone out before it.
+        let later = try await s.thread("limit later")
+        try await eventuallyAsync("the later thread to finish", timeout: .seconds(20)) {
+            try await s.failures(later, endingIn: "Recovered: limit later") != nil
+        }
+        #expect(try await s.failures(s.ref, endingIn: nil) == 2)
     }
 }

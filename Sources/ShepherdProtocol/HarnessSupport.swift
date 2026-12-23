@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 
 /// A Shepherd feature every harness shares in principle (Settings ▸ Agents, Hooks, a space's page), which a harness may
 /// not run yet. Settings says so beside the feature while such a harness is on.
@@ -15,6 +16,14 @@ public enum HarnessFeature: String, CaseIterable, Sendable {
     }
 }
 
+/// A job Settings ▸ Models gives a model of its own, done outside any thread (Small jobs).
+public enum HarnessJob: String, CaseIterable, Sendable {
+    /// Titles, commit messages and suggested prompts (`TextGeneration`).
+    case shortText
+    /// Describing pictures for a model that can't see them (shepherd-vision, `KestrelLaunch.context`).
+    case imageReading
+}
+
 /// Which harness lacks which Shepherd feature: the one place Settings asks, on the Mac, iPhone and iPad. Until a harness
 /// reports its own capabilities (on `AgentHarness` and `HostSettings.Harness`), this list is it.
 public enum HarnessSupport {
@@ -23,6 +32,15 @@ public enum HarnessSupport {
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
         switch (id, feature) {
         case ("muse", .hooks), ("muse", .goals): true
+        default: false
+        }
+    }
+
+    /// Whether the host can have `harness` do `job`. Unlike a feature, one this build doesn't know can't: each needs a way to
+    /// ask it for one reply outside a thread.
+    public static func does(_ job: HarnessJob, harness id: String) -> Bool {
+        switch (job, id) {
+        case (.shortText, "pi"), (.shortText, "kestrel"), (.imageReading, "pi"), (.imageReading, "kestrel"): true
         default: false
         }
     }
@@ -93,5 +111,16 @@ public enum HarnessSupport {
         guard harness.id != "pi" else { return nil }
         return (["\(harness.name) uses Shepherd’s instructions, skills, tools and MCP servers."] + [gapSentence(harness: harness)].compactMap { $0 })
             .joined(separator: " ")
+    }
+}
+
+extension ModelListing {
+    /// This listing with only the harnesses that can do `job` and their models: what that job's setting offers.
+    public func offering(_ job: HarnessJob) -> ModelListing {
+        var listing = self
+        listing.models.removeAll { !HarnessSupport.does(job, harness: AgentEngine.parse($0).engine.rawValue) }
+        listing.newThreadModels?.removeAll { !HarnessSupport.does(job, harness: AgentEngine.parse($0).engine.rawValue) }
+        listing.enabledHarnesses?.removeAll { !HarnessSupport.does(job, harness: $0) }
+        return listing
     }
 }

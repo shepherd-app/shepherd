@@ -46,9 +46,6 @@ public enum YourPiExtensionsFolder {
     public static let name = "your-extensions"
 }
 
-/// What the user's pi reads, found as pi finds it, and copied as plain files (`YourPiTree`).
-/// Nothing here runs pi's code or writes the user's folders.
-
 /// Helpers for the extensions kept in Shepherd's home: which files pi loads from an extension
 /// or package folder, and safe names for its copies. Nothing here reads standalone pi.
 enum YourPiResources {
@@ -101,20 +98,12 @@ enum YourPiResources {
         return object["pi"] as? [String: Any]
     }
 
-    /// The dependencies npm hoisted beside `package` into `npmRoot`, and theirs, each once: those
-
-    /// a copy of theirs would never load: an extension's peer dependency on pi is left behind,
-    /// with everything npm installed for it.
+    /// pi ships these itself, and a copy of theirs would never load: an extension's peer dependency
+    /// on pi is left behind, with everything npm installed for it.
     static func providedByPi(_ name: String) -> Bool {
         ["@earendil-works/pi-", "@mariozechner/pi-"].contains { name.hasPrefix($0) }
             || ["typebox", "@sinclair/typebox"].contains(name)
     }
-
-    // MARK: Skills in a folder
-
-    /// The skills under `root`, as pi finds them: `root` itself when it holds a SKILL.md (or is
-    /// one `.md` file); else, in pi's own folders, each top-level `.md` file (never in
-
 
     /// A folder's visible entries, sorted; none when it isn't one.
     static func children(_ folder: URL) -> [String] {
@@ -159,8 +148,6 @@ enum YourPiTree {
 
     /// A skill: its instructions and whatever scripts it carries.
     static let skillLimits = Limits(bytes: 64 << 20, files: 5_000)
-    /// One instructions, prompt or theme file.
-    static let fileLimits = Limits(bytes: YourPiFiles.maxBytes, files: 1)
     /// An extension, with its `node_modules`.
     static let extensionLimits = Limits(bytes: 512 << 20, files: 100_000)
 
@@ -173,10 +160,9 @@ enum YourPiTree {
     }
 
     /// Copies `source` to `destination` (replacing what is there once the copy is whole), with
-    /// `staging` (inside the home) for the copy under way. A single file is written as
-    /// `fileName` inside `destination` when that is set (a single-file skill's `SKILL.md`).
+    /// `staging` (inside the home) for the copy under way.
     @discardableResult
-    static func copy(_ source: URL, to destination: URL, staging: URL, limits: Limits, fileName: String? = nil) throws -> Result {
+    static func copy(_ source: URL, to destination: URL, staging: URL, limits: Limits) throws -> Result {
         let files = FileManager.default
         try files.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let temporary = staging.appendingPathComponent(UUID().uuidString)
@@ -184,10 +170,7 @@ enum YourPiTree {
         var result = Result()
         var info = stat()
         guard stat(source.path, &info) == 0 else { throw YourPiFileError("\(source.lastPathComponent) isn't there") }
-        if let fileName {
-            try files.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
-            try copyFile(source.path, to: temporary.appendingPathComponent(fileName).path, limits: limits, result: &result)
-        } else if (info.st_mode & S_IFMT) == S_IFDIR {
+        if (info.st_mode & S_IFMT) == S_IFDIR {
             try copyFolder(source.path, to: temporary.path, relative: "", ancestors: [Identity(info)], root: PiHome.canonical(source.path),
                            limits: limits, result: &result)
         } else {

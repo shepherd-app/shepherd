@@ -44,11 +44,6 @@ public enum BranchGit {
 
     // MARK: Reading
 
-    /// Commits on HEAD its upstream lacks; nil when the branch has no upstream yet.
-    public static func ahead(cwd: String) -> Int? {
-        (try? git(["rev-list", "--count", "@{upstream}..HEAD"], cwd: cwd)).flatMap { Int($0) }
-    }
-
     /// A rebase or merge stopped in this checkout, else nil.
     public static func conflict(cwd: String) -> Conflict? {
         func exists(_ gitPath: String) -> String? {
@@ -142,10 +137,17 @@ public enum BranchGit {
         return try git(["rev-parse", "--short", "HEAD"], cwd: cwd)
     }
 
+    /// Whether this checkout holds a copy of origin's `base`, fetched now or before.
+    public static func hasOriginRef(cwd: String, base: String) -> Bool {
+        (try? git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(base)"], cwd: cwd)) != nil
+    }
+
     /// Fetch `base` from origin (best effort: offline keeps the cached ref), then rebase or merge
-    /// HEAD onto it. A dirty tree is refused first so nothing of the person's is rewritten; a
+    /// HEAD onto it. With `requiresFetch`, for a caller that has promised a fetch and can't say it failed, a failed fetch of a base
+    /// origin has is thrown before anything is rewritten. A dirty tree is refused first so nothing of the person's is rewritten; a
     /// conflict leaves git stopped for Abort, the editor or the agent; any other stop is aborted and thrown.
-    public static func update(cwd: String, base: String, rebase: Bool, timeout: TimeInterval? = nil) throws -> Update {
+    public static func update(cwd: String, base: String, rebase: Bool, timeout: TimeInterval? = nil,
+                              requiresFetch: Bool = false) throws -> Update {
         try checkName(base, cwd: cwd)
         func checkReady() throws {
             if conflict(cwd: cwd) != nil { throw Failure(message: "A rebase or merge is already in progress here.") }
@@ -153,11 +155,13 @@ public enum BranchGit {
             guard dirty.isEmpty else { throw Failure(message: "Commit or revert the uncommitted changes first.") }
         }
         try checkReady()
-        _ = GitWorktree.fetch(repo: cwd, branch: base)
+        let fetched = GitWorktree.fetch(repo: cwd, branch: base)
+        if requiresFetch, !fetched, hasOriginRef(cwd: cwd, base: base) {
+            throw Failure(message: "Couldn’t fetch origin/\(base), so nothing was changed.")
+        }
         // The agent may have started its own rebase or merge during the fetch, which the abort below must never undo.
         try checkReady()
-        let ref = (try? git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(base)"], cwd: cwd)) != nil
-            ? "refs/remotes/origin/\(base)" : "refs/heads/\(base)"
+        let ref = hasOriginRef(cwd: cwd, base: base) ? "refs/remotes/origin/\(base)" : "refs/heads/\(base)"
         do {
             try git(rebase ? ["rebase", ref] : ["merge", "--no-edit", ref], cwd: cwd, timeout: timeout ?? writeTimeout)
             return .done

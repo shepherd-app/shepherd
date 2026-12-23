@@ -55,7 +55,7 @@ extension SidebarThreads {
         // A host that has not answered since launch lists what it last said as live, not offline (`MobileHost.answered`).
         let hostInputs = hosts.hosts.map { host in
             SidebarSource.Host(id: host.id, name: host.name,
-                               state: SidebarSource.presentationState(host.threadState, children: [:]),
+                               state: SidebarSource.presentationState(host.threadState, liveParents: []),
                                offline: !host.phase.isConnected && host.answered, fleetID: host.fleetID)
         }
         let source = SidebarPaired.source(hosts: hostInputs, state: state, designs: inputs.designs, threadGroups: inputs.threadGroups,

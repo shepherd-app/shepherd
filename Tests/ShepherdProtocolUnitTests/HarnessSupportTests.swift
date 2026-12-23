@@ -57,6 +57,27 @@ struct HarnessSupportTests {
         }
     }
 
+    /// The host asks only these for one reply outside a thread; a harness it doesn't know is left out.
+    @Test(arguments: HarnessJob.allCases)
+    func onlyPiAndKestrelDoTheSmallJobs(_ job: HarnessJob) {
+        #expect(["pi", "kestrel", "muse", "claude", "codex", "antigravity", "someday"].filter { HarnessSupport.does(job, harness: $0) }
+                == ["pi", "kestrel"])
+    }
+
+    @Test(arguments: HarnessJob.allCases)
+    func aSmallJobIsOfferedOnlyTheModelsThatCanDoIt(_ job: HarnessJob) {
+        let pi = "openrouter/vendor/model:free", kestrel = "kestrel:openai/gpt", muse = "muse:meta/spark"
+        let listing = ModelListing(models: [pi], defaultModel: pi, newThreadModels: [pi, kestrel, muse],
+                                   enabledHarnesses: ["pi", "kestrel", "muse"], names: [muse: "Spark"])
+        let offered = listing.offering(job)
+        #expect(offered.forNewThreads.models == [pi, kestrel])
+        #expect(offered.enabledHarnesses == ["pi", "kestrel"])
+        #expect(offered.name(of: muse) == "Spark", "a saved model of another harness keeps its name")
+        // A host from before harnesses lists pi's models alone.
+        let older = ModelListing(models: [pi], defaultModel: pi)
+        #expect(older.offering(job) == older)
+    }
+
     @Test func aHarnessPageSaysWhatItSharesAndNothingMissing() {
         let kestrel = rows(kestrel: true)[1]
         #expect(HarnessSupport.gapSentence(harness: kestrel) == nil)

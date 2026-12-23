@@ -17,7 +17,7 @@ public final class ScratchServer: @unchecked Sendable {
     public static let standInModels = ModelListing(models: ["stub/model-a", "stub/model-b"], defaultModel: "stub/model-a")
 
     /// Automation triggers never reach GitHub from a test unless it passes its own source.
-    public static let noGitHub = AutomationTriggers.Source(activity: { _ in [] }, originRepo: { _ in nil })
+    public static let noGitHub = AutomationTriggers.Source(activity: { _, _ in [] }, originRepo: { _ in nil })
 
     /// Issues & PRs never run the user's gh or git from a test unless it passes its own runner:
     /// every command answers as if gh weren't installed.

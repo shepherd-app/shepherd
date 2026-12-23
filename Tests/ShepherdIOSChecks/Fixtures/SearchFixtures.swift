@@ -88,7 +88,7 @@ extension FixtureCatalog {
         let store = MobileSearchStore(includesActions: true, pause: .zero)
         store.searchForTesting = { client, agent, query in try await gate.search(client, agent: agent, query: query) }
         defer { store.detach(); gate.open() }
-        func check(_ value: Bool, _ message: String) { FreshnessFixtures.check(value, message) }
+        func check(_ value: Bool, _ message: String) { FixtureCheck.check(value, message) }
         func id(_ request: Gate.Request) -> SearchTarget.ID {
             SearchTarget.ID(host: request.agent == FixtureData.buffer || request.agent == FixtureData.nightly
                             ? FixtureData.buildBox : FixtureData.studio, agent: request.agent)

@@ -36,7 +36,7 @@ struct AutomationStatusText: View {
 }
 
 /// One automation of All (MobileAutomations): its name over when and where, and its last run; its switch flips it
-/// without opening it. Offline, the words dim, never the switch; off, the switch and the status say it.
+/// without opening it. Offline, the words dim, never the switch; off, the name alone turns grey.
 struct AutomationAllRow: View, Equatable {
     let row: AutomationListRow
     let isOn: Bool
@@ -64,7 +64,8 @@ struct AutomationAllRow: View, Equatable {
         HStack(spacing: SH.Space.l) {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text(row.name).font(.sh(.ui, weight: selected ? .semibold : .medium)).foregroundStyle(sh.textPrimary)
+                    Text(row.name).font(.sh(.ui, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(isOn ? sh.textPrimary : sh.textTertiary)
                     Text(AutomationLines.when(row))
                         .font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary)
                     AutomationStatusText(status: row.status, clock: row.clock)

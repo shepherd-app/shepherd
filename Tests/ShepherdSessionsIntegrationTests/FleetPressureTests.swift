@@ -47,7 +47,7 @@ struct FleetPressureIntegrationTests {
     }
 
     /// A scratch host in a fleet with a counter of its own, a clock of its own and a readiness probe that says git is missing.
-    final class Mac: @unchecked Sendable {
+    final class Mac: FleetTestMac, @unchecked Sendable {
         let host: ScratchServer
         let port: UInt16
         let name: String
@@ -55,8 +55,6 @@ struct FleetPressureIntegrationTests {
         let clientToken: String
         let meter: Meter
         let clock: TestClock
-        var server: SessionServer { host.server }
-        var peersFile: URL { host.dir.appendingPathComponent("fleet/peers.json") }
 
         /// `mcpConfig` stands in for pi's MCP file, and `probe` for the login shell.
         init(_ name: String, busy: UInt64, clock: TestClock = TestClock(), mcpConfig: URL? = nil, facts: (@Sendable () -> FleetLocalFacts)? = nil, check: FleetCheck.Sources? = nil,
@@ -86,20 +84,6 @@ struct FleetPressureIntegrationTests {
             (self.host, self.port, self.clientToken, self.local) = (host, port, token, local)
         }
 
-        func stop(keepFiles: Bool = false) {
-            local.disconnect()
-            host.stop(keepFiles: keepFiles)
-        }
-
-        func read() async throws -> FleetSnapshot { try await local.fleetRead().snapshot }
-
-        func pair(with other: Mac) async throws {
-            let code = try #require(try await other.local.fleetAction(.startJoin).join).code
-            try #require(try await local.fleetAction(.pair(host: "127.0.0.1", port: other.port, code: code)).paired)
-        }
-
-        func hostID() async throws -> UUID { try #require(try await read().hostID) }
-
         /// Whether the host's timer runs.
         var isSampling: Bool { server.queue.sync { server.fleet?.pressure.isSampling ?? false } }
 
@@ -108,17 +92,6 @@ struct FleetPressureIntegrationTests {
 
         /// What this Mac holds of `other`.
         func state(of other: UUID) async throws -> FleetMacState? { try await read().macs.first { $0.hostID == other } }
-
-        /// A client authenticated as the Mac `other` is (with the token `other` presents to this one).
-        func connectAsPeer(_ other: Mac) async throws -> RemoteHostClient {
-            let file = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: other.peersFile)) as? [String: Any])
-            let peers = try #require(file["peers"] as? [[String: Any]])
-            let token = try #require(peers.first { $0["name"] as? String == name }?["myToken"] as? String)
-            let client = RemoteHostClient()
-            _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: other.name, capabilities: [],
-                                         expectingHostID: nil, fetchesState: false)
-            return client
-        }
     }
 
     /// Two paired Macs, each holding a link to the other.

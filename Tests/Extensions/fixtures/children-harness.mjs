@@ -7,6 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { projectConfigHost } from "./project-config-host.mjs";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 // pi's package, named: never a `pi` looked up on PATH.
@@ -128,3 +129,19 @@ export async function harness(dir, { models = [{ provider: "fixture", id: "fixtu
 }
 
 export const tempDir = (label) => fs.mkdtempSync(path.join(os.tmpdir(), `sh-${label}-`));
+
+export const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+export const fixtureParentEnv = (dir, home) => ({
+  HOME: dir, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", SHEPHERD_CLIPROXYAPI_CONFIG: undefined,
+  SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: path.join(dir, "shepherd.sock"), SHEPHERD_EXT_CHILDREN: childrenSource,
+});
+/** `fn` inside a parent's environment, with a scratch home, a fake provider that answers with `respond` and an owning host. */
+export async function withFixtureParent(label, respond, fn, homeOptions = {}) {
+  const dir = tempDir(label), fixture = providerServer(respond);
+  const port = await fixture.listen();
+  const host = await projectConfigHost(path.join(dir, "shepherd.sock"));
+  try {
+    const home = scratchHome(dir, { port, ...homeOptions });
+    return await withEnv(fixtureParentEnv(dir, home), () => fn({ dir, home, fixture }));
+  } finally { await host.close(); await fixture.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+}

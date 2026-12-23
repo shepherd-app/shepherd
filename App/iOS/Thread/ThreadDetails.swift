@@ -194,7 +194,7 @@ struct ThreadDetailsCard: View {
     }
 
     private func subagent(_ row: NativeTrayRow, run: NativeSubagent, last: Bool, commands: SubagentCommands) -> some View {
-        let open = { go { SubagentOpening.open(.run(source.ref, runID: run.runID), navigator: navigator) } }
+        let open = { go { navigator.open(.subagents(.run(source.ref, runID: run.runID))) } }
         return Button(action: open) {
             SHDetailsSubagentRow(row.detailsValue, last: last)
         }

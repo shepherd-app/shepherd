@@ -133,7 +133,85 @@ struct MobileHostsCheck {
               "too large is kept over a later route, and still retried")
         routedHosts.setForeground(false)
         await largeTask.value
-        print("PASS: MobileHosts migration, records without tokens, several hosts over real TCP, pushes, background and foreground, retry and stop, rename, forget, a refused token waits, a retired shared token says to pair again, too large ends the route round")
+        try await savedState(tokens: tokens, defaults: scratchDefaults("saved"), directory: scratch.appendingPathComponent("state"))
+        print("PASS: MobileHosts migration, records without tokens, several hosts over real TCP, pushes, background and foreground, retry and stop, rename, forget, a refused token waits, a retired shared token says to pair again, too large ends the route round, the saved state written at most once per wait")
+    }
+
+    /// How often the copy for the next launch is written, with the waits held until the check lets them go.
+    @MainActor
+    static func savedState(tokens: HostTokens, defaults: UserDefaults, directory: URL) async throws {
+        let cache = HostStateCache(directory: directory)
+        let soon = Gate(), long = Gate()
+        let hosts = MobileHosts(defaults: defaults, tokens: tokens, stateCache: cache, pause: { duration in
+            switch duration {
+            case MobileHosts.soonSave: try await soon.wait()
+            case MobileHosts.pushSave: try await long.wait()
+            default: try await Task.sleep(for: .seconds(3600))
+            }
+        })
+        let server = try PushingListener()
+        let id = try hosts.add(RemoteHostEntry(name: "Saved", address: "127.0.0.1", port: String(server.port), token: "test-token"))
+        let host = hosts.host(id)!
+        func state(_ name: String) -> ShepherdState { ShepherdState(spaces: [Space(id: SpaceID(rawValue: "s"), name: name, path: "/tmp")]) }
+        func push(_ name: String) async throws {
+            server.push(state(name))
+            try await waitUntil("\(name) arrives") { host.state.spaces.first?.name == name }
+        }
+        func saved(_ name: String) async throws {
+            try await waitUntil("\(name) saved") { cache.load(id)?.spaces.first?.name == name }
+        }
+        hosts.setForeground(true)
+        try await waitUntil("connected") { host.phase == .connected }
+
+        // Pushes while the connection's save waits are part of it.
+        for name in ["a", "b", "c"] { try await push(name) }
+        soon.open()
+        try await saved("c")
+        check(hosts.stateWrites == 1, "one write for a connection and its pushes (\(hosts.stateWrites))")
+
+        // Later ones wait the long time, one write for all of them; an equal state writes nothing.
+        for name in ["d", "e", "f"] { try await push(name) }
+        try await waitUntil("a long wait") { long.waiting == 1 }
+        check(soon.waiting == 0 && hosts.stateWrites == 1, "nothing written before its turn")
+        long.open()
+        try await saved("f")
+        check(hosts.stateWrites == 2, "one write however many pushes (\(hosts.stateWrites))")
+        try await push("g")
+        try await push("f")
+        try await waitUntil("another long wait") { long.waiting == 1 }
+        long.open()
+        try await Task.sleep(for: .milliseconds(50))
+        check(hosts.stateWrites == 2, "an equal state is not written (\(hosts.stateWrites))")
+
+        // Leaving the front writes what was waiting.
+        try await push("h")
+        hosts.setForeground(false)
+        try await saved("h")
+        check(hosts.stateWrites == 3, "written on the way out (\(hosts.stateWrites))")
+
+        // A failure during a long wait is saved after the short one.
+        hosts.setForeground(true)
+        try await waitUntil("back") { host.phase == .connected && soon.waiting == 1 }
+        soon.open()
+        // Written first, or the push would join the short save.
+        try await waitUntil("the reconnect saved") { hosts.stateWrites == 4 }
+        try await push("i")
+        try await waitUntil("a long wait after the reconnect") { long.waiting >= 1 && soon.waiting == 0 }
+        server.drop()
+        try await waitUntil("the drop saved on a short wait") { soon.waiting == 1 }
+        soon.open()
+        try await saved("i")
+
+        // Forgetting a host with a save waiting leaves no file.
+        hosts.retry(id)
+        try await waitUntil("back again") { host.phase == .connected }
+        try await push("j")
+        try hosts.forget(id)
+        soon.open()
+        long.open()
+        try await Task.sleep(for: .milliseconds(100))
+        check(cache.load(id) == nil, "no file is left or remade")
+        server.close()
     }
 
     static func check(_ condition: @autoclosure () throws -> Bool, _ what: String) rethrows {
@@ -162,6 +240,85 @@ final class Locked<Value>: @unchecked Sendable {
     }
 }
 
+/// Holds each wait until the check opens it; a cancelled wait throws.
+final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+    var waiting: Int { lock.withLock { held.count } }
+
+    func wait() async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.withLock { held[id] = continuation }
+                // Cancelled before it was held: the handler found nothing to resume.
+                if Task.isCancelled { lock.withLock { held.removeValue(forKey: id) }?.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            lock.withLock { held.removeValue(forKey: id) }?.resume(throwing: CancellationError())
+        }
+    }
+
+    func open() {
+        let all = lock.withLock { let all = held; held = [:]; return all }
+        for continuation in all.values { continuation.resume() }
+    }
+}
+
+/// A host that serves one connection after another, pushing what the check says.
+final class PushingListener: @unchecked Sendable {
+    let port: UInt16
+    private let fd: Int32
+    private let lock = NSLock()
+    private var client: Int32 = -1
+
+    init() throws {
+        let (fd, port) = loopbackListen(backlog: 4)
+        self.fd = fd
+        self.port = port
+        Thread.detachNewThread { [self] in serve() }
+    }
+
+    private func serve() {
+        while true {
+            let next = accept(fd, nil, nil)
+            guard next >= 0 else { return }
+            var one: Int32 = 1
+            _ = setsockopt(next, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            do {
+                guard case .hello(let id, _, _, _, _) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(next)) else { continue }
+                try loopbackWrite(next, .helloOk(id: id, protocolVersion: RemoteProtocol.version,
+                                                 capabilities: [RemoteProtocol.nativeThreadCapability]), lock: lock)
+                guard case .stateFetch(let fetch) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(next)) else { continue }
+                // Before the reply: the check may push as soon as the phone is connected.
+                lock.withLock { client = next }
+                try loopbackWrite(next, .state(id: fetch, state: ShepherdState()), lock: lock)
+                while true { _ = try loopbackReadLine(next) }
+            } catch {}
+            lock.withLock { if client == next { client = -1 } }
+            Darwin.close(next)
+        }
+    }
+
+    func push(_ state: ShepherdState) {
+        let fd = lock.withLock { client }
+        precondition(fd >= 0, "no connection to push to")
+        try? loopbackWrite(fd, .stateChanged(state: state), lock: lock)
+    }
+
+    /// Ends the connection from the host's side.
+    func drop() {
+        let fd = lock.withLock { client }
+        if fd >= 0 { _ = shutdown(fd, SHUT_RDWR) }
+    }
+
+    func close() {
+        drop()
+        _ = Darwin.close(fd)
+    }
+}
+
 /// A host that answers hello and the state fetch, pushes one state, and holds the socket until
 /// the client closes it.
 final class Listener: @unchecked Sendable {
@@ -169,21 +326,9 @@ final class Listener: @unchecked Sendable {
     let port: UInt16
 
     init() throws {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = in_addr_t(INADDR_LOOPBACK).bigEndian
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        precondition(fd >= 0 && bound == 0 && listen(fd, 4) == 0)
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
-        }
+        let (fd, port) = loopbackListen(backlog: 4)
         self.fd = fd
-        port = UInt16(bigEndian: address.sin_port)
+        self.port = port
     }
 
     deinit { close(fd) }
@@ -195,24 +340,24 @@ final class Listener: @unchecked Sendable {
             var one: Int32 = 1
             _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             do {
-                guard case .hello(let id, let token, _, _, let capabilities) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)),
+                guard case .hello(let id, let token, _, _, let capabilities) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client)),
                       token == "test-token", capabilities?.contains(RemoteProtocol.harnessAccountsCapability) == true
                 else { fatalError("expected hello with the token and harness changes") }
                 try write(client, .helloOk(id: id, protocolVersion: RemoteProtocol.version,
                                            capabilities: [RemoteProtocol.nativeThreadCapability, RemoteProtocol.harnessAccountsCapability]))
-                guard case .stateFetch(let fetch) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)) else {
+                guard case .stateFetch(let fetch) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client)) else {
                     fatalError("expected a state fetch")
                 }
                 try write(client, .state(id: fetch, state: ShepherdState()))
                 try write(client, .stateChanged(state: pushed))
                 if index == 0 {
-                    guard case .listModels(let request) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)) else {
+                    guard case .listModels(let request) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client)) else {
                         fatalError("expected the initial catalog request")
                     }
                     try write(client, .models(id: request, models: [], defaultModel: nil))
                     try write(client, .settingsChanged(page: .harnessAccounts))
                 }
-                _ = try? readLine(client)
+                _ = try? loopbackReadLine(client)
             } catch {
                 fatalError("host failed: \(error)")
             }
@@ -230,7 +375,7 @@ final class Listener: @unchecked Sendable {
             _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             count.value += 1
             do {
-                guard case .hello(let id, _, _, _, _) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)) else {
+                guard case .hello(let id, _, _, _, _) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client)) else {
                     fatalError("expected hello")
                 }
                 try write(client, .error(id: id, code: code, message: message))
@@ -239,16 +384,6 @@ final class Listener: @unchecked Sendable {
             }
             close(client)
         }
-    }
-
-    private func readLine(_ fd: Int32) throws -> Data {
-        var line = Data()
-        var byte: UInt8 = 0
-        while Darwin.read(fd, &byte, 1) == 1 {
-            if byte == 10 { return line }
-            line.append(byte)
-        }
-        throw CocoaError(.fileReadUnknown)
     }
 
     private func write(_ fd: Int32, _ reply: RemoteReply) throws {

@@ -123,21 +123,9 @@ public struct HookCatalog: Sendable {
         }
     }
 
-    /// The composer glyph's counts for a thread in `cwd`: reads This Mac's files and that space's.
-    public func summary(forCwd cwd: String) -> HookSummary {
-        let root = spaceRoot(forCwd: cwd)
-        return load(spaceRoots: root.map { [$0] } ?? []).summary(forSpaceRoot: root)
-    }
-
     // MARK: Reading
 
     struct ReadFailure: Error, CustomStringConvertible { let description: String }
-
-    /// The hooks in one file. Throws `HookJSON.ParseError` or `ReadFailure`.
-    static func entries(in path: String, scope: HookScope, format: HookFormat, isTOML: Bool, settings: HookSettings) throws -> [HookEntry] {
-        let root = try document(at: path, isTOML: isTOML)
-        return try entries(of: root, file: path, scope: scope, format: format, editable: !isTOML, settings: settings)
-    }
 
     private enum FileRead {
         case missing, unreadable, tooLarge, bytes(Data)

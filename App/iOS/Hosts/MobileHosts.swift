@@ -226,7 +226,14 @@ final class MobileHosts {
     @ObservationIgnored private let tokens: HostTokens
     /// Each host's state as it last said it, read as the app starts and written as the host pushes (`HostStateCache`).
     @ObservationIgnored private let stateCache: HostStateCache
-    @ObservationIgnored private var stateSaves: [UUID: Task<Void, Never>] = [:]
+    /// Each host's save waiting its turn, and whether it is a short wait (`keep`).
+    @ObservationIgnored private var stateSaves: [UUID: (soon: Bool, task: Task<Void, Never>)] = [:]
+    /// What was last handed to `stateWriter` for each host: an equal state is not written again.
+    @ObservationIgnored private var written: [UUID: (state: ShepherdState, facts: HostFacts)] = [:]
+    /// One write after another, so an older one never lands last.
+    @ObservationIgnored private let stateWriter = DispatchQueue(label: "com.bailycase.shepherd.host-state", qos: .utility)
+    /// Writes handed to `stateWriter` (checks count them).
+    @ObservationIgnored private(set) var stateWrites = 0
     @ObservationIgnored private let clientName: String
     @ObservationIgnored private let device: DeviceDescription
     @ObservationIgnored private let makeClient: () -> RemoteHostClient
@@ -274,8 +281,10 @@ final class MobileHosts {
         hosts = records.map(MobileHost.init)
         // The lists draw from the first frame with what each host last said; its answer replaces it.
         for host in hosts {
-            if let kept = stateCache.load(host.id) { host.adopt(kept) }
+            let kept = stateCache.load(host.id)
+            if let kept { host.adopt(kept) }
             let facts = stateCache.facts(host.id)
+            if let kept { written[host.id] = (kept, facts) }
             host.lastFailure = facts.unreachable
             host.takesImages = facts.takesImages
         }
@@ -433,33 +442,71 @@ final class MobileHosts {
         try drop(id)
     }
 
-    /// Writes `host`'s state for the next launch once the pushes of the moment have landed: one write however many arrive, off the main
-    /// thread.
-    private func keep(_ host: MobileHost) {
-        guard stateCache.directory != nil, stateSaves[host.id] == nil else { return }
-        stateSaves[host.id] = Task { [weak self, weak host] in
-            try? await self?.pause(.seconds(2))
-            guard let self, let host else { return }
-            self.stateSaves[host.id] = nil
-            guard !Task.isCancelled else { return }
-            let state = host.state, facts = HostFacts(unreachable: host.lastFailure.flatMap { $0.persists ? $0 : nil }, takesImages: host.takesImages)
-            let cache = self.stateCache, id = host.id
-            Task.detached(priority: .utility) { cache.save(state, for: id, facts: facts) }
+    /// How long a save waits for the pushes of the moment to land, and the least time between two saves of pushes after that:
+    /// the file is read only at the next launch.
+    static let soonSave: Duration = .seconds(2)
+    static let pushSave: Duration = .seconds(30)
+
+    /// Writes `host`'s state for the next launch: one write however many pushes arrive before it, off the main thread, reading the
+    /// state as it fires. `soon` is for what should not wait out a long turn (a connection, a failure, what the composer needs); it
+    /// takes a long wait's place.
+    private func keep(_ host: MobileHost, soon: Bool) {
+        guard stateCache.directory != nil else { return }
+        if let waiting = stateSaves[host.id] {
+            guard soon, !waiting.soon else { return }
+            waiting.task.cancel()
         }
+        let delay = soon ? Self.soonSave : Self.pushSave
+        stateSaves[host.id] = (soon, Task { [weak self, weak host] in
+            try? await self?.pause(delay)
+            // A cancelled wait was replaced or dropped: the slot is no longer its own.
+            guard !Task.isCancelled, let self, let host else { return }
+            self.stateSaves[host.id] = nil
+            self.write(host)
+        })
+    }
+
+    private func write(_ host: MobileHost) {
+        let state = host.state, facts = HostFacts(unreachable: host.lastFailure.flatMap { $0.persists ? $0 : nil }, takesImages: host.takesImages)
+        if let last = written[host.id], last.state == state, last.facts == facts { return }
+        written[host.id] = (state, facts)
+        stateWrites += 1
+        let cache = stateCache, id = host.id
+        stateWriter.async { cache.save(state, for: id, facts: facts) }
+    }
+
+    /// Leaving the front: what was waiting is written now, and iOS is asked to let it land before it suspends the app.
+    private func flushSaves() {
+        let waiting = stateSaves
+        stateSaves = [:]
+        for (id, save) in waiting {
+            save.task.cancel()
+            if let host = host(id) { write(host) }
+        }
+        #if os(iOS)
+        let writer = stateWriter
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Saving hosts") { @Sendable expired in
+            // Held until the queued writes are done; told to stop, there is nothing to undo.
+            if !expired { writer.sync {} }
+        }
+        #endif
     }
 
     /// A thread of `id` said whether its agent takes images: kept for the next launch's first frame (`ComposerAttachPlan`).
     func noteTakesImages(_ takes: Bool, host id: UUID) {
         guard let host = host(id), host.takesImages != takes else { return }
         host.takesImages = takes
-        keep(host)
+        keep(host, soon: true)
     }
 
     private func drop(_ id: UUID) throws {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
         try tokens.remove(id)
-        stateSaves.removeValue(forKey: id)?.cancel()
-        stateCache.forget(id)
+        stateSaves.removeValue(forKey: id)?.task.cancel()
+        written[id] = nil
+        // Behind any write under way, which would otherwise bring the file back.
+        let cache = stateCache
+        stateWriter.sync { cache.forget(id) }
         let host = hosts.remove(at: index)
         disconnect(host)
         fleetViews[id] = nil
@@ -629,6 +676,7 @@ final class MobileHosts {
                 if connected { host.answered = false }
             }
         }
+        if !active { flushSaves() }
         onForegroundChanged?(active)
     }
 
@@ -681,7 +729,7 @@ final class MobileHosts {
         do {
             guard let saved = try tokens.read(host.id), !saved.isEmpty else {
                 host.set(.failed(RemoteHostFailure(kind: .tokenMissing, detail: "no token saved")))
-                keep(host)
+                keep(host, soon: true)
                 return
             }
             token = saved
@@ -721,7 +769,7 @@ final class MobileHosts {
                     }
                     // A push can land before the handshake's own fetch resumes here.
                     if host.stateRevision == revision { host.adopt(state) }
-                    self.keep(host)
+                    self.keep(host, soon: true)
                     if host.capabilities != client.capabilities { host.capabilities = client.capabilities }
                     host.session = UUID()
                     host.routeIndex = index
@@ -754,7 +802,7 @@ final class MobileHosts {
                 guard let self, let host, host.attempt == attempt else { return }
                 host.stateRevision &+= 1
                 host.adopt(state)
-                self.keep(host)
+                self.keep(host, soon: false)
                 if host.phase == .connected { self.onHostStateChanged?(host) }
             }
         }
@@ -809,7 +857,7 @@ final class MobileHosts {
         let firstFailure = host.backoff.upcoming == host.backoff.initial
         disconnect(host)
         host.set(.failed(failure))
-        keep(host)
+        keep(host, soon: true)
         // Macs that were waiting for this one to say what its fleet holds weigh it as gone.
         if firstFailure { refollow(except: host) }
         // A Mac the fleet just added may not have taken this device in yet: its first refusals are tried again.

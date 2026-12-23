@@ -284,13 +284,6 @@ public enum AgentBanners {
         return nil
     }
 
-    /// The prompt that opened the last turn in `messages`, for Retry.
-    public static func lastPrompt(in messages: [NativeThreadMessage]) -> String? {
-        guard let message = messages.last(where: { $0.role == "user" && $0.status != "queued" }) else { return nil }
-        let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
-        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
-    }
-
     /// The user message anchoring Continue, never a request to resend it.
     public static func lastPromptEntry(in messages: [NativeThreadMessage]) -> String? {
         messages.last { $0.role == "user" && $0.status == nil && $0.origin != .steered }?.entryID

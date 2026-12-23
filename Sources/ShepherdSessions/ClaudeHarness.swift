@@ -167,8 +167,6 @@ public struct ClaudeHarness: AgentHarness {
             env.merge(launch.toolEnvironment.filter { $0.key.hasPrefix("SHEPHERD_") }) { $1 }
             env[KestrelLaunch.hostToolsKey] = "1"
             env["SHEPHERD_DEFER_TOOLS"] = nil
-            env[HooksExtension.environmentKey] = nil
-            env[GoalExtension.environmentKey] = nil
             if launch.threadsStartThreads { env["SHEPHERD_THREADS_START_THREADS"] = "1" }
         }
         env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue

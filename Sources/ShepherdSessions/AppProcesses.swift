@@ -133,6 +133,8 @@ public final class AppProcesses: @unchecked Sendable {
                       completion: (@Sendable (AppProcessSnapshot) -> Void)? = nil) {
         queue.async {
             if let live = self.processes[key], live.status.isLive { completion?(live.snapshot); return }
+            // What the last run left in the background would hold the port of this one.
+            self.processes[key]?.tree.signalDescendants(SIGKILL)
             let snapshot = self.spawn(key, command: command, directory: directory, port: address?.port ?? Self.defaultPort(address))
             self.scheduleNotify()
             completion?(snapshot)
@@ -145,13 +147,13 @@ public final class AppProcesses: @unchecked Sendable {
             defer { completion?() }
             guard let process = self.processes[key], process.status.isLive, !process.stopping else { return }
             process.stopping = true
-            process.tree.signalDescendants(SIGTERM)
+            Self.signalOwned(process.tree, of: process.pid, SIGTERM)
             kill(-process.pid, SIGTERM)
             self.scheduleNotify()
             self.queue.asyncAfter(deadline: .now() + self.grace) { [weak process] in
                 guard let process else { return }
                 // A job that ignored SIGTERM can outlive the shell that started it.
-                process.tree.signalDescendants(SIGKILL)
+                Self.signalOwned(process.tree, of: process.pid, SIGKILL)
                 // The leader is unreaped until its exit is handled, so its group id is still ours.
                 guard process.status.isLive else { return }
                 kill(-process.pid, SIGKILL)
@@ -167,10 +169,10 @@ public final class AppProcesses: @unchecked Sendable {
             return processes.values.filter(\.status.isLive).map { ($0.pid, $0.tree) }
         }
         let pids = live.map(\.pid)
-        for app in live { app.tree.signalDescendants(SIGTERM); kill(-app.pid, SIGTERM) }
+        for app in live { Self.signalOwned(app.tree, of: app.pid, SIGTERM); kill(-app.pid, SIGTERM) }
         let deadline = Date().addingTimeInterval(grace)
         while Date() < deadline, pids.contains(where: { Self.alive($0) }) { usleep(20_000) }
-        for app in live { app.tree.signalDescendants(SIGKILL); kill(-app.pid, SIGKILL) }
+        for app in live { Self.signalOwned(app.tree, of: app.pid, SIGKILL); kill(-app.pid, SIGKILL) }
     }
 
     /// Forgets an app that has ended (Settings' removed app, a dismissed exit).
@@ -433,7 +435,14 @@ public final class AppProcesses: @unchecked Sendable {
         // Helpers the command left behind must not outlive it (BoundedCommand does the same),
         // and the unreaped leader still pins the group id while they are killed.
         kill(-process.pid, SIGKILL)
-        process.tree.signalDescendants(SIGKILL)
+        if process.stopping || closed {
+            Self.signalOwned(process.tree, of: process.pid, SIGKILL)
+        } else {
+            process.tree.signalDescendants(SIGKILL)
+            // It ended by itself: starting a server in the background can be all it was for. A job still running stays until
+            // the app is started again.
+            process.tree.capture(session: process.pid)
+        }
         var status: Int32 = 0
         while waitpid(process.pid, &status, 0) < 0 && errno == EINTR {}
         let signal = status & 0x7f
@@ -528,6 +537,14 @@ public final class AppProcesses: @unchecked Sendable {
         case "https": return 443
         default: return nil
         }
+    }
+
+    /// Signals what the app started outside its group. Its session is searched first while the leader
+    /// is our unreaped child; after that, what was found before is all there is to signal.
+    private static func signalOwned(_ tree: OwnedProcessTree, of pid: pid_t, _ signal: Int32) {
+        var info = siginfo_t()
+        if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 { tree.capture(session: pid) }
+        tree.signalDescendants(signal)
     }
 
     private static func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 && !exitedUnreaped(pid) }

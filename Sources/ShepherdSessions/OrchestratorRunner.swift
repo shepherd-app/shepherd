@@ -109,10 +109,7 @@ enum OrchestratorTurn {
         case "aborted":
             return .failure(.stopped)
         default:
-            let text = message.content.compactMap { block -> String? in
-                if case .text(let text) = block { return text }
-                return nil
-            }.joined()
+            let text = message.texts.joined()
             return .success(text)
         }
     }
@@ -142,7 +139,7 @@ struct OrchestratorAssistant {
     }
 
     var text: String {
-        raw.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined()
+        raw.texts.joined()
     }
 }
 

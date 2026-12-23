@@ -92,7 +92,7 @@ struct PadDesignScreen: View {
             }
         }
         .sheet(item: Binding(get: { exporting.map(PadDesignExport.init) }, set: { if $0 == nil { exporting = nil } })) { export in
-            PadDesignShareSheet(items: export.urls)
+            DesignShareSheet(items: export.urls)
         }
         .sheet(item: Binding(get: { canvas.implementing }, set: { canvas.implementing = $0 })) { implementing in
             DesignImplementSheet(model: implementing) { target, opens in
@@ -525,14 +525,4 @@ private struct PadDesignReply {
 private struct PadDesignExport: Identifiable {
     let urls: [URL]
     var id: String { urls.map(\.path).joined(separator: "|") }
-}
-
-private struct PadDesignShareSheet: UIViewControllerRepresentable {
-    let items: [URL]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

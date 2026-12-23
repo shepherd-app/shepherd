@@ -159,7 +159,7 @@ struct ChangesReviewPresentationTests {
     @Test func aListedFileIsARowBeforeItsHunksArrive() {
         let (rows, totals) = reviewSummaries(listed: [Self.file("a/b.go", added: 3, removed: 1), Self.file("c.go", .added, added: 5)],
                                              comments: [ReviewComment(fileID: "c.go", lineID: 1, filePath: "c.go", lineNumber: 1, text: "x")],
-                                             viewed: ["a/b.go"])
+                                             viewed: ["a/b.go", "gone.go"])
         #expect(rows.map(\.name) == ["b.go", "c.go"] && rows.map(\.directory) == ["a/", ""])
         #expect(rows.map(\.status) == [.modified, .added] && rows.map(\.comments) == [0, 1] && rows.map(\.viewed) == [true, false])
         #expect(totals == ReviewTotals(files: 2, added: 8, removed: 1, viewed: 1))

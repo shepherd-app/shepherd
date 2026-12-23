@@ -127,6 +127,10 @@ final class NativeThreadStores<Key: Hashable> {
     func input(for key: Key) -> ThreadInput {
         if let input = inputs[key] { return input }
         let input = ThreadInput()
+        // Said as the input is made, before any view reads it: views ask for inputs as they draw.
+        if let drafts, let id = draftID(key), drafts.hadAttachments(id) {
+            input.attachments.reject(ComposerAttachments.unsavedMessage)
+        }
         inputs[key] = input
         return input
     }
@@ -159,6 +163,7 @@ final class NativeThreadStores<Key: Hashable> {
             store.adoptRecovered(drafts.recovered(id))
             watchRecoveries(store, key: key, id: id, drafts: drafts)
             watchDraft(store, key: key, id: id, drafts: drafts)
+            watchAttachments(store, input(for: key), key: key, id: id, drafts: drafts, had: false)
         }
         return store
     }
@@ -169,7 +174,31 @@ final class NativeThreadStores<Key: Hashable> {
             Task { @MainActor [weak self, weak store] in
                 guard let self, let store, stores[key] === store else { return }
                 drafts.note(id, draft: store.draft)
+                // An emptied draft has nothing to miss an attachment.
+                if store.draft.isEmpty, let input = inputs[key], !Self.holdsAttachments(store, input) {
+                    drafts.note(id, hasAttachments: false)
+                    if input.attachments.saysUnsaved { input.attachments.clearError() }
+                }
                 watchDraft(store, key: key, id: id, drafts: drafts)
+            }
+        }
+    }
+
+    private static func holdsAttachments(_ store: NativeThreadStore, _ input: ThreadInput) -> Bool {
+        !input.attachments.isEmpty || input.capture != nil || !store.attachedFiles.isEmpty
+            || !store.attachedReferences.isEmpty || !store.attachedElements.isEmpty
+    }
+
+    /// Notes when the composer starts or stops holding attachments. Only a change is noted, so what an
+    /// earlier run held stays noted while this run's composer is still empty.
+    private func watchAttachments(_ store: NativeThreadStore, _ input: ThreadInput, key: Key, id: String, drafts: ComposerDrafts, had: Bool) {
+        let has = Self.holdsAttachments(store, input)
+        if has != had { drafts.note(id, hasAttachments: has) }
+        if has, input.attachments.saysUnsaved { input.attachments.clearError() }
+        withObservationTracking { _ = Self.holdsAttachments(store, input) } onChange: { [weak self, weak store, weak input] in
+            Task { @MainActor [weak self, weak store, weak input] in
+                guard let self, let store, let input, stores[key] === store, inputs[key] === input else { return }
+                watchAttachments(store, input, key: key, id: id, drafts: drafts, had: has)
             }
         }
     }

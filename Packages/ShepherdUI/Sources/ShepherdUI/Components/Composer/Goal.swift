@@ -47,15 +47,8 @@ public enum SHGoalState: CaseIterable, Equatable, Sendable {
 public enum SHGoalSize: Equatable, Sendable {
     case desktop, touch
 
-    /// The chip as drawn; on touch its hit area is `hitTarget` tall.
+    /// The chip as drawn.
     public var chipHeight: CGFloat { self == .desktop ? SHGoalMetrics.desktopChipHeight : SHGoalMetrics.touchChipHeight }
-    public var hitTarget: CGFloat {
-        #if os(iOS)
-        SH.Height.touch
-        #else
-        self == .desktop ? chipHeight : SH.Height.touch
-        #endif
-    }
     var font: CGFloat { self == .desktop ? SHGoalMetrics.desktopFont : SHGoalMetrics.touchFont }
 }
 

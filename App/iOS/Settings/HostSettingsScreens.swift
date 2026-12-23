@@ -45,7 +45,7 @@ struct ModelDefaultsSections: View {
                                 HarnessModelField(title: "Text generation model", selection: Binding(
                                     get: { settings.textGenerationModel ?? "" },
                                     set: { store.hostSettings.post(.textGenerationModel($0.isEmpty ? nil : $0), on: host) }),
-                                    resetTitle: "Automatic", listing: listing, explicitPi: host.serves(RemoteProtocol.harnessesCapability), hostID: host.id)
+                                    resetTitle: "Automatic", listing: listing, job: .shortText, explicitPi: host.serves(RemoteProtocol.harnessesCapability), hostID: host.id)
                             }
                         }
                         if host.serves(RemoteProtocol.hostSettingsPromptSuggestionsCapability) {
@@ -57,7 +57,7 @@ struct ModelDefaultsSections: View {
                                 HarnessModelField(title: "Image reading model", selection: Binding(
                                     get: { settings.visionModel ?? "" },
                                     set: { store.hostSettings.post(.visionModel($0.isEmpty ? nil : $0), on: host) }),
-                                    resetTitle: "Automatic", listing: listing, imagesOnly: true, explicitPi: host.serves(RemoteProtocol.harnessesCapability), hostID: host.id)
+                                    resetTitle: "Automatic", listing: listing, imagesOnly: true, job: .imageReading, explicitPi: host.serves(RemoteProtocol.harnessesCapability), hostID: host.id)
                             }
                         }
                     }
@@ -579,8 +579,20 @@ struct SlashCommandsScreen: View {
         let store = SettingsStore.of(hosts)
         SettingsPageScaffold("Slash commands", store: store) {
             HostSettingsBody(store: store, explanation: nil) { settings, host in
-                SlashCommandsSection(commands: settings.slashCommands, hidden: Set(settings.hiddenSlashCommands)) { name, on in
-                    store.hostSettings.post(.slashCommand(name: name, on: on), on: host)
+                let hidden = Set(settings.hiddenSlashCommands)
+                SettingsSection("Slash commands") {
+                    if settings.slashCommands.isEmpty {
+                        SettingsFootnote("Commands show here once an agent on the host has listed them.")
+                    } else {
+                        SHListCard {
+                            ForEach(settings.slashCommands, id: \.name) { command in
+                                SettingsSwitchRow("/" + command.name, note: command.description, isOn: !hidden.contains(command.name)) {
+                                    store.hostSettings.post(.slashCommand(name: command.name, on: $0), on: host)
+                                }
+                            }
+                        }
+                        SettingsFootnote("Off removes a command from the / menu and refuses it if typed.")
+                    }
                 }
             }
         }
@@ -600,30 +612,6 @@ struct SkillsSlashMenuSection: View {
                                           isOn: settings.skillsInSlashMenu) { store.hostSettings.post(.skillsInSlashMenu($0), on: host) }
                     }
                 }
-            }
-        }
-    }
-}
-
-/// Settings ▸ Slash commands on a host: every command its pi listed, each with a switch.
-private struct SlashCommandsSection: View {
-    let commands: [NativeCommand]
-    let hidden: Set<String>
-    let toggle: (String, Bool) -> Void
-
-    var body: some View {
-        SettingsSection("Slash commands") {
-            if commands.isEmpty {
-                SettingsFootnote("Commands show here once an agent on the host has listed them.")
-            } else {
-                SHListCard {
-                    ForEach(commands, id: \.name) { command in
-                        SettingsSwitchRow("/" + command.name, note: command.description, isOn: !hidden.contains(command.name)) {
-                            toggle(command.name, $0)
-                        }
-                    }
-                }
-                SettingsFootnote("Off removes a command from the / menu and refuses it if typed.")
             }
         }
     }

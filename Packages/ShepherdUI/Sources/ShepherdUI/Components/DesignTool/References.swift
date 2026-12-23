@@ -55,7 +55,6 @@ public enum SHReferenceMetrics {
     public static let previewRadius: CGFloat = 14
     public static let previewTray: CGFloat = 150
     public static let previewTrayRadius: CGFloat = 8
-    public static let previewPictureInset = CGSize(width: 24, height: 14)
     public static let previewPictureRadius: CGFloat = 5
     /// The picture's size in the tray: the preview's width less its padding and the inset on each side.
     public static let previewPicture = CGSize(width: 340 - 2 * 10 - 2 * 24, height: 150 - 2 * 14)
@@ -661,16 +660,6 @@ public struct SHThreadNoteCard: View {
     }
 }
 
-/// A glyph and its label 5pt apart.
-struct SHTightLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: SH.Space.xs) {
-            configuration.icon
-            configuration.title
-        }
-    }
-}
-
 /// A note's words: plain text, with its `code` spans in mono, the rest 13 `textPrimary`. Nothing
 /// in it is a link.
 public struct SHThreadNoteText: View {
@@ -678,11 +667,10 @@ public struct SHThreadNoteText: View {
 
     public init(_ text: String) { self.text = text }
 
-    /// The note in runs: plain words, `code`, and pull request numbers ("#142").
+    /// The note in runs: plain words and `code`.
     public enum Run: Equatable, Sendable {
         case words(String)
         case code(String)
-        case number(String)
     }
 
     public static func runs(_ text: String) -> [Run] {
@@ -700,15 +688,6 @@ public struct SHThreadNoteText: View {
                     continue
                 }
             }
-            if first == "#", words.last.map({ !$0.isLetter && !$0.isNumber }) ?? true {
-                let digits = rest.dropFirst().prefix { $0.isASCII && $0.isNumber }
-                if !digits.isEmpty {
-                    flush()
-                    out.append(.number("#" + digits))
-                    rest = rest.dropFirst(1 + digits.count)
-                    continue
-                }
-            }
             words.append(first)
             rest = rest.dropFirst()
         }
@@ -723,7 +702,6 @@ public struct SHThreadNoteText: View {
             switch run {
             case .words(let words): line = Text("\(line)\(words)")
             case .code(let code): line = Text("\(line)\(Text(code).font(.shMono(M.noteCodeSize)))")
-            case .number(let number): line = Text("\(line)\(number)")
             }
         }
         return line

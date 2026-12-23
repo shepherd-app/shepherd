@@ -424,9 +424,7 @@ struct FleetTests {
         // Running counts what the overview's Running now lists: threads and automation runs.
         #expect(model.runningCount == 2)
         #expect(model.summary == "1 needs you · 2 running · 2 hosts")
-        #expect(model.offlineSummary == "1 host offline")
         #expect(model.hosts.first?.needsYou == 1)
-        #expect(FleetModel(hosts: [], digests: [:]).offlineSummary == nil)
     }
 
     @Test func workerClassificationIsHostScopedAndRefreshesWithProjects() {

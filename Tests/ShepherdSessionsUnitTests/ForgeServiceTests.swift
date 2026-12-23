@@ -175,7 +175,7 @@ struct ForgeServiceTests {
         let result = try Self.value(await service.answer(.list(kind: .pullRequest, repo: Self.repo, sections: nil), context: Self.context))
         guard case .list(let list) = result else { Issue.record("not a list"); return }
         #expect(list.sections.map(\.id) == [.authored, .reviewRequested, .openedByAgents])
-        #expect(list.section(.authored)?.error?.code == .timedOut && list.section(.authored)?.count == 0)
+        #expect(list.section(.authored)?.error?.code == .timedOut && list.section(.authored).map { $0.pullRequests.count + $0.issues.count } == 0)
         #expect(list.section(.reviewRequested)?.pullRequests.map(\.ref.number) == [29] && list.section(.reviewRequested)?.error == nil)
 
         let signedOut = try Self.service(answer: { arguments in

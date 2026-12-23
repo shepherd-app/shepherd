@@ -21,7 +21,6 @@ struct ReviewCompactPaneTests {
                  ])])
     }
 
-
     @Test func commitIsOfferedOnlyWithChangesToCommit() {
         let model = ListFixtures.reviewModel([file("a.swift")])
         #expect(model.canCommit, "a working-tree review with files")

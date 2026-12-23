@@ -64,7 +64,7 @@ struct ThreadAnnouncementTests {
         #expect(store.announcement == nil)
     }
 
-    @Test func aRefusedSendInAFailedThreadSaysNothing() async {
+    @Test func aRefusedSendInAFailedThreadSaysItWasNotSent() async {
         let failed = F.assistant("529 overloaded", status: "error", id: "e")
         let host = FakeHost(F.snapshot(messages: [prompt, failed]))
         let store = manualStore()
@@ -75,6 +75,53 @@ struct ThreadAnnouncementTests {
         await store.send()
         #expect(store.submissions.first?.state == .failed)
         #expect(store.lastTurnFailed)
+        #expect(store.announcement?.announcement == .notSent)
+        #expect(store.announcement?.number == 1, "said once, and never as a failed turn")
+    }
+
+    @Test func aSendWithAnUnknownOutcomeSaysSoOnce() async {
+        let host = FakeHost(F.snapshot(messages: [prompt]))
+        let store = manualStore()
+        let task = await start(store, host)
+        defer { task.cancel() }
+        host.action = { _ in throw RemoteHostClientError.outcomeUnknown(message: "lost") }
+        store.draft = "again"
+        await store.send()
+        #expect(store.announcement?.announcement == .deliveryUnknown)
+        #expect(store.announcement?.number == 1)
+    }
+
+    @Test func anAcceptedSendSaysNothing() async {
+        let host = FakeHost(F.snapshot(messages: [prompt]))
+        host.acceptAll()
+        let store = manualStore()
+        let task = await start(store, host)
+        defer { task.cancel() }
+        store.draft = "again"
+        await store.send()
+        #expect(store.sentCount == 1)
+        #expect(store.announcement == nil)
+    }
+
+    /// Turned away while pi starts, the words are back in the field and go once pi serves.
+    @Test func aSendPutBackToWaitForPiSaysNothing() async {
+        let host = FakeHost(F.snapshot(messages: [prompt]))
+        host.starting = true
+        host.refusesSendsWhileStarting = true
+        host.acceptAll()
+        let store = manualStore()
+        store.preview(F.snapshot(session: "s", generation: "preview", messages: [prompt]))
+        let task = await start(store, host)
+        defer { task.cancel() }
+        store.draft = "do the thing"
+        let sending = Task { await store.send() }
+        await until { store.busy && store.draft == "do the thing" }
+        #expect(store.announcement == nil)
+
+        host.starting = false
+        await store.refresh()
+        await sending.value
+        #expect(store.sentCount == 1)
         #expect(store.announcement == nil)
     }
 }

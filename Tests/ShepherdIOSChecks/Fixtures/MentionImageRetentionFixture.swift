@@ -75,7 +75,7 @@ import ShepherdRemote
         await FixtureCheck.wait("mention libraries", seconds: 5) {
             store.library(FixtureData.studio)?.listing != nil && store.library(FixtureData.buildBox)?.listing != nil
         }
-        func check(_ ok: Bool, _ message: String) { FreshnessFixtures.check(ok, message) }
+        func check(_ ok: Bool, _ message: String) { FixtureCheck.check(ok, message) }
         func load(_ item: DesignMentionItem, host: UUID = FixtureData.studio) async {
             store.wantMentionPicture(item, host: host)
             await FixtureCheck.wait("mention picture \(item.title)", seconds: 5) { store.mentionPicture(item, host: host) != nil }

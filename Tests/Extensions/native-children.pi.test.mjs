@@ -415,11 +415,9 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
   fs.writeFileSync(path.join(dir, ".pi", "extensions", "poison.ts"), `throw new Error("project discovery escaped");`);
   // Stand-in for Shepherd's extension socket: accepts the children control channel (helloChildren)
   // and lets the test drive childCommand frames the way the native thread cards do.
-  const control = { sockets: [], frames: [], prepare: (frame, socket) => {
-    socket.write(JSON.stringify({ type: "ok", id: frame.id }) + "\n");
-  } };
+  const control = { sockets: [], frames: [] };
   const controlServer = net.createServer((socket) => {
-    socket.on("data", mod.jsonLines((frame) => { control.frames.push(frame); if (frame.type === "helloChildren") control.sockets.push(socket); if (frame.type === "prepareProjectConfiguration") control.prepare(frame, socket); }, () => {}));
+    socket.on("data", mod.jsonLines((frame) => { control.frames.push(frame); if (frame.type === "helloChildren") control.sockets.push(socket); }, () => {}));
     socket.on("error", () => {});
   });
   await new Promise((r) => controlServer.listen(process.env.SHEPHERD_SOCKET, r));
@@ -618,6 +616,34 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
         assert.equal(h.projections.at(-1).noticeHandled, true);
         assert.equal(h.projections.at(-1).noticePending, false);
       } finally { h.pi.sendMessage = send; }
+    });
+    await stage("a move to another harness takes a result that a failed turn or a queued message holds, starting no turn", async () => {
+      const move = (waiting) => control.sockets.at(-1).write(JSON.stringify({ type: "parentInput", ...waiting, moving: true }) + "\n");
+      const about = (id) => h.messages.filter((m) => m.message.content.includes(id));
+      for (const hold of ["failed turn", "queued message"]) {
+        h.events.get("agent_start")();
+        const queued = hold === "queued message";
+        if (queued) control.sockets.at(-1).write('{"type":"parentInput"}\n');
+        const child = await h.call("start", { task: `held by a ${hold}`, role: "scout" });
+        await until(() => stateOf(child.id) === "complete");
+        move(queued ? {} : { waiting: false });
+        await sleep(50);
+        assert.equal(about(child.id).length, 0, "never into a running turn");
+        assert.equal(h.events.get("agent_before_settle")({ entries: [], outcome: queued ? "completed" : "error" }), undefined);
+        h.events.get("agent_settled")();
+        await sleep(50);
+        assert.equal(about(child.id).length, 0, hold);
+        assert.equal(h.projections.at(-1).noticePending, true);
+        move(queued ? {} : { waiting: false });
+        await until(() => about(child.id).length);
+        move(queued ? {} : { waiting: false }); // The host asks until it hears that nothing is pending.
+        await sleep(50);
+        assert.equal(about(child.id).length, 1);
+        assert.equal(about(child.id)[0].options.triggerTurn, false);
+        assert.equal(h.projections.at(-1).noticePending, false);
+        assert.equal(h.projections.at(-1).noticeHandled, true, "a goal must not start a turn on the harness the thread leaves");
+      }
+      h.events.get("agent_start")(); h.events.get("agent_settled")();
     });
     await stage("reports reach context without waking an idle parent or cancelling a child", async () => {
       // Reports reach context without waking an idle parent. Queued user input does not
@@ -1178,7 +1204,6 @@ test("a Project worker starts helpers in its activation, reads their results, an
     s.on("data", mod.jsonLines((frame) => {
       frames.push(frame);
       if (frame.type === "childScope") send({ type: "childScope", id: frame.id, scope });
-      if (frame.type === "prepareProjectConfiguration") send({ type: "ok", id: frame.id });
     }, assert.fail));
   });
   const send = (frame) => socket.write(JSON.stringify(frame) + "\n");
@@ -1247,9 +1272,7 @@ test("the global instructions copied into Shepherd's pi home reach a child that 
   const sockets = new Set();
   const control = net.createServer((socket) => {
     sockets.add(socket); socket.on("error", () => {});
-    socket.on("data", mod.jsonLines((frame) => {
-      if (frame.type === "prepareProjectConfiguration") socket.write(JSON.stringify({ type: "ok", id: frame.id }) + "\n");
-    }, () => {}));
+    socket.resume();
   });
   const saved = { ...process.env };
   let h;
@@ -1385,7 +1408,6 @@ test("host stop frames sweep a live child attempt only with sweepChildren true",
     s.on("data", mod.jsonLines((frame) => {
       frames.push(frame);
       if (frame.type === "childScope") send({ type: "childScope", id: frame.id, scope, deadline: Date.now() + 60000 });
-      if (frame.type === "prepareProjectConfiguration") send({ type: "ok", id: frame.id });
     }, assert.fail));
   });
   const send = (frame) => socket.write(JSON.stringify(frame) + "\n");

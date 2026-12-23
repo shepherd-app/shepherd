@@ -215,7 +215,13 @@ final class MobileNavigator {
     let settingsSelection = SettingsSelection()
     let composerPresentation = ComposerPresentations()
     let reviewPresentation = ReviewPresentations()
+    let forgeWindow = ForgeWindow()
+    let loopWindow = LoopWindow()
+    let boardWindow = DesignBoardWindow()
     var commitPopover: AgentRef?
+    /// The lists last drawn with their detail beside them, by the route that shows each (`PadListDetail`). Not cleared as a
+    /// list leaves the screen: a change of shell takes it away in no certain order with `adopt`.
+    @ObservationIgnored private var splitLists: Set<MobileRoute> = []
     /// Review advancement is local to the window that opened the queue.
     @ObservationIgnored var queuedReview: AgentRef?
 
@@ -526,6 +532,9 @@ final class MobileNavigator {
         recentPadThreads.removeAll { $0.host == host }
         composerPresentation.forget(host: host)
         reviewPresentation.forget(host: host)
+        forgeWindow.forget(host: host)
+        loopWindow.forget(host: host)
+        boardWindow.forget(host: host)
         if commitPopover?.host == host { commitPopover = nil }
         if queuedReview?.host == host { queuedReview = nil }
         for tab in Tab.allCases {
@@ -631,6 +640,31 @@ final class MobileNavigator {
         showInPane(route, tab: pane.tab)
     }
 
+    /// The list at `root` drew its detail beside it, or was too narrow to.
+    func listDrawn(_ root: MobileRoute, beside: Bool) {
+        if beside { splitLists.insert(root) } else { splitLists.remove(root) }
+    }
+
+    /// What the list on top showed beside it, when the person chose it (not the first row or the General page a split shows on
+    /// its own) and both were on screen: a compact window pushes it over the list.
+    private var besideList: [MobileRoute] {
+        guard let root = padPath.last, splitLists.contains(root) else { return [] }
+        switch root {
+        case .forge(.list):
+            guard let key = forgeWindow.chosen else { return [] }
+            if key.ref.kind == .issue { return [.forge(.issue(host: key.host, ref: key.ref))] }
+            let file = forgeWindow.padFile.map { [MobileRoute.forge(.file(host: key.host, ref: key.ref, path: $0))] } ?? []
+            return [.forge(.pullRequest(host: key.host, ref: key.ref))] + file
+        case .home(.automations):
+            guard let key = loopWindow.chosen, loopWindow.shown == key else { return [] }
+            return [.automations(.detail(host: key.host, automation: key.automation))]
+        case .settings(.root):
+            return settingsSelection.chose ? [.settings(settingsSelection.page.route)] : []
+        default:
+            return []
+        }
+    }
+
     /// Carry the active stack across size classes, not an old selection from the other layout.
     func adopt(_ layout: Layout) {
         guard layout != self.layout else { return }
@@ -658,7 +692,8 @@ final class MobileNavigator {
             self.layout = layout
         case .phone:
             padLaptop = false
-            let carry = NavigationCarry.narrow(selection: padSelection, orchestrator: padOrchestratorHost, path: padPath, presented: presented?.route)
+            let carry = NavigationCarry.narrow(selection: padSelection, orchestrator: padOrchestratorHost, path: padPath,
+                                               presented: presented?.route, detail: besideList)
             tab = carry.tab
             self[path: carry.tab] = carry.path
             self.layout = layout

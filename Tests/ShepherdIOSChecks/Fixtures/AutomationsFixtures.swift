@@ -17,15 +17,15 @@ extension FixtureCatalog {
         let choose: (AutomationKey) -> @MainActor (MobileApp) async -> Void = { key in
             { app in
                 await AutomationsStore.of(app.hosts).refreshRuns()
-                AutomationsStore.of(app.hosts).chosen = key
+                app.navigator.loopWindow.chosen = key
             }
         }
         let merge = AutomationKey(host: FixtureData.studio, automation: AutomationsFixtureData.merge)
         let confirm: (AutomationKey, AutomationsStore.Confirmation.Kind) -> @MainActor (MobileApp) async -> Void = { key, kind in
             { app in
                 await AutomationsStore.of(app.hosts).refreshRuns()
-                AutomationsStore.of(app.hosts).chosen = key
-                AutomationsStore.of(app.hosts).confirming = .init(key: key, kind: kind)
+                app.navigator.loopWindow.chosen = key
+                app.navigator.loopWindow.confirming = .init(key: key, kind: kind)
             }
         }
         return [

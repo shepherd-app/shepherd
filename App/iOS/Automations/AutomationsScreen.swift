@@ -29,7 +29,9 @@ struct AutomationsScreen: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .modifier(AutomationsPhoneBar(store: store))
-            } else if sizeClass == .regular, let selection = store.selection {
+                .onAppear { navigator.listDrawn(.home(.automations), beside: false) }
+            } else if sizeClass == .regular,
+                      let selection = store.selection(chosen: navigator.loopWindow.chosen) {
                 AutomationsSplit(store: store, model: model, current: selection)
             } else {
                 AutomationsPhoneList(store: store, model: model)
@@ -139,7 +141,7 @@ private struct AutomationsSplit: View {
                     }
                 }
                 ScrollView {
-                    LoopsList(store: store, model: model, chosen: current) { store.chosen = $0 }
+                    LoopsList(store: store, model: model, chosen: current) { navigator.loopWindow.chosen = $0 }
                         .padding(SH.Space.m)
                 }
                 .refreshable { await store.refresh() }
@@ -164,7 +166,10 @@ private struct AutomationsSplit: View {
             }
             .refreshable { await store.refresh() }
             .modifier(AutomationsPhoneBar(store: store))
+        } drawn: {
+            navigator.listDrawn(.home(.automations), beside: $0)
         }
+        .onChange(of: current, initial: true) { _, key in navigator.loopWindow.shown = key }
     }
 }
 

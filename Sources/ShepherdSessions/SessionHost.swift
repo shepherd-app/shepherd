@@ -37,24 +37,13 @@ public enum SessionHost {
     /// `configure` runs first, on the main actor, once the server is up: the caller's settings
     /// and listeners. `supervised`: the app's child, stopped by its stdin's end of file (the app
     /// quit or crashed) as by SIGTERM, with no drain or bundle watch.
-    public static func run(_ server: SessionServer = .shared, supervised: Bool = false, respawn: @escaping @MainActor (Agent) -> AgentSpawn,
+    public static func run(_ server: SessionServer = .shared, bundle: URL = Bundle.main.bundleURL, supervised: Bool = false, respawn: @escaping @MainActor (Agent) -> AgentSpawn,
                            configure: (@MainActor (SessionServer) -> Void)? = nil,
                            threads: (@MainActor (SessionServer) -> ThreadHosting)? = nil,
                            automations: (@MainActor (SessionServer) -> AutomationHosting)? = nil,
                            pullRequests: (@MainActor (SessionServer) -> PullRequestLinkHosting)? = nil,
                            banners: (@MainActor (SessionServer) -> ThreadBanners.Sink)? = nil,
                            ready: () -> Void = {}) -> Never {
-        run(server, bundle: Bundle.main.bundleURL, supervised: supervised, respawn: respawn, configure: configure,
-            threads: threads, automations: automations, pullRequests: pullRequests, banners: banners, ready: ready)
-    }
-
-    static func run(_ server: SessionServer, bundle: URL, supervised: Bool = false, respawn: @escaping @MainActor (Agent) -> AgentSpawn,
-                    configure: (@MainActor (SessionServer) -> Void)? = nil,
-                    threads: (@MainActor (SessionServer) -> ThreadHosting)? = nil,
-                    automations: (@MainActor (SessionServer) -> AutomationHosting)? = nil,
-                    pullRequests: (@MainActor (SessionServer) -> PullRequestLinkHosting)? = nil,
-                    banners: (@MainActor (SessionServer) -> ThreadBanners.Sink)? = nil,
-                    ready: () -> Void = {}) -> Never {
         StartTimeline.mark("host.run")
         do {
             try EmbeddedExtensions.preload()

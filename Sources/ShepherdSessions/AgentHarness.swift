@@ -130,6 +130,8 @@ public protocol AgentHarness: Sendable {
     /// Whether it can take over a turn another harness held part way (`get_restart_recovery`, `resume_session`). A thread
     /// moving to one that can't moves when its run ends.
     var continuesInterruptedTurns: Bool { get }
+    /// Whether its threads can have a goal. A thread whose goal is working never moves to one that can't.
+    var keepsGoals: Bool { get }
 }
 
 /// Why a harness couldn't list its models, with what to offer until it first does. The list it gave last comes first.
@@ -144,6 +146,7 @@ extension AgentHarness {
     public func relaunches(from current: String?, to model: String) -> Bool { false }
     public func transcript(sessionID: String, cwd: String) -> URL? { nil }
     public var continuesInterruptedTurns: Bool { true }
+    public var keepsGoals: Bool { true }
 }
 
 public enum AgentHarnessLaunchLine {

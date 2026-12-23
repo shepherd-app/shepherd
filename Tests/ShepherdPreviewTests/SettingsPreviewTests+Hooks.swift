@@ -20,11 +20,6 @@ extension SettingsPreviewTests {
         try await hooks.load()
         workspace.vm.settingsSection = .hooks
         try await Preview.render("settings-hooks-yours", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) { SettingsView(vm: workspace.vm) }
-        hooks.model.filter = "PreToolUse"
-        try await Preview.render("settings-hooks-filtered", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) { SettingsView(vm: workspace.vm) }
-        hooks.model.filter = nil
-        hooks.model.tab = .sources
-        try await Preview.render("settings-hooks-sources", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) { SettingsView(vm: workspace.vm) }
         // A reader switched off: its files say so and dim.
         hooks.model.setReader(.claude, false)
         let model = hooks.model

@@ -12,6 +12,30 @@ enum LoopEditorPage: Hashable {
     case source(Int?)
 }
 
+/// What one window's Loops is looking at (`MobileNavigator.loopWindow`): the store is shared by every window.
+/// A forgotten host's loop is never chosen or asked about.
+@MainActor
+@Observable
+final class LoopWindow {
+    /// The automation the iPad shows beside the list.
+    var chosen: AutomationKey? {
+        didSet { if let chosen, AutomationsStore.isForgotten(chosen.host) { self.chosen = nil } }
+    }
+    /// The destructive change a detail asks about, over the control that asked (Stop, or the
+    /// ••• menu's Delete).
+    var confirming: AutomationsStore.Confirmation? {
+        didSet { if let confirming, AutomationsStore.isForgotten(confirming.key.host) { self.confirming = nil } }
+    }
+
+    /// The automation the list and detail last drew beside each other: the chosen one, unless it was gone.
+    @ObservationIgnored var shown: AutomationKey?
+
+    func forget(host: UUID) {
+        if chosen?.host == host { chosen = nil }
+        if confirming?.key.host == host { confirming = nil }
+    }
+}
+
 /// Every host's automations (automations track): the rows and details the screens draw,
 /// derived once per change (`AutomationsModel`) from each host's pushed state and the runs it
 /// kept, and the changes sent from here. Views read `model` and `details` and never derive.
@@ -65,17 +89,8 @@ final class AutomationsStore {
     private(set) var digests: [UUID: LoopDigest] = [:]
     /// A Goal loop page the open editor pushes, then clears (a fixture's page; nil otherwise).
     var editorPage: LoopEditorPage?
-    /// The automation the iPad shows beside the list; the first one when nil or gone.
-    var chosen: AutomationKey? {
-        didSet { if let chosen, forgotten.contains(chosen.host) { self.chosen = nil } }
-    }
-    /// The destructive change a detail asks about, over the control that asked (Stop, or the
-    /// ••• menu's Delete).
-    var confirming: Confirmation? {
-        didSet { if let confirming, forgotten.contains(confirming.key.host) { self.confirming = nil } }
-    }
-
-    var selection: AutomationKey? {
+    /// The automation the iPad shows beside the list: the window's `chosen`, or the first one when nil or gone.
+    func selection(chosen: AutomationKey?) -> AutomationKey? {
         if let chosen, model.row(chosen) != nil { return chosen }
         return model.rows.first?.key
     }
@@ -121,16 +136,9 @@ final class AutomationsStore {
     @ObservationIgnored private var failureHost: UUID?
 
     private static var stores: [ObjectIdentifier: AutomationsStore] = [:]
-    /// What `choose` asked for before a store existed.
-    private static var firstChoice: AutomationKey?
     private static var forgottenHosts: Set<UUID> = []
 
-    /// Shows `key` beside the iPad's list, whenever that list appears.
-    static func choose(_ key: AutomationKey) {
-        guard !forgottenHosts.contains(key.host) else { return }
-        firstChoice = key
-        for store in stores.values where !store.forgotten.contains(key.host) { store.chosen = key }
-    }
+    static func isForgotten(_ host: UUID) -> Bool { forgottenHosts.contains(host) }
 
     /// The store of the app's hosts: one per `MobileHosts`, made on first use.
     static func of(_ hosts: MobileHosts,
@@ -143,7 +151,6 @@ final class AutomationsStore {
 
     static func forget(host: UUID, in hosts: MobileHosts) {
         forgottenHosts.insert(host)
-        if firstChoice?.host == host { firstChoice = nil }
         guard let store = stores[ObjectIdentifier(hosts)] else { return }
         store.forgotten.insert(host)
         store.inputs.removeAll { $0.id == host }
@@ -158,8 +165,6 @@ final class AutomationsStore {
         store.sessions[host] = nil
         store.pendingEnabled = store.pendingEnabled.filter { $0.key.host != host }
         store.busy = store.busy.filter { $0.host != host }
-        if store.chosen?.host == host { store.chosen = nil }
-        if store.confirming?.key.host == host { store.confirming = nil }
         if store.failureHost == host { store.failure = nil; store.failureHost = nil }
         store.derive()
     }
@@ -175,7 +180,6 @@ final class AutomationsStore {
         self.readStatus = readStatus
         self.dates = dates
         self.loopRequest = loopRequest
-        chosen = Self.firstChoice
         forgotten = Self.forgottenHosts
         track()
     }

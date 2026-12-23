@@ -76,26 +76,11 @@ struct RemoteProviderConfigFlowTests {
     }
 
     @Test func aClientSavesAddsSwitchesAndSignsOutOfKeys() async throws {
-        let dir = try makeScratchDirectory("rpsign")
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let user = dir.appendingPathComponent("user", isDirectory: true)
-        try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
-        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("support/pi", isDirectory: true),
-                         userHome: user.path)
-        let node = try #require(TestNode.url)
-        let script = try PiSignInScript.install(in: dir)
-        var environment = ProcessInfo.processInfo.environment
-        environment["FAKE_PI_CONTROL"] = dir.path
+        let setup = try PiSignInFlowTests.Setup()
+        defer { setup.remove() }
         // The second key: a variable the login shell sets, as Settings' key form allows.
-        environment["REMOTE_TEST_DEEPSEEK_KEY"] = FakePiSDK.goodKey
-        let files = pi.files
-        let auth = PiAuthStore(pi: pi, bridge: { _ in
-            PiSignInBridge(line: PiLaunch.signInBridge(node: .executable(node.path), script: script.path, sdk: FakePiSDK.path, home: files),
-                           environment: environment)
-        })
-        auth.openURL = { _ in }
-        auth.copy = { _ in }
-        let app = try AppHarness(pi: pi)
+        let auth = try setup.store(extra: ["REMOTE_TEST_DEEPSEEK_KEY": FakePiSDK.goodKey])
+        let app = try AppHarness(pi: setup.pi)
         defer { app.stop() }
         try await app.start(piAuth: auth)
         let tokenURL = app.dir.appendingPathComponent("remote-token")
@@ -105,10 +90,6 @@ struct RemoteProviderConfigFlowTests {
         _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: "phone")
         defer { client.disconnect() }
 
-        func stored() throws -> [String: Any] {
-            guard let data = try? Data(contentsOf: pi.home.appendingPathComponent("auth.json")) else { return [:] }
-            return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        }
         func deepseek(_ result: RemoteHostConfigResult) throws -> HostProviderStatus {
             guard case .providers(let providers) = result else { throw CommandFailure("providers", "\(result)") }
             return try #require(providers.first { $0.id == "deepseek" })
@@ -122,24 +103,24 @@ struct RemoteProviderConfigFlowTests {
         await #expect(throws: RemoteHostClientError.self) {
             try await client.hostConfig(.providerKey(provider: "deepseek", key: "sk-fake-bad-key"))
         }
-        #expect(try stored()["deepseek"] == nil)
+        #expect(try setup.stored()["deepseek"] == nil)
 
         let saved = try await client.hostConfig(.providerKey(provider: "deepseek", key: FakePiSDK.goodKey))
         try carriesNoKey(saved)
         #expect(try deepseek(saved).auth == .apiKey)
-        #expect((try stored()["deepseek"] as? [String: Any])?["key"] as? String == FakePiSDK.goodKey)
+        #expect((try setup.stored()["deepseek"] as? [String: Any])?["key"] as? String == FakePiSDK.goodKey)
 
         // Add key: the first is saved as an account, the second lands beside it and is in use.
         let added = try await client.hostConfig(.providerAccount(provider: "deepseek", action: .addKey("$REMOTE_TEST_DEEPSEEK_KEY")))
         try carriesNoKey(added)
         let accounts = try #require(try deepseek(added).accountList)
         #expect(accounts.count == 2 && accounts.filter(\.active).count == 1)
-        #expect((try stored()["deepseek"] as? [String: Any])?["key"] as? String == "$REMOTE_TEST_DEEPSEEK_KEY")
+        #expect((try setup.stored()["deepseek"] as? [String: Any])?["key"] as? String == "$REMOTE_TEST_DEEPSEEK_KEY")
 
         let first = try #require(accounts.first { !$0.active })
         let used = try deepseek(try await client.hostConfig(.providerAccount(provider: "deepseek", action: .use(id: first.id))))
         #expect(used.accountList?.first { $0.active }?.id == first.id)
-        #expect((try stored()["deepseek"] as? [String: Any])?["key"] as? String == FakePiSDK.goodKey)
+        #expect((try setup.stored()["deepseek"] as? [String: Any])?["key"] as? String == FakePiSDK.goodKey)
         let renamed = try deepseek(try await client.hostConfig(.providerAccount(provider: "deepseek", action: .rename(id: first.id, name: "work"))))
         #expect(renamed.accountList?.first { $0.id == first.id }?.name == "work")
         let rotating = try deepseek(try await client.hostConfig(.providerAccount(provider: "deepseek", action: .rotate(true))))
@@ -152,6 +133,6 @@ struct RemoteProviderConfigFlowTests {
             Issue.record("expected the providers"); return
         }
         #expect(!out.contains { $0.id == "deepseek" && $0.auth == .apiKey }, "a key signed out is no longer listed as saved")
-        #expect(try stored()["deepseek"] == nil)
+        #expect(try setup.stored()["deepseek"] == nil)
     }
 }

@@ -104,10 +104,6 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         ActionRegistry.definition(id: rawValue)?.scope ?? .app
     }
 
-    /// Only the composer (and a focused queued message) answers it, never a terminal: a custom
-    /// chord for it is left to a focused terminal.
-    var isComposerScoped: Bool { scope == .composer }
-
     /// Whether the two can be pressed in the same place, so they can't share a chord: an app-wide
     /// action meets every other; the canvas meets no other scope. The Browser sits beside a
     /// thread's composer, so those two meet. The registry's routed pairs are the exception the

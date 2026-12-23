@@ -607,23 +607,6 @@ struct RemoteRequestTests {
 
     typealias S = RemoteSamples
 
-    /// Exhaustive on purpose: a new case fails to compile here until it is named, then
-    /// `samplesCoverEveryCase` fails until it has a sample.
-    static func caseName(_ request: RemoteRequest) -> String {
-        switch request {
-        case .nativeThreadSubscribe, .fleetDigest, .pushRegistration, .pushUnregister, .nativeThread, .hello, .stateFetch, .attach, .detach, .terminalFlow, .input, .resize, .paste, .openPane,
-             .closePane, .resizePaneSplit, .listDir, .listModels, .drain, .hostUpdateGate, .addSpace, .spaceAction, .spaceLifecycle, .projectRequest, .startThread, .focusThread, .projectExecutors, .createAgent, .upload,
-             .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
-             .logicalProjectRuntime, .orchestrators, .tunnel, .browserClaim, .browserRelease, .browserAnswer, .designRelayAnswer, .appRelayAnswer, .hostConfig, .apps,
-             .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetRead, .fleetAction, .fleetSync,
-             .fleetPressure, .fleetReadiness, .fleetPressureNow, .fleetCheck, .fleetCheckNow, .fleetRepoManifest, .fleetSnapshotPart, .fleetBlobPush,
-             .fleetDispatchCreate, .fleetDispatchControl, .fleetDispatchChanged, .fleetDispatchResult, .fleetRoutes, .fleetPeerAnswer,
-             .fleetPairDevice, .fleetSyncDevices:
-            return Wire.caseName(request)
-        }
-    }
-    static let caseCount = 80
-
     static let samples: [RemoteRequest] = [
         .nativeThreadSubscribe(id: 95, agentIDs: [S.agent]),
         .nativeThreadSubscribe(id: 96, agentIDs: []),
@@ -872,7 +855,7 @@ struct RemoteRequestTests {
     ]
 
     @Test func samplesCoverEveryCase() {
-        #expect(Set(Self.samples.map(Self.caseName)).count == Self.caseCount)
+        #expect(Set(Self.samples.map(\.kind)) == Set(RemoteRequest.Kind.allCases))
     }
 
     /// What the host writes to a relay's job file.
@@ -913,7 +896,7 @@ struct RemoteRequestTests {
 
     @Test(arguments: samples)
     func typeDiscriminatorIsTheCaseName(_ request: RemoteRequest) throws {
-        #expect(try Wire.object(request)["type"] as? String == Self.caseName(request))
+        #expect(try Wire.object(request)["type"] as? String == Wire.caseName(request))
     }
 
     static let agentActions: [RemoteAgentAction] = [

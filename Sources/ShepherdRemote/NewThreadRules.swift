@@ -135,19 +135,6 @@ public enum NewThreadRows {
     }
 }
 
-/// One provider's models in the model picker (`NewThreadRules.groupModels`).
-public struct NewThreadModelGroup: Equatable, Sendable, Identifiable {
-    public struct Model: Equatable, Sendable, Identifiable {
-        public var id: String
-        /// The id without its provider.
-        public var name: String
-    }
-
-    public var provider: String
-    public var models: [Model]
-    public var id: String { provider }
-}
-
 /// A host's model and thinking for a new thread, from `creationOptions`. The user's edits
 /// survive the answer when it is for the same host; a new host starts over. Only the newest
 /// request lands.
@@ -364,8 +351,6 @@ public struct NewThreadCreation: Equatable, Sendable {
     public var worktreeBranch: String?
     public var worktreeBase: String?
     public var worktreeFetchFirst: Bool?
-    /// Kept for source compatibility. Creation now always carries the opening prompt.
-    public var firstSend: String?
     /// The speed it starts at; nil leaves the host's (a host before `createAgentServiceTierCapability`, or a model with no raised tier).
     public var serviceTier: ServiceTier? = nil
 }
@@ -411,7 +396,6 @@ public enum NewThreadRules {
             worktreeBranch: worktree ? draft.branch.trimmingCharacters(in: .whitespaces) : nil,
             worktreeBase: worktree ? draft.base.base : nil,
             worktreeFetchFirst: worktree ? draft.base.fetchFirst : nil,
-            firstSend: nil,
             serviceTier: draft.speedOffered ? draft.defaults.serviceTier : nil
         )
     }
@@ -451,23 +435,6 @@ public enum NewThreadRules {
             .max { ($0.lastActiveAt ?? 0) < ($1.lastActiveAt ?? 0) }?.spaceID
     }
 
-    /// The model picker's sections: `ids` (already ranked) by provider, each provider where its
-    /// first model falls, each model named without its provider ("openrouter/deepseek/r2" is
-    /// "deepseek/r2" under "openrouter"). An id with no provider goes under "".
-    public static func groupModels(_ ids: [String]) -> [NewThreadModelGroup] {
-        var groups: [NewThreadModelGroup] = []
-        for id in ids {
-            let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
-            let (provider, name) = parts.count == 2 ? (parts[0], parts[1]) : ("", id)
-            if let index = groups.firstIndex(where: { $0.provider == provider }) {
-                groups[index].models.append(.init(id: id, name: name))
-            } else {
-                groups.append(NewThreadModelGroup(provider: provider, models: [.init(id: id, name: name)]))
-            }
-        }
-        return groups
-    }
-
     /// A model id as a chip shows it: without its provider ("anthropic/claude-opus" →
     /// "claude-opus"); a blank id is the host's default.
     public static func shortModel(_ id: String) -> String {
@@ -483,22 +450,6 @@ public enum NewThreadRules {
         guard parts.count >= 3, parts[0].isEmpty, parts[1] == "Users" || parts[1] == "home", !parts[2].isEmpty else { return path }
         let rest = parts.dropFirst(3).joined(separator: "/")
         return rest.isEmpty ? "~" : "~/" + rest
-    }
-
-    /// The model ids to show for a typed query: prefix matches, then substrings, then scattered
-    /// subsequences, each in catalog order; the catalog's first `limit` for an empty query.
-    public static func rankModels(_ query: String, in options: [String], limit: Int = 50) -> [String] {
-        let query = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !query.isEmpty else { return Array(options.prefix(limit)) }
-        var ranked: [(id: String, rank: Int, order: Int)] = []
-        for (order, id) in options.enumerated() {
-            let lowered = id.lowercased()
-            let short = shortModel(id).lowercased()
-            let rank: Int
-            if short.hasPrefix(query) || lowered.hasPrefix(query) { rank = 0 } else if lowered.contains(query) { rank = 1 } else if NewThreadFolders.fuzzyMatches(query, in: lowered) { rank = 2 } else { continue }
-            ranked.append((id, rank, order))
-        }
-        return ranked.sorted { ($0.rank, $0.order) < ($1.rank, $1.order) }.prefix(limit).map(\.id)
     }
 
     /// A disposable, readable branch (`agent/<adjective>-<noun>-<4 digits>`), as the Mac

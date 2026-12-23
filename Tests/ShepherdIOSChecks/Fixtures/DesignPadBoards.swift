@@ -3,9 +3,17 @@
 // `<x-dc>` template). They render on the simulator with Shepherd's own runtime, as a host's
 // boards do on an iPad. Compiled only into the fixture app.
 enum DesignPadBoards {
-    /// A board file around `body`: its title, the runtime, a helmet declaring acme-web's tokens
-    /// (so Tweak snaps to them), the template, and its `$preview` size.
-    static func file(title: String, width: Int, height: Int, body: String) -> String {
+    /// acme-web's tokens, as a board's helmet declares them (so Tweak snaps to them).
+    static let tokens = """
+    :root{--accent:#4f46e5;--ink:#0f172a;--muted:#64748b;--surface:#ffffff;--success:#059669;--danger:#dc2626;
+    --space-2:8px;--space-3:12px;--space-4:16px;--space-6:24px;--space-8:32px;
+    --radius-s:8px;--radius-m:12px;--radius-l:16px;--text-s:12px;--text-m:14px;--text-l:16px;--text-xl:20px}
+    body{margin:0}
+    """
+
+    /// A board file around `body`: its title, the runtime, a helmet with `style`, the template,
+    /// and its `$preview` size.
+    static func file(title: String, width: Int, height: Int, body: String, style: String = tokens) -> String {
         """
         <!doctype html>
         <html lang="en">
@@ -18,10 +26,7 @@ enum DesignPadBoards {
         <x-dc>
         <helmet>
         <style>
-        :root{--accent:#4f46e5;--ink:#0f172a;--muted:#64748b;--surface:#ffffff;--success:#059669;--danger:#dc2626;
-        --space-2:8px;--space-3:12px;--space-4:16px;--space-6:24px;--space-8:32px;
-        --radius-s:8px;--radius-m:12px;--radius-l:16px;--text-s:12px;--text-m:14px;--text-l:16px;--text-xl:20px}
-        body{margin:0}
+        \(style)
         </style>
         </helmet>
         \(body)

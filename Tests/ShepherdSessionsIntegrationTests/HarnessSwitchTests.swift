@@ -425,6 +425,123 @@ struct HarnessSwitchEngineTests {
     }
 }
 
+/// A goal comes along when its thread changes harness, with pi and Kestrel both for real. The scripted provider finishes a
+/// goal at its first continuation, so a goal that ends met was carried on.
+@Suite("A thread changing harness with a goal", .integrationTimeLimit,
+       .enabled(if: EngineSmoke.engine != nil && StagedPiEngine.found != nil, "set SHEPHERD_ENGINE_SMOKE to a staged engine"))
+struct HarnessSwitchGoalTests {
+    private static var goals: AgentLaunchSettings {
+        var settings = AgentLaunchSettings()
+        settings.goals = true
+        return settings
+    }
+
+    /// A thread on `model` with Goals on, for the engine it starts on and the one a move starts.
+    private static func thread(on host: KestrelHost, model: String) async throws -> (KestrelThread, NativeThreadSnapshot) {
+        let server = host.host.server
+        server.setGoalsEnabled(true)
+        await MainActor.run {
+            server.harnessSwitchHosting = ThreadHosting(defaults: {
+                ThreadHosting.Defaults(model: nil, thinking: .off, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+            }, launch: { Self.goals }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        }
+        let thread = try await host.startThread(model: model, launch: goals)
+        let ready = try await thread.snapshot("goal commands") { $0.commands?.contains { $0.name == "goal" } == true }
+        return (thread, ready)
+    }
+
+    /// A working goal whose first run is three tool calls, the first of them done.
+    private static func working(_ thread: KestrelThread, from ready: NativeThreadSnapshot) async throws -> NativeThreadSnapshot {
+        // Goal on, then the message that becomes it: the model reads the message itself, and makes its three calls.
+        _ = try await thread.send("/goal", from: ready)
+        let on = try await thread.snapshot("goal ready") { $0.goal?.state == .ready }
+        _ = try await thread.send("work 3", from: on)
+        return try await thread.snapshot("the goal's run") { s in
+            s.goal?.state == .working && s.running && (s.provisional + s.messages).contains { $0.role == "toolResult" }
+        }
+    }
+
+    private static func finishes(_ goal: NativeGoal, _ thread: KestrelThread) async throws -> NativeThreadSnapshot {
+        let done = try await HandOff.snapshot(thread, "the goal carried on to its end", timeout: .seconds(90)) {
+            !$0.running && $0.goal?.state == .met
+        }
+        #expect(done.goal?.id == goal.id && done.goal?.text == goal.text)
+        #expect(done.goal?.deadline == goal.deadline, "a move hands out no fresh 24 hours")
+        return done
+    }
+
+    @Test func aWorkingGoalMovesToKestrelAndAClearedOneStaysClearedBackOnPi() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let (thread, ready) = try await Self.thread(on: host, model: "fixture/fixture")
+        let running = try await Self.working(thread, from: ready)
+        #expect(try await HandOff.pick("kestrel:fixture/fixture", thread, running).failureCode == nil)
+        let done = try await Self.finishes(try #require(running.goal), thread)
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == .kestrel)
+
+        _ = try await thread.send("/goal clear", from: done)
+        let cleared = try await thread.settled("no goal") { $0.goal == nil }
+        #expect(try await HandOff.pick("pi:fixture/fixture", thread, cleared).failureCode == nil)
+        let back = try await HandOff.snapshot(thread, "the thread on pi") { $0.messages.filter(HandOff.isSwitch).count == 2 && !$0.running }
+        #expect(back.goal == nil, "the old goal does not return")
+        _ = try await thread.send("hello", from: back)
+        let next = try await thread.settled("pi's reply") { $0.messages.last?.blocks.last?.text == "ok" }
+        #expect(next.goal == nil)
+    }
+
+    @Test func aPausedGoalMovesAndStaysPaused() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let (thread, ready) = try await Self.thread(on: host, model: "fixture/fixture")
+        let running = try await Self.working(thread, from: ready)
+        _ = try await thread.send("/goal pause", from: running)
+        let paused = try await thread.settled("the paused goal's run over") { $0.goal?.state == .paused }
+        #expect(try await HandOff.pick("kestrel:fixture/fixture", thread, paused).failureCode == nil)
+        let moved = try await HandOff.snapshot(thread, "the goal on Kestrel") {
+            $0.messages.contains(where: HandOff.isSwitch) && !$0.running && $0.goal != nil
+        }
+        #expect(moved.goal?.id == paused.goal?.id && moved.goal?.state == .paused)
+    }
+
+    /// A provider change stops and starts Kestrel; this one says so for any model.
+    @Test func aKestrelRestartForAProviderChangeKeepsTheGoalWorking() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        host.host.server.harnesses[.kestrel] = RelaunchingKestrel(base: KestrelHarness(host.engine))
+        let (thread, ready) = try await Self.thread(on: host, model: "kestrel:fixture/fixture")
+        let running = try await Self.working(thread, from: ready)
+        #expect(try await HandOff.pick("kestrel:fixture/other", thread, running).failureCode == nil)
+        _ = try await Self.finishes(try #require(running.goal), thread)
+    }
+
+    @Test func aGoalStaysWorkingWhenTheNewHarnessCannotStart() async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        var broken = host.engine
+        broken.command = ["/nonexistent/kestrel"]
+        host.host.server.harnesses[.kestrel] = KestrelHarness(broken)
+        let (thread, ready) = try await Self.thread(on: host, model: "fixture/fixture")
+        let running = try await Self.working(thread, from: ready)
+        #expect(try await HandOff.pick("kestrel:fixture/fixture", thread, running).failureCode == nil)
+        _ = try await Self.finishes(try #require(running.goal), thread)
+        #expect(host.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == nil, "still pi")
+    }
+}
+
+private struct RelaunchingKestrel: AgentHarness {
+    let base: KestrelHarness
+    var id: AgentEngine { base.id }
+    var name: String { base.name }
+    var note: String { base.note }
+    func runs(_ config: NewAgentConfig) -> Bool { base.runs(config) }
+    func models() throws -> ModelListing { try base.models() }
+    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+        try base.command(for: agent, cwd: cwd, launch: launch)
+    }
+    func relaunches(from current: String?, to model: String) -> Bool { current != model }
+    func transcript(sessionID: String, cwd: String) -> URL? { base.transcript(sessionID: sessionID, cwd: cwd) }
+}
+
 enum HandOff {
     /// A switch's quiet line.
     static func isSwitch(_ message: NativeThreadMessage) -> Bool { message.entryID.hasPrefix("h:") }

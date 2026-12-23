@@ -94,9 +94,9 @@ struct SubagentTraySection: View {
 
     private func row(_ value: SHSubagentTrayRun, run: NativeSubagent, selected: Bool, commands: SubagentCommands) -> some View {
         SHSubagentTrayRow(value, size: size, selected: selected, enabled: commands.enabled, actions: SHSubagentTrayActions(
-            open: { SubagentOpening.open(.run(ref, runID: run.runID), navigator: navigator) }))
+            open: { navigator.open(.subagents(.run(ref, runID: run.runID))) }))
             .contextMenu {
-                Button("Open", systemImage: "arrow.up.right") { SubagentOpening.open(.run(ref, runID: run.runID), navigator: navigator) }
+                Button("Open", systemImage: "arrow.up.right") { navigator.open(.subagents(.run(ref, runID: run.runID))) }
                 SubagentControlItems(run: run, commands: commands)
             }
             .accessibilityActions {

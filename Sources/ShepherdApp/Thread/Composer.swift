@@ -824,8 +824,32 @@ struct Composer: View, Equatable {
         // Its own height, not the card's, which the overlay proposes.
         .fixedSize(horizontal: false, vertical: true)
         .background { ComposerMenuRegion(dismissal: dismissal) }
+        .shSpeaksAfterTyping(typedMenuQuery) { spokenMenuRow ?? emptyMenuWords }
         .alignmentGuide(.top) { $0[.bottom] + AppLayout.menuGap }
         .shAnimation(.overlay, value: openMenu)
+    }
+
+    /// What was typed for the open list; nil with none open.
+    private var typedMenuQuery: String? {
+        if let commandQuery { return "/" + commandQuery }
+        if let loginQuery { return loginQuery.verb.rawValue + " " + loginQuery.partial }
+        return mentionShown ? mentions.mention.map { "@" + $0.text } : nil
+    }
+
+    /// The row ↵ would run in the open list, as that row is labelled.
+    private var spokenMenuRow: String? {
+        if mentionShown { return mentions.highlightedRow?.spokenLabel }
+        if let loginQuery {
+            let matches = loginMatches
+            return matches.indices.contains(commandIndex) ? SlashLogin.row(matches[commandIndex], verb: loginQuery.verb).spokenLabel : nil
+        }
+        return commandQuery != nil && slash.rows.indices.contains(commandIndex) ? slash.rows[commandIndex].spokenLabel : nil
+    }
+
+    private var emptyMenuWords: String? {
+        if mentionShown { return mentions.content.empty?.words }
+        if let loginQuery { return SHSlashMenu.emptyText(query: loginQuery.partial) }
+        return commandQuery.map { SHSlashMenu.emptyText(query: $0) }
     }
 
     /// What a click outside the open menu and the card does: it closes the menu, as Esc does
@@ -1024,10 +1048,12 @@ struct Composer: View, Equatable {
             .onComposerKey(.upArrow) {
                 if mentionShown {
                     mentions.move(-1)
+                    SHRowSpeech.voiceOver.say { spokenMenuRow }
                     return .handled
                 }
                 guard commandQuery == nil, loginQuery == nil else {
                     commandIndex = max(0, commandIndex - 1)
+                    SHRowSpeech.voiceOver.say { spokenMenuRow }
                     return .handled
                 }
                 // ↑ in an empty composer edits the last queued message.
@@ -1037,14 +1063,17 @@ struct Composer: View, Equatable {
             .onComposerKey(.downArrow) {
                 if mentionShown {
                     mentions.move(1)
+                    SHRowSpeech.voiceOver.say { spokenMenuRow }
                     return .handled
                 }
                 if loginQuery != nil {
                     commandIndex = min(max(0, loginMatches.count - 1), commandIndex + 1)
+                    SHRowSpeech.voiceOver.say { spokenMenuRow }
                     return .handled
                 }
                 guard commandQuery != nil else { return .ignored }
                 commandIndex = min(max(0, commandMatches.count - 1), commandIndex + 1)
+                SHRowSpeech.voiceOver.say { spokenMenuRow }
                 return .handled
             }
             // → drills into a design or a board; ← and ⌫ with nothing typed after the breadcrumb go
@@ -1944,27 +1973,6 @@ func nativeModelCompactName(_ model: String) -> String {
         name = String(name[..<dash])
     }
     return name.isEmpty ? model : name
-}
-
-/// "42k" / "1.2M" for the header's context count.
-func nativeTokenCount(_ tokens: Int) -> String {
-    if tokens >= 1_000_000 { return String(format: "%.1fM", Double(tokens) / 1_000_000) }
-    if tokens >= 1_000 { return "\(tokens / 1_000)k" }
-    return "\(tokens)"
-}
-
-func nativeContextTooltip(_ stats: NativeThreadStats?) -> String {
-    guard let stats else { return "" }
-    var parts: [String] = []
-    if let tokens = stats.contextTokens, tokens > 0 {
-        var line = "\(tokens.formatted()) context tokens"
-        if let window = stats.contextWindow { line += " of \(nativeTokenCount(window))" }
-        if let percent = stats.contextPercent { line += " (\(nativeContextPercentText(percent)))" }
-        parts.append(line)
-    }
-    if let total = stats.totalTokens { parts.append("\(nativeTokenCount(total)) tokens this session") }
-    if let cost = stats.cost { parts.append(cost.formatted(.currency(code: "USD"))) }
-    return parts.joined(separator: " · ")
 }
 
 // MARK: Sending while pi works

@@ -342,7 +342,7 @@ struct SidebarForgePinPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: SH.Space.m) {
-                if let badge = pin.badge { ForgeStateTag(label: badge.label, tone: badge.tone, plain: true) }
+                if let badge = pin.badge { ForgeStateTag(label: badge.label) }
                 Text(pin.place).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
             }
             Text(pin.title).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)

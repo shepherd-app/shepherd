@@ -16,7 +16,6 @@ extension AppLayout {
     static let onboardingDot: CGFloat = 6
     static let onboardingDotOn: CGFloat = 22
     static let onboardingTitleSize: CGFloat = 28
-    static let onboardingTitleLine: CGFloat = 34
     static let onboardingLeadSize: CGFloat = 15
     static let onboardingLeadWidth: CGFloat = 470
     static let onboardingListWidth: CGFloat = 520
@@ -30,10 +29,8 @@ extension AppLayout {
     static let onboardingStepTop: CGFloat = 40
     static let onboardingScan: CGFloat = 64
     static let onboardingRadio: CGFloat = 16
-    static let onboardingTick: CGFloat = 18
     static let onboardingButtonHeight: CGFloat = 32
     static let onboardingComposeWidth: CGFloat = 560
-    static let onboardingSend: CGFloat = 28
     static let onboardingBalanceSlack: CGFloat = 12
     static let onboardingBalanceShare: CGFloat = 1.1
     static let onboardingScanGlyph: CGFloat = 22
@@ -569,38 +566,6 @@ private struct OnboardingRadio: View {
         ZStack {
             Circle().strokeBorder(on ? Color.sh.textPrimary : Color.sh.lineSubtle, lineWidth: on ? 5 : 1.5)
         }.frame(width: AppLayout.onboardingRadio, height: AppLayout.onboardingRadio).accessibilityHidden(true)
-    }
-}
-
-/// A step's mark in the copy (`gob-tick`): a ring, filled with a check when it is done.
-private struct OnboardingTick: View {
-    let state: SHStepState
-
-    var body: some View {
-        ZStack {
-            switch state {
-            case .done:
-                Circle().fill(Color.sh.textPrimary)
-                Image(systemName: "checkmark").font(.shSans(SHSettingsControlMetrics.popupChevronSize, .bold)).foregroundStyle(Color.sh.bgWindow)
-            case .failed:
-                Circle().fill(Color.sh.failed)
-                Image(systemName: "xmark").font(.shSans(SHSettingsControlMetrics.popupChevronSize, .bold)).foregroundStyle(Color.sh.bgWindow)
-            default:
-                Circle().strokeBorder(Color.sh.lineSubtle, lineWidth: 1.5)
-            }
-        }.frame(width: AppLayout.onboardingTick, height: AppLayout.onboardingTick).shAnimation(.content, value: state).accessibilityHidden(true)
-    }
-}
-
-/// The copy's progress rule (`gob-bar`): 3pt, full once it is done.
-private struct ProgressRule: View {
-    let done: Bool
-
-    var body: some View {
-        Capsule().fill(Color.sh.lineSubtle).frame(maxWidth: AppLayout.onboardingListWidth).frame(height: SH.Space.xs - SH.Space.xxs / 2)
-            .overlay(alignment: .leading) {
-                GeometryReader { geo in Capsule().fill(Color.sh.textPrimary).frame(width: geo.size.width * (done ? 1 : 0.35)) }
-            }.shAnimation(.content, value: done).accessibilityHidden(true)
     }
 }
 

@@ -39,15 +39,8 @@ async function socketHost(t) {
   const dir = fs.mkdtempSync("/tmp/sk-host-");
   const socket = path.join(dir, "s"), connections = new Set();
   const server = net.createServer(connection => {
-    connections.add(connection); let buffer = "";
-    connection.setEncoding("utf8"); connection.on("error", () => {});
-    connection.on("data", text => {
-      buffer += text;
-      for (let at; (at = buffer.indexOf("\n")) >= 0; buffer = buffer.slice(at + 1)) {
-        const frame = JSON.parse(buffer.slice(0, at));
-        if (frame.type === "prepareProjectConfiguration") connection.write(JSON.stringify({ type: "ok", id: frame.id }) + "\n");
-      }
-    });
+    connections.add(connection); connection.on("error", () => {});
+    connection.resume();
   });
   await new Promise(resolve => server.listen(socket, resolve));
   t.after(async () => { for (const c of connections) c.destroy(); await new Promise(resolve => server.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }); });

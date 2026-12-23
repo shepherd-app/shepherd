@@ -76,21 +76,9 @@ struct StreamingToolArguments: Codable {
     static func named(in arguments: JSONValue) -> JSONValue? {
         var found: [String: JSONValue] = [:]
         for field in fields {
-            if case .string(let text)? = arguments[field], !text.isEmpty { found[field] = .string(clipped(text)) }
+            if case .string(let text)? = arguments[field], !text.isEmpty { found[field] = .string(RPCThreadState.clippedText(text, limit: fieldBytes)) }
         }
         return found.isEmpty ? nil : .object(found)
-    }
-
-    private static func clipped(_ text: String) -> String {
-        guard text.utf8.count > fieldBytes else { return text }
-        var bytes = 0
-        var kept = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars {
-            bytes += UTF8.width(scalar)
-            if bytes > fieldBytes { break }
-            kept.append(scalar)
-        }
-        return String(kept)
     }
 
     // MARK: Structure

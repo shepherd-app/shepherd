@@ -517,7 +517,11 @@ public struct AutomationsModel: Equatable, Sendable {
     }
 }
 
-fileprivate extension String {
+public extension String {
+    /// "Every 5 min" from "every 5 min".
     var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+}
+
+fileprivate extension String {
     var lowercasedFirst: String { prefix(1).lowercased() + dropFirst() }
 }

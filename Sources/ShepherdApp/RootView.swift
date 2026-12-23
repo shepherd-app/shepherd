@@ -11,7 +11,6 @@ struct RootView: View {
     private var themes: ThemeManager { .shared }
     private var updater: AppUpdater { .shared }
     @Environment(\.colorScheme) private var systemColorScheme
-    @Environment(\.openWindow) private var openWindow
     @State private var liveSidebarWidth: Double?
     /// The window is mid live resize (its drag, not a frame set in code): threads lay out
     /// only the rows that cover them while it lasts (`ThreadView.eagerCount`).
@@ -159,7 +158,6 @@ struct RootView: View {
         }
         .background { MenuStateSync(vm: vm) }
         .background { ThreadLinksSync(vm: vm) }
-        .background { MainWindowReader() }
         .shDensity(appearance.sidebarRowDensity)
         .environment(\.threadCommands, vm.threadCommands)
         .environment(\.modelPickerContext, vm.modelPickerContext)
@@ -181,7 +179,6 @@ struct RootView: View {
         .ignoresSafeArea()
         .onAppear {
             vm.systemAppearanceChanged(systemColorScheme)
-            MainWindow.open = { [openWindow] in openWindow(id: MainWindow.id) }
         }
         .onChange(of: systemColorScheme) { vm.systemAppearanceChanged(systemColorScheme) }
         // The overlaid sidebar is for picking: it closes once something is picked.
@@ -427,7 +424,7 @@ struct WorkspaceHeaderView: View {
                     .id(agent.id)
             } else if let agent = vm.selectedAgent, vm.activeTabID == agent.tabID, let design = vm.design(drawnBy: agent) {
                 let system = design.systemNamespace.flatMap { vm.designSystems.summary($0) }?.namespace
-                DesignToolbar(name: design.name, system: vm.designSystemName(design),
+                DesignToolbar(name: design.name, system: design.systemNamespace,
                               swatches: vm.designSystemSwatches(system, count: 3),
                               openSystem: system.map { namespace in { vm.openDesignSystem(namespace) } }, leadingInset: leadingInset,
                               showSidebar: showSidebar, designs: { vm.openDestination(.designs) }, screen: vm.designScreen(design.id),

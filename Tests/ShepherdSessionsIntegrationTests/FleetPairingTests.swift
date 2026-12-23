@@ -15,15 +15,13 @@ import ShepherdTestSupport
 @Suite("Fleet pairing", .integrationTimeLimit)
 struct FleetPairingTests {
     /// A scratch host that takes part in a fleet.
-    final class Mac: @unchecked Sendable {
+    final class Mac: FleetTestMac, @unchecked Sendable {
         let host: ScratchServer
         let port: UInt16
         let name: String
         let local: RemoteHostClient
         /// What a test's client presents to this Mac's listener (`clientTokenForTests`): `connected(to:)` is one, as a phone is.
         let clientToken: String
-        var server: SessionServer { host.server }
-        var peersFile: URL { host.dir.appendingPathComponent("fleet/peers.json") }
 
         /// `port` 0 picks one that stays free for a restart; a restarted Mac asks for the one it had, as a real host's is fixed.
         /// `configure` sets the host up before its fleet starts (an iCloud store to stand in for CloudKit, say).
@@ -33,23 +31,12 @@ struct FleetPairingTests {
             let server = host.server
             server.configureFleet(name: name, advertises: false)
             configure(server)
-            let tokenURL = host.dir.appendingPathComponent("remote-token")
-            let socket = host.dir.appendingPathComponent("h.sock").path
-            let port = try await RestartablePort.listen(port) { try server.startRemoteListener(port: $0, tokenURL: tokenURL) }
-            let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            try server.startLocalListener(path: socket, tokenURL: tokenURL)
+            let (bound, token, socket) = try await openFleetListeners(host, port: port)
             server.startFleetAndWait()
             let local = RemoteHostClient(localSocket: socket)
             _ = try await local.connect(host: "", port: 0, token: token, clientName: "Shepherd")
-            (self.host, self.port, self.clientToken, self.local) = (host, port, token, local)
+            (self.host, self.port, self.clientToken, self.local) = (host, bound, token, local)
         }
-
-        func stop(keepFiles: Bool = false) {
-            local.disconnect()
-            host.stop(keepFiles: keepFiles)
-        }
-
-        func read() async throws -> FleetSnapshot { try await local.fleetRead().snapshot }
 
         /// The code this Mac's Join screen shows.
         func startJoin() async throws -> String {

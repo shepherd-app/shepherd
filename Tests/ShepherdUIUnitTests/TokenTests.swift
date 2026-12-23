@@ -65,23 +65,12 @@ struct TokenTests {
     }
 
     @Test func settingsGlyphsUseEverySuppliedVectorAsset() throws {
-        for glyph in SHGlyph.Settings.allCases where glyph.systemSymbolName == nil {
+        for glyph in SHGlyph.Settings.allCases {
             let svg = try String(contentsOf: #require(glyph.resourceURL), encoding: .utf8)
             #expect(svg.contains("<svg") && svg.contains("stroke="))
             #expect(!svg.contains("<script") && !svg.contains("href="))
         }
-    }
-
-    /// A user saw a lumpy, hand-traced gear on Advanced; it is the system `gearshape` the board draws.
-    @Test func advancedDrawsTheSystemGear() throws {
-        #expect(SHGlyph.Settings.advanced.systemSymbolName == "gearshape")
-        #expect(SHGlyph.Settings.advanced.resourceURL == nil)
-        // Every glyph drawn from a system symbol names one the system has, and ships no vector asset beside it.
-        for glyph in SHGlyph.Settings.allCases {
-            guard let symbol = glyph.systemSymbolName else { continue }
-            #expect(glyph.resourceURL == nil, "\(glyph)")
-            #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil, "\(glyph): \(symbol)")
-        }
+        // Hooks has no board artwork: it draws a symbol the system must have.
         #expect(NSImage(systemSymbolName: SHGlyph.hook.symbolName, accessibilityDescription: nil) != nil)
     }
 

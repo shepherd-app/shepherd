@@ -2,8 +2,7 @@ import Foundation
 import ShepherdProtocol
 
 /// Settings ▸ Experiments ▸ Suggested instructions' words, shared by the Mac, the iPhone and the
-/// iPad: where a suggestion came from and when, since when the experiment has been on, and what
-/// was added.
+/// iPad: where a suggestion came from and when, and since when the experiment has been on.
 public enum SuggestionsPresentation {
     /// "on since Sep 12": the experiment's tag while it is on.
     public static func sinceTag(_ settings: SuggestedInstructionsSettings, locale: Locale = .current,
@@ -22,11 +21,6 @@ public enum SuggestionsPresentation {
     public static func origin(_ suggestion: InstructionSuggestion, now: Date = Date(), locale: Locale = .current,
                               timeZone: TimeZone = .current) -> String {
         "\(suggestion.source.kind.rawValue) · \(when(suggestion.suggestedAt, now: now, locale: locale, timeZone: timeZone))"
-    }
-
-    /// Under an added line: "Sep 18 · from Ledger cleanup".
-    public static func addedNote(_ added: AddedSuggestion, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
-        "\(InstructionsPresentation.day(added.addedAt, locale: locale, timeZone: timeZone)) · from \(added.sourceName)"
     }
 
     /// A line as a list shows it, without its Markdown bullet: "Prefer table-driven tests in Go."

@@ -93,10 +93,8 @@ struct DesignHitTestTests {
     @Test(arguments: DesignBoardViewTests.goldenBoards)
     func everyHitOnAGoldenBoardIsAGoldenElement(_ name: String) async throws {
         let source = try String(contentsOf: BoardHarness.designs.appendingPathComponent("boards/\(name)"), encoding: .utf8)
-        let data = try Data(contentsOf: BoardHarness.designs.appendingPathComponent("element-ids.json"))
-        let boards = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["boards"] as? [String: [String]])
         var golden: [Int: [Int]] = [:]
-        for entry in try #require(boards[name]) {
+        for entry in try BoardHarness.golden(name) {
             let parts = try #require(entry.split(separator: " ").first).split(separator: ":")
             golden[try #require(Int(parts[0]))] = try parts[1].split(separator: "/").map { try #require(Int($0)) }
         }

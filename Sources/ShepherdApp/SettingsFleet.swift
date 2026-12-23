@@ -43,7 +43,7 @@ struct FleetSettings: View {
         .shAnimation(.disclosure, value: serve?.problem)
         .shAnimation(.content, value: serve?.status)
         .shAnimation(.list, value: model.deviceRows.map(\.id))
-        .shAnimation(.disclosure, value: model.problem)
+        .shAnimation(.disclosure, value: model.shownProblem)
         .shAnimation(.disclosure, value: model.deviceProblem)
         .task {
             await model.refresh()
@@ -156,7 +156,7 @@ extension FleetSettings {
                                 dismiss: { dismissNotInFleet(mac.id) })
                     .shTransition(.list)
             }
-            if let problem = model.problem {
+            if let problem = model.shownProblem {
                 SettingsRow(title: "", problem: problem) { EmptyView() }
                     .shTransition(.disclosure)
             }
@@ -254,41 +254,6 @@ struct FleetMacRowView: View {
         case .connecting: "Connecting…"
         case .offline: "Offline"
         case .thisMac, .notInFleet: nil
-        }
-    }
-}
-
-/// The line under the page's explanation: a dot, where sync stands, and after a dot who is away (FleetSettings).
-struct FleetSyncLineView: View {
-    let line: FleetSyncLine
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: SH.Space.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
-                dot
-                text
-            }
-            .accessibilityElement(children: .combine)
-            if let notice = line.notice {
-                Text(notice)
-                    .font(.sh(.ui))
-                    .foregroundStyle(Color.sh.textTertiary)
-            }
-        }
-    }
-
-    private var text: some View {
-        let sh = Color.sh
-        return (line.lead.map { Text($0).foregroundStyle(sh.textSecondary) } ?? Text(""))
-            + (line.lead != nil && line.tail != nil ? Text("  ·  ").foregroundStyle(sh.textTertiary) : Text(""))
-            + (line.tail.map { Text($0).foregroundStyle(sh.textTertiary) } ?? Text(""))
-    }
-
-    @ViewBuilder private var dot: some View {
-        switch line.tone {
-        case .inSync: SHStatusDot(.done, size: AppLayout.fleetDotSize)
-        case .catchingUp: SHStatusDot(.running, size: AppLayout.fleetDotSize)
-        case .alone: SHStatusDot(.idle, size: AppLayout.fleetDotSize)
         }
     }
 }

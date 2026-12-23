@@ -211,7 +211,7 @@ short wait; give it a condition to wait on.
 **Opt-in runs.** `SHEPHERD_LIVE_MODEL` runs the use-case suite against a real model.
 `SHEPHERD_ENGINE_SMOKE` runs `EngineSmokeTests` and `EngineThreadTests` against the shipped engine (run
 both and the extension tests on every pin bump). `SHEPHERD_PERF_REPORT=1` enables timing reports such as
-`IdleCostReport`. `python3 scripts/test-browser-persistence.py` checks the Browser's disk persistence
+`InteractionCostReport`. `python3 scripts/test-browser-persistence.py` checks the Browser's disk persistence
 (macOS 27+).
 
 ## Pressing a control

@@ -125,7 +125,7 @@ struct SubagentListContent: View {
     }
 
     private func open(_ runID: String) {
-        if let select { select(runID) } else { SubagentOpening.open(.run(ref, runID: runID), navigator: navigator) }
+        if let select { select(runID) } else { navigator.open(.subagents(.run(ref, runID: runID))) }
     }
 }
 

@@ -59,7 +59,7 @@ struct FleetViewCheck {
         check(page.nextGoesTo == "Mac mini" && page.cards[1].room.text == "Most room" && page.cards[0].room.text == "Little room", "room and where work goes next")
         check(page.cards[0].facts(.phone) == "CPU 72% · 9.0 GB free · battery 41%", "a row's facts: \(page.cards[0].facts(.phone))")
         check(page.cards[1].ready.text == "muse CLI isn’t installed", "readiness reaches the phone")
-        check(page.cards[2].status == .asleep && page.footer.detail == "1 asleep", "a Mac asleep, and the sidebar's words")
+        check(page.cards[2].status == .asleep && page.paletteDetail == "1 asleep", "a Mac asleep, counted")
         check(fleet.watching == [true], "the page on screen asked the Mac to sample, in the same request that read it")
 
         // The one write: the weight, as the Mac's own host setting, shown at once and read back.

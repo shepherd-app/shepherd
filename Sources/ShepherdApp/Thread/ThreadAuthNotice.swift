@@ -48,7 +48,7 @@ struct ThreadAuthActions {
     var providerKnown: (String) -> Bool = ThreadAuthNotice.known
 }
 
-/// The line or card itself, at the thread's end.
+/// The card itself, at the thread's end.
 struct ThreadAuthNoticeView: View {
     let notice: ThreadAuthNotice
     let actions: ThreadAuthActions?
@@ -61,7 +61,7 @@ struct ThreadAuthNoticeView: View {
         case .notSignedIn(let provider, let model, let at):
             SHAgentNotSignedInCard(provider: ThreadAuthNotice.providerName(provider), model: model,
                                    reason: ThreadAuthNotice.reason(provider: provider, available: provider.map { actions?.providerKnown($0) ?? ThreadAuthNotice.known($0) }),
-                                   time: at.formatted(date: .omitted, time: .shortened), signIn: { actions?.signIn(provider) }, customPicker: true) {
+                                   time: at.formatted(date: .omitted, time: .shortened), signIn: { actions?.signIn(provider) }) {
                 Button("Use another model") {
                     picker.open(nil, recent: RecentModels.load().map(\.id), current: nil)
                     presented = true

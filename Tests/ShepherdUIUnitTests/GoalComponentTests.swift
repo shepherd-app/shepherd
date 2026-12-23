@@ -49,12 +49,6 @@ struct GoalComponentTests {
         }
     }
 
-    @Test func theTouchChipKeepsAFullHitTargetWithoutEnlargingItsChrome() {
-        #expect(SHGoalSize.touch.hitTarget >= 44, "a touch target is at least 44pt")
-        #expect(SHGoalSize.touch.chipHeight < SHGoalSize.touch.hitTarget)
-        #expect(SHGoalSize.desktop.hitTarget >= SHGoalSize.desktop.chipHeight, "a chip's hit target covers it")
-    }
-
     @Test(arguments: [(0.0, "0m 0s"), (9, "0m 9s"), (400, "6m 40s"), (3600, "1h 0m"), (3661, "1h 1m")])
     func localClocksKeepTheNativeGoalTimeFormat(seconds: Double, expected: String) {
         #expect(SHGoalTime.text(seconds) == expected)

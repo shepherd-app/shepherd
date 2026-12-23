@@ -8,7 +8,7 @@ import ShepherdRemote
 /// takes: at most `NativeImage.maxPerSend`, each a raster image of at most `NativeImage.maxBytes`
 /// once resized. Dropped, pasted and picked files are resized on the way in
 /// (`AppImageDrop.resolve`: longest edge 2000px, JPEG stays JPEG, HEIC becomes JPEG, everything else
-/// PNG) before they get here. Pure: files are read off the main actor (`ImageFile.read`) before `add(files:)`.
+/// PNG) before they get here, and `ImageFile` shrinks one still over the byte limit. Pure: files are read off the main actor (`ImageFile.read`) before `add(files:)`.
 struct ComposerAttachments: Equatable {
     private(set) var items: [ImageAttachment] = []
     /// Why the last add left something out.
@@ -18,6 +18,11 @@ struct ComposerAttachments: Equatable {
     var error: String? { rejection ?? oversize.map { Self.oversizeMessage($0.name) } }
     /// The first image over `NativeImage.maxBytes`: Send waits until it is removed.
     var oversize: ImageAttachment? { items.first { $0.isOversize } }
+
+    /// Said after a relaunch in a composer whose draft had attachments: only its words are kept.
+    static let unsavedMessage = "Draft attachments weren't saved across app restarts. Attach them again before sending."
+    /// The line is about the draft the relaunch brought back: it goes once that draft is emptied or holds an attachment again.
+    var saysUnsaved: Bool { rejection == Self.unsavedMessage }
 
     static func oversizeMessage(_ name: String) -> String {
         "\(name) is over \(NativeImage.maxBytes / 1024 / 1024) MB after resizing. Remove it or send a smaller one."
@@ -218,15 +223,29 @@ struct ImageFile: Sendable {
     let thumbnail: CGImage?
 
     init?(url: URL) {
-        guard let type = UTType(filenameExtension: url.pathExtension.lowercased()), type.conforms(to: .image),
-              let data = try? Data(contentsOf: url), let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(source) > 0,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        guard let named = UTType(filenameExtension: url.pathExtension.lowercased()), named.conforms(to: .image),
+              var data = try? Data(contentsOf: url), var source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0 else { return nil }
+        // What the bytes are, not what the name says: pi and the model take the declared type at its word.
+        var mimeType = (CGImageSourceGetType(source) as String?).flatMap { UTType($0)?.preferredMIMEType } ?? ""
+        // A type a send cannot name is re-encoded as the iPhone's and iPad's images are.
+        if !NativeImage.threadMimeTypes.contains(mimeType) {
+            guard let prepared = try? NativeImagePreparation.prepare(data, name: url.lastPathComponent),
+                  let reread = CGImageSourceCreateWithData(prepared.data as CFData, nil) else { return nil }
+            (data, mimeType, source) = (prepared.data, prepared.mimeType, reread)
+        }
+        // Still over one image's limit after the drop's resize (a photo saved as PNG): shrunk as the iPhone and iPad
+        // shrink it. When that fails it stays as it is, a red chip.
+        if data.count > NativeImage.maxBytes, let prepared = try? NativeImagePreparation.prepare(data, name: url.lastPathComponent),
+           let reread = CGImageSourceCreateWithData(prepared.data as CFData, nil) {
+            (data, mimeType, source) = (prepared.data, prepared.mimeType, reread)
+        }
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int
         else { return nil }
         self.url = url
         self.data = data
-        mimeType = type == .jpeg ? "image/jpeg" : type == .gif ? "image/gif" : type == .webP ? "image/webp" : "image/png"
+        self.mimeType = mimeType
         pixels = CGSize(width: width, height: height)
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                                         kCGImageSourceThumbnailMaxPixelSize: Int(ThreadImageLoad.thumbnailPixels)]

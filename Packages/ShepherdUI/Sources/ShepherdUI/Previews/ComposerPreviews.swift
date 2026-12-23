@@ -83,15 +83,6 @@ private struct SHPreviewSizedControls: View {
                 SHSlashCommand(name: "resume", description: "Pick a previous session to continue", arguments: "[session]"),
                 SHSlashCommand(name: "release-notes", description: "Draft release notes since the last tag", arguments: "[tag]", tag: "prompt"),
             ], total: 23, query: "re", selection: .constant(0)) { _ in }
-            HStack(alignment: .top, spacing: SH.Space.xl) {
-                SHModelPicker(query: .constant(""), sections: [
-                    SHModelSection(title: "Recent", options: [
-                        SHModelOption(id: "a/claude-opus", title: "claude-opus", isCurrent: true),
-                        SHModelOption(id: "a/claude-sonnet", title: "claude-sonnet", fast: true),
-                    ]),
-                    SHModelSection(title: "Anthropic", options: [SHModelOption(id: "a/claude-haiku", title: "claude-haiku", note: "200K")]),
-                ], selection: .constant(0), onChoose: { _ in }, onClose: {})
-            }
         }
     }
 }

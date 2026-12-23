@@ -172,7 +172,7 @@ struct ThreadEventTests {
         store.save(sessionID: "session", records: before.entries + [("new", .init(command: "/new"))],
                    generation: before.generation)
         store.flush()
-        #expect(ThreadOriginStore(directory: dir).load(sessionID: "session").map(\.id) == ["old", "new"])
+        #expect(ThreadOriginStore(directory: dir).loadSession(sessionID: "session").entries.map(\.id) == ["old", "new"])
     }
 
     @Test func refreshRetriesATransientReadFailureWithoutAFileChange() async {
@@ -258,7 +258,7 @@ struct ThreadEventTests {
         #expect(try Data(contentsOf: url) == damaged)
         #expect(try await affected.snapshot().originsProblem?.contains(url.path) == true)
         #expect(try await healthy.snapshot().originsProblem == nil)
-        #expect(ThreadOriginStore(directory: dir).load(sessionID: "other-session").map(\.record.command) == ["/healthy"])
+        #expect(ThreadOriginStore(directory: dir).loadSession(sessionID: "other-session").entries.map(\.record.command) == ["/healthy"])
 
         let backup = #"{"version":1,"entries":[{"id":"user:1","record":{"references":["backup-ref"]}}],"questions":[{"id":"backup","endedAt":2,"record":{"kind":"input","question":"Which one?","answer":"This one","outcome":"answered","askedAt":1}}]}"#
         try Data(backup.utf8).write(to: url, options: .atomic)
@@ -298,7 +298,7 @@ struct ThreadEventTests {
 
         t.queue.sync { t.state.recordCommand("/second", entryID: "user:1") }
         store.flush()
-        let persisted = ThreadOriginStore(directory: dir).load(sessionID: "stub-session")
+        let persisted = ThreadOriginStore(directory: dir).loadSession(sessionID: "stub-session").entries
         #expect(persisted.map(\.record) == [.init(references: ["first-ref"], command: "/second")])
     }
 
@@ -354,8 +354,8 @@ struct ThreadEventTests {
         #expect(combined.entries.map(\.id) == ["duplicate", "middle", "duplicate"])
         #expect(combined.entries.map(\.record) == [older, middle, winner])
         #expect(combined.questions == saved)
-        #expect(store.load(sessionID: "stub-session").map(\.record) == combined.entries.map(\.record))
-        #expect(store.loadQuestions(sessionID: "stub-session") == combined.questions)
+        #expect(store.loadSession(sessionID: "stub-session").entries.map(\.record) == combined.entries.map(\.record))
+        #expect(store.loadSession(sessionID: "stub-session").questions == combined.questions)
 
         let t = try Thread(bootstrap: false, originStore: store)
         defer { t.stop() }

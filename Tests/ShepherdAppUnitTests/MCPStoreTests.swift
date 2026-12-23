@@ -133,31 +133,14 @@ final class MCPStoreHarness {
 
 @MainActor
 enum MCPFixtures {
-    /// The contract's seven board servers.
-    static let boardConfig = """
-    { "mcpServers": {
-      "linear":  { "type": "http", "url": "https://mcp.linear.app/mcp", "shepherd": { "exposure": "proxy" } },
-      "sentry":  { "type": "http", "url": "https://mcp.sentry.dev/mcp" },
-      "notion":  { "type": "http", "url": "https://mcp.notion.com/mcp" },
-      "github":  { "type": "http", "url": "https://api.githubcopilot.com/mcp/",
-                   "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" } },
-      "postgres": { "command": "uvx", "args": ["postgres-mcp", "--access-mode=restricted"],
-                    "env": { "DATABASE_URI": "${keychain:postgres/DATABASE_URI}" } },
-      "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] },
-      "grafana": { "command": "mcp-grafana", "args": ["--disable-write"],
-                   "env": { "GRAFANA_URL": "https://grafana.acme.internal",
-                            "GRAFANA_SERVICE_ACCOUNT_TOKEN": "${keychain:grafana/GRAFANA_SERVICE_ACCOUNT_TOKEN}" } }
-    }}
-    """
-
     static let now = Date(timeIntervalSince1970: 1_790_000_000)
 
-    static func harness(_ config: String? = boardConfig, secrets: InMemorySecretStore = InMemorySecretStore(),
+    static func harness(_ config: String? = MCPBoardConfig.json, secrets: InMemorySecretStore = InMemorySecretStore(),
                         cli: FakeMCPCLI = FakeMCPCLI(), prepareProblem: String? = nil) throws -> MCPStoreHarness {
         try MCPStoreHarness(config: config, secrets: secrets, cli: cli, prepareProblem: prepareProblem)
     }
 
-    static func store(_ config: String? = boardConfig, secrets: InMemorySecretStore = InMemorySecretStore()) throws -> MCPStore {
+    static func store(_ config: String? = MCPBoardConfig.json, secrets: InMemorySecretStore = InMemorySecretStore()) throws -> MCPStore {
         try harness(config, secrets: secrets).store
     }
 }
@@ -686,10 +669,6 @@ struct MCPStoreTests {
         #expect(try store.importEntries(incoming, replace: true) == 2)
         #expect(store.entry("linear")?.url == "https://other/mcp")
     }
-
-    // MARK: Budget
-
-
 
     // MARK: Names
 

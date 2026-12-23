@@ -1,26 +1,5 @@
 import SwiftUI
 
-/// The iPad and iPhone Duo side pane's head (DuoOpenSidePane, DuoSidePaneTabs): one row of tabs, level with the thread's title, then the
-/// pane's ⋯ trailing, on the pane's own fill. The open tab shows its glyph, its label and its count (Changes' files) in a `bgSelected` capsule; the others
-/// are their glyph alone in `textSecondary`, as the Mac's strip drops labels in a narrow pane (`SHSidePaneTabs`). A tab whose work runs
-/// (Terminal, Subagents) carries a dot in its state's color. The pane closes from the thread's side-pane button.
-public struct SHPadPaneTab: Identifiable, Equatable, Sendable {
-    public let id: String
-    public let title: String
-    public let systemImage: String
-    public let count: Int?
-    /// What the tab's work is doing, as a dot on its glyph (running); nil draws none.
-    public let status: AgentState?
-
-    public init(id: String, title: String, systemImage: String, count: Int? = nil, status: AgentState? = nil) {
-        self.id = id
-        self.title = title
-        self.systemImage = systemImage
-        self.count = count
-        self.status = status
-    }
-}
-
 public enum SHPadPaneMetrics {
     /// The head: as tall as the thread's title bar beside it, with a 12pt leading and 10pt trailing inset.
     public static let headHeight: CGFloat = 52
@@ -36,15 +15,19 @@ public enum SHPadPaneMetrics {
     public static let dot: CGFloat = 6
 }
 
+/// The iPad and iPhone Duo side pane's head (DuoOpenSidePane, DuoSidePaneTabs): one row of tabs, level with the thread's title, then the
+/// pane's ⋯ trailing, on the pane's own fill. The open tab shows its glyph, its label and its count (Changes' files) in a `bgSelected` capsule; the others
+/// are their glyph alone in `textSecondary`, as the Mac's strip drops labels in a narrow pane (`SHSidePaneTabs`). A tab whose work runs
+/// (Terminal, Subagents) carries a dot in its state's color. The pane closes from the thread's side-pane button.
 public struct SHPadPaneHead<Options: View>: View {
-    let tabs: [SHPadPaneTab]
+    let tabs: [SHSidePaneTab]
     let selection: String
     let select: (String) -> Void
     /// The pane's ⋯: the open tab's options, and Hide side pane.
     let height: CGFloat
     @ViewBuilder let options: () -> Options
 
-    public init(_ tabs: [SHPadPaneTab], selection: String, select: @escaping (String) -> Void, height: CGFloat = SHPadPaneMetrics.headHeight,
+    public init(_ tabs: [SHSidePaneTab], selection: String, select: @escaping (String) -> Void, height: CGFloat = SHPadPaneMetrics.headHeight,
                 @ViewBuilder options: @escaping () -> Options) {
         self.tabs = tabs
         self.selection = selection
@@ -116,11 +99,11 @@ public struct SHPadPaneHead<Options: View>: View {
 
 #Preview("Pad pane head") {
     SHPreviewBoth {
-        SHPadPaneHead([SHPadPaneTab(id: "changes", title: "Changes", systemImage: "plus.forwardslash.minus", count: 3),
-                       SHPadPaneTab(id: "files", title: "Files", systemImage: "folder"),
-                       SHPadPaneTab(id: "terminal", title: "Terminal", systemImage: "apple.terminal"),
-                       SHPadPaneTab(id: "subagents", title: "Subagents", systemImage: SHGlyph.gitBranch.symbolName, status: .running),
-                       SHPadPaneTab(id: "browser", title: "Browser", systemImage: "globe")],
+        SHPadPaneHead([SHSidePaneTab(id: "changes", title: "Changes", systemImage: "plus.forwardslash.minus", count: 3),
+                       SHSidePaneTab(id: "files", title: "Files", systemImage: "folder"),
+                       SHSidePaneTab(id: "terminal", title: "Terminal", systemImage: "apple.terminal"),
+                       SHSidePaneTab(id: "subagents", title: "Subagents", systemImage: SHGlyph.gitBranch.symbolName, status: .running),
+                       SHSidePaneTab(id: "browser", title: "Browser", systemImage: "globe")],
                       selection: "changes", select: { _ in }) {
             Button("Hide side pane", systemImage: "sidebar.right") {}
         }

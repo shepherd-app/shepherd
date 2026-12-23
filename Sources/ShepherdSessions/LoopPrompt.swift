@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 /// A Goal loop step's opening prompt: the loop's own words, its goal and metric, the journal digest,
 /// what the step reads (signals and events, fenced as untrusted data) and the step's contract (which
@@ -39,7 +40,7 @@ enum LoopPrompt {
         if let notes = notes(spec.steps, input.step)?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
             text += "\n\n\(notes)"
         }
-        text += "\n\n---\nYou are the \(label(input.step)) step of cycle \(cycle.number) of the Shepherd loop \"\(input.automation.name)\". "
+        text += "\n\n---\nYou are the \(LoopWords.title(input.step)) step of cycle \(cycle.number) of the Shepherd loop \"\(input.automation.name)\". "
         text += "Each step of a cycle is its own thread; the host starts the next one from what you report.\n\n"
         text += "Goal: \(spec.goal.trimmingCharacters(in: .whitespacesAndNewlines))\n"
         if let metric = spec.metric { text += metricLine(metric, readings: input.readings) + "\n" }
@@ -189,7 +190,7 @@ enum LoopPrompt {
     /// Whether this step may change things through the loop's MCP servers (`LoopWritePolicy`).
     static func writesLine(_ spec: LoopSpec, _ step: LoopStep) -> String {
         if spec.writes.steps.contains(step) { return "In this step you may also reply, comment or update through them." }
-        let steps = spec.writes.steps.map(label)
+        let steps = spec.writes.steps.map(LoopWords.title)
         return steps.isEmpty ? "Only read through them: this loop never writes through its MCP servers."
             : "Only read through them in this step: their write tools run only in \(steps.joined(separator: " and "))."
     }
@@ -282,20 +283,9 @@ enum LoopPrompt {
 
     // MARK: Words
 
-    static func label(_ step: LoopStep) -> String {
-        switch step {
-        case .suggest: "Suggest"
-        case .solutions: "Solutions"
-        case .pick: "Pick"
-        case .build: "Build"
-        case .reflect: "Reflect"
-        case .run: "Run"
-        }
-    }
-
     /// A step thread's title: "Checkout latency · Suggest · Cycle 7".
     static func title(_ automation: Automation, step: LoopStep, cycle: Int) -> String {
-        "\(automation.name) · \(label(step)) · Cycle \(cycle)"
+        "\(automation.name) · \(LoopWords.title(step)) · Cycle \(cycle)"
     }
 
     /// "automation/checkout-latency-c7-build-3f2a": the `automation/` prefix existing branch rules match.

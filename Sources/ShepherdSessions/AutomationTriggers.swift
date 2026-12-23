@@ -24,6 +24,8 @@ public actor AutomationTriggers {
     public static let pollInterval: TimeInterval = 60
     public static let tickInterval: TimeInterval = 15
     public static let catchUpWindow: TimeInterval = 24 * 3600
+    /// How far before the last check a repository is read again, for a clock that differs from GitHub's.
+    static let readOverlap: TimeInterval = 5 * 60
     public static let pendingLifetime: TimeInterval = 7 * 24 * 3600
     public static let seenLifetime: TimeInterval = 30 * 24 * 3600
     public static let maxBackoff: TimeInterval = 30 * 60
@@ -114,7 +116,8 @@ public actor AutomationTriggers {
 
     /// Reads GitHub. The default runs `gh`; tests pass a stand-in.
     public struct Source: Sendable {
-        public var activity: @Sendable (_ repo: String) async throws -> [GitHubItem]
+        /// The repository's items, reaching back to at least `since`.
+        public var activity: @Sendable (_ repo: String, _ since: Date) async throws -> [GitHubItem]
         /// "owner/name" of a directory's `origin`, nil when it has none on GitHub.
         public var originRepo: @Sendable (_ directory: String) async -> String?
         /// Reads a Goal loop's metric in its directory. Until a reader is installed every reading
@@ -128,7 +131,7 @@ public actor AutomationTriggers {
             throw LoopMCP.Failure("This host can't call MCP servers.", permanent: true)
         }
 
-        public init(activity: @escaping @Sendable (String) async throws -> [GitHubItem],
+        public init(activity: @escaping @Sendable (String, Date) async throws -> [GitHubItem],
                     originRepo: @escaping @Sendable (String) async -> String?) {
             self.activity = activity
             self.originRepo = originRepo
@@ -167,6 +170,9 @@ public actor AutomationTriggers {
         var fingerprint = ""
         /// Nothing that happened at or before this ever fires (enable, edit, first sight).
         var baselineAt: Double = 0
+        /// Nothing on GitHub at or before this fires: set by a resume, which leaves `baselineAt`
+        /// to a Goal loop's "Continue" when every trigger was paused.
+        var githubSince: Double?
         var lastCheckedAt: Double?
         var seen: [String: Double] = [:]
         var pending: [Pending] = []
@@ -227,6 +233,8 @@ public actor AutomationTriggers {
         var records: [String: Record] = [:]
         /// The local day ("2026-12-07") the Goal loops' digest was last due.
         var digestDay: String?
+        /// The zone the saved `nextRunAt`s were planned in; absent in older files.
+        var timeZone: String?
     }
 
     /// A banner to post once the state is saved; a loop's carries its kind.
@@ -239,7 +247,9 @@ public actor AutomationTriggers {
     private let url: URL
     private let source: Source
     private let clock: @Sendable () -> Date
+    /// The host's calendar as of the last tick or status: the Mac's zone can change under a running host.
     private var calendar: Calendar
+    private let currentCalendar: @Sendable () -> Calendar
     private var host: Host?
     private var loopHost: LoopHost?
     private var file = File()
@@ -251,15 +261,24 @@ public actor AutomationTriggers {
     private var outbox: [Note] = []
     private var loop: Task<Void, Never>?
     private var origins: [String: String?] = [:]
-    /// Each repository's last read this tick round, shared by automations watching it.
-    private var reads: [String: (at: Date, result: Result<[GitHubItem], SourceError>)] = [:]
+    /// Each repository's last read this tick round and how far back it went, shared by automations watching it.
+    private var reads: [String: (at: Date, since: Date, result: Result<[GitHubItem], SourceError>)] = [:]
 
     public init(url: URL, source: Source = .gh(), clock: @escaping @Sendable () -> Date = { Date() },
-                calendar: Calendar = .current) {
+                calendar: Calendar? = nil, currentCalendar: (@Sendable () -> Calendar)? = nil) {
         self.url = url
         self.source = source
         self.clock = clock
-        self.calendar = calendar
+        let current: @Sendable () -> Calendar
+        if let currentCalendar {
+            current = currentCalendar
+        } else if let calendar {
+            current = { calendar }
+        } else {
+            current = { Self.hostCalendar() }
+        }
+        self.currentCalendar = current
+        self.calendar = current()
         switch PersistedFile<File>.load(from: url) {
         case .loaded(let file):
             self.file = file
@@ -269,6 +288,15 @@ public actor AutomationTriggers {
         case .damaged(let original, let error):
             damage = Self.readDamage(at: url, original: original, error: error)
         }
+    }
+
+    /// The Mac's calendar and zone as they are now. The host runs no run loop, so Foundation's
+    /// cached zone is dropped by hand.
+    private static func hostCalendar() -> Calendar {
+        NSTimeZone.resetSystemTimeZone()
+        var calendar = Calendar.current
+        calendar.timeZone = TimeZone.current
+        return calendar
     }
 
     public func install(_ host: Host) async {
@@ -301,6 +329,7 @@ public actor AutomationTriggers {
     // MARK: Status and controls
 
     public func status(of automation: Automation) -> AutomationTriggerStatus {
+        calendar = currentCalendar()
         if let damage {
             return AutomationTriggerStatus(state: automation.enabled ? .paused : .off, reason: damage.description,
                                            allPaused: true, timeZone: calendar.timeZone.identifier, storageDamaged: true)
@@ -379,7 +408,12 @@ public actor AutomationTriggers {
         file.allPaused = paused
         if !paused {
             let now = clock().timeIntervalSince1970
-            for id in file.records.keys.map({ $0 }) { Self.dropMissedSchedule(&file.records[id]!, now: now) }
+            for id in file.records.keys.map({ $0 }) {
+                // One paused on its own stays so until its own Resume.
+                if file.records[id]!.pausedReason == nil { Self.restartGitHub(&file.records[id]!, now: now) }
+                Self.dropMissedSchedule(&file.records[id]!, now: now)
+            }
+            reads = [:]
         }
         save()
         host?.changed()
@@ -400,6 +434,7 @@ public actor AutomationTriggers {
             $0.retryReason = nil
             $0.lastCheckedAt = nil
             $0.baselineAt = now
+            Self.restartGitHub(&$0, now: now)
             Self.dropMissedSchedule(&$0, now: now)
             // A loop paused by failed readings reads again on the next tick.
             $0.watch?.failures = 0
@@ -411,6 +446,16 @@ public actor AutomationTriggers {
             }
         }
         reads = [:]
+    }
+
+    /// What happened on GitHub while paused doesn't fire: the cutoff moves to now, and the next check
+    /// learns each head again rather than read a change as new commits.
+    private static func restartGitHub(_ record: inout Record, now: Double) {
+        // The fingerprint starts with the trigger's JSON.
+        guard record.fingerprint.contains("\"type\":\"github\"") else { return }
+        record.githubSince = now
+        record.lastCheckedAt = nil
+        record.heads = [:]
     }
 
     /// A time that came due while paused doesn't fire: the next tick counts from now.
@@ -524,6 +569,8 @@ public actor AutomationTriggers {
         let automations = await host.automations()
         guard damage == nil else { return }
         let now = clock()
+        calendar = currentCalendar()
+        replan(in: calendar.timeZone, now: now.timeIntervalSince1970)
         reads = reads.filter { now.timeIntervalSince($0.value.at) < Self.pollInterval }
         let kept = Set(automations.map(\.id.rawValue))
         file.records = file.records.filter { kept.contains($0.key) }
@@ -541,6 +588,18 @@ public actor AutomationTriggers {
         outbox = []
         await post(notes, host: host)
         await digestIfDue(automations, now: now)
+    }
+
+    /// Schedules keep the Mac's local time: in a new zone, runs still ahead are planned again. One
+    /// already due fires first.
+    private func replan(in zone: TimeZone, now: Double) {
+        guard file.timeZone != zone.identifier else { return }
+        if file.timeZone != nil {
+            for id in file.records.keys.map({ $0 }) where file.records[id]?.nextRunAt.map({ $0 > now }) == true {
+                file.records[id]?.nextRunAt = nil
+            }
+        }
+        file.timeZone = zone.identifier
     }
 
     private func post(_ notes: [Note], host: Host) async {
@@ -593,7 +652,10 @@ public actor AutomationTriggers {
         case .manual:
             // A Goal loop's own triggers (a slip, Continue) queue events like any other.
             guard automation.isGoalLoop else { return }
-        case .schedule(let schedule):
+        case .schedule(var schedule):
+            // One saved without a start counts from its baseline, not from each tick. It isn't written
+            // back: that would change the fingerprint and rebaseline.
+            schedule.start = schedule.start ?? record.baselineAt
             if let next = record.nextRunAt {
                 if time >= next {
                     // Missed runs (the Mac slept, the app was closed) collapse into this one.
@@ -611,7 +673,9 @@ public actor AutomationTriggers {
             if let retryAt = record.retryAt, retryAt > time { break }
             if let last = record.lastCheckedAt, time - last < Self.pollInterval { break }
             file.records[id] = record
-            let fetched = await fetch(automation, triggers: triggers, now: now)
+            let since = max(record.baselineAt, record.githubSince ?? 0, time - Self.catchUpWindow,
+                            (record.lastCheckedAt ?? 0) - Self.readOverlap)
+            let fetched = await fetch(automation, triggers: triggers, since: Date(timeIntervalSince1970: since), now: now)
             // Pause, Resume or Dismiss may have landed while GitHub answered: build on them.
             record = file.records[id] ?? record
             guard record.pausedReason == nil, !file.allPaused else { return }
@@ -623,13 +687,15 @@ public actor AutomationTriggers {
     }
 
     enum Fetched {
-        case items([GitHubItem], origin: String?)
+        /// `readAt` is when GitHub was asked, the oldest of the reads used: one may be another automation's.
+        case items([GitHubItem], origin: String?, readAt: Date)
         case lasting(String)
         case passing(SourceError)
     }
 
-    /// Reads every repository the triggers watch (each at most once a minute across automations).
-    private func fetch(_ automation: Automation, triggers: [GitHubTrigger], now: Date) async -> Fetched {
+    /// Reads every repository the triggers watch (each at most once a minute across automations,
+    /// unless one needs it from further back).
+    private func fetch(_ automation: Automation, triggers: [GitHubTrigger], since: Date, now: Date) async -> Fetched {
         var origin: String?
         if triggers.contains(where: { $0.repo == nil }) {
             let cwd = (automation.cwd as NSString).expandingTildeInPath
@@ -647,27 +713,35 @@ public actor AutomationTriggers {
             if let repo = (trigger.repo ?? origin)?.lowercased(), !repos.contains(repo) { repos.append(repo) }
         }
         var items: [GitHubItem] = []
+        var readAt = now
         for repo in repos {
             let result: Result<[GitHubItem], SourceError>
-            if let cached = reads[repo] { result = cached.result } else {
-                do { result = .success(try await source.activity(repo)) } catch let error as SourceError {
+            var reused: (at: Date, since: Date, result: Result<[GitHubItem], SourceError>)?
+            if let cached = reads[repo] {
+                if case .failure = cached.result { reused = cached } else if cached.since <= since { reused = cached }
+            }
+            if let reused {
+                result = reused.result
+                readAt = min(readAt, reused.at)
+            } else {
+                do { result = .success(try await source.activity(repo, since)) } catch let error as SourceError {
                     result = .failure(error)
                 } catch {
                     result = .failure(SourceError("\(error)", permanent: false))
                 }
-                reads[repo] = (now, result)
+                reads[repo] = (now, since, result)
             }
             switch result {
             case .success(let read): items += read
             case .failure(let error): return error.permanent ? .lasting(error.description) : .passing(error)
             }
         }
-        return .items(items, origin: origin)
+        return .items(items, origin: origin, readAt: readAt)
     }
 
     private func apply(_ fetched: Fetched, automation: Automation, triggers: [GitHubTrigger], to record: inout Record, now: Date) {
         let time = now.timeIntervalSince1970
-        let items: [GitHubItem], origin: String?
+        let items: [GitHubItem], origin: String?, readAt: Date
         switch fetched {
         case .lasting(let reason):
             return pauseForError(&record, reason, automation: automation)
@@ -677,26 +751,37 @@ public actor AutomationTriggers {
             record.retryAt = time + max(backoff, error.retryAfter ?? 0)
             record.retryReason = error.description
             return
-        case .items(let read, let repo):
+        case .items(let read, let repo, let at):
             items = read
             origin = repo
+            readAt = at
         }
-        let since = max(record.baselineAt, time - Self.catchUpWindow)
+        let since = max(record.baselineAt, record.githubSince ?? 0, time - Self.catchUpWindow)
+        let previousCheck = record.lastCheckedAt ?? record.baselineAt
         let found = GitHubActivity.events(in: items, triggers: triggers, repoOf: { $0.repo ?? origin }, gate: automation.authorGate,
                                           since: Date(timeIntervalSince1970: since), now: now, heads: record.heads)
         for item in items where item.isPullRequest { if let head = item.headOID { record.heads[item.key] = head } }
         if record.heads.count > 400 { record.heads = Dictionary(uniqueKeysWithValues: record.heads.sorted { $0.key < $1.key }.suffix(400).map { ($0.key, $0.value) }) }
         for event in found where record.seen[event.id] == nil {
             record.seen[event.id] = time
-            if let key = event.itemKey, let window = record.windows[key],
-               event.occurredAt >= window.start, event.occurredAt <= (window.end ?? .infinity) { continue }
+            if let key = event.itemKey, let window = record.windows[key] {
+                if event.kind == .pullRequestCommits {
+                    // A push carries no time: the run's own is one seen across a span the run was in,
+                    // whose head commit (when GitHub says) is no newer than the run.
+                    let committed = items.first { $0.key == key }?.headCommittedAt?.timeIntervalSince1970
+                    let end = window.end ?? .infinity
+                    if window.start <= time, end >= previousCheck, committed.map({ $0 <= end }) ?? true { continue }
+                } else if event.occurredAt >= window.start, event.occurredAt <= (window.end ?? .infinity) {
+                    continue
+                }
+            }
             record.pending.append(Pending(event: event, queuedAt: time))
         }
         if record.pending.count > Self.pendingLimit { record.pending.removeFirst(record.pending.count - Self.pendingLimit) }
         record.failures = 0
         record.retryAt = nil
         record.retryReason = nil
-        record.lastCheckedAt = time
+        record.lastCheckedAt = readAt.timeIntervalSince1970
     }
 
     private func pauseForError(_ record: inout Record, _ reason: String, automation: Automation) {
@@ -708,6 +793,8 @@ public actor AutomationTriggers {
         let id = automation.id.rawValue
         let time = now.timeIntervalSince1970
         let live = await host.liveRuns(automation.id)
+        // Slow reads and starts can put this well after the tick began, and a run may push until now.
+        let asked = clock().timeIntervalSince1970
         let held = await host.holdReason(automation)
         var threadState: ThreadState = .idle
         if case .thread(let agentID) = automation.destination { threadState = await host.threadState(agentID) }
@@ -719,7 +806,7 @@ public actor AutomationTriggers {
         }
         let liveItems = Set(live.compactMap { $0.flatMap(AutomationEvent.itemKey(ofEventID:)) })
         for (key, window) in record.windows where window.end == nil && !liveItems.contains(key) {
-            record.windows[key]?.end = time
+            record.windows[key]?.end = asked
         }
         // Activity on an item while this automation's run for it works never fires another.
         record.pending.removeAll { pending in
@@ -1176,6 +1263,7 @@ extension AutomationTriggers.File {
         allPaused = try c.decodeWhenPresent(Bool.self, forKey: .allPaused) ?? false
         records = try c.decodeWhenPresent([String: AutomationTriggers.Record].self, forKey: .records) ?? [:]
         digestDay = try c.decodeWhenPresent(String.self, forKey: .digestDay)
+        timeZone = try c.decodeWhenPresent(String.self, forKey: .timeZone)
     }
 }
 
@@ -1214,6 +1302,7 @@ extension AutomationTriggers.Record {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         fingerprint = try c.decode(String.self, forKey: .fingerprint)
         baselineAt = try c.decode(Double.self, forKey: .baselineAt)
+        githubSince = try c.decodeWhenPresent(Double.self, forKey: .githubSince)
         lastCheckedAt = try c.decodeWhenPresent(Double.self, forKey: .lastCheckedAt)
         seen = try c.decode([String: Double].self, forKey: .seen)
         pending = try c.decode([AutomationTriggers.Pending].self, forKey: .pending)
@@ -1273,40 +1362,43 @@ extension AutomationTriggers.Source {
     /// The user's `gh` (resolved by their login shell, or `ghPath`) and `git`.
     public static func gh(ghPath: String? = nil) -> Self {
         var source = Self(
-            activity: { repo in
-                // The login shell's PATH first; Homebrew's usual places after it, for a user whose
-                // startup files don't add them.
-                let script = ghPath.map { "'\($0)' api graphql --input -" }
-                    ?? #"PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" gh api graphql --input -"#
-                var environment = ProcessInfo.processInfo.environment
-                environment["GH_PROMPT_DISABLED"] = "1"
-                environment["NO_COLOR"] = "1"
-                let result: BoundedCommand.Result
-                do {
-                    result = try await Task.detached {
-                        try BoundedCommand.run(["/bin/zsh", "-l", "-c", script], environment: environment,
-                                               input: GitHubActivity.request(repo: repo), timeout: 60, outputLimit: 8 << 20)
-                    }.value
-                } catch {
-                    throw AutomationTriggers.SourceError("gh didn't answer: \(error)", permanent: false)
-                }
-                let errors = String(decoding: result.errors, as: UTF8.self)
-                if result.status == 127 || errors.contains("command not found") {
-                    throw AutomationTriggers.SourceError("gh isn't installed. Install the GitHub CLI, run gh auth login, then resume.", permanent: true)
-                }
-                if errors.contains("gh auth login") || errors.contains("HTTP 401") {
-                    throw AutomationTriggers.SourceError("gh isn't signed in. Run gh auth login, then resume.", permanent: true)
-                }
-                if result.status != 0, result.output.isEmpty {
-                    let rateLimited = errors.localizedCaseInsensitiveContains("rate limit")
-                    throw AutomationTriggers.SourceError(
-                        rateLimited ? "GitHub rate limit reached." : "GitHub check failed: \(errors.prefix(200))",
-                        permanent: false, retryAfter: rateLimited ? 15 * 60 : nil)
-                }
-                do {
-                    return try GitHubActivity.parse(result.output, repo: repo)
-                } catch let error as GitHubActivity.ResponseError {
-                    throw AutomationTriggers.SourceError(error.description, permanent: error.permanent)
+            activity: { repo, since in
+                try await GitHubActivity.read(repo: repo, since: since) { issues, pulls in
+                    // The login shell's PATH first; Homebrew's usual places after it, for a user whose
+                    // startup files don't add them.
+                    let script = ghPath.map { "'\($0)' api graphql --input -" }
+                        ?? #"PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" gh api graphql --input -"#
+                    var environment = ProcessInfo.processInfo.environment
+                    environment["GH_PROMPT_DISABLED"] = "1"
+                    environment["NO_COLOR"] = "1"
+                    let result: BoundedCommand.Result
+                    do {
+                        result = try await Task.detached {
+                            try BoundedCommand.run(["/bin/zsh", "-l", "-c", script], environment: environment,
+                                                   input: GitHubActivity.request(repo: repo, issues: issues, pulls: pulls),
+                                                   timeout: 60, outputLimit: 8 << 20)
+                        }.value
+                    } catch {
+                        throw AutomationTriggers.SourceError("gh didn't answer: \(error)", permanent: false)
+                    }
+                    let errors = String(decoding: result.errors, as: UTF8.self)
+                    if result.status == 127 || errors.contains("command not found") {
+                        throw AutomationTriggers.SourceError("gh isn't installed. Install the GitHub CLI, run gh auth login, then resume.", permanent: true)
+                    }
+                    if errors.contains("gh auth login") || errors.contains("HTTP 401") {
+                        throw AutomationTriggers.SourceError("gh isn't signed in. Run gh auth login, then resume.", permanent: true)
+                    }
+                    if result.status != 0, result.output.isEmpty {
+                        let rateLimited = errors.localizedCaseInsensitiveContains("rate limit")
+                        throw AutomationTriggers.SourceError(
+                            rateLimited ? "GitHub rate limit reached." : "GitHub check failed: \(errors.prefix(200))",
+                            permanent: false, retryAfter: rateLimited ? 15 * 60 : nil)
+                    }
+                    do {
+                        return try GitHubActivity.page(result.output, repo: repo)
+                    } catch let error as GitHubActivity.ResponseError {
+                        throw AutomationTriggers.SourceError(error.description, permanent: error.permanent)
+                    }
                 }
             },
             originRepo: { directory in

@@ -94,25 +94,11 @@ struct CommitScreen: View {
         .background(LinearGradient(colors: [Color.sh.bgWindow.opacity(0), Color.sh.bgWindow], startPoint: .top, endPoint: .init(x: 0.5, y: 0.2)))
     }
 
-    /// Closing a finished commit (or one whose outcome never came back) reloads the changes, so
-    /// what was committed leaves the list.
     private func close(_ store: ReviewCommitStore) {
-        navigator.dismissPresented()
-        let succeeded = if case .succeeded = store.outcome { true } else { false }
-        if store.closed(), !succeeded || !navigator.finishQueuedReview(ref, hosts: hosts) {
-            Task { await ReviewStores.shared.store(for: ref).load(hosts: hosts) }
-        }
+        CommitHooks.close(store, ref: ref, navigator: navigator, hosts: hosts) { navigator.dismissPresented() }
     }
 
     private func askAgent() {
-        let review = ReviewStores.shared.store(for: ref)
-        Task {
-            if await review.commit(hosts: hosts) {
-                navigator.dismissPresented()
-                navigator.finishQueuedReview(ref, hosts: hosts)
-            } else {
-                CommitStores.shared.store(for: ref, hosts: hosts).error = review.actionError
-            }
-        }
+        CommitHooks.askAgent(ref: ref, navigator: navigator, hosts: hosts) { navigator.dismissPresented() }
     }
 }

@@ -58,11 +58,6 @@ final class SuggestionsModel {
         }
     }
 
-    /// An agent suggested a line, or a remote client acted on the suggestions.
-    func serverChanged(_ snapshot: SuggestionsSnapshot) {
-        adopt(snapshot)
-    }
-
     // MARK: Settings
 
     func setEnabled(_ enabled: Bool) async {
@@ -136,14 +131,6 @@ final class SuggestionsModel {
     func dismiss(_ suggestion: InstructionSuggestion) async {
         await run {
             self.adopt(try await self.request(.dismiss(id: suggestion.id)))
-        }
-    }
-
-    /// Takes an added line back out of its file.
-    func undo(_ added: AddedSuggestion) async {
-        await run {
-            self.adopt(try await self.request(.undo(id: added.id)))
-            await self.instructionsChanged()
         }
     }
 

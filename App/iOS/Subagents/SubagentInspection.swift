@@ -55,15 +55,6 @@ final class SubagentInspection {
     }
 }
 
-/// Opens a thread's runs the way the layout shows them: pushed on iPhone; on iPad in the side
-/// pane's Subagents tab beside the thread (`MobileNavigator.open`).
-@MainActor
-enum SubagentOpening {
-    static func open(_ route: SubagentsRoute, navigator: MobileNavigator) {
-        navigator.open(.subagents(route))
-    }
-}
-
 /// Keeps the thread's store polling while a subagents or review screen is up, through the thread's viewers
 /// (`ThreadStores.viewers(for:)`) like the thread itself: it joins the loop the thread on
 /// screen runs, and runs it whenever nothing else does (the thread under it on iPhone, which

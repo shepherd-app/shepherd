@@ -83,10 +83,10 @@ struct PiContextSettings: View {
     var body: some View {
         SettingsGroup(title: "Context and tools", footnote: "Applies on next launch.") {
             SettingsRow(title: "Compact at") {
-                SHPopupMenu(AgentSettings.compactAtTitle(settings.compactAtPercent, defaultLabel: "Default"), minWidth: 0) {
-                    Button(AgentSettings.compactAtTitle(nil, defaultLabel: "Default")) { settings.compactAtPercent = nil }
+                SHPopupMenu(Self.compactAtTitle(settings.compactAtPercent), minWidth: 0) {
+                    Button(Self.compactAtTitle(nil)) { settings.compactAtPercent = nil }
                     ForEach(PiCompactionThreshold.choices, id: \.self) { percent in
-                        Button(AgentSettings.compactAtTitle(percent)) { settings.compactAtPercent = percent }
+                        Button(Self.compactAtTitle(percent)) { settings.compactAtPercent = percent }
                     }
                 }
                 .accessibilityLabel("Compact at")
@@ -107,6 +107,11 @@ struct PiContextSettings: View {
                 SettingsSwitch(label: "Load MCP tools on demand", isOn: $settings.piMCPExtension)
             }
         }
+    }
+
+    /// "Default", or "80%": the label for a Compact at choice.
+    private static func compactAtTitle(_ percent: Int?) -> String {
+        percent.map { "\($0)%" } ?? "Default"
     }
 }
 

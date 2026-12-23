@@ -140,7 +140,8 @@
       ],
       "parentInput": [
         "{\"type\":\"parentInput\"}\n",
-        "{\"type\":\"parentInput\",\"waiting\":false}\n"
+        "{\"type\":\"parentInput\",\"waiting\":false}\n",
+        "{\"moving\":true,\"type\":\"parentInput\"}\n"
       ],
       "projectChildren": [
         "{\"action\":\"stop\",\"id\":79,\"scope\":{\"epoch\":0,\"generation\":\"generation\",\"key\":{\"operationID\":\"00000000-0000-0000-0000-000000000002\",\"ownerID\":\"00000000-0000-0000-0000-000000000001\",\"projectID\":\"project\"},\"sessionID\":\"session\",\"workerAgentID\":\"worker\"},\"type\":\"projectChildren\"}\n"
@@ -472,7 +473,8 @@
         "{\"agentID\":\"a1\",\"delivery\":\"report\",\"id\":17,\"targetAgentID\":\"a2\",\"text\":\"CI is green\",\"type\":\"sendToAgent\"}\n"
       ],
       "setAgentChildren": [
-        "{\"agentID\":\"a1\",\"children\":[{\"asyncDir\":\"/tmp/a\",\"attentionText\":\"boom\",\"childIndex\":2,\"currentTool\":\"read\",\"endedAt\":2,\"label\":\"src/jobs\",\"needsAttention\":true,\"runID\":\"r1\",\"startedAt\":1,\"state\":\"failed\"},{\"attempt\":\"fresh-attempt\",\"label\":\"reviewer\",\"name\":\"card-network-rules\",\"needsAttention\":false,\"projectScope\":{\"epoch\":0,\"generation\":\"generation\",\"key\":{\"operationID\":\"00000000-0000-0000-0000-000000000002\",\"ownerID\":\"00000000-0000-0000-0000-000000000001\",\"projectID\":\"project\"},\"sessionID\":\"session\",\"workerAgentID\":\"a1\"},\"role\":\"worker\",\"runID\":\"r2\",\"state\":\"queued\"}],\"type\":\"setAgentChildren\"}\n"
+        "{\"agentID\":\"a1\",\"children\":[{\"asyncDir\":\"/tmp/a\",\"attentionText\":\"boom\",\"childIndex\":2,\"currentTool\":\"read\",\"endedAt\":2,\"label\":\"src/jobs\",\"needsAttention\":true,\"runID\":\"r1\",\"startedAt\":1,\"state\":\"failed\"},{\"attempt\":\"fresh-attempt\",\"label\":\"reviewer\",\"name\":\"card-network-rules\",\"needsAttention\":false,\"projectScope\":{\"epoch\":0,\"generation\":\"generation\",\"key\":{\"operationID\":\"00000000-0000-0000-0000-000000000002\",\"ownerID\":\"00000000-0000-0000-0000-000000000001\",\"projectID\":\"project\"},\"sessionID\":\"session\",\"workerAgentID\":\"a1\"},\"role\":\"worker\",\"runID\":\"r2\",\"state\":\"queued\"}],\"type\":\"setAgentChildren\"}\n",
+        "{\"agentID\":\"a1\",\"children\":[{\"label\":\"scout\",\"needsAttention\":false,\"runID\":\"r3\",\"state\":\"complete\"}],\"resultPending\":true,\"type\":\"setAgentChildren\"}\n"
       ],
       "setAgentName": [
         "{\"agentID\":\"a1\",\"name\":\"Title with \\\"quotes\\\" and ünicode\",\"sessionID\":\"session-a\",\"type\":\"setAgentName\"}\n",
