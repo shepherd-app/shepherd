@@ -468,6 +468,20 @@ struct MuseAdapterTests {
         #expect((reply["answers"] as? [MuseFrame])?.first?["selectedLabel"] as? String == "Two")
     }
 
+    /// The thread's rows and its subagents card know Shepherd's tools by these names; another server's keeps its own.
+    @Test(arguments: [("mcp__shepherd__shepherd_child_start", "shepherd_child_start"), ("mcp__docs__search", "mcp__docs__search")])
+    func shepherdsToolsGoByTheirOwnNames(raw: String, shown: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        var item: MuseFrame = ["kind": "toolCall", "itemId": "tool", "tool": raw, "callId": "call", "args": "{}"]
+        try bridge.event("item/started", ["item": item])
+        try bridge.event("item/delta", ["itemId": "tool", "field": "output", "delta": "text"])
+        item["status"] = "completed"
+        try bridge.event("item/completed", ["item": item])
+        let names = fixture.host.compactMap { $0["toolName"] as? String ?? ($0["message"] as? MuseFrame)?["toolName"] as? String }
+        #expect(names == [shown, shown, shown, shown])
+    }
+
     @Test func failedPromptDoesNotLeakDiagnosticsOrSwitchModels() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()
