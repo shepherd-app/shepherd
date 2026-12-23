@@ -3,6 +3,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdTestSupport
 import ShepherdUI
+import ShepherdViews
 import SwiftUI
 import Testing
 @testable import ShepherdApp

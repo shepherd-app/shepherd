@@ -21,7 +21,8 @@ final class KestrelAccountStore {
 
     nonisolated private static let keys = [
         ("anthropic", "Anthropic", "ANTHROPIC_API_KEY"), ("deepseek", "DeepSeek", "DEEPSEEK_API_KEY"),
-        ("kimi", "Kimi", "KIMI_API_KEY"), ("openai-api", "OpenAI", "OPENAI_API_KEY")
+        ("kimi", "Kimi", "KIMI_API_KEY"), ("openai-api", "OpenAI", "OPENAI_API_KEY"),
+        ("opencode-go", "OpenCode Go", "OPENCODE_API_KEY")
     ]
     private let secrets: any MCPSecretStore
     private let logins: [Login]
@@ -36,7 +37,7 @@ final class KestrelAccountStore {
     /// A Kestrel thread's turn failed: when the provider refused its sign-in or key, its row on Settings ▸ Kestrel says so.
     /// `provider` is Kestrel's id (`KestrelLaunch.kestrelProvider`).
     func noteTurnError(_ message: String, provider: String?) {
-        guard let provider, PiAuthText.isSignInFailure(message) || NativeTurnError(text: message).kind == .auth else { return }
+        guard let provider, SignInFailure.matches(message) || NativeTurnError(text: message).kind == .auth else { return }
         refused.insert(provider)
     }
 
@@ -201,7 +202,7 @@ final class KestrelAccountStore {
                     }
                     var request = URLRequest(url: address, timeoutInterval: 10)
                     request.httpShouldHandleCookies = false
-                    let session = URLSession(configuration: .ephemeral, delegate: LocalCallbackDelegate(), delegateQueue: nil)
+                    let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
                     defer { session.invalidateAndCancel() }
                     do { _ = try await session.data(for: request) }
                     catch { throw RemoteCreateAgentError("Couldn’t reach Google Cloud CLI on this Mac.") }
@@ -237,7 +238,7 @@ final class KestrelAccountStore {
     }
 }
 
-private final class LocalCallbackDelegate: NSObject, URLSessionTaskDelegate {
+final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)

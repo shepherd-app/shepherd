@@ -33,7 +33,7 @@ struct OrchestratorWorkList: View {
                             Text(tab == .files ? OrchestratorWords.noFiles : OrchestratorWords.noUsage)
                                 .font(.sh(.body)).foregroundStyle(Color.sh.textSecondary)
                         } else {
-                            SettingsCard { ForEach(activity) { entry in activityRow(entry) } }
+                            SHListCard { ForEach(activity) { entry in activityRow(entry) } }
                         }
                     }
                 } else if work.total == 0 {
@@ -60,7 +60,7 @@ struct OrchestratorWorkList: View {
     private func section(_ group: OrchestratorWork.Group) -> some View {
         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
             SettingsCaption(group.title, count: group.rows.count)
-            SettingsCard {
+            SHListCard {
                 ForEach(client.orderedWork(group.rows)) { row in
                     OrchestratorScheduledRow(client: client, id: row.id, open: { client.inspect(row.id) }) { open in workRow(row, open: open) }
                 }

@@ -135,12 +135,15 @@ public struct RPCHostTool: Encodable, Hashable, Sendable {
     public var parameters: JSONValue
     /// Kestrel: a Codemode script may call it too (`tools.<name>(…)`); absent for none.
     public var codemode: Bool?
+    /// Explicit scheduling hint from the registering host, not a grant of access. Absent means serialize in scripts.
+    public var parallelRead: Bool?
 
-    public init(name: String, description: String, parameters: JSONValue, codemode: Bool? = nil) {
+    public init(name: String, description: String, parameters: JSONValue, codemode: Bool? = nil, parallelRead: Bool? = nil) {
         self.name = name
         self.description = description
         self.parameters = parameters
         self.codemode = codemode
+        self.parallelRead = parallelRead
     }
 }
 

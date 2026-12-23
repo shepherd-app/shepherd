@@ -51,7 +51,7 @@ struct ExperimentsScreen: View {
                 }
                 // This device's own: dictation listens here, whichever host the thread is on.
                 SettingsSection("On this device") {
-                    SettingsCard {
+                    SHListCard {
                         NavigationLink {
                             DictationScreen()
                         } label: {
@@ -72,17 +72,17 @@ struct ExperimentsScreen: View {
                 }
                 if let problem = store.hostSettings.problem {
                     SHBanner(.failed, title: problem) {
-                        Button("OK") { store.hostSettings.dismissProblem() }.buttonStyle(.settingsPill)
+                        Button("OK") { store.hostSettings.dismissProblem() }.buttonStyle(.shTouchPill)
                     }
                 }
                 if let problem = model.problem {
                     SHBanner(.failed, title: problem) {
-                        Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
+                        Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
                     }
                 }
                 if on, let settings = model.settings(settingsHosts) {
                     SettingsSection("Learn from") {
-                        SettingsCard {
+                        SHListCard {
                             ForEach([SuggestionSource.Kind.thread, .automation], id: \.self) { kind in
                                 SourceRow(kind: kind, chosen: settings.sources.contains(kind)) {
                                     model.post(settingsHosts) { $0.sources.formSymmetricDifference([kind]) }
@@ -111,7 +111,7 @@ private struct SuggestedInstructionsCard: View {
     let toggle: (Bool) -> Void
 
     var body: some View {
-        SettingsCard {
+        SHListCard {
             ExperimentRow(title: "Suggested instructions", isOn: isOn, label: "Suggested instructions", enabled: enabled,
                           text: "Agents suggest rules after corrections or failed checks. Nothing is written until you approve it. Turning off suggestions discards pending lines but keeps those you added.",
                           toggle: toggle)
@@ -141,7 +141,7 @@ struct SuggestionsWaitingScreen: View {
             if waiting.isEmpty {
                 SettingsFootnote("No suggestions to review.")
             } else {
-                SettingsCard {
+                SHListCard {
                     ForEach(waiting) { item in
                         Button { navigator.open(.settings(.suggestion(item.id))) } label: {
                             WaitingRow(item: item, showsHost: model.hosts(settingsHosts).count > 1)
@@ -151,7 +151,7 @@ struct SuggestionsWaitingScreen: View {
                 }
                 if waiting.count > 1 {
                     Button("Add all") { Task { await model.addAll(settingsHosts) } }
-                        .buttonStyle(.settingsPill(.dark))
+                        .buttonStyle(.shTouchPill(.primary))
                         .disabled(model.busy)
                 }
             }
@@ -170,7 +170,7 @@ private struct HostExperiments: View {
 
     var body: some View {
         let post: (HostSettingChange) -> Void = { hostSettings.post($0, on: host) }
-        SettingsCard {
+        SHListCard {
             if host.serves(RemoteProtocol.goalExperimentCapability) {
                 ExperimentRow(title: "Goals", isOn: settings.goalsEnabled, label: "Goals on \(host.name)",
                               text: "Use /goal to run a task until it finishes, needs you or reaches 24 hours. Turning this off pauses active goals without clearing them.") { post(.goalsEnabled($0)) }
@@ -254,7 +254,7 @@ struct ExperimentRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Toggle(label, isOn: Binding(get: { isOn }, set: toggle))
-                .toggleStyle(.settingsSwitch)
+                .toggleStyle(.shTouchSwitch)
                 .labelsHidden()
                 .disabled(!enabled || lockedNote != nil)
         }
@@ -338,7 +338,7 @@ private struct SuggestionsUnavailableBanner: View {
 
     var body: some View {
         SHBanner(.failed, title: "Suggested instructions on \(hostName)", message: message, stacked: true) {
-            Button("Refresh", action: refresh).buttonStyle(.settingsPill)
+            Button("Refresh", action: refresh).buttonStyle(.shTouchPill)
         }
     }
 }
@@ -429,7 +429,7 @@ struct SuggestionScreen: View {
             }
         }
         SettingsSection("Goes to") {
-            SettingsCard {
+            SHListCard {
                 SettingsControlRow("File", note: "On \(item.hostName). Nothing is written until you add it.") {
                     SettingsPicker("File", selection: target, options: InstructionFile.allCases, title: \.suggestionTitle) { file = $0 }
                 }
@@ -441,7 +441,7 @@ struct SuggestionScreen: View {
             }
         } else if let problem = model.problem {
             SHBanner(.failed, title: problem) {
-                Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
+                Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
             }
         }
         VStack(spacing: SH.Space.m) {
@@ -452,7 +452,7 @@ struct SuggestionScreen: View {
                     if model.problem == nil && model.unavailable[item.host] == nil { dismiss() }
                 }
             }
-            .buttonStyle(.settingsPrimary)
+            .buttonStyle(.shTouchPrimary)
             .frame(maxWidth: .infinity)
             Button("Dismiss") {
                 Task {

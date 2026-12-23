@@ -188,7 +188,7 @@ extension FixtureData {
             shepherdVersion: "0.4.2", piVersion: pi, defaultModel: "anthropic/claude-opus", defaultThinking: .medium,
             queueDelivery: .all, mergePRAutomatically: true, mergeMethod: .squash, closeOnMerge: true, backgroundService: true,
             harnesses: [HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
-                        HostSettings.Harness(id: "kestrel", name: "Kestrel", note: "0.1.19", on: false)],
+                        HostSettings.Harness(id: "kestrel", name: "Kestrel", note: "0.1.20", on: false)],
             bundledExtensions: [
                 HostSettings.BundledExtension(id: "panes", name: "Panes and agent tools", on: true),
                 HostSettings.BundledExtension(id: "review", name: "Diff review tool", on: true),

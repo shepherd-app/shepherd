@@ -3,6 +3,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
+import ShepherdViews
 
 // Hooks in a thread (HookThreadScene board): each hook's row, the proposal card an agent's
 // `hook_propose` asks with, and the panel a hook's `ask` puts in the composer's place.
@@ -52,95 +53,16 @@ extension HooksModel {
     }
 }
 
-extension NativeHookRow.Kind {
-    @MainActor var glyph: Image {
-        switch self {
-        case .ran: SHGlyph.resolved.image
-        case .denied: Image(systemName: "xmark")
-        case .sentBack: Image(systemName: "arrow.uturn.backward")
-        case .added: Image(systemName: "plus")
-        case .failed: Image(systemName: "exclamationmark.triangle")
-        case .context: Image(systemName: "doc.plaintext")
-        case .asked: Image(systemName: "questionmark.circle")
-        case .systemMessage: Image(systemName: "info.circle")
-        }
-    }
-
-    @MainActor var color: Color {
-        switch self {
-        case .ran, .systemMessage: Color.sh.textTertiary
-        case .denied: Color.sh.failed
-        case .sentBack, .failed, .asked: Color.sh.lantern
-        case .added, .context: Color.sh.running
-        }
-    }
-}
-
-/// One hook's row: its glyph, the verb, the event and what it looked at, then (open) a box with
-/// what the hook said and the command's meta, and Open hook.
-struct HookEventRow: View, Equatable {
+/// A hook's row (`HookEventRow`) with the Mac's own part: Open hook opens Settings › Hooks at the hook.
+struct ThreadHookRow: View, Equatable {
     let row: NativeHookRow
-    @State private var open = true
     @Environment(\.hookPresenter) private var presenter
 
     static func == (a: Self, b: Self) -> Bool { a.row == b.row }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button { if row.hasBox { withSHAnimation(.disclosure) { open.toggle() } } } label: {
-                HStack(spacing: SH.Space.m) {
-                    row.kind.glyph.font(.shSans(AppLayout.hookGlyphSize - SH.Space.xxs, .medium)).foregroundStyle(row.kind.color)
-                        .frame(width: AppLayout.hookGlyphSize, height: AppLayout.hookGlyphSize)
-                    Text(row.verb).font(.sh(.ui, weight: .regular)).foregroundStyle(row.kind == .failed && row.verb == "A hook failed" ? Color.sh.failed : Color.sh.textPrimary)
-                        .lineLimit(1).layoutPriority(1)
-                    if !row.detail.isEmpty {
-                        Text(row.detail).font(.sh(.code)).foregroundStyle(Color.sh.textTertiary).lineLimit(1).truncationMode(.tail)
-                    }
-                    if row.hasBox { HookChevron(open: open) }
-                }
-                .padding(.horizontal, SH.Space.s)
-                .frame(height: AppLayout.hookRowHeight)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.shRow(focusColor: .sh.running))
-            .padding(.leading, -SH.Space.s)
-            .disabled(!row.hasBox)
-            .accessibilityLabel(row.spoken)
-            .accessibilityValue(row.hasBox ? (open ? "Expanded" : "Collapsed") : "")
-            if open, row.hasBox {
-                // The board's output box: a quiet `bgHover` tile at radius 8, mono 12 on 19pt lines in `textSecondary`,
-                // the command's meta in `textTertiary`.
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(row.lines.enumerated()), id: \.offset) { _, line in
-                        Text(line.isEmpty ? " " : line).shText(size: AppLayout.hookBoxSize, mono: true, lineHeight: AppLayout.hookBoxLine)
-                            .foregroundStyle(Color.sh.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let meta = row.meta {
-                        Text(meta).shText(size: AppLayout.hookBoxSize, mono: true, lineHeight: AppLayout.hookBoxLine)
-                            .foregroundStyle(Color.sh.textTertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .textSelection(.enabled)
-                .padding(.horizontal, SH.Space.l).padding(.vertical, SH.Space.m)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.sh.bgHover, in: RoundedRectangle(cornerRadius: SH.Radius.m))
-                .padding(.leading, AppLayout.hookBoxIndent)
-                .padding(.top, SH.Space.xs).padding(.bottom, SH.Space.s)
-                .shTransition(.disclosure)
-            }
-            if case .openHook(let hash)? = row.link, let presenter {
-                Button { presenter.open(hash: hash) } label: {
-                    Text("Open hook").font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)
-                        .frame(minHeight: AppLayout.hookRowHeight).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, AppLayout.hookBoxIndent)
-            }
-        }
-        .frame(maxWidth: AppLayout.proseMaxWidth, alignment: .leading)
-        .onAppear { if row.kind == .added { presenter?.refresh() } }
+        HookEventRow(row: row, maxWidth: AppLayout.proseMaxWidth, open: presenter.map { presenter in { presenter.open(hash: $0) } })
+            .onAppear { if row.kind == .added { presenter?.refresh() } }
     }
 }
 

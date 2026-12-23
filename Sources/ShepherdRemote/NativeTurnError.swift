@@ -148,7 +148,7 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
             message = Self.spans(parsed.message)
         }
         // pi's failed OAuth refresh carries the provider's whole reply and a stack trace: the card says what happened, Details
-        // keeps the rest. (The app offers Sign in again on the same text: `PiAuthText.isSignInFailure`.)
+        // keeps the rest. (The app offers Sign in again on the same text: `SignInFailure.matches`.)
         let lapsedSignIn = text.range(of: #"OAuth refresh (?:failed|returned a token that expires too soon) for|invalid_grant"#, options: .regularExpression) != nil
         if lapsedSignIn {
             message = [.text("The sign-in to \(providerName ?? "the provider") expired or was revoked. Sign in again to continue.")]

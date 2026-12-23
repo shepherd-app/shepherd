@@ -200,8 +200,8 @@ final class RPCSession: @unchecked Sendable {
         let argv = params.command
         self.command = argv
 
-        // Do not let a shell's META_API_KEY silently switch a subscription thread to metered billing.
-        var env = argv.dropFirst().first == "--muse-rpc" ? [:] : ProcessInfo.processInfo.environment
+        // The private adapter must never inherit the host's Claude login, configuration or shell startup files.
+        var env = [ClaudeHarness.argument, "--muse-rpc"].contains(argv.dropFirst().first ?? "") ? [:] : ProcessInfo.processInfo.environment
         if let extra = params.env {
             env.merge(extra) { _, new in new }
         }

@@ -3,6 +3,7 @@ import ShepherdSessions
 import ShepherdUI
 import Testing
 @testable import ShepherdApp
+import ShepherdRemote
 
 /// Settings ▸ Pi ▸ Sign-in's rows from Shepherd's own pi (PiAuthStates' `ProviderRow`
 /// states), and what pi's words say about sign-ins.
@@ -127,7 +128,7 @@ struct PiAuthRowsTests {
         ("429 rate limited", nil),
     ] as [(String, String?)])
     func aFailedRefreshNamesItsProvider(message: String, provider: String?) {
-        #expect(PiAuthText.expiredProvider(in: message) == provider)
+        #expect(SignInFailure.expiredProvider(in: message) == provider)
     }
 
     /// L13: a refresh that fails without naming its provider (pi passes the token endpoint's words
@@ -140,7 +141,7 @@ struct PiAuthRowsTests {
         ("OpenAI API error (401): Incorrect API key provided", false),
     ] as [(String, Bool)])
     func aRefreshThatFailsIsASignInFailure(message: String, failure: Bool) {
-        #expect(PiAuthText.isSignInFailure(message) == failure)
+        #expect(SignInFailure.matches(message) == failure)
     }
 
     @Test(arguments: [

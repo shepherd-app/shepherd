@@ -55,6 +55,9 @@ extension FixtureCatalog {
                               let store = ReviewStores.shared.store(for: ref)
                               await ReviewFixture.until { store.loadError != nil && !store.loading }
                           }),
+            // The review kept current: a turn settling while it is on screen, then a change made while it was away. Comments,
+            // the one being written and the reader's marks stay. Shot: a changed file opened from the thread.
+            FixtureScreen(name: "review-follow", hosts: ReviewFollowFixture.hosts(), routes: [thread, changes], prepare: ReviewFollowFixture.run),
             FixtureScreen(name: "review-worktree", hosts: ReviewFixture.hosts(worktree: true), routes: [thread, changes],
                           prepare: ReviewFixture.annotate),
         ]

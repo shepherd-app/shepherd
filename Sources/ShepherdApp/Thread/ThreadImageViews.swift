@@ -4,39 +4,11 @@ import SwiftUI
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdViews
 
 // Images in the transcript (ThreadImagesSent, ThreadImagesReceived, ThreadImageOpen): a thumbnail for each image the
 // host names, fetched when it comes on screen, and the same bytes in the full-size viewer. Values come from the snapshot
 // (`NativeImageRef`) and the store's `NativeThreadImages`; nothing is decoded in a body.
-
-extension EnvironmentValues {
-    /// The thread's images, for the views that draw them; nil where there is none (a transcript of a subagent, a preview).
-    @Entry var threadImages: NativeThreadImages? = nil
-    /// Opens the viewer on `ViewerImage`s, the first being the one pressed.
-    @Entry var viewImages: ThreadImageOpener = ThreadImageOpener { _, _ in }
-}
-
-/// A closure the environment can compare by what it captured (the thread's store, and whether the
-/// host serves images), so a thread redraw per streamed chunk does not rebuild every thumbnail.
-struct ThreadImageOpener: Equatable {
-    private let store: ObjectIdentifier?
-    private let hasImages: Bool
-    let run: (ThreadImageSet, Int) -> Void
-    init(store: AnyObject? = nil, hasImages: Bool = false, _ run: @escaping (ThreadImageSet, Int) -> Void) {
-        self.store = store.map(ObjectIdentifier.init)
-        self.hasImages = hasImages
-        self.run = run
-    }
-    func callAsFunction(_ set: ThreadImageSet, _ index: Int) { run(set, index) }
-    static func == (a: ThreadImageOpener, b: ThreadImageOpener) -> Bool { a.store == b.store && a.hasImages == b.hasImages }
-}
-
-/// The images of one message, in the order they are shown.
-struct ThreadImageSet: Equatable {
-    var refs: [NativeImageRef]
-    var names: [String]
-    var origin: String
-}
 
 /// What one image has become: nothing yet, a picture, or a reason it is not one.
 @MainActor @Observable

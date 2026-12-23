@@ -49,7 +49,7 @@ struct LoopDetailContent: View {
                 VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
                     if let failure = store.failure, !pad {
                         SHBanner(.failed, title: failure.message) {
-                            Button("OK") { store.failure = nil }.buttonStyle(.settingsPill)
+                            Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                         }
                     }
                     if let problem = record?.problem {
@@ -94,6 +94,7 @@ struct LoopDetailContent: View {
         .onChange(of: cycle?.id) {
             chosenOption = nil
             dismissing = nil
+            reason = ""
         }
         .alert("Dismiss “\(dismissing?.title ?? "")”?", isPresented: Binding(get: { dismissing != nil }, set: { if !$0 { dismissing = nil } })) {
             TextField("Optional: why, so the loop doesn't suggest it again", text: $reason)
@@ -174,7 +175,7 @@ struct LoopDetailContent: View {
             SettingsCaption("Cycle \(cycle.number)", tone: .loud) {
                 Text(Self.startedClock(cycle)).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Color.sh.textSecondary)
             }
-            SettingsCard {
+            SHListCard {
                 ForEach(LoopStepLine.make(cycle)) { line in
                     stepRow(line, cycle: cycle, store: store)
                 }
@@ -221,7 +222,7 @@ struct LoopDetailContent: View {
         } else {
             let steps = LoopStepLine.make(cycle).filter { $0.cell.action != nil }
             if !steps.isEmpty {
-                SettingsCard {
+                SHListCard {
                     ForEach(steps) { line in stepRow(line, cycle: cycle, store: store) }
                 }
             }
@@ -235,7 +236,7 @@ struct LoopDetailContent: View {
         if !lines.isEmpty {
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                 SettingsCaption("Suggestions", tone: .loud, count: lines.count)
-                SettingsCard {
+                SHListCard {
                     ForEach(lines) { line in
                         LoopSuggestionRow(line, act: line.action.map { action in { act(action, on: line, cycle: cycle, store: store) } },
                                           dismiss: line.canDismiss ? { dismissing = line } : nil)
@@ -284,14 +285,14 @@ struct LoopDetailContent: View {
                     .accessibilityLabel("All journal entries")
             }
             if let ended {
-                SettingsCard {
+                SHListCard {
                     Button { openJournal() } label: { SettingsRow("Cycle \(ended.id) · \(ended.title)", subtitle: ended.detail) }
                         .buttonStyle(.shRow(radius: 0))
                 }
             } else if entries.isEmpty {
                 SettingsFootnote(LoopWords.noEntries)
             } else {
-                SettingsCard {
+                SHListCard {
                     ForEach(entries) { entry in
                         Button { openJournal() } label: {
                             SettingsRow(entry.title, subtitle: entry.detail, trailing: .value(entry.time ?? entry.day))

@@ -67,6 +67,12 @@ struct LoopPickScreen: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .task(id: key) { await store.loadLoop(key) }
+        // Option ids repeat from cycle to cycle, so a choice made for the last one says nothing about this one's. Typed words stay, unsent.
+        .onChange(of: cycle?.id) { old, _ in
+            guard old != nil else { return }
+            chosen = nil
+            ownWords = false
+        }
     }
 
     private func options(_ pick: LoopPickModel) -> some View {
@@ -99,7 +105,7 @@ struct LoopPickScreen: View {
             Button(pick.buildTitle(chosen: option?.id, ownWords: ownWords)) {
                 send(cycle, optionID: ownWords ? nil : option?.id, text: ownWords ? words : nil, store: store)
             }
-            .buttonStyle(.settingsPrimary)
+            .buttonStyle(.shTouchPrimary)
             .frame(maxWidth: .infinity)
             .disabled(sending || (ownWords ? words.isEmpty : option == nil))
             Button(ownWords ? "Pick an option instead" : "Answer in my own words") {
@@ -142,7 +148,7 @@ struct LoopPickOptions: View {
             ForEach(pick.groups) { group in
                 VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                     if pick.groups.count > 1, !group.title.isEmpty { SettingsCaption(group.title) }
-                    SettingsCard {
+                    SHListCard {
                         ForEach(group.options) { option in
                             LoopOptionRow(letter: option.letter, title: option.title, summary: summaries ? option.summary : "",
                                           facts: LoopPickModel.factsLine(option), recommended: option.recommended,

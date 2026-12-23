@@ -19,7 +19,7 @@ struct ProjectsScreen: View {
                 SHEmptyState(Text("No projects"), message: Self.emptyMessage(projects.owners)) {
                     if projects.serving {
                         Button("New project", systemImage: "plus") { navigator.present(.projects(.create(host: nil))) }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -32,7 +32,7 @@ struct ProjectsScreen: View {
                         ForEach(Self.groups(rows.filter { !$0.archived }), id: \.home) { group in
                             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                                 SettingsCaption(group.owner, count: group.rows.count)
-                                SettingsCard {
+                                SHListCard {
                                     ForEach(group.rows) { row in
                                         Button { navigator.open(.projects(.project(row.ref))) } label: {
                                             SettingsRow(row.name, subtitle: row.summary.nilIfEmpty, subtitleMono: false,
@@ -80,7 +80,7 @@ struct ProjectsScreen: View {
         if !archived.isEmpty {
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                 SettingsCaption("Archived", count: archived.count)
-                SettingsCard {
+                SHListCard {
                     Button { showsArchived.toggle() } label: {
                         SettingsRow(showsArchived ? "Hide archived" : "Show archived (\(archived.count))",
                                     leading: .symbol("archivebox"), chevron: false)

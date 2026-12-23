@@ -30,7 +30,7 @@ struct HarnessInstallerTests {
         func publish(_ version: String, id: String = "kestrel", malformed: Bool = false) async throws -> HarnessRelease {
             let name = id == "pi" ? "node" : id
             var entries = [TestZip.Entry("Helpers/\(name)", Data(version.utf8), mode: malformed ? 0o100644 : 0o100755)]
-            if id == "pi" { entries.append(.file("Resources/pi-engine/dist/cli.js", "// cli")) }
+            if id == "pi" { entries.append(.file("Resources/pi-engine/dist/bundle/cli.js", "// cli")) }
             let archive = TestZip.make(entries)
             let hash = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
             let payload = try JSONSerialization.data(withJSONObject: ["format": 1, "releases": [[
@@ -153,6 +153,40 @@ struct HarnessInstallerTests {
                                             environment: [:], timeout: 10)
         try #require(result.status == 0)
         try HarnessArchive.validate(Data(contentsOf: zip))
+    }
+
+    @Test func rejectsValidSignatureFromAnotherPublisher() {
+        #expect(throws: HarnessFailure.claudeSignature) {
+            try ClaudeRelease.verifySigner(URL(fileURLWithPath: "/usr/bin/true"))
+        }
+    }
+
+    @Test func streamsBoundedDownloadsToDiskWithoutFollowingRedirects() async throws {
+        let server = try LoopbackServer { fd in
+            guard let head = LoopbackServer.readHead(fd)?.head else { return }
+            let status = head.contains("/redirect") ? "302 Found\r\nLocation: /binary" : "200 OK"
+            LoopbackServer.writeAll(fd, Data("HTTP/1.1 \(status)\r\nConnection: close\r\n\r\n12345".utf8))
+        }
+        defer { server.stop() }
+        let base = try #require(URL(string: "http://127.0.0.1:\(server.port)"))
+        let directory = try scratch.make()
+        for (name, limit) in [("binary", 5), ("redirect", 5), ("oversize", 4)] {
+            let file = directory.appendingPathComponent(name)
+            try Data().write(to: file)
+            let handle = try FileHandle(forWritingTo: file)
+            let url = base.appendingPathComponent(name)
+            if name == "binary" {
+                let response = try await HarnessCatalog.fetch(url, limit: limit, output: handle)
+                #expect(response.isEmpty)
+                #expect(try Data(contentsOf: file) == Data("12345".utf8))
+            } else {
+                await #expect(throws: HarnessFailure.download) {
+                    try await HarnessCatalog.fetch(url, limit: limit, output: handle)
+                }
+                #expect(try Data(contentsOf: file).count <= limit)
+            }
+        }
+        #expect(server.connections.current == 3)
     }
 
     @Test func rejectsRedirectAndOversizeResponses() async throws {

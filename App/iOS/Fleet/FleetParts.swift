@@ -38,26 +38,6 @@ extension FleetMacCard {
     @MainActor var roomColor: Color { status == .asleep ? Color.sh.textTertiary : Color.sh.textSecondary }
 }
 
-/// A rounded gauge (FleetA-phone's bar): `fraction` of the track in `color`.
-struct FleetGauge: View {
-    let fraction: Double
-    let color: Color
-    let height: CGFloat
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: SH.Radius.xs).fill(Color.sh.bgSelected)
-                RoundedRectangle(cornerRadius: SH.Radius.xs).fill(color)
-                    .frame(width: proxy.size.width * min(1, max(0, fraction)))
-            }
-        }
-        .frame(height: height)
-        .shComponentAnimation(.content, value: fraction)
-        .accessibilityHidden(true)
-    }
-}
-
 /// A Mac's dot: the color of its room.
 struct FleetDot: View {
     let color: Color
@@ -85,4 +65,3 @@ struct FleetSubtitle: View {
         .padding(.horizontal, SH.Space.xs)
     }
 }
-

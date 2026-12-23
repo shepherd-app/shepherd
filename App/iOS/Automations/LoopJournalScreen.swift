@@ -23,10 +23,10 @@ struct LoopJournalScreen: View {
         let canEdit = store.model.row(key)?.abilities.edit ?? false
         ScrollView {
             LazyVStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
-                SettingsSegments("Show", selection: $filter, options: LoopJournalFilter.allCases.map { ($0, $0.title) })
+                SHTouchSegments("Show", selection: $filter, options: LoopJournalFilter.allCases.map { ($0, $0.title) })
                 if let failure = store.failure {
                     SHBanner(.failed, title: failure.message) {
-                        Button("OK") { store.failure = nil }.buttonStyle(.settingsPill)
+                        Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                     }
                 }
                 if let problem = record?.problem {
@@ -37,7 +37,7 @@ struct LoopJournalScreen: View {
                 } else if entries.isEmpty {
                     SettingsFootnote(filter == .all ? LoopWords.noEntries : "No \(filter.title.lowercased()) yet.")
                 } else {
-                    SettingsCard {
+                    SHListCard {
                         ForEach(entries) { entry in
                             LoopJournalRow(leading: entry.day, leadingDetail: entry.time, title: entry.title, detail: entry.detail,
                                            leadingWidth: MobileLayout.loopJournalDayWidth, pinned: entry.pinned,

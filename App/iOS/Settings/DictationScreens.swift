@@ -17,7 +17,7 @@ struct DictationScreen: View {
 
     var body: some View {
         SettingsPageScaffold("Dictation") {
-            SettingsCard {
+            SHListCard {
                 SettingsSwitchRow("Dictation", note: "The mic in the composer", isOn: settings.enabled) { preferences.settings.enabled = $0 }
                 SettingsControlRow("When you stop") {
                     SettingsPicker("When you stop", selection: settings.whenStopped, options: DictationStopAction.allCases, title: \.shortTitle) {
@@ -27,7 +27,7 @@ struct DictationScreen: View {
             }
             SettingsSection("Speech model") {
                 if let callout { DictationCallout(text: callout).shTransition(.content) }
-                SettingsCard {
+                SHListCard {
                     parakeetRow
                     appleRow
                     SettingsControlRow("Language") {
@@ -39,7 +39,7 @@ struct DictationScreen: View {
                 }
             }
             SettingsSection("Words to know") {
-                SettingsCard {
+                SHListCard {
                     NavigationLink {
                         DictationVocabularyScreen(preferences: preferences)
                     } label: {
@@ -86,13 +86,13 @@ struct DictationScreen: View {
                     switch parakeet.state {
                     case .notDownloaded:
                         Button("Download, \(DictationText.size(ParakeetModel.downloadBytes))") { parakeet.download() }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                             .padding(.top, SH.Space.s)
                     case .failed(let reason):
                         Text(reason).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Color.sh.failed)
                             .fixedSize(horizontal: false, vertical: true)
                         Button("Download, \(DictationText.size(ParakeetModel.downloadBytes))") { parakeet.download() }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                             .padding(.top, SH.Space.s)
                     case .downloading(let done, let total, let left):
                         Text("\(DictationText.progress(done, of: total)) on this \(Self.device). Keep Shepherd open on Wi-Fi."
@@ -138,7 +138,7 @@ struct DictationScreen: View {
                     }
                     if state == .downloadable {
                         Button("Download") { Task { await apple.download(settings.language) } }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                             .padding(.top, SH.Space.s)
                             .accessibilityLabel("Download Apple's speech model")
                     } else if state == .downloading {
@@ -188,7 +188,7 @@ struct DictationVocabularyScreen: View {
     var body: some View {
         let words = preferences.settings.vocabulary
         SettingsPageScaffold("Vocabulary", lead: "Enter one word or phrase at a time.") {
-            SettingsCard {
+            SHListCard {
                 TextField("Add a word", text: $adding)
                     .font(.sh(.code))
                     .textInputAutocapitalization(.never)

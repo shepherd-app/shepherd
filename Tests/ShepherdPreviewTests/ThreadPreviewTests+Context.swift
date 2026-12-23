@@ -2,6 +2,7 @@ import Foundation
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdViews
 import SwiftUI
 import Testing
 @testable import ShepherdApp

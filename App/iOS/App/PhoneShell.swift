@@ -26,8 +26,8 @@ struct PhoneShell: View {
 
     var body: some View {
         @Bindable var navigator = navigator
-        // Home's badge is the Needs you count (lantern: see `init`).
-        let needsYou = SidebarThreads.of(hosts).groups(HomeFeed.of(hosts).model).needsYou.count
+        // Home's badge counts what waits on you, pinned threads too (lantern: see `init`).
+        let needsYou = SidebarThreads.of(hosts).groups(HomeFeed.of(hosts).model).waitingCount
         let entry = orchestrators.entry
         TabView(selection: $navigator.tab) {
             Tab("Home", systemImage: "house", value: MobileNavigator.Tab.home) {

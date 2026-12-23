@@ -55,7 +55,7 @@ struct AutomationDetailContent: View {
             VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
                 if let failure = store.failure, !pad {
                     SHBanner(.failed, title: failure.message) {
-                        Button("OK") { store.failure = nil }.buttonStyle(.settingsPill)
+                        Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                     }
                 }
                 if let trigger = detail.trigger {
@@ -170,12 +170,12 @@ struct AutomationDetailContent: View {
             if !pad, let last = detail.lastRun {
                 VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                     SettingsCaption("Last run")
-                    SettingsCard { runRow(last) }
+                    SHListCard { runRow(last) }
                 }
             }
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                 SettingsCaption("Runs", count: detail.runs.count)
-                SettingsCard {
+                SHListCard {
                     if detail.trigger != nil {
                         ForEach(detail.runs) { run in
                             AutomationInboxRunRow(run: run, open: run.agent.map { agent in { open(run: run, agent: agent) } })
@@ -281,7 +281,7 @@ struct AutomationDetailContent: View {
     private func pending(_ trigger: AutomationTriggerDetail, row: AutomationListRow, busy: Bool, store: AutomationsStore) -> some View {
         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
             SettingsCaption("Waiting", count: trigger.pending.count)
-            SettingsCard {
+            SHListCard {
                 ForEach(trigger.pending) { event in
                     AutomationPendingRowView(event: event, enabled: row.abilities.triggers && !busy,
                                              run: { store.runEvent(key, eventID: event.id) },
@@ -436,10 +436,10 @@ struct AutomationPendingRowView: View, Equatable {
             HStack(spacing: SH.Space.m) {
                 // Secondary: the footer's Run now stays the screen's one primary action.
                 Button("Run now", systemImage: "play.fill", action: run)
-                    .buttonStyle(.settingsPill)
+                    .buttonStyle(.shTouchPill)
                     .accessibilityLabel("Run now: \(event.summary)")
                 Button("Dismiss", action: dismiss)
-                    .buttonStyle(.settingsPill)
+                    .buttonStyle(.shTouchPill)
                     .accessibilityLabel("Dismiss: \(event.summary)")
             }
             .disabled(!enabled)

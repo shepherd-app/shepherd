@@ -241,7 +241,7 @@ public struct NativeContextDetails: Equatable, Sendable {
         footnote = nil
         breakdown = nil
         summaryEntryID = context.summaryEntryID
-        compactOffered = context.compacting == nil
+        compactOffered = context.compacting == nil && context.supportsManualCompaction != false
         supportsCompactInstructions = context.supportsCompactInstructions ?? true
 
         if let run = context.compacting {
@@ -297,7 +297,9 @@ public struct NativeContextDetails: Equatable, Sendable {
             variant = .almostFull
             title = "Context almost full"
             meta = nil
-            if !supportsCompactInstructions {
+            if !compactOffered {
+                note = "The agent manages compaction automatically."
+            } else if !supportsCompactInstructions {
                 title = context.pressure == "blocked" ? "Context limit reached" : "Context almost full"
                 note = "Compact the conversation to free up space."
             } else {

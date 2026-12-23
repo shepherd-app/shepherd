@@ -48,6 +48,8 @@ public final class PiModelCatalog: @unchecked Sendable {
     private let lock = NSLock()
     private var cached: (fingerprint: String, entries: [Entry], defaultModel: String?)?
     private var generation = 0
+    private let loading = NSLock()
+    private var failure: (inputs: String, version: Int, retry: ContinuousClock.Instant)?
     private var refreshTimer: DispatchSourceTimer?
 
     public convenience init(home: PiHome, ready: @escaping @Sendable () -> Bool) {
@@ -113,22 +115,34 @@ public final class PiModelCatalog: @unchecked Sendable {
     /// Blocking, like `modelIDs()`.
     public func entries() -> [Entry] {
         guard available else { return [] }
-        let fingerprint = changeKey
-        let (kept, request) = lock.withLock { (cached, generation) }
-        if let kept, kept.fingerprint == fingerprint { return kept.entries }
+        if let kept = lock.withLock({ cached }), kept.fingerprint == changeKey { return kept.entries }
 
-        guard ready() else { return [] }
+        loading.lock()
+        defer { loading.unlock() }
+        let (snapshot, version) = lock.withLock { (cached, generation) }
+        if let snapshot, snapshot.fingerprint == changeKey { return snapshot.entries }
+        guard available, ready() else { return [] }
+        // Preparing a new home can create settings. Use the files pi will actually see.
+        let inputs = changeKey
+        if let failure, failure.inputs == inputs, failure.version == version, .now < failure.retry { return [] }
         let line = PiLaunch.listModels(home: files)
         // Both commands are synchronous in the pinned engine and flush before EOF shuts pi down.
         // The state identifies pi's automatic default when settings don't pin one. No prompt runs.
         let input = Data("{\"id\":\"shepherd-models\",\"type\":\"get_available_models\"}\n{\"id\":\"shepherd-model-state\",\"type\":\"get_state\"}\n".utf8)
         guard let result = try? BoundedCommand.run(line.argv, environment: environment, input: input, timeout: timeout, outputLimit: 8 << 20),
-              result.status == 0 else { return [] }
+              result.status == 0 else {
+            failure = (inputs, version, .now + .seconds(1))
+            return []
+        }
+        failure = nil
 
         let output = String(decoding: result.output, as: UTF8.self)
         let entries = Self.parseEntries(output)
-        lock.withLock {
-            if request == generation { cached = (fingerprint, entries, Self.parseDefaultModel(output)) }
+        let defaultModel = Self.parseDefaultModel(output)
+        if inputs == changeKey {
+            lock.withLock {
+                if generation == version { cached = (inputs, entries, defaultModel) }
+            }
         }
         return entries
     }
@@ -158,7 +172,13 @@ public final class PiModelCatalog: @unchecked Sendable {
             guard refreshTimer == nil else { return }
             let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
             timer.schedule(wallDeadline: .now(), repeating: .seconds(24 * 60 * 60), leeway: .seconds(10 * 60))
-            timer.setEventHandler { [weak self] in self?.refresh() }
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                _ = self.refresh()
+                // Refresh rewrites models-store.json, invalidating the picker and Kestrel's launch
+                // metadata. Warm them here, off the server queue, rather than on the first prompt.
+                _ = self.entries()
+            }
             timer.resume()
             refreshTimer = timer
         }

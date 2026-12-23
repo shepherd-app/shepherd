@@ -264,19 +264,6 @@ public func reviewSummaries(listed: [ChangesFile], comments: [ReviewComment], vi
     return (rows, totals)
 }
 
-/// The unchanged lines before each hunk, by its row id in `reviewRows`: the lines between the
-/// hunk and the one before it, or the file's start (iPadReview's "95 unmodified lines").
-public func reviewHunkGaps(_ file: DiffFile) -> [String: Int] {
-    var gaps: [String: Int] = [:]
-    var previousEnd = 0
-    for hunk in file.hunks {
-        let first = hunk.lines.lazy.compactMap { $0.newLine ?? $0.oldLine }.first ?? previousEnd + 1
-        gaps["\(file.id)\u{0}\(hunk.id)"] = max(0, first - previousEnd - 1)
-        previousEnd = hunk.lines.lazy.compactMap(\.newLine).last ?? hunk.lines.lazy.compactMap(\.oldLine).last ?? previousEnd
-    }
-    return gaps
-}
-
 /// The compare row (ChangesStates › CompareRow): "agent/refund-events → origin/main", with the
 /// merge base trailing; a turn says which message started it instead of a merge base.
 public struct ChangesCompareText: Equatable, Sendable {

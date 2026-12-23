@@ -78,6 +78,9 @@ extension HostChildren {
         let fix = explicit != nil ? "Pass model as one of those, or omit model to use the thread's."
             : profile?.model != nil ? "Fix model: in the profile, or pass model as one of those." : "Pass model as one of those."
         switch engine {
+        case .claude:
+            guard let claude = configuration.launcher.claude else { throw Failure("Install and enable Claude Code for this helper.") }
+            try claude.check(model: model)
         case .kestrel:
             guard let kestrel = configuration.launcher.kestrel else {
                 throw Failure("Model \(name) runs on Kestrel, which this Shepherd doesn't have on. Turn Kestrel on in Settings ▸ Kestrel, or pass a Pi model.")
@@ -224,6 +227,9 @@ extension HostChildren {
         if model.engine == .kestrel, !profile.extensions.isEmpty {
             throw Failure("Agent profile \(roleName) loads pi extensions (\(profile.extensions.joined(separator: ", "))), which a helper on Kestrel can't run. Pass a Pi model, or remove extensions: from \(profile.filePath ?? "its file").")
         }
+        if model.engine == .claude, !profile.extensions.isEmpty {
+            throw Failure("Claude Code helpers cannot load Pi extensions. Choose a Pi model or a different profile.")
+        }
         let skills = try childSkills(profile, cwd: cwd)
         try cancellation?.check()
 
@@ -259,7 +265,12 @@ extension HostChildren {
             if run.context == "fork" {
                 let (kept, omitted) = ChildFork.complete(ChildFork.context(host.parentMessages()))
                 lock.withLock { run.omittedInFlight = omitted }
-                if run.engine == .muse {
+                if run.engine == .claude {
+                    let file = dir.appendingPathComponent("fork.json")
+                    try PiHome.write(JSONSerialization.data(withJSONObject: ["messages": kept.map(HarnessHistory.readable)]), to: file, mode: 0o600)
+                    // The helper reads it with --seed-history; without this a forked helper started blank.
+                    seed = file
+                } else if run.engine == .muse {
                     let file = dir.appendingPathComponent("fork.json")
                     try PiHome.write(JSONSerialization.data(withJSONObject: ["messages": kept]), to: file, mode: 0o600)
                     seed = file
@@ -272,7 +283,7 @@ extension HostChildren {
             } else if run.engine == .pi {
                 try ChildFork.writePiSession([], cwd: cwd, parentSession: nil, to: URL(fileURLWithPath: run.sessionFile))
             }
-            let wait = run.engine != .muse && run.tools.contains("bash") ? " \(Self.waitRule)" : ""
+            let wait = run.engine != .muse && run.engine != .claude && run.tools.contains("bash") ? " \(Self.waitRule)" : ""
             let ask = run.engine == .muse ? "Never ask the user. If blocked, explain what you need in your final answer to your parent." : Self.askRule
             let prompt = "You are a Shepherd child, not the parent. \(profile.prompt ?? "")\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n\(Self.paceRule)\(wait)\n\(ask)\n"
             try PiHome.write(Data(prompt.utf8), to: dir.appendingPathComponent("prompt.md"), mode: 0o600)
@@ -402,17 +413,18 @@ extension HostChildren {
             }
             // A Kestrel helper is offered its relayed design tools as host tools, which the parent answers.
             var registered: [String] = []
-            if run.engine == .kestrel, !relayTools.isEmpty {
+            if run.engine != .pi, !relayTools.isEmpty {
                 _ = try command(run, "register_tools", ["tools": relayDefinitions(relayTools)])
                 registered = relayTools
             }
             let state = try command(run, "get_state", timeout: 20)
             // Muse opens the selected model before answering get_state. Its tool modes are enforced at launch.
             let catalog = run.engine == .muse ? nil : try command(run, "get_available_models")
-            let harness = run.engine == .muse ? "Muse Code" : run.engine == .kestrel ? "Kestrel" : "Pi"
+            let harness = run.engine == .claude ? "Claude Code" : run.engine == .muse ? "Muse Code" : run.engine == .kestrel ? "Kestrel" : "Pi"
             let (missing, expected): ([String], String) = lock.withLock {
                 (run.engine == .muse ? [] : run.tools.filter { !(run.availableTools ?? []).contains($0) && !registered.contains($0) }, AgentEngine.parse(run.model).model)
             }
+            if !missing.isEmpty, run.engine == .claude { throw Failure("Claude Code helper cannot use: \(missing.joined(separator: ", ")).") }
             if !missing.isEmpty {
                 throw Failure("Tools unavailable in child \(harness): \(missing.joined(separator: ", ")). Supply their explicit local extension providers.")
             }
@@ -426,6 +438,7 @@ extension HostChildren {
                 guard state?["sessionFile"] as? String == run.sessionFile else { throw Failure("Muse Code did not open the helper's isolated session.") }
                 guard reported == expected else { throw Failure("Muse Code did not open the requested helper model \(expected).") }
             } else if reported != expected || !listed.contains(expected) {
+                if run.engine == .claude { throw Failure("Choose an available Claude Code model and sign in again.") }
                 let place = "the helper's \(harness)"
                 throw Failure("Model \(expected) is unavailable in isolated \(harness). \(Self.modelNotFound(expected, models: listed, where: place)) Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.")
             }

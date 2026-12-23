@@ -4,7 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdRemote
 
-/// A remote review's rows and requests: the file list, totals, side-by-side rows, loading the
+/// A remote review's rows and requests: the file list, totals, loading the
 /// host's diff, and sending the review as the agent's turn.
 @Suite("Review presentation")
 struct ReviewPresentationTests {
@@ -62,44 +62,6 @@ struct ReviewPresentationTests {
         #expect(!reviewHasNotes(comments: [], summary: " \n"))
         #expect(reviewHasNotes(comments: [], summary: "ship it"))
         #expect(reviewHasNotes(comments: [comment], summary: ""))
-    }
-
-    // MARK: Side by side
-
-    private func describe(_ rows: [ReviewSplitRow]) -> [String] {
-        rows.map { row in
-            switch row.kind {
-            case .hunk: return "@@"
-            case .pair(let old, let new): return "\(old?.text ?? "_")|\(new?.text ?? "_")"
-            case .collapsed(_, let count, _, _, let side): return "fold \(count) \(side)"
-            }
-        }
-    }
-
-    @Test func aRemovalSitsBesideTheAdditionThatReplacedIt() {
-        #expect(describe(reviewSplitRows(Self.files[0], expandedRuns: nil)) == ["@@", "a|a", "b|B", "c|_", "d|d"])
-        #expect(describe(reviewSplitRows(Self.files[1], expandedRuns: nil)) == ["@@", "_|hello"])
-        #expect(describe(reviewSplitRows(Self.files[2], expandedRuns: nil)) == ["@@", "bye|_"])
-    }
-
-    @Test func aFoldKeepsItsOwnRowOnItsSide() throws {
-        let removed = (1...15).map { "-r\($0)" }.joined(separator: "\n")
-        let added = (1...3).map { "+a\($0)" }.joined(separator: "\n")
-        let file = try #require(DiffFile.parse("--- a/f.swift\n+++ b/f.swift\n@@ -1,15 +1,3 @@\n\(removed)\n\(added)\n").first)
-        let rows = describe(reviewSplitRows(file, expandedRuns: []))
-        // Five removals head the run and one tails it, beside the three additions in order.
-        #expect(rows == ["@@", "r1|a1", "r2|a2", "r3|a3", "r4|_", "r5|_", "fold 9 old", "r15|_"])
-        let key = try #require(reviewRows(file, expandedRuns: []).compactMap { row -> String? in
-            if case .collapsed(let key, _, _, _) = row.kind { key } else { nil }
-        }.first)
-        #expect(reviewSplitRows(file, expandedRuns: [key]).count == 1 + 15)
-    }
-
-    @Test func rowIDsAreUniqueWithinAFile() {
-        for file in Self.files {
-            let ids = reviewSplitRows(file, expandedRuns: nil).map(\.id)
-            #expect(Set(ids).count == ids.count)
-        }
     }
 
     // MARK: Requests

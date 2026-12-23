@@ -82,6 +82,10 @@ struct HostedConfigurationTests {
             Issue.record("Missing accounts"); return
         }
         #expect(rows.first { $0.id == "openai-api" }?.auth == .apiKey)
+        #expect(rows.first { $0.id == "opencode-go" }?.name == "OpenCode Go")
+        try secrets.set("go-fixture", for: "opencode-go")
+        #expect(KestrelAccountStore.engineKeys(arguments: ["--provider", "opencode-go"], store: secrets) == ["opencode-go": "go-fixture"])
+        #expect(KestrelAccountStore.engineKeys(arguments: ["--provider", "opencode-go", "--base-url", "https://example.org"], store: secrets).isEmpty)
         for harness in ["kestrel", "pi", "unknown"] {
             do {
                 _ = try await client.hostConfig(.harnessAccount(harness: harness, provider: "openai-api", action: .saveKey("fixture-secret")))

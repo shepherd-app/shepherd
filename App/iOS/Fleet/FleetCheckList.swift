@@ -27,7 +27,7 @@ struct FleetCheckList: View {
             }
             ForEach(check.groups) { group in
                 SettingsCaption(group.name)
-                SettingsCard {
+                SHListCard {
                     ForEach(group.rows) { row in
                         FleetCheckRowView(row: row, columns: check.columns, offers: row.id == "build" && updates != nil ? check.updateOffers : [], updates: updates).equatable()
                     }
@@ -103,7 +103,7 @@ private struct FleetUpdateRow: View {
                     Text(running.note).font(.sh(.caption, weight: .regular)).foregroundStyle(sh.textSecondary)
                     if running.cancellable {
                         Button("Cancel") { updates.cancel(offer.mac) }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                             .accessibilityLabel("Cancel updating \(offer.macName)")
                     }
                 }
@@ -115,7 +115,7 @@ private struct FleetUpdateRow: View {
                 if offer.canStart {
                     Text(offer.headline).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textSecondary)
                     Button(offer.buttonTitle) { updates.start(offer.mac, .idle) }
-                        .buttonStyle(.settingsPrimary)
+                        .buttonStyle(.shTouchPrimary)
                 }
                 Text(offer.note).font(.sh(.caption, weight: .regular)).foregroundStyle(sh.textTertiary)
                 if offer.canStart, let now = offer.nowTitle {

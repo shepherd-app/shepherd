@@ -198,6 +198,21 @@ struct FleetTests {
         #expect(item.question == "Q")
     }
 
+    /// Adding a hook is agreed to in its thread, where the whole command shows: elsewhere it is a readable question to open.
+    @Test(arguments: [
+        (#"{"name":"Format","event":"PostToolUse","command":"npx prettier --write","scopes":{"mac":"/h/hooks.json"}}"#, "Add the hook “Format”?"),
+        ("{", "A hook is waiting on you"),
+    ])
+    func aHooksConsentIsAnsweredInItsThread(card: String, question: String) throws {
+        let dialog = NativeThreadDialog(id: "d", kind: .select, title: NativeHookProposal.marker + "\n" + card,
+                                        options: [NativeHookProposal.addToMac, NativeHookProposal.notNow])
+        let model = FleetModel(hosts: [Self.host(Self.studio, "Studio", agents: [Self.agent("dock", .blocked)])],
+                               digests: [Self.ref("dock"): Self.digest(Self.snapshot(running: true, dialogs: [dialog]))])
+        let item = try #require(model.needsYou.first)
+        #expect(item.reply == .open && item.question == question)
+        #expect(item.message?.contains("npx prettier --write") ?? (card == "{"))
+    }
+
     /// Home never reads an idle thread's snapshot (that would start its pi on the host, L23): its
     /// row moves and sorts by the host's own `lastActiveAt`, and a blocked one asks what the host's
     /// live state says it is waiting on.

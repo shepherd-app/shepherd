@@ -132,6 +132,7 @@ struct ThreadModelPicker: View {
 
     private func adopt(_ source: ModelListing) {
         failure = nil
+        if conversation?.lead == nil { state.adoptModels(source) }
         let (listing, next) = ProjectConversationModel.picker(source, lead: conversation?.lead)
         self.listing = listing
         if next != models { models = next }

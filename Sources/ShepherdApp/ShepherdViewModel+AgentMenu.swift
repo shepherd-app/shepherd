@@ -78,9 +78,15 @@ extension ShepherdViewModel {
         Task {
             do {
                 let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
-                let kestrel = source.agent.engine == .kestrel
+                let engine = source.agent.engine
                 let forked = try await Task.detached(priority: .userInitiated) {
-                    if kestrel {
+                    if engine == .claude {
+                        guard let child = try ClaudeHarness().fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root) else {
+                            throw PiSessionFile.ForkFailure(message: "This agent has nothing to fork yet.")
+                        }
+                        return child
+                    }
+                    if engine == .kestrel {
                         guard let forked = try KestrelSessionFile.fork(engine: .app, sessionID: sessionID, cwd: cwd) else {
                             throw PiSessionFile.ForkFailure(message: "This agent has nothing to fork yet.")
                         }
@@ -168,9 +174,12 @@ extension ShepherdViewModel {
         guard let source = sessionSource(id) else { return }
         Task {
             let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
-            let kestrel = source.agent.engine == .kestrel
+            let engine = source.agent.engine
             let text = await Task.detached(priority: .userInitiated) {
-                kestrel ? KestrelSessionFile.transcriptText(sessionID: sessionID, cwd: cwd, home: KestrelEngine.appHome)
+                if engine == .claude {
+                    return KestrelSessionFile.transcriptText(file: ClaudeHarness().transcript(sessionID: sessionID, cwd: cwd))
+                }
+                return engine == .kestrel ? KestrelSessionFile.transcriptText(sessionID: sessionID, cwd: cwd, home: KestrelEngine.appHome)
                     : PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root).flatMap(PiSessionFile.transcript(file:))
             }.value
             guard let text else {

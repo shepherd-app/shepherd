@@ -32,7 +32,7 @@ struct LoopGoalCard: View {
                     .accessibilityLabel("Loop name")
                 Text("Name").font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).accessibilityHidden(true)
             }
-            SettingsSegments("Kind", selection: $loop.kind, options: [(.run, "Run"), (.goal, "Goal")])
+            SHTouchSegments("Kind", selection: $loop.kind, options: [(.run, "Run"), (.goal, "Goal")])
                 .disabled(savedGoal)
                 .listRowInsets(EdgeInsets(top: SH.Space.s, leading: SH.Space.l, bottom: SH.Space.s, trailing: SH.Space.l))
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
@@ -755,7 +755,7 @@ struct LoopSourcesBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
             SettingsCaption("Sources", tone: .loud) { EmptyView() }
-            SettingsCard {
+            SHListCard {
                 ForEach(Array(sources.enumerated()), id: \.offset) { _, status in
                     let words = LoopWords.sourceStatus(status)
                     VStack(alignment: .leading, spacing: SH.Space.xxs) {

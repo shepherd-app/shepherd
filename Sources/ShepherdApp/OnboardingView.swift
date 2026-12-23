@@ -105,7 +105,8 @@ struct OnboardingView: View {
                 case .harnesses:
                     if let manager = vm.settings.harnessManager { harnesses(manager) }
                 case .signIn:
-                    if model.signInHarness == "muse" { harnessSignIn(.muse) }
+                    if model.signInHarness == "claude" { harnessSignIn(.claude) }
+                    else if model.signInHarness == "muse" { harnessSignIn(.muse) }
                     else if model.signInHarness == "kestrel" { harnessSignIn(.kestrel) }
                     else { signIn }
                 case .space: space
@@ -304,7 +305,7 @@ struct OnboardingView: View {
 
     private func harnesses(_ manager: HarnessManager) -> some View {
         let lead = manager.managesPi ? "Install one or more on this Mac. You can change this later in Settings."
-            : "Pi and Kestrel are built in. You can also install Muse Code from Meta."
+            : "Pi and Kestrel are built in. You can also install Muse Code from Meta or Claude Code from Anthropic."
         return VStack(spacing: 0) {
             heading("Choose your harnesses", Text(lead), balance: lead)
             ScrollView {
@@ -358,14 +359,14 @@ struct OnboardingView: View {
     }
 
     private func harnessSignIn(_ engine: AgentEngine) -> some View {
-        let page: ClientHostConfig.Page = engine == .muse ? .muse : .kestrel
+        let page = ClientHostConfig.Page.accounts(for: engine)
         return VStack(spacing: 0) {
             heading("Sign in to \(HarnessModelPicker.name(of: engine))", Text("You can also sign in later in Settings."))
             if let local = vm.localHost, let client = local.settingsClient {
                 let host = SettingsHost(id: local.id, name: "This Mac", client: client, capabilities: local.capabilities)
                 let config = vm.harnessAccountConfig
                 VStack(spacing: SH.Space.xs) {
-                    if let rows = engine == .muse ? config.muse[host.id] : config.kestrel[host.id] {
+                    if let rows = config.accounts(on: host, page: page) {
                         ForEach(rows.filter { $0.badge == "Subscription" }) { row in
                             OnboardingRow(title: row.name, detail: row.detail) {
                                 OnboardingIcon(symbol: "person.badge.key", on: row.isSignedIn)
