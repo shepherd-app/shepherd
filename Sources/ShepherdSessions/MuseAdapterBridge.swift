@@ -311,6 +311,9 @@ final class MuseBridge {
         case "get_available_thinking_levels": try respond(frame, ["levels": Self.levels])
         case "prompt": try prompt(frame)
         case "abort", "abort_retry":
+            // A report held for a turn of its own must not restart what was stopped; its words go with the next prompt.
+            for report in held where report["type"] as? String == "custom_message" { try respond(report) }
+            held.removeAll { $0["type"] as? String == "custom_message" }
             try relay.cancelAll(answerPeer: true)
             // Stopped while the run waited to end: it ends as stopped, and a late answer to the first gate counts for nothing.
             if let waiting = settling, turn == nil {
@@ -325,7 +328,11 @@ final class MuseBridge {
             var fields: MuseFrame = [:]
             fields["turnId"] = turn
             try command("turn/interrupt", fields) { try $0.respond(frame, error: $2) }
-        case "clear_queue": try clearQueue(frame, remaining: queued, reclaimed: [])
+        case "clear_queue":
+            // Taken now: a gate answered while Muse Code unqueues must not send one of them.
+            let waited = held
+            held.removeAll()
+            try clearQueue(frame, remaining: queued, reclaimed: [], held: waited)
         case "set_session_name":
             guard capabilities.contains("sessionRename"), let name = frame["name"] as? String else {
                 return try respond(frame, error: "Muse Code cannot rename this session.")
@@ -361,9 +368,13 @@ final class MuseBridge {
 
     // Shepherd holds ordinary follow-ups. An MSP submit can still race a turn the server
     // started independently; reclaim only turns the server acknowledges as unqueued.
-    private func clearQueue(_ frame: MuseFrame, remaining: [(turn: String, command: String, text: String)], reclaimed: [String]) throws {
+    private func clearQueue(_ frame: MuseFrame, remaining: [(turn: String, command: String, text: String)], reclaimed: [String],
+                            held: [MuseFrame]) throws {
         guard let head = remaining.first else {
-            return try respond(frame, ["steering": [String](), "followUp": reclaimed])
+            let back = AdapterGates.reclaimed(held)
+            try respond(frame, ["steering": back.steering, "followUp": reclaimed + back.followUp])
+            for message in held { try respond(message) }
+            return
         }
         try command("turn/unqueue", ["turnId": head.turn]) { bridge, _, error in
             var reclaimed = reclaimed
@@ -373,7 +384,7 @@ final class MuseBridge {
                 bridge.sentInstructions.removeAll()
                 reclaimed.append(head.text)
             }
-            try bridge.clearQueue(frame, remaining: Array(remaining.dropFirst()), reclaimed: reclaimed)
+            try bridge.clearQueue(frame, remaining: Array(remaining.dropFirst()), reclaimed: reclaimed, held: held)
         }
     }
 

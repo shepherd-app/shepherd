@@ -609,6 +609,22 @@ struct MuseAdapterTests {
         #expect(gated.starts.count == 1 && gated.ends == [1, 1, 1])
     }
 
+    @Test func stopTakesBackASteerHeldBehindTheSettleGate() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", "completed")
+        try gated.bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer"])
+        try gated.bridge.receiveHost(["type": "custom_message", "id": "r", "content": "report", "triggerTurn": true])
+        gated.fixture.host.removeAll { $0["type"] as? String == "response" }
+        try gated.bridge.receiveHost(["type": "clear_queue", "id": "c"])
+        let replies = gated.events("response")
+        #expect(replies.compactMap { $0["id"] as? String } == ["c", "s", "r"])
+        #expect((replies.first?["data"] as? MuseFrame)?["steering"] as? [String] == ["and this"])
+        try gated.bridge.receiveHost(["type": "abort", "id": "stop"])
+        try gated.decide("settle_gate", ["continue": false, "messages": [MuseFrame]()])
+        #expect(gated.starts.count == 1 && gated.events("input_gate_request").count == 1)
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let gated = try Gated()
         try gated.bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

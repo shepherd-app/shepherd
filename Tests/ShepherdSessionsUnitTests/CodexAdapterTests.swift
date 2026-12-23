@@ -975,6 +975,21 @@ struct CodexAdapterTests {
         #expect(ends(fixture) == [1, 1, 1])
     }
 
+    @Test func stopTakesBackASteerHeldBehindTheSettleGate() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.complete(bridge, turn: "t1")
+        try fixture.send(bridge, "and this", id: "s", behavior: "steer")
+        #expect(!fixture.answered("s"))
+        #expect(try fixture.clear(bridge).steering == ["and this"])
+        #expect(fixture.response("s")?["success"] as? Bool == true)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [CodexFrame]()])
+        #expect(fixture.requests("turn/start").count == 1 && fixture.events("input_gate_request").count == 1)
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let (fixture, bridge) = try gated()
         try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

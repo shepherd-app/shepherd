@@ -454,9 +454,11 @@ final class AntigravityBridge {
             try respond(frame, ["levels": AntigravityOption.find("thought_level", in: configOptions)?.levels ?? []])
         case "abort", "abort_retry": try abort(frame)
         case "clear_queue":
-            let typed = held.filter { $0["type"] as? String == "prompt" }.map { $0["message"] as? String ?? "" }
+            let typed = held.filter { $0["type"] as? String == "prompt" }
             held.removeAll { $0["type"] as? String == "prompt" }
-            try respond(frame, ["steering": [String](), "followUp": typed])
+            let back = AdapterGates.reclaimed(typed)
+            try respond(frame, ["steering": back.steering, "followUp": back.followUp])
+            for message in typed { try respond(message) }
         case "set_session_name": try respond(frame)
         case "set_model": try setModel(frame)
         case "set_thinking_level":
@@ -534,7 +536,7 @@ final class AntigravityBridge {
     }
 
     private func prompt(_ frame: AntigravityFrame) throws {
-        // Refused before it can be held: a held message is already answered, so nothing could say it was dropped.
+        // Refused before it can be held, where nothing would check it again.
         if frame["type"] as? String == "prompt" {
             let images = frame["images"] as? [AntigravityFrame] ?? []
             guard images.isEmpty || readsImages else { return try respond(frame, error: "This Antigravity can't read pictures.") }
@@ -551,9 +553,19 @@ final class AntigravityBridge {
         // A run waiting on a gate takes nothing; a running one takes a steer alone.
         if gatedInput != nil || settling != nil || running && (stopDeadline != nil || !steering) {
             held.append(frame)
-            return try respond(frame)
+            // A report's command is answered at once. The person's message is answered only once agy has it, so until
+            // then the host keeps its own record and a Stop can take it back.
+            if Self.answeredWhenHeld(frame) { try respond(frame) }
+            return
         }
         try submit(frame, answered: false)
+    }
+
+    private static func answeredWhenHeld(_ frame: AntigravityFrame) -> Bool { frame["type"] as? String == "custom_message" }
+
+    private func submitHeld() throws {
+        let frame = held.removeFirst()
+        try submit(frame, answered: Self.answeredWhenHeld(frame))
     }
 
     /// Holds the person's own message for the input gate before agy is sent it. A steer into a running turn isn't held.
@@ -570,7 +582,7 @@ final class AntigravityBridge {
                 try say(rows)
                 try host(["type": "agent_end"])
                 if !answered { try respond(frame) }
-                while !running, gatedInput == nil, !held.isEmpty { try submit(held.removeFirst(), answered: true) }
+                while !running, gatedInput == nil, !held.isEmpty { try submitHeld() }
                 if !running, gatedInput == nil { try host(["type": "agent_settled"]) }
                 return
             }
@@ -587,7 +599,7 @@ final class AntigravityBridge {
     private func flushSteers() throws {
         let steers = held.filter { $0["streamingBehavior"] as? String == "steer" }
         held.removeAll { $0["streamingBehavior"] as? String == "steer" }
-        for frame in steers { try send(frame, answered: true) }
+        for frame in steers { try send(frame, answered: Self.answeredWhenHeld(frame)) }
     }
 
     /// The host's rows, in the thread.
@@ -612,7 +624,7 @@ final class AntigravityBridge {
         }
     }
 
-    /// Writes one prompt. A held one was `answered` when it was taken.
+    /// Writes one prompt. A held report was `answered` when it was taken.
     private func send(_ frame: AntigravityFrame, answered: Bool) throws {
         let custom = frame["type"] as? String == "custom_message"
         let continuation = frame[Self.carried] != nil
@@ -771,7 +783,7 @@ final class AntigravityBridge {
         if settles { try host(["type": "agent_settled"]) }
         for frame in stopped { try respond(frame) }
         guard failing == nil, !settles else { return }
-        while !running, gatedInput == nil, !held.isEmpty { try submit(held.removeFirst(), answered: true) }
+        while !running, gatedInput == nil, !held.isEmpty { try submitHeld() }
         // A held report another prompt had already carried starts no turn.
         if !running, gatedInput == nil { try host(["type": "agent_settled"]) }
     }

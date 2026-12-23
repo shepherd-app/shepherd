@@ -14,6 +14,16 @@ struct AdapterGates {
         self.timeout = timeout
     }
 
+    /// What `clear_queue` gives back of the person's messages held behind a gate, by how each was sent. The host matches a
+    /// steer to its own record, pictures and all, so each is answered only after that reply.
+    static func reclaimed(_ messages: [Frame]) -> (steering: [String], followUp: [String]) {
+        let typed = messages.filter { $0["type"] as? String == "prompt" }
+        func words(steers: Bool) -> [String] {
+            typed.filter { ($0["streamingBehavior"] as? String == "steer") == steers }.compactMap { $0["message"] as? String }
+        }
+        return (words(steers: true), words(steers: false))
+    }
+
     var isEmpty: Bool { held.isEmpty }
     /// When the oldest gate runs out of time, for an owner with a loop of its own.
     var deadline: Date? { held.values.map(\.expires).min() }

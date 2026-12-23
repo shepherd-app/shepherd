@@ -536,7 +536,11 @@ struct AntigravityAdapterTests {
         try fixture.prompt(bridge, "one")
         try fixture.prompt(bridge, "later")
         try bridge.receiveHost(["type": "clear_queue", "id": "clear"])
-        #expect((fixture.events("response").last?["data"] as? AntigravityFrame)?["followUp"] as? [String] == ["later"])
+        let replies = fixture.events("response").suffix(2)
+        #expect(replies.first?["id"] as? String == "clear")
+        #expect((replies.first?["data"] as? AntigravityFrame)?["followUp"] as? [String] == ["later"])
+        // The message it held is answered only after that, so the host still had its record.
+        #expect(replies.last?["command"] as? String == "prompt" && replies.last?["success"] as? Bool == true)
         try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
         #expect(fixture.prompts == [["one"]])
     }
@@ -715,6 +719,28 @@ struct AntigravityAdapterTests {
         #expect(ends(fixture) == [1, 0, 0])
         try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [AntigravityFrame]()])
         #expect(fixture.prompts.count == 1 && ends(fixture) == [1, 1, 1])
+    }
+
+    @Test(arguments: [true, false])
+    func stopTakesBackASteerAGateHolds(_ inputGate: Bool) throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        try bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer",
+                                "images": [["type": "image", "mimeType": "image/png", "data": "AA=="]]])
+        // Unanswered, so the host keeps its record of it, picture and all.
+        #expect(!fixture.events("response").contains { $0["id"] as? String == "s" })
+        if inputGate {
+            // The run ended and the steer waits on the input gate: the host stops it and takes it back itself.
+            try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [AntigravityFrame]()])
+            try decide(fixture, bridge, "input_gate", ["action": "handled", "messages": [AntigravityFrame]()])
+        } else {
+            try bridge.receiveHost(["type": "clear_queue", "id": "c"])
+            let reply = fixture.events("response").first { $0["id"] as? String == "c" }
+            #expect((reply?["data"] as? AntigravityFrame)?["steering"] as? [String] == ["and this"])
+        }
+        #expect(fixture.events("response").contains { $0["id"] as? String == "s" && $0["success"] as? Bool == true })
+        #expect(fixture.prompts.count == 1)
     }
 
     @Test func theHostsCommandsAreListedWithTheSkills() throws {

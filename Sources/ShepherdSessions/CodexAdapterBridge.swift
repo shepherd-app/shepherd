@@ -924,9 +924,8 @@ final class CodexBridge {
         let frames = held, unread = returned
         held.removeAll()
         returned.removeAll()
-        let messages = frames.filter { $0["type"] as? String == "prompt" }
-        try respond(frame, ["steering": unread + messages.filter(Self.steers).compactMap { $0["message"] as? String },
-                            "followUp": messages.filter { !Self.steers($0) }.compactMap { $0["message"] as? String }])
+        let back = AdapterGates.reclaimed(frames)
+        try respond(frame, ["steering": unread + back.steering, "followUp": back.followUp])
         try sayQueue()
         for frame in frames { try respond(frame) }
     }
