@@ -717,15 +717,7 @@ extension SessionServer {
         return try await Task.detached(priority: .userInitiated) { () throws -> URL? in
             func carryGoal() throws {
                 guard givesGoal, takesGoal else { return }
-                let stored = from != .pi ? KestrelGoal.read(goalFile)
-                    : PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                        .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.goal(piSession:))
-                let goal = HarnessHistory.carried(stored)
-                if target == .pi {
-                    try HarnessHistory.appendGoal(goal, sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                } else if goal != nil || FileManager.default.fileExists(atPath: goalFile.path) {
-                    try KestrelGoal.write(goal, to: goalFile)
-                }
+                try SessionServer.carryGoal(from: from, to: target, file: goalFile, sessionID: sessionID, cwd: cwd, sessionsRoot: root)
             }
             if target == .pi {
                 if let source {
@@ -747,6 +739,28 @@ extension SessionServer {
                 try HarnessHistory.writeSeed(note.map { HarnessHistory.withNote(seed, text: $0) } ?? seed, directory: seeds, sessionID: sessionID)
             }
         }.value
+    }
+
+    /// Moves the goal, or that there is none, from the store of the engine a thread leaves to the one it takes.
+    nonisolated static func carryGoal(from: AgentEngine, to target: AgentEngine, file goalFile: URL,
+                                      sessionID: String, cwd: String, sessionsRoot root: URL) throws {
+        let stored: NativeGoal?
+        if from == .pi {
+            stored = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+                .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.goal(piSession:))
+        } else {
+            let record = KestrelGoal.record(goalFile)
+            // pi keeps its own goal: with nothing on file, the harness left had nothing to say of one.
+            if record == nil, target == .pi { return }
+            if record?.isLeftBehind(on: from.rawValue) == true { return }
+            stored = KestrelGoal.read(goalFile)
+        }
+        let goal = HarnessHistory.carried(stored)
+        if target == .pi {
+            try HarnessHistory.appendGoal(goal, sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+        } else if goal != nil || FileManager.default.fileExists(atPath: goalFile.path) {
+            try KestrelGoal.write(goal, engine: target.rawValue, to: goalFile)
+        }
     }
 
     /// Main actor: another harness's conversation for a thread starting on one with none of its own: pi's, when pi had

@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -134,7 +135,7 @@ final class KestrelGoal {
         var kept = goal
         kept?.runningSince = nil
         do {
-            try Self.write(kept, to: file)
+            try Self.write(kept, engine: features.harness, to: file)
         } catch {
             ShepherdLog.warning("kestrel goal for \(features.agentID) not saved: \(error)")
         }
@@ -144,6 +145,14 @@ final class KestrelGoal {
     struct Record: Codable {
         var version = 1
         var goal: NativeGoal?
+        /// The harness it was written for; nil from a build that didn't say.
+        var engine: String?
+
+        /// Builds that gave adapters no goals left the goal of a thread they moved to one in place, so an adapter
+        /// takes only its own. The file stays: the harness that wrote it still finds it.
+        func isLeftBehind(on harness: String) -> Bool {
+            [.muse, .codex, .antigravity].contains(AgentEngine(rawValue: harness)) && engine != harness
+        }
     }
 
     // The store, which a move to another harness reads and writes too (`SessionServer+HarnessSwitch`).
@@ -161,10 +170,10 @@ final class KestrelGoal {
         return goal
     }
 
-    static func write(_ goal: NativeGoal?, to file: URL) throws {
+    static func write(_ goal: NativeGoal?, engine: String? = nil, to file: URL) throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(Record(goal: goal)).write(to: file, options: .atomic)
+        try JSONEncoder().encode(Record(goal: goal, engine: engine)).write(to: file, options: .atomic)
     }
 
     private func transition(_ state: NativeGoalState, reason: String? = nil, summary: String? = nil, deadline kept: Double? = nil) {
@@ -416,7 +425,8 @@ final class KestrelGoal {
     func restore() {
         stopClock(); cancelRest(); pendingKickoff = false
         goal = nil; yielding = false; workOwner = nil; assistantTokens = 0; idleRuns = 0; questions.removeAll()
-        let record = Self.record(file)
+        var record = Self.record(file)
+        if record?.isLeftBehind(on: features.harness) == true { record = nil }
         // A restart pauses a goal and a clear forgets it: the conversation may still hold what was said of one.
         if let record, record.goal?.state != .ready { features.goalWasSaid() }
         if var saved = record?.goal, saved.isValid {
