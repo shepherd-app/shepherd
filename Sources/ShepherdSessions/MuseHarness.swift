@@ -56,6 +56,10 @@ struct MuseHarness: AgentHarness {
     var binary: URL? { runtime?.appendingPathComponent("Helpers/muse") }
     /// The adapter has no restart recovery.
     var continuesInterruptedTurns: Bool { false }
+    var takesHistoryAsText: Bool { true }
+    func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
+        HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).msp.json"))
+    }
     var keepsGoals: Bool { false }
 
     struct Problem: LocalizedError, CustomStringConvertible {

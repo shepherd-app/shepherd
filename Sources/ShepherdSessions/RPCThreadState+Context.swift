@@ -103,7 +103,9 @@ extension RPCThreadState {
 
     /// pi's `compact`, with what to keep. pi stops a run to compact, so the host takes it only
     /// while pi is idle; the answer is the dispatch (pi reports the compaction as events).
-    func compact(instructions: String?, operationID: UUID, completion: @escaping (NativeThreadResult) -> Void) {
+    /// `finished` hears how it ended: nil when it compacted, else why not.
+    func compact(instructions: String?, operationID: UUID, finished: ((String?) -> Void)? = nil,
+                 completion: @escaping (NativeThreadResult) -> Void) {
         let text = instructions?.trimmingCharacters(in: .whitespacesAndNewlines)
         if usesClaudeContext {
             completion(.failure(code: "unsupported", message: "Claude Code manages compaction automatically."))
@@ -137,6 +139,10 @@ extension RPCThreadState {
             }
             self.refreshMessages()
             self.refreshStats()
+            switch result {
+            case .success(let response): finished?(response.success ? nil : response.error ?? "The harness refused.")
+            case .failure: finished?("The harness didn’t answer.")
+            }
         }
         completion(.accepted(operationID: operationID))
     }
