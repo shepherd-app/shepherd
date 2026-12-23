@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdSessions
@@ -97,5 +98,38 @@ struct HarnessOfferTests {
         harness.listed = nil
         now += 61
         #expect(ids() == ["acme/large"], "a good list is not replaced by stand-ins")
+    }
+
+    /// A picker never waits for a list the host already has: past its minute the old one is given and the harness asked again.
+    @Test func aPickersReadGivesTheLastListAndSaysWhenANewOneDiffers() async {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/harness-offer")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let harness = Flaky()
+        var now = Date(timeIntervalSince1970: 0)
+        func ids() -> [String] { offer.offer(of: harness, refreshing: true, clock: { [now] in now }).listing.models }
+
+        harness.listed = ModelListing(models: ["acme/large"], defaultModel: "acme/large")
+        #expect(ids() == ["acme/large"], "the first read has nothing to give, so it asks")
+        harness.listed = ModelListing(models: ["acme/small"], defaultModel: "acme/small")
+        now += 61
+        await withCheckedContinuation { told in
+            offer.modelsChanged = { told.resume() }
+            #expect(ids() == ["acme/large"], "the old list, at once")
+        }
+        #expect(ids() == ["acme/small"] && harness.asks == 2)
+
+        // Whoever asks and finds a change says so: a thread's start waits for a current list, and the pickers hold the old one.
+        harness.listed = ModelListing(models: ["acme/huge"], defaultModel: "acme/huge")
+        now += 61
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        offer.modelsChanged = { told.withLock { $0 += 1 } }
+        let current = offer.models(of: harness, clock: { [now] in now }).models
+        #expect(current == ["acme/huge"])
+        let notices = told.withLock { $0 }
+        #expect(notices == 1)
+
+        offer.invalidate(.kestrel)
+        harness.listed = nil
+        #expect(ids() == [], "an account change still drops the old list")
     }
 }

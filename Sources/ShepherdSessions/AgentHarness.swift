@@ -266,6 +266,18 @@ final class HarnessOffer: @unchecked Sendable {
     /// What the last listing sent to a picker called its models (`ModelListing.names`).
     private var names: [String: String] = [:]
     private var cache: [AgentEngine: (runtime: URL?, until: Date, listing: ModelListing, failed: Bool)] = [:]
+    /// Counts each harness's own invalidations, so an answer asked for before one isn't kept.
+    private var versions: [AgentEngine: Int] = [:]
+    /// One ask of a harness at a time: whoever waited reads its answer instead of starting another process.
+    private var asking: [AgentEngine: NSLock] = [:]
+    private var refreshing: Set<AgentEngine> = []
+    private var toldOfModels: (@Sendable () -> Void)?
+
+    /// Runs when asking a harness again found its models had changed, whoever asked: what clients hold is then old.
+    var modelsChanged: (@Sendable () -> Void)? {
+        get { lock.withLock { toldOfModels } }
+        set { lock.withLock { toldOfModels = newValue } }
+    }
 
     private var codexFound: CodexDiscovery
     private var toldOfCodex: (@Sendable () -> Void)?
@@ -356,6 +368,7 @@ final class HarnessOffer: @unchecked Sendable {
     func invalidate(_ id: AgentEngine) {
         lock.withLock {
             generation += 1
+            versions[id, default: 0] += 1
             cache[id] = nil
         }
     }
@@ -368,7 +381,7 @@ final class HarnessOffer: @unchecked Sendable {
         }
     }
 
-    func models(of harness: any AgentHarness, clock: () -> Date = { Date() }) -> ModelListing { offer(of: harness, clock: clock).listing }
+    func models(of harness: any AgentHarness, clock: @escaping () -> Date = { Date() }) -> ModelListing { offer(of: harness, clock: clock).listing }
 
     func remember(names: [String: String]?) { lock.withLock { self.names = names ?? [:] } }
 
@@ -379,12 +392,32 @@ final class HarnessOffer: @unchecked Sendable {
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider. An ask that
     /// fails leaves the list this runtime gave last, and is tried again sooner. `failed`: there is no list to give
     /// because the ask failed (`AgentHarness.listingFailed`).
-    func offer(of harness: any AgentHarness, clock: () -> Date = { Date() }) -> (listing: ModelListing, failed: Bool) {
+    ///
+    /// `refreshing`: a picker's read, which never waits for a list it already has. One past its minute is given as it is and
+    /// asked for again in the background; `modelsChanged` says when that found something else. Whoever decides on the answer
+    /// once (a loop's run, a thread's start) waits for a current one instead.
+    func offer(of harness: any AgentHarness, refreshing inBackground: Bool = false,
+               clock: @escaping () -> Date = { Date() }) -> (listing: ModelListing, failed: Bool) {
         // An install can precede its notification. Never ask a missing executable or reuse a different version's reply.
         let store = runtimeStore(for: harness.id)
         let runtime = store?.active(harness.id.rawValue)
         if store != nil, runtime == nil { return (ModelListing(models: [], defaultModel: nil), false) }
-        let (cached, request) = lock.withLock { (cache[harness.id], generation) }
+        let kept = lock.withLock { cache[harness.id] }
+        if let kept, kept.runtime == runtime {
+            if clock() < kept.until { return (kept.listing, kept.failed) }
+            if inBackground {
+                refresh(harness, clock: clock)
+                return (kept.listing, kept.failed)
+            }
+        }
+        let turn = lock.withLock { () -> NSLock in
+            let turn = asking[harness.id] ?? NSLock()
+            asking[harness.id] = turn
+            return turn
+        }
+        turn.lock()
+        defer { turn.unlock() }
+        let (cached, request) = lock.withLock { (cache[harness.id], versions[harness.id, default: 0]) }
         if let cached, cached.runtime == runtime, clock() < cached.until { return (cached.listing, cached.failed) }
         let listing: ModelListing, lifetime: TimeInterval, failed: Bool
         do {
@@ -402,8 +435,25 @@ final class HarnessOffer: @unchecked Sendable {
         }
         // Counted from the answer: a failure can take longer to arrive than it is kept.
         let until = clock().addingTimeInterval(lifetime)
-        lock.withLock { if generation == request { cache[harness.id] = (runtime, until, listing, failed) } }
+        let changed = lock.withLock { () -> Bool in
+            guard versions[harness.id, default: 0] == request else { return false }
+            let last = cache[harness.id]
+            cache[harness.id] = (runtime, until, listing, failed)
+            guard let last, last.listing != listing || last.failed != failed else { return false }
+            generation += 1
+            return true
+        }
+        if changed { modelsChanged?() }
         return (listing, failed)
+    }
+
+    private func refresh(_ harness: any AgentHarness, clock: @escaping () -> Date) {
+        guard lock.withLock({ refreshing.insert(harness.id).inserted }) else { return }
+        nonisolated(unsafe) let clock = clock
+        DispatchQueue.global(qos: .utility).async { [self] in
+            _ = offer(of: harness, clock: clock)
+            _ = lock.withLock { refreshing.remove(harness.id) }
+        }
     }
 }
 

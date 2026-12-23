@@ -26,7 +26,7 @@ struct AntigravitySettings: View {
         let supported = target.map { config.canRead($0) && config.canEdit($0) && $0.supports(.harnessAccounts) }
         // Another Mac's switch is its own; this page reads only its account.
         let row = remote ? nil : vm.settings.harnessRows.first { $0.id == "antigravity" }
-        let account = target.flatMap { config.antigravity[$0.id]?.first }
+        let account = target.flatMap { config.accounts(on: $0, page: .antigravity)?.first }
         let blocked: String? = target?.isConnected != true ? "Waiting for Shepherd’s background service…"
             : supported != true ? "Restart Shepherd’s background service to check Antigravity." : nil
         let manager = remote ? nil : vm.settings.harnessManager.flatMap { $0.manages("antigravity") ? $0 : nil }

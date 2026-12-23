@@ -308,7 +308,7 @@ struct ProfileModelRow: View {
             }), resetTitle: resetTitle, listing: models, forHelpers: true)
         }
         .task(id: host?.modelCatalogID) {
-            models = ModelListing(models: [], defaultModel: nil)
+            models = host.flatMap { ComposerStates.shared.known[$0.id] } ?? ModelListing(models: [], defaultModel: nil)
             guard let host, let listing = await ComposerStates.shared.listing(for: host), !Task.isCancelled else { return }
             models = listing
         }
@@ -422,7 +422,7 @@ struct ProviderSections: View {
     var body: some View {
         let config = store.hostConfig
         HostConfigBody(store: store, configPage: .providers, explanation: nil) { host in
-            if let providers = config.providers[host.id] {
+            if let providers = config.accounts(on: host, page: .providers) {
                 let editable = config.canEdit(host)
                 HostSignInPanel(config: config, host: host, page: .providers,
                                 codePrompt: "After signing in, paste the code (or the whole address) the page shows.")
@@ -513,6 +513,8 @@ struct ProviderSections: View {
                 if !editable {
                     SettingsFootnote(HostInventoryPresentation.providersGuidance(host: host.name))
                 }
+            } else {
+                SettingsFootnote("Reading the sign-ins on \(host.name)…").shOnLongWait()
             }
         }
     }

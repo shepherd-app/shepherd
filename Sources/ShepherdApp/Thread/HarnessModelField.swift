@@ -39,7 +39,7 @@ struct HarnessModelField: View {
 
     var body: some View {
         Button {
-            picker.open(nil, recent: RecentModels.load().map(\.id), current: catalogID)
+            picker.open(context?.known(owner).map(catalog), recent: RecentModels.load().map(\.id), current: catalogID)
             presented = true
         } label: {
             SHPopupLabel(label, mono: !selection.isEmpty).frame(minWidth: minWidth)
@@ -64,6 +64,10 @@ struct HarnessModelField: View {
             })
             .frame(width: SHHarnessPickerMetrics.width)
             .task(id: owner) { await loadModels() }
+            // The first answer can be the host's last one, with the harnesses' new one behind it.
+            .onChange(of: context?.known(owner)) { _, known in
+                if let known { picker.update(catalog(known), current: catalogID) }
+            }
         }
     }
 
@@ -72,10 +76,12 @@ struct HarnessModelField: View {
         if let owner { listing = await context?.remoteListing(owner) }
         else { listing = await context?.listing() }
         guard !Task.isCancelled else { return }
-        let models = Self.catalog(listing ?? ModelListing(models: [], defaultModel: nil),
-                                  imagesOnly: imagesOnly, piOnly: piOnly, job: job, offersAntigravity: !forHelpers,
-                                  enabled: owner == nil ? context?.harnesses : nil)
-        picker.update(models, current: catalogID)
+        picker.update(catalog(listing ?? context?.known(owner) ?? ModelListing(models: [], defaultModel: nil)), current: catalogID)
+    }
+
+    private func catalog(_ listing: ModelListing) -> HarnessModelPicker {
+        Self.catalog(listing, imagesOnly: imagesOnly, piOnly: piOnly, job: job, offersAntigravity: !forHelpers,
+                     enabled: owner == nil ? context?.harnesses : nil)
     }
 
     static func catalog(_ listing: ModelListing, imagesOnly: Bool, piOnly: Bool, job: HarnessJob? = nil, offersAntigravity: Bool = true,

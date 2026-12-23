@@ -29,6 +29,8 @@ struct ModelPickerContext: Equatable {
     /// This Mac's listing, with what New thread offers of each harness (`SessionServer.offeredModels`).
     var listing: () async -> ModelListing
     var remoteListing: (UUID) async -> ModelListing? = { _ in nil }
+    /// A host's listing as last read (nil: This Mac's), for a picker's first frame (`RemoteHostStore.knownModels`).
+    var known: (UUID?) -> ModelListing? = { _ in nil }
     /// `ShepherdViewModel.retryFailedModels`: the listing is read again after it.
     var retryFailed: (UUID?) async -> Void = { _ in }
 }
@@ -59,6 +61,7 @@ extension ShepherdViewModel {
         ModelPickerContext(harnesses: harnessesOn, openSettings: { [weak self] in self?.openHarnessSettings($0, hostID: $1) },
                            listing: { [weak self] in await self?.modelListing() ?? ModelListing(models: [], defaultModel: nil) },
                            remoteListing: { [weak self] host in try? await self?.remoteHosts.listModels(hostID: host) },
+                           known: { [weak self] in self?.remoteHosts.knownModels(hostID: $0) },
                            retryFailed: { [weak self] in await self?.retryFailedModels(hostID: $0) })
     }
 }
