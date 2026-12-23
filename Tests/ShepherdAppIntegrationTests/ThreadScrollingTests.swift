@@ -357,6 +357,42 @@ struct ThreadScrollingTests {
         #expect(thread.distanceFromBottom >= -1 && thread.distanceFromBottom < 2, "scrolled past the end: \(thread.distanceFromBottom)")
     }
 
+    @Test(arguments: [false, true])
+    func goalRestAndWakePreserveTheReadersPlace(detached: Bool) async throws {
+        let thread = ThreadHarness(messages: 2, running: true, paragraphs: 60)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        var next = thread.snapshot
+        next.goal = NativeGoal(id: UUID().uuidString, text: "Check the build", state: .working)
+        next.messages.append(NativeThreadMessage(entryID: "build", role: "toolResult", blocks: [],
+                                                 toolName: "bash", toolCallID: "check", status: "complete"))
+        next.messages.append(NativeThreadMessage(entryID: "wait", role: "assistant",
+                                                 blocks: [NativeThreadBlock(kind: .text, text: "Waiting for the build.")]))
+        next.revision += 1
+        await thread.publish(next)
+        try await thread.settle()
+        if detached {
+            thread.scrollUp(by: 800)
+            try await thread.settle()
+            #expect(thread.distanceFromBottom > 700)
+        }
+        let top = thread.scrollView.contentView.bounds.minY
+        for resting in [true, false] {
+            next.running = !resting
+            next.goal?.restingUntil = resting ? 2_000_000_000_000 : nil
+            next.revision += 1
+            await thread.publish(next)
+            try await eventuallyOnMain("the run state to settle") { thread.store.settledRunning == !resting }
+            try await thread.settle()
+            if detached {
+                #expect(abs(thread.scrollView.contentView.bounds.minY - top) < 2)
+            } else {
+                #expect(abs(thread.distanceFromBottom) < 2)
+                #expect(thread.trailingSpace <= AppLayout.turnSpacing * 2 + 13)
+            }
+        }
+    }
+
     @Test(.needsTextRecognition) func streamingGrowthKeepsThePinnedTailInViewWithoutThePill() async throws {
         let thread = ThreadHarness(messages: 2, running: true)
         defer { thread.close() }
@@ -775,6 +811,22 @@ struct ThreadScrollingTests {
         #expect(abs(after - before) < 2, "prepending moved the visible turn from \(before) to \(after)")
     }
 
+    @Test(arguments: [false, true])
+    func onlyAThreadTooShortToScrollAsksForHistoryAsItOpens(tall: Bool) async throws {
+        let thread = ThreadHarness(messages: tall ? 24 : 2, paragraphs: tall ? 4 : 1, olderCursor: "m0")
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        if !tall {
+            try await eventuallyOnMain("the short thread to ask for older messages") {
+                thread.window.layout()
+                return thread.olderReply != nil
+            }
+        }
+        try await thread.settle()
+
+        #expect(thread.olderRequests == (tall ? 0 : 1))
+    }
+
     @Test func scrollingTheTopWithNoPageLoadingMovesNoHistoryAnchor() async throws {
         let thread = ThreadHarness(messages: 24, paragraphs: 4)
         defer { thread.close() }
@@ -822,17 +874,7 @@ struct ThreadScrollingTests {
         let thread = ThreadHarness(messages: 50, paragraphs: 9)
         defer { thread.close() }
         try await thread.waitUntilReady()
-        func visibleMarker(in view: NSView) -> ThreadHistoryAnchor.Marker? {
-            if let marker = view as? ThreadHistoryAnchor.Marker,
-               let top = marker.viewportTop, top >= 0, top < thread.scrollView.contentView.bounds.height { return marker }
-            return view.subviews.lazy.compactMap(visibleMarker).first
-        }
-        for _ in 0..<26 {
-            if visibleMarker(in: thread.window.host) != nil { break }
-            thread.command(.previousTurn)
-            try await thread.settle()
-        }
-        let marker = try #require(visibleMarker(in: thread.window.host))
+        let marker = try await thread.reachTheFirstRow()
         let anchor = try #require(marker.anchor)
         let clip = thread.scrollView.contentView
         let before = clip.bounds.minY

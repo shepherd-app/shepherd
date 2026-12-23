@@ -255,6 +255,43 @@ struct MuseAdapterTests {
         #expect((messages.first?["content"] as? [MuseFrame])?.first?["text"] as? String == "hi!")
     }
 
+    @Test func hostInstructionsGoWithTheFirstPromptAndAgainOnlyWhenTheyChangeOrAreCompacted() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func instruct(_ text: String) throws {
+            try bridge.receiveHost(["type": "set_instructions", "id": "set", "section": "design", "text": text])
+            #expect(fixture.host.last?["success"] as? Bool == true)
+        }
+        func input(_ words: String) throws -> [String] {
+            try bridge.receiveHost(["type": "prompt", "message": words, "id": words])
+            let blocks = try #require(try fixture.params("turn/start")["input"] as? [MuseFrame])
+            return blocks.compactMap { $0["text"] as? String }
+        }
+        try instruct("Draw boards.")
+        #expect(try input("one") == ["[Shepherd instructions for this thread]\nDraw boards.", "one"])
+        try instruct("Draw boards.")
+        #expect(try input("two") == ["two"])
+        try instruct("Two boards now.")
+        #expect(try input("three") == ["[Shepherd instructions for this thread]\nTwo boards now.", "three"])
+        try bridge.event("item/completed", ["item": ["kind": "compaction", "itemId": "c", "trigger": "auto",
+            "status": "completed", "outcome": "compacted", "text": "Brief"] as MuseFrame])
+        #expect(try input("four") == ["[Shepherd instructions for this thread]\nTwo boards now.", "four"])
+    }
+
+    @Test func aRowForTheThreadAloneNeverReachesTheModel() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.event("turn/started", ["turnId": "t"])
+        try bridge.receiveHost(["type": "custom_message", "id": "row", "customType": "shepherd.hook",
+                                "content": "Hook ran: chime (Notification)", "display": true, "context": false])
+        #expect(fixture.host.contains { $0["type"] as? String == "message_end" })
+        #expect(!fixture.server.contains { $0["method"] as? String == "turn/steer" })
+        try bridge.event("turn/completed", ["turnId": "t", "terminal": "completed"])
+        try bridge.receiveHost(["type": "prompt", "message": "next", "id": "next"])
+        let input = try #require(try fixture.params("turn/start")["input"] as? [MuseFrame])
+        #expect(input.compactMap { $0["text"] as? String } == ["next"])
+    }
+
     @Test func approvalIsNotAReceipt() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()
@@ -303,6 +340,80 @@ struct MuseAdapterTests {
         #expect(resumed.history.handoff == nil)
         let page = try resumed.history.page([:])
         #expect((page["messages"] as? [MuseFrame])?.count == 2)
+    }
+
+    /// A thread moved to Muse, back before anything was sent, and to Muse again: Muse is still owed the first history.
+    @Test func anUnsentHandoffSurvivesTheNextOne() throws {
+        let fixture = Fixture()
+        let seed = fixture.directory.appendingPathComponent("handoff.json")
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let first = #"{"role":"user","content":"first decision","timestamp":123}"#
+        try Data(#"{"messages":[\#(first)]}"#.utf8).write(to: seed)
+        _ = try fixture.open(["SHEPHERD_MUSE_SEED": seed.path])
+        try Data(#"{"messages":[\#(first),{"role":"user","content":"later words","timestamp":456}]}"#.utf8).write(to: seed)
+        let bridge = try fixture.open(["SHEPHERD_MUSE_SEED": seed.path])
+        try bridge.receiveHost(["type": "prompt", "message": "continue"])
+        let input = try #require(try fixture.params("turn/start")["input"] as? [MuseFrame])
+        let text = try #require(input.first?["text"] as? String)
+        #expect(text.components(separatedBy: "first decision").count == 2, "once: \(text)")
+        #expect(text.components(separatedBy: "later words").count == 2, "once: \(text)")
+    }
+
+    @Test func handoffNamesPicturesButNeverSendsTheirData() throws {
+        let fixture = Fixture()
+        let seed = fixture.directory.appendingPathComponent("handoff.json")
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let picture = #"{"type":"image","data":"cGljdHVyZWJ5dGVz","mimeType":"image/png"}"#
+        try Data(#"{"messages":[{"role":"user","content":[\#(picture)],"timestamp":1},{"role":"toolResult","content":[\#(picture)],"timestamp":2}]}"#.utf8)
+            .write(to: seed)
+        let bridge = try fixture.open(["SHEPHERD_MUSE_SEED": seed.path])
+        let handoff = try #require(bridge.history.handoff)
+        #expect(!handoff.contains("cGljdHVyZWJ5dGVz"))
+        #expect(handoff.components(separatedBy: "[image]").count == 3, "\(handoff)")
+        let saved = try #require(try bridge.history.page([:])["messages"] as? [MuseFrame])
+        #expect((saved.first?["content"] as? [MuseFrame])?.first?["data"] as? String == "cGljdHVyZWJ5dGVz", "the thread still shows it")
+    }
+
+    @Test func handoffOfACompactedTranscriptStartsAtItsNewestSummary() throws {
+        let fixture = Fixture()
+        let seed = fixture.directory.appendingPathComponent("handoff.json")
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        try Data("""
+            {"messages":[{"role":"user","content":"long gone","timestamp":1},{"role":"user","content":"still kept","timestamp":2},\
+            {"role":"compactionSummary","summary":"what came before","keptMessages":1,"tokensBefore":10,"timestamp":3},\
+            {"role":"user","content":"said after","timestamp":4}]}
+            """.utf8).write(to: seed)
+        let bridge = try fixture.open(["SHEPHERD_MUSE_SEED": seed.path])
+        let handoff = try #require(bridge.history.handoff)
+        #expect(!handoff.contains("long gone"), "\(handoff)")
+        for text in ["what came before", "still kept", "said after"] { #expect(handoff.contains(text), "\(handoff)") }
+        #expect((try bridge.history.page([:])["messages"] as? [MuseFrame])?.count == 4)
+    }
+
+    @Test func handoffKeepsEverythingWhenASummaryDoesNotSayWhatItKept() throws {
+        let fixture = Fixture()
+        let seed = fixture.directory.appendingPathComponent("handoff.json")
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        try Data("""
+            {"messages":[{"role":"user","content":"kept by pi","timestamp":1},\
+            {"role":"compactionSummary","summary":"what came before","tokensBefore":10,"timestamp":2}]}
+            """.utf8).write(to: seed)
+        let bridge = try fixture.open(["SHEPHERD_MUSE_SEED": seed.path])
+        let handoff = try #require(bridge.history.handoff)
+        #expect(handoff.contains("kept by pi"), "\(handoff)")
+    }
+
+    /// A Muse thread has no Retry, so no failure says to use one.
+    @Test(arguments: ["authRequired", "contextOverflow", "providerError"])
+    func aFailedTurnSaysToSendTheMessageAgain(kind: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.event("turn/started", ["turnId": "t"])
+        try bridge.event("turn/completed", ["turnId": "t", "terminal": "failed", "error": ["kind": kind] as MuseFrame])
+        let ending = try #require(fixture.host.first { $0["type"] as? String == "agent_end" })
+        let message = try #require((ending["messages"] as? [MuseFrame])?.first?["errorMessage"] as? String)
+        #expect(message.contains("send your message again") || message.contains("Send your message again"), "\(message)")
+        #expect(!message.lowercased().contains("retry"), "\(message)")
     }
 
     @Test func skillActivityStaysBeforeTheFinalReplyInLiveAndSavedHistory() throws {
@@ -371,6 +482,10 @@ struct MuseAdapterTests {
         let message = fixture.host.compactMap { $0["message"] as? MuseFrame }.last
         #expect(message?["stopReason"] as? String == "error")
         #expect((message?["errorMessage"] as? String)?.contains("Sign in") == true)
+        let end = try #require(fixture.host.first { $0["type"] as? String == "agent_end" })
+        guard case .agentEnd(let failed, _) = try JSONDecoder().decode(RPCEvent.self, from: JSONSerialization.data(withJSONObject: end))
+        else { Issue.record("Expected agent_end"); return }
+        #expect(failed.last?.stopReason == "error" && failed.last?.errorMessage?.contains("Sign in") == true)
         #expect(fixture.host.last?["type"] as? String == "agent_settled")
     }
 

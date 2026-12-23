@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Turns a drag into file paths the terminal can reference.
@@ -191,10 +192,13 @@ public enum TerminalImageDrop {
     /// Downscale past `maxDimension` and re-encode into a format tools can
     /// actually read.
     ///
-    /// JPEG sources stay JPEG (quality 90), everything else
+    /// JPEG sources stay JPEG (quality 90), a camera's HEIC becomes one, and everything else
     /// becomes PNG — notably the TIFF that macOS screenshot drags carry, which
     /// most image consumers cannot read.
     static func normalize(_ data: Data, type: UTType) -> (Data, UTType) {
+        if type.conforms(to: .heic) || type.conforms(to: .heif) {
+            return jpegPhoto(data).map { ($0, .jpeg) } ?? (data, type)
+        }
         guard let source = NSBitmapImageRep(data: data) else {
             // Undecodable: pass through rather than lose the drop.
             return (data, type)
@@ -248,6 +252,19 @@ public enum TerminalImageDrop {
             return (data, type)
         }
         return (encoded, outputType)
+    }
+
+    /// A HEIC photo as a JPEG within `maxDimension`, turned upright: it keeps its orientation
+    /// beside the pixels, which drawing an `NSBitmapImageRep` ignores.
+    private static func jpegPhoto(_ data: Data) -> Data? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: jpegQuality])
     }
 
     /// Target size preserving aspect ratio, or nil when already within budget.

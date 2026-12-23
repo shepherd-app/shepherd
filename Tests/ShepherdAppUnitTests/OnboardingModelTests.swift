@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 import ShepherdTestKit
 import Testing
 @testable import ShepherdApp
@@ -18,6 +19,11 @@ struct OnboardingModelTests {
         try Data("ref: refs/heads/\(branch)\n".utf8).write(to: git.appendingPathComponent("HEAD"))
     }
 
+    @Test func theLastPagePromisesAWorktreeOnlyForARepository() {
+        #expect(OnboardingView.readyLead(space: "api", isRepo: true) == "Start your first thread in api. It runs on this Mac in its own worktree.")
+        #expect(OnboardingView.readyLead(space: "notes", isRepo: false) == "Start your first thread in notes. It runs on this Mac.")
+    }
+
     @Test func theStepsAreWelcomesSignInSpaceFleetAndReady() throws {
         let (model, _) = try model()
         #expect(model.steps == [.welcome, .signIn, .space, .fleet, .ready])
@@ -32,11 +38,11 @@ struct OnboardingModelTests {
         model.next()
         #expect(model.step == .space)
         model.back()
-        model.piInstallationChanged(installed: true)
+        model.selectHarness("pi")
         #expect(model.steps == [.welcome, .harnesses, .signIn, .space, .fleet, .ready])
         model.next()
         #expect(model.step == .signIn)
-        model.piInstallationChanged(installed: false)
+        model.selectHarness(nil)
         #expect(model.step == .harnesses)
         model.go(to: .welcome)
         #expect(model.step == .welcome)

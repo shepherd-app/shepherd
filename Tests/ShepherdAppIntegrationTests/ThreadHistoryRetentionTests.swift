@@ -113,8 +113,9 @@ struct ThreadHistoryRetentionTests {
                 ListPerf.settle(thread.window)
                 // The tail's landing follows the lazy stack's estimate of the history above it, which swings by hundreds of points as the
                 // stack starts again, and the view can land a few points to 20 short of its end in the frame it lands in (with the
-                // old row heights too: it is the row heights that decide which turns). The tail guard puts it back once things are quiet,
-                // so the end is read where the thread rests.
+                // old row heights too: it is the row heights that decide which turns). So the end is read once the thread rests: a later layout
+                // reading lands it again (`NativeScrollFollower.observe`), or the tail guard does if a repair had begun. The guard
+                // alone leaves a shortfall this small.
                 try await eventuallyOnMain("the thread to rest on its tail") {
                     ListPerf.settle(thread.window)
                     return guardrail.rests(quietFor: ThreadTailGuard.quiet)

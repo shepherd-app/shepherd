@@ -54,9 +54,34 @@ public final class OwnedProcessTree: @unchecked Sendable {
         }
     }
 
+    /// Whether a captured descendant is still running.
+    var hasLiveDescendants: Bool { lock.withLock { descendants.values.contains(where: \.isCurrent) } }
+
     /// Walk only children of identity-checked owned processes, not the system's process list.
     public func capture() {
         lock.withLock { captureLocked() }
+    }
+
+    /// Also owns every process of `session`, one a child of ours leads: a job whose own shell ended
+    /// has parent 1, so the walk from the root never finds it. Only for a child spawned as a session
+    /// leader (an app, never RPCSession's, which shares the host's session), and only while it is
+    /// unreaped, which keeps the number from being reused. `root` is nil if it died before `init`.
+    func capture(session: pid_t) {
+        lock.withLock {
+            let uid = geteuid()
+            let bytes = proc_listpids(UInt32(PROC_UID_ONLY), uid, nil, 0)
+            guard session > 0, bytes > 0 else { return }
+            var pids = [pid_t](repeating: 0, count: Int(bytes) / MemoryLayout<pid_t>.stride + 32)
+            let used = pids.withUnsafeMutableBytes {
+                proc_listpids(UInt32(PROC_UID_ONLY), uid, $0.baseAddress, Int32($0.count))
+            }
+            let count = min(pids.count, max(0, Int(used)) / MemoryLayout<pid_t>.stride)
+            for pid in pids.prefix(count) where pid > 0 && pid != session && getsid(pid) == session {
+                // Asked again once identified: the number could have changed hands in between.
+                guard descendants.count < 4096, let member = Identity(pid), getsid(pid) == session else { continue }
+                descendants[pid] = member
+            }
+        }
     }
 
     private func captureLocked() {
@@ -80,6 +105,14 @@ public final class OwnedProcessTree: @unchecked Sendable {
                 pending.append(child)
             }
         }
+    }
+
+    /// A captured descendant still runs.
+    var hasLiving: Bool { lock.withLock { descendants.values.contains(where: \.isCurrent) } }
+
+    /// For an owner that captures as long as it runs: exited descendants would fill the walk's limit.
+    func forgetExited() {
+        lock.withLock { descendants = descendants.filter { $0.value.isCurrent } }
     }
 
     public func signalRoot(_ signal: Int32) {

@@ -25,6 +25,8 @@ struct ForgePullRequestContent: View {
     let key: ForgeItemKey
     let layout: ForgeDetailLayout
     let openFile: (String) -> Void
+    /// The iPad head's Back, where the screen needs one of its own.
+    let back: (() -> Void)?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(ThreadStores.self) private var threads
@@ -34,10 +36,11 @@ struct ForgePullRequestContent: View {
     /// The worktree to remove once the merge sheet has gone (Delete Worktree's own confirmation).
     @State private var removing: AgentRef?
 
-    init(key: ForgeItemKey, layout: ForgeDetailLayout, openFile: @escaping (String) -> Void = { _ in }) {
+    init(key: ForgeItemKey, layout: ForgeDetailLayout, openFile: @escaping (String) -> Void = { _ in }, back: (() -> Void)? = nil) {
         self.key = key
         self.layout = layout
         self.openFile = openFile
+        self.back = back
     }
 
     var body: some View {
@@ -47,10 +50,11 @@ struct ForgePullRequestContent: View {
         let title = "#\(key.ref.number)"
         let subtitle = model?.subtitle ?? key.ref.repoName
         let tab = Binding(get: { store.tabs[key] ?? .summary }, set: { store.tabs[key] = $0 })
-        let sheet = Binding(get: { store.sheet?.key == key ? store.sheet : nil }, set: { if $0 == nil { store.sheet = nil } })
+        let window = navigator.forgeWindow
+        let sheet = Binding(get: { window.sheet?.key == key ? window.sheet : nil }, set: { if $0 == nil { window.sheet = nil } })
         VStack(spacing: 0) {
             if layout.isPad {
-                ForgePadHead(title: title, subtitle: subtitle, verticalBars: layout.verticalBars) { menu(store, model) }
+                ForgePadHead(title: title, subtitle: subtitle, verticalBars: layout.verticalBars, back: back) { menu(store, model) }
             } else if layout.verticalBars {
                 // The bars run down the side (iPhone Duo closed): a plain centred title (DuoClosedPR).
                 ForgeTitle(title: title, subtitle: subtitle).frame(maxWidth: .infinity).padding(.vertical, SH.Space.s)
@@ -59,10 +63,10 @@ struct ForgePullRequestContent: View {
                 LazyVStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
                     if let model {
                         head(model)
-                        ReviewSegmented(selection: tab, options: [
+                        SHTouchSegments("Pull request", selection: tab, options: [
                             .init(value: .summary, title: "Summary"),
                             .init(value: .changes, title: "Changes", note: "\(model.detail.changedFiles)"),
-                            .init(value: .checks, title: "Checks", note: Self.checksNote(model)),
+                            .init(value: .checks, title: "Checks", note: Self.checksNote(model), failed: !model.failing.isEmpty),
                         ])
                         if let failure = store.failure {
                             SHBanner(.failed, title: failure) {
@@ -197,7 +201,7 @@ struct ForgePullRequestContent: View {
                 .padding(.horizontal, layout.isPad ? 0 : SH.Space.xs)
         }
         if model.detail.state != .closed, !model.status.isEmpty {
-            ReviewCard {
+            SHListCard {
                 ForEach(model.status) { line in
                     let failing = line.id == "checks" ? model.failing.first : nil
                     let row = HStack(spacing: SH.Space.l) {
@@ -264,7 +268,7 @@ struct ForgePullRequestContent: View {
             ReviewGlassBarItem(title: "Ask agent") { asking = true }
             // A merged or closed pull request takes no review.
             if model.map({ $0.detail.state == .open || $0.detail.state == .draft }) ?? true {
-                ReviewGlassBarItem(title: "Review\u{2026}") { store.sheet = ForgeSheet(key: key, kind: .review) }
+                ReviewGlassBarItem(title: "Review\u{2026}") { navigator.forgeWindow.sheet = ForgeSheet(key: key, kind: .review) }
                     .disabled(model == nil)
             }
             if let primary = model?.primary {
@@ -313,7 +317,7 @@ struct ForgePullRequestContent: View {
 
     private func act(_ action: ForgePrimaryAction, model: ForgePullRequestModel, store: ForgeStore) {
         switch action {
-        case .merge: store.sheet = ForgeSheet(key: key, kind: .merge)
+        case .merge: navigator.forgeWindow.sheet = ForgeSheet(key: key, kind: .merge)
         case .markReady: change(.setDraft(ref: key.ref, draft: false), store)
         case .reopen: change(.setOpen(ref: key.ref, open: true), store)
         case .deleteBranch: change(.deleteBranch(ref: key.ref), store)
@@ -352,7 +356,7 @@ struct ForgeNoteCard: View {
 
     var body: some View {
         let sh = Color.sh
-        ReviewCard {
+        SHListCard {
             HStack(spacing: SH.Space.l) {
                 Image(systemName: SHGlyph.failedStep.symbolName)
                     .font(.shSans(MobileLayout.touchBodyFont + 3))
@@ -411,7 +415,7 @@ private struct ForgeChangesTab: View {
                 }
                 .padding(.horizontal, SH.Space.xs)
                 .accessibilityElement(children: .combine)
-                ReviewLazyCard(model.summaries) { summary in
+                SHLazyListCard(model.summaries) { summary in
                     Button { openFile(summary.path) } label: {
                         SHReviewFileRow(SHReviewFileRow.Item(summary)).equatable()
                     }
@@ -455,7 +459,7 @@ private struct ForgeChecksTab: View {
     @ViewBuilder private func group(_ title: String, _ rows: [ForgeCheckRow]) -> some View {
         if !rows.isEmpty {
             ReviewSectionHead(title: title, count: "\(rows.count)")
-            ReviewCard {
+            SHListCard {
                 ForEach(rows) { row in
                     HStack(spacing: SH.Space.l) {
                         Text(row.name).font(.shSans(MobileLayout.touchBodyFont, .medium)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)

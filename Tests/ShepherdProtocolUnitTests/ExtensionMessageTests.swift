@@ -36,20 +36,15 @@ struct ExtensionMessageTests {
     static let samples: [ExtensionMessage] = [
         .projectRuntime(id: 75, agentID: agent, projectID: ProjectID(rawValue: "project"), expectedRevision: 1, request: .read),
         .projectPublish(id: 76, agentID: agent, request: .eligibility),
-        .orchestrator(id: 85, agent: agent, request: .team),
-        .orchestrator(id: 87, agent: agent, request: .assign(operationID: UUID(uuidString: "728B06C0-6135-47AA-99E3-2779CED134A4")!, engineer: "Rae", expertise: "Review", initiative: nil,
-                                                         spaceID: SpaceID(rawValue: "s1"), title: "Verify", prompt: "Read", model: "p/m", readOnly: true, thinking: "high")),
-        .orchestrator(id: 88, agent: agent, request: .followUp(operationID: UUID(uuidString: "0CCBF8D6-C1FE-4BCF-934A-70070FD47168")!, assignmentID: AssignmentID(rawValue: "a1"),
-                                                           prompt: "Recheck", model: nil, thinking: "low")),
-        .orchestrator(id: 89, agent: agent, request: .assign(operationID: UUID(uuidString: "00000000-0000-0000-0000-000000000013")!,
-                                                             engineer: "Nova", expertise: "Testing", initiative: nil, spaceID: SpaceID(rawValue: "s1"),
-                                                             title: "Coverage", prompt: "Test", model: nil, isolated: true)),
-        .orchestrator(id: 87, agent: agent, request: .inspectSchedule),
-        .orchestrator(id: 88, agent: agent, request: .schedule(operationID: UUID(uuidString: "00000000-0000-0000-0000-000000000013")!,
-                                              expectedRevision: 1, action: .reorder(assignmentIDs: [AssignmentID(rawValue: "work")]))),
-        .orchestrator(id: 87, agent: agent, request: .direct(operationID: UUID(uuidString: "292ABC55-037F-41D3-8DA7-D7CC16E4AD42")!, spaceID: SpaceID(rawValue: "s1"),
-                                                            action: .edit(path: "main", oldText: "a", newText: "b"))),
-        .orchestrator(id: 86, agent: agent, request: .progress(operationID: UUID(uuidString: "00000000-0000-0000-0000-000000000012")!, text: "Half done")),
+        .orchestrator(id: 85, agent: agent, request: .status(work: nil)),
+        .orchestrator(id: 86, agent: agent, request: .status(work: 3)),
+        .orchestrator(id: 87, agent: agent, request: .dispatch(work: [
+            .init(title: "Fix the badge", brief: "Do it"),
+            .init(title: "Then this", brief: "And this", kind: .research, project: "Shop", model: "p/m", thinking: .high, after: ["Fix the badge"]),
+            .init(title: "Check it", brief: "Try it", reviews: 1)])),
+        .orchestrator(id: 88, agent: agent, request: .send(work: 1, text: "Fix line 4")),
+        .orchestrator(id: 89, agent: agent, request: .finish(work: 1, outcome: .needsYou, note: "Which address?")),
+        .orchestrator(id: 90, agent: agent, request: .setFallbacks(models: ["p/m"])),
         .projectContext(id: 81, agentID: agent, projectID: ProjectID(rawValue: "project"),
                         request: .readFile(spaceID: SpaceID(rawValue: "s1"), path: "docs/notes.md", offset: 16384, sha256: String(repeating: "a", count: 64))),
         .projectContext(id: 82, agentID: agent, projectID: ProjectID(rawValue: "project"), request: .pullRequest(spaceID: SpaceID(rawValue: "s1"), number: 12)),
@@ -75,6 +70,7 @@ struct ExtensionMessageTests {
             ChildRun(runID: "r2", label: "reviewer", state: "queued", role: "worker", name: "card-network-rules", attempt: "fresh-attempt",
                      projectScope: .init(key: Wire.projectKey, workerAgentID: agent, sessionID: "session", generation: "generation")),
         ]),
+        .setAgentChildren(agentID: agent, children: [ChildRun(runID: "r3", label: "scout", state: "complete")], resultPending: true),
         .notify(agentID: agent, title: "CI passed", body: "PR #42 is green"),
         .helloAgent(agentID: agent),
         .helloChildren(agentID: agent, projectScopes: true),
@@ -528,7 +524,7 @@ struct ExtensionReplyTests {
                                                                                           spaces: [Space(id: SpaceID(rawValue: "acme-web"), name: "acme-web", path: "/Users/dev/acme-web")]),
                                                                                     .init(reference: .remote(hostID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B3")!, bindingID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B4")!), name: "older")]),
         .projectPublish(id: 76, result: .init(active: false)),
-        .orchestrator(id: 85, text: "Team: Rowan"),
+        .orchestrator(id: 85, text: "Open work:"),
         .projectContext(id: 81, result: .init(file: .init(spaceID: SpaceID(rawValue: "s1"), path: "docs/notes.md", ref: "origin/main", commit: "abc123",
                                                           totalBytes: 5, sha256: String(repeating: "b", count: 64), offset: 0, text: "notes", nextOffset: nil, redacted: false))),
         .projectContext(id: 82, result: .init(pullRequest: .init(spaceID: SpaceID(rawValue: "s1"), repo: "acme/web", number: 12, title: "Add refunds",
@@ -539,6 +535,7 @@ struct ExtensionReplyTests {
         .projectResult(id: 71, space: nil, created: false),
         .parentInput(),
         .parentInput(waiting: false),
+        .parentInput(moving: true),
         .stopManagedBash(),
         .drainingForUpdate,
         .childStart(id: 1, requestID: "queued-1", text: "Review this", images: [NativeImage(mimeType: "image/png", data: Data([1, 2]))]),
@@ -760,6 +757,8 @@ struct ExtensionReplyTests {
         #expect(try Wire.decode(ExtensionReply.self, #"{"type":"parentInput"}"#) == .parentInput(waiting: true))
         #expect(try Wire.object(ExtensionReply.parentInput()) as NSDictionary == ["type": "parentInput"] as NSDictionary)
         #expect(try Wire.object(ExtensionReply.parentInput(waiting: false)) as NSDictionary == ["type": "parentInput", "waiting": false] as NSDictionary)
+        #expect(try Wire.decode(ExtensionReply.self, #"{"type":"parentInput","waiting":false,"moving":true}"#) == .parentInput(waiting: false, moving: true))
+        #expect(try Wire.object(ExtensionReply.parentInput(moving: true)) as NSDictionary == ["type": "parentInput", "moving": true] as NSDictionary)
     }
 
     @Test func peerReportsCarryDeliveryAndTasksKeepTheLegacyWireShape() throws {
@@ -863,7 +862,7 @@ struct ChildRunTests {
          {"runID":"native-4","label":"docs","state":"failed","needsAttention":false,"exitReason":"exit 1 · context limit"}
         ]}
         """#
-        guard case .setAgentChildren(_, let rows) = try Wire.decode(ExtensionMessage.self, json) else {
+        guard case .setAgentChildren(_, let rows, _) = try Wire.decode(ExtensionMessage.self, json) else {
             Issue.record("expected setAgentChildren"); return
         }
         #expect(rows.count == 5)

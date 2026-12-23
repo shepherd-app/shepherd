@@ -186,8 +186,7 @@ final class RPCSession: @unchecked Sendable {
         queue: DispatchQueue,
         workBudget: ThreadReadCache,
         processMarker: String? = nil,
-        directoryFD: Int32? = nil,
-        providerFD: Int32? = nil
+        directoryFD: Int32? = nil
     ) throws {
         self.id = id
         self.queue = queue
@@ -200,20 +199,13 @@ final class RPCSession: @unchecked Sendable {
         let argv = params.command
         self.command = argv
 
-        // Do not let a shell's META_API_KEY silently switch a subscription thread to metered billing.
-        var env = argv.dropFirst().first == "--muse-rpc" ? [:] : ProcessInfo.processInfo.environment
+        // A harness adapter gets only what its harness put in its environment: never the host's sign-ins, configuration or
+        // shell startup files, nor a shell's META_API_KEY, which would switch a subscription thread to metered billing.
+        let adapter = [ClaudeHarness.argument, "--muse-rpc", CodexHarness.argument, AntigravityHarness.argument]
+            .contains(argv.dropFirst().first ?? "")
+        var env = adapter ? [:] : ProcessInfo.processInfo.environment
         if let extra = params.env {
             env.merge(extra) { _, new in new }
-        }
-        if providerFD != nil {
-            // Pass runtime identity, not login credentials, to private pi and all its shell tools.
-            let allowed: Set<String> = [
-                "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "LC_CTYPE",
-                "TMPDIR", "TMP", "TEMP", "TZ", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
-                "SHEPHERD_AGENT_ID", "SHEPHERD_SOCKET", "SHEPHERD_ORCHESTRATOR_ROLE",
-                "SHEPHERD_ORCHESTRATOR_AUTH", ServiceTierExtension.environmentKey,
-            ]
-            env = env.filter { allowed.contains($0.key) }
         }
         env[ThreadProcessSweep.threadKey] = processMarker
         env.removeValue(forKey: ThreadProcessSweep.bashKey)
@@ -274,12 +266,6 @@ final class RPCSession: @unchecked Sendable {
             }
         } else {
             try checked(posix_spawn_file_actions_addchdir(&actions, params.cwd), "posix_spawn_file_actions_addchdir")
-        }
-
-        // Only the private Orchestrator engine has a provider channel. Install
-        // it after fchdir in case the pinned directory itself was descriptor 3.
-        if let providerFD {
-            try checked(posix_spawn_file_actions_adddup2(&actions, providerFD, 3), "provider channel")
         }
 
         // The app may ignore SIGTERM/SIGINT (dispatch signal sources); SIG_IGN
@@ -533,11 +519,17 @@ final class RPCSession: @unchecked Sendable {
         pending(.failure(.timeout))
     }
 
-    /// Graceful stop: SIGTERM the process group, SIGKILL after `killGrace`.
+    /// Graceful stop: SIGTERM the process group, SIGKILL after `killGrace`. The Antigravity adapter alone hears the SIGTERM:
+    /// it closes agy's input and gives it time to save before signalling it.
     /// Must run under the session's queue hierarchy. onExit still fires.
     func kill() {
         guard isAlive, !reaped else { return }
-        signalProcessGroup(SIGTERM)
+        if command.dropFirst().first == AntigravityHarness.argument {
+            ownedProcesses.capture()
+            if dropsSignal?(childPID, SIGTERM) != true { _ = Darwin.kill(childPID, SIGTERM) }
+        } else {
+            signalProcessGroup(SIGTERM)
+        }
         queue.asyncAfter(deadline: .now() + Self.killGrace) { [weak self] in
             guard let self, !self.reaped else { return }
             ShepherdLog.warning("rpc session \(self.id) ignored SIGTERM; sending SIGKILL")

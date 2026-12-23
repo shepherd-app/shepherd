@@ -10,15 +10,17 @@ import Testing
 struct HostChildAttemptTests {
     private let scratch = ScratchDirectories()
 
-    private func runtime(parentMessages: @escaping () -> [[String: Any]] = { [] }) throws -> HostChildren {
+    private func runtime(parentMessages: @escaping () -> [[String: Any]] = { [] },
+                         awakeClock: @escaping () -> Double = HostChildren.awake) throws -> HostChildren {
         let root = try scratch.make("child-attempt")
         let profiles = root.appendingPathComponent("profiles")
         try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: true)
         try ChildProfiles.defaultFiles["worker.md"]?.write(to: profiles.appendingPathComponent("worker.md"), atomically: true, encoding: .utf8)
         let launcher = ChildLauncher(instructionsDirectory: root, userHome: root.path, environment: [:])
-        let configuration = HostChildren.Configuration(agentID: AgentID(), parentEngine: .pi, owner: "fixture", cwd: root.path,
-            root: root, subagents: profiles, defaults: .init(concurrency: 1), userHome: root.path, display: false, launcher: launcher,
+        var configuration = HostChildren.Configuration(agentID: AgentID(), parentEngine: .pi, owner: "fixture", cwd: root.path,
+            root: root, subagents: profiles, defaults: .init(), userHome: root.path, display: false, launcher: launcher,
             workflowWorker: [])
+        configuration.awakeClock = awakeClock
         let host = HostChildren.Host(parentModel: { ("fixture/model", nil) }, piModels: { [] }, parentMessages: parentMessages,
                                      publish: { _ in }, deliver: { _, _, done in done(.accepted) })
         let runtime = HostChildren(configuration: configuration, host: host)
@@ -112,7 +114,6 @@ struct HostChildAttemptTests {
         try await eventually("fork preparation") { entered.isOpen }
         let run = try #require(runtime.lock.withLock { runtime.runs.values.first })
         let token = try #require(runtime.lock.withLock { run.token })
-        #expect(throws: HostChildren.Failure.self) { try runtime.capacity() }
         #expect(throws: HostChildren.Failure.self) { try runtime.lock.withLock { try runtime.takeWriter(run) } }
         #expect(runtime.lock.withLock { run.token } == token)
         let duplicate = Task.detached { try runtime.queueStart(requestID: "one", text: "test", images: []) }
@@ -125,6 +126,84 @@ struct HostChildAttemptTests {
         #expect(runtime.runs.count == 1 && run.state == "stopped")
         #expect(run.closed.isOpen && run.starting?.isOpen == true && run.process == nil && run.token == nil)
         #expect(!FileManager.default.fileExists(atPath: run.dir.appendingPathComponent("writer").path))
+    }
+
+    /// A crash or power loss leaves the writer folder behind: a resume takes it over unless its owner still runs.
+    @Test(arguments: ["dead owner", "written before this boot", "no owner file", "no owner file yet", "unreadable"])
+    func aLeaseLeftByACrashIsTakenOver(_ left: String) throws {
+        let runtime = try runtime()
+        defer { runtime.shutdown() }
+        let run = fixture(runtime)
+        let folder = run.dir.appendingPathComponent("writer"), owner = folder.appendingPathComponent("owner.json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let old: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: 1)]
+        switch left {
+        // No process has a pid this high.
+        case "dead owner": try Data(#"{"pid":99999999,"token":"old"}"#.utf8).write(to: owner)
+        case "written before this boot":
+            // Its pid is another process's by now: this one stands in for it.
+            try Data(#"{"pid":\#(getpid()),"token":"old"}"#.utf8).write(to: owner)
+            try FileManager.default.setAttributes(old, ofItemAtPath: owner.path)
+        case "no owner file": try FileManager.default.setAttributes(old, ofItemAtPath: folder.path)
+        case "unreadable": try Data("{".utf8).write(to: owner)
+        default: break
+        }
+        if ["no owner file yet", "unreadable"].contains(left) {
+            #expect(throws: HostChildren.Failure.self) { try runtime.lock.withLock { try runtime.takeWriter(run) } }
+            #expect(run.token == nil)
+        } else {
+            try runtime.lock.withLock { try runtime.takeWriter(run) }
+            #expect(run.token != nil)
+            runtime.releaseWriter(run)
+            #expect(!FileManager.default.fileExists(atPath: folder.path))
+        }
+    }
+
+    @Test func silenceIsMeasuredInTimeAwake() throws {
+        var now = 5_000.0
+        let runtime = try runtime(awakeClock: { now })
+        defer { runtime.shutdown() }
+        let run = fixture(runtime)
+        run.process = ChildProcess(argv: ["/usr/bin/true"], environment: [:], cwd: run.cwd)
+        defer { run.process = nil }
+        runtime.receive(run, ["type": "tool_execution_end", "toolCallId": "a", "toolName": "read"])
+        #expect(run.lastOutputAt == 5_000)
+        // However far the wall clock moved, a moment awake is a moment of silence.
+        now += 1
+        #expect(runtime.stalledReason(run) == nil)
+        now += HostChildren.stallBound * 1000
+        #expect(runtime.stalledReason(run) != nil)
+    }
+
+    @Test func aQueuedHelpersLimitsCountOnlyThisLaunchAndItsNewTokens() throws {
+        let runtime = try runtime()
+        defer { runtime.shutdown() }
+        let run = fixture(runtime)
+        run.queueRequestID = "queued"
+        run.turns = 300; run.launchCounts = (0, 300); run.tokens = 5_000_000
+        #expect(runtime.queuedLimit(run, now: run.startedAt) == nil)
+        runtime.receive(run, ["type": "message_end", "message": ["role": "assistant", "stopReason": "stop",
+                                                                 "usage": ["totalTokens": 900_000, "cacheRead": 850_000]]])
+        #expect(run.tokens == 5_900_000 && run.launchTokens == 50_000)
+        #expect(runtime.queuedLimit(run, now: run.startedAt) == nil)
+        run.launchTokens = 1_000_000
+        runtime.tick()
+        #expect(run.stalled, "stopped by the host, so it ends failed and its row says why")
+        runtime.finish(run, code: 0, signal: nil)
+        #expect(run.state == "failed")
+    }
+
+    @Test(arguments: [AgentEngine.kestrel, .muse], [NativeSubagentAction.pause, .continue])
+    func onlyAPiHelperCanPause(_ engine: AgentEngine, _ action: NativeSubagentAction) throws {
+        let runtime = try runtime()
+        defer { runtime.shutdown() }
+        let run = fixture(runtime)
+        run.engine = engine
+        let failure = #expect(throws: HostChildren.Failure.self) {
+            try runtime.appCommand(runID: run.id, action: action, text: nil, mode: nil)
+        }
+        #expect(failure?.description.contains("can’t pause") == true)
+        #expect(!run.paused && run.waiting.isEmpty)
     }
 
     @Test func nonreadingChildCannotBlockACommandOrClose() throws {

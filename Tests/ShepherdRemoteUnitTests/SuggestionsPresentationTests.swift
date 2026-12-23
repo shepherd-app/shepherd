@@ -32,13 +32,11 @@ struct SuggestionsPresentationTests {
         #expect(SuggestionsPresentation.sinceTag(SuggestedInstructionsSettings(enabled: false, since: 1_788_350_400)) == nil)
     }
 
-    @Test func anAddedLineReadsPlainWithWhereItCameFrom() {
+    @Test func anAddedLineReadsPlain() {
         let added = AddedSuggestion(id: UUID(), line: "- Prefer table-driven tests in Go.", file: .agents, sourceName: "Ledger cleanup",
                                     addedAt: 1_789_732_800) // Sep 18 12:00 UTC
         #expect(SuggestionsPresentation.plainLine(added.line) == "Prefer table-driven tests in Go.")
         #expect(SuggestionsPresentation.plainLine("1. Run the linter.") == "Run the linter.")
-        let note = SuggestionsPresentation.addedNote(added, locale: Self.posix, timeZone: Self.utc)
-        #expect(note.contains("Sep 18") && note.contains("Ledger cleanup"))
     }
 
     @Test func buttonsAndLabelsNameWhatTheyDo() {

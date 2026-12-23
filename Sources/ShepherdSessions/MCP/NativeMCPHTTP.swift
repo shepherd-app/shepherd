@@ -15,15 +15,6 @@ extension NativeMCP {
         return configuration
     }
 
-    /// A configured server gets its own ephemeral session. Never forward a configured header,
-    /// session id or bearer token to a redirect target.
-    private final class DirectOnly: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
-    }
-
     static func http(_ url: URL, headers: [String: String], signIn: KestrelMCP.SignIn?, home: PiHome,
                      call: LoopMCP.Request?, timeout: TimeInterval, catalog: Bool = false,
                      providerToken: (@Sendable () async throws -> String)? = nil) async throws -> Data {
@@ -68,10 +59,12 @@ extension NativeMCP {
             session = Self.directSession()
         }
 
+        /// A configured server gets its own ephemeral session. Never forward a configured header,
+        /// session id or bearer token to a redirect target.
         private static func directSession(resourceTimeout: TimeInterval? = nil) -> URLSession {
             let configuration = NativeMCP.ephemeralConfiguration()
             if let resourceTimeout { configuration.timeoutIntervalForResource = resourceTimeout }
-            return URLSession(configuration: configuration, delegate: DirectOnly(), delegateQueue: nil)
+            return URLSession(configuration: configuration, delegate: MCPOAuth.HTTP(), delegateQueue: nil)
         }
 
         /// Include auth lookup, every page, and a server that trickles bytes indefinitely
@@ -116,9 +109,7 @@ extension NativeMCP {
                 try await consume(response, connection: connection, budget: &budget, changed: changed) { data in
                     guard let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                           message["method"] == nil, message["id"] as? Int == id else { return false }
-                    guard let reply = message["result"] as? [String: Any], message["error"] == nil else {
-                        throw Failure("The MCP server rejected the request.")
-                    }
+                    guard let reply = message["result"] as? [String: Any], message["error"] == nil else { throw NativeMCP.refusal(message) }
                     result = try JSONSerialization.data(withJSONObject: reply)
                     return true
                 }

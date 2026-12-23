@@ -52,6 +52,11 @@ final class AppTerminalModel {
         surface.updateConfiguration(fontSize: fontSize, fontFamily: fontFamily, extraUnbinds: extraUnbinds)
     }
 
+    var accessibilityLabel: String {
+        get { surface.accessibilityLabel }
+        set { surface.accessibilityLabel = newValue }
+    }
+
     var onFocusAcquired: (() -> Void)? {
         get { surface.onFocusAcquired }
         set { surface.onFocusAcquired = newValue }
@@ -93,12 +98,6 @@ final class AppTerminalModel {
     @discardableResult
     func copySelection() -> Bool { surface.copySelection() }
 
-    var onSurfaceReplaced: ((_ generation: UInt64) -> Void)? {
-        get { surface.onSurfaceReplaced }
-        set { surface.onSurfaceReplaced = newValue }
-    }
-
-
     var onSurfaceAttachmentChanged: ((_ generation: UInt64?) -> Void)? {
         get { surface.onSurfaceAttachmentChanged }
         set { surface.onSurfaceAttachmentChanged = newValue }
@@ -113,7 +112,7 @@ final class AppTerminalModel {
 }
 
 /// Image drops outside a terminal (the native composer) go through the same resize
-/// rules as terminal drops: longest edge 2000px, JPEG stays JPEG, else PNG.
+/// rules as terminal drops: longest edge 2000px, JPEG stays JPEG, HEIC becomes JPEG, else PNG.
 enum AppImageDrop {
     static func providers(from pasteboard: NSPasteboard) -> [NSItemProvider] {
         TerminalImageDrop.providers(from: pasteboard)

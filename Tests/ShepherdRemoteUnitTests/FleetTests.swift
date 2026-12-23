@@ -35,6 +35,22 @@ struct FleetTests {
 
     // MARK: Digest
 
+    @Test func aQuestionKeptThroughAReconnectCannotBeAnsweredInPlace() throws {
+        var host = Self.host(Self.studio, "Studio", .connecting, agents: [Self.agent("plan", .blocked)])
+        host.awaiting = true
+        let digests = [Self.ref("plan"): Self.digest(Self.snapshot(dialogs: [NativeThreadDialog(id: "d1", kind: .confirm, title: "Ship it?")]))]
+
+        let waiting = FleetModel(hosts: [host], digests: digests)
+        let kept = try #require(waiting.needsYou.first)
+        #expect(kept.reconnecting)
+        #expect(kept.reply == .confirm, "the buttons keep their place")
+        #expect(waiting.offlineHosts.isEmpty)
+
+        host.awaiting = false
+        host.phase = .connected
+        #expect(try #require(FleetModel(hosts: [host], digests: digests).needsYou.first).reconnecting == false)
+    }
+
     @Test(arguments: [
         (#"{"command":"swift build\nswift test"}"#, "bash", "swift build"),
         (#"{"path":"App/iOS/ThreadView.swift","oldText":"a","newText":"b"}"#, "edit", "edit ThreadView.swift"),
@@ -198,6 +214,21 @@ struct FleetTests {
         #expect(item.question == "Q")
     }
 
+    /// Adding a hook is agreed to in its thread, where the whole command shows: elsewhere it is a readable question to open.
+    @Test(arguments: [
+        (#"{"name":"Format","event":"PostToolUse","command":"npx prettier --write","scopes":{"mac":"/h/hooks.json"}}"#, "Add the hook “Format”?"),
+        ("{", "A hook is waiting on you"),
+    ])
+    func aHooksConsentIsAnsweredInItsThread(card: String, question: String) throws {
+        let dialog = NativeThreadDialog(id: "d", kind: .select, title: NativeHookProposal.marker + "\n" + card,
+                                        options: [NativeHookProposal.addToMac, NativeHookProposal.notNow])
+        let model = FleetModel(hosts: [Self.host(Self.studio, "Studio", agents: [Self.agent("dock", .blocked)])],
+                               digests: [Self.ref("dock"): Self.digest(Self.snapshot(running: true, dialogs: [dialog]))])
+        let item = try #require(model.needsYou.first)
+        #expect(item.reply == .open && item.question == question)
+        #expect(item.message?.contains("npx prettier --write") ?? (card == "{"))
+    }
+
     /// Home never reads an idle thread's snapshot (that would start its pi on the host, L23): its
     /// row moves and sorts by the host's own `lastActiveAt`, and a blocked one asks what the host's
     /// live state says it is waiting on.
@@ -331,8 +362,8 @@ struct FleetTests {
                                                  automations: [automation])], digests: [:])
         #expect(model.recents.isEmpty)
         #expect(model.needsYou.map(\.origin) == [.automation("Nightly")])
-        #expect(model.needsYou.first?.originLabel == "A run of the automation Nightly")
-        #expect(model.needsYou.first?.shortOriginLabel == "Automation")
+        #expect(model.needsYou.first?.originLabel == "A run of the loop Nightly")
+        #expect(model.needsYou.first?.shortOriginLabel == "Loop")
         #expect(model.hosts.first?.summary == "No threads yet")
     }
 
@@ -393,9 +424,7 @@ struct FleetTests {
         // Running counts what the overview's Running now lists: threads and automation runs.
         #expect(model.runningCount == 2)
         #expect(model.summary == "1 needs you · 2 running · 2 hosts")
-        #expect(model.offlineSummary == "1 host offline")
         #expect(model.hosts.first?.needsYou == 1)
-        #expect(FleetModel(hosts: [], digests: [:]).offlineSummary == nil)
     }
 
     @Test func workerClassificationIsHostScopedAndRefreshesWithProjects() {

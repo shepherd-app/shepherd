@@ -15,15 +15,6 @@ extension AgentRef {
     var fleetRef: FleetRef { FleetRef(host: host, agent: agent) }
 }
 
-extension FleetClock {
-    var rowClock: SHRowClock {
-        switch self {
-        case .elapsed(let since): .elapsed(since: Date(milliseconds: since))
-        case .ago(let at): .ago(Date(milliseconds: at))
-        }
-    }
-}
-
 extension String {
     /// "needs you" as "Needs you": the first letter alone.
     var sentenceCased: String { prefix(1).uppercased() + dropFirst() }
@@ -48,7 +39,7 @@ extension FleetAttention {
     var kind: String {
         switch origin {
         case .thread: "A thread"
-        case .automation(let name): "A run of the automation \(name)"
+        case .automation(let name): "A run of the loop \(name)"
         case .project: "A Project's thread"
         }
     }
@@ -57,7 +48,7 @@ extension FleetAttention {
     var overviewOrigin: String {
         switch origin {
         case .thread, .project: thread
-        case .automation: "\(thread) · automation"
+        case .automation: "\(thread) · loop"
         }
     }
 }
@@ -137,12 +128,12 @@ struct AttentionReplies: View {
             ForEach(pickLast ? ordered.reversed() : ordered, id: \.offset) { index, option in
                 Button(option) { Task { await feed.choose(item, option) } }
                     .buttonStyle(.sh(index == 0 ? (ink || pickLast ? .primary : .secondary) : (ink ? .ghost : .secondary), size: size))
-                    .disabled(busy)
+                    .disabled(busy || item.reconnecting)
             }
         case .confirm:
             if pickLast { no(feed) }
             Button("Yes") { Task { await feed.answer(item, .confirm(value: true)) } }
-                .buttonStyle(.sh(ink || pickLast ? .primary : .secondary, size: size)).disabled(busy)
+                .buttonStyle(.sh(ink || pickLast ? .primary : .secondary, size: size)).disabled(busy || item.reconnecting)
             if !pickLast { no(feed) }
         case .open:
             EmptyView()
@@ -151,7 +142,52 @@ struct AttentionReplies: View {
 
     private func no(_ feed: HomeFeed) -> some View {
         Button("No") { Task { await feed.answer(item, .confirm(value: false)) } }
-            .buttonStyle(.sh(ink ? .ghost : .secondary, size: size)).disabled(busy)
+            .buttonStyle(.sh(ink ? .ghost : .secondary, size: size)).disabled(busy || item.reconnecting)
+    }
+}
+
+/// What a question is about (the command a confirm would run), whole and selectable.
+struct AttentionMessage: View {
+    let message: String
+
+    init(_ message: String) { self.message = message }
+
+    var body: some View {
+        Text(message).shText(.code).foregroundStyle(Color.sh.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .padding(SH.Space.l)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .shCard(radius: SHListMetrics.cardRadius, fill: Color.sh.bgSunken)
+    }
+}
+
+/// Under a Needs you row on the phone's Home: the question and its answers, as the iPad overview answers in place. Nothing where the
+/// answer needs the thread (typed words, a long list).
+struct HomeAnswer: View {
+    let ref: FleetRef
+    @Environment(MobileHosts.self) private var hosts
+
+    var body: some View {
+        let feed = HomeFeed.of(hosts)
+        if let item = feed.model.needsYou.first(where: { $0.ref == ref }), item.reply != .open {
+            VStack(alignment: .leading, spacing: SH.Space.m) {
+                Text(item.question).shText(.body).foregroundStyle(Color.sh.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                // What is being approved: never an answer without it.
+                if let message = item.message { AttentionMessage(message) }
+                SHWrapStack(spacing: SH.Space.m, lineSpacing: SH.Space.m) {
+                    AttentionReplies(item: item, busy: feed.answering.contains(item.id))
+                }
+                if let failure = feed.failures[item.id] {
+                    Text(failure).shText(.caption).foregroundStyle(Color.sh.failed)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, SH.Space.xl)
+            .padding(.bottom, SH.Space.l)
+            .accessibilityElement(children: .contain)
+        }
     }
 }
 

@@ -85,7 +85,7 @@ extension MobileNavigator {
         automationsPath = saved.automationsPath.filter(kept)
         settingsPath = saved.settingsPath.filter(kept)
         padSelection = saved.padSelection.flatMap { hosts.contains($0.host) ? $0 : nil }
-        padPath = saved.padPath.filter(known)
+        padPath = saved.padPath.filter { known($0) }
         if let tab = saved.sidePane { sidePane.show(tab) }
         if layout == .pad { takePaneScreens() }
     }

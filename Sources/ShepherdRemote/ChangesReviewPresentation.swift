@@ -255,26 +255,14 @@ extension ReviewFileStatus {
     }
 }
 
-/// `reviewSummaries` for a scope's list: its files in the host's order, with their counts.
+/// Each file's row and the totals for a scope's list, in the host's order. Viewed marks and comments for files no longer
+/// in it are ignored.
 public func reviewSummaries(listed: [ChangesFile], comments: [ReviewComment], viewed: Set<String>) -> (rows: [ReviewFileSummary], totals: ReviewTotals) {
     let counts = comments.reduce(into: [String: Int]()) { $0[$1.fileID, default: 0] += 1 }
     let rows = listed.map { ReviewFileSummary(file: $0, comments: counts[$0.id] ?? 0, viewed: viewed.contains($0.id)) }
     let totals = ReviewTotals(files: rows.count, added: rows.reduce(0) { $0 + $1.added }, removed: rows.reduce(0) { $0 + $1.removed },
                               viewed: rows.filter(\.viewed).count)
     return (rows, totals)
-}
-
-/// The unchanged lines before each hunk, by its row id in `reviewRows`: the lines between the
-/// hunk and the one before it, or the file's start (iPadReview's "95 unmodified lines").
-public func reviewHunkGaps(_ file: DiffFile) -> [String: Int] {
-    var gaps: [String: Int] = [:]
-    var previousEnd = 0
-    for hunk in file.hunks {
-        let first = hunk.lines.lazy.compactMap { $0.newLine ?? $0.oldLine }.first ?? previousEnd + 1
-        gaps["\(file.id)\u{0}\(hunk.id)"] = max(0, first - previousEnd - 1)
-        previousEnd = hunk.lines.lazy.compactMap(\.newLine).last ?? hunk.lines.lazy.compactMap(\.oldLine).last ?? previousEnd
-    }
-    return gaps
 }
 
 /// The compare row (ChangesStates › CompareRow): "agent/refund-events → origin/main", with the

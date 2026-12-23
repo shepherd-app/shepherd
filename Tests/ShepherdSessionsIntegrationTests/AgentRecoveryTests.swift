@@ -270,6 +270,46 @@ struct AgentRecoveryTests {
         #expect(restored.stdin("resume_session").isEmpty, "Unknown input delivery must not cause a continuation")
     }
 
+    /// A send pi never started comes back as it was sent: its words without the fence, its element, and on its own.
+    @Test func aRecoveredSendKeepsItsElementAndStillGoesAlone() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let element = BrowserElement(page: "http://localhost:5173/checkout", selector: "button.pay", label: "Pay", width: 240, height: 44,
+                                     html: "<button>Pay</button>")
+        let ready = try await pi.ready()
+        _ = try await pi.request(.send(expectedSessionID: ready.piSessionID, generation: ready.generation, operationID: UUID(),
+                                       text: "tools:0 hold-start", delivery: .followUp, browserElements: [element]))
+        let starting = try await pi.snapshot { $0.running && $0.provisional.contains { $0.entryID.hasPrefix("pending:") } }
+        _ = try await pi.send("then the docs", from: starting)
+        _ = try await pi.snapshot { $0.queue?.items.count == 1 }
+        let checkpoint = try #require(try store(h).checkpoint(for: pi.agent.id))
+        let saved = try #require(checkpoint.pending.first)
+        #expect(saved.entry.text == "tools:0 hold-start" && saved.entry.elements == [element.withoutHTML])
+        #expect(saved.goesAlone && saved.context != nil)
+        let crashDirectory = try makeScratchDirectory("recover")
+        try FileManager.default.copyItem(at: h.stateURL, to: crashDirectory.appendingPathComponent("state.json"))
+        try FileManager.default.copyItem(at: h.dir.appendingPathComponent("agent-recovery"),
+                                        to: crashDirectory.appendingPathComponent("agent-recovery"))
+        h.stop(keepFiles: true)
+        let restarted = try ScratchServer(dir: crashDirectory)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let paused = try await restored.snapshot { $0.queue?.paused == true && $0.queue?.items.count == 2 }
+        let rows = try #require(paused.queue?.items)
+        #expect(rows.map(\.text) == ["tools:0 hold-start", "then the docs"])
+        #expect(rows.first?.elements == [element.withoutHTML])
+
+        _ = try await restored.queue(.setMode(mode: .all), from: paused)
+        _ = try await restored.queue(.sendNow(ids: rows.map(\.id)), from: paused)
+        FileManager.default.createFile(atPath: crashDirectory.appendingPathComponent("start").path, contents: nil)
+        let first = try #require(try await restored.waitForStdin("prompt")["message"] as? String)
+        let parsed = try #require(BrowserElementFence.parse(first))
+        #expect(parsed.elements == [element] && parsed.text == "tools:0 hold-start")
+        let second = try await restored.waitForStdin("prompt", count: 2)
+        #expect(second["message"] as? String == "then the docs")
+    }
+
     @Test func heldQueueEditsWaitWhileTheInterruptedTurnRecovers() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -430,6 +470,22 @@ struct AgentRecoveryTests {
             #expect(sent["token"] as? String == saved.token)
         }
         #expect(restored.stdin("prompt").isEmpty)
+    }
+
+    @Test func aRefusedContinuationWithNothingQueuedSaysSoInTheThread() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        h.stop(keepFiles: true)
+        try store(h).save(.init(sessionID: "stub-session", active: true, items: [], pending: [], paused: false,
+                               mode: .oneAtATime), for: pi.agent.id)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_RESTART_REFUSAL": "recovery_unsupported"])
+        _ = try await restored.snapshot("the reason in the thread") { s in
+            (s.messages + s.provisional).contains { $0.blocks.first?.text.contains("no safe engine continuation") == true }
+        }
+        #expect(restored.stdin("resume_session").isEmpty && restored.stdin("prompt").isEmpty)
     }
 
     @Test(arguments: ["unknown", "settled", "absent", "absent-new-runtime", "changed-fence", "legacy"])

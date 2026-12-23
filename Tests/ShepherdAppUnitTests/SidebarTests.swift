@@ -191,7 +191,7 @@ struct SidebarRecentsTests {
         #expect(row.accessory == .age(since: Date(timeIntervalSince1970: 0.001)))
         #expect(row.automation == automation.id)
         #expect(row.automationLive == false)
-        #expect(row.accessibilityLabel == "Nightly, automation, done")
+        #expect(row.accessibilityLabel == "Nightly, loop, done")
     }
 
     @Test func theSelectedRowAndTheFirstNineRecentsWearTheirMarks() {
@@ -465,15 +465,5 @@ struct SidebarWordTests {
         #expect(AutomationRow.stateWord(agent, run: run, turnFailed: false) == word)
         #expect(AutomationRow.state(agent, run: run, turnFailed: false) == state)
         #expect(AutomationRow.isLive(agent, run: run) == live)
-    }
-
-    @Test func eachSpaceListsOnlyItsOwnAgents() {
-        let a = Fixture.space("a")
-        let b = Fixture.space("b")
-        let state = ShepherdState(spaces: [a, b], agents: [
-            Fixture.agent("one", in: a).agent, Fixture.agent("two", in: b).agent, Fixture.agent("three", in: a).agent,
-        ])
-        #expect(ShepherdViewModel.agents(in: state, space: a.id).map(\.name) == ["one", "three"])
-        #expect(ShepherdViewModel.agents(in: state, space: SpaceID()).isEmpty)
     }
 }

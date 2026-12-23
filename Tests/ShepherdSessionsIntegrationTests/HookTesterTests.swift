@@ -29,6 +29,33 @@ struct HookTesterTests {
         #expect(FileManager.default.fileExists(atPath: file.path))
     }
 
+    @Test func aDenyWithAnAnswerPast64KiBStillDenies() throws {
+        let root = try makeScratchDirectory("hook"); defer { try? FileManager.default.removeItem(at: root) }
+        let command = #"printf '{"hookSpecificOutput":{"permissionDecision":"deny","updatedInput":{"content":"'; /usr/bin/head -c 100000 /dev/zero | /usr/bin/tr '\0' x; printf '"}}}'"#
+        let ran = KestrelHooks.run(command, root: root.path, event: .preToolUse, input: .object([:]), timeout: 30, environment: [:])
+        let outcome = KestrelHooks.interpret(.preToolUse, ran)
+        #expect(outcome.permission == "deny")
+        #expect(outcome.updatedInput?["content"]?.stringValue?.count == 100_000)
+
+        let tested = HookTester.run(command: command, event: .preToolUse, root: root.path)
+        #expect(tested.outcome == .blocked(reason: ""))
+        #expect(tested.stdoutCut)
+    }
+
+    @Test func theOutcomesTextIsCutAt64KiB() throws {
+        let root = try makeScratchDirectory("hook"); defer { try? FileManager.default.removeItem(at: root) }
+        let long = #"/usr/bin/head -c 100000 /dev/zero | /usr/bin/tr '\0' x"#
+        let cut = String(repeating: "x", count: HookTester.outputCap)
+
+        let plain = HookTester.run(command: long, event: .sessionStart, root: root.path)
+        #expect(plain.outcome == .context(cut))
+        #expect(plain.stdoutCut)
+
+        let json = HookTester.run(command: #"printf '{"decision":"block","reason":"'; "# + long + #"; printf '"}'"#,
+                                  event: .stop, root: root.path)
+        #expect(json.outcome == .blocked(reason: cut))
+    }
+
     @Test func aHookThatRunsTooLongTimesOut() throws {
         let root = try makeScratchDirectory("hook"); defer { try? FileManager.default.removeItem(at: root) }
         let result = HookTester.run(command: "sleep 30", event: .stop, timeout: 0.3, root: root.path)

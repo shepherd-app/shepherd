@@ -381,6 +381,11 @@ public final class NativeThreadStore {
     /// redraw its readers with every snapshot.
     public private(set) var originsProblem: String? { didSet { threadVersion &+= 1 } }
     /// Extension widgets of the kinds this client draws.
+    /// The next prompt the host suggests (`NativeThreadSnapshot.suggestedPrompt`), until a message goes. Views read
+    /// `composerSuggestion`, which also holds it back while the composer isn't empty.
+    public private(set) var suggestedPrompt: String? { didSet { chromeVersion &+= 1 } }
+    /// The suggestion that showed when a message left: the emptied composer never offers it again while the host catches up.
+    @ObservationIgnored private var retiredSuggestion: String?
     public private(set) var widgets: [NativeThreadWidget] = [] { didSet { chromeVersion &+= 1 } }
     public private(set) var goal: NativeGoal? {
         didSet {
@@ -394,6 +399,8 @@ public final class NativeThreadStore {
     public private(set) var commands: [NativeCommand] = [] { didSet { chromeVersion &+= 1 } }
     public private(set) var model: String? { didSet { chromeVersion &+= 1 } }
     public private(set) var thinking: String? { didSet { chromeVersion &+= 1 } }
+    /// The level a Project's owner is still saving (`setThinking(_:live:savingFirst:)`), which the picker shows meanwhile.
+    public private(set) var savingThinking: String? { didSet { chromeVersion &+= 1 } }
     /// The levels the thinking menu offers: pi's for the current model, or
     /// `NativeThinkingLevel.fallback` from a host that does not say.
     public private(set) var thinkingLevels: [NativeThinkingLevel] = NativeThinkingLevel.fallback { didSet { chromeVersion &+= 1 } }
@@ -425,6 +432,11 @@ public final class NativeThreadStore {
     /// The thread's last reply ended in an error and nothing has started since: the agent
     /// reads failed (Status language) until its next turn.
     public private(set) var lastTurnFailed = false { didSet { chromeVersion &+= 1 } }
+    /// The last question or turn's end that landed while the thread was caught up, for VoiceOver:
+    /// never what it already held when it was opened, shown again or reconnected.
+    public private(set) var announcement: ThreadAnnouncementEvent?
+    /// What the next announcement is told from; nil until the thread has caught up.
+    @ObservationIgnored private var announced: (session: String?, question: String?, running: Bool)?
     /// pi works with nothing moving in the thread, so the thread ends in the live "Thinking…"
     /// line (LiveText): between tools (the live turn's `betweenTools`), or before pi's reply has
     /// a row. False while a question waits (the composer shows it). A running call is its own
@@ -474,7 +486,32 @@ public final class NativeThreadStore {
     /// The first pull since `run` started has landed.
     private func caughtUp() {
         catchUpFailed = false
-        if catchUp == nil { catchUp = CatchUp(thread: threadVersion, chrome: chromeVersion) }
+        if catchUp == nil {
+            catchUp = CatchUp(thread: threadVersion, chrome: chromeVersion)
+            announced = nil
+            noteAnnouncement()
+        }
+    }
+
+    private func noteAnnouncement() {
+        // A preview from disk holds no question and no running turn: what pi then reports is not news.
+        guard catchUp != nil, !previewing else { announced = nil; return }
+        let dialog = dialogs.first
+        let now = (session: sessionKey, question: dialog?.id, running: settledRunning)
+        defer { announced = now }
+        guard let before = announced else { return }
+        if let dialog, dialog.id != before.question {
+            announce(.question(dialog.title.trimmingCharacters(in: .whitespacesAndNewlines)))
+            return
+        }
+        // Only unattended goal work keeps a turn's end quiet, as it does the banner.
+        guard ready, now.session == before.session, goal?.state != .working, goal?.state != .checking else { return }
+        // Only a run's end counts: a failed row changes identity, or is covered and uncovered, with no turn run.
+        if before.running, !now.running { announce(lastTurnFailed ? .turnFailed : .turnFinished) }
+    }
+
+    private func announce(_ value: ThreadAnnouncement) {
+        announcement = ThreadAnnouncementEvent(number: (announcement?.number ?? 0) + 1, announcement: value)
     }
 
     /// A pull ended without landing (`catchUpFailed`). A failed page of older history reaches it too (`setLoadError`), harmless since
@@ -549,6 +586,8 @@ public final class NativeThreadStore {
     @ObservationIgnored private var startWaiters: [CheckedContinuation<Bool, Never>] = []
     /// A send made while pi started that the host turned away (`native_starting`): nothing went (`sendWhileStarting`).
     @ObservationIgnored private var refusedWhileStarting: UUID?
+    /// The last send `sendWhileStarting` put back in the field to wait for pi: if that wait fails, no record of it is left.
+    @ObservationIgnored public private(set) var returnedSend: UUID?
     @ObservationIgnored var settlePause: Pause = { try await Task.sleep(for: $0) }
     @ObservationIgnored private(set) var settleTask: Task<Void, Never>?
     @ObservationIgnored private var epoch = UUID()
@@ -568,8 +607,17 @@ public final class NativeThreadStore {
     @ObservationIgnored private var aliases: [String: String] = [:]
     /// Snapshot requests started so far. A change of this client's (a queue edit, an echo)
     /// stands until a snapshot requested after the host accepted it arrives.
-    // Only the picked control leads the host. Capabilities and the session snapshot stay authoritative.
-    @ObservationIgnored private var settingPick: (id: UUID, action: NativeThreadRequest, acceptedAfter: Int?)?
+    // A newer poll can supersede an action's refresh. Keep each setting visible
+    // independently until a pull started after its acknowledgement actually lands.
+    private enum Setting { case model, thinking, speed }
+    private struct Pick {
+        let id: UUID
+        let value: String
+        var acceptedAfter: Int?
+    }
+    @ObservationIgnored private var picks: [Setting: Pick] = [:]
+    @ObservationIgnored private var pickerWrite: UUID?
+    @ObservationIgnored private var pickerTargets: [(setting: Setting, value: String)] = []
     @ObservationIgnored private var pulls = 0
     @ObservationIgnored private var overlays: [QueueOverlay] = []
     /// Queued messages this client holds (an editor open on them). A thread off screen cannot
@@ -598,9 +646,6 @@ public final class NativeThreadStore {
     /// Presentations whose cost was worked out: one per reply built, none for a cached one or a user row.
     @ObservationIgnored private(set) var rowCostComputations = 0
     @ObservationIgnored private var messageIndex: [String: Int] = [:]
-    // Only local Orchestrator projections populate this index. Keep typed links for
-    // exactly the history this store retains, without extending the native wire format.
-    @ObservationIgnored var orchestratorNotes: [String: OrchestratorEntry] = [:]
     @ObservationIgnored private var toolCounts: [String: Int] = [:]
     @ObservationIgnored private var toolPositions: [String: [Int]] = [:]
     @ObservationIgnored private var historyDirty = 0
@@ -708,21 +753,16 @@ public final class NativeThreadStore {
     private struct PresentationKey: Equatable {
         var messages: [NativeThreadMessage]
         var live: Bool
+        var continuesGoal: Bool
         var cards: NativeCardLayout
         var errors: NativeTurnErrorContext
+        var replyImages: Bool
     }
 
     /// Reconcile echoes against a snapshot: gone when the real message landed or the session moved on.
     private func settlePending(_ value: NativeThreadSnapshot, sameSession: Bool, pull: Int) {
         guard sameSession else {
-            if !pending.isEmpty { pending = [] }
-            aliases = [:]
-            lastPromptAt = nil
-            echoAccepted = [:]
-            claimed = [:]
-            captured = [:]
-            sawTaggedUser = false
-            overlays = []
+            forgetEchoes()
             holding = []
             sentImages = [:]
             releaseLocalImages()
@@ -738,6 +778,17 @@ public final class NativeThreadStore {
         guard !settled.isEmpty else { return }
         pending.removeAll { settled.contains($0.entryID) }
         for id in settled { echoAccepted[id] = nil }
+    }
+
+    private func forgetEchoes() {
+        if !pending.isEmpty { pending = [] }
+        aliases = [:]
+        lastPromptAt = nil
+        echoAccepted = [:]
+        claimed = [:]
+        captured = [:]
+        sawTaggedUser = false
+        overlays = []
     }
 
     private static func tagsSend(_ row: NativeThreadMessage) -> Bool {
@@ -837,6 +888,9 @@ public final class NativeThreadStore {
         if action == "answer", snapshot?.initializing == true {
             return request != nil && loadError == nil && supportedActions.contains(action)
                 && inFlight.isEmpty && (!busy || !startWaiters.isEmpty)
+        }
+        if action == "setThinking" || action == "setServiceTier", let pickerWrite, inFlight == [pickerWrite] {
+            return ready && supportedActions.contains(action)
         }
         return ready && !busy && inFlight.isEmpty && supportedActions.contains(action)
     }
@@ -949,10 +1003,13 @@ public final class NativeThreadStore {
                 total + 256 + turn.files.reduce(0) { $0 + 128 + $1.path.utf8.count }
             }
         }
-        if derivedRunning != running || derivedRetry != snapshot?.retry {
+        let goal = snapshot?.goal.flatMap { $0.isValid ? $0 : nil }
+        let activeGoal = goal?.isActive == true
+        if derivedRunning != running || activeGoal != (self.goal?.isActive == true) || derivedRetry != snapshot?.retry {
             changed = min(changed, projection.lastTurnStart)
         }
         derivedRunning = running
+        if goal != self.goal { self.goal = goal }
         derivedRetry = snapshot?.retry
         derivedChanges = snapshot?.turnChanges
         derivedHost = hostName
@@ -977,11 +1034,12 @@ public final class NativeThreadStore {
         let tray = trayRuns.map(NativeSubagentTray.init)
         if tray != self.tray { self.tray = tray }
 
-        // The streaming reply is the last one, with only queued follow-ups below it.
-        let lastReply = turns.lastIndex { !$0.isUser }
-        let liveReply = running ? lastReply.flatMap { index in
+        // A rest ends the run, not the goal. Keep the same reply open through the gap
+        // between clearing the wake time and starting the next run. Queued sends can trail it.
+        let currentReply = turns.lastIndex(where: { !$0.isUser }).flatMap { index in
             turns[(index + 1)...].allSatisfy { $0.messages.allSatisfy { $0.status == "queued" || $0.status == NativeThreadMessage.sendingStatus } } ? index : nil
-        } : nil
+        }
+        let liveReply = running ? currentReply : nil
         var rows: [NativeThreadRow] = []
         rows.reserveCapacity(turns.count - rowStart)
         var costs: [Int] = []
@@ -1013,8 +1071,10 @@ public final class NativeThreadStore {
             let isLive = index == liveReply
             let opener = index > 0 && turns[index - 1].isUser ? turns[index - 1] : nil
             let errors = NativeTurnErrorContext(host: hostName, retry: isLive ? snapshot?.retry : nil)
-            let key = PresentationKey(messages: turn.messages, live: isLive, cards: NativeCardLayout(placements[turn.id]), errors: errors)
-            let presentation: NativeTurnPresentation
+            let key = PresentationKey(messages: turn.messages, live: isLive, continuesGoal: activeGoal && index == currentReply,
+                                      cards: NativeCardLayout(placements[turn.id]), errors: errors,
+                                      replyImages: snapshot?.supportedActions.contains("replyImages") == true)
+            var presentation: NativeTurnPresentation
             let presentationCost: Int
             let presentationHeight: Int
             if let cached = presentationCache[turn.id], cached.key == key {
@@ -1033,8 +1093,10 @@ public final class NativeThreadStore {
                     used.insert(ProseKey(turn: turn.id, item: id))
                     return self.prose(turn: turn.id, item: id, text: text, streaming: streaming)
                 })
+                if !key.replyImages { presentation.replyImages = [] }
                 for key in (proseKeysByTurn[turn.id] ?? []).subtracting(used) { invalidateParse(key) }
                 proseKeysByTurn[turn.id] = used
+                presentation.continuesGoal = key.continuesGoal
                 presentationCost = NativeMountedCost.presentation(presentation)
                 presentationHeight = NativeRowHeight.presentation(presentation, live: isLive)
                 rowCostComputations += 1
@@ -1200,10 +1262,8 @@ public final class NativeThreadStore {
         }
         let changed = start + equal
         guard changed < messages.count || equal < page.count else { return }
-        var replacedNotes: [String] = []
         for message in messages.dropFirst(changed) {
             messageIndex[message.entryID] = nil
-            if message.role == "custom", !orchestratorNotes.isEmpty { replacedNotes.append(message.entryID) }
             if let id = message.toolCallID {
                 let count = (toolCounts[id] ?? 1) - 1
                 toolCounts[id] = count == 0 ? nil : count
@@ -1225,7 +1285,6 @@ public final class NativeThreadStore {
                 toolPositions[id, default: []].append(index)
             }
         }
-        for id in replacedNotes where messageIndex[id] == nil { orchestratorNotes[id] = nil }
         historyDirty = min(historyDirty, changed)
     }
 
@@ -1268,7 +1327,6 @@ public final class NativeThreadStore {
         !turn.isUser && turn.messages.first?.compaction != nil
     }
 
-    /// The comment a user turn carried: its one message's origin.
     /// The streaming reply's place in `listRows`: equal from chunk to chunk, so the list is not.
     static func shell(_ row: NativeThreadRow) -> NativeThreadRow {
         var shell = NativeThreadRow(turn: NativeTurn(id: row.turn.id, isUser: false, messages: []), presentation: nil, live: true,
@@ -1277,6 +1335,7 @@ public final class NativeThreadStore {
         return shell
     }
 
+    /// The comment a user turn carried: its one message's origin.
     static func designComment(_ turn: NativeTurn) -> UUID? {
         guard turn.messages.count == 1 else { return nil }
         return turn.messages[0].origin?.designComment
@@ -1317,20 +1376,17 @@ public final class NativeThreadStore {
         if dialogsSupported != self.dialogsSupported { self.dialogsSupported = dialogsSupported }
         let originsProblem = value?.originsProblem
         if originsProblem != self.originsProblem { self.originsProblem = originsProblem }
-        let goal = value?.goal.flatMap { $0.isValid ? $0 : nil }
-        if goal != self.goal { self.goal = goal }
+        if value?.suggestedPrompt != retiredSuggestion { retiredSuggestion = nil }
+        let suggestion = settledRunning || value?.running == true || !dialogs.isEmpty || retiredSuggestion != nil ? nil : value?.suggestedPrompt
+        if suggestion != suggestedPrompt { suggestedPrompt = suggestion }
         let widgets = (value?.widgets ?? []).filter { $0.kind != .unknown }
         if widgets != self.widgets { self.widgets = widgets }
         let commands = value?.commands ?? []
         if commands != self.commands { self.commands = commands }
-        var shownModel = value?.model, shownThinking = value?.thinking
-        var tier = value?.serviceTier.flatMap(ServiceTier.init(rawValue:)) ?? .standard
-        switch settingPick?.action {
-        case .setModel(_, _, _, let pick): shownModel = pick
-        case .setThinking(_, _, _, let pick): shownThinking = pick
-        case .setServiceTier(_, _, _, let pick): tier = ServiceTier(rawValue: pick) ?? tier
-        default: break
-        }
+        let shownModel = picks[.model]?.value ?? value?.model
+        let shownThinking = pickerTargets.first { $0.setting == .thinking }?.value ?? picks[.thinking]?.value ?? value?.thinking
+        let speed = pickerTargets.first { $0.setting == .speed }?.value ?? picks[.speed]?.value ?? value?.serviceTier
+        let tier = speed.flatMap(ServiceTier.init(rawValue:)) ?? .standard
         if shownModel != model { model = shownModel }
         if shownThinking != thinking { thinking = shownThinking }
         let levels = NativeThinkingLevel.levels(value?.thinkingLevels)
@@ -1352,12 +1408,14 @@ public final class NativeThreadStore {
         if failed != lastTurnFailed { lastTurnFailed = failed }
         // The meter and its details derive from the context, the model and whether the agent is
         // replying alone, so a streamed chunk (same context) formats nothing.
-        if contextInputs.unset || contextInputs.context != value?.context || contextInputs.model != value?.model
+        // The model as the details name it: a listing read since can name it.
+        let modelName = value?.model.flatMap { ModelNames.shared.name(of: $0) }
+        if contextInputs.unset || contextInputs.context != value?.context || contextInputs.model != (modelName ?? value?.model)
             || contextInputs.replying != running {
-            contextInputs = (value?.context, value?.model, running, false)
+            contextInputs = (value?.context, modelName ?? value?.model, running, false)
             let meter = NativeContextMeter(value?.context, replying: running)
             if meter != contextMeter { contextMeter = meter }
-            let details = value?.context.map { NativeContextDetails(context: $0, model: value?.model) }
+            let details = value?.context.map { NativeContextDetails(context: $0, model: value?.model, modelName: modelName) }
             if details != contextDetails { contextDetails = details }
         }
         let thinking = showsThinking(running: running, dialogs: dialogs)
@@ -1368,6 +1426,7 @@ public final class NativeThreadStore {
         let userTurns = projection.userCount
         if userTurns != userTurnCount { userTurnCount = userTurns }
         if subagents.isEmpty == hasSubagents { hasSubagents = !subagents.isEmpty }
+        noteAnnouncement()
     }
 
     private func showsThinking(running: Bool, dialogs: [NativeThreadDialog]) -> Bool {
@@ -1607,7 +1666,8 @@ public final class NativeThreadStore {
 
     private func resetPresentationSession(_ value: NativeThreadSnapshot) {
         guard snapshot?.piSessionID != value.piSessionID || snapshot?.generation != value.generation else { return }
-        settingPick = nil
+        picks.removeAll()
+        clearPickerWrites()
         cancelProse()
         presentationCache = [:]
         thinkingCache = [:]
@@ -1648,6 +1708,7 @@ public final class NativeThreadStore {
         let run = epoch
         self.request = request
         images.configure(sessionID: snapshot?.piSessionID, fetch: request)
+        images.askAgain()
         if let preview, snapshot == nil {
             Task { [weak self] in
                 guard let value = await preview(), let self, self.epoch == run else { return }
@@ -1800,7 +1861,11 @@ public final class NativeThreadStore {
         resumeStartWaiters(false)
         // A Retry's progress needs the host; detached, the thread can't say it is starting.
         if startRestart == .starting || startRestart == .asking { startRestart = nil }
-        if settingPick != nil { settingPick = nil; deriveChrome() }
+        if !picks.isEmpty || pickerWrite != nil {
+            picks.removeAll()
+            clearPickerWrites()
+            deriveChrome()
+        }
         epoch = UUID()
         // A loop resting ends too.
         restWake.signal()
@@ -1816,8 +1881,6 @@ public final class NativeThreadStore {
         if loadingOlder { loadingOlder = false }
     }
 
-    /// Detaches the store from its host (an error, a pruned agent, a view that went away): as
-    /// `suspend`, and nothing is ready or running until it polls again.
     /// Suspends only the loop `owner` started; another view's loop keeps running.
     public func suspend(owner: UUID) {
         guard self.owner == owner else { return }
@@ -1830,6 +1893,8 @@ public final class NativeThreadStore {
         stop()
     }
 
+    /// Detaches the store from its host (an error, a pruned agent, a view that went away): as
+    /// `suspend`, and nothing is ready or running until it polls again.
     public func stop() {
         suspend()
         restOwner = nil
@@ -1862,14 +1927,7 @@ public final class NativeThreadStore {
         replaceHistory([])
         if olderCursor != nil { olderCursor = nil }
         if previewing { previewing = false }
-        if !pending.isEmpty { pending = [] }
-        aliases = [:]
-        lastPromptAt = nil
-        echoAccepted = [:]
-        claimed = [:]
-        captured = [:]
-        sawTaggedUser = false
-        overlays = []
+        forgetEchoes()
         presentationCache = [:]
         callCache = [:]
         thinkingCache = [:]
@@ -2289,7 +2347,12 @@ public final class NativeThreadStore {
                     Self.signposter.endInterval("Thread history join await", joiningWait)
                     guard !Task.isCancelled, epoch == run, recentRequest == ticket else { return }
                 }
-                if let accepted = settingPick?.acceptedAfter, accepted < pull { settingPick = nil }
+                if previous?.model != value.model {
+                    clearPickerWrites()
+                    picks[.thinking] = nil
+                    picks[.speed] = nil
+                }
+                settlePicks(pull: pull)
                 settlePending(value, sameSession: sameSession, pull: pull)
                 settleRunning(value.running, catchingUp: catchUp == nil)
                 if !resetHistory, sameSession, value.olderCursor != nil,
@@ -2329,7 +2392,7 @@ public final class NativeThreadStore {
                     clearStartProblem()
                     // Nothing changed on the host: whatever this client changed before it asked
                     // is in the snapshot it already has, or was refused.
-                    if let accepted = settingPick?.acceptedAfter, accepted < pull { settingPick = nil; deriveChrome() }
+                    if !picks.isEmpty { settlePicks(pull: pull); deriveChrome() }
                     let before = overlays.count
                     overlays.removeAll { $0.accepted.map { $0 < pull } ?? false }
                     if overlays.count != before { deriveQueue() }
@@ -2643,10 +2706,7 @@ public final class NativeThreadStore {
         guard hasDraft || lead != nil || (!images.isEmpty && supportedActions.contains("sendImages")) else { return false }
         if let sent = await sendWhileStarting(images: images, lead: lead, onCapture: onCapture) { return sent }
         guard await readyToAct() else { return false }
-        let typed = draft
-        let files = attachedFiles
-        let references = attachedReferences
-        let elements = attachedElements
+        let (typed, files, references, elements, text) = composedMessage(lead: lead)
         guard hasDraft || lead != nil || (!images.isEmpty && supports("sendImages")), supports("send"), let current = snapshot else { return false }
         guard references.isEmpty || supports("designReferences") else {
             notice = "This thread's host doesn't take design references."
@@ -2656,10 +2716,6 @@ public final class NativeThreadStore {
             notice = "This thread's host doesn't take page elements."
             return false
         }
-        // An inline skill chip leads what pi gets; the draft (and any record of it) keeps it where it was typed.
-        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
-                                              elements: elements.count)
-        let text = lead.map { body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0 : $0 + "\n\n" + body } ?? body
         let delivery = resolvedDelivery(delivery, text: text)
         let operation = UUID()
         let attached: [NativeImage]? = images.isEmpty || !supports("sendImages") ? nil : images
@@ -2680,13 +2736,7 @@ public final class NativeThreadStore {
     private func sendWhileStarting(images: [NativeImage], lead: String?, onCapture: (() -> Void)?) async -> Bool? {
         guard !ready, !busy, inFlight.isEmpty, request != nil, loadError == nil, startProblem == nil, !offline,
               hasDraft || lead != nil || !images.isEmpty, let current = snapshot else { return nil }
-        let typed = draft
-        let files = attachedFiles
-        let references = attachedReferences
-        let elements = attachedElements
-        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
-                                              elements: elements.count)
-        let text = lead.map { body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0 : $0 + "\n\n" + body } ?? body
+        let (typed, files, references, elements, text) = composedMessage(lead: lead)
         let operation = UUID()
         let context = designContext?().map(NativeDesignContext.init)
         let sent = await perform(.send(expectedSessionID: current.piSessionID, generation: current.generation, operationID: operation,
@@ -2699,15 +2749,45 @@ public final class NativeThreadStore {
         refusedWhileStarting = nil
         // Nothing went: the words go back to the field, unless something else was typed there meanwhile (then they stay a
         // send that failed, which the composer offers to restore).
-        guard restoreSubmission(operation) != nil else { return false }
+        guard restoreSubmission(operation) != nil else {
+            announce(.notSent)
+            return false
+        }
+        returnedSend = operation
         notice = nil
         return nil
+    }
+
+    /// The draft as it goes to pi, with what it was made of.
+    private func composedMessage(lead: String?) -> (typed: String, files: [NativeAttachedFile], references: [NativeAttachedReference],
+                                                    elements: [NativeAttachedElement], text: String) {
+        let typed = draft
+        let files = attachedFiles
+        let references = attachedReferences
+        let elements = attachedElements
+        // An inline skill chip leads what pi gets; the draft (and any record of it) keeps it where it was typed.
+        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
+                                              elements: elements.count)
+        let text = lead.map { body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0 : $0 + "\n\n" + body } ?? body
+        return (typed, files, references, elements, text)
     }
 
     /// Whether the draft has something to send: words, attached files, design references, or
     /// page elements.
     public var hasDraft: Bool {
         draftHasText || !attachedFiles.isEmpty || !attachedReferences.isEmpty || !attachedElements.isEmpty
+    }
+
+    /// The suggested prompt an empty composer offers now: none with anything in it, waiting in the queue or on its way, nor
+    /// while Goal has its own words there.
+    public var composerSuggestion: String? {
+        guard let suggestedPrompt, draft.isEmpty, !hasDraft, queue.isEmpty, !busy, goal?.state != .ready, goal?.isActive != true else { return nil }
+        return suggestedPrompt
+    }
+
+    private func retireSuggestion() {
+        retiredSuggestion = snapshot?.suggestedPrompt
+        if suggestedPrompt != nil { suggestedPrompt = nil }
     }
 
     private static let blank = CharacterSet.whitespacesAndNewlines
@@ -2835,12 +2915,7 @@ public final class NativeThreadStore {
 
     /// Send `text` as a new user message without touching the draft.
     public func send(text: String) async {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, await readyToAct(),
-              supports("send"), let current = snapshot else { return }
-        let operation = UUID()
-        await perform(.send(expectedSessionID: current.piSessionID, generation: current.generation,
-                            operationID: operation, text: text, delivery: delivery),
-                      operation: operation, current: current, sentText: text, delivery: delivery)
+        await send(text: text, designContext: nil, delivery: delivery)
     }
 
     /// Send `text` as a new user message carrying `record` (what a design screen asks of its agent:
@@ -2999,13 +3074,13 @@ public final class NativeThreadStore {
                 if epoch == run { notice = message }
             default:
                 if epoch == run {
-                    notice = "Action outcome unknown. Refresh and check the thread before trying again. Nothing will be resent automatically."
+                    notice = Self.outcomeUnknown
                 }
             }
         } catch {
             if epoch == run {
                 if case RemoteHostClientError.outcomeUnknown = error {
-                    notice = "Action outcome unknown. Refresh and check the thread before trying again. Nothing will be resent automatically."
+                    notice = Self.outcomeUnknown
                 } else { notice = String(describing: error) }
             }
         }
@@ -3020,7 +3095,10 @@ public final class NativeThreadStore {
 
     /// "provider/id"; gated by `setModel` in `supportedActions`.
     public func setModel(_ model: String) async {
-        guard supports("setModel"), let current = snapshot, current.model != model || modelUnavailable else { return }
+        // While a turn or a helper runs, a move to another harness can be waiting with the model still unchanged: picking
+        // that model again calls the move off, so it is sent.
+        guard supports("setModel"), let current = snapshot,
+              current.model != model || modelUnavailable || current.running || hasLiveSubagents else { return }
         let operation = UUID()
         await perform(.setModel(expectedSessionID: current.piSessionID, generation: current.generation,
                                 operationID: operation, model: model), operation: operation, current: current)
@@ -3028,10 +3106,24 @@ public final class NativeThreadStore {
 
     /// off/low/medium/high; gated by `setThinking` in `supportedActions`.
     public func setThinking(_ level: String) async {
-        guard supports("setThinking"), let current = snapshot, current.thinking != level else { return }
-        let operation = UUID()
-        await perform(.setThinking(expectedSessionID: current.piSessionID, generation: current.generation,
-                                   operationID: operation, level: level), operation: operation, current: current)
+        guard supports("setThinking"), thinking != level else { return }
+        await applyPickerWrite(.thinking, value: level)
+    }
+
+    /// Saves a level with the conversation's owner, then sets the thread's own when `live`. The pick shows from the first
+    /// moment; one made during a save replaces any other waiting and follows it, so saves never overtake each other.
+    /// False when the owner refused, which drops the picks and leaves the thread alone.
+    @discardableResult
+    public func setThinking(_ level: String, live: Bool = true, savingFirst save: @MainActor (String) async -> Bool) async -> Bool {
+        let saving = savingThinking != nil
+        savingThinking = level
+        guard !saving else { return true }
+        while let target = savingThinking {
+            guard await save(target) else { savingThinking = nil; return false }
+            if live { await setThinking(target) }
+            if savingThinking == target { savingThinking = nil }
+        }
+        return true
     }
 
     /// Whether the composer draws its Speed control: the host keeps each agent's tier
@@ -3062,10 +3154,51 @@ public final class NativeThreadStore {
 
     /// Standard or Fast, from the agent's next model call on, running or not.
     public func setServiceTier(_ tier: ServiceTier) async {
-        guard supports("setServiceTier"), serviceTiers.contains(tier), let current = snapshot, serviceTier != tier else { return }
-        let operation = UUID()
-        await perform(.setServiceTier(expectedSessionID: current.piSessionID, generation: current.generation,
-                                      operationID: operation, tier: tier.rawValue), operation: operation, current: current)
+        guard supports("setServiceTier"), serviceTiers.contains(tier), serviceTier != tier else { return }
+        await applyPickerWrite(.speed, value: tier.rawValue)
+    }
+
+    private func settlePicks(pull: Int) {
+        for (setting, pick) in picks {
+            if let accepted = pick.acceptedAfter, accepted < pull { picks[setting] = nil }
+        }
+    }
+
+    private func clearPickerWrites() {
+        pickerWrite = nil
+        pickerTargets.removeAll()
+    }
+
+    private func applyPickerWrite(_ setting: Setting, value: String) async {
+        pickerTargets.removeAll { $0.setting == setting }
+        pickerTargets.append((setting, value))
+        guard pickerWrite == nil else { deriveChrome(); return }
+        // Model/session changes and suspension invalidate the owner and discard unsent choices.
+        while !pickerTargets.isEmpty, let current = snapshot, ready, !Task.isCancelled {
+            let operation = UUID()
+            let action: NativeThreadRequest
+            let target = pickerTargets.removeFirst()
+            switch target.setting {
+            case .model: continue // Model changes dismiss the picker and never queue.
+            case .thinking:
+                guard supports("setThinking"), (picks[.thinking]?.value ?? current.thinking) != target.value else { continue }
+                action = .setThinking(expectedSessionID: current.piSessionID, generation: current.generation,
+                                      operationID: operation, level: target.value)
+            case .speed:
+                guard supports("setServiceTier"), let tier = ServiceTier(rawValue: target.value), serviceTiers.contains(tier),
+                      (picks[.speed]?.value ?? current.serviceTier) != target.value else { continue }
+                action = .setServiceTier(expectedSessionID: current.piSessionID, generation: current.generation,
+                                         operationID: operation, tier: tier.rawValue)
+            }
+            pickerWrite = operation
+            let accepted = await perform(action, operation: operation, current: current)
+            guard pickerWrite == operation else { return }
+            // Don't clear a refusal or send further changes after an uncertain result.
+            guard accepted else { break }
+            pickerWrite = nil
+        }
+        clearPickerWrites()
+        deriveChrome()
     }
 
     /// ⌘K's "Toggle fast mode": Standard to the first raised tier the model offers, and back.
@@ -3129,7 +3262,7 @@ public final class NativeThreadStore {
                 switch try await request(action) {
                 case .accepted(let accepted) where accepted == id: break
                 case .failure(_, let message): failure = failure ?? message
-                default: failure = failure ?? "Action outcome unknown. Refresh and check the thread before trying again. Nothing will be resent automatically."
+                default: failure = failure ?? Self.outcomeUnknown
                 }
             } catch {
                 failure = failure ?? String(describing: error)
@@ -3208,11 +3341,15 @@ public final class NativeThreadStore {
         busy = true
         notice = nil
         inFlight.insert(operation)
-        switch action {
-        case .setModel, .setThinking, .setServiceTier:
-            settingPick = (operation, action, nil)
+        let picked: (Setting, String)? = switch action {
+        case .setModel(_, _, _, let model): (.model, model)
+        case .setThinking(_, _, _, let level): (.thinking, level)
+        case .setServiceTier(_, _, _, let tier): (.speed, tier)
+        default: nil
+        }
+        if let (setting, value) = picked {
+            picks[setting] = Pick(id: operation, value: value)
             deriveChrome()
-        default: break
         }
         if let sentText {
             // Every send that can add an echo is captured, composer or not: its copy is read against what the thread held now.
@@ -3233,6 +3370,7 @@ public final class NativeThreadStore {
             let interval = Self.signposter.beginInterval("Thread submit capture")
             submissions.append(submission)
             retainedSubmissionBytes += submissionBytes
+            retireSuggestion()
             clearCapturedDraft(submission.typed, files: files, references: references, elements: elements)
             onCapture?()
             Self.signposter.endInterval("Thread submit capture", interval)
@@ -3257,7 +3395,7 @@ public final class NativeThreadStore {
             }
             Self.signposter.endInterval("Thread submit admission await", waiting)
             let outcome = Self.signposter.beginInterval("Thread submit outcome")
-            settleSubmission(operation, result: result)
+            settleSubmission(operation, result: result, whileStarting: whileStarting)
             Self.signposter.endInterval("Thread submit outcome", outcome)
             if case .retry = action,
                epoch != run || snapshot?.generation != current.generation || snapshot?.piSessionID != current.piSessionID { return false }
@@ -3268,8 +3406,11 @@ public final class NativeThreadStore {
                 && snapshot?.initializing != true && snapshot?.piSessionID.isEmpty == false
             // A send held while pi started goes to the conversation pi serves, whatever this client showed when it sent it.
             let heldByHost = whileStarting && result == .accepted(operationID: operation)
-            guard heldByHost || snapshot?.generation == current.generation,
-                  heldByHost || snapshot?.piSessionID == current.piSessionID || startupFinished else {
+            // A pick of another harness's model ends on a new generation (the new engine's, or the old one's started again
+            // when the move failed), which a poll can show before the host answers.
+            let movedByPick = if case .setModel = action { true } else { false }
+            guard heldByHost || movedByPick || snapshot?.generation == current.generation,
+                  heldByHost || movedByPick || snapshot?.piSessionID == current.piSessionID || startupFinished else {
                 notice = "The session changed while the action was pending. Check the thread before trying again."
                 return false
             }
@@ -3279,6 +3420,7 @@ public final class NativeThreadStore {
                 if let sentText {
                     lastSendQueued = queued
                     lastSendShownEarly = submission != nil && !current.running
+                    retireSuggestion()
                     sentCount += 1
                     if landedSends.contains(operation) {
                         // The history showed it before the host answered: there is nothing to stand in for.
@@ -3328,7 +3470,7 @@ public final class NativeThreadStore {
             }
         } catch {
             if case RemoteHostClientError.rejected(let code, let message) = error {
-                settleSubmission(operation, result: .failure(code: code, message: message))
+                settleSubmission(operation, result: .failure(code: code, message: message), whileStarting: whileStarting)
             } else {
                 settleSubmission(operation, result: nil)
             }
@@ -3346,9 +3488,9 @@ public final class NativeThreadStore {
             } else { notice = String(describing: error) }
         }
         guard epoch == run else { return wasAccepted }
-        if settingPick?.id == operation {
-            if wasAccepted { settingPick?.acceptedAfter = pulls }
-            else { settingPick = nil; deriveChrome() }
+        if let (setting, _) = picked, picks[setting]?.id == operation {
+            if wasAccepted { picks[setting]?.acceptedAfter = pulls }
+            else { picks[setting] = nil; deriveChrome() }
         }
         busy = !startWaiters.isEmpty || inFlight.contains { $0 != operation }
         // inFlight still gates new actions through reconciliation, without marking a known
@@ -3356,16 +3498,25 @@ public final class NativeThreadStore {
         // Actions retain the ready-to-send contract. A stale-session refusal, startup answer
         // or actual connection loss still takes refresh's full bootstrap path.
         await refresh()
-        if settingPick?.id == operation, !ready || Task.isCancelled { settingPick = nil; deriveChrome() }
+        if let (setting, _) = picked, picks[setting]?.id == operation, !ready || Task.isCancelled {
+            picks[setting] = nil
+            deriveChrome()
+        }
         return wasAccepted
     }
 
-    private func settleSubmission(_ operation: UUID, result: NativeThreadResult?) {
+    private func settleSubmission(_ operation: UUID, result: NativeThreadResult?, whileStarting: Bool = false) {
         guard let index = submissions.firstIndex(where: { $0.id == operation }) else { return }
+        let wasSending = submissions[index].state == .sending
         switch result {
         case .accepted(let id) where id == operation: _ = removeSubmission(at: index)
-        case .failure(let code, _) where code != "outcome_unknown": submissions[index].state = .failed
-        default: submissions[index].state = .uncertain
+        case .failure(let code, _) where code != "outcome_unknown":
+            submissions[index].state = .failed
+            // Turned away while pi starts, the words go back to the field and wait (`sendWhileStarting`).
+            if wasSending, !(whileStarting && NativeThreadCode.isStarting(code)) { announce(.notSent) }
+        default:
+            submissions[index].state = .uncertain
+            if wasSending { announce(.deliveryUnknown) }
         }
     }
 

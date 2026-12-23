@@ -96,6 +96,10 @@ public struct HostHandoff: Codable, @unchecked Sendable {
     var held = Held()
     var loops: LoopRuntime
     var markers: [AgentID: Set<String>]
+    /// Who wrote in which working tree, for the turns still running. Nil from a build that hands none over.
+    var writers: WriterLog?
+    /// The apps that had ended or couldn't start. Nil from a build that hands none over.
+    var endedApps: [AppProcesses.Ended]?
 
     /// Every descriptor the next build needs open.
     var descriptors: [Int32] {

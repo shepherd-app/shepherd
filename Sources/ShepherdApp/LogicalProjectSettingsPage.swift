@@ -174,15 +174,15 @@ private struct LogicalProjectGeneralTab: View {
                     }
                 } else {
                     SettingsRow(title: paused ? "Paused" : "Pause project",
-                                subtitle: paused ? "Nothing new starts and automations skip their runs."
-                                    : "Stops threads at a safe point and skips automation runs until you resume.") {
+                                subtitle: paused ? "Nothing new starts and loops skip their runs."
+                                    : "Stops threads at a safe point and skips loop runs until you resume.") {
                         Button(paused ? "Resume" : "Pause") { Task { _ = await model.setPaused(ref, !paused) } }
                             .buttonStyle(.sh(.secondary, size: .s))
                             .disabled(saving || (paused && project.interruptPending))
                     }
                 }
                 SettingsRow(title: "Delete project",
-                            subtitle: "Removes its conversation, memory and automations. Threads and branches stay.") {
+                            subtitle: "Removes its conversation, memory and loops. Threads and branches stay.") {
                     Button("Delete…") {
                         // After the dialog's "Don't ask again" it deletes at once; a failure is the action error.
                         guard vm.settings.skipped(.deleteProject) != nil else { confirmingDelete = true; return }
@@ -225,11 +225,13 @@ struct ProjectModelField: View {
     private static let useDefault = "Default"
 
     var body: some View {
-        SHPopupMenu(current ?? Self.useDefault, mono: current != nil, maxWidth: AppLayout.settingsFieldWidth) {
+        // Each model as its harness names it, where a listing said; else its id.
+        let names = ModelNames.shared.lookup
+        SHPopupMenu(current.map { names.name(of: $0) ?? $0 } ?? Self.useDefault, mono: current != nil, maxWidth: AppLayout.settingsFieldWidth) {
             Button(Self.useDefault) { choose(nil) }
             Divider()
             ForEach(options, id: \.self) { id in
-                Button(id) { choose(id) }
+                Button(names.name(of: id) ?? id) { choose(id) }
             }
         }
         .disabled(disabled)
@@ -255,7 +257,7 @@ struct DeleteLogicalProjectDialog: View {
     var body: some View {
         DialogSheet(
             title: "Delete project",
-            subtitle: "Removes \(project.name)’s conversation, memory and automations from \(vm.ownerName(of: ref.home)). "
+            subtitle: "Removes \(project.name)’s conversation, memory and loops from \(vm.ownerName(of: ref.home)). "
                 + "Threads stay in their spaces; branches and pull requests are untouched. "
                 + "The project’s files stay on that host: Shepherd does not delete them.",
             status: failure,

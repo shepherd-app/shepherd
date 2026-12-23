@@ -78,6 +78,7 @@ final class AppSettings {
         static let defaultThinking = "shepherd.agent.defaultThinking"
         static let defaultServiceTier = "shepherd.agent.defaultServiceTier"
         static let textGenerationModel = "shepherd.agent.textGenerationModel"
+        static let promptSuggestions = "shepherd.agent.promptSuggestions"
         static let visionModel = "shepherd.agent.visionModel"
         /// Where the same choice lived while the setting was the session naming model. Read once
         /// at load to move the choice over, then removed: the old setting is gone.
@@ -109,6 +110,7 @@ final class AppSettings {
         static let editor = "shepherd.files.editor"
         static let editorsByType = "shepherd.files.editorsByType"
         static let filesWordWrap = "shepherd.files.wordWrap"
+        static let showsEditedFiles = "shepherd.thread.showsEditedFiles"
         static let filesMarkdownPreview = "shepherd.files.markdownPreview"
         static let uiDensity = "shepherd.ui.density"
         static let uiTextScale = "shepherd.ui.textScale"
@@ -149,7 +151,7 @@ final class AppSettings {
 
         static let all = [
             terminalFontFamily, terminalFontSize, defaultModel,
-            defaultThinking, defaultServiceTier, textGenerationModel, visionModel, queueDelivery, trimToolOutput, notifyOnTurnFinished, deferTools, threadsStartThreads, subThreadPlace, codemode, compactAtPercent, shellPath, editor, editorsByType,
+            defaultThinking, defaultServiceTier, textGenerationModel, promptSuggestions, visionModel, queueDelivery, trimToolOutput, notifyOnTurnFinished, deferTools, threadsStartThreads, subThreadPlace, codemode, compactAtPercent, shellPath, editor, editorsByType,
             piPanesExtension, piReviewExtension, subagentDisplay, piNativeSubagents,
             piMCPExtension, piBrowserExtension, piUsageExtension, piDesignReferences,
             childConcurrency, childModel, childThinking, childContext,
@@ -160,7 +162,7 @@ final class AppSettings {
             worktreeGeneratePRDescription, worktreeDeleteAction, worktreeCloseOnMerge, skippedConfirmations, skillsInSlashMenu, hiddenSlashCommands,
             mcpProjectConfig,
             goalsEnabled, projectsEnabled, orchestratorsEnabled, designToolEnabled, computerUseEnabled, threadGroupsEnabled, harnesses, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
-            filesWordWrap, filesMarkdownPreview,
+            filesWordWrap, filesMarkdownPreview, showsEditedFiles,
         ]
 
         /// Keep the listener and host-owned experiment. A reset must not bypass
@@ -242,8 +244,21 @@ final class AppSettings {
         didSet {
             store.set(textGenerationModel, forKey: Key.textGenerationModel)
             hostPreferences?.update { $0.agents.textGenerationModel = textGenerationModel }
+            if textGenerationModel != oldValue { onPromptSuggestionsChange?() }
         }
     }
+
+    /// Settings ▸ Models ▸ Suggested prompts: after a turn, the text generation model writes a next prompt the empty
+    /// composer offers. Off, none is written and one that shows goes.
+    var promptSuggestions: Bool {
+        didSet {
+            store.set(promptSuggestions, forKey: Key.promptSuggestions)
+            hostPreferences?.update { $0.agents.promptSuggestions = promptSuggestions }
+            if promptSuggestions != oldValue { onPromptSuggestionsChange?() }
+        }
+    }
+    /// The host hears a change to the switch or the model at once (`SessionServer.setPromptSuggestions`).
+    @ObservationIgnored var onPromptSuggestionsChange: (() -> Void)?
 
     /// Settings ▸ Agents ▸ Image reading model: "provider/id" for the model that describes
     /// each image to a thread whose own model cannot view images, or "" for Automatic (the
@@ -429,8 +444,7 @@ final class AppSettings {
     }
 
     var childEnvironment: [String: String] {
-        ["SHEPHERD_CHILD_CONCURRENCY": String(min(16, max(1, childConcurrency))),
-         "SHEPHERD_CHILD_MODEL": childModel.trimmingCharacters(in: .whitespacesAndNewlines),
+        ["SHEPHERD_CHILD_MODEL": childModel.trimmingCharacters(in: .whitespacesAndNewlines),
          "SHEPHERD_CHILD_THINKING": childThinking,
          "SHEPHERD_CHILD_CONTEXT": childContext]
     }
@@ -465,6 +479,11 @@ final class AppSettings {
     static func fileType(of url: URL) -> String {
         let ext = url.pathExtension.lowercased()
         return ext.isEmpty ? url.lastPathComponent : "." + ext
+    }
+
+    /// A reply that edited files ends with the "Edited N files" card. Off hides only the card: Changes still opens.
+    var showsEditedFiles: Bool {
+        didSet { store.set(showsEditedFiles, forKey: Key.showsEditedFiles) }
     }
 
     /// Files tab: wrap long lines instead of horizontal scrolling.
@@ -785,19 +804,46 @@ final class AppSettings {
     }
     @ObservationIgnored var onHarnessesChange: (([String: Bool]) -> Void)?
 
+    /// Bumped when this process's look at codex or agy changes what `harnessRows` says.
+    private(set) var harnessLooks = 0
+
+    /// Looks at an installed harness off the main actor, and says whether what `harnessRows` says changed.
+    @discardableResult
+    func look<Program>(at discovery: HarnessDiscovery<Program>, force: Bool = false) async -> Bool {
+        let changed = await Task.detached(priority: .utility) { discovery.look(force: force) }.value
+        if changed { harnessLooks &+= 1 }
+        return changed
+    }
+
+    /// Looks at codex and agy, and says whether either changed.
+    @discardableResult
+    func lookAtHarnesses() async -> Bool {
+        let codex = await look(at: CodexDiscovery.shared), antigravity = await look(at: AntigravityDiscovery.shared)
+        return codex || antigravity
+    }
+
     /// The rows of Settings ▸ Harnesses.
     var harnessManager: HarnessManager? = .shared
     var harnessRows: [HostSettings.Harness] {
-        AgentHarnesses.rows(switched: harnesses, includeUninstalledMuse: true).compactMap { row in
+        // The rows read what was last found of codex and agy; this redraws them when the app finds something else.
+        _ = harnessLooks
+        return AgentHarnesses.rows(switched: harnesses, includeUninstalledMuse: true).compactMap { row in
             guard let harnessManager else { return row.id == "muse" ? nil : row }
             guard harnessManager.manages(row.id) else { return row }
             let state = harnessManager.state(row.id)
             if row.id == "muse", !harnessManager.directMuse, state.version == nil { return nil }
             var installed = row
             installed.on = state.version != nil && (harnesses[row.id] ?? true)
+            if Self.isBroken(row.id) { installed.on = false }
             return installed
         }
     }
+
+    /// Installed, and nothing a thread can run on: it stays off.
+    static func isBroken(_ id: String) -> Bool {
+        id == "codex" && CodexDiscovery.shared.isBroken || id == "antigravity" && AntigravityDiscovery.shared.isBroken
+    }
+
     /// Settings ▸ Experiments ▸ Screen capture: the shortcut starts a capture from any app. Off by
     /// default; off, nothing watches the keyboard (`CaptureController`). This Mac's alone: the app
     /// records, so the host never reads it.
@@ -911,6 +957,7 @@ final class AppSettings {
         agents.defaultThinking = defaultThinking
         agents.defaultServiceTier = defaultServiceTier
         agents.textGenerationModel = textGenerationModel
+        agents.promptSuggestions = promptSuggestions
         agents.visionModel = visionModel
         agents.queueDelivery = queueDelivery
         agents.trimToolOutput = trimToolOutput
@@ -955,6 +1002,7 @@ final class AppSettings {
         }
         store.removeObject(forKey: Key.legacyNamingModel)
         textGenerationModel = store.string(forKey: Key.textGenerationModel) ?? ""
+        promptSuggestions = store.object(forKey: Key.promptSuggestions) as? Bool ?? true
         visionModel = store.string(forKey: Key.visionModel) ?? ""
         skillsInSlashMenu = store.object(forKey: Key.skillsInSlashMenu) as? Bool ?? Defaults.skillsInSlashMenu
         hiddenSlashCommands = Set(store.stringArray(forKey: Key.hiddenSlashCommands) ?? [])
@@ -992,6 +1040,7 @@ final class AppSettings {
         editor = store.string(forKey: Key.editor).flatMap { $0.isEmpty ? nil : $0 }
         editorsByType = (store.dictionary(forKey: Key.editorsByType) as? [String: String] ?? [:]).filter { !$0.value.isEmpty }
         filesWordWrap = store.bool(forKey: Key.filesWordWrap)
+        showsEditedFiles = store.object(forKey: Key.showsEditedFiles) as? Bool ?? true
         filesMarkdownPreview = store.bool(forKey: Key.filesMarkdownPreview)
         let density = store.double(forKey: Key.uiDensity)
         uiDensity = min(max(density == 0 ? 1 : density, Self.uiDensityRange.lowerBound), Self.uiDensityRange.upperBound)
@@ -1091,6 +1140,7 @@ final class AppSettings {
         fleetBatteryCountsHalf = true
         shareDiagnostics = false
         textGenerationModel = ""
+        promptSuggestions = true
         visionModel = ""
         skillsInSlashMenu = Defaults.skillsInSlashMenu
         hiddenSlashCommands = []
@@ -1261,14 +1311,14 @@ final class AppSettings {
     static let followed: [(AppSettings, AppSettings) -> Void] = [
         take(\.terminalFontFamily), take(\.terminalFontSize), take(\.defaultModel), take(\.defaultThinking),
         take(\.defaultServiceTier), take(\.goalsEnabled), take(\.projectsEnabled), take(\.shareDiagnostics),
-        take(\.textGenerationModel), take(\.visionModel), take(\.skillsInSlashMenu), take(\.hiddenSlashCommands), take(\.mcpProjectConfig),
+        take(\.textGenerationModel), take(\.promptSuggestions), take(\.visionModel), take(\.skillsInSlashMenu), take(\.hiddenSlashCommands), take(\.mcpProjectConfig),
         take(\.queueDelivery), take(\.trimToolOutput), take(\.notifyOnTurnFinished),
         take(\.deferTools), take(\.threadsStartThreads), take(\.subThreadPlace), take(\.codemode), take(\.compactAtPercent), take(\.uiDensity), take(\.uiTextScale),
         take(\.sidebarWidth), take(\.sidebarRowDensity), take(\.sidebarStyle),
         take(\.sidebarKeepIdleDays), take(\.piPanesExtension), take(\.piReviewExtension), take(\.subagentDisplay),
         take(\.piNativeSubagents), take(\.piMCPExtension), take(\.piBrowserExtension), take(\.piUsageExtension), take(\.piDesignReferences),
         take(\.childConcurrency), take(\.childModel), take(\.childThinking), take(\.childContext), take(\.shellPath),
-        take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.worktreeBaseMode),
+        take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.showsEditedFiles), take(\.worktreeBaseMode),
         take(\.worktreeFetchBeforeCreate), take(\.worktreeGeneratePRDescription), take(\.worktreeCloseOnMerge),
         take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled), take(\.threadGroupsEnabled), take(\.harnesses),
         take(\.screenCaptureEnabled), take(\.captureSendTo), take(\.captureKeepVideo), take(\.captureMicrophone), take(\.captureLanguage),

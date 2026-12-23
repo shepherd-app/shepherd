@@ -14,11 +14,17 @@ struct ThreadRowMenu: View {
 
     var body: some View {
         OpenInNewWindowButton(thread: thread)
-        if let host = hosts.host(thread.host), let agent = host.agent(thread.agent) {
-            let abilities = FleetThreadAbilities(agent: agent, state: host.state, connected: host.phase.isConnected,
-                                                 capabilities: host.capabilities)
+        if let host = hosts.host(thread.host), let abilities = FleetThreadAbilities(thread: thread, hosts: hosts) {
             ThreadRowMenuItems(thread: thread, abilities: abilities, hostName: host.name)
         }
+    }
+}
+
+extension FleetThreadAbilities {
+    /// A listed thread's, on its own host; nil for one that host no longer lists.
+    @MainActor init?(thread: AgentRef, hosts: MobileHosts) {
+        guard let host = hosts.host(thread.host), let agent = host.agent(thread.agent) else { return nil }
+        self.init(agent: agent, state: host.state, connected: host.phase.isConnected, capabilities: host.capabilities)
     }
 }
 
@@ -33,11 +39,19 @@ struct ThreadRowMenuItems: View {
 
     var body: some View {
         let sidebar = SidebarThreads.of(hosts)
+        if let host = hosts.host(thread.host), let client = host.connectedClient, host.supports(RemoteProtocol.orchestratorsCapability),
+           let orchestrator = host.agent(thread.agent)?.orchestrator, orchestrator.stopped || orchestrator.isBusy {
+            Button(orchestrator.stopped ? "Resume work" : "Stop all work", systemImage: orchestrator.stopped ? "play" : "stop") {
+                let (agent, stopping) = (thread.agent, !orchestrator.stopped)
+                AgentActions.run("Couldn’t \(stopping ? "stop" : "resume") the work", navigator: navigator) {
+                    try await client.orchestrators(stopping ? .stop(agent) : .resume(agent))
+                }
+            }
+        }
         if abilities.pin {
             let pinned = sidebar.isPinned(thread)
-            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : SHGlyph.pin.symbolName) {
-                sidebar.togglePin(thread)
-            }
+            let pin = ThreadRowAction.pin(pinned: pinned)
+            Button(pin.title, systemImage: pin.systemImage) { pin.perform(thread, hosts: hosts, navigator: navigator) }
         }
         if !abilities.connected {
             Button("\(hostName) is offline", systemImage: "wifi.slash") {}.disabled(true)
@@ -72,11 +86,9 @@ struct ThreadRowMenuItems: View {
                     Button("Rename…", systemImage: "pencil") { navigator.present(.search(.rename(thread))) }
                 }
                 if let muted = abilities.muted {
-                    Button(muted ? "Unmute Notifications" : "Mute Notifications", systemImage: muted ? "bell" : SHGlyph.mute.symbolName) {
-                        let (ref, hosts) = (thread, hosts)
-                        AgentActions.run("Couldn’t change the thread’s notifications", navigator: navigator) {
-                            try await AgentActions.mutePushes(ref, !muted, hosts: hosts)
-                        }
+                    let mute = ThreadRowAction.mute(muted: muted)
+                    Button(muted ? "Unmute Notifications" : "Mute Notifications", systemImage: mute.systemImage) {
+                        mute.perform(thread, hosts: hosts, navigator: navigator)
                     }
                 }
                 if abilities.moveToMac {
@@ -99,7 +111,7 @@ struct ThreadRowMenuItems: View {
             }
             if abilities.delete {
                 Button(abilities.worktree ? "Delete Worktree Agent…" : "Delete Agent…", systemImage: "trash", role: .destructive) {
-                    navigator.present(.search(.delete(thread)))
+                    ThreadRowAction.delete.perform(thread, hosts: hosts, navigator: navigator)
                 }
             }
         }

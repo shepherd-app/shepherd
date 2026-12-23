@@ -135,12 +135,15 @@ public struct RPCHostTool: Encodable, Hashable, Sendable {
     public var parameters: JSONValue
     /// Kestrel: a Codemode script may call it too (`tools.<name>(…)`); absent for none.
     public var codemode: Bool?
+    /// Explicit scheduling hint from the registering host, not a grant of access. Absent means serialize in scripts.
+    public var parallelRead: Bool?
 
-    public init(name: String, description: String, parameters: JSONValue, codemode: Bool? = nil) {
+    public init(name: String, description: String, parameters: JSONValue, codemode: Bool? = nil, parallelRead: Bool? = nil) {
         self.name = name
         self.description = description
         self.parameters = parameters
         self.codemode = codemode
+        self.parallelRead = parallelRead
     }
 }
 
@@ -985,6 +988,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     case toolExecutionEnd(toolCallId: String, toolName: String, result: RPCToolResult?, isError: Bool, parentToolCallId: String? = nil)
     case queueUpdate(steering: [String], followUp: [String])
     case extensionUIRequest(RPCExtensionUIRequest)
+    /// A harness's adapter takes back a question no one answered: its card goes.
+    case dialogWithdrawn(id: String)
     case extensionError(extensionPath: String?, event: String?, error: String)
     /// `reason`: manual, threshold, or overflow.
     case compactionStart(reason: String?)
@@ -1096,6 +1101,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
             )
         case "extension_ui_request":
             self = .extensionUIRequest(try RPCExtensionUIRequest(from: decoder))
+        case "extension_ui_withdraw":
+            self = .dialogWithdrawn(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "")
         case "extension_error":
             self = .extensionError(
                 extensionPath: try c.decodeIfPresent(String.self, forKey: .extensionPath),

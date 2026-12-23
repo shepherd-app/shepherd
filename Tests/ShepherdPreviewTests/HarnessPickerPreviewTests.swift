@@ -93,12 +93,37 @@ struct HarnessPickerPreviewTests {
         }
     }
 
+    /// Antigravity's page of the picker: with models, signed out, its list not read, and that list being asked for again.
+    @Test(arguments: ["models", "signed-out", "failed", "retrying"])
+    func antigravity(_ page: String) async throws {
+        // agy reports no context sizes.
+        let gemini = page == "models" ? ["antigravity:google/gemini-4-pro", "antigravity:google/gemini-4-flash"] : []
+        let models = HarnessModelPicker(entries: gemini.map { HarnessModelPicker.Entry(id: $0) }
+                                            + Self.pi.map { HarnessModelPicker.Entry(id: $0.0, context: $0.1, fast: $0.2) },
+                                        on: [.init(.pi), .init(.antigravity)],
+                                        failed: ["failed", "retrying"].contains(page) ? [.antigravity] : [])
+        let state = HarnessPickerState(models, recent: [], current: Self.pi[0].0)
+        state.choose(tab: "harness:antigravity")
+        let asking: Task<Void, Never>? = page == "retrying" ? Task { await state.retry { try? await Task.sleep(for: .seconds(600)) } } : nil
+        defer { asking?.cancel() }
+        if asking != nil { try await eventuallyOnMain("the page to say it is loading") { state.empty?.busy == true } }
+        try await Preview.render("harness-picker-antigravity" + (page == "models" ? "" : "-" + page), size: CGSize(width: 600, height: 470)) {
+            HarnessPicker(state: state, thinking: Self.levels(["low", "medium", "high"]), currentThinking: "high",
+                          speeds: Self.speeds, currentSpeed: "standard", choose: { _ in }, chooseThinking: { _ in },
+                          chooseSpeed: { _ in }, openSettings: { _ in }, close: {})
+                .padding(SH.Space.xxl)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
+        }
+    }
+
     /// Five harnesses (PickerMacMany): Codex chosen with Fast, one on with nothing signed in.
     func manyHarnesses() async throws {
         let entries = [("codex:openai-codex/gpt-6-codex", "400K", true), ("codex:openai-codex/gpt-6", "400K", true),
-                       ("codex:openai-codex/gpt-6-mini", "400K", false), ("antigravity:google/gemini-4-pro", "1M", false)]
+                       ("codex:openai-codex/gpt-6-mini", "400K", false)]
             + Self.pi + Self.kestrel
-        let models = HarnessModelPicker(entries: entries.map { HarnessModelPicker.Entry(id: $0.0, context: $0.1, fast: $0.2) },
+        let models = HarnessModelPicker(entries: entries.map { HarnessModelPicker.Entry(id: $0.0, context: $0.1, fast: $0.2) }
+                                            + [HarnessModelPicker.Entry(id: "antigravity:google/gemini-4-pro")],
                                         on: [.init(.pi), .init(.kestrel), .init(id: AgentEngine(rawValue: "codex"), name: "Codex"),
                                              .init(id: AgentEngine(rawValue: "muse"), name: "Meta Muse"),
                                              .init(id: AgentEngine(rawValue: "antigravity"), name: "Antigravity")])
@@ -107,6 +132,26 @@ struct HarnessPickerPreviewTests {
             HarnessPicker(state: state, thinking: Self.levels(["low", "medium", "high", "xhigh"]), currentThinking: "high",
                           speeds: Self.speeds, currentSpeed: "fast", choose: { _ in }, chooseThinking: { _ in }, chooseSpeed: { _ in },
                           openSettings: { _ in }, close: {})
+                .padding(SH.Space.xxl)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
+        }
+    }
+
+    /// Codex beside pi: its models, then signed out, with none and the way to sign in, then
+    /// with its list not read. A Codex that is missing or too old
+    /// is not offered at all (`settings-codex-missing`, `settings-codex-old`).
+    @Test(arguments: ["on", "signed-out", "failed"])
+    func codexRail(_ state: String) async throws {
+        let codex = state == "on" ? [("codex:openai/gpt-6", "400K", true), ("codex:openai/gpt-6-mini", "400K", false)] : []
+        let models = HarnessModelPicker(entries: (codex + Self.pi).map { .init(id: $0.0, context: $0.1, fast: $0.2) },
+                                        on: [.init(.pi), .init(id: .codex, name: "Codex")], failed: state == "failed" ? [.codex] : [])
+        let picker = HarnessPickerState(models, recent: [], current: codex.first?.0 ?? Self.pi[0].0)
+        picker.choose(tab: "harness:codex")
+        try await Preview.render("harness-picker-codex-\(state)", size: CGSize(width: 600, height: 470)) {
+            HarnessPicker(state: picker, thinking: Self.levels(["low", "medium", "high", "xhigh"]), currentThinking: "medium",
+                          speeds: Self.speeds, currentSpeed: "standard", choose: { _ in }, chooseThinking: { _ in },
+                          chooseSpeed: { _ in }, openSettings: { _ in }, close: {})
                 .padding(SH.Space.xxl)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(Color.sh.bgWindow)

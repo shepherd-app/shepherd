@@ -7,6 +7,8 @@
 //   "call <tool> <json>"  that tool once, then what it answered ("… [N images]" when pictures came with it)
 //   "recall …"  each earlier user message it was sent, as "read: a | b"
 //   "system a | b"  whether the system prompt holds each of a and b, as "yes,no"
+//   "long N"    an answer N characters long
+//   a notice with a cut answer in it: "read: " and the notice's end
 //   "slow …"    sixty words, fifty milliseconds apart, so a Stop or a queued message lands mid-turn
 //   "think …"   a reasoning block (`reasoning_content`) before "thought about it"
 //   "limit …"   Anthropic's usage limit: a 429 `rate_limit_error` asking for a retry hours away
@@ -59,7 +61,8 @@ const server = http.createServer(async (req, res) => {
   const finish = (reason) => { if (!closed) res.end(chunk({}, reason, usage) + "data: [DONE]\n\n"); };
 
   if (body.tools?.some((tool) => tool.function?.name === "propose_title")) {
-    const title = text.includes("<work>") ? "Worked fixture title" : "Quick fixture title";
+    const title = text.includes("<task>\nVerify sidebar totals\n</task>") ? "Verify sidebar totals on CI"
+      : text.includes("<work>") ? "Worked fixture title" : "Quick fixture title";
     res.write(chunk({ tool_calls: [{ index: 0, id: "call_title", type: "function",
       function: { name: "propose_title", arguments: JSON.stringify({ title }) } }] }));
     return finish("tool_calls");
@@ -83,6 +86,15 @@ const server = http.createServer(async (req, res) => {
   if (text.startsWith("composer probe")) {
     const images = Array.isArray(last.content) ? last.content.filter(part => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,")) : [];
     res.write(chunk({ content: `received ${images.length} images on ${body.model}` }));
+    return finish("stop");
+  }
+  const long = /^long (\d+)$/.exec(text);
+  if (long) {
+    res.write(chunk({ content: "x".repeat(Number(long[1])) }));
+    return finish("stop");
+  }
+  if (text.includes("[Cut at ")) {
+    res.write(chunk({ content: `read: ${text.slice(-900)}` }));
     return finish("stop");
   }
   // "recall …" says each earlier user message it was sent, so a test sees what the model read (context a harness added
@@ -118,21 +130,6 @@ const server = http.createServer(async (req, res) => {
     if (last.role === "tool") return answer(textOf(last));
     if (!offered.includes(named[1])) return answer(`Not offered: ${offered.join(",")}`);
     res.write(chunk({ tool_calls: [{ index: 0, id: `call_${named[1]}`, type: "function", function: { name: named[1], arguments: named[2] } }] }));
-    return finish("tool_calls");
-  }
-  // Run the real extension and wire, without relying on a model to decide which tool to call.
-  const delegate = /^delegate replay ([\da-f-]+)$/.exec(text);
-  const worker = text.includes("Assignment from your lead: run the replay check");
-  const review = /^Team results for review\.[\s\S]*?([\da-f-]{36}) attempt ([\da-f-]{36}):/.exec(text);
-  if (delegate || worker || review) {
-    const say = content => { res.write(chunk({ content })); return finish("stop"); };
-    const available = (body.tools ?? []).map(t => t.function.name);
-    const name = delegate ? "orchestrator_assign" : worker ? "orchestrator_evidence" : "orchestrator_review";
-    if (!available.includes(name) || available.includes("bash") !== worker) return say(`Wrong tools: ${available.join(",")}`);
-    if (last.role === "tool") return say(textOf(last));
-    const args = delegate ? { engineer: "Rowan", expertise: "Delivery", title: "Replay", spaceID: delegate[1], prompt: "run the replay check" }
-      : worker ? { text: "Observed one alert.", outcome: "passed" } : { assignmentID: review[1], attemptID: review[2], evidence: "Verified one alert.", outcome: "passed" };
-    res.write(chunk({ tool_calls: [{ index: 0, id: `call_${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }));
     return finish("tool_calls");
   }
   const work = /^work (\d+)(?: as ([a-z_]+))?/.exec(text);

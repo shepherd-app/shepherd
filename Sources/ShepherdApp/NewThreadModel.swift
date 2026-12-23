@@ -116,11 +116,15 @@ enum NewThreadPlaces {
     static let referencesNote = "Design references go to spaces on this Mac."
 
     /// Why the attached images cannot go with a new thread there, or nil: a host from before
-    /// `createAgentImagesCapability` would drop them, and one send takes only so much. `host` is
-    /// nil for This Mac.
+    /// `createAgentImagesCapability` would drop them. How much they come to doesn't matter, as the
+    /// client compresses them to fit. `host` is nil for This Mac.
     static func imagesRefusal(_ images: [NativeImage], host: (name: String, takesImages: Bool)?) -> String? {
-        guard !images.isEmpty else { return nil }
-        if let host, !host.takesImages { return "Update Shepherd on \(host.name) to start a thread with images." }
+        guard !images.isEmpty, let host, !host.takesImages else { return nil }
+        return "Update Shepherd on \(host.name) to start a thread with images."
+    }
+
+    /// Why the images are too much for a new design, which sends them as they are, or nil.
+    static func designImagesRefusal(_ images: [NativeImage]) -> String? {
         guard NativeImage.fitOneSend(images) else {
             return "The images come to over \(NativeImage.maxBytesPerSend / 1024 / 1024) MiB together. Remove one to send."
         }
@@ -134,6 +138,8 @@ enum NewThreadPlaces {
 @MainActor @Observable
 final class NewThreadState {
     var prompt = ""
+    /// The prompt's name in `ComposerDrafts`, which no thread's can be.
+    static let draftID = "newThread"
     /// Go to pi with the opening prompt, as a thread's composer sends them.
     var attachments = ComposerAttachments()
     /// Dropped or pasted images still being resized and read off the main actor.
@@ -157,6 +163,9 @@ final class NewThreadState {
     /// picked in the last one: a branch of one repository means nothing in another.
     private(set) var place: NewThreadPlace? { didSet { if place != oldValue { worktreeBase = nil; worktreeBranch = nil } } }
     var worktree = false
+    /// The thread will be an Orchestrator (`ShepherdViewModel.newOrchestrator`): it stays in the space itself and hands work to threads
+    /// with worktrees of their own. Every other way to the page turns it off.
+    var orchestrator = false
     /// Where the thread runs while it starts in one of This Mac's spaces: Auto or a Mac (FleetNewThread). Nil follows Settings ▸ Fleet ▸
     /// Auto dispatch. It sticks for the page, as the model does.
     var wherePick: FleetPlacePick?
@@ -192,6 +201,41 @@ final class NewThreadState {
         var picker: Picker
         var serial: Int
     }
+    /// Brings back the prompt typed before the last quit or crash and keeps it saved from here on. Its words only:
+    /// images, design pieces and the chosen place are not kept, as with a thread's draft, and the page says so.
+    func keepPrompt(in drafts: ComposerDrafts) {
+        if prompt.isEmpty, let saved = drafts.restore(Self.draftID) { prompt = saved }
+        if drafts.hadAttachments(Self.draftID), !holdsAttachments { attachments.reject(ComposerAttachments.unsavedMessage) }
+        watchPrompt(drafts)
+        watchAttachments(drafts, had: false)
+    }
+
+    private var holdsAttachments: Bool { !attachments.isEmpty || !references.isEmpty }
+
+    /// Notes a change only, so what an earlier run held stays noted while the page is still empty.
+    private func watchAttachments(_ drafts: ComposerDrafts, had: Bool) {
+        let has = holdsAttachments
+        if has != had { drafts.note(Self.draftID, hasAttachments: has) }
+        if has, attachments.saysUnsaved { attachments.clearError() }
+        withObservationTracking { _ = holdsAttachments } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.watchAttachments(drafts, had: has) }
+        }
+    }
+
+    private func watchPrompt(_ drafts: ComposerDrafts) {
+        withObservationTracking { _ = prompt } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                drafts.note(Self.draftID, draft: prompt)
+                if prompt.isEmpty, !holdsAttachments {
+                    drafts.note(Self.draftID, hasAttachments: false)
+                    if attachments.saysUnsaved { attachments.clearError() }
+                }
+                watchPrompt(drafts)
+            }
+        }
+    }
+
     func requestPicker(_ picker: PickerRequest.Picker) {
         pickerRequest = PickerRequest(picker: picker, serial: pickerRequest.serial + 1)
     }
@@ -403,10 +447,12 @@ final class NewThreadState {
         edited.speed = true
     }
 
-    /// The harness the chip names before the model ("Kestrel gpt-6"), where the picker offers more than one; nil where pi is all.
-    var harnessName: String? {
-        guard !model.isEmpty, let harnessPicker, harnessPicker.harnesses.count > 1 else { return nil }
-        return harnessPicker.name(of: AgentEngine.parse(model).engine)
+    var selectedHarness: AgentEngine? { NativeModelChoices.selectedHarness(model) }
+
+    /// Whether the slash menu offers /goal: Goals on, and the chosen model's harness runs them.
+    func offersGoals(_ enabled: Bool) -> Bool {
+        let chosen = model.isEmpty ? listing?.defaultModel ?? "" : model
+        return enabled && !HarnessSupport.missing(.goals, harness: AgentEngine.parse(chosen).engine.rawValue)
     }
 
     func serviceTiers(_ vm: ShepherdViewModel) -> [ServiceTier] {
@@ -449,6 +495,8 @@ final class NewThreadState {
     func startFromSetup(_ text: String, harness: String?, vm: ShepherdViewModel) {
         prompt = text
         edited.model = false
+        // Setup's pages promise the first thread its own worktree, with or without a project base.
+        worktree = offersWorktree(vm)
         loadDefaults(vm, setupPrompt: text, setupHarness: harness)
     }
 
@@ -510,7 +558,7 @@ final class NewThreadState {
                            let first = listing.models.first(where: { AgentEngine.parse($0).engine.rawValue == preferred }) {
                             model = first
                         }
-                        if !listing.models.contains(model) { model = listing.models.first ?? "" }
+                        if !listing.models.contains(model) { model = listing.firstDefault ?? "" }
                     }
                 }
                 loadingDefaults = false
@@ -631,6 +679,7 @@ final class NewThreadState {
         let submittedImages = attachments.ids
         let submittedReferences = references
         let submittedWorktree = worktree
+        let asOrchestrator = orchestrator
         let submittedBase = worktreeBase
         let submittedBranch = worktreeBranch
         // pi runs only a leading command: a skill chip mid-prompt moves to the front, as a thread's composer sends it.
@@ -640,7 +689,7 @@ final class NewThreadState {
         let level = thinkingLevel(vm)
         let tier = place.host == nil || vm.remoteHosts.allConnections.first(where: { $0.id == place.host })?.supportsCreateAgentServiceTier == true
             ? serviceTier : nil
-        let useWorktree = worktree && offersWorktree(vm)
+        let useWorktree = worktree && offersWorktree(vm) && !asOrchestrator
         let images = attachments.images
         // Where the thread goes when Fleet is on: another Mac, with the words and nothing else. The local host confirms the Mac at send.
         let picker = place.host == nil ? fleetPicker(vm) : .empty
@@ -669,6 +718,7 @@ final class NewThreadState {
         var remoteRef: RemoteAgentRef?
         let remoteShown: @MainActor (RemoteAgentRef) -> Void = { shownRef in
             remoteRef = shownRef
+            vm.heldRemoteSelections.insert(shownRef.agentID)
             clearSent()
             released = true
             self.starting = false
@@ -676,7 +726,10 @@ final class NewThreadState {
         starting = true
         error = nil
         Task {
-            defer { if !released { starting = false } }
+            defer {
+                if !released { starting = false }
+                if let remoteRef { vm.heldRemoteSelections.remove(remoteRef.agentID) }
+            }
             do {
                 if picker.dispatches || held, let spaceID = place.space {
                     let named: String? = if case .mac(let id)? = wherePick { id.uuidString } else { nil }
@@ -737,6 +790,7 @@ final class NewThreadState {
                         config.initialImages = images
                     }
                     config.serviceTier = tier
+                    config.orchestrator = asOrchestrator
                     if useWorktree {
                         // The host makes the checkout (a fetch, then git worktree add) once the thread shows.
                         switch submittedBranch {
@@ -752,7 +806,7 @@ final class NewThreadState {
                         released = true
                         self.starting = false
                     }
-                    if withPieces { vm.deliverOpeningDesignReferences(submittedReferences, text: text, images: images, to: agentID) }
+                    if withPieces { vm.deliverOpeningDesignReferences(submittedReferences, text: text, attachments: submittedAttachments, to: agentID) }
                 }
                 clearSent()
             } catch {

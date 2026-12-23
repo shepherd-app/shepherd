@@ -1,6 +1,50 @@
 import CryptoKit
 import Foundation
 
+/// Anthropic's standalone native executable from its own release bucket, never the private ZIP
+/// feed. Follows the `latest` channel, so new models (Opus 5.6 needs 2.1.354) arrive with
+/// Anthropic's release. The manifest supplies the digest and size, and the Developer ID
+/// check (`verifySigner`) still requires Anthropic's team and CLI identifier.
+/// https://code.claude.com/docs/en/setup#install-a-specific-version
+public struct ClaudeRelease: Sendable, Equatable {
+    public let version: String
+    public let bytes: Int
+    let sha256: String
+
+    #if arch(arm64)
+    static let platform = "darwin-arm64"
+    #elseif arch(x86_64)
+    static let platform = "darwin-x64"
+    #endif
+    static let base = URL(string: "https://downloads.claude.ai/claude-code-releases/")!
+    var url: URL { Self.base.appendingPathComponent("\(version)/\(Self.platform)/claude") }
+
+    /// Anthropic's current `latest` release for this Mac.
+    public static func latest() async throws -> ClaudeRelease {
+        let pointer = try await HarnessDownload.fetch(base.appendingPathComponent("latest"), limit: 64, output: nil)
+        let version = String(decoding: pointer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let manifest = try await HarnessDownload.fetch(base.appendingPathComponent("\(version)/manifest.json"), limit: 64 << 10, output: nil)
+        return try release(version: version, manifest: manifest)
+    }
+
+    static func release(version: String, manifest: Data) throws -> ClaudeRelease {
+        struct Manifest: Decodable {
+            struct Platform: Decodable { let checksum: String; let size: Int }
+            let version: String
+            let platforms: [String: Platform]
+        }
+        guard HarnessRelease.versionNumbers(version) != nil,
+              let decoded = try? JSONDecoder().decode(Manifest.self, from: manifest), decoded.version == version,
+              let entry = decoded.platforms[platform], (1...(1 << 30)).contains(entry.size),
+              entry.checksum.wholeMatch(of: #/[a-f0-9]{64}/#) != nil else { throw HarnessFailure.manifest }
+        return ClaudeRelease(version: version, bytes: entry.size, sha256: entry.checksum)
+    }
+
+    func download(to file: URL) async throws {
+        try await HarnessDownload.fetch(url, limit: bytes, to: file)
+    }
+}
+
 /// A verified entry in the private catalog, not a request to run an arbitrary URL.
 public struct HarnessRelease: Identifiable, Sendable, Equatable, Decodable {
     public let id, version, notes: String
@@ -24,9 +68,12 @@ public struct HarnessRelease: Identifiable, Sendable, Equatable, Decodable {
 
 enum HarnessFailure: LocalizedError {
     case endpoint, download, signature, manifest, changed, digest, archive, layout, busy, rollbackUnavailable
+    case claudeDigest, claudeSignature
 
     var errorDescription: String? {
         switch self {
+        case .claudeDigest: "The Claude Code download did not match the expected size or checksum."
+        case .claudeSignature: "The Claude Code executable could not be verified as signed by Anthropic."
         case .endpoint: "The test catalog must use HTTP on 127.0.0.1."
         case .download: "The harness download failed or exceeded its size limit."
         case .signature: "The harness catalog signature could not be verified."
@@ -72,13 +119,16 @@ struct HarnessCatalog: Decodable {
 
 /// One request and a serial delegate queue per download. Stop on the first excess chunk,
 /// including when the server omits Content-Length. Never follow a redirect or use credentials.
-private final class HarnessDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+final class HarnessDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let limit: Int
     private let result: AsyncThrowingStream<Data, Error>.Continuation
+    private let output: FileHandle?
+    private var received = 0
     private var body = Data()
     private var refused = false
 
-    init(limit: Int, result: AsyncThrowingStream<Data, Error>.Continuation) {
+    init(limit: Int, output: FileHandle?, result: AsyncThrowingStream<Data, Error>.Continuation) {
+        self.output = output
         self.limit = limit
         self.result = result
     }
@@ -95,15 +145,23 @@ private final class HarnessDownload: NSObject, URLSessionDataDelegate, @unchecke
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard !refused, data.count <= limit - body.count else {
+        guard !refused, data.count <= limit - received else {
             refused = true
             dataTask.cancel()
             return
         }
-        body.append(data)
+        received += data.count
+        do {
+            if let output { try output.write(contentsOf: data) }
+            else { body.append(data) }
+        } catch {
+            refused = true
+            dataTask.cancel()
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        do { try output?.close() } catch { refused = true }
         if refused || error != nil { result.finish(throwing: HarnessFailure.download) }
         else {
             result.yield(body)
@@ -113,29 +171,38 @@ private final class HarnessDownload: NSObject, URLSessionDataDelegate, @unchecke
 }
 
 extension HarnessCatalog {
-    static func fetch(_ url: URL, limit: Int) async throws -> Data {
+    static func fetch(_ url: URL, limit: Int, output: FileHandle? = nil) async throws -> Data {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true), parts.scheme == "http",
               parts.percentEncodedHost == "127.0.0.1", parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil else { throw HarnessFailure.endpoint }
-        return try await download(url, limit: limit)
+        return try await HarnessDownload.fetch(url, limit: limit, output: output)
     }
 
     static func fetchMuse(_ url: URL, limit: Int) async throws -> Data {
         guard url.absoluteString == "https://api.meta.ai/muse-code/channels/muse-stable" || MuseDistribution.validDownload(url)
         else { throw MuseDistribution.Failure.release }
-        return try await download(url, limit: limit)
+        return try await HarnessDownload.fetch(url, limit: limit, output: nil)
     }
 
-    private static func download(_ url: URL, limit: Int) async throws -> Data {
+}
+
+extension HarnessDownload {
+    /// Into a new file.
+    static func fetch(_ url: URL, limit: Int, to file: URL) async throws {
+        try Data().write(to: file, options: .withoutOverwriting)
+        _ = try await fetch(url, limit: limit, output: FileHandle(forWritingTo: file))
+    }
+
+    static func fetch(_ url: URL, limit: Int, output: FileHandle?) async throws -> Data {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = limit > 256 << 20 ? 900 : 120
+        config.timeoutIntervalForResource = output != nil ? 1800 : limit > 256 << 20 ? 900 : 120
         let (responses, result) = AsyncThrowingStream<Data, Error>.makeStream()
-        let delegate = HarnessDownload(limit: limit, result: result)
+        let delegate = HarnessDownload(limit: limit, output: output, result: result)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url.absoluteURL)

@@ -264,11 +264,17 @@ extension DiffFile {
 
     private static func diffGitPaths(_ line: String) -> (old: String?, new: String?) {
         let body = String(line.dropFirst("diff --git ".count))
-        guard body.hasPrefix("a/"), let separator = body.range(of: " b/", options: .backwards) else {
+        // git quotes either side on its own, and a name with a quote is always quoted.
+        let end: String.Index
+        if body.hasPrefix("\"a/"), let quoted = unquoted(body[...]) {
+            end = quoted.end
+        } else if body.hasPrefix("a/"), let separator = body.range(of: " \"b/") ?? body.range(of: " b/", options: .backwards) {
+            end = separator.lowerBound
+        } else {
             return (nil, nil)
         }
-        let old = cleanPath(String(body[..<separator.lowerBound]), stripPrefix: true)
-        let new = cleanPath(String(body[separator.upperBound...]), stripPrefix: true)
+        let old = cleanPath(String(body[..<end]), stripPrefix: true)
+        let new = cleanPath(String(body[end...]), stripPrefix: true)
         return (old, new)
     }
 
@@ -278,16 +284,44 @@ extension DiffFile {
 
     private static func cleanPath(_ raw: String, stripPrefix: Bool = false) -> String? {
         var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let tab = path.firstIndex(of: "\t") {
+        // Only a quoted name holds escapes; a tab after either kind ends the name.
+        if path.first == "\"", let quoted = unquoted(path[...]) {
+            path = quoted.path
+        } else if let tab = path.firstIndex(of: "\t") {
             path = String(path[..<tab])
         }
         if path == "/dev/null" { return nil }
-        if path.count >= 2, path.first == "\"", path.last == "\"" {
-            path = String(path.dropFirst().dropLast())
-        }
         if stripPrefix && (path.hasPrefix("a/") || path.hasPrefix("b/")) {
             path.removeFirst(2)
         }
         return path
+    }
+
+    /// The name git wrote C-quoted at the start of `text` (`"say \"hi\".txt"`, octal for bytes), and the index
+    /// after its closing quote; nil when the quote never closes.
+    private static func unquoted(_ text: Substring) -> (path: String, end: String.Index)? {
+        let utf8 = text.utf8
+        var index = utf8.index(after: utf8.startIndex)
+        var bytes: [UInt8] = []
+        let escapes: [UInt8: UInt8] = [UInt8(ascii: "a"): 7, UInt8(ascii: "b"): 8, UInt8(ascii: "t"): 9, UInt8(ascii: "n"): 10,
+                                       UInt8(ascii: "v"): 11, UInt8(ascii: "f"): 12, UInt8(ascii: "r"): 13,
+                                       UInt8(ascii: "\""): 34, UInt8(ascii: "\\"): 92]
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            utf8.formIndex(after: &index)
+            if byte == UInt8(ascii: "\"") { return (String(decoding: bytes, as: UTF8.self), index) }
+            guard byte == UInt8(ascii: "\\"), index < utf8.endIndex else { bytes.append(byte); continue }
+            if let value = escapes[utf8[index]] {
+                bytes.append(value)
+                utf8.formIndex(after: &index)
+            } else if let last = utf8.index(index, offsetBy: 3, limitedBy: utf8.endIndex),
+                      let value = UInt8(String(decoding: utf8[index..<last], as: UTF8.self), radix: 8) {
+                bytes.append(value)
+                index = last
+            } else {
+                bytes.append(byte)
+            }
+        }
+        return nil
     }
 }

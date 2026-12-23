@@ -111,11 +111,33 @@ struct AutomationsPage: View {
                 Label("Pause all triggers", systemImage: "pause")
             }
             .buttonStyle(.shBar)
-            .background(model.allPaused ? Color.sh.bgSelected : Color.clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
+            .background(model.allPaused ? Color.sh.bgSelected : Color.clear, in: Capsule())
             .accessibilityValue(model.allPaused ? "on" : "off")
             .accessibilityAddTraits(.isToggle)
             .help("Stops every schedule and GitHub trigger on this Mac from starting runs. Run now still works.")
             SHBarDivider()
+        }
+    }
+}
+
+/// Why a loop's trigger stopped, with Resume where that fixes it.
+private struct TriggerBanner: View {
+    let banner: AutomationsPageBanner
+    let key: AutomationKey
+    let canEdit: Bool
+    let actions: AutomationsPageActions
+
+    var body: some View {
+        SHBanner(banner.state, title: banner.title, message: banner.message) {
+            if banner.canResume {
+                Button("Resume") { actions.resume(key) }
+                    .buttonStyle(.sh(.secondary, size: .s))
+                    .disabled(!canEdit)
+            } else if banner.resumesAll {
+                Button("Resume all") { actions.setAllPaused(key.host, false) }
+                    .buttonStyle(.sh(.secondary, size: .s))
+                    .disabled(!canEdit)
+            }
         }
     }
 }
@@ -152,20 +174,9 @@ struct AutomationDetailPane: View, Equatable {
         return VStack(alignment: .leading, spacing: 0) {
             header
             if let banner = detail.banner {
-                let key = detail.key
-                SHBanner(banner.state, title: banner.title, message: banner.message) {
-                    if banner.canResume {
-                        Button("Resume") { actions.resume(key) }
-                            .buttonStyle(.sh(.secondary, size: .s))
-                            .disabled(!detail.canEdit)
-                    } else if banner.resumesAll {
-                        Button("Resume all") { actions.setAllPaused(key.host, false) }
-                            .buttonStyle(.sh(.secondary, size: .s))
-                            .disabled(!detail.canEdit)
-                    }
-                }
-                .padding(.horizontal, M.side)
-                .padding(.top, M.labelTop)
+                TriggerBanner(banner: banner, key: detail.key, canEdit: detail.canEdit, actions: actions)
+                    .padding(.horizontal, M.side)
+                    .padding(.top, M.labelTop)
             }
             if !detail.pending.isEmpty {
                 VStack(alignment: .leading, spacing: SH.Space.m) {
@@ -561,18 +572,8 @@ struct LoopListCard: View, Equatable {
                     }
                     // Why its trigger stopped and what waits, as the Automations detail showed them.
                     if let banner = card.banner {
-                        SHBanner(banner.state, title: banner.title, message: banner.message) {
-                            if banner.canResume {
-                                Button("Resume") { actions.resume(key) }
-                                    .buttonStyle(.sh(.secondary, size: .s))
-                                    .disabled(!card.canEdit)
-                            } else if banner.resumesAll {
-                                Button("Resume all") { actions.setAllPaused(key.host, false) }
-                                    .buttonStyle(.sh(.secondary, size: .s))
-                                    .disabled(!card.canEdit)
-                            }
-                        }
-                        .padding(.top, M.labelTop)
+                        TriggerBanner(banner: banner, key: key, canEdit: card.canEdit, actions: actions)
+                            .padding(.top, M.labelTop)
                     }
                     if !card.pending.isEmpty {
                         VStack(alignment: .leading, spacing: SH.Space.m) {

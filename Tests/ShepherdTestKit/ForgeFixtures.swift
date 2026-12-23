@@ -97,7 +97,6 @@ public enum ForgeFixtures {
     public static let logFailed = "test (arm64)\tRun tests\t2026-11-03T10:02:50.1234567Z \u{1B}[31m--- FAIL: TestRefundSettled/partial\u{1B}[0m\n"
         + "test (arm64)\tRun tests\t2026-11-03T10:02:50.2234567Z refund_test.go:58: amount = 4999, want 5000\n"
 
-
     // MARK: The redesign boards' data (PRReview, IssueReview): `answer(_:board: true)`
 
     static let boardChecks = [
@@ -172,8 +171,6 @@ public enum ForgeFixtures {
     public static let changesSearch = #"[{"number":31,"repository":{"name":"payments","nameWithOwner":"acme/payments"}}]"#
     public static let issueSearch = #"[{"number":34,"repository":{"name":"payments","nameWithOwner":"acme/payments"}},{"number":35,"repository":{"name":"payments","nameWithOwner":"acme/payments"}}]"#
 
-    /// The fake gh's (and git's) answer to `arguments`: stdout and an exit status. Unknown commands
-    /// fail as gh does.
     /// A `--json` list as `gh api graphql`'s search answers it: each node with its repository,
     /// connections as `nodes`, and the head commit's check rollup.
     static func searched(_ list: String) -> String {
@@ -194,6 +191,8 @@ public enum ForgeFixtures {
         return data.map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
+    /// The fake gh's (and git's) answer to `arguments`: stdout and an exit status. Unknown commands
+    /// fail as gh does.
     /// `board` answers with the redesign boards' data (#31's words, checks and review; more lists) instead of the tests'.
     public static func answer(_ arguments: [String], board: Bool = false) -> (output: String, status: Int32, errors: String) {
         func ok(_ text: String) -> (String, Int32, String) { (text, 0, "") }

@@ -30,6 +30,7 @@ public enum SHInlineMarkup {
         guard var result = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
             return AttributedString(text)
         }
+        result = SHLinkSchemes.filtered(result)
         for run in result.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
                 result[run.range].font = .shMono(codeSize)
@@ -56,24 +57,15 @@ struct SHInlineText: View, Equatable {
     }
 }
 
-/// The mono caps label over a brief's blocks ("GOAL", "RESULT").
+/// The label over a brief's block ("Result").
 struct SHBriefLabel: View {
     let text: String
     var color: Color?
 
     var body: some View {
-        #if os(macOS)
         Text(text)
             .font(.sh(.caption))
             .foregroundStyle(color ?? .sh.textTertiary)
             .accessibilityAddTraits(.isHeader)
-        #else
-        Text(text)
-            .font(.shMono(10))
-            .textCase(.uppercase)
-            .tracking(0.5)
-            .foregroundStyle(color ?? .sh.textTertiary)
-            .accessibilityAddTraits(.isHeader)
-        #endif
     }
 }

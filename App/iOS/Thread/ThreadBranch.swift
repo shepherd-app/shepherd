@@ -116,7 +116,8 @@ struct ThreadBranchSheet: View {
                     }
                 }
                 .buttonStyle(.plain)
-                BranchStatusRows(ref: ref, store: store, host: host) { navigator.dismissPresented() }
+                SHHairline()
+                BranchStatusRows(ref: ref, store: store, host: host, rulesPull: true) { navigator.dismissPresented() }
                 if let agent, let host {
                     let peers = AgentBranchPeer.peers(of: agent, in: host.state.agents)
                     if !peers.isEmpty {
@@ -140,7 +141,9 @@ struct ThreadBranchSheet: View {
                     }
                 }
             }
-            .padding(.vertical, SH.Space.m)
+            // More at the top: the first line clears the sheet's grabber.
+            .padding(.top, SH.Space.xl)
+            .padding(.bottom, SH.Space.m)
         }
         .background(Color.sh.bgRaised)
         .toolbar(.hidden, for: .navigationBar)
@@ -155,6 +158,8 @@ struct BranchStatusRows: View {
     let ref: AgentRef
     let store: BranchStatusStore
     let host: MobileHost?
+    /// A line under the pull request, as under the sheet's other rows; Changes' card ends at that row.
+    var rulesPull = false
     /// Before the pull request opens (the sheet closes).
     var leaving: () -> Void = {}
     @Environment(MobileNavigator.self) private var navigator
@@ -205,6 +210,7 @@ struct BranchStatusRows: View {
                 }
             }
             .buttonStyle(.plain)
+            if rulesPull { SHHairline() }
         }
         if let error = store.error {
             Text(error).font(.sh(.caption)).foregroundStyle(Color.sh.failed)

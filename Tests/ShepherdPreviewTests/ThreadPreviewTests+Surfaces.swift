@@ -28,7 +28,6 @@ extension ThreadPreviewTests {
         case threadHookAsk
         case threadHookComposerGlyph
         case composerMenus
-        case modelSettingsPopoverStates
         case redesignedComposerInThread
         case projectTaskReferences
         case projectTaskReferencesNarrow
@@ -79,6 +78,8 @@ extension ThreadPreviewTests {
         case refusedAndLabelledSubagentStarts
         case threadLinkChips
         case threadLinkPeek
+        case threadLinkPeekEdge
+        case threadLinkPeekFooter
         case threadLinkPeekAsking
         case threadLinkMention
         case threadLinkBubble
@@ -162,7 +163,6 @@ extension ThreadPreviewTests {
         case .threadHookAsk: try await threadHookAsk()
         case .threadHookComposerGlyph: try await threadHookComposerGlyph()
         case .composerMenus: try await composerMenus()
-        case .modelSettingsPopoverStates: try await modelSettingsPopoverStates()
         case .redesignedComposerInThread: try await redesignedComposerInThread()
         case .projectTaskReferences: try await projectTaskReferences()
         case .projectTaskReferencesNarrow: try await projectTaskReferencesNarrow()
@@ -213,6 +213,8 @@ extension ThreadPreviewTests {
         case .refusedAndLabelledSubagentStarts: try await refusedAndLabelledSubagentStarts()
         case .threadLinkChips: try await threadLinkChips()
         case .threadLinkPeek: try await threadLinkPeek()
+        case .threadLinkPeekEdge: try await threadLinkPeekEdge()
+        case .threadLinkPeekFooter: try await threadLinkPeekFooter()
         case .threadLinkPeekAsking: try await threadLinkPeekAsking()
         case .threadLinkMention: try await threadLinkMention()
         case .threadLinkBubble: try await threadLinkBubble()

@@ -3,51 +3,11 @@ import ShepherdProtocol
 
 // Pure derivations shared by the desktop and iOS native views. Nothing here
 // touches the store, the protocol, or the extension: it only reads a snapshot's
-// messages and turns them into row/pill/duration text.
+// messages and turns them into row and duration text.
 
-/// One tool call as a scannable row: glyph · name · preview · result · duration.
-public struct NativeToolRow: Equatable, Sendable {
+/// Where a tool call stands.
+public enum NativeToolRow {
     public enum State: Equatable, Sendable { case running, done, failed }
-    public enum Tone: Equatable, Sendable { case success, danger, muted }
-    public struct Result: Equatable, Sendable {
-        public var text: String
-        public var tone: Tone
-        public init(_ text: String, tone: Tone) { self.text = text; self.tone = tone }
-    }
-
-    public var name: String
-    public var state: State
-    /// Primary preview in the text color: a path, a command, a quoted pattern.
-    public var preview: String
-    /// Muted tail after the preview: `:237–396` for a read range, ` in Sources/` for grep.
-    public var previewSuffix: String?
-    public var diff: NativeDiffStat?
-    public var results: [Result]
-    /// Saved output (text blocks joined). Empty means the row cannot expand.
-    public var output: String
-    /// Raw JSON arguments for the ⌥-click "Show call" popover; never shown inline.
-    public var arguments: String?
-    public var truncated: Bool
-    /// Milliseconds since epoch: when the call began, and when its result landed.
-    public var startedAt: Double?
-    public var endedAt: Double?
-    /// The file an edit or write touched, for the thread's "review ›" link.
-    public var reviewPath: String?
-
-    public var expandable: Bool { !output.isEmpty }
-
-    /// "read, DesktopNativeThreadView.swift, 160 lines, done"
-    public var accessibilityLabel: String {
-        var parts = [name, preview + (previewSuffix ?? "")]
-        if let diff { parts.append(nativeDiffText(added: diff.added, removed: diff.removed)) }
-        parts += results.map(\.text)
-        switch state {
-        case .running: parts.append("running")
-        case .done: parts.append("done")
-        case .failed: parts.append("failed")
-        }
-        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
-    }
 }
 
 public struct NativeDiffStat: Equatable, Sendable {
@@ -73,94 +33,6 @@ public struct NativeDiffStat: Equatable, Sendable {
     }
 }
 
-public extension NativeToolRow {
-    init(_ message: NativeThreadMessage) {
-        let name = message.toolName ?? "result"
-        let args = message.argumentsText.flatMap { $0.data(using: .utf8) }
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        let output = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
-        let failed = message.isError == true
-        let state: State = failed ? .failed : message.status == "running" || message.status == "streaming" ? .running : .done
-        func string(_ key: String) -> String? { (args?[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
-        func int(_ key: String) -> Int? { (args?[key] as? NSNumber)?.intValue }
-        let firstLine = output.split(whereSeparator: \.isNewline).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-            .map { String($0.prefix(120)) } ?? ""
-        let lineCount = output.isEmpty ? 0 : output.split(separator: "\n", omittingEmptySubsequences: false).count
-
-        var preview = ""
-        var suffix: String?
-        var diff: NativeDiffStat?
-        var results: [Result] = []
-        switch name {
-        case "read", "write":
-            preview = string("path") ?? firstLine
-            if name == "read", let offset = int("offset") {
-                suffix = int("limit").map { ":\(offset)–\(offset + $0 - 1)" } ?? ":\(offset)–"
-            }
-            if name == "read", !failed, lineCount > 0 { results.append(Result("\(lineCount) line\(lineCount == 1 ? "" : "s")", tone: .muted)) }
-        case "edit":
-            preview = string("path") ?? firstLine
-            var edits: [(old: String, new: String)] = []
-            if let list = args?["edits"] as? [[String: Any]] {
-                edits = list.compactMap { edit in
-                    guard let old = edit["oldText"] as? String, let new = edit["newText"] as? String else { return nil }
-                    return (old, new)
-                }
-            } else if let old = string("oldText"), let new = args?["newText"] as? String {
-                edits = [(old, new)]
-            }
-            if !edits.isEmpty, !failed {
-                let stat = NativeDiffStat(edits: edits)
-                diff = stat
-                results.append(Result("\(stat.blocks) block\(stat.blocks == 1 ? "" : "s")", tone: .muted))
-            }
-        case "bash", "powershell":
-            preview = string("command").flatMap { $0.split(whereSeparator: \.isNewline).first.map(String.init) } ?? firstLine
-            if failed {
-                if let code = capture(#"Command exited with code (\d+)"#, in: output) {
-                    results.append(Result("exit \(code)", tone: .danger))
-                } else {
-                    results.append(Result("failed", tone: .danger))
-                }
-            } else if output.contains("BUILD SUCCEEDED") {
-                results.append(Result("BUILD SUCCEEDED", tone: .success))
-            } else if let count = capture(#"(\d+) (?:tests? |checks? )?passed"#, in: output) {
-                results.append(Result("\(count) passed", tone: .success))
-            } else if let count = capture(#"(\d+) files? changed"#, in: output) {
-                results.append(Result("\(count) file\(count == "1" ? "" : "s") changed", tone: .success))
-            }
-        case "grep":
-            preview = string("pattern").map { "\"\($0)\"" } ?? firstLine
-            suffix = " in " + (string("path") ?? ".")
-            if !failed {
-                let count = output.hasPrefix("No matches") ? 0 : lineCount
-                results.append(Result("\(count) match\(count == 1 ? "" : "es")", tone: .muted))
-            }
-        case "find", "glob":
-            preview = string("pattern") ?? firstLine
-            suffix = " in " + (string("path") ?? ".")
-            if !failed, lineCount > 0 { results.append(Result("\(lineCount) file\(lineCount == 1 ? "" : "s")", tone: .muted)) }
-        case "ls":
-            preview = string("path") ?? "."
-        case "shepherd_parent_message":
-            // The child's message to its parent, not the JSON receipt.
-            preview = string("message") ?? firstLine
-            if args?["needsReply"] as? Bool == true { results.append(Result("asked", tone: .muted)) }
-        default:
-            // Unknown tools prefer an obvious action field (a URL beats "<html>") and fall back
-            // to the first output line, capped at 120 chars.
-            preview = ["command", "path", "query", "url", "pattern"].compactMap(string).first ?? firstLine
-        }
-        if failed, results.isEmpty { results.append(Result("failed", tone: .danger)) }
-        // Internal tool ids read as noise when truncated ("shep…sage"); name them for people.
-        let display = name == "shepherd_parent_message" ? "to parent" : name
-        self.init(name: display, state: state, preview: String(preview.prefix(120)), previewSuffix: suffix, diff: diff,
-                  results: results, output: output, arguments: message.argumentsText, truncated: message.truncated,
-                  startedAt: message.startedAt, endedAt: state == .running ? nil : message.timestamp,
-                  reviewPath: (name == "edit" || name == "write") && !failed ? string("path") : nil)
-    }
-}
-
 /// Files the agent's current turn has edited or written (as the tool calls named them), for
 /// the review pane's "being edited" dots. Empty when the agent is not running.
 public func nativeTouchedPaths(_ messages: [NativeThreadMessage], running: Bool) -> Set<String> {
@@ -182,14 +54,6 @@ public func nativeDiffText(added: Int, removed: Int) -> String {
     "+\(added) \u{2212}\(removed)"
 }
 
-/// First capture group of `pattern` in `text`, or nil.
-private func capture(_ pattern: String, in text: String) -> String? {
-    guard let regex = try? NSRegularExpression(pattern: pattern),
-          let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-          let range = Range(match.range(at: 1), in: text) else { return nil }
-    return String(text[range])
-}
-
 /// "10.2s" under a minute (integers while live), then "1m 04s", then "1h 02m".
 public func nativeDurationText(_ seconds: Double, live: Bool = false) -> String {
     let seconds = max(0, seconds)
@@ -201,29 +65,6 @@ public func nativeDurationText(_ seconds: Double, live: Bool = false) -> String 
     let whole = Int(reportedCount: seconds) ?? 0
     if whole < 3600 { return String(format: "%dm %02ds", whole / 60, whole % 60) }
     return String(format: "%ldh %02ldm", whole / 3600, (whole % 3600) / 60)
-}
-
-/// The iOS client's header pill; the Mac toolbar shows no pill.
-public enum NativeAgentPill: Equatable, Sendable {
-    case idle, running, needsApproval, error, stopped
-
-    public var label: String {
-        switch self {
-        case .idle: return "Idle"
-        case .running: return "Running"
-        case .needsApproval: return "Needs you"
-        case .error: return "Error"
-        case .stopped: return "Stopped"
-        }
-    }
-}
-
-public func nativeAgentPill(running: Bool, awaitingAnswer: Bool, error: Bool, stopped: Bool = false) -> NativeAgentPill {
-    if error { return .error }
-    if awaitingAnswer { return .needsApproval }
-    if running { return .running }
-    if stopped { return .stopped }
-    return .idle
 }
 
 /// Consecutive non-user messages form one agent turn. A user message pi read mid-run (a steer)
@@ -315,6 +156,8 @@ public struct NativeSentCommand: Equatable, Sendable {
     public var text: String
     /// What the user wrote after the command; empty when they sent it alone.
     public var words: String
+    /// Additional attachment cards in the same message. Only the first carries the user's words.
+    public private(set) var additionalSkills: [NativeSentCommand] = []
 
     /// "SKILL.md · 6.1k chars", or "38 lines" for a template.
     public var meta: String {
@@ -328,7 +171,15 @@ public struct NativeSentCommand: Equatable, Sendable {
     /// pi's skill block (`parseSkillBlock` in pi's agent-session), else the template `typed`
     /// expanded to `text`, else nil: a message the user wrote out in full.
     public static func parse(_ text: String, typed: String?) -> NativeSentCommand? {
-        if let skill = skill(text) { return skill }
+        var remainder = text[...]
+        if var first = skill(&remainder) {
+            var names: Set<String> = [first.name]
+            while let next = skill(&remainder) {
+                if names.insert(next.name).inserted { first.additionalSkills.append(next) }
+            }
+            first.words = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+            return first
+        }
         guard let typed, typed.hasPrefix("/"), !typed.hasPrefix("/skill:"), typed != text else { return nil }
         let body = typed.dropFirst()
         let name = body.prefix { !$0.isWhitespace }
@@ -340,7 +191,7 @@ public struct NativeSentCommand: Equatable, Sendable {
     /// pi's skill block, read as pi's `parseSkillBlock` does: `<skill name="…" location="…">`, a
     /// line break, the body, the first `\n</skill>` that ends the text or is followed by a blank
     /// line and the user's words.
-    private static func skill(_ text: String) -> NativeSentCommand? {
+    private static func skill(_ text: inout Substring) -> NativeSentCommand? {
         let open = "<skill name=\"", between = "\" location=\"", head = "\">\n", close = "\n</skill>"
         guard text.hasPrefix(open) else { return nil }
         let afterOpen = text.dropFirst(open.count)
@@ -358,8 +209,8 @@ public struct NativeSentCommand: Equatable, Sendable {
                 // pi's own first line, not the skill's.
                 var body = rest[..<found.lowerBound]
                 if body.hasPrefix("References are relative to "), let line = body.range(of: "\n\n") { body = body[line.upperBound...] }
-                return NativeSentCommand(kind: .skill, name: String(name), location: String(location), text: String(body),
-                                         words: after.trimmingCharacters(in: .whitespacesAndNewlines))
+                text = after.drop(while: { $0.isWhitespace })
+                return NativeSentCommand(kind: .skill, name: String(name), location: String(location), text: String(body), words: "")
             }
             from = found.upperBound
         }
@@ -439,73 +290,6 @@ public func nativeTurns(_ messages: [NativeThreadMessage], aliases: [String: Str
     return turns
 }
 
-/// An agent turn flattened into renderable items. Consecutive tool calls collapse
-/// into one group; a prose block between them splits the group.
-public enum NativeTurnItem: Equatable, Sendable {
-    case thinking(String)
-    case prose(String)
-    case tools([NativeThreadMessage])
-    /// Compaction and branch summaries, or an image that cannot render natively.
-    case note(String)
-    /// A failed provider request (pi's `stopReason: "error"`); consecutive identical ones fold into a count.
-    case error(String, count: Int)
-}
-
-public func nativeTurnItems(_ messages: [NativeThreadMessage]) -> [NativeTurnItem] {
-    var items: [NativeTurnItem] = []
-    for message in messages {
-        if message.toolName != nil || message.role == "toolResult" {
-            if case .tools(let group) = items.last {
-                items[items.count - 1] = .tools(group + [message])
-            } else {
-                items.append(.tools([message]))
-            }
-            continue
-        }
-        if message.role == "assistant", message.status == "error" {
-            let text = message.blocks.filter { $0.kind == .text }.map(\.text).last ?? "Request failed"
-            if case .error(let last, let count) = items.last, last == text { items[items.count - 1] = .error(text, count: count + 1) }
-            else { items.append(.error(text, count: 1)) }
-            continue
-        }
-        for block in message.blocks {
-            switch block.kind {
-            case .thinking: items.append(.thinking(block.text))
-            case .unsupportedImage: items.append(.note("Image attached"))
-            case .text:
-                if message.role == "assistant" || message.role == "user" {
-                    items.append(.prose(block.text))
-                } else {
-                    // Extension messages ("custom") already say what they are; other roles name themselves.
-                    items.append(.note(message.role == "custom" ? block.text : message.role.replacingOccurrences(of: "_", with: " ") + " · " + block.text))
-                }
-            }
-        }
-        if message.truncated { items.append(.note("Output truncated")) }
-    }
-    return items
-}
-
-/// "6 tool calls · read 1 · edit 3 · bash 2" for the phone's collapsed group.
-public func nativeToolGroupSummary(_ messages: [NativeThreadMessage]) -> String {
-    var order: [String] = []
-    var counts: [String: Int] = [:]
-    for message in messages {
-        let name = message.toolName ?? "result"
-        if counts[name] == nil { order.append(name) }
-        counts[name, default: 0] += 1
-    }
-    let total = messages.count
-    let head = "\(total) tool call\(total == 1 ? "" : "s")"
-    return ([head] + order.map { "\($0) \(counts[$0]!)" }).joined(separator: " · ")
-}
-
-/// Head-truncate a path so the filename survives: "…pp/DesktopNativeThreadView.swift".
-public func nativeHeadTruncated(_ path: String, max: Int) -> String {
-    guard path.count > max, max > 1 else { return path }
-    return "…" + path.suffix(max - 1)
-}
-
 // MARK: Subagent cards
 
 /// The four card states. `running` covers queued; every non-complete terminal state
@@ -572,7 +356,7 @@ public func nativeSubagentElapsed(_ run: ChildRun, now: Date) -> Double? {
     return max(0, (end - started) / 1000)
 }
 
-/// Sidebar right slot: "37m", "48s", "2h".
+/// A run's short duration, in a row or the sidebar's right slot: "37m", "48s", "2h".
 public func nativeSubagentShortDuration(_ seconds: Double) -> String {
     let whole = Int(reportedCount: seconds) ?? 0
     switch whole {
@@ -636,17 +420,10 @@ public func nativeTurnTimeText(startedAt: Double?, endedAt: Double?) -> String? 
     return parts.joined(separator: " · ")
 }
 
-/// Header rollup: "3 subagents · 1.6m tok".
-public func nativeSubagentRollup(_ runs: [ChildRun]) -> String? {
-    guard !runs.isEmpty else { return nil }
-    var text = "\(runs.count) subagent\(runs.count == 1 ? "" : "s")"
-    let tokens = runs.compactMap(\.tokens).reduce(0, +)
-    if tokens > 0 { text += " · \(nativeCompactTokens(tokens)) tok" }
-    return text
-}
-
-/// One automatic history page per visit to the top. A failed or unchanged cursor is not
-/// retried by layout or polling; a new session starts a fresh paging history.
+/// One automatic history page per visit to the top, one more for each upward gesture once that
+/// page has landed and left the top in view, and a few to fill a thread too short to leave
+/// its tail. A failed or unchanged cursor is not retried by layout or polling; a new session
+/// starts a fresh paging history.
 @MainActor
 public final class NativeHistoryPaging {
     public var visible = false
@@ -656,23 +433,147 @@ public final class NativeHistoryPaging {
     public func beginScroll() {
         if !visible { loadedThisVisit = false }
     }
+
+    /// A finger or a wheel starts a new gesture, which may move up once (`scrolledUp`).
+    public func beginGesture() { upwardTaken = false }
+
+    /// The gesture moves up. True when that opens a new visit: the top is still in view and the
+    /// page it took has landed, so the cursor moved past the one asked for. The caller then asks
+    /// again with `takeRequest`.
+    @discardableResult
+    public func scrolledUp() -> Bool {
+        guard canOpenVisit, !upwardTaken else { return false }
+        upwardTaken = true
+        loadedThisVisit = false
+        return true
+    }
+
+    private var canOpenVisit: Bool { visible && loadedThisVisit && latestCursor != nil && latestCursor != attemptedCursor }
+
+    /// Ticks of a wheel with no scroll phase this close together are one gesture.
+    public static let wheelBurst = Duration.milliseconds(350)
+
+    /// Such a tick. True when it is the first of its gesture to move up and a new visit may open;
+    /// the caller then waits out the gesture (`afterWheelBurst`) before `scrolledUp`, so that a
+    /// page does not land under the ticks still coming.
+    public func wheelTick(upward: Bool, at now: ContinuousClock.Instant) -> Bool {
+        if lastTick.map({ $0.duration(to: now) > Self.wheelBurst }) ?? true {
+            beginGesture()
+            burstMovedUp = false
+        }
+        lastTick = now
+        guard upward, !burstMovedUp else { return false }
+        burstMovedUp = true
+        return canOpenVisit
+    }
+
+    /// Runs `ask` once the wheel has been still for `wheelBurst`.
+    public func afterWheelBurst(_ ask: @escaping @MainActor () -> Void) {
+        burstEnd?.cancel()
+        burstEnd = Task { [weak self] in
+            while let end = self?.lastTick?.advanced(by: Self.wheelBurst), end > .now {
+                do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            ask()
+        }
+    }
     private var session: String?
     private var attemptedCursor: String?
+    /// Apart from `attemptedCursor`: a fill that failed leaves the reader's own visit to try that page.
+    private var filledCursor: String?
     private var loadedThisVisit = false
+    private var filled = 0
+    private var lostCursor: String?
+    private var lostFills = 0
+    private var latestCursor: String?
+    private var upwardTaken = false
+    private var lastTick: ContinuousClock.Instant?
+    private var burstMovedUp = false
+    private var burstEnd: Task<Void, Never>?
+
+    /// Pages a thread may take to fill its window.
+    public static let fillLimit = 5
+    /// Fills of one page that may get nothing before a returning connection stops asking again.
+    public static let lostFillLimit = 3
+    /// How long a view waits before a fill, for the rows it now holds to be laid out and measured.
+    public static let fillSettle = Duration.milliseconds(100)
 
     public init() {}
 
     public func takeRequest(session: String?, cursor: String?, enabled: Bool) -> Bool {
-        if self.session != session {
-            self.session = session
-            attemptedCursor = nil
-            loadedThisVisit = false
-        }
+        follow(session)
+        latestCursor = cursor
         guard enabled, visible, !loadedThisVisit, let cursor, cursor != attemptedCursor else { return false }
         attemptedCursor = cursor
         loadedThisVisit = true
         return true
     }
+
+    /// A page for a following thread that cannot detach (`NativeScrollProbe.cannotDetach`), which
+    /// would otherwise never reach its history. It does not spend the visit to the top.
+    public func takeFill(session: String?, cursor: String?, enabled: Bool) -> Bool {
+        follow(session)
+        guard enabled, filled < Self.fillLimit, let cursor, cursor != filledCursor else { return false }
+        filledCursor = cursor
+        filled += 1
+        return true
+    }
+
+    /// The store is live again: a fill it dropped or that failed may be asked once more. `cursor` still being
+    /// the one asked for means it got no page, so it does not count toward `fillLimit`. A fill that times out
+    /// takes its connection with it, so a page that keeps getting nothing stops at `lostFillLimit`.
+    public func retryFill(cursor: String?) {
+        if let cursor, cursor == filledCursor {
+            if cursor != lostCursor {
+                lostCursor = cursor
+                lostFills = 0
+            }
+            lostFills += 1
+            guard lostFills < Self.lostFillLimit else { return }
+            filled -= 1
+        }
+        filledCursor = nil
+    }
+
+    /// A person showed the thread again, which cannot repeat by itself: the lost tries start over.
+    public func shownAgain(cursor: String?) {
+        if let cursor, cursor == filledCursor { filled -= 1 }
+        filledCursor = nil
+        lostCursor = nil
+    }
+
+    private func follow(_ session: String?) {
+        guard self.session != session else { return }
+        self.session = session
+        attemptedCursor = nil
+        filledCursor = nil
+        latestCursor = nil
+        loadedThisVisit = false
+        upwardTaken = false
+        burstEnd?.cancel()
+        filled = 0
+        lostCursor = nil
+    }
+}
+
+// MARK: Previous and next turn
+
+/// The row Previous Turn (`forward` false) or Next Turn goes to, or nil for the tail. `turns` are the reader's own messages and
+/// `rows` every row, both oldest first. `jumped` is the turn the last of these commands went to, which repeated presses count from
+/// while the thread is still moving; without it they count from `place`, the first row on screen and whether its top is scrolled
+/// off, or from the tail when the thread follows it (`place` nil).
+public func nativeTurnTarget(forward: Bool, turns: [String], rows: [String], jumped: String?,
+                             place: (rowID: String, cutOff: Bool)?) -> String? {
+    if let index = jumped.flatMap(turns.firstIndex(of:)) {
+        if !forward { return turns[max(0, index - 1)] }
+        return turns.indices.contains(index + 1) ? turns[index + 1] : nil
+    }
+    guard let place, let at = rows.firstIndex(of: place.rowID) else { return forward ? nil : turns.last }
+    let own = Set(turns)
+    if forward { return rows[(at + 1)...].first(where: own.contains) }
+    // Above the reader's first turn there is none to go back to: its own row comes to the top, never a turn further down.
+    return rows[..<(place.cutOff ? at + 1 : at)].last(where: own.contains) ?? place.rowID
 }
 
 // MARK: Sticky scroll
@@ -845,6 +746,10 @@ public struct NativeScrollProbe: Equatable, Sendable {
 
     public var offset: Double { content - distance - container - insetTop }
 
+    /// Too little content to scroll out of the follow band, so the view never stops following.
+    /// False until both sizes are measured.
+    public var cannotDetach: Bool { content > 0 && container > 0 && content - container <= NativeScrollFollower.threshold }
+
     public func layoutDiffers(from other: NativeScrollProbe) -> Bool {
         content != other.content || container != other.container || inset != other.inset || insetTop != other.insetTop
     }
@@ -935,6 +840,13 @@ public struct NativeTailRepin: Equatable, Sendable {
     /// and reads 0 there.
     public static func distance(of probe: NativeScrollProbe, belowMarker gap: Double) -> Double {
         probe.distance - min(gap, max(0, probe.content - probe.container))
+    }
+
+    /// Whether the view sits past the end of its content, with a gap under the last row. UIKit moves the offset by what a top inset
+    /// loses (a bar over the thread leaving), which takes a view at its tail there. The very end, below the marker's padding, is a
+    /// place a reader scrolls to and is not past it; a thread that fits its viewport always reads so and is left alone.
+    public static func isPastEnd(_ probe: NativeScrollProbe) -> Bool {
+        probe.content > probe.container && probe.distance < -NativeScrollFollower.repinSlack
     }
 
     /// Output reached the tail: this turn's landing is never a miss, the run starts over, and a

@@ -3,8 +3,8 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdTestSupport
 import Testing
-import ShepherdSessions
 @testable import ShepherdApp
+@testable import ShepherdSessions
 
 /// The header's branch chip: each local agent's checkout read off the main thread, after the
 /// events that change it, never once per request.
@@ -188,6 +188,27 @@ struct CheckoutMonitorTests {
         #expect(reads.started.count == 2)
     }
 
+    /// Git LFS is a required filter the person's PATH has and the background host's lacks.
+    @Test func aRequiredFilterOnThePersonsPathRunsForTheChip() throws {
+        let repo = try makeScratchRepo(files: [".gitattributes": "*.bin filter=fake\n", "image.bin": "pixels\n"])
+        let bin = try makeScratchDirectory("bin")
+        defer { for url in [repo, bin] { try? FileManager.default.removeItem(at: url) } }
+        let tool = bin.appendingPathComponent("shepherd-fake-filter")
+        try "#!/bin/sh\nexec /bin/cat\n".write(to: tool, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path)
+        for (key, value) in [("clean", "shepherd-fake-filter"), ("smudge", "shepherd-fake-filter"), ("required", "true")] {
+            try sh("git config filter.fake.\(key) \(value)", in: repo)
+        }
+        // The same size, so only the filter can say whether it changed; newer than any index, so git asks it.
+        let image = repo.appendingPathComponent("image.bin")
+        try "PIXELS\n".write(to: image, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 3600)], ofItemAtPath: image.path)
+
+        LoginShell.$suppliedPath.withValue(bin.path + ":/usr/bin:/bin") {
+            #expect(CheckoutStatus.read(cwd: repo.path) == AgentCheckout(branch: "main", changedFiles: 1))
+        }
+    }
+
     @Test func aHungGitReadHasADeadline() async throws {
         let root = try makeScratchDirectory("slow-git")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -195,16 +216,22 @@ struct CheckoutMonitorTests {
         try "#!/bin/sh\nexec /bin/sleep 60\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         let submitted = ContinuousClock.now
-        let (result, readDuration) = await Task.detached {
-            let start = ContinuousClock.now
-            let result = CheckoutStatus.read(cwd: root.path, executable: script.path, timeout: 0.05)
-            return (result, start.duration(to: .now))
-        }.value
+        let (result, readDuration) = await Task.detached { Self.timedRead(cwd: root.path, executable: script.path) }.value
         // The command's deadline includes its process cleanup, not unrelated main-actor
         // work before this task is scheduled or after its completed result is delivered.
         print("hung checkout read: command=\(readDuration), roundTrip=\(submitted.duration(to: .now))")
         #expect(result == nil)
         #expect(readDuration < .seconds(3))
+    }
+
+    /// Synchronous, so `withValue` is the blocking one. A supplied PATH keeps the process's first
+    /// login-shell read out of the read's deadline.
+    private nonisolated static func timedRead(cwd: String, executable: String) -> (AgentCheckout?, Duration) {
+        LoginShell.$suppliedPath.withValue("/usr/bin:/bin") {
+            let start = ContinuousClock.now
+            let result = CheckoutStatus.read(cwd: cwd, executable: executable, timeout: 0.05)
+            return (result, start.duration(to: .now))
+        }
     }
 
     private func sync(_ monitor: CheckoutMonitor, _ agents: [AgentID], _ directory: (AgentID) -> String?) {

@@ -29,19 +29,28 @@ struct ModelPickerContext: Equatable {
     /// This Mac's listing, with what New thread offers of each harness (`SessionServer.offeredModels`).
     var listing: () async -> ModelListing
     var remoteListing: (UUID) async -> ModelListing? = { _ in nil }
+    /// `ShepherdViewModel.retryFailedModels`: the listing is read again after it.
+    var retryFailed: (UUID?) async -> Void = { _ in }
 }
 
 extension ShepherdViewModel {
-    /// This Mac's harnesses that are on, for a picker of This Mac's models.
+    /// This Mac's harnesses that are on, for a picker of This Mac's models, in the host's order (`SessionServer.offeredModels`).
     var harnessesOn: [HarnessModelPicker.Harness] {
-        settings.harnessRows.filter { row in
-            row.on
-        }.map { HarnessModelPicker.Harness(id: AgentEngine(rawValue: $0.id), name: $0.name) }
+        AgentEngine.byDefault(settings.harnessRows.filter(\.on).map {
+            HarnessModelPicker.Harness(id: AgentEngine(rawValue: $0.id), name: $0.name)
+        }, engine: \.id)
     }
 
     /// Settings ▸ Pi, or the harness's own page.
     func openHarnessSettings(_ engine: AgentEngine, hostID: UUID? = nil) {
-        settingsSection = engine == .muse ? .muse : engine == .kestrel ? .kestrel : .pi
+        settingsSection = switch engine {
+        case .muse: .muse
+        case .claude: .claude
+        case .codex: .codex
+        case .antigravity: .antigravity
+        case .kestrel: .kestrel
+        default: .pi
+        }
         harnessSettingsHostID = hostID != localHost?.id ? hostID : nil
         showSettings = true
     }
@@ -49,7 +58,8 @@ extension ShepherdViewModel {
     var modelPickerContext: ModelPickerContext {
         ModelPickerContext(harnesses: harnessesOn, openSettings: { [weak self] in self?.openHarnessSettings($0, hostID: $1) },
                            listing: { [weak self] in await self?.modelListing() ?? ModelListing(models: [], defaultModel: nil) },
-                           remoteListing: { [weak self] host in try? await self?.remoteHosts.listModels(hostID: host) })
+                           remoteListing: { [weak self] host in try? await self?.remoteHosts.listModels(hostID: host) },
+                           retryFailed: { [weak self] in await self?.retryFailedModels(hostID: $0) })
     }
 }
 
@@ -100,6 +110,9 @@ final class HarnessPickerState {
     @ObservationIgnored private(set) var picker: HarnessModelPicker?
     @ObservationIgnored private var recent: [String] = []
     @ObservationIgnored private(set) var current: String?
+    /// The list that failed is being asked for again, and which ask it is: opening the picker again leaves the last one behind.
+    @ObservationIgnored private var retrying = false
+    @ObservationIgnored private var attempt = 0
 
     init() {}
 
@@ -113,6 +126,8 @@ final class HarnessPickerState {
 
     func open(_ picker: HarnessModelPicker?, recent: [String], current: String?) {
         requestedTab = nil
+        retrying = false
+        attempt += 1
         self.picker = picker
         self.recent = recent
         self.current = current.flatMap { $0.isEmpty ? nil : $0 }
@@ -139,6 +154,19 @@ final class HarnessPickerState {
         guard next != tab || !query.isEmpty else { return }
         tab = next
         if query.isEmpty { rebuild() } else { query = "" }
+    }
+
+    /// Asks for the list that couldn't be read again: its page says it is loading until `ask`, which updates the picker, ends.
+    func retry(_ ask: @MainActor () async -> Void) async {
+        guard empty?.retries == true, !retrying else { return }
+        attempt += 1
+        let mine = attempt
+        retrying = true
+        rebuild()
+        await ask()
+        guard mine == attempt else { return }
+        retrying = false
+        rebuild()
     }
 
     /// The harness Settings opens for: the one showing, else the current model's.
@@ -172,17 +200,20 @@ final class HarnessPickerState {
         sections = picker.sections(tab: tab, query: query, recent: recent, current: current).map { section in
             SHHarnessModelSection(id: section.id, title: section.title, rows: section.rows.map {
                 SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
-                                  name: AgentEngine.parse($0.id).model)
+                                  name: AgentEngine.parse($0.id).model, spoken: $0.name)
             })
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {
             let name = picker.name(of: engine)
-            empty = SHHarnessEmpty(title: HarnessModelPicker.emptyTitle(name), message: HarnessModelPicker.emptyMessage(engine, name: name),
-                                   action: HarnessModelPicker.settingsTitle(name))
+            empty = picker.failedToLoad(engine)
+                ? SHHarnessEmpty(title: name, message: HarnessModelPicker.failedMessage, action: HarnessModelPicker.retryTitle, retries: true,
+                                 busy: retrying, keepsSettings: current.map { AgentEngine.parse($0).engine } == engine)
+                : SHHarnessEmpty(title: HarnessModelPicker.emptyTitle(name), message: HarnessModelPicker.emptyMessage(engine, name: name),
+                                 action: HarnessModelPicker.settingsTitle(name))
             signIn = nil
         } else {
             empty = nil
-            if case .harness(let engine) = tab, engine != .muse, query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
+            if case .harness(let engine) = tab, ![.muse, .codex, .antigravity].contains(engine), query.isEmpty { signIn = HarnessModelPicker.signInRow } else { signIn = nil }
         }
     }
 }
@@ -206,6 +237,8 @@ struct HarnessPicker: View, Equatable {
     let chooseSpeed: (String) -> Void
     let openSettings: (AgentEngine) -> Void
     let close: () -> Void
+    /// Has the host ask for a list that failed again, and gives the state what it answers.
+    var retry: @MainActor () async -> Void = {}
 
     static func == (a: Self, b: Self) -> Bool {
         a.state === b.state && a.thinking == b.thinking && a.currentThinking == b.currentThinking && a.speeds == b.speeds
@@ -230,6 +263,7 @@ struct HarnessPicker: View, Equatable {
             shortcut: resetTitle == nil ? KeybindingsStore.shared.display(.modelPicker) : nil, maxHeight: maxHeight,
             chooseTab: { if $0 == "reset" { choose("") } else { state.choose(tab: $0) } }, chooseModel: choose,
             openSettings: { openSettings(state.settingsEngine) },
-            chooseThinking: chooseThinking, chooseSpeed: chooseSpeed, close: close)
+            chooseThinking: chooseThinking, chooseSpeed: chooseSpeed, close: close,
+            retry: { Task { await state.retry(retry) } })
     }
 }

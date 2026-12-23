@@ -50,6 +50,9 @@ struct AutomationEditorScreen: View {
         let savedGoal = host.flatMap { host in automation.map { AutomationKey(host: host, automation: $0) } }.flatMap { store.saved($0)?.loop } != nil
         let canSave = target?.connectedClient != nil && target?.supports(RemoteProtocol.automationsCapability) == true
             && AutomationFolders.ready(draft) && !saving && (!triggers || check.error == nil) && (!goal || loop.error == nil)
+        let retryModels: @MainActor () async -> Void = {
+            if let again = await ModelCatalog.retry(on: target) { models = again }
+        }
         Form {
             if loops, automation == nil {
                 LoopTemplateChips(chosen: template) { start($0) }
@@ -136,6 +139,7 @@ struct AutomationEditorScreen: View {
         }
         .scrollContentBackground(.hidden)
         .background(Color.sh.bgWindow)
+        .environment(\.retryModelListing, retryModels)
         .navigationTitle(automation == nil ? "New loop" : "Edit loop")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -155,11 +159,13 @@ struct AutomationEditorScreen: View {
             LoopEditorPageView(page: page, loop: $loop, form: $form,
                                context: LoopEditorContext(check: check, scheduleNote: scheduleNote, hostName: target?.name ?? "The host",
                                                           models: models, servers: servers))
+                .environment(\.retryModelListing, retryModels)
         }
         .navigationDestination(item: $page) { page in
             LoopEditorPageView(page: page, loop: $loop, form: $form,
                                context: LoopEditorContext(check: check, scheduleNote: scheduleNote, hostName: target?.name ?? "The host",
                                                           models: models, servers: servers))
+                .environment(\.retryModelListing, retryModels)
         }
         .onChange(of: store.editorPage, initial: true) {
             guard let next = store.editorPage else { return }

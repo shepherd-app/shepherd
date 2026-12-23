@@ -359,3 +359,33 @@ struct RemoteTerminalLinkTests {
         #expect(link.phase == .exited(1))
     }
 }
+
+@Suite("Terminal viewer claim")
+struct TerminalViewerClaimTests {
+    private let first = UUID(), second = UUID()
+
+    @Test func aFrontWindowKeepsTheScreenUntilItLeaves() {
+        var claim = TerminalViewerClaim()
+        claim.claim(first)
+        claim.claim(second)
+        #expect(claim.viewer == first)
+        claim.letGo(second)
+        #expect(claim.viewer == first)
+        claim.letGo(first)
+        claim.claim(second)
+        #expect(claim.viewer == second)
+    }
+
+    @Test func anotherWindowTakesTheScreenFromABackgroundOne() {
+        var claim = TerminalViewerClaim()
+        claim.claim(first)
+        claim.report(first, inFront: false)
+        #expect(claim.viewer == first, "a lone window keeps its screen")
+        claim.claim(second)
+        #expect(claim.viewer == second)
+        // The first window coming back neither takes it again nor speaks for the owner.
+        claim.report(first, inFront: false)
+        claim.claim(first)
+        #expect(claim.viewer == second)
+    }
+}

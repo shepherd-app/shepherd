@@ -280,16 +280,27 @@ final class BrowserPage {
     }
 
     /// Start on the host: runs the script in a new terminal of the thread's layout there, and opens
-    /// its page once the port answers (when the port is known).
+    /// its page once the port answers (when the port is known and was free before).
     func start(_ server: DevServer) async {
         guard !closed else { return }
         guard isServed, let client = host?.connectedClient else {
             notice = "\(hostName) is not connected. Reconnect and try again."
             return
         }
+        // Asked before the command runs: a port that answers already may be another app's.
+        var taken = false
+        if let port = server.port, let hub = host?.tunnelSlot.hub {
+            taken = await hub.probe(agentID: ref.agent, port: port) == .reachable
+        }
         do {
             try await client.openTerminal(agentID: ref.agent, cwd: server.directory, command: server.command)
-            if let serverURL = server.url { wait(for: serverURL) }
+            guard let serverURL = server.url else { return }
+            if taken {
+                stopWaiting()
+                notice = BrowserNoticeWords.portInUse(serverURL)
+            } else {
+                wait(for: serverURL)
+            }
         } catch RemoteHostClientError.rejected(_, let message) {
             notice = message
         } catch {
@@ -386,7 +397,10 @@ final class BrowserPage {
     fileprivate func decide(_ action: WKNavigationAction) -> WKNavigationActionPolicy {
         guard !closed else { return .cancel }
         guard let url = action.request.url else { return .allow }
-        if action.shouldPerformDownload { return .cancel }
+        if action.shouldPerformDownload {
+            notice = BrowserNoticeWords.downloadBlocked(url.lastPathComponent, from: url)
+            return .cancel
+        }
         let isMain = action.targetFrame?.isMainFrame ?? true
         if isMain, !Self.pageSchemes.contains(url.scheme?.lowercased() ?? "") { return .cancel }
         // WebKit calls the UI delegate for this request; the destination tab will claim the port.
@@ -626,18 +640,31 @@ struct BrowserWebView: UIViewRepresentable {
         let container = Container()
         page.allowsPopupTabs = allowsPopupTabs
         container.webView = page.webView
+        container.find = { [weak page] in page?.openFind() }
         return container
     }
 
     func updateUIView(_ container: Container, context: Context) {
         page.allowsPopupTabs = allowsPopupTabs
         container.webView = page.webView
+        container.find = { [weak page] in page?.openFind() }
     }
 
     final class Container: UIView {
         weak var webView: WKWebView? {
             didSet { adopt() }
         }
+        var find: () -> Void = {}
+
+        /// ⌘F while the page has the keyboard. The thread beside it on iPad has a ⌘F too, and SwiftUI gives the key to that one
+        /// wherever the keyboard is; a command on the way up from the page is found first.
+        override var keyCommands: [UIKeyCommand]? {
+            let command = UIKeyCommand(title: "Find in Page", action: #selector(openFind), input: "f", modifierFlags: .command)
+            command.wantsPriorityOverSystemBehavior = true
+            return [command]
+        }
+
+        @objc private func openFind() { find() }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()

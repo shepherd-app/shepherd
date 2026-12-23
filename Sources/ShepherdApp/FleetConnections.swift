@@ -53,7 +53,18 @@ final class FleetConnections {
         return enrolled.token
     }
 
-    /// Adds a connection for each Mac of the fleet that has none, follows the address and name of those that have one, and removes
+    /// Whether the Mac takes `token` at one of `routes`, asked who it is first.
+    private func answers(_ routes: [RemoteHostRoute], token: String, hostID: UUID) async -> Bool {
+        for route in routes {
+            let probe = RemoteHostClient()
+            defer { probe.disconnect() }
+            if (try? await probe.connect(host: route.host, port: route.port, token: token, clientName: deviceName, capabilities: [],
+                                         expectingHostID: hostID, fetchesState: false, connectTimeout: 4)) != nil { return true }
+        }
+        return false
+    }
+
+    /// Adds a connection for each Mac of the fleet that has none, follows the addresses and name of those that have one, and removes
     /// those whose Mac left the fleet. A Mac that doesn't answer with the token yet (it hasn't taken the device in) is tried again.
     func sync(_ snapshot: FleetSnapshot) async {
         guard snapshot.enabled else { return }
@@ -75,26 +86,27 @@ final class FleetConnections {
             // A connection the fleet didn't make is not the fleet's to follow.
             if let held, !held.config.fleetManaged { continue }
             if let held { members.insert(held.id) }
+            // Every other way the host knows to reach it: the address it is on now may be one only that host can use.
+            let routes = (snapshot.members.first { $0.hostID == peer.hostID }.map(FleetFollow.routes(of:)) ?? [])
+                .filter { $0.host != host || $0.port != port }
             // A token the Mac refused (its device was revoked) is replaced as a missing one is; following it would never connect.
             if let held, held.config.ownToken, !held.tokenRefused {
-                if held.config.host != host || held.config.port != port || held.config.name != peer.name {
-                    hosts.follow(id: held.id, name: peer.name, host: host, port: port)
-                }
+                hosts.follow(id: held.id, name: peer.name, host: host, port: port, routes: routes, fleetHostID: peer.hostID)
                 continue
             }
             if token == nil { token = await appToken() }
             guard let token else { owed = true; continue }
-            let probe = RemoteHostClient()
-            defer { probe.disconnect() }
-            guard (try? await probe.connect(host: host, port: port, token: token, clientName: deviceName, capabilities: [], fetchesState: false)) != nil else {
+            guard await answers([RemoteHostRoute(host: host, port: port)] + routes, token: token, hostID: peer.hostID) else {
                 owed = true
                 continue
             }
             if let held {
                 // A Mac reached with the shared token moves to the app's own, so it can stop accepting the shared one.
+                hosts.follow(id: held.id, name: peer.name, host: host, port: port, routes: routes, fleetHostID: peer.hostID)
                 hosts.useOwnToken(id: held.id, token: token)
             } else if connection(of: peer) == nil {
-                hosts.addHost(id: peer.hostID, name: peer.name, host: host, port: port, token: token, ownToken: true, fleetManaged: true)
+                hosts.addHost(id: peer.hostID, name: peer.name, host: host, port: port, token: token, ownToken: true, fleetManaged: true,
+                              routes: routes, fleetHostID: peer.hostID)
                 members.insert(peer.hostID)
             }
         }

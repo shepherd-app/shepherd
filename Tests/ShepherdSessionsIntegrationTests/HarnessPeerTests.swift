@@ -39,10 +39,7 @@ struct HarnessPeerTests {
 
     /// What the app serves agent_send and agent_list with (`serveThreads`).
     @MainActor static func servePeers(_ server: SessionServer) {
-        server.serveThreads(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false, threadsStartThreads: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        server.serveStubThreads()
     }
 
     /// The text of the latest result of `tool` in a thread.

@@ -145,14 +145,15 @@ export default function shepherdGoal(pi: ExtensionAPI) {
   function stopClock() {
     tick(); clock = undefined; if (goal) delete goal.runningSince;
   }
-  function transition(state: Goal["state"], ctx: ExtensionContext, reason?: string, summary?: string) {
+  function transition(state: Goal["state"], ctx: ExtensionContext, reason?: string, summary?: string, kept?: number) {
     if (!goal) return;
     tick();
     if (state !== "working") { stopClock(); pendingKickoff = false; }
     cancelRest();
     idleRuns = 0;
     // Leaving Paused or Needs you for Working starts a fresh 24 hours; a rest never outlives a transition.
-    const deadline = state === "working" && goal.state !== "working" ? Date.now() + LIMIT_MS : goal.deadline;
+    // A move to another harness hands its own window back (`kept`).
+    const deadline = kept ?? (state === "working" && goal.state !== "working" ? Date.now() + LIMIT_MS : goal.deadline);
     goal = { id: goal.id, revision: goal.revision + 1, text: goal.text, state, elapsedSeconds: goal.elapsedSeconds, tokensUsed: goal.tokensUsed,
       ...(goal.runningSince ? { runningSince: goal.runningSince } : {}), ...(deadline !== undefined ? { deadline } : {}),
       reason: state === "paused" ? (reason === RESTART_REASON ? RESTART_REASON : PAUSED_REASON) : shortText(reason?.toLowerCase()),
@@ -279,6 +280,9 @@ export default function shepherdGoal(pi: ExtensionAPI) {
       case "set":
         start(text);
         save(ctx, true);
+        // An inline goal starts a custom turn without a user prompt. Announce the
+        // accepted objective once, never from kickoff (which also wakes and resumes).
+        pi.events.emit("shepherd:goal-set:v1", text);
         pi.sendMessage({ customType: "shepherd.goal.set", display: true, content: "Goal set\n" + goal.text,
           details: { goalID: goal.id, text: goal.text } }, { triggerTurn: false });
         if (active(goal)) kickoff(ctx); break;
@@ -288,7 +292,7 @@ export default function shepherdGoal(pi: ExtensionAPI) {
       case "pause": case "interrupt": transition("paused", ctx); break;
       case "resume":
         yielding = false;
-        transition("working", ctx); kickoff(ctx); break;
+        transition("working", ctx, undefined, undefined, Number.isFinite(value.deadline) ? value.deadline : undefined); kickoff(ctx); break;
       case "edit": {
         const restart = active(goal) && (pendingKickoff || ctx.isIdle());
         goal.text = text;
@@ -414,7 +418,8 @@ export default function shepherdGoal(pi: ExtensionAPI) {
   });
   pi.on("tool_execution_start", (event, ctx) => {
     toolCalls++;
-    if (!USER_WAIT_TOOL.test(event.toolName)) return;
+    // A server's `ask_question` asks its server, not the person.
+    if (event.toolName.startsWith("mcp__") || !USER_WAIT_TOOL.test(event.toolName)) return;
     questions.add(event.toolCallId);
     if (active(goal)) transition("needsYou", ctx, "waiting for your answer");
   });

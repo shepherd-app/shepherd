@@ -9,7 +9,9 @@ struct ChildLauncher: Sendable {
     var bridge: String?
     /// Kestrel as this host starts it, when it is there.
     var kestrel: KestrelEngine?
+    var claude: ClaudeHarness? = nil
     var muse: MuseHarness?
+    var codex: CodexHarness?
     /// Settings ▸ Instructions, which a Kestrel helper gets as a Kestrel thread does (pi reads its own).
     var instructionsDirectory: URL = ShepherdPaths.instructionsDirectory()
     var userHome: String = NSHomeDirectory()
@@ -54,7 +56,8 @@ struct ChildLauncher: Sendable {
     /// Where a helper's conversation is kept, as the inspector reads it.
     static func sessionFile(dir: URL, engine: AgentEngine) -> URL {
         switch engine {
-        case .muse: dir.appendingPathComponent("sessions/session.harness-transcript")
+        case .claude: dir.appendingPathComponent("messages.jsonl")
+        case .muse, .codex: dir.appendingPathComponent("sessions/session.harness-transcript")
         case .kestrel: dir.appendingPathComponent("session.harness-transcript")
         default: dir.appendingPathComponent("session.jsonl")
         }
@@ -74,9 +77,13 @@ struct ChildLauncher: Sendable {
 
     func command(_ run: Run) throws -> Command {
         switch run.engine {
-        case .kestrel: try kestrelCommand(run)
-        case .pi: try piCommand(run)
-        case .muse: try museCommand(run)
+        case .claude:
+            guard let claude else { throw Unavailable(description: "Install and enable Claude Code to use it for helpers.") }
+            return try claude.helper(run, instructions: instructionsDirectory, userHome: userHome)
+        case .kestrel: return try kestrelCommand(run)
+        case .pi: return try piCommand(run)
+        case .muse: return try museCommand(run)
+        case .codex: return try codexCommand(run)
         default: throw Unavailable(description: "This Shepherd can't start helpers on \(run.engine.rawValue).")
         }
     }
@@ -88,13 +95,24 @@ struct ChildLauncher: Sendable {
         return (try? JSONEncoder().encode(setup)).map { String(decoding: $0, as: UTF8.self) }
     }
 
+    static func codexSetup(_ codex: CodexHarness) -> String? {
+        guard let executable = codex.executable, case .ready(_, let binary)? = codex.discovery.snapshot else { return nil }
+        let setup = ["command": executable.path, "binary": binary.path, "home": codex.home.path]
+        return (try? JSONEncoder().encode(setup)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
     /// MSP provides these two permission modes, not a per-tool allowlist. Never widen a narrower profile.
-    static func museReadOnly(_ run: Run) throws -> Bool {
+    static func museReadOnly(_ run: Run) throws -> Bool { try adapterReadOnly(run, harness: "Muse Code") }
+
+    /// Codex's sandbox has the same two: reads only, or the workspace.
+    static func codexReadOnly(_ run: Run) throws -> Bool { try adapterReadOnly(run, harness: "Codex") }
+
+    private static func adapterReadOnly(_ run: Run, harness: String) throws -> Bool {
         let tools = Set(run.tools)
         let readOnly = tools == Set(["read"] + ChildProfiles.readLevelBuiltins)
         guard (readOnly || tools == Set(ChildProfiles.workerTools)), run.extensions.isEmpty, run.skills.isEmpty,
               run.inheritProjectContext != false, run.systemPromptMode != "replace" else {
-            throw Unavailable(description: "Muse Code requires the standard read-only or worker tools, project context and an appended prompt, without Pi extensions or skills. Choose a built-in profile or another harness.")
+            throw Unavailable(description: "\(harness) requires the standard read-only or worker tools, project context and an appended prompt, without Pi extensions or skills. Choose a built-in profile or another harness.")
         }
         return readOnly
     }
@@ -119,12 +137,42 @@ struct ChildLauncher: Sendable {
             env["SHEPHERD_OWNED_THREAD"] = owned
             env["SHEPHERD_OWNED_BASH"] = attempt
         }
+        env["SHEPHERD_MUSE_INSTRUCTIONS"] = try adapterInstructions(run, file: "muse-prompt.md").path
+        return Command(argv: [executable.path, "--muse-rpc"], environment: env)
+    }
+
+    /// Never full access: a helper asks nothing (`CodexConfiguration.approvalPolicy`), so what its sandbox blocks fails.
+    private func codexCommand(_ run: Run) throws -> Command {
+        guard let codex, case .ready(_, let binary)? = codex.discovery.snapshot, let executable = codex.executable else {
+            throw Unavailable(description: "Enable and install Codex before starting a Codex helper.")
+        }
+        try codex.check(model: run.model)
+        let readOnly = try Self.codexReadOnly(run)
+        var env = CodexHarness.environment(inherited: codex.discovery.inherited(environment), loginPath: codex.discovery.loginPath)
+        env["SHEPHERD_CHILD"] = "1"
+        env["SHEPHERD_CODEX_ACCESS"] = (readOnly ? CodexAccess.readOnly : .restricted).rawValue
+        env["SHEPHERD_CODEX_BINARY"] = binary.path
+        env["SHEPHERD_CODEX_HOME"] = codex.home.path
+        env["SHEPHERD_CODEX_CHILD_DIR"] = run.dir.path
+        env["SHEPHERD_CODEX_SESSION"] = "session"
+        env["SHEPHERD_CODEX_MODEL"] = String(run.model.dropFirst("openai/".count))
+        env["SHEPHERD_CODEX_THINKING"] = run.thinking
+        env["SHEPHERD_CODEX_SEED"] = run.seed?.path
+        if let owned = run.ownedThread, let attempt = run.attempt {
+            env["SHEPHERD_OWNED_THREAD"] = owned
+            env["SHEPHERD_OWNED_BASH"] = attempt
+        }
+        env["SHEPHERD_CODEX_INSTRUCTIONS"] = try adapterInstructions(run, file: "codex-prompt.md").path
+        return Command(argv: [executable.path, CodexHarness.argument], environment: env)
+    }
+
+    /// An adapter helper's instructions: its profile's prompt, then the files a thread on it reads.
+    private func adapterInstructions(_ run: Run, file name: String) throws -> URL {
         let prompt = try String(contentsOf: run.dir.appendingPathComponent("prompt.md"), encoding: .utf8)
         let context = KestrelLaunch.instructions(cwd: run.cwd, instructionsDirectory: instructionsDirectory, userHome: userHome)
-        let file = run.dir.appendingPathComponent("muse-prompt.md")
+        let file = run.dir.appendingPathComponent(name)
         try PiHome.write(Data((prompt + "\n\n" + context).utf8), to: file, mode: 0o600)
-        env["SHEPHERD_MUSE_INSTRUCTIONS"] = file.path
-        return Command(argv: [executable.path, "--muse-rpc"], environment: env)
+        return file
     }
 
     private func piCommand(_ run: Run) throws -> Command {
@@ -188,11 +236,18 @@ struct ChildLauncher: Sendable {
     }
 }
 
+extension AgentEngine {
+    /// A helper on it runs behind Shepherd's adapter (`--muse-rpc`, `--codex-rpc`): no pi tools, and nothing it asks.
+    var helperUsesAdapter: Bool { self == .muse || self == .codex }
+}
+
 /// A helper that starts from its parent's conversation (`context: "fork"`): the parent's messages through its last complete
 /// tool batch, in the form the helper's harness reads: a pi session file, or Kestrel's seed (wire messages, one a line).
 enum ChildFork {
     /// The parent's model context as wire messages: what follows its last compaction, led by that summary.
     static func context(_ messages: [[String: Any]]) -> [[String: Any]] {
+        // A compaction Codex keeps to itself stands for nothing: the history before it stays.
+        let messages = messages.filter { !HarnessHistory.isPrivateSummary($0) }
         guard let last = messages.lastIndex(where: { $0["role"] as? String == "compactionSummary" }) else { return messages }
         return Array(messages[last...])
     }
@@ -269,31 +324,5 @@ enum ChildFork {
             data += try JSONSerialization.data(withJSONObject: line, options: [.withoutEscapingSlashes]) + Data([10])
         }
         try PiHome.write(data, to: file, mode: 0o600)
-    }
-
-    /// A pi session file's messages on its current branch, in wire form (custom notes as `custom`): a pi parent's context.
-    static func piSessionMessages(_ file: URL) -> [[String: Any]] {
-        guard let data = FileManager.default.contents(atPath: file.path) else { return [] }
-        var entries: [String: [String: Any]] = [:], order: [String] = []
-        for line in data.split(separator: 10) {
-            guard let entry = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], entry["type"] as? String != "session",
-                  let id = entry["id"] as? String else { continue }
-            entries[id] = entry
-            order.append(id)
-        }
-        var branch: [String] = [], cursor = order.last, seen = Set<String>()
-        while let id = cursor, let entry = entries[id], seen.insert(id).inserted {
-            branch.append(id)
-            cursor = entry["parentId"] as? String
-        }
-        return branch.reversed().compactMap { id -> [String: Any]? in
-            guard let entry = entries[id] else { return nil }
-            switch entry["type"] as? String {
-            case "message": return entry["message"] as? [String: Any]
-            case "custom_message": return ["role": "custom", "customType": entry["customType"] ?? "note", "content": entry["content"] ?? "", "display": entry["display"] ?? false]
-            case "compaction": return ["role": "compactionSummary", "summary": entry["summary"] ?? ""]
-            default: return nil
-            }
-        }
     }
 }

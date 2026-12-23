@@ -102,40 +102,10 @@ public enum SHGlyph: CaseIterable, Sendable {
     /// Static outline artwork supplied with the Settings boards. Keep this native so controls
     /// retain their accessibility actions rather than mounting the board's HTML.
     public enum Settings: String, CaseIterable {
-        case back, search, appearance, terminal, agents, subagents, worktrees, projects, pi
-        case instructions, skills, extensions, slashCommands, apps, hooks, mcp, remoteConnection, keyboard, advanced, experiments
-        case next, folder, computer, browserSearch, globe, lock
-        case subagentPlus, subagentFile, subagentNext
-
-        public var size: CGSize {
-            switch self {
-            case .back: CGSize(width: 10, height: 12)
-            case .search: CGSize(width: 13, height: 13)
-            case .next: CGSize(width: 8, height: 10)
-            case .folder: CGSize(width: 16, height: 16)
-            case .computer: CGSize(width: 12, height: 12)
-            case .browserSearch, .globe, .lock, .subagentFile: CGSize(width: 14, height: 14)
-            // Filled outlines on the board's 40-unit grid, drawn at its 42.86pt scale.
-            case .extensions: CGSize(width: 18.75, height: 16.07)
-            case .slashCommands: CGSize(width: 21.96, height: 15)
-            case .subagentPlus, .subagentNext: CGSize(width: 12, height: 12)
-            default: CGSize(width: 15, height: 15)
-            }
-        }
-
-        /// Advanced's gear is the system `gearshape` the boards draw: a hand-traced copy rendered as a lumpy polygon.
-        /// Hooks has no board artwork: it is the hook glyph's symbol. Apps is the system 2×2 grid the board draws.
-        public var systemSymbolName: String? {
-            switch self {
-            case .advanced: "gearshape"
-            case .hooks: SHGlyph.hook.symbolName
-            case .apps: "square.grid.2x2"
-            default: nil
-            }
-        }
+        case search, worktrees, computer, browserSearch
 
         public var resourceURL: URL? {
-            systemSymbolName == nil ? Bundle.module.url(forResource: rawValue, withExtension: "svg", subdirectory: "Glyphs") : nil
+            Bundle.module.url(forResource: rawValue, withExtension: "svg", subdirectory: "Glyphs")
         }
 
         @MainActor public var image: Image {
@@ -148,14 +118,6 @@ public enum SHGlyph: CaseIterable, Sendable {
 
         #if os(macOS)
         @MainActor private static let artwork: [Settings: NSImage] = Dictionary(uniqueKeysWithValues: allCases.map { glyph in
-            if let symbol = glyph.systemSymbolName {
-                guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: SHSettingsNavMetrics.glyphSize, weight: .regular)) else {
-                    preconditionFailure("Missing Settings symbol: \(symbol)")
-                }
-                image.isTemplate = true
-                return (glyph, image)
-            }
             guard let url = glyph.resourceURL,
                   let image = NSImage(contentsOf: url) else {
                 preconditionFailure("Missing Settings glyph: \(glyph.rawValue)")
@@ -166,33 +128,9 @@ public enum SHGlyph: CaseIterable, Sendable {
         #else
         private var fallbackSymbol: String {
             switch self {
-            case .back: "chevron.left"
             case .search, .browserSearch: "magnifyingglass"
-            case .appearance: "circle.lefthalf.filled"
-            case .terminal: "terminal"
-            case .agents: "person.2"
-            case .subagents: "arrow.turn.down.right"
             case .worktrees: "arrow.branch"
-            case .projects, .folder: "folder"
-            case .pi: "function"
-            case .instructions: "doc.text"
-            case .skills: "graduationcap"
-            case .extensions: "puzzlepiece.extension"
-            case .slashCommands: "chevron.left.forwardslash.chevron.right"
-            case .apps: "square.grid.2x2"
-            case .mcp: "server.rack"
-            case .hooks: SHGlyph.hook.symbolName
-            case .remoteConnection: SHGlyph.remoteConnection.symbolName
-            case .keyboard: "keyboard"
-            case .advanced: "gearshape"
-            case .experiments: "flask"
-            case .next: "chevron.right"
             case .computer: "desktopcomputer"
-            case .globe: "globe"
-            case .lock: "lock"
-            case .subagentPlus: "plus"
-            case .subagentFile: "arrow.turn.down.right"
-            case .subagentNext: "chevron.right"
             }
         }
         #endif

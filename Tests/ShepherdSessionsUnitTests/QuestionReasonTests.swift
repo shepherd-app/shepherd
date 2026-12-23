@@ -11,6 +11,7 @@ struct QuestionReasonTests {
     @Test(arguments: [
         ("ask_user", true), ("ask", true), ("question", true), ("human.ask", true), ("QUESTION", true),
         ("questionnaire", false), ("task", false), ("bash", false), ("askUser", false), ("shepherd_parent_message", false),
+        ("mcp__docs__ask_question", false),
     ])
     func askingToolsAreKnownByName(name: String, asks: Bool) {
         #expect(RPCThreadState.asksUser(name) == asks)
@@ -41,9 +42,9 @@ struct QuestionReasonTests {
         let plan = NativeThreadDialog(id: "d2", kind: .confirm, title: "Approve the plan?")
         let reasons = ["d0": "ignored", "d1": "retention?"]
         #expect(RPCThreadState.question(in: [untitled, retention, plan], reasons: reasons)
-            == RPCThreadState.AgentQuestion(title: "Retention?", reason: "retention?"))
+            == RPCThreadState.AgentQuestion(id: "d1", title: "Retention?", reason: "retention?"))
         #expect(RPCThreadState.question(in: [plan, retention], reasons: reasons)
-            == RPCThreadState.AgentQuestion(title: "Approve the plan?", reason: nil))
+            == RPCThreadState.AgentQuestion(id: "d2", title: "Approve the plan?", reason: nil))
         #expect(RPCThreadState.question(in: [untitled], reasons: reasons) == nil)
     }
 }

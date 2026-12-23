@@ -84,22 +84,27 @@ enum HarnessHistory {
     static func seed(piSession data: Data) -> Data? {
         let branch = piBranch(data).branch
         var messages: [[String: Any]] = []
+        // How many messages came before each entry, to count what a compaction kept (`canBeKept`).
+        var before: [String: Int] = [:], count = 0, seen = 0
         for entry in branch {
             let time = milliseconds(entry.fields["timestamp"])
+            if messages.count > seen {
+                seen = messages.count
+                if canBeKept(messages[seen - 1]) { count += 1 }
+            }
+            if let id = entry.id { before[id] = count }
             switch entry.type {
             case "message":
                 guard var message = entry.fields["message"] as? [String: Any], message["role"] as? String != "system" else { continue }
                 if message["timestamp"] == nil, let time { message["timestamp"] = time }
                 message = readable(message)
-                // A reply stopped before it said anything (pi stopped at a boundary for the move) has nothing to carry.
-                if message["role"] as? String == "assistant", message["stopReason"] as? String == "aborted",
-                   (message["content"] as? [[String: Any]] ?? []).allSatisfy({ ($0["text"] as? String ?? "").isEmpty && $0["type"] as? String != "toolCall" }) {
-                    continue
-                }
+                if saidNothing(message) { continue }
                 messages.append(message)
             case "compaction":
-                messages.append(["role": "compactionSummary", "summary": entry.fields["summary"] as? String ?? "",
-                                 "tokensBefore": entry.fields["tokensBefore"] ?? 0, "timestamp": time ?? 0])
+                var summary: [String: Any] = ["role": "compactionSummary", "summary": entry.fields["summary"] as? String ?? "",
+                                              "tokensBefore": entry.fields["tokensBefore"] ?? 0, "timestamp": time ?? 0]
+                summary["keptMessages"] = (entry.fields["firstKeptEntryId"] as? String).flatMap { before[$0] }.map { count - $0 }
+                messages.append(summary)
             case "branch_summary":
                 messages.append(["role": "branchSummary", "summary": entry.fields["summary"] as? String ?? "", "timestamp": time ?? 0])
             case "custom_message":
@@ -126,17 +131,105 @@ enum HarnessHistory {
     static func seed(transcript: URL) -> Data? {
         guard let data = try? Data(contentsOf: transcript) else { return nil }
         let messages = data.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
-            .filter { !isNote($0) }.map(readable)
+            .filter { !isNote($0) && !isPrivateSummary($0) }.map(readable)
         guard !messages.isEmpty else { return nil }
         return try? JSONSerialization.data(withJSONObject: ["version": 1, "messages": messages])
+    }
+
+    /// What a seed gives a harness that takes history only as text and already holds the conversation up to `cutoff`.
+    struct Handover {
+        /// The messages new to its transcript.
+        let messages: [[String: Any]]
+        /// What its model is given: no picture's data.
+        let context: [[String: Any]]
+        /// The context is all the conversation comes to, so it goes to a new session of the harness's own, in place of
+        /// anything still waiting to be given.
+        let whole: Bool
+    }
+
+    /// The new messages, or the whole conversation (the seed's own context, else from the newest compaction on) for a
+    /// harness that has none of it and where the host asked for that (`wholeKey`). Nil when there is nothing to give.
+    static func handover(_ seed: [String: Any], after cutoff: Double?) -> Handover? {
+        let all = seed["messages"] as? [[String: Any]] ?? [], given = seed["context"] as? [[String: Any]]
+        let fresh = all.filter { ($0["timestamp"] as? Double ?? 0) > cutoff ?? -1 }
+        let whole = cutoff == nil || seed[wholeKey] as? Bool == true
+        guard !(whole ? all : fresh).isEmpty else { return nil }
+        let context = whole ? given ?? sinceCompaction(all) : given == nil ? sinceCompaction(fresh) : fresh
+        return Handover(messages: fresh, context: context.map(withoutImages), whole: whole)
+    }
+
+    /// The host's word in a seed that the harness starts over with all of it.
+    static let wholeKey = "whole"
+
+    static func whole(_ seed: Data) -> Data {
+        guard var object = (try? JSONSerialization.jsonObject(with: seed)) as? [String: Any] else { return seed }
+        object[wholeKey] = true
+        return (try? JSONSerialization.data(withJSONObject: object)) ?? seed
+    }
+
+    /// The most conversation, in bytes of JSON, handed to a model whose window is `window` tokens: about half of it, which
+    /// leaves room for the harness's own prompt, its tools and the turn. A longer one is compacted before it moves.
+    static func handoverLimit(window: Int?) -> Int { min((window ?? 200_000) * 3 / 2, 900_000) }
+
+    /// The size of what `seed` hands to a harness whose transcript is `held`: only what is new to it, and all of it.
+    static func handoverSizes(seed: Data, held: Data?) -> (new: Int, whole: Int) {
+        guard let document = (try? JSONSerialization.jsonObject(with: seed)) as? [String: Any] else { return (0, 0) }
+        let last = held?.split(separator: 10).last.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        func size(_ handover: Handover?) -> Int {
+            handover.flatMap { try? JSONSerialization.data(withJSONObject: $0.context, options: .withoutEscapingSlashes) }?.count ?? 0
+        }
+        return (size(handover(document, after: last.map { $0["timestamp"] as? Double ?? -1 })), size(handover(document, after: nil)))
+    }
+
+    /// `AgentHarness.pendingHandover`, as an adapter saved it in its binding, `file`, under `key`.
+    static func pending(_ key: String, in file: URL?) -> (bytes: Int, refused: Bool, startsOver: Bool) {
+        guard let file, let data = try? Data(contentsOf: file),
+              let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return (0, false, false) }
+        return ((saved[key] as? String)?.utf8.count ?? 0, saved["refused"] != nil, saved["injecting"] as? Bool == true)
+    }
+
+    /// A transcript seed names no context: its newest compaction summary, the messages that kept, and what followed.
+    /// All of it when the summary does not say how many it kept (one carried from pi's session does not).
+    private static func sinceCompaction(_ messages: [[String: Any]]) -> [[String: Any]] {
+        // A summary the harness keeps to itself (`opaque`) stands for nothing anyone else can read.
+        let messages = messages.filter { $0["opaque"] as? Bool != true }
+        guard let at = messages.lastIndex(where: { $0["role"] as? String == "compactionSummary" }),
+              let count = messages[at]["keptMessages"] as? Int else { return messages }
+        let kept = messages[..<at].filter(canBeKept).suffix(max(0, count))
+        return [messages[at]] + kept + messages[(at + 1)...]
+    }
+
+    /// A reply stopped before it said anything (pi stopped at a boundary for the move) has nothing to carry.
+    private static func saidNothing(_ message: [String: Any]) -> Bool {
+        message["role"] as? String == "assistant" && message["stopReason"] as? String == "aborted"
+            && (message["content"] as? [[String: Any]] ?? []).allSatisfy { ($0["text"] as? String ?? "").isEmpty && $0["type"] as? String != "toolCall" }
+    }
+
+    /// Whether a compaction counts a message among those it kept: its model was given it, and it is no summary.
+    private static func canBeKept(_ message: [String: Any]) -> Bool {
+        let role = message["role"] as? String, details = message["details"] as? [String: Any]
+        return role != "compactionSummary" && role != "branchSummary"
+            && reachesModel(role: role, customType: message["customType"] as? String, kind: details?["kind"] as? String, event: details?["event"] as? String)
+    }
+
+    /// The history goes to the model as text, where a picture's base64 is only characters.
+    static func withoutImages(_ message: [String: Any]) -> [String: Any] {
+        guard let content = message["content"] as? [[String: Any]] else { return message }
+        var message = message
+        message["content"] = content.map { $0["type"] as? String == "image" ? ["type": "text", "text": "[image]"] : $0 }
+        return message
     }
 
     /// Whether pi's model is given a message of its context: the hooks' rows only when they carry what the agent should
     /// read, as their extension filters them (`shepherd-hooks.ts`).
     static func reachesModel(_ message: RPCMessage) -> Bool {
-        guard message.role == "custom", message.customType == "shepherd.hook" else { return true }
-        let kind = message.details?["kind"]?.stringValue
-        return kind == "context" || (kind == "sentBack" && message.details?["event"]?.stringValue != "PostToolUse")
+        reachesModel(role: message.role, customType: message.customType, kind: message.details?["kind"]?.stringValue,
+                     event: message.details?["event"]?.stringValue)
+    }
+
+    private static func reachesModel(role: String?, customType: String?, kind: String?, event: String?) -> Bool {
+        guard role == "custom", customType == "shepherd.hook" else { return true }
+        return kind == "context" || (kind == "sentBack" && event != "PostToolUse")
     }
 
     /// Writes `seed` where the harness reads it at its next start: `<directory>/<session>.json`, the person's alone.
@@ -185,12 +278,75 @@ enum HarnessHistory {
         message["role"] as? String == "custom" && message["customType"] as? String == noteType
     }
 
+    /// A compaction the harness keeps the summary of to itself (Codex): a divider in the thread, and nothing another
+    /// harness could put in the history's place.
+    static func isPrivateSummary(_ message: [String: Any]) -> Bool {
+        message["role"] as? String == "compactionSummary" && message["opaque"] as? Bool == true
+    }
+
+    // MARK: - The goal
+
+    private static let goalType = "shepherd.goal"
+
+    /// The goal pi's current branch holds, as `shepherd-goal.ts` restores it: the newest record, whose text may be an
+    /// earlier one's. Nil for none, a cleared one or a record that can't be read.
+    static func goal(piSession data: Data) -> NativeGoal? {
+        var texts: [String: String] = [:]
+        var goal: NativeGoal?
+        for entry in piBranch(data).branch where entry.type == "custom" && entry.fields["customType"] as? String == goalType {
+            goal = nil
+            guard let record = entry.fields["data"] as? [String: Any], var fields = record["goal"] as? [String: Any],
+                  let id = fields["id"] as? String else { continue }
+            if let text = fields["text"] as? String { texts[id] = text } else { fields["text"] = texts[id] }
+            guard let bytes = try? JSONSerialization.data(withJSONObject: fields),
+                  let decoded = try? JSONDecoder().decode(NativeGoal.self, from: bytes), decoded.isValid else { continue }
+            goal = decoded
+        }
+        return goal
+    }
+
+    /// Writes `goal`, or that there is none, as the newest leaf of pi's session.
+    static func appendGoal(_ goal: NativeGoal?, sessionID: String, cwd: String, sessionsRoot: URL) throws {
+        if goal != nil, !PiSessionFile.exists(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot),
+           !PiSessionFile.seedIfMissing(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot) {
+            throw Failure(description: "Pi's session could not be written.")
+        }
+        let file = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot)
+        let existing = file.flatMap { try? Data(contentsOf: $0) }
+        // Nothing to clear where pi never had one.
+        if goal == nil, existing.flatMap(self.goal(piSession:)) == nil { return }
+        guard let file, let existing else { throw Failure(description: "Pi's session could not be read.") }
+        let (branch, used) = piBranch(existing)
+        var id: String
+        repeat { id = String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(8)) } while used.contains(id)
+        let value: Any = try goal.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) } ?? NSNull()
+        let parent: Any = branch.last?.id ?? NSNull()
+        let line: [String: Any] = ["type": "custom", "customType": goalType, "data": ["version": 2, "goal": value], "id": id,
+                                   "parentId": parent, "timestamp": iso(Date().timeIntervalSince1970 * 1000)]
+        try append([line], to: file, after: existing)
+    }
+
+    /// `goal` as a move carries it: paused, as a stop leaves it, for the new engine to resume.
+    static func carried(_ goal: NativeGoal?) -> NativeGoal? {
+        guard var goal else { return nil }
+        if goal.isActive {
+            goal.state = .paused
+            goal.reason = KestrelGoal.pausedReason
+        }
+        goal.runningSince = nil
+        goal.restingUntil = nil
+        goal.waitingFor = nil
+        return goal
+    }
+
     // MARK: - Into pi's session
 
     /// Appends to pi's session for `sessionID` in `cwd` the messages of another harness's `transcript` newer than pi's
-    /// newest, then `model` as the session's model. Creates the session when pi has none. Returns how many were added.
+    /// newest, then `model` and `thinking` as the session's model and level. Creates the session when pi has none. Returns
+    /// how many messages were added.
     @discardableResult
-    static func appendToPi(transcript: URL, sessionID: String, cwd: String, sessionsRoot: URL, model: String?) throws -> Int {
+    static func appendToPi(transcript: URL, sessionID: String, cwd: String, sessionsRoot: URL, model: String?,
+                           thinking: ThinkingLevel? = nil) throws -> Int {
         guard let data = try? Data(contentsOf: transcript) else { throw Failure(description: "The conversation could not be read.") }
         let messages = data.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         if !PiSessionFile.exists(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot) {
@@ -208,10 +364,10 @@ enum HarnessHistory {
         for entry in branch {
             if entry.type == "message", let message = entry.fields["message"] as? [String: Any] {
                 newest = max(newest, message["timestamp"] as? Double ?? milliseconds(entry.fields["timestamp"]) ?? 0)
-                if message["role"] as? String != "system", let id = entry.id { kept.append(id) }
+                if message["role"] as? String != "system", !saidNothing(readable(message)), let id = entry.id { kept.append(id) }
             } else if ["compaction", "branch_summary", "custom_message"].contains(entry.type) {
                 newest = max(newest, milliseconds(entry.fields["timestamp"]) ?? 0)
-                if entry.type == "custom_message", let id = entry.id { kept.append(id) }
+                if entry.type == "custom_message", canBeKept(entry.fields.merging(["role": "custom"]) { $1 }), let id = entry.id { kept.append(id) }
             }
         }
         var parent = branch.last?.id
@@ -234,7 +390,7 @@ enum HarnessHistory {
             return id
         }
         // A note another harness's model was given (`noteType`) names that harness's tools, not pi's.
-        for message in messages where !isNote(message) {
+        for message in messages where !isNote(message) && !isPrivateSummary(message) {
             guard let time = message["timestamp"] as? Double, time > newest else { continue }
             switch message["role"] as? String {
             case "user", "assistant", "toolResult", "bashExecution":
@@ -242,13 +398,14 @@ enum HarnessHistory {
                 if message["role"] as? String == "assistant" {
                     // Another harness's reply: pi gives its next model the words and calls, never its reasoning.
                     let api = message["api"] as? String ?? "unknown"
-                    if !api.hasPrefix("kestrel:"), !api.hasPrefix("muse:") { message["api"] = "kestrel:" + api }
+                    if !["kestrel:", "claude:", "muse:", "codex:", "antigravity:"].contains(where: api.hasPrefix) { message["api"] = "kestrel:" + api }
                 }
                 kept.append(add("message", at: time, ["message": message]))
             case "custom":
                 var fields: [String: Any] = ["content": message["content"] ?? []]
                 for key in ["customType", "display", "details"] { fields[key] = message[key] }
-                kept.append(add("custom_message", at: time, fields))
+                let added = add("custom_message", at: time, fields)
+                if canBeKept(message) { kept.append(added) }
             case "compactionSummary":
                 // What the other harness kept after its summary, as pi's compaction names it: the first entry kept.
                 let count = message["keptMessages"] as? Int ?? 0
@@ -263,11 +420,20 @@ enum HarnessHistory {
                 continue
             }
         }
+        let added = lines.count
         if let model, let slash = model.firstIndex(of: "/") {
             _ = add("model_change", at: Date().timeIntervalSince1970 * 1000,
                     ["provider": String(model[..<slash]), "modelId": String(model[model.index(after: slash)...])])
         }
+        if let thinking {
+            _ = add("thinking_level_change", at: Date().timeIntervalSince1970 * 1000, ["thinkingLevel": thinking.rawValue])
+        }
         guard !lines.isEmpty else { return 0 }
+        try append(lines, to: file, after: existing)
+        return added
+    }
+
+    private static func append(_ lines: [[String: Any]], to file: URL, after existing: Data) throws {
         var bytes = Data()
         for line in lines {
             bytes.append(try JSONSerialization.data(withJSONObject: line, options: [.sortedKeys, .withoutEscapingSlashes]))
@@ -284,6 +450,5 @@ enum HarnessHistory {
         } catch {
             throw Failure(description: "Pi's session could not be written.")
         }
-        return lines.count - (model == nil ? 0 : 1)
     }
 }

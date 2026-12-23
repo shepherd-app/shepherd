@@ -23,6 +23,18 @@ struct HarnessModelPickerTests {
         #expect(picker.rail().allSatisfy { $0.count == nil && !$0.signIn })
     }
 
+    @Test func claudeCodeKeepsItsOwnModelAndSettingsDestination() {
+        let model = "anthropic/claude-sonnet"
+        let id = AgentEngine.claude.qualified(model)
+        let picker = Picker(entries: [.init(id: model), .init(id: id)])
+        #expect(picker.rail().map(\.title) == ["Recent", "Pi", "Claude Code"])
+        #expect(picker.openingTab(current: id) == .harness(.claude))
+        let recent = picker.sections(tab: .recent, recent: [id, model], current: id)
+        #expect(recent.map(\.title) == ["Claude Code · Anthropic", "Pi · Anthropic"])
+        #expect(recent.first?.rows.first?.id == id)
+        #expect(ClientHostConfig.Page.accounts(for: .claude) == .claude)
+    }
+
     @Test func museAppearsOnlyWhenOfferedAndKeepsItsModelIdentity() {
         #expect(!picker.tabs.contains(.harness(.muse)))
         var remote = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"])
@@ -34,6 +46,38 @@ struct HarnessModelPickerTests {
         let offered = Picker(listing: remote.forNewThreads)
         #expect(offered.openingTab(current: id) == .harness(.muse))
         #expect(offered.sections(tab: .harness(.muse), current: id).first?.rows.first?.id == id)
+    }
+
+    @Test func antigravityIsNamedAndAsksForASignIn() {
+        let listing = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["antigravity"])
+        let empty = Picker(listing: listing.forNewThreads)
+        #expect(empty.rail().map(\.title) == ["Recent", "Antigravity"])
+        #expect(empty.rail().last?.signIn == true)
+        #expect(Picker.emptyMessage(.antigravity, name: "Antigravity") == "Sign in to use Antigravity models here.")
+    }
+
+    /// Its list not read is not a sign-in: the rail and the page don't ask for one.
+    @Test func aHarnessWhoseListFailedIsNotSignedOut() {
+        var listing = ModelListing(models: ["acme/pi"], defaultModel: nil, newThreadModels: ["acme/pi"],
+                                   enabledHarnesses: ["pi", "kestrel", "antigravity"], failedHarnesses: ["antigravity"])
+        let picker = Picker(listing: listing.forNewThreads)
+        #expect(picker.failedToLoad(.antigravity) && !picker.failedToLoad(.kestrel) && !picker.failedToLoad(.pi))
+        #expect(picker.rail().map(\.signIn) == [false, false, true, false], "Kestrel has nothing signed in")
+        #expect(picker.withoutHarness(.kestrel).failedToLoad(.antigravity))
+        #expect(!picker.withoutHarness(.antigravity).failedToLoad(.antigravity))
+        #expect(Picker.failedMessage == "Couldn't load models" && Picker.retryTitle == "Try again")
+        // Models it does have are shown, whatever failed.
+        listing.newThreadModels = ["acme/pi", "antigravity:google/gemini-pro"]
+        #expect(!Picker(listing: listing.forNewThreads).failedToLoad(.antigravity))
+    }
+
+    /// Subagent, title and picture fields hide Antigravity with this on every client.
+    @Test func aPickerWithoutAHarnessOffersNoneOfItsModels() {
+        let listing = ModelListing(models: [], defaultModel: nil, newThreadModels: ["antigravity:google/gemini-pro", "kestrel:openai/gpt"],
+                                   enabledHarnesses: ["antigravity", "kestrel"])
+        let left = Picker(listing: listing.forNewThreads).withoutHarness(.antigravity)
+        #expect(left.tabs == [.recent, .harness(.kestrel)])
+        #expect(left.sections(tab: .recent, query: "gemini", current: nil).isEmpty)
     }
 
     @Test func itOpensOnTheCurrentModelsHarness() {
@@ -56,6 +100,33 @@ struct HarnessModelPickerTests {
         #expect(sections[1].rows.map(\.title) == ["claude-opus-5"] || sections[1].rows.map(\.title) == ["anthropic/claude-opus-5"])
         #expect(picker.rail(query: "opus").map(\.count) == [nil, 2, 1])
         #expect(picker.rail(query: "claude op").map(\.count) == [nil, 2, 1], "each word typed matches on its own")
+    }
+
+    /// Each harness's names title its rows and match a search; a model it names by id keeps the id, and two of a section's
+    /// models with one name are told apart by their ids.
+    @Test func rowsShowTheNamesEachHarnessGivesItsModels() {
+        var named = listing
+        named.names = ["anthropic/claude-opus-5": "Claude Opus 5", "kestrel:openai-codex/gpt-6": "GPT-6",
+                       "kestrel:openai-codex/gpt-6-mini": "GPT-6", "kestrel:anthropic/claude-opus-5": "Opus 5"]
+        let picker = Picker(listing: named.forNewThreads)
+        let pi = picker.sections(tab: .harness(.pi), current: nil)
+        #expect(pi.first?.rows.map(\.title) == ["Claude Opus 5"])
+        #expect(pi.first?.rows.first?.name == "Claude Opus 5")
+        #expect(pi.last?.rows.map(\.title) == ["anthropic/claude-opus-5"], "OpenRouter names none, so its row keeps its id")
+        let kestrel = picker.sections(tab: .harness(.kestrel), current: nil)
+        #expect(kestrel.first?.rows.map(\.title) == ["openai-codex/gpt-6", "openai-codex/gpt-6-mini"])
+        #expect(kestrel.first?.rows.allSatisfy { $0.name == nil } == true, "VoiceOver tells them apart too")
+        #expect(kestrel.last?.rows.map(\.title) == ["Opus 5"])
+        #expect(picker.rail(query: "opus 5").map(\.count) == [nil, 2, 1], "a search matches the name too")
+        #expect(picker.rail(query: "claude-opus").map(\.count) == [nil, 2, 1], "and still the id")
+    }
+
+    /// A thread on Kestrel lists its own models as Kestrel knows them, with Kestrel's names.
+    @Test func aHarnesssOwnListingKeepsItsNames() {
+        var named = listing
+        named.names = ["kestrel:openai-codex/gpt-6": "GPT-6", "anthropic/claude-opus-5": "Claude Opus 5"]
+        #expect(named.models(of: .kestrel).names == ["openai-codex/gpt-6": "GPT-6"])
+        #expect(named.models(of: .muse).names == nil)
     }
 
     @Test func recentCoversEveryHarnessNewestFirst() {

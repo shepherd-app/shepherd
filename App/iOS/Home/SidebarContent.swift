@@ -9,13 +9,15 @@ import ShepherdSidebar
 /// `SHSidebarRow`) draw the same rows from the Mac's own derivation (`SidebarDerivation.destinations`, `SidebarDerivation.lists`,
 /// `SidebarLists.items`): New thread, Designs, Automations and Issues & PRs, then Designs, Projects (each with its status), Automations,
 /// Needs you, Working, Done, Pinned and Recents with the threads a thread sent under it.
-/// `phone` adds what only the iPhone's list has: the Review queue row, and Needs you's way to its screen.
+/// `phone` adds what only the iPhone's list has: the Review queue row, Needs you's way to its screen, and the thread rows' swipes
+/// (`ThreadRowSwipes`).
 struct SidebarContent: View {
     var phone = false
+    /// Scrolls the list to an item the hardware keyboard's cursor moved to, by the least distance (`PadSidebar`).
+    var reveal: ((AnyHashable) -> Void)?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
-    @Environment(MobileOrchestrators.self) private var orchestrators
     @Environment(\.shSidebarRoomy) private var roomy
     @Environment(\.shSidebarCard) private var card
     /// Hardware-keyboard list focus (pad only): the container takes focus while the navigator
@@ -42,18 +44,18 @@ struct SidebarContent: View {
             selected: pad ? navigator.selectedThread.map { .remote(RemoteAgentRef(hostID: $0.host, agentID: $0.agent)) } : nil,
             designs: designs.available,
             threadGroups: hosts.hosts.contains { $0.supports(RemoteProtocol.threadGroupsCapability) },
-            // Orchestrators stand where Projects did (`OrchestratorSidebarSection`); the old rows are not listed beside them.
-            projects: orchestrators.entry != .projects ? [] : projects.rows.compactMap { row in
+            projects: projects.rows.compactMap { row in
                 guard let project = projects.model.project(row.ref), let page = projects.pages[row.ref] else { return nil }
                 return SidebarLogicalProject(ref: row.ref, project: project, page: page, hostName: row.owner, selected: row.ref == shownProject)
             },
-            showsProjects: orchestrators.entry == .projects,
+            showsProjects: projects.isShown,
+            showsOrchestrators: hosts.hosts.contains { $0.supports(RemoteProtocol.orchestratorsCapability) },
             archivedProjectsShown: sidebar.showsArchivedProjects,
-            selectedAutomation: pushed == .home(.automations) ? automations.chosen : nil,
+            selectedAutomation: nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
-            triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles))
-        let shown: MainDestination? = pushed?.isPadDesign == true ? .designs : pushed == .home(.automations) ? .automations
+            triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles, threadsFirst: phone))
+        let shown: MainDestination? = pushed?.isPadDesign == true ? .designs : pushed == .home(.automations) || pushed?.isAutomations == true ? .automations
             : pushed?.isForge == true ? .forge : pushed == .home(.usage) ? .usage : nil
         // The chord shows while a hardware keyboard is attached, as the Mac's does.
         let destinations = SidebarDerivation.destinations(
@@ -61,9 +63,20 @@ struct SidebarContent: View {
             automations: SidebarDerivation.automationsTrailing(unread: automations.unreadRuns.count, statuses: automations.triggerStatuses.values,
                                                                allPaused: !automations.allPaused.isEmpty && automations.allPaused.values.allSatisfy { $0 }),
             forge: forgeShown ? forge.needsYou : 0)
+            // The phone's bar has New thread, and Designs and Loops are its tabs. A tab can't say a loop is paused, so that row stays.
+            .filter { row in
+                if !phone || row.target == .page(.forge) { return true }
+                if case .alert = row.trailing { return true }
+                return false
+            }
         let review = phone ? HomeFeed.of(hosts).supervisionQueues.review.count : 0
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: SHSidebarMetrics.rowSpacing) {
+                if !phone {
+                    // The way back to the overview once a thread is selected: the detail shows it only while nothing is.
+                    SHSidebarDestination("Overview", icon: .symbol("house"), selected: navigator.showsOverview) { navigator.openOverview() }
+                        .equatable()
+                }
                 ForEach(destinations) { row in
                     SHSidebarDestination(row.title, icon: row.icon, selected: row.selected, child: row.child, trailing: row.trailing) {
                         open(row)
@@ -81,11 +94,6 @@ struct SidebarContent: View {
             }
             .padding(.vertical, SHSidebarMetrics.destinationsPadding)
             .padding(.horizontal, inset)
-            // The phone's Orchestrators are its tab.
-            if !phone, orchestrators.replacesProjects {
-                OrchestratorSidebarSection()
-                    .padding(.horizontal, inset)
-            }
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(listing.items.enumerated(), id: \.element.id) { index, item in
                     SidebarItem(item: item, forgeHosts: pins.hosts, done: listing.done, phone: phone,
@@ -105,6 +113,8 @@ struct SidebarContent: View {
                                     }
                             }
                         }
+                        // Outside the card's fill, so it slides with its row; inside the card's gutter, so the actions end at its edge.
+                        .modifier(ThreadRowSwipes(thread: phone ? item.threadRef : nil))
                         .padding(.horizontal, phone && listing.isThread(at: index) ? SH.Space.m : 0)
                 }
             }
@@ -161,18 +171,18 @@ struct SidebarContent: View {
             focus: .init(modalPresented: navigator.presented != nil, listEngaged: navigator.padListEngaged,
                          threadVisible: navigator.selectedThread != nil, listAvailable: true)
         ) else { return .ignored }
-        performListAction(action, rows: rows)
+        performListAction(action, rows: rows, items: items)
         return .handled
     }
 
-    private func performListAction(_ action: ListNavigation.Action, rows: [SidebarListRow]) {
+    private func performListAction(_ action: ListNavigation.Action, rows: [SidebarListRow], items: [SidebarActivityItem]) {
         switch action {
         case .returnToList:
             navigator.padListEngaged = false
         case .moveNext:
-            movePadCursor(1, rows: rows)
+            movePadCursor(1, rows: rows, items: items)
         case .movePrevious:
-            movePadCursor(-1, rows: rows)
+            movePadCursor(-1, rows: rows, items: items)
         case .open:
             guard let row = padCursorRow(rows) else { return }
             navigator.padListEngaged = false
@@ -206,12 +216,14 @@ struct SidebarContent: View {
         return AgentRef(host: ref.hostID, agent: ref.agentID)
     }
 
-    private func movePadCursor(_ delta: Int, rows: [SidebarListRow]) {
+    private func movePadCursor(_ delta: Int, rows: [SidebarListRow], items: [SidebarActivityItem]) {
         let ids = rows.map(\.id)
         let current = padCursorRow(rows).flatMap { row in ids.firstIndex(of: row.id) }
         guard let next = ListNavigation.movedIndex(count: ids.count, current: current, delta: delta) else { return }
         navigator.padListCursor = ids[next]
         navigator.padListEngaged = true
+        // Not animated: a held key moves faster than a scroll settles.
+        reveal?(items.scrollID(of: ids[next]))
     }
 
     /// A cursor row opens as its tap would (`SidebarItem.open`).
@@ -257,7 +269,7 @@ struct SidebarFooterBar: View {
     var body: some View {
         let settings = SettingsStore.of(hosts)
         let fleetRows = settings.fleetRows
-        SHSidebarFooter(name: "", detail: fleetRows.isEmpty ? "" : "Fleet · \(FleetDeviceList.footer(fleetRows).detail)",
+        SHSidebarFooter(name: "", detail: fleetRows.isEmpty ? "" : "Fleet · \(FleetDeviceList.footerDetail(fleetRows))",
                         openDetail: { navigator.open(.settings(.fleet)) },
                         settings: { navigator.open(.settings(.root)) })
             .equatable()

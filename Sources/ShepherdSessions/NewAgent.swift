@@ -56,6 +56,8 @@ public struct NewAgentConfig {
     public var dispatchedFrom: DispatchedFrom?
     /// A thread another thread on this Mac started (`Agent.startedBy`).
     public var startedBy: StartedBy?
+    /// The thread is an Orchestrator (`Agent.orchestrator`).
+    public var orchestrator = false
     /// A thread another Mac moved here keeps what it was (`FleetMove.swift`).
     public var movedFrom: MovedFrom?
     /// A thread's side chat (`Agent.sideChatOf`): launched with read-only tools.
@@ -94,7 +96,10 @@ public struct NewAgentConfig {
     /// opening prompt, collapsed to one line and truncated on a word boundary.
     /// ⌘N agents have no prompt, so they start as "New agent".
     public static func provisionalName(for prompt: String?) -> String {
-        let flattened = (prompt ?? "")
+        var text = prompt ?? ""
+        if let command = GoalExtension.command(text) { text = command["text"] ?? "" }
+        if text.hasPrefix("/shepherd-goal ") { return "New agent" }
+        let flattened = text
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
@@ -140,6 +145,7 @@ public struct NewAgentConfig {
         agent.automationOrigin = automationOrigin
         agent.dispatchedFrom = dispatchedFrom
         agent.startedBy = startedBy
+        if orchestrator { agent.orchestrator = OrchestratorLead() }
         agent.movedFrom = movedFrom
         agent.sideChatOf = sideChatOf
         agent.pushMuted = pushMuted

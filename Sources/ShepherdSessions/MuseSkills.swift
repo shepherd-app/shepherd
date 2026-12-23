@@ -51,9 +51,16 @@ struct MuseSkills {
         let transcript: String
     }
 
-    /// Muse also discovers user skills under CODEX_HOME/skills. Publish only the
-    /// selected instructions, in this adapter's private directory, never in a project or user home.
-    func selection(_ message: String, in config: URL) throws -> Selection? {
+    /// The skills a message picks, written out. Nothing is written to disk.
+    struct Expansion {
+        var names = [String](), instructions = [String]()
+        /// The message without its picks.
+        var words = ""
+        /// What the thread saves, and what a harness with no skill input is sent.
+        var transcript = ""
+    }
+
+    func expand(_ message: String) throws -> Expansion? {
         var seen = Set<String>(), names = [String](), blocks = [String](), instructions = [String]()
         var words = "", start = message.startIndex
         for match in message.matches(of: #/```[\s\S]*?```|`[^`\n]*`|(^|\s)(\$|/skill:)(\S+)/#) {
@@ -78,17 +85,24 @@ struct MuseSkills {
             instructions.append("## \(name)\n\(content)")
         }
         guard !names.isEmpty else { return nil }
+        words += message[start...]
+        words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !words.isEmpty { blocks.append(words) }
+        return Expansion(names: names, instructions: instructions, words: words, transcript: blocks.joined(separator: "\n\n"))
+    }
+
+    /// Muse also discovers user skills under CODEX_HOME/skills. Publish only the
+    /// selected instructions, in this adapter's private directory, never in a project or user home.
+    func selection(_ message: String, in config: URL) throws -> Selection? {
+        guard let expansion = try expand(message) else { return nil }
         // MSP permits one skill part with arguments and media, never multiple skill or text parts.
-        let content = instructions.joined(separator: "\n\n")
+        let content = expansion.instructions.joined(separator: "\n\n")
         let digest = SHA256.hash(data: Data(content.utf8))
         let selector = "shepherd-" + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
         let folder = config.appendingPathComponent("skills/\(selector)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let manifest = "---\nname: \(selector)\ndescription: Shepherd skills \(names.joined(separator: ", "))\ndisable-model-invocation: true\n---\n\(content)"
+        let manifest = "---\nname: \(selector)\ndescription: Shepherd skills \(expansion.names.joined(separator: ", "))\ndisable-model-invocation: true\n---\n\(content)"
         try Data(manifest.utf8).write(to: folder.appendingPathComponent("SKILL.md"), options: .atomic)
-        words += message[start...]
-        words = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !words.isEmpty { blocks.append(words) }
-        return Selection(selector: selector, words: words, transcript: blocks.joined(separator: "\n\n"))
+        return Selection(selector: selector, words: expansion.words, transcript: expansion.transcript)
     }
 }

@@ -33,7 +33,6 @@ public enum SHGitMetrics {
     public static let noteTop: CGFloat = 8
     public static let footerTop: CGFloat = 18
     public static let footerSpacing: CGFloat = 18
-    public static let linkSize: CGFloat = 13
     // The panel (.gdz-gp)
     public static let panelWidth: CGFloat = 470
     public static let panelRadius: CGFloat = 14
@@ -81,8 +80,6 @@ public enum SHGitMetrics {
     public static let noticePaddingTrailing: CGFloat = 6
     public static let noticeClose: CGFloat = 24
     public static let dismissGlyph: CGFloat = 10
-    /// The notices stand this far under the canvas's top edge.
-    public static let noticeTop: CGFloat = 14
     // The design agent's intro (.gdz-h, .gdz-p)
     public static let introTitleSize: CGFloat = 14
     public static let introSpacing: CGFloat = 10
@@ -486,19 +483,6 @@ public struct SHGitPanelState: Equatable, Sendable {
         }
     }
 
-    public struct Incoming: Equatable, Sendable {
-        public var subject: String
-        public var author: String
-        public var hash: String
-        public var files: [String]
-        public init(subject: String, author: String, hash: String, files: [String]) {
-            self.subject = subject
-            self.author = author
-            self.hash = hash
-            self.files = files
-        }
-    }
-
     public struct Changes: Equatable, Sendable {
         public var title: String
         public var note: String
@@ -531,14 +515,14 @@ public struct SHGitPanelState: Equatable, Sendable {
     public var pullHint: String?
     public var notice: Notice?
     public var changes: Changes?
-    public var incoming: Incoming?
+    public var incoming: SHGitMergeCommit?
     /// A primary button ("Retry push", "Push") under the notice when commits wait to go up; nil hides it.
     public var pushTitle: String?
     /// A git action is running: every button is disabled.
     public var working: Bool
 
     public init(branch: String, repository: String, sync: String, syncTone: SHGitTone, canPull: Bool, pullHint: String?, notice: Notice?,
-                changes: Changes?, incoming: Incoming?, pushTitle: String?, working: Bool) {
+                changes: Changes?, incoming: SHGitMergeCommit?, pushTitle: String?, working: Bool) {
         self.branch = branch
         self.repository = repository
         self.sync = sync
@@ -790,7 +774,7 @@ public struct SHGitPanel: View {
         .background(fill ?? Color.clear)
     }
 
-    private func incomingSection(_ incoming: SHGitPanelState.Incoming) -> some View {
+    private func incomingSection(_ incoming: SHGitMergeCommit) -> some View {
         let sh = Color.sh
         return VStack(alignment: .leading, spacing: 0) {
             sectionHeader("Incoming update", trailing: nil,

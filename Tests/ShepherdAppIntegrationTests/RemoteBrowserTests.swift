@@ -231,6 +231,30 @@ struct RemoteBrowserTests {
         #expect(session.waitingFor == nil)
     }
 
+    @Test func startWithItsPortAlreadyAnsweringRunsTheCommandAndSaysSoInsteadOfOpeningThePage() async throws {
+        let (s, _) = try await setup()
+        defer { s.stop() }
+        let ran = Locked<[RemoteAgentAction]>([])
+        s.remote.host.server.onRemoteAgentAction = { _, action, done in
+            ran.withValue { $0.append(action) }
+            done(.success(()))
+        }
+        // Another app already listens where the script's port is guessed.
+        let other = try DevServerFixture()
+        defer { other.stop() }
+        let session = s.session()
+        let viewerPort = try unusedLoopbackPort()
+        session.remote?.hostPorts[Int(viewerPort)] = Int(other.port)
+        let server = DevServer(script: "dev", command: "pnpm dev", packageName: "acme-web", directory: "/host/acme-web",
+                               manifest: "package.json", port: Int(viewerPort))
+
+        s.vm.startDevServer(server, in: session)
+        try await eventuallyOnMain("the notice") { session.notice != nil }
+        #expect(session.notice?.message == "localhost:\(viewerPort) was already in use before this server started. Check the terminal for its address.")
+        #expect(ran.current == [.openTerminal(cwd: "/host/acme-web", command: "pnpm dev")])
+        #expect(session.waitingFor == nil && !session.hasPage)
+    }
+
     @Test func theHostsDevServersComeFromItsThreadsFolder() async throws {
         let folder = try makeScratchDirectory("remote-web")
         defer { try? FileManager.default.removeItem(at: folder) }

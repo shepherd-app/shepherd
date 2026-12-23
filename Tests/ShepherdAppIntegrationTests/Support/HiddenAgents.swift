@@ -12,8 +12,7 @@ import Testing
 /// The real `WorkspaceView` with one agent on screen and `hidden` more mounted behind it, each
 /// on a stub pi: the hidden threads show 50 turns each (history previewed as at launch), and the
 /// visible agent has its Changes pane open on a 3,000-line file to scroll. It measures what an
-/// update in the visible layout costs beside the hidden ones (`ListPerformanceTests`,
-/// `HiddenAgentsReport`).
+/// update in the visible layout costs beside the hidden ones (`ListPerformanceTests`).
 @MainActor
 struct HiddenAgentsWorkspace {
     let vm: ShepherdViewModel

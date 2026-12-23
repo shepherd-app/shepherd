@@ -63,7 +63,6 @@ struct CommandNoticeTests {
 
         let row = try #require(notices(try await t.settle("the row") { !notices($0).isEmpty }).first)
         #expect(row.role == level && row.blocks.first?.text == "It went \(level)")
-        #expect(nativeTurnItems([row]) == [.note("\(level) · It went \(level)")], "older clients draw it as a note too")
     }
 
     @Test func aToastNobodyAskedForIsStillDropped() async throws {

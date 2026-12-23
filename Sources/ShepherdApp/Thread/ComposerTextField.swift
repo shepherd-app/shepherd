@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
@@ -550,10 +551,14 @@ struct ComposerTextField: NSViewRepresentable {
         override func paste(_ sender: Any?) {
             guard isEditable else { return }
             let board = pasteboard()
-            let providers = AppImageDrop.providers(from: board)
-            if !providers.isEmpty, let attach { attach(providers); return }
+            let content = Self.pasteContent(of: board)
+            let providers = content == .text ? [] : AppImageDrop.providers(from: board)
+            let attached = !providers.isEmpty && attach != nil
+            if attached { attach?(providers) }
+            if attached, content == .picture { return }
+            let text = content != .picture
             if let referencePaste, pasteReferences(from: board, perform: referencePaste) { return }
-            guard let type = preferredPasteboardType(from: board.types ?? [], restrictedToTypesFrom: nil) else {
+            guard let type = text ? NSPasteboard.PasteboardType.string : preferredPasteboardType(from: board.types ?? [], restrictedToTypesFrom: nil) else {
                 NSSound.beep()
                 return
             }
@@ -561,6 +566,38 @@ struct ComposerTextField: NSViewRepresentable {
             // The untyped reader is the Services entry point, not the selected-text paste path.
             if !super.readSelection(from: board, type: type) { NSSound.beep() }
             breakUndoCoalescing()
+        }
+        enum PasteContent: Sendable { case text, picture, both }
+        /// What a clipboard holding words, a picture or both is mainly of. A file, words that are no more than a placeholder,
+        /// HTML that is one image and plain text beside a picture are the picture. Tab-separated or HTML table cells are the text, and so is
+        /// styled text declared ahead of its picture (the order is the source's preference). Styled text declared behind a
+        /// picture, or with a picture inside it (a placeholder, or an `<img>` in its HTML), can't be told apart, so both go in.
+        static func pasteContent(of board: NSPasteboard) -> PasteContent {
+            let types = board.types ?? []
+            guard !types.contains(.fileURL), let text = board.string(forType: .string),
+                  !text.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return .picture }
+            let html = board.string(forType: .html).map(visibleMarkup) ?? ""
+            let images = html.lowercased().components(separatedBy: "<img").count - 1
+            if images == 1, isWordless(html) { return .picture }
+            // One cell or one column has no tab; its HTML table still says it is cells.
+            let cells = text.contains("\t") || html.range(of: "(?i)<t[dh][\\s/>]", options: .regularExpression) != nil
+            guard types.contains(.rtf) || cells else { return .picture }
+            guard let picture = types.firstIndex(where: { UTType($0.rawValue)?.conforms(to: .image) == true }) else { return .text }
+            if text.contains("\u{FFFC}") || images > 0 { return .both }
+            if cells { return .text }
+            let words = types.firstIndex { [.string, .rtf, .rtfd, .html].contains($0) }
+            return words.map { $0 < picture } == true ? .text : .both
+        }
+        /// `html` without comments and the elements that draw nothing.
+        private static func visibleMarkup(_ html: String) -> String {
+            html.replacingOccurrences(of: "(?is)<!--.*?-->|<(head|style|script|title)\\b.*?</\\1\\s*>", with: "",
+                                      options: .regularExpression)
+        }
+        /// No words, whatever wraps it: with one `<img>`, what a browser's Copy Image puts beside the picture.
+        private static func isWordless(_ markup: String) -> Bool {
+            markup.replacingOccurrences(of: "<[^>]*>|&nbsp;", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         /// Pastes the text on `board` with its design references taken out as chips; false when it holds none, and
         /// AppKit pastes as it does. The draft is read only for a paste that has a reference.

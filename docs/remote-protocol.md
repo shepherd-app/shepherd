@@ -50,6 +50,8 @@ the rules the types don't show.
 - Client request timeout is 10 s by default, longer for slow operations (`RemoteHostClient`). On TCP
   a timeout closes the connection. On the local socket only that request fails; the handshake gets
   60 s. A mutation is never cancellable: its outcome is known only from its reply or a timeout.
+  A request that waits on slow work on the host (`slowRequest`) keeps the connection when it times
+  out; while it waits, the client asks for the host's state, and that unanswered closes TCP.
 - Reconnect backoff is 1, 2, 4 s up to 30 s (`RemoteReconnectBackoff`).
 
 ## Capabilities and compatibility
@@ -103,7 +105,7 @@ a new worktree's thread before it makes the checkout).
   notes a paired device's `fileWrite` itself.
 - **Banners:** an app listing `local.threads.v1` shows the host's threads as its own and posts their
   turn, question, notify and automation banners, so the host doesn't while it is connected.
-  `focusThread` names the thread and pane it shows (phone pushes stay quiet; `terminal_list` marks it
+  `focusThread` names the thread and pane it shows (phone pushes wait until the Mac is idle; `terminal_list` marks it
   focused).
 - **Relays:** a headless host has no web view. It hands an agent's unclaimed browser call
   (`browserDrive`), drawing and export jobs (`designRelay`, needs `designRelay.v2`) and window-only
@@ -144,7 +146,11 @@ agents; no folder or file is touched.
 `RemoteProtocol.logicalProjectCapabilities` (`logicalProjects.*`, `logicalProjectRuntime*`,
 `experiments.projects.v1` and related), refuses their requests and keeps their records
 unchanged. The wire shapes still decode. Clients may use them only with an older host that offers
-them. Don't remove or repurpose the shapes. See [the plan](plans/orchestrators.md).
+them. Don't remove or repurpose the shapes. See [ADR 0009](adr/0009-replace-projects-without-migration.md).
+
+**Sidebar icons** need no capability (older clients ignore the keys). `ShepherdState.sidebarIcons` holds a 48px PNG per space ID, drawn by
+the owning host (`SidebarIconResolver`) and never saved to `state.json`. A push that changes them carries the images and a
+`sidebarIconRevision`; later pushes on that connection carry the revision alone. A state over the reader's frame limit goes without them.
 
 ## Usage
 
@@ -163,18 +169,15 @@ them. Don't remove or repurpose the shapes. See [the plan](plans/orchestrators.m
 
 ## Orchestrators
 
-- `orchestrators.v1` is offered only while the host serves them; clients refuse with
-  `update_required` otherwise. `experiments.orchestrators.v1` offers the switch even when off
-  (`orchestratorsEnabled`, default false). The host refuses to turn it off while work is active or
-  queued.
-- A viewer sends work instructions only through the lead's inbox. Message, stop and resume carry an
-  operation ID and the scope revision the viewer saw.
-- Agent tools use `ExtensionMessage.orchestrator`, served only on the calling thread's own pi
-  connection.
-- `orchestrators.composer.v1` adds `.compose` (images and lead model, level and tier). Against older
-  hosts a client never drops a selection or attachment to fall back to text.
-- `orchestrators.scheduler.v1` adds `.schedule`. A scheduling resume releases only a scheduling pause;
-  no control undoes Stop or a host hold. Never substitute a chat message on an older host.
+- An Orchestrator is a thread whose `Agent.orchestrator` holds its work, sent with the rest of the state.
+  Reading and writing to it is `nativeThread`, as for any thread.
+- `orchestrators.v2` is offered only while the host has them on; clients refuse with `update_required`
+  otherwise. `RemoteRequest.orchestrators` starts one (answered `agentCreated`), or stops or resumes all
+  its work (`ok`). `experiments.orchestrators.v1` offers the switch even when off
+  (`orchestratorsEnabled`, default false). Off stops new ones being made; those there keep working.
+- Agent tools use `ExtensionMessage.orchestrator` (`OrchestratorCall`), served only on the calling
+  thread's own connection and only for work that thread dispatched.
+- `orchestrators.v1` was a separate team with its own conversation. Neither side of it is spoken now.
 
 ## Native threads
 
@@ -186,11 +189,12 @@ them. Don't remove or repurpose the shapes. See [the plan](plans/orchestrators.m
 | `native.thread.stalled.v1` | A host answers `native_stalled` for a start that is stuck (no CPU over 2 s past a 3 s grace, or no harness within 5 s). Still a start: poll on, hold sends. Clients time it themselves on older hosts. |
 | `native.preview.v1` | A snapshot of a thread with no running harness is read from its saved conversation without starting it: `preview == true`, no `supportedActions`, a `generation` no request can name. A client that doesn't list it starts the harness. A stopped harness's preview carries `startProblem`, and the client wakes nothing. |
 | `native.transcript.v1` | Pages saved user and assistant text, pre-compaction too, never starting a harness. Follow `olderCursor` with the first page's `piSessionID`; discard the copy if session or generation changes. |
-| `native.revisions.v1` | `nativeThreadSubscribe` replaces the watch set (64 visible ordinary threads; empty unsubscribes). `nativeThreadChanged` is an invalidation, at most one per thread per 250 ms, never a snapshot or permission to send. Reconnect starts unsubscribed; keep fallback polling. |
+| `native.revisions.v1` | `nativeThreadSubscribe` replaces the watch set (64 visible ordinary threads; empty unsubscribes). `nativeThreadChanged` is an invalidation, at most one per thread per 250 ms (33 ms to this Mac's app over `host.sock`), never a snapshot or permission to send. Reconnect starts unsubscribed; keep fallback polling. |
 | `native.fleetDigest.v1` | Home metadata without messages. 4 concurrent and 64 requests/s per connection (`busy`), replies capped at 32 KiB (`too_large`, never truncated: use a snapshot). Previews always return a digest. |
 | `native.queue.v1`, `native.queueSubagent.v1` | The host holds messages sent while a turn runs. A client listing nothing gets one queued message per turn. Subagent start waits up to 65 s for the host. |
 | `native.interrupt.v1` | Steer now stops the turn and sends at once. Return queues (`followUp`); clients offer no steer choice. `.steer` stays on the wire for older clients and as the fallback on older hosts. |
 | `native.images.v1` | Snapshots name saved images; `.image` returns one in 256 KiB pieces. |
+| `native.replyImages.v1` | An assistant text block's `replyImages` names each local image its Markdown shows (`source` as written, `imageID`, type, pixels, bytes; 200 per history read, newest first), and `.image` serves that id. A client never sends a path: the host reads it from its own copy of the reply and resolves it against the thread's folder. Only a regular file on a local volume, a PNG, JPEG, GIF or WebP; a still one past `NativeImage`'s limits (up to 24 MB and 48 megapixels) is offered as a smaller copy, whose type, size and hash are the ones named; no symlink is followed but the folder's own and `/tmp`, `/var`, `/etc`. The id carries the SHA-256 of what is served: after a change it answers `unknown_image` and the next snapshot names the new file. Web images are never named or fetched. No entry, or an older host: a chip. |
 | `native.context.v1`, `native.retry.v1`, `native.checkpointRecovery.v1`, `native.serviceTier.v1` | Context meter and Compact; Retry in place (safe recovery needs the checkpoint capability too); Speed control. Hidden on older hosts. |
 | `native.goal.v1` | Pause, Resume and Confirm need the shown goal ID, revision and state plus the session generation. Set and Edit carry only condition text. `ready` goals go only to clients listing `native.goal.ready.v1`. Times are epoch ms. Confirm is user attestation, not verification. Stop and Steer now pause the goal first. |
 
@@ -212,6 +216,8 @@ without restarting agents or clearing saved goals; On leaves them Paused.
 - `agent.sideChat.v1` (`/btw`): the host forks a read-only side chat, unlisted and deleted with its
   thread, replacing any previous one. Every close sends `deleteKeepingWorktree` on it.
 - `push.mute.v1`: the host keeps the mute (`Agent.pushMuted`).
+- `agent.children.v1`: a client that lists it is pushed each thread's subagent rows as they change
+  (`agentChildrenChanged`, empty clears), and every thread's as it connects. It asks older hosts.
 - `agent.restart.v1`: Retry for a stopped harness, never for a missing folder.
 - Commit from review (`review.commit.v1`) is an operation polled with `worktreeStatus`.
 
@@ -260,8 +266,21 @@ show it read-only. A file the host can't read is never treated as empty: replies
 - **`hostExtensions.v1`**: add from Git takes `https` or ssh only, never `file://`, a path, `http://`
   or `git://`. Files and folders are added on the Mac only.
 - **`harnesses.v1`**, **`harnessAccounts.v1`**: use the host's model offer, not the client's installs.
-  Pi models are bare, others qualified (`kestrel:…`). A bare `setModel` stays on the current harness.
+  Pi models are bare, others qualified (`kestrel:…`, `codex:openai/…`). A bare `setModel` stays on the current harness.
   Mid-turn, acceptance means a handoff is scheduled, not done. `providers` requests are Pi only.
+  Codex signs in two ways: `signIn` answers a code to enter on OpenAI's page, from any client;
+  `signInInBrowser` answers a page that returns to the host's own loopback, so only the app on that
+  Mac sends it. Host and client open only an `https` page on `openai.com`, `chatgpt.com` or a
+  subdomain of either.
+  `antigravity` is the harness id of the host's installed `agy` (`antigravity:google/…` models). Its switch row
+  carries the optional `installed`, as Claude Code's and Codex's do: false for a missing, old or unsigned one,
+  absent when the host doesn't say. `harnessAccounts("antigravity")` answers one row (`google`) with the version
+  in `detail`, or why no thread can run in `problem`; the only account action it takes is `check` (look again),
+  sent only to hosts that list the harness. A thread's context may carry `supportsManualCompaction: false`;
+  hide Compact then. Moving an Antigravity thread to another Mac is refused.
+  A `models` reply's optional `failedHarnesses` names the harnesses whose list the host couldn't read, for now
+  `codex` and `antigravity`: say so and offer to try again, not to sign in. `listModels` with `retryFailed: true`
+  asks those again at once; an older host ignores it and names none.
 - **`instructions.v1`**, **`suggestions.v1`**, **`dictation.vocabulary.v1`**: the host is the one
   owner; clients keep a copy of dictation vocabulary for offline use.
 - **`skills.v1`**, **`hooks.v1`**: hook Save and Delete name the slot and the hash read
@@ -281,8 +300,12 @@ show it read-only. A file the host can't read is never treated as empty: replies
   as for an unused one, and a foreign register writes nothing. Revocation removes registrations and
   pending deliveries. Only the opaque ID and send credential reach the host; the APNs token stays with
   phone and relay. Alert text is redacted and truncated before it leaves (title 100, preview 240
-  scalars), and thinking and tool logs are never sources. A damaged registration file answers
-  `push_registration` and suspends delivery.
+  scalars), and thinking and tool logs are never sources. A question's
+  `eventID` is made from the question (`NotificationAnswer.eventID`), so an answer from the phone
+  reaches that one or none; for an older host's random id the phone answers only when the alert's words
+  single out one waiting question. A damaged registration file answers
+  `push_registration` and suspends delivery. An alert skipped only because the Mac isn't idle yet is
+  held in memory, one a thread, and sent once it is, unless it stopped being news.
 - **`host.update.v1`** (only an installed, supported app has it; a headless host relays to the app):
   install needs explicit confirmation of the current offer (expires in 5 min); no channel switch or
   force install. Installs use Sparkle's signed feed. Clients poll, and never retry an install after a
@@ -291,6 +314,9 @@ show it read-only. A file the host can't read is never treated as empty: replies
   helper work, pending transfers, busy automation, design, goal or Project agents and active
   Orchestrator work do, and the status says why. Checks time out at 60 s, installs at 10 min; a
   timeout after installer handoff is an unknown outcome, never success.
+
+A `models` reply may carry `names`, what each harness calls its models, only where that differs from the ID. An older host sends none and
+clients show the ID.
 
 ## Designs
 
@@ -339,7 +365,9 @@ app over `host.sock`.
   hash; the host shares it with other members (`devices.json`, tombstones included, revocation always
   wins). A revoked device ID can't pair again (`device_revoked`).
 - The app connects to another Mac only as a fleet member (`FleetConnections`); older non-fleet saved
-  hosts are listed to add by code, not connected.
+  hosts are listed to add by code, not connected. It tries every route the fleet holds for that Mac,
+  asking who answers first, and asks a silent connection `fleetIdentify` so a dead one is noticed.
+- A Mac's saved name follows what it calls itself (`hello` when it dials, `fleetIdentity` when dialled).
 - Older hosts with Fleet switched off answer `fleetEnabled: false` and refuse `fleet_off`.
 - **Pairing link** `<scheme>://fleet/join?...` (`shepherd`, `shepherd-nightly`, `shepherd-dev` per
   edition; iOS registers all and takes only `use=device`). Untrusted input, strictly parsed
@@ -384,7 +412,8 @@ An append-only op log per origin Mac plus content-addressed blobs (`FleetSyncWir
 - Sign-ins (`credential:`, `mcpAuth:`) sync to fleet Macs only, unsealed, never to a device. Before a
   harness starts, the host catches up on rotated credentials (at most 3 s).
   `fleet/credentials-excluded.json` keeps providers out.
-- Designs (`fleet.designs.v2`) sync; revision counters, checkpoints, agents and Recents stay local.
+- Designs (`fleet.designs.v2`) sync; revision counters, checkpoints, agents and Recents stay local. A
+  design's `comments.json` is merged by comment and reply id as it is written, and the merge sent back.
 - Usage prices (`usagePrice:<model>`, inline) sync a model at a time: the later write wins, and a
   clear is the unit's deletion, so a Mac that slept through it drops the price instead of resending it.
   A prices file that doesn't read is waited out, never read as no prices.
@@ -408,10 +437,11 @@ An append-only op log per origin Mac plus content-addressed blobs (`FleetSyncWir
 
 Shapes are in `FleetDispatchWire.swift`, `FleetSnapshotTransferWire.swift`, `FleetMoveWire.swift`.
 
-- [Rules](rules.md#sending-work-to-another-mac-and-starting-threads) has who may send, the depth and
-  per-thread limits, and what a restart does. The setting is `fleetThreadsCanSend` (`send_off` while
-  off); a thread a person sends from New thread, a move and a loop step don't need it. The per-thread
-  cap is `fleetThreadCap`, 1 to 10. A receiver refuses new work under 20 GiB free (`disk_low`).
+- [Rules](rules.md#sending-work-to-another-mac-and-starting-threads) has who may send and what a
+  restart does. The setting is `fleetThreadsCanSend` (`send_off` while
+  off); a thread a person sends from New thread, a move and a loop step don't need it. No
+  limit applies to how many. `fleetThreadCap` is still synced only for older Macs, which hold a dispatch
+  past it (`heldLimit`) and refuse one three deep (`too_deep`). A receiver refuses new work under 20 GiB free (`disk_low`).
 - A Mac can't take a dispatch when it lacks git, lacks Xcode for a repository with an Xcode project at
   its top level, or can't start the model's provider (`host_not_ready`), or when the thread's model
   isn't in the models it reported (`model_missing`). Auto passes it by and naming it is refused. A
@@ -444,7 +474,11 @@ Shapes are in `FleetDispatchWire.swift`, `FleetSnapshotTransferWire.swift`, `Fle
   (`has_dispatches`); older Macs are `target_old` or `sender_old`. The sender writes the tombstone
   (`Agent.movedTo`) before `commit`, so **exactly one Mac ever holds the thread live**: a tombstone is
   never started or shown, and a receiver never starts before the handover. `moveID` makes it
-  idempotent. Terminals and browser tabs stay behind.
+  idempotent. Terminals and browser tabs stay behind. Queued messages don't travel, so a move that
+  would leave any is refused (one that waits for the turn lets a running queue go first), as is a
+  Muse Code, Claude Code, Codex or Antigravity thread. A message still on its way to pi, such as a new thread's first one, isn't queued:
+  the move waits until its turn has begun, then stops pi. An in-place host update carries a move that
+  only waits and holds off for one that has stopped its turn.
 - **Update** (`fleet.update.v1`; `fleet.update.view.v1` for clients): the asked host relays
   `hostUpdate` to the target and follows it. Each Mac installs only from its own signed Sparkle feed;
   nothing is copied between Macs. The job is in memory only and ends after twelve hours; a target that

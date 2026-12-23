@@ -30,7 +30,8 @@ struct HooksScreen: View {
                 if let page = state?.page { store.hookEditor = ClientHookEditor(adding: page.snapshot) }
             }
         } content: {
-            if let gap = HarnessSupport.note(.hooks, among: store.settings?.harnesses ?? []) {
+            if let gap = HarnessSupport.hooksGap(among: store.settings?.harnesses ?? [])
+                ?? HarnessSupport.note(.hooks, among: store.settings?.harnesses ?? []) {
                 SettingsFootnote(gap)
             }
             if inColumn {
@@ -44,7 +45,7 @@ struct HooksScreen: View {
                 SHBanner(.failed, title: problem)
             } else if let problem = model.problem {
                 SHBanner(.failed, title: problem) {
-                    Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
+                    Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
                 }
             }
             if let host, let state {
@@ -97,7 +98,7 @@ struct HooksScreen: View {
                 HookPadFiles(sections: page.sections)
             } else {
                 if !inColumn {
-                    SettingsCard { SettingsRow(host.name, trailing: .value(HooksPresentation.hooks(page.groups.reduce(0) { $0 + $1.rows.count })), chevron: false) }
+                    SHListCard { SettingsRow(host.name, trailing: .value(HooksPresentation.hooks(page.groups.reduce(0) { $0 + $1.rows.count })), chevron: false) }
                 }
                 if page.groups.isEmpty {
                     SettingsFootnote("No hooks yet.")
@@ -124,7 +125,7 @@ private struct HookGroupSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
             SettingsCaption(group.label, code: group.event)
-            SettingsCard {
+            SHListCard {
                 ForEach(group.rows) { row in
                     HookRow(row: row, pad: pad, open: { open(row) }, setOn: { setOn(row, $0) })
                 }
@@ -148,7 +149,7 @@ private struct HookRow: View {
                 Group {
                     if pad {
                         HStack(spacing: SH.Space.l) {
-                            HookChip(text: row.matcher, any: row.matcherIsAny, height: MobileLayout.hookPadChipHeight)
+                            HookChip(text: row.matcher, any: row.matcherIsAny)
                             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                                 Text(row.command).font(.shMono(MobileLayout.hookFieldMonoSize)).foregroundStyle(sh.textPrimary).lineLimit(1)
                                     .truncationMode(.tail)
@@ -176,7 +177,7 @@ private struct HookRow: View {
             .accessibilityValue("\(row.matcher), \(row.source)")
             .accessibilityHint("Opens the hook")
             Toggle(row.command, isOn: Binding(get: { row.on }, set: setOn))
-                .toggleStyle(.settingsSwitch)
+                .toggleStyle(.shTouchSwitch)
                 .labelsHidden()
                 .disabled(row.locked)
                 .accessibilityHint(row.lockHelp ?? "")
@@ -191,7 +192,6 @@ private struct HookRow: View {
 struct HookChip: View {
     let text: String
     let any: Bool
-    let height: CGFloat
 
     var body: some View {
         let sh = Color.sh
@@ -214,7 +214,7 @@ struct HookSegments<Value: Hashable>: View {
     var pad = false
 
     var body: some View {
-        SettingsSegments(label, selection: $selection, options: options)
+        SHTouchSegments(label, selection: $selection, options: options)
             .frame(width: pad ? MobileLayout.hookPadSegmentsWidth : nil)
             .shAnimation(.content, value: selection)
     }
@@ -243,7 +243,7 @@ struct HookSourcesScreen: View {
                     ForEach(page.sections) { section in
                         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                             SettingsCaption(section.name, code: section.root == nil ? "every space" : section.note)
-                            SettingsCard {
+                            SHListCard {
                                 ForEach(section.files) { file in HookFileLine(file: file, path: file.shownPath) }
                             }
                         }
@@ -272,7 +272,7 @@ private struct HookReaders: View {
     let set: (HookFormat, Bool) -> Void
 
     var body: some View {
-        SettingsCard {
+        SHListCard {
             reader(".claude/settings.json", paths: "Home folder and each space, plus .claude/settings.local.json in spaces", on: readers.claude) { set(.claude, $0) }
             reader(".codex/hooks.json", paths: "Home folder and each space, including .codex/config.toml", on: readers.codex) { set(.codex, $0) }
         }
@@ -286,7 +286,7 @@ private struct HookReaders: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Toggle("Read hooks from \(title)", isOn: Binding(get: { on }, set: toggle))
-                .toggleStyle(.settingsSwitch)
+                .toggleStyle(.shTouchSwitch)
                 .labelsHidden()
         }
         .padding(.horizontal, MobileLayout.settingsRowInset)
@@ -355,7 +355,7 @@ private struct HookPadFiles: View {
 
     var body: some View {
         let sh = Color.sh
-        SettingsCard {
+        SHListCard {
             ForEach(sections) { section in
                 ForEach(section.files) { file in
                     HStack(spacing: SH.Space.l) {
@@ -442,7 +442,7 @@ struct HookEditScreen: View {
     // MARK: Form
 
     @ViewBuilder private var form: some View {
-        SettingsCard {
+        SHListCard {
             fieldRow("When") {
                 SettingsPicker("When", selection: editor.event, options: HookEvent.allCases, title: \.label) { editor.event = $0 }
             }
@@ -505,7 +505,7 @@ struct HookEditScreen: View {
                         .shShimmer(active: editor.testing)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Run") { Task { await editor.test(with: hooks) } }
-                        .buttonStyle(.settingsPill)
+                        .buttonStyle(.shTouchPill)
                         .disabled(editor.testable == nil || editor.testing)
                         .accessibilityHint(editor.testable == nil ? "Enter a command to test it" : "Runs the command once on \(host.name) against a sample \(editor.event.rawValue) event")
                 }

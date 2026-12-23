@@ -47,15 +47,8 @@ public enum SHGoalState: CaseIterable, Equatable, Sendable {
 public enum SHGoalSize: Equatable, Sendable {
     case desktop, touch
 
-    /// The chip as drawn; on touch its hit area is `hitTarget` tall.
+    /// The chip as drawn.
     public var chipHeight: CGFloat { self == .desktop ? SHGoalMetrics.desktopChipHeight : SHGoalMetrics.touchChipHeight }
-    public var hitTarget: CGFloat {
-        #if os(iOS)
-        SH.Height.touch
-        #else
-        self == .desktop ? chipHeight : SH.Height.touch
-        #endif
-    }
     var font: CGFloat { self == .desktop ? SHGoalMetrics.desktopFont : SHGoalMetrics.touchFont }
 }
 
@@ -69,8 +62,6 @@ public enum SHGoalMetrics {
     public static let metaFont: CGFloat = 11
     public static let glyph: CGFloat = 13
     public static let glyphStroke: CGFloat = glyph * 1.5 / 16
-    public static let desktopPillFont: CGFloat = 10.5
-    public static let desktopPillHeight: CGFloat = 20
     /// The panel the chip opens: wide enough for a goal's first lines without a sheet on the Mac.
     public static let panelWidth: CGFloat = 340
     /// The longest the chip's note runs before it truncates ("waiting for CI on #482").
@@ -234,8 +225,9 @@ public struct SHGoalPanel: View {
     }
 }
 
-/// The compact "Goal · time" marker in a thread's header.
-public struct SHGoalHeaderPill: View {
+/// "Goal, 6m 40s" in the iPad thread's status line (iPadThread). The Mac's toolbar has no goal: its
+/// chip above the composer says it.
+public struct SHGoalStatusText: View {
     let time: String
 
     let clockStart: Date?
@@ -248,36 +240,17 @@ public struct SHGoalHeaderPill: View {
     public var body: some View {
         if let clockStart {
             TimelineView(SHElapsedSchedule(start: clockStart, style: .long)) { context in
-                let _ = SHRenderProbe.tick("goal.headerClock")
-                pill(time: SHGoalTime.text(context.date.timeIntervalSince(clockStart)))
+                label(time: SHGoalTime.text(context.date.timeIntervalSince(clockStart)))
             }
         } else {
-            pill(time: time)
+            label(time: time)
         }
     }
 
-    @ViewBuilder private func pill(time: String) -> some View {
-        #if os(iOS)
-        // "Goal, 6m 40s" in the status line (iPadThread), no pill.
+    private func label(time: String) -> some View {
         Text(time.isEmpty ? "Goal" : "Goal, \(time)").font(.sh(.caption)).monospacedDigit()
             .foregroundStyle(Color.sh.textSecondary).fixedSize()
             .accessibilityElement(children: .combine)
-        #else
-        macPill(time: time)
-        #endif
-    }
-
-    private func macPill(time: String) -> some View {
-        HStack(spacing: SH.Space.s) {
-            SHGoalGlyph()
-            Text(time.isEmpty ? "Goal" : "Goal · \(time)").font(.shMono(SHGoalMetrics.desktopPillFont)).monospacedDigit()
-        }
-        .foregroundStyle(AgentState.running.textColor)
-        .padding(.horizontal, SH.Space.m)
-        .frame(height: SHGoalMetrics.desktopPillHeight)
-        .background(AgentState.running.tint ?? .clear, in: Capsule())
-        .fixedSize()
-        .accessibilityElement(children: .combine)
     }
 }
 

@@ -58,6 +58,17 @@ struct TurnErrorTests {
              text: #"400: {"message":"This model's maximum context length is 400,000 tokens. Your messages resulted in 412,380 tokens.","type":"invalid_request_error","code":"context_length_exceeded"}"#,
              kind: .contextTooLong, title: "The thread is too long for gpt-5", chips: ["400", "context_length_exceeded"],
              message: "This model's maximum context length is 400,000 tokens. Your messages resulted in 412,380 tokens."),
+        Case(name: "Bedrock throttling",
+             text: "Throttling error: Too many tokens, please wait before trying again.", provider: "amazon-bedrock",
+             kind: .rateLimit, title: "Rate limited by Amazon Bedrock", chips: [],
+             message: "Throttling error: Too many tokens, please wait before trying again."),
+        Case(name: "Bedrock's exception by name",
+             text: "ThrottlingException: Too many tokens, please wait before trying again.", provider: "amazon-bedrock",
+             kind: .rateLimit, title: "Rate limited by Amazon Bedrock", chips: [],
+             message: "ThrottlingException: Too many tokens, please wait before trying again."),
+        Case(name: "another provider's too many tokens",
+             text: "too many tokens", kind: .contextTooLong, title: "The thread is too long for gpt-5", chips: [],
+             message: "too many tokens"),
         Case(name: "a connection reset",
              text: "request to https://api.openai.com/v1/responses failed, reason: read ECONNRESET",
              kind: .network, title: "Couldn’t reach OpenAI", chips: ["ECONNRESET", "build-01"],
@@ -112,6 +123,31 @@ struct TurnErrorTests {
         let error = NativeTurnError(text: text, provider: "anthropic", model: "claude-haiku-5-5", timeZone: Self.utc)
         #expect(error.messageText == "The sign-in to Anthropic expired or was revoked. Sign in again to continue.")
         #expect(error.copyText.contains("at postJson"), "Copy and Details keep what pi sent")
+    }
+
+    /// pi words a refresh that never reached the provider like a refused one: it stays a connection error.
+    @Test(arguments: [
+        #"OAuth refresh failed for anthropic: Anthropic token refresh request failed. url=https://platform.claude.com/v1/oauth/token; details=TypeError: fetch failed; code=ENOTFOUND"#,
+        "OAuth refresh failed for openai-codex: OpenAI Codex token refresh error: fetch failed",
+        "OAuth refresh failed for anthropic: details=TimeoutError: The operation was aborted due to timeout",
+        "OAuth refresh failed for anthropic: details=Error: HTTP request failed. status=502; body=Bad Gateway",
+        "OAuth refresh failed for anthropic: details=Error: HTTP request failed. status=503; body=upstream unavailable",
+    ])
+    func aRefreshThatNeverGotThroughIsNoLapsedSignIn(text: String) {
+        #expect(NativeTurnError.refreshLapse(in: text) == false)
+        let error = NativeTurnError(text: text, provider: "anthropic", timeZone: Self.utc)
+        #expect(!error.messageText.contains("expired or was revoked"))
+        #expect(NativeTurnError.refreshLapse(in: error.copyText) != true, "the card's Sign in again reads Copy's text")
+        #expect(!error.offersSignIn)
+    }
+
+    @Test(arguments: [
+        "OAuth refresh failed for anthropic",
+        "OAuth refresh failed for anthropic: invalid_grant",
+        "OAuth refresh failed for kimi-coding: unauthorized (status 401)",
+    ])
+    func aRefusedRefreshIsALapsedSignIn(text: String) {
+        #expect(NativeTurnError.refreshLapse(in: text) == true)
     }
 
     @Test func keysAreCutLinksMarkedAndQuotedNamesSetAsCode() {

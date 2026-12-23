@@ -2,6 +2,7 @@ import ShepherdRemote
 import ShepherdSessions
 import SwiftUI
 import ShepherdUI
+import ShepherdViews
 
 // MARK: Worktrees
 
@@ -13,7 +14,6 @@ struct WorktreeSettings: View {
 
     let client: (any SettingsClient)?
     @State private var showingStorage = false
-    @State private var storage = ClientWorktreeStorage()
 
     init(settings: AppSettings? = nil, client: (any SettingsClient)? = nil) {
         self.client = client
@@ -23,44 +23,10 @@ struct WorktreeSettings: View {
     var body: some View {
         if showingStorage {
             Button("‹ Git") { showingStorage = false }
-            SettingsPage(title: "Worktree storage") {
-                HStack {
-                    Text(storage.summary).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
-                    Spacer()
-                    Button("Rescan") { Task { await storage.load(client) } }.disabled(storage.busy)
+            SettingsPage(title: SettingsCatalog.Row.worktreeStorage.title) {
+                WorktreeStorageList(client: client, spacing: AppLayout.settingsGroupSpacing) { repository, rows in
+                    SettingsGroup(title: repository) { rows }
                 }
-                ForEach(storage.groups) { group in
-                    SettingsGroup(title: group.id) {
-                        ForEach(group.rows) { row in
-                            VStack(alignment: .leading, spacing: SH.Space.xs) {
-                                HStack {
-                                    Text(row.branch).font(.sh(.headline))
-                                    Spacer()
-                                    Text(ClientWorktreeStorage.size(row.bytes))
-                                }
-                                Text(row.ownership)
-                                Text(row.status)
-                                Text(row.path).font(.sh(.caption)).textSelection(.enabled)
-                                ForEach(row.actions) { action in
-                                    Button(action.output.map { "Review \($0) (\(ClientWorktreeStorage.size(action.bytes)))…" } ?? "Review removal…") {
-                                        storage.select(action, in: row)
-                                    }
-                                }
-                            }
-                            .font(.sh(.ui))
-                            .padding(SH.Space.l)
-                        }
-                    }
-                }
-                Text("Shared disk blocks can make actual savings smaller. Branches stay in Git.")
-                    .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
-            }
-            .task { await storage.load(client) }
-            .alert(item: $storage.review) { review in
-                Alert(title: Text(review.title), message: Text(review.message),
-                      primaryButton: .destructive(Text(review.action.output == nil ? "Remove checkout" : "Move to Trash")) {
-                          Task { await storage.load(client, confirmation: review.id) }
-                      }, secondaryButton: .cancel())
             }
         } else {
             gitSettings
@@ -68,35 +34,34 @@ struct WorktreeSettings: View {
     }
 
     private var gitSettings: some View {
-        SettingsPage(title: "Git") {
-            SettingsGroup(title: "Storage") {
-                SettingsRow(title: "Worktree storage", subtitle: "Inspect disk usage and review cleanup") {
-                    Button("Review…") { showingStorage = true }
-                }
-            }
-            SettingsGroup(title: "New worktrees") {
-                SettingsRow(title: "Branch from") {
-                    SHSegmentedPicker("Base branch", selection: $settings.worktreeBaseMode,
-                                      options: [(WorktreeBaseMode.fresh, "Remote default"), (.head, "Current branch")])
-                }
-                SettingsRow(title: "Fetch first") {
-                    SettingsSwitch(label: "Fetch before creating", isOn: $settings.worktreeFetchBeforeCreate)
-                }
-            }
-            SettingsGroup(title: "When work is done") {
-                SettingsRow(title: "Draft commit messages", subtitle: "When off, use the file list") {
-                    SettingsSwitch(label: "Draft commit messages", isOn: $settings.worktreeGeneratePRDescription)
-                }
-                SettingsRow(title: "Close the thread when its PR merges", subtitle: "Deletes its worktree and branch") {
-                    SettingsSwitch(label: "Close threads when their pull request merges", isOn: $settings.worktreeCloseOnMerge)
-                }
-            }
-            SettingsGroup(title: "Deleting a worktree agent") {
-                SettingsRow(title: "Worktree", subtitle: "Remove still warns about unsaved work") {
-                    SHSegmentedPicker("Deleting a worktree agent", selection: $settings.worktreeDeleteAction,
-                                      options: [(WorktreeDeleteAction.ask, "Ask"), (.keepWorktree, "Keep"), (.removeWorktree, "Remove")])
+        SettingsPage(title: SettingsCatalog.Page.git.title) {
+            ForEach(SettingsCatalog.groups(on: .git)) { group in
+                SettingsCatalogGroup(group) { row in
+                    switch row {
+                    case .worktreeStorage: SettingsRow(row) { Button("Review…") { showingStorage = true } }
+                    case .branchFrom:
+                        SettingsRow(row) {
+                            SHSegmentedPicker(row.label, selection: $settings.worktreeBaseMode, options: Self.branchChoices)
+                        }
+                    case .fetchFirst: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.worktreeFetchBeforeCreate) }
+                    case .draftCommits: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.worktreeGeneratePRDescription) }
+                    case .closeOnMerge: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.worktreeCloseOnMerge) }
+                    case .worktreeDelete:
+                        SettingsRow(row) {
+                            SHSegmentedPicker(row.label, selection: $settings.worktreeDeleteAction, options: Self.deleteChoices)
+                        }
+                    default: SettingsUndrawnRow(row: row)
+                    }
                 }
             }
         }
+    }
+
+    // This Mac's own types for the two choices, by the values both save.
+    private static let branchChoices = SettingsCatalog.branchChoices.compactMap { choice in
+        WorktreeBaseMode(rawValue: choice.0.rawValue).map { ($0, choice.1) }
+    }
+    private static let deleteChoices = SettingsCatalog.worktreeDeleteChoices.compactMap { choice in
+        WorktreeDeleteAction(rawValue: choice.0.rawValue).map { ($0, choice.1) }
     }
 }

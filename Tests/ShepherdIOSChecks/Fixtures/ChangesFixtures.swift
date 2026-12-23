@@ -19,12 +19,12 @@ extension FixtureCatalog {
             // iPadReviewSplit: full screen, the file list and the split diff.
             FixtureScreen(name: "changes-pad-full", hosts: ChangesFixture.hosts(), routes: [thread, changes], prepare: { app in
                 await ChangesFixture.annotate(app)
-                ChangesFixture.store.padLayout = .full
+                app.navigator.reviewPresentation.state(for: ref).padLayout = .full
             }),
             // iPadCommit: Commit… open over the full-screen review.
             FixtureScreen(name: "changes-pad-commit", hosts: ChangesFixture.hosts(), routes: [thread, changes], prepare: { app in
                 await ChangesFixture.annotate(app)
-                ChangesFixture.store.padLayout = .full
+                app.navigator.reviewPresentation.state(for: ref).padLayout = .full
                 app.navigator.commitPopover = ref
                 let commit = CommitStores.shared.store(for: ref, hosts: app.hosts)
                 await ReviewFixture.until { commit.stage == .form && commit.drafted && !commit.drafting }
@@ -32,13 +32,13 @@ extension FixtureCatalog {
             // The base picker (ChangesStates › BasePicker) from the compare row.
             FixtureScreen(name: "changes-pad-base", hosts: ChangesFixture.hosts(), routes: [thread, changes], prepare: { app in
                 await ChangesFixture.annotate(app)
-                ChangesFixture.store.pickingBase = true
+                app.navigator.reviewPresentation.state(for: ref).pickingBase = true
                 await ReviewFixture.until { ChangesFixture.store.branches != nil }
             }),
-            FixtureScreen(name: "damaged-change-bases", hosts: ChangesFixture.hosts(damagedRecents: true), routes: [thread, changes], prepare: { _ in
+            FixtureScreen(name: "damaged-change-bases", hosts: ChangesFixture.hosts(damagedRecents: true), routes: [thread, changes], prepare: { app in
                 let store = ChangesFixture.store
                 await ReviewFixture.loaded(store)
-                store.pickingBase = true
+                app.navigator.reviewPresentation.state(for: ref).pickingBase = true
                 await ReviewFixture.until { store.branches?.recentsProblem != nil }
             }),
             // Last turn: what the agent changed since the last message (ChangesLastTurn).
@@ -66,6 +66,8 @@ extension FixtureCatalog {
             FixtureScreen(name: "thread-card-legacy", hosts: ChangesFixture.previewThread(FixtureData.thread(turn: nil)), routes: [thread]),
             // The iPad thread's card on its own (iPadThread with the ledger's turn).
             FixtureScreen(name: "changes-card", hosts: ChangesFixture.hosts(), routes: [thread]),
+            // Settings ▸ Appearance ▸ Edited files off.
+            FixtureScreen(name: "changes-card-hidden", hosts: ChangesFixture.hosts(), routes: [thread], prepare: { $0.appearance.showsEditedFiles = false }),
         ]
     }
 }

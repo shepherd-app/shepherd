@@ -4,9 +4,7 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
-#if DEBUG
 import os
-#endif
 
 public enum SessionServerError: Error, CustomStringConvertible {
     case socketPathTooLong(path: String)
@@ -17,7 +15,6 @@ public enum SessionServerError: Error, CustomStringConvertible {
     case noSuchSpace(SpaceID)
     case noSuchTab(TabID)
     case noSuchPane(PaneID)
-    case tabInUse(TabID)
     case noSuchAgent(AgentID)
     case noSuchAutomation(AutomationID)
     case noSuchDesign(DesignID)
@@ -40,8 +37,6 @@ public enum SessionServerError: Error, CustomStringConvertible {
             return "unknown tab \(id)"
         case .noSuchPane(let id):
             return "unknown pane \(id)"
-        case .tabInUse(let id):
-            return "tab \(id) is referenced by an agent"
         case .noSuchAgent(let id):
             return "unknown agent \(id)"
         case .noSuchAutomation(let id):
@@ -69,22 +64,12 @@ public struct AttachmentSnapshot: Sendable {
     }
 }
 
-/// In-process owner of every PTY session and the persisted ShepherdState.
-/// There is no daemon process anymore: the app spawns sessions directly and
-/// they live and die with it (closing the app kills every agent, like any
-/// terminal app). State.json is still the source of truth across relaunches —
-/// the app loads it at launch and respawns each pane's session fresh.
-///
-/// All state lives on one serial queue. Each PTY session's internal queue
-/// targets it, so session callbacks and server handlers are mutually
-/// exclusive; this is what makes attach-time screen snapshots exact.
-///
-/// The one remaining socket: the pi status extension connects to a Unix
-/// domain socket we host (SHEPHERD_SOCKET) and reports agent lifecycle status
-/// fire-and-forget. It is same-user, filesystem-confined IPC with no
-/// authentication, not a security boundary against another process running as
-/// the same macOS user. There is no GUI wire protocol. The GUI calls this class
-/// directly.
+/// The host process's authoritative owner of every PTY and RPC session and the persisted
+/// ShepherdState. All state lives on one serial queue that each session's queue targets, so
+/// session callbacks and server handlers are mutually exclusive; this is what makes attach-time
+/// screen snapshots exact. Apps connect over host.sock or remote TCP, and extensions over the
+/// extension socket (SHEPHERD_SOCKET): same-user, filesystem-confined IPC, not a security
+/// boundary against another process running as the same macOS user.
 public final class SessionServer: @unchecked Sendable {
     private static let maxQueuedReplyBytes = 2 * 1024 * 1024
     /// This Mac's own app reads behind its main thread, which a busy Mac can hold for seconds: it
@@ -120,7 +105,6 @@ public final class SessionServer: @unchecked Sendable {
 
     final class ExtensionConnection {
         let fd: Int32
-        var directCall: OrchestratorDirect?
         let projectMCPOwner = UUID()
         var projectMCPRequests: [Int: Task<Void, Never>] = [:]
         var directoryReads: [Int: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -164,6 +148,8 @@ public final class SessionServer: @unchecked Sendable {
         var hostTools: (agentID: AgentID, sessionID: SessionID)?
         /// What a remote client said it understands in its `hello`.
         var clientCapabilities: Set<String> = []
+        /// The sidebar thumbnails last pushed to it (`iconRevision`); nil when it holds none it can reuse.
+        var sentIconRevision: UUID?
         /// A client from before minimal, xhigh and max: it decodes only `ThinkingLevel.legacy`.
         var knowsLegacyThinkingOnly: Bool { !clientCapabilities.contains(RemoteProtocol.thinkingLevelsCapability) }
         var lineBuffer = LineBuffer()
@@ -192,9 +178,6 @@ public final class SessionServer: @unchecked Sendable {
         /// `designChanged` for these.
         var watchedDesigns: Set<DesignID> = []
         var watchedExecutions: Set<ProjectExecutionKey> = []
-        // Only a successful newest-page read subscribes this connection to replacements.
-        var watchedLead: OrchestratorID?
-        var watchedAssignment: AssignmentID?
         var watchedThreads: Set<AgentID> = []
         var revisedThreads: Set<AgentID> = []
         var threadHintScheduled = false
@@ -223,6 +206,10 @@ public final class SessionServer: @unchecked Sendable {
         /// Terminals this local app's own parser cannot take more of (`RemoteRequest.terminalFlow`):
         /// not read until it says it can, or detaches, or is gone.
         var pausedByClient: Set<SessionID> = []
+        /// Terminals a paired device fell behind on (`remoteOutputStaleBytes`): not streamed to it
+        /// until it is replayed their screen.
+        var staleOutput: Set<SessionID> = []
+        var staleCatchUpQueued = false
         /// What this local app is writing for the person and has not closed (`changesWriteBegan`);
         /// the Changes engine closes them when the app's connection does.
         var personWrites: Set<UUID> = []
@@ -297,7 +284,7 @@ public final class SessionServer: @unchecked Sendable {
         case reader(SkillsStore.PiSkillsReader)
     }
 
-    /// Shared instance the app uses; tests construct their own with scratch
+    /// Shared instance the host process uses; tests construct their own with scratch
     /// paths.
     public static let shared = SessionServer(
         socketPath: ShepherdPaths.socketURL().path,
@@ -346,7 +333,8 @@ public final class SessionServer: @unchecked Sendable {
     /// its review or committed from it: its checkout is read again. Delivered on main.
     public var onThreadFocused: ((AgentID) -> Void)?
     /// A watched agent's native thread (`watchThreadRevisions`) moved to a new revision, or its
-    /// pane was bound to a pi. Delivered on the main actor, at most once per display frame
+    /// pane was bound to a pi. For an app in this process; the Mac app is a `host.sock` client
+    /// and hears `nativeThreadChanged` (`localRevisionHintDelay`). Delivered on the main actor, at most once per display frame
     /// (`revisionPushSpacing`): every agent revised while one delivery waits rides it, so a
     /// streaming turn costs a main hop per frame, and an agent no one watches costs none. A hint
     /// to pull, not state: it may land after callbacks the server queued later.
@@ -369,6 +357,10 @@ public final class SessionServer: @unchecked Sendable {
     public var onAgentProviderError: ((AgentID, String, String) -> Void)?
     /// The shortest time between two `onThreadRevision` deliveries: one display frame.
     public static let revisionPushSpacing: DispatchTimeInterval = .microseconds(16_667)
+    /// How long a `nativeThreadChanged` hint waits, gathering later revisions: this Mac's app hears
+    /// at the pace its thread store pulls, a paired device across the network far less often.
+    static let localRevisionHintDelay: DispatchTimeInterval = .milliseconds(33)
+    static let pairedRevisionHintDelay: DispatchTimeInterval = .milliseconds(250)
     /// A Shepherd agent asked to see, message, or spawn peer threads.
     /// Forwarded to the GUI like pane requests. Delivered on the main actor;
     /// the completion may be called from any thread.
@@ -470,10 +462,15 @@ public final class SessionServer: @unchecked Sendable {
     public var keepsWorkThroughUpdate = false
     /// What the build before this one was running, until `adoptHandoff` takes it up. No agent launches meanwhile.
     private(set) var pendingAdoption: HostHandoff?
+    /// This host took over from another build: nothing restarted.
+    let tookOver: Bool
     /// The build last tried before becoming it (`HostHandoff.starts`).
     @MainActor private var checkedBuild: (build: String, starts: Bool, at: ContinuousClock.Instant)?
     /// Sessions a previous build launched: each still runs that build's engine (`refreshAdoptedEngines`).
     private var adoptedSessions: Set<SessionID> = []
+    /// The questions open as this build took its agents over, whose banners the build before posted. Written once by
+    /// `adoptHandoff`, and read only after it returns.
+    private(set) var adoptedQuestions: [AgentID: String] = [:]
     /// Each agent process's launch environment and marker, for the build an update hands it to.
     private var launchEnvironments: [SessionID: (environment: [String: String], marker: String?)] = [:]
     /// Who has an update request pending, and which: a client of this host, a Mac that called over its link, or this host's own job
@@ -688,7 +685,7 @@ public final class SessionServer: @unchecked Sendable {
     /// settle first: restarting them is not permission to replay tools or resume automation.
     private var hostUpdateBlocker: String? {
         if keepsWorkThroughUpdate { return nil }
-        if orchestratorRuntime?.busy == true { return "Stop active Orchestrator work before updating." }
+        if !switchedTurnWaits.isEmpty { return "A turn is about to continue on another account." }
         // The paused flag survives restart; run admission does not. A dormant Project is not busy.
         if let project = store.state.projects.first(where: { project in
             (!project.paused && projectRunStarts[project.id] != nil) || project.interruptPending
@@ -730,7 +727,7 @@ public final class SessionServer: @unchecked Sendable {
                 || !thread.items.isEmpty || thread.goal?.isActive == true
             if busy {
                 guard let agent = recoveryAgentID(sessionID: id), allowsAgentRecovery(agent, thread: thread) else {
-                    return "Stop active automation, design, goal and Project agents before updating. Only ordinary agent work has safe restart recovery."
+                    return "Stop active loop, design, goal and Project agents before updating. Only ordinary agent work has safe restart recovery."
                 }
             }
         }
@@ -800,6 +797,8 @@ public final class SessionServer: @unchecked Sendable {
     public let apps = AppProcesses()
     /// A remote client changed this host's hooks: the GUI's Hooks page reloads. Delivered on the main actor.
     public var onHooksChanged: (() -> Void)?
+    /// A fleet sync wrote one of this Mac's MCP servers: whoever derives pi's file writes it again. Delivered on the main actor.
+    public var onMCPServersSynced: (() -> Void)?
     /// The files of every design (the Design tool), in the support directory's `designs/`. Reads
     /// go to it directly; writes go through the server's design mutations, which commit and
     /// broadcast what they changed.
@@ -897,6 +896,8 @@ public final class SessionServer: @unchecked Sendable {
         let token: UUID
     }
     private var pendingDesignDeletions: [DesignID: PendingDesignDeletion] = [:]
+    /// Deletions and Undos part-way through: the folder is set aside and `pendingDesignDeletions` doesn't say so.
+    private var designFoldersMoving = 0
     /// Server queue: a design deleted here whose Undo is still open.
     func isDeletingDesign(_ id: DesignID) -> Bool { pendingDesignDeletions[id] != nil }
     /// Git sharing (SessionServer+DesignGit): git runs here, never on the server's queue.
@@ -908,9 +909,10 @@ public final class SessionServer: @unchecked Sendable {
     var designGitPushFailures: [DesignID: String] = [:]
     /// The merge turn's time limit (`DesignGitMergeLimits.turnTimeout`; tests lower it).
     var designGitMergeTimeout: TimeInterval = DesignGitMergeLimits.turnTimeout
-    /// Skills requests fetch from git, so they run here, one at a time, never on the server's
-    /// queue.
+    /// Skills requests that fetch from git run here, one at a time, never on the server's
+    /// queue. The others run on `skillsFilesQueue`, so a slow fetch never holds them up.
     private let skillsQueue = DispatchQueue(label: "shepherd.skills", qos: .userInitiated)
+    private let skillsFilesQueue = DispatchQueue(label: "shepherd.skills.files", qos: .userInitiated)
     /// Hooks requests read and write files, one at a time, never on the server's queue; a test runs
     /// concurrently (it may take its whole time limit).
     private let hooksQueue = DispatchQueue(label: "shepherd.hooks", qos: .userInitiated)
@@ -919,6 +921,17 @@ public final class SessionServer: @unchecked Sendable {
     lazy var pushNotifications: PushNotifications = {
         let pushes = PushNotifications(file: store.url.deletingLastPathComponent().appendingPathComponent("push-registrations.json"), queue: queue)
         pushes.muted = { [weak self] id in self?.store.state.agents.first { $0.id == id }?.pushMuted == true }
+        pushes.watch = { [weak self] id, topic in
+            let seen = self?.store.state.agents.first { $0.id == id }?.seenCompletedAt
+            return { [weak self] in
+                guard let self, let agent = self.store.state.agents.first(where: { $0.id == id }) else { return false }
+                // A stopped goal goes as `.error` under Questions: the topic says what still waits.
+                if topic == .questions { return agent.waitingOn != nil }
+                // Not after a new run, or once the completion was opened on some device.
+                return self.rpcThread(forAgent: id)?.pushRunArmed != true
+                    && (agent.seenCompletedAt == seen || agent.completionSeen != true)
+            }
+        }
         pushes.canDeliverToDevice = { [weak self] id in self?.fleet?.isDeviceActive(id) == true }
         pushes.isDeviceRevoked = { [weak self] id in self?.fleet?.isDeviceRevoked(id) == true }
         return pushes
@@ -945,7 +958,9 @@ public final class SessionServer: @unchecked Sendable {
     let harnessOffer: HarnessOffer
     /// The harnesses besides pi that can run a thread, by id (`AgentHarness`). Set before the server starts; tests name
     /// a built engine and a scratch folder.
-    public var harnesses: [AgentEngine: any AgentHarness] = [.kestrel: KestrelHarness()]
+    public var harnesses: [AgentEngine: any AgentHarness] = [.kestrel: KestrelHarness()] {
+        didSet { if let codex = harnesses[.codex] as? CodexHarness { harnessOffer.codex = codex.discovery } }
+    }
     var projectsGeneration: UInt64 = 0
     var projectReadAuthority: [ProjectID: UUID] = [:]
     // Current visible executor routes only. Removal/replacement rotates that Space's grant, not its peers'.
@@ -985,8 +1000,6 @@ public final class SessionServer: @unchecked Sendable {
     }
     /// Main actor: agents `respawnAgent` is spawning and binding now, which a second respawn leaves alone.
     @MainActor var respawningAgents = Set<AgentID>()
-    /// Main actor: threads agent_spawn is starting now, by the thread that asked (the per-thread cap counts them).
-    @MainActor var spawning: [AgentID: Int] = [:]
     @MainActor var readingPeerCheckouts = false
     /// Designs whose agent is starting, and spaces whose system build is, by this Mac or for a client.
     @MainActor public var startingDesignAgents = Set<DesignID>()
@@ -1105,6 +1118,9 @@ public final class SessionServer: @unchecked Sendable {
     let loopStore: LoopStore
     /// The cycle runtime's memory between events (server queue).
     var loopRuntime = LoopRuntime()
+    /// Agents waiting on their helpers, each with the token of its latest change (`SessionServer+Helpers.swift`).
+    let helperHolds = OSAllocatedUnfairLock<[AgentID: UUID]>(initialState: [:])
+    var helperGrace: DispatchTimeInterval = .seconds(10)
     /// The clock behind loop step budgets and the wait after a merge.
     @MainActor var loopClock: Task<Void, Never>?
     /// Fires triggered automations (schedules, GitHub). `serveAutomations` installs its host.
@@ -1117,6 +1133,10 @@ public final class SessionServer: @unchecked Sendable {
     public let forge: ForgeService
     /// How queues go for agents with no choice of their own (Settings ▸ Agents).
     private var defaultQueueMode: NativeQueueMode = .all
+    /// Settings ▸ Models ▸ Suggested prompts and Short text (`setPromptSuggestions`).
+    var promptSuggestions = (on: false, model: "")
+    /// Replaces the model's reply to a suggestion's prompt in tests.
+    var promptSuggester: ((String) async -> String?)?
     /// The names Settings ▸ Pi ▸ Slash commands turned off, left out of every thread's `/` menu.
     private var hiddenSlashCommands: Set<String> = []
     private var goalsEnabled = false
@@ -1130,8 +1150,11 @@ public final class SessionServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var ownershipFD: Int32 = -1
     private var isStarted = false
-    var orchestratorRuntime: OrchestratorRuntime?
-    var orchestratorsAvailable: Bool { isStarted && orchestratorRuntime?.enabled == true }
+    /// Main actor: what runs every Orchestrator's dispatched work (`serveOrchestrators`); nil until served.
+    @MainActor var orchestratorDesk: OrchestratorDesk?
+    /// Server queue: Settings ▸ Experiments ▸ Orchestrators; nil before `configureOrchestrators`.
+    var orchestratorsEnabled: Bool?
+    var orchestratorsAvailable: Bool { isStarted && orchestratorsEnabled == true }
     // start/stop also visit independent stores off the server queue.
     private let lifecycleLock = NSLock()
     private var acceptSource: DispatchSourceRead?
@@ -1143,6 +1166,16 @@ public final class SessionServer: @unchecked Sendable {
     var remoteListenerClosing: ListenerClose?
     /// How long `stop` waits for that close before it gives up and exits anyway (tests shorten it).
     var remoteListenerExitDeadline: DispatchTimeInterval = .seconds(5)
+    /// How long a remote connection has to say `hello`. Pairing sends two requests on a connection that never does, each
+    /// with its own 10 s timeout, so this leaves room for a slow link (tests shorten it). Server queue.
+    var remoteHelloDeadline: DispatchTimeInterval = .seconds(30)
+    /// How many remote connections may be waiting to say `hello` at once; one more is closed. Not per address: devices
+    /// behind one VPN or NAT address share it. Server queue.
+    var unauthenticatedRemoteLimit = 64
+    private var loggedUnauthenticatedLimit = false
+    /// How long accepting stops after the process ran out of descriptors. Server queue.
+    var remoteAcceptBackoff: DispatchTimeInterval = .seconds(1)
+    private(set) var remoteAcceptPaused = false
     /// Changes `setRemoteListener` was asked for and has not finished, and whether one is running.
     private var listenerChanges: [(port: UInt16?, completion: @Sendable (Result<UInt16?, Error>) -> Void)] = []
     private var changingListener = false
@@ -1217,8 +1250,6 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
     private var liveRenames: [AgentID: LiveRename] = [:]
-    /// Retained for existing consumers; agent calls no longer request UI approval.
-    public var onAgentApprovalRequest: ((AgentApprovalPrompt) -> Void)?
 
     private var nextChildCommandID = 0
     /// RPC sessions retired this run, with their exit codes (nil: a signal). A pane still bound
@@ -1233,13 +1264,24 @@ public final class SessionServer: @unchecked Sendable {
     private var keptStarts: [SessionID: KeptStart] = [:]
     /// Server queue: the threads moving to another harness (`SessionServer+HarnessSwitch`), by agent.
     var harnessSwitches: [AgentID: HarnessSwitchPending] = [:]
+    /// The most conversation a move hands over as text, by the model's window.
+    var handoverLimit: @Sendable (Int?) -> Int = { HarnessHistory.handoverLimit(window: $0) }
+    /// Server queue: the newest look due at a move an idle thread's helpers hold (`recheckHeldMove`).
+    var heldMoveChecks: [AgentID: UUID] = [:]
     /// Server queue: a hand-off's answer by its operation, so the same request asked again answers the same.
     var harnessSwitchResults: [(id: UUID, result: NativeThreadResult)] = []
     /// Server queue: agents a hand-off is restoring on their new harness: the person asked for it, so their turn and queue
     /// continue there whatever kind of thread they are (`allowsAgentRecovery`).
     var handingOff = Set<AgentID>()
-    /// Main actor: agents whose harness changes now; only the hand-off starts their engine (`respawnAgent`).
-    @MainActor var switchingHarness = Set<AgentID>()
+    /// Server queue: Kestrel engines started with an API key since replaced or removed, by agent, restarted when that loses
+    /// nothing (`restartForReplacedKey`).
+    var staleKeyEngines: [AgentID: SessionID] = [:]
+    /// Server queue: one of them is due to be asked again.
+    var retryingReplacedKeyRestarts = false
+    /// Main actor: those agents until their next engine starts (`holdsReplacedKey`).
+    @MainActor var replacedKeyAgents = Set<AgentID>()
+    /// Main actor: agents whose harness changes now, by the change's operation; only the hand-off starts their engine (`respawnAgent`).
+    @MainActor var switchingHarness: [AgentID: UUID] = [:]
     /// Main actor: another harness's conversation for an agent's next start (`AgentHarnessLaunch.seedHistory`).
     @MainActor var pendingSeeds: [AgentID: URL] = [:]
     /// Any thread: the remote MCP servers the host signs each Kestrel thread in to (`KestrelMCPCredentials`).
@@ -1312,6 +1354,10 @@ public final class SessionServer: @unchecked Sendable {
     static let projectChildAckTimedOut = "Project helper acknowledgement timed out; outcome is unknown."
     /// Agents whose account switched while their turn ran (`continueAfterAccountSwitch`).
     var continueOnSwitchedAccount: Set<AgentID> = []
+    /// How long a switched turn waits for the checkpoint it continues from.
+    var switchedCheckpointDelay: Duration = .seconds(30)
+    /// Switched turns still waited for: only this process knows of them, so an update waits too.
+    var switchedTurnWaits: Set<UUID> = []
 
     private struct DriveRequest {
         let asker: ExtensionConnection
@@ -1434,8 +1480,6 @@ public final class SessionServer: @unchecked Sendable {
     private var designsServed = false
     /// Browser tunnels: the limits and the count across every client.
     private let tunnelHost = BrowserTunnelHost()
-    /// The host carries Browser tunnels for remote clients now (`browser.tunnel.v1`). Server queue.
-    private var tunnelsServed = true
     /// Tests only: this Mac's app's unwritten bytes and the terminals waiting on it, the most of any.
     var localAppBacklog: (bytes: Int, heldTerminals: Int) {
         queue.sync {
@@ -1447,8 +1491,6 @@ public final class SessionServer: @unchecked Sendable {
     var localAppPausedTerminals: Int {
         queue.sync { clients.values.filter(\.isLocal).map(\.pausedByClient.count).max() ?? 0 }
     }
-    /// Tests only: the remote clients connected now, the local app's included.
-    var remoteClientCount: Int { queue.sync { clients.values.filter(\.isRemote).count } }
     /// Tests only: the tunnel limits (per client and per host, idle and connect times, the backlog
     /// that pauses reads). Set before a client connects.
     var browserTunnelLimits: BrowserTunnelHost.Limits {
@@ -1473,14 +1515,10 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.hostUpdateCapability || onRemoteHostUpdate != nil)
                 && (![RemoteProtocol.fleetUpdateCapability, RemoteProtocol.fleetUpdateViewCapability].contains($0) || onRemoteHostUpdate != nil)
                 && (designsServed && designs || !RemoteProtocol.designCapabilities.contains($0))
-                && (tunnelsServed || ($0 != RemoteProtocol.browserTunnelCapability && $0 != RemoteProtocol.browserDriveCapability))
                 && (!RemoteProtocol.fleetServiceCapabilities.contains($0) || fleet != nil)
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
-                && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorRuntime?.enabled != nil)
+                && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorsEnabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
-                && ($0 != RemoteProtocol.orchestratorComposerCapability || orchestratorsAvailable)
-                && ($0 != RemoteProtocol.orchestratorThreadsCapability || orchestratorsAvailable)
-                && ($0 != RemoteProtocol.orchestratorSchedulerCapability || orchestratorsAvailable)
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
@@ -1496,24 +1534,6 @@ public final class SessionServer: @unchecked Sendable {
             + (client.isLocal && onDrainRequest != nil ? [RemoteProtocol.hostDrainCapability] : [])
     }
 
-    /// Carries Browser tunnels for remote clients (`browser.tunnel.v1`) while `served`. Connected
-    /// clients that read it are told what the host offers now, and every tunnel is closed when it
-    /// goes off. On unless something turns it off (nothing does yet).
-    public func setBrowserTunnelsServed(_ served: Bool) {
-        queue.async {
-            guard self.tunnelsServed != served else { return }
-            self.tunnelsServed = served
-            let readers = self.clients.values.filter { $0.isRemote && $0.authenticated && $0.knowsDesigns }
-            if !served {
-                for client in self.clients.values { client.tunnels?.endAll(code: BrowserTunnelCode.unsupported) }
-                self.endAllBrowserOwnerships(reason: BrowserDriveEnd.unsupported)
-            }
-            for client in readers {
-                guard let payload = try? NDJSON.encode(RemoteReply.capabilitiesChanged(capabilities: self.offeredCapabilities(to: client))) else { continue }
-                self.enqueuePayload(payload, to: client)
-            }
-        }
-    }
     /// Which agent's own pane runs each session, for the store version it was built from.
     private var sessionAgents: (version: UInt64, agents: [SessionID: AgentID])?
     /// `allowsAgentRecovery` per agent, valid for one committed state: `commit()` asks on every
@@ -1530,8 +1550,78 @@ public final class SessionServer: @unchecked Sendable {
     /// Who is owed the workspace as it now stands, because a commit changed it since the last push
     /// (`scheduleRemoteState`). Server queue.
     private var remoteStateOwed = false
-    private var remoteStateFlushQueued = false
 
+    // MARK: Sidebar icons (server queue, except `iconResolver`: `iconQueue` only)
+    private var iconScan: DispatchSourceTimer?
+    private var iconScanBusy = false
+    private let iconQueue = DispatchQueue(label: "shepherd.sidebar-icons", qos: .utility)
+    private let iconResolver = SidebarIconResolver()
+    private var sidebarIcons: [String: Data]?
+    /// Names what `sidebarIcons` holds now, so a push can refer to thumbnails a client already has.
+    private var iconRevision = UUID()
+
+    // Scan only while someone can see the result. A serial worker owns the file cache;
+    // no filesystem or image work runs on the session queue.
+    private func startIconScan() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .seconds(1))
+        timer.setEventHandler { [weak self] in self?.scanIcons() }
+        iconScan = timer
+        timer.resume()
+    }
+
+    private func scanIcons() {
+        guard iconScan != nil, !iconScanBusy,
+              clients.values.contains(where: { $0.isRemote && $0.authenticated && $0.fleetPeerID == nil }) else { return }
+        let spaces = store.state.spaces
+        iconScanBusy = true
+        iconQueue.async { [weak self, iconResolver] in
+            let icons = iconResolver.icons(for: spaces)
+            self?.queue.async { [weak self] in
+                guard let self else { return }
+                self.iconScanBusy = false
+                guard self.iconScan != nil else { return }
+                let folders = Self.iconFolders(self.store.state.spaces)
+                if self.setSidebarIcons(Self.icons(icons, from: spaces, stillIn: folders)) { self.scheduleRemoteState() }
+                // A space added or moved while the scan ran waits for no timer.
+                if folders != Self.iconFolders(spaces) { self.scanIcons() }
+            }
+        }
+    }
+
+    /// The folder each space's icon is read from.
+    private static func iconFolders(_ spaces: [Space]) -> [String: String] {
+        Dictionary(spaces.lazy.filter { !$0.hidden }.map { ($0.id.rawValue, $0.path) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// `icons`, read for `spaces`, less any whose space is gone or now names another folder. A rename
+    /// or a reorder keeps them, so no row blinks back to its initials.
+    private static func icons(_ icons: [String: Data], from spaces: [Space], stillIn folders: [String: String]) -> [String: Data] {
+        let read = iconFolders(spaces)
+        return icons.filter { folders[$0.key] != nil && folders[$0.key] == read[$0.key] }
+    }
+
+    private func setSidebarIcons(_ icons: [String: Data]) -> Bool {
+        let next = icons.isEmpty ? nil : icons
+        guard next != sidebarIcons else { return false }
+        sidebarIcons = next
+        iconRevision = UUID()
+        return true
+    }
+
+    private var remoteStateFlushQueued = false
+    /// Owed only what a header draws of a checkout (`scheduleCheckoutState`): this Mac's app at
+    /// the end of the turn, paired devices once `pairedCheckoutDelay` has passed. Server queue.
+    private var localCheckoutOwed = false
+    private var pairedCheckoutOwed = false
+    private var pairedCheckoutArmed = false
+    /// How late a paired device may learn a changed-file count. Server queue; a test sets it.
+    var pairedCheckoutDelay: DispatchTimeInterval = .seconds(5)
+
+    /// Server queue: the subagent rows each thread last published, for `.children` queries and the clients pushed them.
+    private var publishedChildren = ChildRuns()
+    /// Sweeps a quiet publisher's live rows; runs only while there are rows.
+    private var childSweepTimer: DispatchSourceTimer?
     private var sessions: [SessionID: ServerSession] = [:]
     private var attachedSessions: Set<SessionID> = []
     private var diagnosticStops: [SessionID: ContinuousClock.Instant] = [:]
@@ -1546,6 +1636,9 @@ public final class SessionServer: @unchecked Sendable {
         // The reply closure holds the server weakly. Keep it alive through each queued reply.
         switch input.request {
         case .hostSettings(let id, let request):
+            // Another process may have installed or removed codex or agy, so a read of the settings looks again.
+            refreshCodex()
+            refreshAntigravity()
             if case .change(let change) = request, let capability = change.capability,
                !input.offeredCapabilities().contains(capability) {
                 send(.error(id: id, code: "unsupported", message: "The host does not take this request."))
@@ -1555,48 +1648,25 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: "unavailable", message: "This host has no settings to share."))
                 return
             }
-            func apply(_ transition: OrchestratorRuntime? = nil) {
-                hopToMain { [weak self] in
-                    handler(request) { result in
-                        guard let self else { return }
-                        self.queue.async {
-                            if let transition {
-                                guard self.orchestratorRuntime === transition else { return }
-                                transition.changingExperiment = false
-                                if case .success(let settings) = result, transition.enabled != settings.orchestratorsEnabled {
-                                    transition.enabled = settings.orchestratorsEnabled
-                                    self.announceExperimentCapabilities()
-                                }
+            hopToMain { [weak self] in
+                handler(request) { result in
+                    guard let self else { return }
+                    self.queue.async {
+                        switch result {
+                        case .success(var settings):
+                            // Turning it off keeps the threads and their work list; only starting new ones goes.
+                            if self.orchestratorsEnabled != nil, self.orchestratorsEnabled != settings.orchestratorsEnabled {
+                                self.orchestratorsEnabled = settings.orchestratorsEnabled
+                                self.announceExperimentCapabilities()
                             }
-                            switch result {
-                            case .success(var settings):
-                                if self.retiresLogicalProjects { settings.projectsEnabled = false }
-                                settings.orchestratorsEnabled = self.orchestratorsAvailable
-                                send(.hostSettings(id: id, settings: settings))
-                            case .failure(let error): send(.error(id: id, code: "settings_failed", message: error.message))
-                            }
+                            if self.retiresLogicalProjects { settings.projectsEnabled = false }
+                            settings.orchestratorsEnabled = self.orchestratorsAvailable
+                            send(.hostSettings(id: id, settings: settings))
+                        case .failure(let error): send(.error(id: id, code: "settings_failed", message: error.message))
                         }
                     }
                 }
             }
-            guard case .change(.orchestratorsEnabled(let enabled)) = request else { apply(); return }
-            guard let runtime = orchestratorRuntime, !runtime.changingExperiment, !drainingForUpdate else {
-                send(.error(id: id, code: "settings_failed", message: "The host is busy. Try again.")); return
-            }
-            // Fence new submissions before checking the owner's queue. An already
-            // accepted message may still be waiting for a model, with no PID yet.
-            runtime.changingExperiment = true
-            if !enabled && runtime.enabled == true {
-                runtime.perform({ try $0.requireIdle() }) { result in
-                    guard self.orchestratorRuntime === runtime else { return }
-                    switch result {
-                    case .success: apply(runtime)
-                    case .failure(let error):
-                        runtime.changingExperiment = false
-                        send(.error(id: id, code: "settings_failed", message: String(describing: error)))
-                    }
-                }
-            } else { apply(runtime) }
         case .hostInventory(let id, let request):
             // Read-only, and only the GUI knows: hops as hostSettings does.
             guard let handler = onRemoteHostInventory else {
@@ -1661,23 +1731,33 @@ public final class SessionServer: @unchecked Sendable {
             invalidateHarnessModels(.kestrel)
         }
         invalidateHarnessModels(.muse)
+        invalidateHarnessModels(.claude)
+        invalidateHarnessModels(.codex)
+        invalidateHarnessModels(.antigravity)
         settingsChanged(.harnessAccounts)
+        // Each says so again once the new one has been verified.
+        refreshCodex()
+        refreshAntigravity()
     }
 
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
-    /// `modelListing` is.
-    func offeredModels() -> ModelListing {
+    /// `modelListing` is. `retryFailed` asks the harnesses whose last ask failed again (`HarnessOffer.retryFailed`).
+    func offeredModels(retryFailed: Bool = false) -> ModelListing {
         var listing = modelCatalog()
-        let others = harnesses.values.sorted(by: { $0.name < $1.name }).filter { harnessOffer.isOn($0.id) }
+        defer { harnessOffer.remember(names: listing.names) }
+        let others = AgentEngine.byDefault(harnesses.values.sorted { $0.name < $1.name }, engine: { $0.id }).filter { harnessOffer.isOn($0.id) }
         let piOn = harnessOffer.isOn(.pi)
         guard !others.isEmpty || !piOn else { return listing }
         listing.enabledHarnesses = (piOn ? [AgentEngine.pi.rawValue] : []) + others.map { $0.id.rawValue }
         listing.newThreadModels = piOn ? listing.models : []
+        if retryFailed { harnessOffer.retryFailed(others) }
         for harness in others {
-            let offered = harnessOffer.models(of: harness)
+            let (offered, failed) = harnessOffer.offer(of: harness)
             listing.add(offered, of: harness.id)
-            if harnessOffer.runtimes != nil, listing.defaultModel == nil {
+            if failed { listing.failedHarnesses = (listing.failedHarnesses ?? []) + [harness.id.rawValue] }
+            // One on beside another harness never stands in for it: that one may only be signed out.
+            if harnessOffer.runtimes != nil, listing.defaultModel == nil, harness.id != .antigravity || listing.enabledHarnesses?.count == 1 {
                 listing.defaultModel = (offered.defaultModel ?? offered.models.first).map(harness.id.qualified)
             }
         }
@@ -1686,17 +1766,18 @@ public final class SessionServer: @unchecked Sendable {
 
     private func remoteListModels(_ input: RouteInput) {
         switch input.request {
-        case .listModels(let id):
+        case .listModels(let id, let retryFailed):
             let send = input.send
             // Asking pi shells out (~0.5s cold); never block the server
             // queue. Reply from the queue once the catalog returns.
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let listing = self?.offeredModels() else { return }
+                guard let listing = self?.offeredModels(retryFailed: retryFailed == true) else { return }
                 self?.queue.async {
                     send(.models(id: id, models: listing.models, defaultModel: listing.defaultModel,
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
                                  serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
-                                 newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses))
+                                 newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses,
+                                 failedHarnesses: listing.failedHarnesses, names: listing.names))
                 }
             }
         default:
@@ -1711,7 +1792,8 @@ public final class SessionServer: @unchecked Sendable {
     /// when nil; tests pass a stand-in so nothing runs pi. `skillsDirectory` is where this host's
     /// skills live: the `skills/` of `pi`'s home, the only folder its pi reads skills from, unless
     /// a test passes its own; `piSkills` stands in for an older host's outside skills.
-    /// `trash` is where an Undo moves the files a turn created; tests pass their own.
+    /// `trash` is where an Undo moves the files a turn created, and a skill update the folder it
+    /// replaces when that was edited; tests pass their own.
     /// `refreshesModelCatalog` refreshes `pi`'s pi.dev catalog overlay from `start()` and daily
     /// (`PiModelCatalog.refreshDaily`); only the app's own server, so no test reaches the network.
     public init(socketPath: String, stateURL: URL, pi: PiSetup = .app, modelCatalog: ModelCatalog? = nil,
@@ -1722,6 +1804,7 @@ public final class SessionServer: @unchecked Sendable {
                 retiresLogicalProjects: Bool = SessionServer.retiresLogicalProjectsByDefault, adopting: HostHandoff? = HostHandoff.received) {
         self.socketPath = socketPath
         self.pendingAdoption = adopting
+        self.tookOver = adopting != nil
         self.retiresLogicalProjects = retiresLogicalProjects
         self.store = StateStore(url: stateURL, readOnly: true, retiresLogicalProjects: retiresLogicalProjects)
         self.pi = pi
@@ -1732,13 +1815,16 @@ public final class SessionServer: @unchecked Sendable {
                                              globalDirectories: { [pi.home] }, pi: pi)
         let offer = HarnessOffer(pi: pi)
         self.harnessOffer = offer
+        harnesses[.claude] = ClaudeHarness(support: pi.home.deletingLastPathComponent())
         #if SHEPHERD_MANAGED_ENGINES
         if let root = pi.engine.managedRoot {
             let home = root.deletingLastPathComponent().appendingPathComponent("kestrel", isDirectory: true)
             harnesses[.kestrel] = KestrelHarness(.managed(home: home))
         }
         #endif
-        harnesses[.muse] = MuseHarness(home: pi.home.deletingLastPathComponent().appendingPathComponent("muse", isDirectory: true))
+        harnesses[.muse] = MuseHarness(home: MuseSessionFile.home(beside: pi.home))
+        harnesses[.codex] = CodexHarness(home: CodexSessionFile.home(beside: pi.home), discovery: offer.codex)
+        harnesses[.antigravity] = AntigravityHarness(home: AntigravityHarness.home(beside: pi.home), discovery: offer.antigravity)
         let catalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
         self.modelCatalog = {
             if offer.runtimes != nil, !offer.isOn(.pi) { return ModelListing(models: [], defaultModel: nil, withoutImages: []) }
@@ -1785,9 +1871,12 @@ public final class SessionServer: @unchecked Sendable {
                                       case .reader(let reader): return reader
                                       }
                                   }(),
-                                  copiedFrom: { imports.copiedSkills() })
-        self.changes = ChangesService(directory: stateURL.deletingLastPathComponent().appendingPathComponent("changes", isDirectory: true),
-                                      trash: trash, continuing: adopting != nil)
+                                  copiedFrom: { imports.copiedSkills() },
+                                  trash: trash)
+        let changes = ChangesService(directory: stateURL.deletingLastPathComponent().appendingPathComponent("changes", isDirectory: true),
+                                     trash: trash, continuing: adopting != nil)
+        if let adopting { changes.adopt(adopting.writers) }
+        self.changes = changes
         self.designs = DesignStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("designs", isDirectory: true))
         self.forge = ForgeService(pinsURL: stateURL.deletingLastPathComponent().appendingPathComponent("forge-pins.json"),
                                   runner: forgeRunner ?? ForgeService.gh)
@@ -1796,6 +1885,8 @@ public final class SessionServer: @unchecked Sendable {
         self.designSystems = DesignSystemStore(directory: stateURL.deletingLastPathComponent()
             .appendingPathComponent("design-systems", isDirectory: true))
         installChanges()
+        // A client that read the settings before the first look has a row that says nothing of codex yet.
+        offer.codexChanged = { [weak self] in self?.settingsChanged(.harnessAccounts) }
         // This Mac's app follows every app's run (Settings › Apps, the header, the output tab).
         apps.onChange = { [weak self] states in
             let processes = AppTools.processes(states)
@@ -1815,11 +1906,8 @@ public final class SessionServer: @unchecked Sendable {
             guard self.designsServed != served else { return }
             self.designsServed = served
             let readers = self.clients.values.filter { $0.isRemote && $0.authenticated && $0.knowsDesigns }
-            for client in readers {
-                if !served { client.watchedDesigns.removeAll() }
-                guard let payload = try? NDJSON.encode(RemoteReply.capabilitiesChanged(capabilities: self.offeredCapabilities(to: client))) else { continue }
-                self.enqueuePayload(payload, to: client)
-            }
+            if !served { for client in readers { client.watchedDesigns.removeAll() } }
+            self.announceCapabilities(to: readers)
             // What they are sent of the workspace changed with it: its designs and their agents.
             if !self.store.state.designs.isEmpty { self.broadcastRemoteState(self.store.state, to: readers) }
         }
@@ -1973,8 +2061,22 @@ public final class SessionServer: @unchecked Sendable {
                                    repoKeys: Array(Set(spaces.filter { FleetDispatch.folderExists($0.path) }.compactMap(\.repoKey))
                                        .union(self.fleetRepoFinder.value?.knownKeys() ?? [])).sorted(),
                                    reserved: self.fleetReserved.value,
-                                   build: self.hostBuild, modelsKey: self.pi.catalog.changeKey)
+                                   build: self.hostBuild, modelsKey: self.fleetModelsKey)
         }
+    }
+
+    /// Changes when `fleetModels` may have. Read with every sample, so no harness is asked for its models here.
+    private var fleetModelsKey: String {
+        ([pi.catalog.changeKey, String(harnessOffer.invalidations)] + enabledHarnesses.map(\.rawValue)).joined(separator: "\u{5}")
+    }
+
+    /// The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer, another
+    /// harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
+    /// Blocking, as `offeredModels` is.
+    func fleetModels() -> [String] {
+        let listing = offeredModels()
+        var seen = Set<String>()
+        return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
     }
 
     /// Tests: a token a test's client can present to this host's listener, which takes only a device's or a Mac's own, treated as a
@@ -2007,15 +2109,9 @@ public final class SessionServer: @unchecked Sendable {
                 let clock = fleetClock ?? Date.init
                 let facts = fleetLocalFacts
                 let providers = FleetCheckProviders(pi: pi, support: supportDirectory)
-                // The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer, another
-                // harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
                 let pressure = fleetPressureMaker?(queue, facts)
                     ?? FleetPressure(queue: queue, clock: clock, localFacts: facts, check: .system(providers: { await providers.answers() }),
-                                     models: { [weak self] in
-                                         guard let listing = self?.offeredModels() else { return [] }
-                                         var seen = Set<String>()
-                                         return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
-                                     })
+                                     models: { [weak self] in self?.fleetModels() ?? [] })
                 // iCloud is where a Mac that Bonjour can't reach is found; a build without the entitlement gets a store that says
                 // unavailable, so everything else works as it does without it.
                 let advertises = fleetOptions.advertises && !loopbackNetworkingForTests
@@ -2114,6 +2210,7 @@ public final class SessionServer: @unchecked Sendable {
                     },
                     worktrees: { [weak self] in self?.store.state.agents.compactMap { agent in agent.worktreePath.map { (agent.spaceID, $0) } } ?? [] })
                 service.onActive = { [weak self] in self?.fleetSpacesChanged() }
+                service.tookOver = tookOver
                 service.onListenerNeed = { [weak self] need in self?.fleetListenerNeed?(need) }
                 let begin = { [self] in
                     StartTimeline.mark("fleet.start-begin")
@@ -2175,7 +2272,13 @@ public final class SessionServer: @unchecked Sendable {
     private func addFleetContentSources(to service: FleetService) {
         let directory = supportDirectory.appendingPathComponent("fleet", isDirectory: true)
         let sync = service.syncEngine
-        sync.add(FleetMCPSource(file: { [weak self] in self?.mcpConfigFile ?? MCPConfigFile(url: ShepherdPaths.mcpConfigURL()) }) { [weak self] in self?.queue.async { self?.pushSettingsChanged(.mcp) } })
+        sync.add(FleetMCPSource(file: { [weak self] in self?.mcpConfigFile ?? MCPConfigFile(url: ShepherdPaths.mcpConfigURL()) }) { [weak self] in
+            self?.queue.async {
+                guard let self else { return }
+                self.pushSettingsChanged(.mcp)
+                if let handler = self.onMCPServersSynced { self.hopToMain { handler() } }
+            }
+        })
         sync.add(FleetHooksSource(catalog: { [weak self] in self?.hooks ?? HookCatalog(support: directory) }) { [weak self] in
             self?.queue.async {
                 guard let self else { return }
@@ -2216,6 +2319,7 @@ public final class SessionServer: @unchecked Sendable {
         service.dispatch.reservedSink = fleetReserved
         // A loop's step another Mac runs: its report and its end move the loop's cycle here.
         service.dispatch.onLoopStep = { [weak self] record in self?.loopStepDispatchChanged(record) }
+        service.dispatch.tookOver = tookOver
         service.dispatch.host = FleetDispatchHost(
             state: { [weak self] in self?.store.state ?? ShepherdState() },
             settings: { [weak self] in self?.fleetSettings },
@@ -2262,7 +2366,7 @@ public final class SessionServer: @unchecked Sendable {
                             return continuation.resume(returning: thread.session.isAlive && thread.bootstrapFailure == nil ? .starting : .refused)
                         }
                         thread.lastInputFromPerson = false
-                        thread.send(id: UUID(), text: text, delivery: delivery, images: [], alone: true) { result in
+                        thread.send(id: UUID(), text: text, delivery: delivery, images: [], alone: true, fromPerson: false) { result in
                             if case .accepted = result { continuation.resume(returning: .accepted) } else { continuation.resume(returning: .refused) }
                         }
                     } ?? continuation.resume(returning: .refused)
@@ -2282,7 +2386,8 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 return FleetThreadFacts(status: agent.status, waitingOn: agent.waitingOn, lastThreadEventAt: thread?.lastTurnEventAt,
                                         completedAt: agent.completedAt, worktree: agent.worktreePath, failure: thread?.turnFailure,
-                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem })
+                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem }, served: thread?.isServable == true,
+                                        waitingOnHelpers: self.isWaitingOnHelpers(agentID))
             },
             threadResult: { [weak self] agentID in
                 guard let thread = self?.rpcThread(forAgent: agentID) else { return nil }
@@ -2294,6 +2399,7 @@ public final class SessionServer: @unchecked Sendable {
             bindSpace: { [weak self] binding in self?.bindFleetCheckout(binding) },
             unattended: { [weak self] in self.map { Self.unattendedAgentIDs(in: $0.store.state) } ?? [] },
             moveSource: { [weak self] agentID in self?.fleetMoveSource(agentID) },
+            queuedMessages: { [weak self] agentID in self?.fleetQueuedMessages(agentID) ?? FleetQueuedMessages() },
             stopPiForMove: { [weak self] agentID in await self?.stopPiForMove(agentID) },
             tombstone: { [weak self] agentID, moved in self?.fleetTombstone(agentID, moved) ?? false },
             untombstone: { [weak self] agentID, moveID in self?.fleetUntombstone(agentID, moveID: moveID) ?? false })
@@ -2455,7 +2561,12 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Fleet went on or off: remote clients (a phone drawing or hiding its Fleet screen) are told what the host offers now.
     private func announceFleetCapabilities() {
-        for client in clients.values where client.isRemote && !client.isLocal && client.authenticated && client.fleetPeerID == nil {
+        announceCapabilities(to: clients.values.filter { $0.isRemote && !$0.isLocal && $0.authenticated && $0.fleetPeerID == nil })
+    }
+
+    /// Tells each of `readers` what the host offers it now. Server queue.
+    private func announceCapabilities(to readers: [ExtensionConnection]) {
+        for client in readers {
             guard let payload = try? NDJSON.encode(RemoteReply.capabilitiesChanged(capabilities: offeredCapabilities(to: client))) else { continue }
             enqueuePayload(payload, to: client)
         }
@@ -2489,11 +2600,7 @@ public final class SessionServer: @unchecked Sendable {
                                  clientName: client.clientName, readsMoves: client.clientCapabilities.contains(RemoteProtocol.fleetMoveViewCapability))
         let connection = ChangesUnchecked(value: client)
         fleet.serve(request, from: caller) { [weak self] reply in
-            self?.queue.async {
-                let client = connection.value
-                guard let self, self.clients[client.fd] === client else { return }
-                self.send(reply, to: client)
-            }
+            self?.queue.async { self?.send(reply, to: connection.value) }
         }
     }
 
@@ -2524,7 +2631,30 @@ public final class SessionServer: @unchecked Sendable {
     /// The harness threads started from now on run on, from the app's settings. A thread keeps the engine it started on,
     /// so switching changes none that exist.
     public func setHarnesses(_ switched: [String: Bool]) {
-        if harnessOffer.set(switched) { settingsChanged(.harnessAccounts) }
+        if harnessOffer.set(switched) {
+            settingsChanged(.harnessAccounts)
+            refreshCodex()
+            refreshAntigravity()
+        }
+    }
+
+    /// Looks at the installed codex again, off every queue a client waits on. What a look finds changed is told by
+    /// `HarnessOffer.codexChanged`.
+    public func refreshCodex() {
+        guard let harness = harnesses[.codex] as? CodexHarness else { return }
+        let discovery = harness.discovery
+        DispatchQueue.global(qos: .utility).async { discovery.refresh() }
+    }
+
+    /// Looks at the installed agy again, off every queue a client waits on, and says so when what it finds has changed.
+    public func refreshAntigravity() {
+        guard let harness = harnesses[.antigravity] as? AntigravityHarness else { return }
+        let discovery = harness.discovery
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard discovery.look() else { return }
+            self?.invalidateHarnessModels(.antigravity)
+            self?.settingsChanged(.harnessAccounts)
+        }
     }
 
     public func setThreadGroupsEnabled(_ enabled: Bool) {
@@ -2536,10 +2666,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func announceExperimentCapabilities() {
-        for client in clients.values where client.isRemote && client.authenticated && client.knowsDesigns {
-            guard let payload = try? NDJSON.encode(RemoteReply.capabilitiesChanged(capabilities: offeredCapabilities(to: client))) else { continue }
-            enqueuePayload(payload, to: client)
-        }
+        announceCapabilities(to: clients.values.filter { $0.isRemote && $0.authenticated && $0.knowsDesigns })
     }
 
     /// Settings ▸ Agents ▸ Compact at changed: running Kestrel threads compact at the new share from their next run, as
@@ -2558,6 +2685,12 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// What the host keeps of a Kestrel thread between its launches (`KestrelFeatures`).
+    var kestrelStateDirectory: URL {
+        (harnesses[.kestrel] as? KestrelHarness)?.engine.home
+            ?? ShepherdPaths.supportDirectory().appendingPathComponent("kestrel", isDirectory: true)
+    }
+
     /// Merges a thread's listing into the catalog (server queue).
     func mergeSlashCommands(_ listed: [NativeCommand]) {
         let next: [NativeCommand]? = slashCatalogLock.withLock {
@@ -2573,6 +2706,17 @@ public final class SessionServer: @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in self?.onSlashCommandCatalogChanged?(next) }
     }
 
+    /// Settings ▸ Models ▸ Suggested prompts, and Short text's model that writes them. Off, a suggestion that shows goes.
+    public func setPromptSuggestions(_ on: Bool, model: String) {
+        queue.async {
+            self.promptSuggestions = (on, model)
+            for session in self.sessions.values {
+                guard let thread = session.thread else { continue }
+                thread.suggests = on && thread.takesSuggestions
+            }
+        }
+    }
+
     /// The queue mode of every agent that has not chosen its own (`NativeQueueAction.setMode`).
     public func setDefaultQueueMode(_ mode: NativeQueueMode) {
         queue.async {
@@ -2584,14 +2728,6 @@ public final class SessionServer: @unchecked Sendable {
     /// Settings ▸ Pi ▸ Agent-to-agent messages, enforced without approval dialogs.
     public func setAgentMessagePolicy(_ policy: AgentMessagePolicy) {
         queue.async { self.agentMessagePolicy = policy }
-    }
-
-    /// Retained for existing consumers; no approval timers run.
-    public func setAgentApprovalTimeout(_ seconds: TimeInterval) {}
-
-    /// No agent call waits for approval, so a stale dialog answer never performs a call.
-    public func resolveAgentApproval(_ token: String, _ decision: AgentApprovalDecision) async -> Bool {
-        false
     }
 
     /// The last committed state, from any thread and without waiting for the server queue: a
@@ -2628,14 +2764,17 @@ public final class SessionServer: @unchecked Sendable {
             if !repair { try finishStart(recovered: recovered) }
             queue.sync {
                 isStarted = true
-                if retiresLogicalProjects && !repair && !recovered {
-                    orchestratorRuntime = OrchestratorRuntime(server: self)
-                }
+                if !repair && !recovered { startIconScan() }
                 pushNotifications.load()
+                if !repair { changes.startSweepingIndexes() }
                 acceptOnQueue()
                 if !repair && !recovered { recoverCommittedProjectPublications() }
             }
             if !repair && refreshesModelCatalog { pi.catalog.refreshDaily() }
+            // Read ahead: the first read waits on a login shell, and a turn's first prompt waits on its snapshot.
+            DispatchQueue.global(qos: .utility).async { _ = LoginShell.path }
+            refreshCodex()
+            refreshAntigravity()
         } catch {
             queue.sync {
                 stopOnQueue()
@@ -2671,18 +2810,13 @@ public final class SessionServer: @unchecked Sendable {
     public func stop(awaitingRemoteListener: Bool = true) {
         apps.stopAll()
         Task { await projects.stopMCP() }
+        Task { @MainActor in orchestratorDesk = nil }
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
-        let (owned, sweeps) = queue.sync {
+        let owned = queue.sync {
             let owned = isStarted && store.recoveryError == nil && !store.didRecover
-            let sweeps = orchestratorRuntime?.runner.sweeps
             stopOnQueue()
-            return (owned, sweeps)
-        }
-        // SessionHost exits immediately after stop returns. Wait here, off the server
-        // queue, for all private child sweeps in parallel before releasing ownership.
-        if sweeps?.wait(timeout: .now() + .seconds(5)) == .timedOut {
-            ShepherdLog.warning("Host stopped without confirming every Orchestrator subprocess exited.")
+            return owned
         }
         // Keep ownership until cleanup is over; a rejected instance cleans up nothing.
         if owned { designs.removeLeftovers() }
@@ -2993,12 +3127,13 @@ public final class SessionServer: @unchecked Sendable {
         }
         guard !store.didRecover else { return }
         // Runs still open died with the previous launch, their agents with them.
-        // Retired Project agents are not in the active state, but their run, recovery and change history is theirs to keep.
-        let retired = retiredAgentIDs
-        runLog.closeOpenRuns(keeping: Set(store.state.agents.filter { $0.automationOrigin != nil }.map(\.id)).union(retired))
-        do { try agentRecovery.prune(keeping: Set(store.state.agents.map(\.id)).union(retired)) }
+        // Retired Project agents and those a recovery set aside are not in the active state, but their run, recovery and
+        // change history is theirs to keep.
+        let inactive = retiredAgentIDs.union(store.setAsideAgentIDs())
+        runLog.closeOpenRuns(keeping: Set(store.state.agents.filter { $0.automationOrigin != nil }.map(\.id)).union(inactive))
+        do { try agentRecovery.prune(keeping: Set(store.state.agents.map(\.id)).union(inactive)) }
         catch { ShepherdLog.warning("Could not prune agent recovery checkpoints") }
-        changes.pruneTurns(keeping: Set(store.state.agents.map(\.id)).union(retired))
+        changes.pruneTurns(keeping: Set(store.state.agents.map(\.id)).union(inactive))
     }
 
     private func acceptOnQueue() {
@@ -3078,8 +3213,20 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func stopOnQueue() {
+        iconScan?.cancel()
+        iconScan = nil
+        sidebarIcons = nil
         // Statuses and completions are kept live only (`updateLive`): write them for the next host.
-        if isStarted { try? store.update { _ in } }
+        // A deleted message's design references wait out Undo on its thread: no later host would take their grants back.
+        if isStarted {
+            var deleted: Set<UUID> = []
+            for case .rpc(_, let thread) in sessions.values { deleted.formUnion(thread.deleted.flatMap(\.item.designPayloads)) }
+            try? store.update { state in
+                for index in state.agents.indices {
+                    state.agents[index].designGrants.removeAll { $0.payload.map(deleted.contains) == true }
+                }
+            }
+        }
         // A stopped host holds no links and watches no files: its fleet ends with it.
         fleet?.stop()
         fleet = nil
@@ -3119,11 +3266,18 @@ public final class SessionServer: @unchecked Sendable {
         // the quit path blocks the main thread, so it must never pay 2 s per slow child.
         for session in sessions.values where session.isAlive {
             session.signalProcessGroup(SIGHUP)
-            session.signalProcessGroup(SIGKILL)
+            if session.pty == nil { session.signalProcessGroup(SIGKILL) }
         }
+        // One short wait shared by every terminal, so shells can save their history first.
+        let terminals = sessions.values.compactMap(\.pty).filter(\.isAlive)
+        let grace = DispatchTime.now() + .milliseconds(300)
+        while DispatchTime.now() < grace, !terminals.allSatisfy(\.childHasExited) {
+            // A child cannot finish exiting while its terminal's last output is unread.
+            for terminal in terminals { terminal.discardPendingOutput() }
+            usleep(5_000)
+        }
+        for terminal in terminals { terminal.signalProcessGroup(SIGKILL) }
         let reapDeadline = DispatchTime.now() + .seconds(2)
-        orchestratorRuntime?.shutdown(reapDeadline: reapDeadline)
-        orchestratorRuntime = nil
         for session in sessions.values {
             session.shutdown(reapDeadline: reapDeadline)
         }
@@ -3158,6 +3312,8 @@ public final class SessionServer: @unchecked Sendable {
         originStore.flush()
         runLog.flush()
         loopStore.flush()
+        changes.turnStore.writeThrough()
+        changes.stopSweepingIndexes()
     }
 
     private func releaseOwnershipOnQueue() {
@@ -3303,6 +3459,7 @@ public final class SessionServer: @unchecked Sendable {
         olderClient: Bool = false,
         startupDialogs: Bool = true,
         previews: Bool = false,
+        previewLevel: Bool = true,
         stalls: Bool = false,
         readsGoalReady: Bool = true,
         transportAuthorization: @escaping () -> Bool = { true },
@@ -3366,12 +3523,13 @@ public final class SessionServer: @unchecked Sendable {
                     if previews {
                         // A viewer that reads session files gets the conversation under the problem, so a
                         // fresh store does not draw an empty thread.
-                        servePreviewSnapshot(agent: agent, cwd: leaf.cwd, startProblem: problem, completion: completion)
+                        servePreviewSnapshot(agent: agent, cwd: leaf.cwd, startProblem: problem, findsLevel: previewLevel,
+                                               completion: completion)
                     } else {
                         completion(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
                     }
                 } else {
-                    unavailable(problem.kind == .stopped ? "The agent stopped. Retry to start it again." : "pi stopped before it started.")
+                    unavailable(problem.kind == .stopped ? "The agent stopped. Retry to start it again." : "The agent stopped before it started.")
                 }
             } else {
                 completion(.failure(code: NativeThreadCode.starting, message: "The agent is starting."))
@@ -3384,7 +3542,7 @@ public final class SessionServer: @unchecked Sendable {
             } else if previews, case .snapshot = request {
                 // A client reading many threads at once (a Home screen) must not start a pi per
                 // idle agent: it gets what the session file holds, and starts pi by acting.
-                servePreviewSnapshot(agent: agent, cwd: leaf.cwd, completion: completion)
+                servePreviewSnapshot(agent: agent, cwd: leaf.cwd, findsLevel: previewLevel, completion: completion)
             } else {
                 // Project admission owns coordinator launches. A snapshot during Resume must not
                 // race that launch with an ordinary pane start and pause the Project on binding failure.
@@ -3396,6 +3554,11 @@ public final class SessionServer: @unchecked Sendable {
                 if agent.coordinatorFor == nil, store.state.isOrdinaryThread(agent), transportAuthorization(),
                    case .send(_, _, let operationID, _, _, _, _, _, _) = request,
                    let item = RPCThreadState.heldItem(for: request, alone: olderClient) {
+                    // Nothing would carry it: the move starts no pi here, and the other Mac never hears what waits in memory.
+                    guard agent.movedTo == nil, fleet?.dispatch.isMoving(agentID) != true else {
+                        completion(.failure(code: "thread_moving", message: "This thread is moving to another Mac."))
+                        return
+                    }
                     if !waitingForPi[agentID, default: []].contains(where: { $0.entry.id == operationID }) {
                         waitingForPi[agentID, default: []].append(item)
                     }
@@ -3424,6 +3587,8 @@ public final class SessionServer: @unchecked Sendable {
         // The user's send hands a browser they took over back once the thread accepts it (a stale
         // or refused send changes nothing).
         let isSend: Bool = { if case .send = request { return true } else { return false } }()
+        // Resume starts a run with no send, so it arms that run's push as a send does.
+        let resumesGoal: Bool = { if case .goal(_, _, _, .resume, _, _, _) = request { return true } else { return false } }()
         refreshExecutionSpaceAuthority(before: store.state.spaces)
         let spaceAuthority = executionSpaceAuthority[agent.spaceID]
         // Standalone storage is not a Project execution destination. Bind its recovery to the
@@ -3471,7 +3636,7 @@ public final class SessionServer: @unchecked Sendable {
         if case .snapshot = request { logRunDisagreement(agentID: agentID, status: agent.status, thread: thread) }
         // Arm before dispatch: pi can exit before acknowledging a prompt.
         let previousPush = (thread.pushRunArmed, thread.pushAwaitingStart)
-        if isSend {
+        if isSend || resumesGoal {
             thread.pushRunArmed = true
             thread.pushAwaitingStart = !thread.running
         }
@@ -3492,7 +3657,7 @@ public final class SessionServer: @unchecked Sendable {
                               && self.executionSpaceAuthority[agent.spaceID] == spaceAuthority
                               && self.store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: paneID)?.cwd == leaf.cwd
                       }) { [weak self] result in
-            if isSend, case .failure = result, self?.sessions[sessionID]?.isAlive == true {
+            if isSend || resumesGoal, case .failure = result, self?.sessions[sessionID]?.isAlive == true {
                 thread.pushRunArmed = previousPush.0
                 thread.pushAwaitingStart = previousPush.1
             }
@@ -3533,7 +3698,8 @@ public final class SessionServer: @unchecked Sendable {
         let root = pi.sessionsRoot
         let harness = agent.engine.flatMap { harnesses[$0] }
         DispatchQueue.global(qos: .userInitiated).async {
-            let cwd = AgentLaunch.resolvedCwd(leaf.cwd)
+            // The recorded folder, gone or not: the conversation is kept under its name.
+            let cwd = (leaf.cwd as NSString).expandingTildeInPath
             let result = if let harness {
                 KestrelSessionFile.transcriptSnapshot(transcript: harness.transcript(sessionID: sessionID, cwd: cwd),
                                                       sessionID: sessionID, beforeEntryID: beforeEntryID)
@@ -3561,7 +3727,8 @@ public final class SessionServer: @unchecked Sendable {
     /// (`PiSessionPreview`), read off the queue; an agent with no file yet gets an empty thread.
     /// Marked `preview` with no actions: nothing a client can do with it reaches pi (`RemoteProtocol.nativeThreadPreviewCapability`).
     /// `startProblem`: why pi is not running, for an agent whose pi stopped (`keptStarts`); the client shows it under the history.
-    private func servePreviewSnapshot(agent: Agent, cwd: String, startProblem: NativeStartProblem? = nil,
+    /// `findsLevel`: false for a reader that draws no thinking level (`PiSessionPreview.snapshot`).
+    private func servePreviewSnapshot(agent: Agent, cwd: String, startProblem: NativeStartProblem? = nil, findsLevel: Bool = true,
                                       completion: @escaping (NativeOutcome) -> Void) {
         let sessionID = agent.effectivePiSessionID
         let root = pi.sessionsRoot
@@ -3575,7 +3742,7 @@ public final class SessionServer: @unchecked Sendable {
                                            sessionID: sessionID, model: model, thinking: thinking, originStore: origins)
             } else {
                 PiSessionPreview.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                    .flatMap { PiSessionPreview.snapshot(file: $0, sessionID: sessionID, originStore: origins) }
+                    .flatMap { PiSessionPreview.snapshot(file: $0, sessionID: sessionID, originStore: origins, findsLevel: findsLevel) }
             }
             var snapshot = saved ?? PiSessionPreview.empty(sessionID: sessionID, model: model, thinking: thinking)
             snapshot.preview = true
@@ -3900,6 +4067,8 @@ public final class SessionServer: @unchecked Sendable {
         for client in Array(clients.values) where client.isRemote && !client.isLocal {
             disconnect(client, reason: "remote listener stopped")
         }
+        // A suspended source never runs its cancel handler, which closes the listener.
+        resumeRemoteAccept()
         remoteAcceptSource?.cancel()
         remoteAcceptSource = nil
         if let closed = remoteListenerClosed { remoteListenerClosing = closed }
@@ -3993,18 +4162,10 @@ public final class SessionServer: @unchecked Sendable {
                 close(fd)
                 continue
             }
-            _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
-            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-            var one: Int32 = 1
-            _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            Self.configureAccepted(fd)
             let client = ExtensionConnection(fd: fd, isRemote: true)
             client.isLocal = true
-            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            source.setEventHandler { [weak self] in self?.handleReadable(fd: fd) }
-            source.setCancelHandler { close(fd) }
-            client.readSource = source
-            clients[fd] = client
-            source.activate()
+            startReading(client)
             ShepherdLog.info("local client connected (fd \(fd))")
         }
     }
@@ -4015,25 +4176,48 @@ public final class SessionServer: @unchecked Sendable {
             if fd < 0 {
                 if errno == EAGAIN || errno == EWOULDBLOCK { return }
                 if errno == EINTR { continue }
-                ShepherdLog.error("remote accept failed: errno \(errno)")
+                remoteAcceptFailed(errno)
                 return
             }
-            let flags = fcntl(fd, F_GETFL, 0)
-            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-            var one: Int32 = 1
-            _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            let waiting = clients.values.count { $0.isRemote && !$0.isLocal && !$0.authenticated }
+            guard waiting < unauthenticatedRemoteLimit else {
+                // Said once until there is room again, so a flood cannot rotate the log.
+                if !loggedUnauthenticatedLimit {
+                    loggedUnauthenticatedLimit = true
+                    ShepherdLog.warning("remote clients refused: \(waiting) are already waiting to say hello")
+                }
+                close(fd)
+                continue
+            }
+            loggedUnauthenticatedLimit = false
+            Self.configureAccepted(fd)
 
             let client = ExtensionConnection(fd: fd, isRemote: true)
             client.peerHost = FleetAddresses.peerHost(of: fd)
-            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            source.setEventHandler { [weak self] in self?.handleReadable(fd: fd) }
-            source.setCancelHandler { close(fd) }
-            client.readSource = source
-            clients[fd] = client
-            source.activate()
+            startReading(client)
             ShepherdLog.info("remote client connected (fd \(fd))")
+            // By identity: the descriptor's number is reused once this connection closes.
+            queue.asyncAfter(deadline: .now() + remoteHelloDeadline) { [weak self, weak client] in
+                guard let self, let client, !client.authenticated else { return }
+                self.disconnect(client, reason: "no hello in time")
+            }
         }
+    }
+
+    /// Server queue. Out of descriptors, the waiting connection stays in the backlog and the listener stays readable, so
+    /// the accept source would fire again at once: it is suspended for `remoteAcceptBackoff`.
+    func remoteAcceptFailed(_ code: Int32) {
+        ShepherdLog.error("remote accept failed: errno \(code)")
+        guard code == EMFILE || code == ENFILE, !remoteAcceptPaused, let source = remoteAcceptSource else { return }
+        remoteAcceptPaused = true
+        source.suspend()
+        queue.asyncAfter(deadline: .now() + remoteAcceptBackoff) { [weak self] in self?.resumeRemoteAccept() }
+    }
+
+    private func resumeRemoteAccept() {
+        guard remoteAcceptPaused else { return }
+        remoteAcceptPaused = false
+        remoteAcceptSource?.resume()
     }
 
     /// What `authorize` decides for one frame of a remote client.
@@ -4142,8 +4326,10 @@ public final class SessionServer: @unchecked Sendable {
         // that isn't either is an old client's shared token, or a revoked device's.
         let peer = client.isLocal ? nil : fleet?.authenticate(token: token)
         let device = client.isLocal || peer != nil ? nil : fleet?.authenticateDevice(token: token)
+        // The client chose the name, and one long line rotates the host log.
+        let loggedName = FleetService.cleaned(clientName)
         guard client.isLocal || peer != nil || device != nil else {
-            ShepherdLog.warning("remote client '\(clientName)' rejected: no token of its own (fd \(client.fd))")
+            ShepherdLog.warning("remote client '\(loggedName)' rejected: no token of its own (fd \(client.fd))")
             sendFinal(.error(id: id, code: RemoteProtocol.sharedTokenRetiredCode, message: RemoteProtocol.sharedTokenRetiredMessage), to: client)
             return
         }
@@ -4152,7 +4338,7 @@ public final class SessionServer: @unchecked Sendable {
         client.fleetPeerID = peer
         client.fleetDeviceID = device
         client.clientName = clientName
-        if let peer { fleet?.peerAuthenticated(peer, from: client.peerHost) }
+        if let peer { fleet?.peerAuthenticated(peer, from: client.peerHost, name: clientName) }
         if let device {
             projectMCPDisconnects.removeValue(forKey: device)?.cancel()
             fleet?.deviceAuthenticated(device, connection: client.fd)
@@ -4169,11 +4355,12 @@ public final class SessionServer: @unchecked Sendable {
         ), to: client)
         sendStartProblems(to: client)
         sendAppProcesses(to: client)
+        sendAllChildren(to: client)
         if let links = pullRequestLinksPush, client.isLocal, client.clientCapabilities.contains(RemoteProtocol.localThreadsCapability) {
             send(links, to: client)
         }
         if let peer { fleet?.peerConnected(peer, connection: client.fd, capabilities: client.clientCapabilities) }
-        ShepherdLog.info("remote client '\(clientName)' authenticated (fd \(client.fd))")
+        ShepherdLog.info("remote client '\(loggedName)' authenticated (fd \(client.fd))")
     }
 
     // MARK: - Routed requests (server queue)
@@ -4326,7 +4513,7 @@ public final class SessionServer: @unchecked Sendable {
                 && live?.generation == session?.generation
             let request = NativeThreadRequest.snapshot(afterRevision: matchesLive ? revision : nil)
             dispatchNativeThread(agentID: agentID, request: request, requestBytes: line.count,
-                                 olderClient: false, startupDialogs: true, previews: true) { [weak self, weak client] outcome in
+                                 olderClient: false, startupDialogs: true, previews: true, previewLevel: false) { [weak self, weak client] outcome in
                 guard let self, let client else { return }
                 client.digestReads -= 1
                 guard self.clients[client.fd] === client else { return }
@@ -4349,6 +4536,9 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
         case .nativeThread(let id, let agentID, let request):
+            if case .send = request, store.state.agents.first(where: { $0.id == agentID })?.orchestrator?.stopped == true {
+                Task { @MainActor in self.orchestratorDesk?.personWrote(to: agentID) }
+            }
             if store.state.isProjectCoordinator(agentID), !client.clientCapabilities.contains(RemoteProtocol.logicalProjectRuntimeCapability) {
                 send(.error(id: id, code: "project_scope", message: "Use a Project-capable client."), to: client); return
             }
@@ -4714,7 +4904,7 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .logicalProjects(let id, let request):
             guard !request.requiresProjectAutomations || offeredCapabilities.contains(RemoteProtocol.logicalProjectAutomationsCapability) else {
-                send(.error(id: id, code: "unsupported", message: "Project automations are unavailable on this host."), to: client)
+                send(.error(id: id, code: "unsupported", message: "Project loops are unavailable on this host."), to: client)
                 return
             }
             guard !request.requiresProjectArchive || offeredCapabilities.contains(RemoteProtocol.logicalProjectArchiveCapability) else {
@@ -4735,29 +4925,35 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
         case .orchestrators(let id, let request):
-            // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`); the owner answers on this queue, now or later.
-            if case .schedule = request, !offeredCapabilities(to: client).contains(RemoteProtocol.orchestratorSchedulerCapability) {
-                send(.error(id: id, code: "update_required", message: "This host doesn't offer scheduling."), to: client)
-                return
-            }
-            orchestratorRequest(request) { result in
-                // Already on the server queue. Register in this same turn so a delta behind
-                // the snapshot on the owner queue cannot overtake the registration.
-                guard self.clients[client.fd] === client else { return }
-                switch result {
-                case .success(var value):
-                    if client.clientCapabilities.contains(RemoteProtocol.orchestratorThreadsCapability) {
-                        switch request {
-                        case .read(let lead):
-                            if client.watchedLead != lead { client.watchedAssignment = nil }
-                            client.watchedLead = lead
-                        case .history(let lead, let assignment, nil) where client.watchedLead == lead:
-                            client.watchedAssignment = assignment
-                        default: break
-                        }
-                    } else { value.stream = nil }
-                    self.send(.orchestrators(id: id, result: value), to: client)
-                case .failure(let error): self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
+            // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`).
+            switch request {
+            case .start(let start):
+                guard NativeImage.fitOneSend(start.images) else {
+                    send(.error(id: id, code: "invalid", message: "A new thread takes up to \(NativeImage.maxPerSend) images of \(NativeImage.maxBytes / 1024 / 1024) MiB each."), to: client)
+                    return
+                }
+                if let chosen = start.agentID, store.state.agents.contains(where: { $0.id == chosen }) {
+                    send(.error(id: id, code: "invalid", message: "A thread with that id already exists."), to: client)
+                    return
+                }
+                var made = RemoteCreateAgentRequest(spaceID: start.spaceID, cwd: nil, model: start.model, thinking: start.thinking,
+                                                    initialPrompt: start.prompt, initialImages: start.images)
+                made.agentID = start.agentID
+                made.orchestrator = true
+                remoteCreateAgent(id: id, request: made, client: client)
+            case .stop(let agentID), .resume(let agentID):
+                let stopping = if case .stop = request { true } else { false }
+                let connection = ChangesUnchecked(value: client)
+                Task { @MainActor in
+                    let reply: RemoteReply
+                    do {
+                        if stopping { try await self.stopOrchestrator(agentID) } else { try await self.resumeOrchestrator(agentID) }
+                        reply = .ok(id: id)
+                    } catch { reply = .error(id: id, code: "orchestrator_failed", message: String(describing: error)) }
+                    self.queue.async {
+                        guard self.clients[connection.value.fd] === connection.value else { return }
+                        self.send(reply, to: connection.value)
+                    }
                 }
             }
         case .projects(let id, let request):
@@ -4837,7 +5033,10 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: RemoteProtocol.workspaceRepairRequiredCode, message: "Workspace state.json on this Mac needs repair. Workspace writes are disabled."), to: client)
                 return
             }
-            let state = remoteState(store.state, for: client)
+            var state = remoteState(store.state, for: client)
+            state.sidebarIcons = sidebarIcons
+            // The first reader need not wait for the timer.
+            if sidebarIcons == nil { scanIcons() }
             send(.state(id: id, state: client.knowsLegacyThinkingOnly ? state.legacyThinkingLevels() : state), to: client)
         case .attach(let id, let sessionID, let cols, let rows, let viewportGeneration):
             remoteAttach(
@@ -4850,6 +5049,7 @@ public final class SessionServer: @unchecked Sendable {
             )
         case .detach(let sessionID):
             remoteAttachments[sessionID]?.remove(client.fd)
+            client.staleOutput.remove(sessionID)
             remoteViewports[sessionID]?.removeValue(forKey: client.fd)
             // Remaining viewers get their space back immediately.
             applyMinViewport(sessionID: sessionID)
@@ -4967,11 +5167,7 @@ public final class SessionServer: @unchecked Sendable {
                 } catch {
                     reply = .error(id: id, code: "space_action", message: String(describing: error))
                 }
-                self.queue.async {
-                    let client = connection.value
-                    guard self.clients[client.fd] === client else { return }
-                    self.send(reply, to: client)
-                }
+                self.queue.async { self.send(reply, to: connection.value) }
             }
         case .projectRequest(let id, let request):
             let connection = ChangesUnchecked(value: client)
@@ -4992,11 +5188,7 @@ public final class SessionServer: @unchecked Sendable {
                 } catch {
                     reply = .error(id: id, code: "failed", message: String(describing: error))
                 }
-                self.queue.async {
-                    let client = connection.value
-                    guard self.clients[client.fd] === client else { return }
-                    self.send(reply, to: client)
-                }
+                self.queue.async { self.send(reply, to: connection.value) }
             }
         case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let chosenID):
             let images = initialImages ?? []
@@ -5042,7 +5234,7 @@ public final class SessionServer: @unchecked Sendable {
     /// One frame of a tunnel from a remote client. A client that did not say it reads tunnel
     /// replies, or a host that has them off, refuses the open and ignores the rest.
     private func remoteTunnel(_ frame: BrowserTunnelFrame, client: ExtensionConnection) {
-        guard tunnelsServed, offeredCapabilities.contains(RemoteProtocol.browserTunnelCapability),
+        guard offeredCapabilities.contains(RemoteProtocol.browserTunnelCapability),
               client.clientCapabilities.contains(RemoteProtocol.browserTunnelCapability) else {
             if case .open(let id, _, _) = frame {
                 send(.tunnel(.close(tunnel: id, code: BrowserTunnelCode.unsupported)), to: client)
@@ -5075,7 +5267,7 @@ public final class SessionServer: @unchecked Sendable {
     /// The dev servers the agent's folder offers (`RemoteAgentQuery.devServers`), read off the
     /// server's queue.
     private func remoteDevServers(id: Int, agentID: AgentID, client: ExtensionConnection) {
-        guard tunnelsServed, offeredCapabilities.contains(RemoteProtocol.browserTunnelCapability) else {
+        guard offeredCapabilities.contains(RemoteProtocol.browserTunnelCapability) else {
             send(.error(id: id, code: "unsupported", message: "This host does not carry Browser tunnels."), to: client)
             return
         }
@@ -5089,10 +5281,7 @@ public final class SessionServer: @unchecked Sendable {
             .expandingTildeInPath
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let servers = DevServerDiscovery.find(in: URL(fileURLWithPath: folder, isDirectory: true))
-            self?.queue.async {
-                guard let self, self.clients[client.fd] === client else { return }
-                self.send(.agentResult(id: id, result: .devServers(servers)), to: client)
-            }
+            self?.queue.async { self?.send(.agentResult(id: id, result: .devServers(servers)), to: client) }
         }
     }
 
@@ -5139,10 +5328,7 @@ public final class SessionServer: @unchecked Sendable {
                 reply = .agentResult(id: id, result: .fileWrite(ThreadFileSystem.create(path, in: root, text: text)))
             default: return
             }
-            self?.queue.async {
-                guard let self, self.clients[client.fd] === client else { return }
-                self.send(reply, to: client)
-            }
+            self?.queue.async { self?.send(reply, to: client) }
         }
     }
 
@@ -5249,7 +5435,7 @@ public final class SessionServer: @unchecked Sendable {
         if case .create = request {
             guard !exists else { return fail("conflict", "automation \(automationID) already exists") }
         } else if !exists {
-            return fail("no_such_automation", "The automation no longer exists on the host.")
+            return fail("no_such_automation", "The loop no longer exists on the host.")
         }
         let reads: Bool = switch request {
         case .runs, .status, .markRead, .setRunPullRequest, .cycles, .cycle, .journal, .readings, .digest: true
@@ -5293,7 +5479,7 @@ public final class SessionServer: @unchecked Sendable {
             send(.automationResult(id: id, result: .ok), to: client)
             return
         case .status:
-            guard let automation else { return fail("no_such_automation", "The automation no longer exists on the host.") }
+            guard let automation else { return fail("no_such_automation", "The loop no longer exists on the host.") }
             return answer { .status(await triggers.status(of: automation)) }
         case .pause:
             return answer { try await triggers.pause(automationID); return .ok }
@@ -5302,7 +5488,7 @@ public final class SessionServer: @unchecked Sendable {
         case .dismissEvent(let eventID):
             return answer { try await triggers.dismiss(automationID, eventID: eventID); return .ok }
         case .runEvent(let eventID):
-            guard let automation else { return fail("no_such_automation", "The automation no longer exists on the host.") }
+            guard let automation else { return fail("no_such_automation", "The loop no longer exists on the host.") }
             return answer { try await triggers.runPending(automation, eventID: eventID); return .ok }
         case .setAllPaused(let paused):
             return answer { try await triggers.setAllPaused(paused); return .ok }
@@ -5340,7 +5526,7 @@ public final class SessionServer: @unchecked Sendable {
             }
         }
         guard let handler = onAutomationRequest else {
-            return fail("unsupported", "Host cannot manage automations without a GUI.")
+            return fail("unsupported", "Host cannot manage loops without a GUI.")
         }
         hopToMain { [weak self] in
             handler(routed) { outcome in
@@ -5725,10 +5911,12 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// A design's comments changed: the app's canvas and the remote clients watching it pull them.
-    private func designCommentsChanged(_ designID: DesignID) async {
+    func designCommentsChanged(_ designID: DesignID) async {
         let revision = try? await designs.comments(designID).revision
         await enqueueValue {
             self.designRevised(designID)
+            // The fleet's copy follows at once, as a board write's does, not at the next file event.
+            self.fleet?.syncEngine.localChanged()
             self.pushDesignChanged(designID, revision: nil, commentsRevision: revision)
         }
     }
@@ -5743,32 +5931,56 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// A remote client reading or changing this host's skills. Looking up, installing and
-    /// checking for updates fetch from git, so every request runs on the skills queue and its
-    /// answer comes back here; a change tells the GUI, whose Skills page follows.
+    /// A remote client reading or changing this host's skills, on a skills queue; its answer comes
+    /// back here, and a change tells the GUI, whose Skills page follows.
     private func remoteSkills(id: Int, request: RemoteSkillsRequest, client: ExtensionConnection) {
-        let skillsStore = self.skills
-        skillsQueue.async { [weak self] in
-            let result: Result<RemoteSkillsResult, SkillsStore.StoreError>
+        let skillsStore = self.skills, git = skillsQueue, files = skillsFilesQueue
+        let fetches = switch request {
+        case .lookUp, .install, .checkUpdates: true
+        case .fetch, .installFiles, .setOn, .setInvocation, .remove, .restore, .configure: false
+        }
+        let work: @Sendable (Set<String>?) -> Void = { [weak self] present in
+            let outcome: Result<RemoteSkillsResult, SkillsStore.StoreError>
             do {
-                result = .success(try skillsStore.perform(request))
+                outcome = .success(try skillsStore.perform(request, present: present))
             } catch let error as SkillsStore.StoreError {
-                result = .failure(error)
+                outcome = .failure(error)
             } catch {
-                result = .failure(.writeFailed(error.localizedDescription))
+                outcome = .failure(.writeFailed(error.localizedDescription))
             }
             guard let self else { return }
-            self.queue.async {
-                if request.changesSkills, case .success(.skills(let snapshot)) = result {
-                    self.pushSettingsChanged(.skills)
-                    self.fleet?.syncEngine.localChanged()
-                    if let handler = self.onSkillsChanged { self.hopToMain { handler(snapshot) } }
-                }
-                guard self.clients[client.fd] === client else { return }
-                switch result {
-                case .success(let answer): self.send(.skills(id: id, result: answer), to: client)
-                case .failure(let error): self.send(.error(id: id, code: error.code, message: error.description), to: client)
-                }
+            let answer: @Sendable () -> Void = {
+                var result = outcome
+                // Read again where the other changes are made, so an answer that waited on git never undoes, on the
+                // client's page, one answered before it.
+                if fetches, case .success(.skills) = result { result = .success(.skills(skillsStore.withPi(skillsStore.snapshot()))) }
+                self.answerSkills(result, id: id, request: request, client: client)
+            }
+            if fetches { files.async(execute: answer) } else { answer() }
+        }
+        if case .install = request {
+            // Read ahead of any later request: a removal made while this waits for git must stay one.
+            files.async {
+                let present = skillsStore.installedNames()
+                git.async { work(present) }
+            }
+        } else {
+            (fetches ? git : files).async { work(nil) }
+        }
+    }
+
+    private func answerSkills(_ result: Result<RemoteSkillsResult, SkillsStore.StoreError>, id: Int, request: RemoteSkillsRequest,
+                              client: ExtensionConnection) {
+        queue.async {
+            if request.changesSkills, case .success(.skills(let snapshot)) = result {
+                self.pushSettingsChanged(.skills)
+                self.fleet?.syncEngine.localChanged()
+                if let handler = self.onSkillsChanged { self.hopToMain { handler(snapshot) } }
+            }
+            guard self.clients[client.fd] === client else { return }
+            switch result {
+            case .success(let answer): self.send(.skills(id: id, result: answer), to: client)
+            case .failure(let error): self.send(.error(id: id, code: error.code, message: error.description), to: client)
             }
         }
     }
@@ -5812,8 +6024,8 @@ public final class SessionServer: @unchecked Sendable {
     static func validatedAutomation(_ draft: RemoteAutomationDraft) -> Result<(name: String, prompt: String, cwd: String), AutomationDraftError> {
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let prompt = draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return .failure(.init(code: "invalid_automation", message: "An automation needs a name.")) }
-        guard !prompt.isEmpty else { return .failure(.init(code: "invalid_automation", message: "An automation needs a prompt.")) }
+        guard !name.isEmpty else { return .failure(.init(code: "invalid_automation", message: "A loop needs a name.")) }
+        guard !prompt.isEmpty else { return .failure(.init(code: "invalid_automation", message: "A loop needs a prompt.")) }
         let cwd = (draft.cwd as NSString).expandingTildeInPath
         var isDirectory: ObjCBool = false
         guard cwd.hasPrefix("/"), FileManager.default.fileExists(atPath: cwd, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -5966,11 +6178,7 @@ public final class SessionServer: @unchecked Sendable {
             } catch {
                 reply = .error(id: id, code: "design_references_failed", message: String(describing: error))
             }
-            self.queue.async {
-                let client = connection.value
-                guard self.clients[client.fd] === client else { return }
-                self.send(reply, to: client)
-            }
+            self.queue.async { self.send(reply, to: connection.value) }
         }
     }
 
@@ -6086,10 +6294,7 @@ public final class SessionServer: @unchecked Sendable {
             Task {
                 do {
                     let preview = try await self.prepareDesignImport(from: URL(fileURLWithPath: path)) { [weak self] step in
-                        self?.queue.async {
-                            guard let self, self.clients[client.fd] === client else { return }
-                            self.send(.designImportProgress(step), to: client)
-                        }
+                        self?.queue.async { self?.send(.designImportProgress(step), to: client) }
                     }
                     reply(.success(.importPrepared(preview)))
                 } catch {
@@ -6113,21 +6318,6 @@ public final class SessionServer: @unchecked Sendable {
             }
         default:
             break
-        }
-    }
-
-    /// Committed state invalidates every connected viewer's list. Only the reader of a lead
-    /// or its inspected assignment needs the transient assistant text. Server queue.
-    func orchestratorsChanged(_ stream: OrchestratorStream?) {
-        guard orchestratorsAvailable,
-              let payload = try? NDJSON.encode(RemoteReply.orchestratorsChanged(stream: stream)) else { return }
-        for client in clients.values where client.isRemote && client.authenticated && client.fleetPeerID == nil
-            && client.clientCapabilities.contains(RemoteProtocol.orchestratorThreadsCapability) {
-            if let stream {
-                guard client.watchedLead == stream.lead,
-                      stream.entry.assignmentID == nil || client.watchedAssignment == stream.entry.assignmentID else { continue }
-            }
-            enqueuePayload(payload, to: client)
         }
     }
 
@@ -6186,10 +6376,14 @@ public final class SessionServer: @unchecked Sendable {
     /// envelope adds ≈100 bytes, so 256 KiB raw stays well under the 1 MiB
     /// NDJSON payload limit.
     static let remoteOutputChunkBytes = 256 * 1024
-    /// Scrollback lines a remote attach replays. The full 2,000-line styled scrollback can pass
-    /// `maxQueuedReplyBytes` once base64 and framing are added, which disconnects the client.
+    /// Scrollback lines a paired device is replayed. The full 2,000-line styled scrollback can pass
+    /// `maxQueuedReplyBytes` once base64 and framing are added, which disconnects the client. This
+    /// Mac's own app, whose queue holds it, is replayed all the host keeps.
     static let remoteReplayScrollbackLines = 500
-    static let remoteRenderPatchBytes = 700 * 1024
+    /// A paired device whose queue would pass this is sent no more of a terminal's output: once
+    /// the queue is back under `remoteOutputResumeBytes` it is replayed the screen as it then is.
+    static let remoteOutputStaleBytes = 1024 * 1024
+    static let remoteOutputResumeBytes = 256 * 1024
 
     /// Bracketed paste + optional Return — the composer's transport. One
     /// literal block regardless of newlines (raw input would submit each
@@ -6273,6 +6467,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         recordRemoteViewport(sessionID: sessionID, fd: client.fd, cols: cols, rows: rows)
         remoteAttachments[sessionID, default: []].insert(client.fd)
+        client.staleOutput.remove(sessionID)
         send(.attached(
             id: id,
             attachment: RemoteAttachment(
@@ -6282,15 +6477,32 @@ public final class SessionServer: @unchecked Sendable {
                 viewportGeneration: viewportGeneration
             )
         ), to: client)
-        let replay = session.screen.snapshot(scrollbackLimit: Self.remoteReplayScrollbackLines)
+        sendReplay(of: session, sessionID: sessionID, to: client)
+        if !session.isAlive {
+            send(.sessionExited(sessionID: sessionID, code: nil), to: client)
+        }
+    }
+
+    /// The screen as it is now, in frames that fit the wire. It starts by clearing the receiver.
+    private func sendReplay(of session: PTYSession, sessionID: SessionID, to client: ExtensionConnection) {
+        let replay = session.screen.snapshot(scrollbackLimit: client.isLocal ? nil : Self.remoteReplayScrollbackLines)
         var offset = replay.startIndex
         while offset < replay.endIndex {
             let end = replay.index(offset, offsetBy: Self.remoteOutputChunkBytes, limitedBy: replay.endIndex) ?? replay.endIndex
             send(.output(sessionID: sessionID, data: replay.subdata(in: offset..<end)), to: client)
             offset = end
         }
-        if !session.isAlive {
-            send(.sessionExited(sessionID: sessionID, code: nil), to: client)
+    }
+
+    /// Server queue, its own turn (never inside a drain): replays terminals a paired device fell
+    /// behind on, one at a time while its queue is low.
+    private func sendStaleOutput(to client: ExtensionConnection) {
+        client.staleCatchUpQueued = false
+        guard clients[client.fd] === client else { return }
+        while client.queuedReplyBytes < Self.remoteOutputResumeBytes, let sessionID = client.staleOutput.popFirst() {
+            guard remoteAttachments[sessionID]?.contains(client.fd) == true,
+                  let session = sessions[sessionID]?.pty else { continue }
+            sendReplay(of: session, sessionID: sessionID, to: client)
         }
     }
 
@@ -6314,9 +6526,16 @@ public final class SessionServer: @unchecked Sendable {
                 return
             }
             // Share immutable encoded bytes, not queue accounting or write offsets. A stalled
-            // viewer still overruns its own bounded queue without disrupting the others.
+            // paired device misses output, not its connection, without disrupting the others.
             for fd in fds {
                 guard let client = clients[fd] else { continue }
+                if !client.isLocal {
+                    if client.staleOutput.contains(sessionID) { continue }
+                    if client.queuedReplyBytes + payload.count > Self.remoteOutputStaleBytes {
+                        client.staleOutput.insert(sessionID)
+                        continue
+                    }
+                }
                 enqueuePayload(payload, to: client)
                 // This Mac's own app is the terminal's screen: like a terminal emulator, a slow one
                 // slows the program writing to it rather than losing the connection.
@@ -6360,9 +6579,19 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         guard payload.count - 1 <= maxPayloadBytes(for: client) else {
+            if case .state(let id, var state) = reply, state.sidebarIcons != nil {
+                state.sidebarIcons = nil
+                send(.state(id: id, state: state), to: client)
+                return
+            }
             if case .nativeThread(let id, _) = reply {
                 send(.nativeThread(id: id, result: .failure(code: "too_large",
                     message: "The thread exceeds the remote transport capacity. View it on the host Mac.")), to: client)
+                return
+            }
+            if case .state(let id, _) = reply {
+                send(.error(id: id, code: RemoteProtocol.stateTooLargeCode,
+                    message: "The workspace exceeds the remote transport capacity. View it on the host Mac."), to: client)
                 return
             }
             disconnect(client, reason: "reply over the \(maxPayloadBytes(for: client))-byte frame cap (\(payload.count - 1) B)")
@@ -6384,6 +6613,32 @@ public final class SessionServer: @unchecked Sendable {
     /// of the state it follows.
     private func scheduleRemoteState() {
         remoteStateOwed = true
+        queueRemoteStateFlush()
+    }
+
+    /// Server queue: only a checkout's branch or changed-file count moved, as it does after most
+    /// tools a working thread runs. A frame is the whole workspace, so paired devices get these
+    /// gathered; any other push carries them too.
+    private func scheduleCheckoutState() {
+        localCheckoutOwed = true
+        queueRemoteStateFlush()
+        pairedCheckoutOwed = true
+        guard !pairedCheckoutArmed else { return }
+        pairedCheckoutArmed = true
+        queue.asyncAfter(deadline: .now() + pairedCheckoutDelay) { [weak self] in
+            self?.pairedCheckoutArmed = false
+            self?.flushPairedCheckoutState()
+        }
+    }
+
+    /// Server queue: what `scheduleCheckoutState` still owes paired devices.
+    func flushPairedCheckoutState() {
+        guard pairedCheckoutOwed else { return }
+        pairedCheckoutOwed = false
+        broadcastRemoteState(store.state, to: stateReaders.filter { !$0.isLocal })
+    }
+
+    private func queueRemoteStateFlush() {
         guard !remoteStateFlushQueued else { return }
         remoteStateFlushQueued = true
         queue.async { [weak self] in
@@ -6395,14 +6650,25 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: pushes the workspace as it is now to whoever `scheduleRemoteState` owes it.
     private func flushRemoteState() {
-        guard remoteStateOwed else { return }
-        remoteStateOwed = false
-        broadcastRemoteState(store.state)
+        if remoteStateOwed {
+            remoteStateOwed = false
+            broadcastRemoteState(store.state)
+        } else if localCheckoutOwed {
+            localCheckoutOwed = false
+            broadcastRemoteState(store.state, to: stateReaders.filter(\.isLocal))
+        }
+    }
+
+    /// The clients that are pushed the workspace.
+    private var stateReaders: [ExtensionConnection] {
+        clients.values.filter { $0.isRemote && $0.authenticated && $0.fleetPeerID == nil }
     }
 
     /// Push a fresh state snapshot to every authenticated remote client.
     private func broadcastRemoteState(_ full: ShepherdState) {
-        broadcastRemoteState(full, to: clients.values.filter { $0.isRemote && $0.authenticated && $0.fleetPeerID == nil })
+        localCheckoutOwed = false
+        pairedCheckoutOwed = false
+        broadcastRemoteState(full, to: stateReaders)
     }
 
     /// Each client's view of `full` (`remoteState`), encoded once per view actually sent: with
@@ -6410,32 +6676,62 @@ public final class SessionServer: @unchecked Sendable {
     /// connected and an agent has a level it cannot decode.
     private func broadcastRemoteState(_ full: ShepherdState, to remotes: [ExtensionConnection]) {
         guard !remotes.isEmpty else { return }
+        let full = withFailuresBeingSaved(full)
         var payloads: [RemoteStateView: Data?] = [:]
+        let revision = sidebarIcons != nil ? iconRevision : nil
         var skipped = false
         for client in remotes {
             let designs = seesDesigns(client) && !full.designs.isEmpty
             let legacy = client.knowsLegacyThinkingOnly
             let whole = takesWholeWorkspace(client)
             let summaries = wantsProjectSummaries(client, whole: whole)
-            let view = RemoteStateView(designs: designs, legacy: legacy, whole: whole, summaries: summaries)
+            let includeIcons = revision != nil && client.sentIconRevision != revision
+            let view = RemoteStateView(designs: designs, legacy: legacy, whole: whole, summaries: summaries, includeIcons: includeIcons)
             if payloads[view] == nil {
                 encodedStateFramesLock.withLock { encodedStateFramesCount += 1 }
                 // A thread that moved to another Mac is this host's tombstone, never a thread a client sees.
                 let shown = (designs ? full : full.withoutDesigns).withoutMoved
                 var state = whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
                 if summaries { state = state.withProjectSummaries }
+                state.sidebarIconRevision = revision
+                state.sidebarIcons = includeIcons ? sidebarIcons : nil
                 payloads[view] = .some(Self.stateChangedPayload(legacy && !state.usesOnlyLegacyThinkingLevels
                     ? state.legacyThinkingLevels() : state))
             }
             // Over a paired client's frame cap, its last state stands; the local app's cap holds it.
-            if let data = payloads[view] ?? nil, data.count - 1 <= maxPayloadBytes(for: client) {
+            var payload = payloads[view] ?? nil
+            var deliveredRevision = revision
+            if revision != nil, let data = payload, data.count - 1 > maxPayloadBytes(for: client) {
+                // A decoration must not displace a workspace near this reader's frame cap.
+                var plain = remoteState(full, for: client)
+                plain.sidebarIcons = nil
+                plain.sidebarIconRevision = nil
+                payload = Self.stateChangedPayload(legacy ? plain.legacyThinkingLevels() : plain)
+                deliveredRevision = nil
+            }
+            if let data = payload, data.count - 1 <= maxPayloadBytes(for: client) {
                 dropUnsentStateFrames(for: client)
-                enqueuePayload(data, to: client, state: true)
+                // Retain the first frame carrying new pixels until written. Otherwise a
+                // coalesced successor could reference an image set the reader never saw.
+                let baseline = deliveredRevision != nil && includeIcons
+                client.sentIconRevision = deliveredRevision
+                enqueuePayload(data, to: client, state: true, retainBaseline: baseline)
             } else if !skipped {
                 skipped = true
                 ShepherdLog.error("state broadcast of \((payloads[view] ?? nil)?.count ?? 0) B exceeds a client's frame cap; skipped for it")
             }
         }
+    }
+
+    /// A turn's failure is committed only once it is on disk (`recordAgentFailure`), after the status it goes with.
+    /// A client judges the turn by the push that carries the status, so that push carries the failure too.
+    private func withFailuresBeingSaved(_ state: ShepherdState) -> ShepherdState {
+        guard !failureIntents.isEmpty else { return state }
+        var state = state
+        for index in state.agents.indices {
+            if let intent = failureIntents[state.agents[index].id] { state.agents[index].lastFailure = intent.value }
+        }
+        return state
     }
 
     /// The largest frame `client` reads: the local app's, or a remote client's.
@@ -6504,21 +6800,31 @@ public final class SessionServer: @unchecked Sendable {
                 ShepherdLog.error("accept failed: errno \(errno)")
                 return
             }
-            let flags = fcntl(fd, F_GETFL, 0)
-            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-            var one: Int32 = 1
-            _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            Self.configureAccepted(fd)
 
             let peer = Self.peerProcessID(of: fd)
             let client = ExtensionConnection(fd: fd, peerPID: peer)
-            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-            source.setEventHandler { [weak self] in self?.handleReadable(fd: fd) }
-            source.setCancelHandler { close(fd) }
-            client.readSource = source
-            clients[fd] = client
-            source.activate()
+            startReading(client)
         }
+    }
+
+    /// Sets an accepted descriptor up: non-blocking, closed on exec, no SIGPIPE.
+    private static func configureAccepted(_ fd: Int32) {
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    /// Server queue: takes `client` and reads its descriptor, closing it when the source is cancelled.
+    private func startReading(_ client: ExtensionConnection) {
+        let fd = client.fd
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setEventHandler { [weak self] in self?.handleReadable(fd: fd) }
+        source.setCancelHandler { close(fd) }
+        client.readSource = source
+        clients[fd] = client
+        source.activate()
     }
 
     /// Any thread: one end of a new connection to this server's extension socket, for the host's own tool calls on a
@@ -6542,12 +6848,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             let client = ExtensionConnection(fd: serverEnd)
             client.hostTools = (agentID, sessionID)
-            let source = DispatchSource.makeReadSource(fileDescriptor: serverEnd, queue: self.queue)
-            source.setEventHandler { [weak self] in self?.handleReadable(fd: serverEnd) }
-            source.setCancelHandler { close(serverEnd) }
-            client.readSource = source
-            self.clients[serverEnd] = client
-            source.activate()
+            self.startReading(client)
         }
         return pair[0]
     }
@@ -6669,7 +6970,6 @@ public final class SessionServer: @unchecked Sendable {
             ShepherdLog.connection("\(client.isLocal ? "local app" : "remote client") on fd \(client.fd) disconnected: \(reason) "
                 + "(\(client.queuedReplyBytes) B unwritten)")
         }
-        client.directCall?.cancel()
         hostUpdateRequests[.client(client.fd)] = nil
         let parked = parkedForUpdate.filter { $0.value.fd == client.fd }.keys
         if !parked.isEmpty {
@@ -6766,17 +7066,10 @@ public final class SessionServer: @unchecked Sendable {
         if !client.isRemote, let id = Self.answeredRequestID(line, message) { client.outstanding[id] = .now }
         // A connection speaks only for the agent whose pi opened it, whatever the message says:
         // asked before anything is read, so a refused hello can neither register nor displace.
-        // Private processes are not ordinary peers, even if they handcraft another tool's envelope.
-        if let pid = client.peerPID, let runtime = orchestratorRuntime, let agent = runtime.agent(for: pid) {
-            guard case .orchestrator(_, let sender, _) = message, sender == agent else {
-                refuse(message, on: client)
-                return
-            }
-        }
-        // These legacy extension frames have no sender field. On a host that can
-        // run private teams, only an ordinary live pi can mutate unattended work;
+        // These legacy extension frames have no sender field. On a host that has
+        // Orchestrators, only an ordinary live pi can mutate unattended work;
         // never infer authority from a reachable socket or a child's parent ID.
-        if orchestratorRuntime != nil {
+        if orchestratorsEnabled != nil {
             switch message {
             case .createAutomation, .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation:
                 let hostTools = client.hostTools.map { hostToolsBindingLive(agentID: $0.agentID, sessionID: $0.sessionID) } ?? false
@@ -6836,8 +7129,8 @@ public final class SessionServer: @unchecked Sendable {
         }
         switch message {
         case .orchestrator(let id, let agent, let request):
-            // The owner decides the caller's team and role from the live thread; the connection already speaks for `agent`.
-            orchestratorTool(request, agent: agent, client: client) { result in
+            // The connection already speaks for `agent`; the desk refuses a thread that is no Orchestrator.
+            orchestratorCall(request, from: agent) { result in
                 self.queue.async {
                     guard self.clients[client.fd] === client else { return }
                     switch result {
@@ -6976,8 +7269,8 @@ public final class SessionServer: @unchecked Sendable {
             applyAgentName(agentID: agentID, name: name, sessionID: sessionID, provisional: provisional)
         case .setAgentSession(let agentID, let piSessionID):
             applyAgentSession(agentID: agentID, piSessionID: piSessionID)
-        case .setAgentChildren(let agentID, let children):
-            applyAgentChildren(agentID: agentID, children: children)
+        case .setAgentChildren(let agentID, let children, let resultPending):
+            applyAgentChildren(agentID: agentID, children: children, resultPending: resultPending)
         case .childScope(let id, let agentID, let sessionID, let userTimestamp):
             guard client.childrenAgentID == agentID, client.projectChildScopes else {
                 reply(.error(id: id, code: "child_scope", message: "Scoped child controller is not registered for this agent."), to: client); return
@@ -7817,8 +8110,7 @@ public final class SessionServer: @unchecked Sendable {
                                     problem: (code: String, message: String)?, refusalAsResult: Bool = false) -> Bool {
         switch AgentMessageGate.verdict(
             policy: agentMessagePolicy,
-            senderIsAutomation: Self.unattendedAgentIDs(in: store.state).contains(senderID),
-            hasThreadGrant: false) {
+            senderIsAutomation: Self.unattendedAgentIDs(in: store.state).contains(senderID)) {
         case .refuse(let code, let message):
             if refusalAsResult {
                 reply(.agentResult(id: requestID, result: .init(text: message, code: code)), to: client)
@@ -7826,7 +8118,7 @@ public final class SessionServer: @unchecked Sendable {
                 reply(.error(id: requestID, code: code, message: message), to: client)
             }
             return false
-        case .perform, .ask:
+        case .perform:
             if let problem {
                 reply(.error(id: requestID, code: problem.code, message: problem.message), to: client)
                 return false
@@ -7857,7 +8149,6 @@ public final class SessionServer: @unchecked Sendable {
     private func spawnProblem(sender: AgentID, cwd: String) -> (code: String, message: String)? {
         let state = store.state
         guard state.agents.contains(where: { $0.id == sender }) else { return ("no_such_agent", "unknown agent \(sender)") }
-        if let refusal = FleetDispatch.depthProblem(for: sender, in: state) { return (refusal.code, refusal.message) }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: (cwd as NSString).expandingTildeInPath, isDirectory: &isDirectory),
               isDirectory.boolValue else { return ("no_such_directory", "\(cwd) is not a directory") }
@@ -7917,7 +8208,8 @@ public final class SessionServer: @unchecked Sendable {
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
-        thread.send(id: UUID(), text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID) { [weak self] result in
+        thread.send(id: UUID(), text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
+                    fromPerson: false) { [weak self] result in
             // Refusal stays fenced until exit; successful dispatch or queueing is now tracked.
             if case .accepted = result { self?.peerDeliveries.removeValue(forKey: id) }
         }
@@ -7946,6 +8238,42 @@ public final class SessionServer: @unchecked Sendable {
             peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
             enqueuePayload(payload, to: client)
             return clients[client.fd] === client
+        }
+    }
+
+    private enum AutomationEngine { case notStarted, starting, ready, leftToRetry }
+
+    static let automationEngineLimit = Duration.seconds(30)
+
+    /// Server queue: what a thread's engine needs before an automation's message can reach it.
+    private func automationEngine(_ agentID: AgentID) -> AutomationEngine {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }), agent.runsOnPi, agent.coordinatorFor == nil,
+              let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
+              let paneID = agent.paneID, let leaf = tab.layout.leaf(withID: paneID) else { return .leftToRetry }
+        guard let sessionID = leaf.sessionID else { return .notStarted }
+        if let kept = keptStarts[sessionID], sessions[sessionID]?.isAlive != true {
+            return kept.retrying ? .starting : .leftToRetry
+        }
+        guard let session = sessions[sessionID] else {
+            return retiredRPCSessions.keys.contains(sessionID) ? .leftToRetry : .notStarted
+        }
+        guard session.isAlive else { return .leftToRetry }
+        let serves = session.thread?.isServable == true && clients.values.contains { $0.agentID == agentID }
+        return serves ? .ready : .starting
+    }
+
+    /// After a host start a thread nobody opened has no engine, so an automation that sends to it
+    /// starts one and waits for its extension. An engine that stopped or failed to start is the
+    /// person's to Retry.
+    @MainActor
+    func startThreadForAutomation(_ agentID: AgentID) async {
+        guard let demand = onNativeThreadDemand else { return }
+        var engine = await enqueueValue { self.automationEngine(agentID) }
+        if engine == .notStarted { demand(agentID) }
+        let deadline = ContinuousClock.now + Self.automationEngineLimit
+        while engine == .notStarted || engine == .starting, ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(50))
+            engine = await enqueueValue { self.automationEngine(agentID) }
         }
     }
 
@@ -8240,16 +8568,6 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// Every viewer lets go (the host stopped serving browsers to viewers).
-    private func endAllBrowserOwnerships(reason: String) {
-        for agentID in browserOwners.agents {
-            guard let ownerFD = browserOwners.owner(of: agentID) else { continue }
-            browserOwners.drop(agent: agentID)
-            failDriveRequests(ownerFD: ownerFD, agent: agentID)
-            if let owner = clients[ownerFD] { send(.browserDrive(.ended(agentID: agentID, reason: reason)), to: owner) }
-        }
-    }
-
     /// The agent opened `url` in the host's own page while no viewer owned its browser: the
     /// viewers that read it mark the thread's Browser tab, as the host does for a thread of its own
     /// (`BrowserDrivePush.opened`). A page that is not on the web, or a thread a viewer owns, says
@@ -8276,10 +8594,16 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Hand a review request to the GUI and write its reply back to the client.
     private func routeReviewRequest(_ request: ReviewRequest, requestID: Int, client: ExtensionConnection) {
+        // The folder this request replaced as the review's, to put back if the request is refused.
+        let replaced: (agentID: AgentID, target: String, previous: String?)?
         if case .start(let agentID, let cwd?, _) = request, let index = store.state.agents.firstIndex(where: { $0.id == agentID }),
            store.state.agents[index].reviewTarget != Self.reviewPath(cwd) {
+            let target = Self.reviewPath(cwd)
+            replaced = (agentID, target, store.state.agents[index].reviewTarget)
             // Persisted: a review aimed at another folder still reads after a host restart.
-            try? mutateState { $0.agents[index].reviewTarget = Self.reviewPath(cwd) }
+            try? mutateState { $0.agents[index].reviewTarget = target }
+        } else {
+            replaced = nil
         }
         guard let handler = onReviewRequest else {
             reply(.error(id: requestID, code: "unsupported", message: "no review handler"), to: client)
@@ -8287,8 +8611,17 @@ public final class SessionServer: @unchecked Sendable {
         }
         hopToMain { [weak self, weak client] in
             handler(request) { outcome in
-                guard let self, let client else { return }
-                self.queue.async { self.reply(outcome.withID(requestID), to: client) }
+                guard let self else { return }
+                let client = client
+                self.queue.async {
+                    // The open review stays on the earlier folder, so that one must still read.
+                    if case .failed = outcome, let replaced,
+                       let index = self.store.state.agents.firstIndex(where: { $0.id == replaced.agentID }),
+                       self.store.state.agents[index].reviewTarget == replaced.target {
+                        try? self.mutateState { $0.agents[index].reviewTarget = replaced.previous }
+                    }
+                    if let client { self.reply(outcome.withID(requestID), to: client) }
+                }
             }
         }
     }
@@ -8333,9 +8666,10 @@ public final class SessionServer: @unchecked Sendable {
     /// by `maxQueuedReplyBytes`. Shared by extension replies and remote
     /// replies/broadcasts.
     private func enqueuePayload(_ payload: Data, to client: ExtensionConnection, limit: Int? = nil,
-                                revocation: (() -> ExtensionReply?)? = nil, state: Bool = false) {
+                                revocation: (() -> ExtensionReply?)? = nil, state: Bool = false, retainBaseline: Bool = false) {
         guard clients[client.fd] === client else { return }
-        if client.isRemote, client.authenticated, !state, remoteStateOwed {
+        // A paired device's checkout counts can wait: they never hold a frame back.
+        if client.isRemote, client.authenticated, !state, remoteStateOwed || client.isLocal && localCheckoutOwed {
             flushRemoteState()
             guard clients[client.fd] === client else { return }
         }
@@ -8344,7 +8678,7 @@ public final class SessionServer: @unchecked Sendable {
             disconnect(client, reason: "reply queue overflow (\(client.queuedReplyBytes) B queued, \(payload.count) B more, limit \(limit) B)")
             return
         }
-        client.pendingReplies.append(.init(payload: payload, revocation: revocation, state: state))
+        client.pendingReplies.append(.init(payload: payload, revocation: revocation, state: state && !retainBaseline))
         client.queuedReplyBytes += payload.count
         drainReplies(for: client)
     }
@@ -8428,6 +8762,14 @@ public final class SessionServer: @unchecked Sendable {
                 if !client.heldOutput.isEmpty, client.queuedReplyBytes < Self.localOutputHighWaterMark / 4 {
                     releaseHeldOutput(of: client)
                 }
+                if !client.staleOutput.isEmpty, !client.staleCatchUpQueued,
+                   client.queuedReplyBytes < Self.remoteOutputResumeBytes {
+                    client.staleCatchUpQueued = true
+                    queue.async { [weak self, weak client] in
+                        guard let self, let client else { return }
+                        self.sendStaleOutput(to: client)
+                    }
+                }
                 if client.pendingReplyOffset == payload.count {
                     client.pendingReplies.removeFirst()
                     client.pendingReplyOffset = 0
@@ -8479,6 +8821,8 @@ public final class SessionServer: @unchecked Sendable {
 
     private func applyAgentStatus(agentID: AgentID, status: AgentStatus) {
         let thread = rpcThread(forAgent: agentID)
+        // A turn began after the helpers ended: its own settle is judged from here.
+        if status == .working, thread?.hasUnfinishedSubagents != true { helperHolds.withLock { $0[agentID] = nil } }
         let goal = thread?.goal
         let status: AgentStatus = if goal?.state == .needsYou && status != .working {
             .blocked
@@ -8564,17 +8908,23 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: the question an agent's thread asks first changed (its title and the
     /// agent's short reason for it). Live state, like a status: broadcast at once and never
-    /// written on its own (nor ever to state.json).
-    func applyAgentQuestion(agentID: AgentID, question: String?, reason: String? = nil) {
+    /// written on its own (nor ever to state.json). `dialogID` names the question: one that replaces another in
+    /// the same words is pushed too, since an answer to the first's push is refused.
+    func applyAgentQuestion(agentID: AgentID, question: String?, reason: String? = nil, dialogID: String? = nil) {
         guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }) else { return }
         let thread = rpcThread(forAgent: agentID)
         if let question, let thread, thread.pushRunArmed, !thread.stopRequested,
-           thread.pushQuestion != question {
-            thread.pushQuestion = question
+           thread.pushQuestion != dialogID ?? question {
+            thread.pushQuestion = dialogID ?? question
             // Its options become buttons under the push (NotifPhoneRich's per-question actions).
-            let prompt = thread.dialogs.first.map(NativeQuestionPrompt.init(dialog:))
-            sendPush(agentID: agentID, kind: .needsAnswer, preview: question,
-                     detail: prompt.flatMap { $0.blocked == nil ? PushDetail.question(options: $0.options.map(\.title)) : nil })
+            let dialog = thread.dialogs.first { $0.id == dialogID }
+            let prompt = dialog.map(NativeQuestionPrompt.init(dialog:))
+            // A hook's consent has none: it is given in its thread, where the whole command shows.
+            let consent = dialog.map(NativeHookPrompt.isConsent) ?? false
+            let words = consent ? NativeHookPrompt.spoken(dialog) : question
+            sendPush(agentID: agentID, kind: .needsAnswer, preview: words,
+                     detail: prompt.flatMap { !consent && $0.blocked == nil ? PushDetail.question(options: $0.options.map(\.title)) : nil },
+                     eventID: dialogID.map { NotificationAnswer.eventID(generation: thread.generation, dialog: $0) })
         } else if question == nil {
             thread?.pushQuestion = nil
         }
@@ -8596,13 +8946,21 @@ public final class SessionServer: @unchecked Sendable {
     /// ran, so their end is a completion of its own (`Agent.completedAt`), unseen on every device.
     /// Server queue. A parent's child rows, from pi's children extension or the host's own runtime (`HostChildren`): full
     /// replacement. Rows feed both the thread snapshot (cards) and the sidebar (onAgentChildren).
-    func applyAgentChildren(agentID: AgentID, children: [ChildRun]) {
+    func applyAgentChildren(agentID: AgentID, children: [ChildRun], resultPending: Bool = false) {
         let active = { (rows: [ChildRun]) in rows.contains { !$0.isTerminal && $0.paused != true } }
         let before = rpcThread(forAgent: agentID)?.subagents ?? []
         let wasActive = active(before)
         // Ahead of the rows: a run anyone can see is one the Changes engine has heard of.
         changes.noteChildren(agentID: agentID, runs: children)
+        rpcThread(forAgent: agentID)?.childResultPending = resultPending
         rpcThread(forAgent: agentID)?.setSubagents(children)
+        rpcThread(forAgent: agentID)?.kestrelFeatures?.hooks?.children(children)
+        let published = publishedChildren.children(of: agentID)
+        publishedChildren.apply(agentID: agentID, children: children)
+        // Publishers repeat their rows; only a change is pushed.
+        if published != children { pushChildren(agentID) }
+        syncChildSweepTimer()
+        noteHelpers(agentID)
         if wasActive, !active(children) {
             noteChildrenSettled(agentID)
             harnessChildrenSettled(agentID)
@@ -8612,6 +8970,64 @@ public final class SessionServer: @unchecked Sendable {
             self?.onAgentChildren?(agentID, children)
             if touchedFiles { self?.onAgentChildrenTouchedFiles?(agentID) }
         }
+    }
+
+    /// Server queue: a thread's rows for a `.children` query, swept first so a quiet publisher keeps only its
+    /// finished transcripts.
+    func sweptChildren(of agentID: AgentID) -> [ChildRun] {
+        sweepChildRows()
+        return publishedChildren.children(of: agentID)
+    }
+
+    /// Server queue: drops quiet publishers' live rows and pushes the threads that lost some.
+    func sweepChildRows(now: Date = Date()) {
+        let before = publishedChildren.rows
+        if publishedChildren.sweep(now: now) {
+            for (agentID, rows) in before where publishedChildren.children(of: agentID) != rows { pushChildren(agentID) }
+        }
+        syncChildSweepTimer()
+    }
+
+    private func syncChildSweepTimer() {
+        if publishedChildren.rows.isEmpty {
+            childSweepTimer?.cancel()
+            childSweepTimer = nil
+        } else if childSweepTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 15, repeating: 15)
+            timer.setEventHandler { [weak self] in self?.sweepChildRows() }
+            childSweepTimer = timer
+            timer.resume()
+        }
+    }
+
+    private func pushChildren(_ agentID: AgentID) {
+        guard store.state.agents.contains(where: { $0.id == agentID }) else { return }
+        for client in clients.values where client.authenticated { sendChildren(agentID, to: client) }
+    }
+
+    /// Server queue: every thread's rows for a client that just connected, empty for the threads without any, so what
+    /// it kept through a dropped link is replaced.
+    private func sendAllChildren(to client: ExtensionConnection) {
+        for agent in store.state.agents { sendChildren(agent.id, to: client) }
+    }
+
+    private func sendChildren(_ agentID: AgentID, to client: ExtensionConnection) {
+        // Not `offeredCapabilities`: nothing filters this one out of it, and this runs for every thread and client.
+        guard advertisedCapabilities.contains(RemoteProtocol.agentChildrenCapability),
+              client.clientCapabilities.contains(RemoteProtocol.agentChildrenCapability),
+              let payload = try? NDJSON.encode(RemoteReply.agentChildrenChanged(
+                agentID: agentID, children: publishedChildren.children(of: agentID))),
+              // Rows are never worth a client: too many to send, and it keeps what it had.
+              payload.count - 1 <= maxPayloadBytes(for: client),
+              client.isLocal || Self.childRowsFit(payload.count, behind: client.queuedReplyBytes) else { return }
+        enqueuePayload(payload, to: client)
+    }
+
+    /// Whether a remote client's queue takes `bytes` of subagent rows. Room for one whole reply stays free: the
+    /// workspace it asks for next would otherwise overflow the queue and drop it.
+    nonisolated static func childRowsFit(_ bytes: Int, behind queued: Int) -> Bool {
+        queued + bytes + NDJSON.maxPayloadBytes + 1 <= maxQueuedReplyBytes
     }
 
     private func noteChildrenSettled(_ agentID: AgentID) {
@@ -8788,7 +9204,10 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue, after a successfully persisted commit (including an off-queue staged one).
     func stateDidCommit(before: ShepherdState) {
         let state = store.state
-        if before.spaces != state.spaces { orchestratorRuntime?.cancelDirectCalls() }
+        if before.spaces != state.spaces {
+            _ = setSidebarIcons(Self.icons(sidebarIcons ?? [:], from: before.spaces, stillIn: Self.iconFolders(state.spaces)))
+            scanIcons()
+        }
         refreshExecutionSpaceAuthority(before: before.spaces)
         refreshNativeRecoveryAuthority(before: before)
         for old in before.projects {
@@ -8844,9 +9263,15 @@ public final class SessionServer: @unchecked Sendable {
         if fleet != nil, before.designs.map(FleetDesignsSource.Meta.keyed) != state.designs.map(FleetDesignsSource.Meta.keyed) {
             queue.async { [weak self] in self?.fleet?.syncEngine.localChanged() }
         }
-        // A thread's worktree is a place a checkout of a repository may be found from (`FleetRepoFinder`).
-        else if fleet != nil, Set(before.agents.compactMap(\.worktreePath)) != Set(state.agents.compactMap(\.worktreePath)) {
-            queue.async { [weak self] in self?.refreshRepoCandidates() }
+        // A thread's worktree is a place a checkout of a repository may be found from (`FleetRepoFinder`), and one the fleet
+        // indexes: the index stops watching one that no thread works in any more.
+        let oldWorktrees = Set(before.agents.compactMap(\.worktreePath)), worktrees = Set(state.agents.compactMap(\.worktreePath))
+        if fleet != nil, oldWorktrees != worktrees {
+            let gone = !oldWorktrees.isSubset(of: worktrees)
+            queue.async { [weak self] in
+                if gone { self?.fleet?.index.dropUnwanted() }
+                self?.refreshRepoCandidates()
+            }
         }
         if before.spaces != state.spaces || !oldProjects.elementsEqual(newProjects, by: { $0.0 == $1.0 && $0.1 == $1.1 }) {
             projects.remember(before)
@@ -9013,6 +9438,11 @@ public final class SessionServer: @unchecked Sendable {
             state.tabs[index].layout = state.tabs[index].layout.updatingLeaf(paneID) { $0.sessionID = sessionID }
         }, didCommit: { before in
             let previous = before.tabs.first(where: { $0.id == tabID })?.layout.leaf(withID: paneID)?.sessionID
+            // Started only to compact before its thread moves: what was sent meanwhile is for the harness it moves to.
+            if let sessionID, let agent = self.agentID(forSession: sessionID), self.harnessSwitches[agent]?.startsToCompact == true {
+                self.sessions[sessionID]?.thread?.heldForHandOff = true
+                self.sessions[sessionID]?.thread?.handOffBegan = true
+            }
             // A pi started again in place of one that stopped takes over the
             // opening prompt that one never read.
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
@@ -9276,7 +9706,9 @@ public final class SessionServer: @unchecked Sendable {
     func relocateSpaceStoppingThreads(_ spaceID: SpaceID, to path: String) async throws {
         let state = await enqueueValue { self.store.state }
         guard let old = state.spaces.first(where: { $0.id == spaceID })?.path else { throw SessionServerError.noSuchSpace(spaceID) }
-        let target = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.resolvingSymlinksInPath().path
+        let target = Self.canonicalFolder(path)
+        // The folder it already has: no thread stops for that.
+        guard target != Self.canonicalFolder(old) else { return }
         let moving = state.agents.compactMap { agent -> (session: String, from: String, to: String, live: SessionID?, kestrel: Bool)? in
             guard let pane = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID()),
                   let to = Self.relocated(pane.cwd, from: old, to: target) else { return nil }
@@ -9363,6 +9795,11 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// A folder as Locate Folder… compares it.
+    public nonisolated static func canonicalFolder(_ path: String) -> String {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
     /// `path` moved from under `old` to under `new`; nil when it is not inside `old`.
     public nonisolated static func relocated(_ path: String, from old: String, to new: String) -> String? {
         let standard = (path as NSString).standardizingPath, old = (old as NSString).standardizingPath
@@ -9420,41 +9857,12 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    public func addTab(_ tab: ShepherdCore.Tab) async throws {
-        try await mutateStateOffQueue { state in
-            guard !state.tabs.contains(where: { $0.id == tab.id }) else {
-                throw SessionServerError.conflict("tab \(tab.id) already exists")
-            }
-            guard let spaceID = tab.spaceID else {
-                throw SessionServerError.conflict("tab \(tab.id) belongs to no space")
-            }
-            guard state.spaces.contains(where: { $0.id == spaceID }) else {
-                throw SessionServerError.noSuchSpace(spaceID)
-            }
-            state.tabs.append(tab)
-        }
-    }
-
     public func updateTab(_ tab: ShepherdCore.Tab) async throws {
         try await enqueue {
             guard let index = self.store.state.tabs.firstIndex(where: { $0.id == tab.id }) else {
                 throw SessionServerError.noSuchTab(tab.id)
             }
             try self.mutateState { $0.tabs[index] = tab }
-        }
-    }
-
-    public func removeTab(_ tabID: TabID) async throws {
-        try await enqueue {
-            guard self.store.state.tabs.contains(where: { $0.id == tabID }) else {
-                throw SessionServerError.noSuchTab(tabID)
-            }
-            guard !self.store.state.agents.contains(where: { $0.tabID == tabID }) else {
-                throw SessionServerError.tabInUse(tabID)
-            }
-            try self.mutateState {
-                $0.tabs.removeAll { $0.id == tabID }
-            }
         }
     }
 
@@ -9554,7 +9962,7 @@ public final class SessionServer: @unchecked Sendable {
                 for index in indices { state.agents[index].checkout = checkout }
             }
             let committedState = self.store.state
-            self.scheduleRemoteState()
+            self.scheduleCheckoutState()
             self.hopToMain { [weak self] in self?.onStateChanged?(committedState) }
         }
     }
@@ -9653,23 +10061,6 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    public func removeAgent(_ agentID: AgentID) async throws {
-        try await enqueue {
-            guard self.store.state.agents.contains(where: { $0.id == agentID }) else {
-                throw SessionServerError.noSuchAgent(agentID)
-            }
-            try self.mutateState {
-                $0.agents.removeAll { $0.id == agentID }
-                for i in $0.automations.indices where $0.automations[i].agentID == agentID {
-                    $0.automations[i].agentID = nil
-                }
-                for i in $0.designs.indices where $0.designs[i].agentID == agentID {
-                    $0.designs[i].agentID = nil
-                }
-            }
-        }
-    }
-
     // MARK: - Automations (server queue)
 
     /// Delete the saved unscoped watcher and, once it is gone, its dedicated thread: without the
@@ -9677,7 +10068,7 @@ public final class SessionServer: @unchecked Sendable {
     /// reserved Automations space goes; any other linked thread is someone's own and stays.
     /// Recheck the link and actual pi settlement on the queue: an old event cannot delete a new run.
     /// Paused/held follow-ups still belong to this run even though they won't drain yet.
-    private func scheduleAutomationCleanup(agentID: AgentID) {
+    func scheduleAutomationCleanup(agentID: AgentID) {
         guard let thread = rpcThread(forAgent: agentID) else { return }
         let ids = store.state.automations.filter {
             $0.projectID == nil && $0.deleteAfterRun && $0.agentID == agentID
@@ -9687,7 +10078,7 @@ public final class SessionServer: @unchecked Sendable {
             guard let self, let thread, self.rpcThread(forAgent: agentID) === thread,
                   thread.actualTurnSettled, !thread.piBusy, !thread.continuesAfterSettle, thread.items.isEmpty,
                   !thread.stopRequested, thread.dialogs.isEmpty, thread.goal?.isActive != true,
-                  thread.goal?.state != .needsYou,
+                  thread.goal?.state != .needsYou, !self.isWaitingOnHelpers(agentID),
                   self.store.state.agents.first(where: { $0.id == agentID })?.status != .blocked else { return }
             var removed = false
             do {
@@ -9737,7 +10128,7 @@ public final class SessionServer: @unchecked Sendable {
         await enqueueValue { self.runLog.openThreadRun(automationID, agentID: agentID, trigger: trigger, triggerURL: triggerURL) }
     }
 
-    /// A triggered run that never started.
+    /// A triggered run, or a launch run, that never started.
     public func recordAutomationFailure(_ automationID: AutomationID, trigger: String?, triggerURL: String?, message: String) async {
         await enqueueValue {
             self.runLog.recordFailure(automationID, trigger: trigger, triggerURL: triggerURL, message: message)
@@ -9745,22 +10136,14 @@ public final class SessionServer: @unchecked Sendable {
             guard let automation = self.store.state.automations.first(where: { $0.id == automationID }),
                   let id = UUID(uuidString: automationID.rawValue) else { return }
             self.pushNotifications.send(agentID: AgentID(rawValue: id.uuidString.lowercased()), kind: .error, title: automation.name,
-                                        preview: message, group: "automation:\(automationID.rawValue)", subtitle: "Automation failed")
+                                        preview: message, group: "automation:\(automationID.rawValue)", subtitle: "Loop failed",
+                                        tracksThread: false)
         }
     }
 
     /// The user opened a run's thread: its runs lose their unread dot.
     public func markAutomationRunsRead(agentID: AgentID) async {
         await enqueueValue { self.runLog.markRead(agentID: agentID) }
-    }
-
-    public func markAutomationRunRead(_ runID: UUID) async {
-        await enqueueValue { self.runLog.markRead(runID: runID) }
-    }
-
-    /// The pull request a run's thread opened.
-    public func setAutomationRunPullRequest(agentID: AgentID, url: String) async {
-        await enqueueValue { self.runLog.setPullRequest(agentID: agentID, url: url) }
     }
 
     public func addAutomation(_ automation: Automation) async throws {
@@ -9810,10 +10193,11 @@ public final class SessionServer: @unchecked Sendable {
         let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
-        if let deleted, let home = deleted.engine == .muse ? (harnesses[.muse] as? MuseHarness)?.home
-            : (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
+        if let deleted, let home = adapterHome(of: deleted.engine) ?? (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
             let sessionID = deleted.effectivePiSessionID
             await Task.detached { KestrelSessionFile.removeLaunchFiles(sessionID: sessionID, home: home) }.value
+        } else if let deleted, deleted.engine == .claude, let claude = harnesses[.claude] as? ClaudeHarness {
+            await Task.detached { claude.removeLaunchFiles(sessionID: deleted.effectivePiSessionID) }.value
         }
         // Its side chats (`/btw`) go with it: no list holds them to reach otherwise.
         for sideChat in state.agents where sideChat.sideChatOf == agentID {
@@ -9888,6 +10272,34 @@ public final class SessionServer: @unchecked Sendable {
             }
             return (layoutSessions, self.sweepThreadProcesses(agentID, tracked: tracked, forget: true))
         }
+    }
+
+    /// Server queue: what waits in a thread's queue (`FleetDispatchHost.queuedMessages`). One whose pi isn't serving it holds what
+    /// its recovery checkpoint does.
+    private func fleetQueuedMessages(_ agentID: AgentID) -> FleetQueuedMessages {
+        let thread = rpcThread(forAgent: agentID).flatMap { $0.session.isAlive ? $0 : nil }
+        if let thread, !thread.restoringRecovery || thread.recoveryAtLaunch == nil {
+            // Held while pi starts: the first begins a turn once pi serves, and the rest queue behind it.
+            let held = thread.unreadOpeningPrompts.count
+            let starts = held > 0 && thread.bootstrapFailure == nil
+            let onItsWay = thread.awaitingSaveRetry || thread.dispatches.contains(where: { $0.expectsMessage })
+                || thread.recoveryPreparations.values.contains(where: { $0.operation != nil })
+            // A turn's start reaches the status a moment later. A run pi went quiet in didn't just begin, and holds no move.
+            let status = store.state.agents.first(where: { $0.id == agentID })?.status
+            let begun = thread.running && status != .working && status != .blocked && thread.lastEventAt.duration(to: .now) < .seconds(30)
+            return FleetQueuedMessages(
+                count: thread.items.count + (starts ? held - 1 : held),
+                waits: thread.paused || thread.items.contains(where: { $0.entry.held }) || (held > 0 && !starts),
+                starting: starts || onItsWay || begun)
+        }
+        let saved = try? agentRecovery.checkpoint(for: agentID)
+        // What no pi has taken yet, which no checkpoint need hold. A kept start's prompts may be in one too: each counts once.
+        let kept = keptStarts.filter { self.agentID(forSession: $0.key) == agentID }.flatMap(\.value.openingPrompts)
+        let unsent = waitingForPi[agentID, default: []] + kept
+        let ids = Set(((saved?.items ?? []) + (saved?.pending ?? []) + unsent).map(\.entry.id))
+        guard !ids.isEmpty else { return FleetQueuedMessages() }
+        // `waits`, not `starting`: a move starts no pi, so one that waited for these would wait forever.
+        return FleetQueuedMessages(count: ids.count, waits: thread == nil || saved?.paused == true || !unsent.isEmpty)
     }
 
     /// Server queue: a move to another Mac handed the thread over. Writes its tombstone (`Agent.movedTo`), which nothing starts again, closes
@@ -9978,15 +10390,6 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// Renames a design: its record and its canvas's `title`.
-    public func renameDesign(_ designID: DesignID, to name: String) async throws {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw SessionServerError.conflict("a design needs a name") }
-        guard state.designs.contains(where: { $0.id == designID }) else { throw SessionServerError.noSuchDesign(designID) }
-        let result = try await designs.updateIndex(designID, patch: .object(["title": .string(trimmed)]), baseRevision: nil)
-        try await enqueue { try self.commitDesignWrite(designID, result) }
-    }
-
     /// Duplicate (DesignMenu): a new design with a new id and "<name> copy" (then "copy 2", …)
     /// for a name, holding a copy of the original's boards, project files, installed systems and
     /// uploads, drawn in the same system. Its versions, comments and agent stay with the
@@ -10036,12 +10439,19 @@ public final class SessionServer: @unchecked Sendable {
     @discardableResult
     public func deleteDesign(_ designID: DesignID, undoable: Bool = true) async throws -> DesignDeletion {
         guard state.designs.contains(where: { $0.id == designID }) else { throw SessionServerError.noSuchDesign(designID) }
-        let staged = try await designs.stageDeletion(designID)
+        await enqueueValue { self.designFoldersMoving += 1 }
+        var staged = false
         let deletion: DesignDeletion
         do {
-            deletion = try await enqueue { try self.holdDeletedDesign(designID) }
+            staged = try await designs.stageDeletion(designID)
+            deletion = try await enqueue {
+                let held = try self.holdDeletedDesign(designID)
+                self.designFoldersMoving -= 1
+                return held
+            }
         } catch {
             if staged { try? await designs.unstageDeletion(designID) }
+            await enqueueValue { self.designFoldersMoving -= 1 }
             throw error
         }
         if !undoable {
@@ -10140,6 +10550,7 @@ public final class SessionServer: @unchecked Sendable {
             guard let pending = self.pendingDesignDeletions.removeValue(forKey: designID) else {
                 throw SessionServerError.conflict("That design was deleted for good; it can't be restored.")
             }
+            self.designFoldersMoving += 1
             return pending
         }
         await waitForSessionsToEnd(pending.sessions)
@@ -10158,12 +10569,14 @@ public final class SessionServer: @unchecked Sendable {
                     }
                     state.designs.insert(pending.design.value, at: min(pending.design.index, state.designs.count))
                 }
+                self.designFoldersMoving -= 1
             }
         } catch {
             // Held again, as it was, so its window still closes on time.
             _ = try? await designs.stageDeletion(designID)
             await enqueueValue {
                 self.pendingDesignDeletions[designID] = pending
+                self.designFoldersMoving -= 1
                 self.queue.asyncAfter(deadline: .now() + self.designUndoWindow) { [weak self] in
                     self?.finishDesignDeletion(designID, token: pending.token)
                 }
@@ -10881,7 +11294,7 @@ public final class SessionServer: @unchecked Sendable {
         let comment = try await designs.addComment(designID, draft: draft, baseRevision: baseRevision, at: Self.nowMilliseconds())
         await designCommentsChanged(designID)
         let undelivered = await deliverDesignComment(designID, id: comment.id, text: comment.text,
-                                                     fence: DesignCommentFence(comment).fenced())
+                                                     fence: DesignCommentFence(comment).fenced()).problem
         return DesignCommentOutcome(comment: comment, undelivered: undelivered)
     }
 
@@ -10895,7 +11308,7 @@ public final class SessionServer: @unchecked Sendable {
         await designCommentsChanged(designID)
         guard author == .user, let reply = comment.replies.last else { return DesignCommentOutcome(comment: comment) }
         let undelivered = await deliverDesignComment(designID, id: reply.id, text: reply.text,
-                                                     fence: DesignCommentFence(comment, reply: true).fenced())
+                                                     fence: DesignCommentFence(comment, reply: true).fenced()).problem
         return DesignCommentOutcome(comment: comment, undelivered: undelivered)
     }
 
@@ -10923,6 +11336,8 @@ public final class SessionServer: @unchecked Sendable {
     /// the comments' `baseRevision`. With `deliver` ("Apply both") each one settled now and still
     /// open goes to the agent as a comment does, a turn of its own; without it ("Keep as
     /// comments") they stay on the canvas. A proposal settles once, so it is never sent twice.
+    /// One that can't be delivered doesn't hold back the rest; the first reason is answered. A Stop
+    /// holds them back: nothing more is sent after it.
     public func settleDesignProposals(_ designID: DesignID, proposals: [String], deliver: Bool,
                                       baseRevision: UInt64? = nil) async throws -> DesignProposalsOutcome {
         guard state.designs.contains(where: { $0.id == designID }) else { throw SessionServerError.noSuchDesign(designID) }
@@ -10931,11 +11346,13 @@ public final class SessionServer: @unchecked Sendable {
         if !settled.settled.isEmpty { await designCommentsChanged(designID) }
         guard deliver else { return DesignProposalsOutcome(comments: settled.comments) }
         var undelivered: String?
+        var epoch: UInt64?
         for comment in settled.comments where settled.settled.contains(comment.id) && comment.isOpen {
-            if let why = await deliverDesignComment(designID, id: comment.id, text: comment.text, fence: DesignCommentFence(comment).fenced()) {
-                undelivered = why
-                break
-            }
+            let sent = await deliverDesignComment(designID, id: comment.id, text: comment.text, fence: DesignCommentFence(comment).fenced(),
+                                                  epoch: epoch)
+            undelivered = undelivered ?? sent.problem
+            if sent.cancelled { break }
+            epoch = epoch ?? sent.epoch
         }
         return DesignProposalsOutcome(comments: settled.comments, undelivered: undelivered)
     }
@@ -10950,7 +11367,7 @@ public final class SessionServer: @unchecked Sendable {
     public func sendDesignMarkup(_ designID: DesignID, markup: DesignMarkup) async throws -> String? {
         guard state.designs.contains(where: { $0.id == designID }) else { throw SessionServerError.noSuchDesign(designID) }
         let checked = try await designs.checkMarkup(designID, markup)
-        return await deliverDesignComment(designID, id: UUID(), text: checked.message, fence: DesignMarkupFence.fenced(checked))
+        return await deliverDesignComment(designID, id: UUID(), text: checked.message, fence: DesignMarkupFence.fenced(checked)).problem
     }
 
     /// The design agent's proposals from the markup (`markup_propose`), checked against the
@@ -10966,33 +11383,48 @@ public final class SessionServer: @unchecked Sendable {
         return drafts
     }
 
+    /// How handing the design's agent something went: why it couldn't, or nil; the thread's
+    /// `recoveryEpoch` as it was sent; and whether a Stop cancelled it.
+    private struct DesignDelivery {
+        var problem: String?
+        var epoch: UInt64?
+        var cancelled = false
+    }
+
     /// Hands a comment (or a reply under one, or Pencil markup) to the design's agent as its own
-    /// queued turn: the fence, then the viewer's words, going to pi alone. Why it couldn't, or nil.
-    private func deliverDesignComment(_ designID: DesignID, id: UUID, text: String, fence: String) async -> String? {
-        await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+    /// queued turn: the fence, then the viewer's words, going to pi alone. The epoch moves
+    /// on with every Stop: given an earlier send's, this one doesn't go once the agent was stopped after it.
+    private func deliverDesignComment(_ designID: DesignID, id: UUID, text: String, fence: String,
+                                      epoch: UInt64? = nil) async -> DesignDelivery {
+        await withCheckedContinuation { (continuation: CheckedContinuation<DesignDelivery, Never>) in
             queue.async {
                 let design = self.store.state.designs.first { $0.id == designID }
                 guard let agent = self.store.state.agents.first(where: { $0.id == design?.agentID })
                         ?? self.store.state.agents.first(where: { $0.designID == designID }) else {
-                    continuation.resume(returning: "The design has no agent.")
+                    continuation.resume(returning: DesignDelivery(problem: "The design has no agent."))
                     return
                 }
                 guard let tab = self.store.state.tabs.first(where: { $0.id == agent.tabID }),
                       let paneID = agent.paneID, let sessionID = tab.layout.leaf(withID: paneID)?.sessionID,
                       let session = self.sessions[sessionID], let thread = session.thread, session.isAlive else {
-                    continuation.resume(returning: "The design agent isn't running.")
+                    continuation.resume(returning: DesignDelivery(problem: "The design agent isn't running."))
                     return
                 }
                 guard thread.isServable else {
-                    continuation.resume(returning: "The design agent is starting.")
+                    continuation.resume(returning: DesignDelivery(problem: "The design agent is starting."))
+                    return
+                }
+                let current = thread.recoveryEpoch
+                guard epoch == nil || epoch == current else {
+                    continuation.resume(returning: DesignDelivery(problem: "The send was cancelled before pi started it.", cancelled: true))
                     return
                 }
                 self.noteAgentSend(agent.id)
                 thread.send(id: id, text: text, delivery: .followUp, images: [], alone: true, context: fence) { result in
-                    if case .failure(_, let message) = result {
-                        continuation.resume(returning: message)
+                    if case .failure(let code, let message) = result {
+                        continuation.resume(returning: DesignDelivery(problem: message, epoch: current, cancelled: code == "send_cancelled"))
                     } else {
-                        continuation.resume(returning: nil)
+                        continuation.resume(returning: DesignDelivery(epoch: current))
                     }
                 }
             }
@@ -11176,10 +11608,13 @@ public final class SessionServer: @unchecked Sendable {
         let target = PiSessionFolder.realPath((path as NSString).expandingTildeInPath)
         // Read-only git: the folder is a registered checkout of the space's repository, on `branch`.
         let main = try await Task.detached(priority: .userInitiated) { () throws -> Bool in
+            let notACheckout = ProjectFileError("not_a_checkout", "That folder is not a checkout of this space's repository.")
             guard let repo = try? GitWorktree.primaryCheckout(at: space.path),
-                  (try? GitWorktree.primaryCheckout(at: target)) == repo,
-                  (try? GitWorktree.containsCheckout(repo: repo, checkout: target)) == true else {
-                throw ProjectFileError("not_a_checkout", "That folder is not a checkout of this space's repository.")
+                  (try? GitWorktree.primaryCheckout(at: target)) == repo else { throw notACheckout }
+            guard (try? GitWorktree.containsCheckout(repo: repo, checkout: target)) == true else {
+                // A worktree moved outside git still names its repository, which lists its old folder.
+                guard FileManager.default.fileExists(atPath: target + "/.git") else { throw notACheckout }
+                throw ProjectFileError("worktree_moved", "Git still has this worktree at its old folder. Run `git worktree repair` in \(target), then choose it again.")
             }
             guard GitWorktree.currentBranch(repo: target) == branch else {
                 throw ProjectFileError("workspace_changed", "That checkout is no longer on \(branch). Nothing was moved.")
@@ -11221,7 +11656,7 @@ public final class SessionServer: @unchecked Sendable {
             let destination = try plan(self.store.state, agent, pane)
             guard !self.movingThreads.contains(agentID), !self.peerDeliveries.values.contains(where: { $0.agentID == agentID }),
                   agent.status != .working, agent.status != .blocked,
-                  agent.waitingOn == nil else {
+                  agent.waitingOn == nil, self.waitingForPi[agentID, default: []].isEmpty else {
                 throw ProjectFileError("thread_active", "Wait until the thread is inactive before moving it.")
             }
             if let session = pane.sessionID.flatMap({ self.sessions[$0] }), session.isAlive {
@@ -11251,7 +11686,10 @@ public final class SessionServer: @unchecked Sendable {
                 throw ProjectFileError("no_such_directory", missing)
             }
             let root = pi.sessionsRoot
-            let allowMissing = pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil
+            // A Claude Code, Codex or Antigravity thread's own files are keyed by thread, not checkout, and each start names
+            // the folder: only an earlier pi conversation moves, when there is one.
+            let allowMissing = agent.engine == .claude || agent.engine == .codex || agent.engine == .antigravity
+                || (pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil)
             // A Kestrel thread's conversation is Kestrel's to copy (`KestrelSessionFile`).
             let kestrel = agent.engine == .kestrel ? kestrelEngine : nil
             if agent.engine == .kestrel, kestrel == nil {
@@ -11296,6 +11734,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 return try ThreadSessionMove.prepare(sessionID: agent.effectivePiSessionID, from: pane.cwd, to: cwd, root: root, allowMissing: allowMissing)
             }.value
+            let folderGone = !Self.folderExists(pane.cwd)
             try await enqueue {
                 guard let index = self.store.state.agents.firstIndex(where: { $0.id == agentID }),
                       self.store.state.agents[index].spaceID == agent.spaceID,
@@ -11310,6 +11749,13 @@ public final class SessionServer: @unchecked Sendable {
                 try self.mutateState {
                     apply(&$0, index, tab)
                     $0.tabs[tab].layout = $0.tabs[tab].layout.updatingLeaf(pane.id) { $0.cwd = cwd }
+                    guard folderGone else { return }
+                    // Its terminals lost that folder too; a running shell is left where it is.
+                    for leaf in $0.tabs[tab].layout.leaves where leaf.agentID == nil && leaf.isReview != true {
+                        if let session = leaf.sessionID, self.sessions[session]?.isAlive == true { continue }
+                        guard let moved = Self.relocated(leaf.cwd, from: pane.cwd, to: cwd) else { continue }
+                        $0.tabs[tab].layout = $0.tabs[tab].layout.updatingLeaf(leaf.id) { $0.cwd = moved }
+                    }
                 }
             }
         } catch {
@@ -11442,6 +11888,12 @@ public final class SessionServer: @unchecked Sendable {
                 catch { ShepherdLog.warning("Could not read agent recovery checkpoint") }
             }
             thread.defaultQueueMode = defaultQueueMode
+            thread.takesSuggestions = Self.suggestsPrompts(environment: params.env ?? [:])
+            thread.suggests = promptSuggestions.on && thread.takesSuggestions
+            thread.onSuggest = { [weak serverWeak, weak thread] prompt, done in
+                guard let server = serverWeak, let thread else { done(nil); return }
+                server.suggestPrompt(prompt, for: thread, sessionQueue: sessionQueue, done: done)
+            }
             thread.hiddenCommands = hiddenSlashCommands
             thread.setGoalsEnabled(goalsEnabled, notifyController: false)
             thread.onCommandsListed = { [weak serverWeak] listed in serverWeak?.mergeSlashCommands(listed) }
@@ -11467,7 +11919,10 @@ public final class SessionServer: @unchecked Sendable {
             // pins it, whatever the environment says) and the project's own. Read, never written.
             let piDirectory = pi.home
             let cwd = params.cwd
+            thread.usesClaudeContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.claude.rawValue
             thread.usesMuseContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.muse.rawValue
+            thread.usesCodexContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.codex.rawValue
+            thread.usesAntigravityContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.antigravity.rawValue
             thread.compactionSettings = { model in PiConfig.compactionSettings(model: model, cwd: cwd, in: piDirectory) }
             // pi is idle and nothing continues (the run a done was held across has settled, or the
             // queue did not go after all): the agent is done even though its report was held.
@@ -11516,7 +11971,15 @@ public final class SessionServer: @unchecked Sendable {
             thread.onGoalChanged = { [weak serverWeak, weak thread] goal in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
                       let index = server.store.state.agents.firstIndex(where: { $0.id == agentID }) else { return }
-                let previous = server.store.state.agents[index].goalState
+                let agent = server.store.state.agents[index]
+                let previous = agent.goalState
+                // An inline goal has no ordinary user message to fill an empty
+                // thread's label while the two title passes run.
+                if let goal, goal.isActive, previous == nil || previous == NativeGoalState.ready.rawValue,
+                   !agent.nameIsFinal, agent.name == NewAgentConfig.provisionalName(for: nil) {
+                    server.applyAgentName(agentID: agentID, name: NewAgentConfig.provisionalName(for: goal.text),
+                                          sessionID: nil, provisional: true)
+                }
                 server.store.updateLive { $0.agents[index].goalState = goal?.state.rawValue }
                 let question = RPCThreadState.question(in: thread?.dialogs ?? [])
                 // An open dialog already published its own title and short reason.
@@ -11525,13 +11988,8 @@ public final class SessionServer: @unchecked Sendable {
                                        : thread?.running == true ? .working : .done)
                 let state = server.store.state
                 server.scheduleRemoteState()
-                server.hopToMain { [weak server] in
-                    server?.onStateChanged?(state)
-                    if previous != nil, previous != goal?.state.rawValue, let goal,
-                       goal.state == .met || goal.state == .needsYou {
-                        server?.onNotify?(agentID, goal.state == .met ? "Goal met" : "Goal needs you", goal.notificationLabel)
-                    }
-                }
+                // The goal's banners are its watcher's (`ThreadBanners`), from this state.
+                server.hopToMain { [weak server] in server?.onStateChanged?(state) }
             }
             thread.onRecoveryChanged = { [weak serverWeak, weak thread] in
                 guard let server = serverWeak, let thread, server.isStarted else { return true }
@@ -11549,7 +12007,7 @@ public final class SessionServer: @unchecked Sendable {
             thread.onRevision = { [weak serverWeak] in serverWeak?.threadRevised(sessionID: sid) }
             thread.onQuestionChanged = { [weak serverWeak] question in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
-                server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason)
+                server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason, dialogID: question?.id)
                 server.projectWorkerQuestion(agentID: agentID, title: question?.title)
                 if let thread = server.rpcThread(forAgent: agentID) { server.executionQuestion(agentID: agentID, thread: thread) }
             }
@@ -11584,9 +12042,10 @@ public final class SessionServer: @unchecked Sendable {
                     }
                 })
                 // What pi's Shepherd extensions do (questions, goals, hooks, titles), the host does for it over its RPC.
-                let stateDirectory = (params.env?["SHEPHERD_MUSE_HOME"] == nil ? nil : (harnesses[.muse] as? MuseHarness)?.home)
-                    ?? (harnesses[.kestrel] as? KestrelHarness)?.engine.home
-                    ?? ShepherdPaths.supportDirectory().appendingPathComponent("kestrel", isDirectory: true)
+                let adapter = ["SHEPHERD_MUSE_HOME": AgentEngine.muse, "SHEPHERD_CODEX_HOME": .codex, "SHEPHERD_ANTIGRAVITY_HOME": .antigravity]
+                    .first { params.env?[$0.key] != nil }?.value
+                let stateDirectory = adapterHome(of: adapter)
+                    ?? kestrelStateDirectory
                 let sessionID = store.state.agents.first { $0.id == agent }?.effectivePiSessionID ?? sid.rawValue
                 let features = KestrelFeatures(agentID: agent, sessionID: sessionID, cwd: params.cwd, environment: params.env ?? [:],
                                                userHome: pi.userHome, stateDirectory: stateDirectory, queue: sessionQueue)
@@ -11688,7 +12147,10 @@ public final class SessionServer: @unchecked Sendable {
                 StartTimeline.mark("pi.ready", launchAgent)
                 serverWeak?.startRecords[sid]?.served()
                 guard let server = serverWeak, server.sessions[sid] != nil else { return }
-                if let agent = server.agentID(forSession: sid) { server.recordAgentFailure(agentID: agent, nil) }
+                if let agent = server.agentID(forSession: sid) {
+                    server.recordAgentFailure(agentID: agent, nil)
+                    server.fleet?.dispatch.takeUpEndedRuns(of: agent)
+                }
                 server.diagnosticDuration("agent.start", since: diagnosticStart)
                 server.restoreAgentRecovery(sessionID: sid)
                 server.unannouncedServable.insert(sid)
@@ -11706,7 +12168,11 @@ public final class SessionServer: @unchecked Sendable {
                 session?.kill()
             }
             session.onExit = { [weak serverWeak, weak thread] code in
+                // The turn ended with its pi: no later one continues in its place.
+                if let server = serverWeak, let agentID = server.agentID(forSession: sid) { server.continueOnSwitchedAccount.remove(agentID) }
                 thread?.cancelPreparingPrompts()
+                // The Undo of a deleted message ends with its pi: its design references go now.
+                thread?.withdrawDeletedDesignPayloads(all: true)
                 thread?.hostTools?.end()
                 thread?.kestrelFeatures?.end()
                 if let hostChildren {
@@ -11761,7 +12227,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             thread.onUserMessageConsumed = { [weak serverWeak, weak thread] operation, entry in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
-                server.designMergeMessageConsumed(agentID: agentID, operation: operation)
+                server.designMergeMessageConsumed(operation: operation)
                 server.projectChildUserStarted(agentID: agentID, thread: thread, operation: operation)
                 if let operation { server.projectPromptStarted(agentID: agentID, deliveryID: operation) }
                 server.executionUserStarted(agentID: agentID, session: thread.piSessionID, generation: thread.generation, operation: operation, entryID: entry)
@@ -11863,6 +12329,8 @@ public final class SessionServer: @unchecked Sendable {
     /// until the thread, the host's tools and its features are back.
     private func adopt(_ agent: HostHandoff.Agent, session: RPCSession, thread: RPCThreadState, sessionQueue: DispatchQueue) {
         thread.adopt(agent.thread)
+        // Before the helpers publish again, so a live one doesn't start a second time.
+        if let hooks = agent.features?.hooks { thread.kestrelFeatures?.hooks?.adopt(hooks) }
         // Only the questions this host asks for its engine: one the engine itself asks takes its answer over its own pipe.
         let hosted = (agent.features?.calls ?? []).map(\.id)
         thread.kestrelFeatures?.carry(questions: thread.dialogs.map(\.id).filter { id in hosted.contains { id.hasSuffix($0) } })
@@ -11885,6 +12353,8 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 tools.adopt(agent.toolCalls ?? [])
                 session.start()
+                // Kestrel keeps what it was last told: a tool this build no longer defers is offered again.
+                if case .registerTools = registration { thread.kestrelFeatures?.republish() }
                 thread.bootstrap(adopted: true)
             }
         }
@@ -12100,18 +12570,22 @@ public final class SessionServer: @unchecked Sendable {
         guard let session = sessions[sessionID] else { return }
         if session.isAlive {
             session.thread?.pushRunArmed = false
+            session.pty?.killRequested = true
             if onDiagnosticDuration != nil, session.thread != nil, diagnosticStops[sessionID] == nil {
                 diagnosticStops[sessionID] = .now
             }
-            ShepherdLog.info("session \(sessionID) kill requested; sending SIGTERM to its process group")
-            session.signalProcessGroup(SIGTERM)
+            // An interactive shell ignores SIGTERM and, killed, never saves its history; a
+            // terminal closing is SIGHUP to it.
+            let signal = session.pty != nil ? SIGHUP : SIGTERM
+            ShepherdLog.info("session \(sessionID) kill requested; sending \(signal == SIGHUP ? "SIGHUP" : "SIGTERM") to its process group")
+            session.signalProcessGroup(signal)
         } else {
             // reap() already killed the remaining process group members.
             return
         }
         queue.asyncAfter(deadline: .now() + .seconds(3)) { [weak self] in
             guard let self, let session = self.sessions[sessionID], session.isAlive else { return }
-            ShepherdLog.warning("session \(sessionID) survived SIGTERM; sending SIGKILL to its process group")
+            ShepherdLog.warning("session \(sessionID) survived its stop signal; sending SIGKILL to its process group")
             session.signalProcessGroup(SIGKILL)
         }
     }
@@ -12272,6 +12746,8 @@ public final class SessionServer: @unchecked Sendable {
                 sendPush(agentID: agent, kind: .error,
                     preview: thread.pushAwaitingStart ? nil : thread.turnFailure?.message)
             }
+            // Its helpers can't wake a pi that is gone. A host stopping leaves its loop steps to be marked interrupted.
+            if isStarted { endHelperHold(agent) }
             // A planned engine replacement is not a worker failure or an uncertain coordinator delivery.
             if !handingOff.contains(agent) { projectRuntimeExited(agentID: agent) }
             executionExited(agentID: agent)
@@ -12304,9 +12780,17 @@ public final class SessionServer: @unchecked Sendable {
             notifySessionExit(sessionID: sessionID, exit: SessionExit(code: code, keepsAgent: true, startProblem: problem))
             return
         }
+        // A shell that ends by itself takes its tab; a host that is stopping or asked for the kill keeps it.
+        let exitedItself = agent == nil && isStarted && sessions[sessionID]?.pty?.killRequested == false
+        // After the exit is reported or queued behind its output: the commit may retire the session.
+        defer { if exitedItself { closeExitedTerminal(sessionID) } }
         if let fds = remoteAttachments[sessionID] {
             for fd in fds {
                 if let client = clients[fd] {
+                    // A viewer that fell behind sees the final screen before the exit.
+                    if client.staleOutput.remove(sessionID) != nil, let session = sessions[sessionID]?.pty {
+                        sendReplay(of: session, sessionID: sessionID, to: client)
+                    }
                     send(.sessionExited(sessionID: sessionID, code: code), to: client)
                 }
             }
@@ -12319,6 +12803,22 @@ public final class SessionServer: @unchecked Sendable {
         }
         output.exitPending = true
         output.exitCode = code
+    }
+
+    /// Server queue: removes the terminal leaf still bound to `sessionID`. A layout's only leaf stays.
+    private func closeExitedTerminal(_ sessionID: SessionID) {
+        func bound(_ leaf: LeafPane) -> Bool { leaf.sessionID == sessionID && leaf.agentID == nil }
+        guard let tab = store.state.tabs.first(where: { $0.layout.leaves.contains(where: bound) }),
+              let leaf = tab.layout.leaves.first(where: bound),
+              let layout = tab.layout.closing(pane: leaf.id) else { return }
+        do {
+            try mutateState { state in
+                guard let index = state.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+                state.tabs[index].layout = layout
+            }
+        } catch {
+            ShepherdLog.warning("couldn't close the tab of exited terminal \(leaf.id): \(error)")
+        }
     }
 
     /// Server queue: an agent whose pi stopped on its own is idle, asks nothing, and its open
@@ -12468,10 +12968,7 @@ public final class SessionServer: @unchecked Sendable {
               client.clientCapabilities.contains(RemoteProtocol.appsV2Capability) else { return }
         apps.snapshots { [weak self] states in
             let processes = AppTools.processes(states)
-            self?.queue.async {
-                guard let self, self.clients[client.fd] === client else { return }
-                self.send(.appsChanged(processes: processes), to: client)
-            }
+            self?.queue.async { self?.send(.appsChanged(processes: processes), to: client) }
         }
     }
 
@@ -12483,7 +12980,14 @@ public final class SessionServer: @unchecked Sendable {
         return sessions[sessionID]?.isAlive != true
     }
 
-    private func agentID(forSession sessionID: SessionID) -> AgentID? {
+    /// Server queue: takes the message `id` out of what the agent's stopped pi left unread, so Retry doesn't send it.
+    func withdrawKeptPrompt(agentID: AgentID, id: UUID) {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
+              let sessionID = store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: paneID)?.sessionID else { return }
+        keptStarts[sessionID]?.openingPrompts.removeAll { $0.entry.id == id }
+    }
+
+    func agentID(forSession sessionID: SessionID) -> AgentID? {
         if sessionAgents?.version != store.version {
             let tabs = Dictionary(store.state.tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var agents: [SessionID: AgentID] = [:]
@@ -12607,6 +13111,12 @@ public final class SessionServer: @unchecked Sendable {
         guard let client = clients.values.first(where: { $0.statusAgentID == agentID }) else { return false }
         reply(.drainingForUpdate, to: client)
         return true
+    }
+
+    /// Server queue: asks an idle agent's pi for the helper's results it can't wake for, as context (`deliverHeldResults`).
+    func askPiForHeldResults(_ agentID: AgentID, inputWaiting: Bool) {
+        guard let client = clients.values.first(where: { $0.childrenAgentID == agentID }) else { return }
+        reply(.parentInput(waiting: inputWaiting, moving: true), to: client)
     }
 
     /// Server queue: lets a pi held at a boundary go on (its park answered).
@@ -12885,29 +13395,63 @@ public final class SessionServer: @unchecked Sendable {
     public func continueAfterAccountSwitch(_ agentID: AgentID) {
         queue.async { [self] in
             guard let thread = rpcThread(forAgent: agentID) else { return }
-            if !thread.running, thread.settleCapture == nil {
-                continueSwitchedTurn(agentID, thread: thread)
-            } else {
-                continueOnSwitchedAccount.insert(agentID)
-            }
+            let wait = UUID()
+            switchedTurnWaits.insert(wait)
+            followSwitchedTurn(agentID, generation: thread.generation, wait: wait, until: .now + switchedCheckpointDelay)
         }
     }
 
-    /// Server queue: the settled turn's Continue, when it failed.
+    /// Server queue: a running turn is judged as it settles, a settled one now. A message on its way to pi is neither yet, and
+    /// may still be refused.
+    private func followSwitchedTurn(_ agentID: AgentID, generation: String, wait: UUID, until deadline: ContinuousClock.Instant) {
+        let thread = rpcThread(forAgent: agentID).flatMap { $0.generation == generation ? $0 : nil }
+        if let thread, !thread.running, thread.settleCapture == nil, thread.piBusy, ContinuousClock.now < deadline {
+            queue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
+                self?.followSwitchedTurn(agentID, generation: generation, wait: wait, until: deadline)
+            }
+            return
+        }
+        switchedTurnWaits.remove(wait)
+        guard let thread else { return }
+        if thread.running || thread.settleCapture != nil {
+            continueOnSwitchedAccount.insert(agentID)
+        } else {
+            continueSwitchedTurn(agentID, thread: thread)
+        }
+    }
+
+    /// Server queue: the settled turn's Continue, when it failed. pi is asked for the checkpoint as it settles, and a busy
+    /// Mac can take a while to answer. A turn stopped or followed by another meanwhile is left alone.
     func continueSwitchedTurn(_ agentID: AgentID, thread: RPCThreadState) {
         guard thread.turnFailure != nil else { return }
+        let generation = thread.generation, turn = thread.turnSequence, wait = UUID()
+        switchedTurnWaits.insert(wait)
         Task { [self] in
-            guard case .snapshot(let snapshot)? = try? await nativeThread(agentID: agentID, request: .snapshot()),
-                  let recovery = AgentBanners.recovery(in: snapshot) else { return }
-            if case .failure(let code, _)? = try? await nativeThread(agentID: agentID, request: recovery) {
-                ShepherdLog.info("continuing \(agentID) on its switched account refused: \(code)")
+            let deadline = ContinuousClock.now + switchedCheckpointDelay
+            while true {
+                guard case .snapshot(let snapshot)? = try? await nativeThread(agentID: agentID, request: .snapshot()) else { break }
+                let recovery = AgentBanners.recovery(in: snapshot)
+                let stands = await enqueueValue { [self] in
+                    guard let thread = rpcThread(forAgent: agentID), thread.generation == generation else { return false }
+                    return thread.turnSequence == turn && !thread.running && thread.turnFailure != nil
+                }
+                guard stands else { break }
+                if let recovery {
+                    if case .failure(let code, _)? = try? await nativeThread(agentID: agentID, request: recovery) {
+                        ShepherdLog.info("continuing \(agentID) on its switched account refused: \(code)")
+                    }
+                    break
+                }
+                guard AgentBanners.awaitsCheckpoint(snapshot), ContinuousClock.now < deadline else { break }
+                try? await Task.sleep(for: .milliseconds(200))
             }
+            _ = await enqueueValue { [self] in switchedTurnWaits.remove(wait) }
         }
     }
 
     /// Server queue: push an alert about `agentID`. An automation's failed run stacks under the
     /// automation's name; a thread stacks on its own under its name.
-    func sendPush(agentID: AgentID, kind: PushNotifications.Kind, preview: String?, detail: PushDetail? = nil) {
+    func sendPush(agentID: AgentID, kind: PushNotifications.Kind, preview: String?, detail: PushDetail? = nil, eventID: UUID? = nil) {
         let line = switch kind {
         case .needsAnswer: "Question"
         case .error: "Turn failed"
@@ -12919,25 +13463,35 @@ public final class SessionServer: @unchecked Sendable {
         if kind == .error, let automation = store.state.automations.first(where: {
             $0.agentID == agentID || $0.id == agent?.automationOrigin?.automationID }) {
             pushNotifications.send(agentID: agentID, kind: kind, title: automation.name, preview: preview,
-                                   group: "automation:\(automation.id.rawValue)", subtitle: "Automation failed", detail: detail)
+                                   group: "automation:\(automation.id.rawValue)", subtitle: "Loop failed", detail: detail)
             return
         }
         pushNotifications.send(agentID: agentID, kind: kind, title: agent?.name,
-                               preview: preview, subtitle: line, detail: detail)
+                               preview: preview, subtitle: line, detail: detail, eventID: eventID ?? UUID())
     }
 
     private func pushIfSettled(agentID: AgentID, thread: RPCThreadState) {
         guard thread.pushRunArmed else { return }
         if thread.stopRequested { thread.pushRunArmed = false; return }
         guard !thread.pushAwaitingStart, thread.actualTurnSettled, !thread.piBusy else { return }
-        guard !thread.continuesAfterSettle, thread.items.isEmpty, thread.dialogs.isEmpty,
-              store.state.agents.first(where: { $0.id == agentID })?.waitingOn == nil,
-              thread.goal?.isActive != true, thread.goal?.state != .needsYou,
-              thread.subagents.allSatisfy({ $0.isTerminal && $0.state != "paused" && !$0.needsAttention }) else { return }
+        guard !thread.continuesAfterSettle, thread.items.isEmpty || thread.paused, thread.dialogs.isEmpty,
+              // A stopped goal is itself what the row waits on.
+              thread.goal?.state == .needsYou || store.state.agents.first(where: { $0.id == agentID })?.waitingOn == nil,
+              thread.goal?.isActive != true,
+              !thread.hasUnfinishedSubagents else { return }
         thread.pushRunArmed = false
         thread.pushQuestion = nil
-        sendPush(agentID: agentID, kind: thread.turnFailure == nil ? .done : .error,
-            preview: thread.turnFailure == nil ? thread.pushFinalText : thread.turnFailure?.message)
+        if let failure = thread.turnFailure {
+            sendPush(agentID: agentID, kind: .error, preview: failure.message)
+        } else if let goal = thread.goal, goal.state == .needsYou {
+            let agent = store.state.agents.first { $0.id == agentID }
+            if agent?.sideChatOf != nil { return }
+            // No dialog is open to take a question's Reply, so this goes as a kind with only Open.
+            pushNotifications.send(agentID: agentID, kind: .error, title: agent?.name, preview: goal.notificationLabel,
+                                   subtitle: "Goal needs you", topic: .questions)
+        } else {
+            sendPush(agentID: agentID, kind: .done, preview: thread.pushFinalText)
+        }
     }
 
     /// Server queue: tell the app a watched agent's thread revised, coalescing everything up to a
@@ -12953,7 +13507,8 @@ public final class SessionServer: @unchecked Sendable {
             client.revisedThreads.insert(agentID)
             guard !client.threadHintScheduled else { continue }
             client.threadHintScheduled = true
-            queue.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self, weak client] in
+            let delay = client.isLocal ? Self.localRevisionHintDelay : Self.pairedRevisionHintDelay
+            queue.asyncAfter(deadline: .now() + delay) { [weak self, weak client] in
                 guard let self, let client, self.clients[client.fd] === client else { return }
                 client.threadHintScheduled = false
                 let visible = Set(self.remoteState(self.store.state, for: client).agents.map(\.id))
@@ -12969,11 +13524,6 @@ public final class SessionServer: @unchecked Sendable {
                 self.onThreadRevision?(agentID)
             }
         }
-    }
-
-    /// The local thread on screen with Shepherd in front: its pushes are skipped, as its banners are.
-    public func setFocusedThread(_ agentID: AgentID?) {
-        queue.async { [weak self] in self?.pushNotifications.focused = agentID }
     }
 
     /// The agents whose revisions `onThreadRevision` reports: the app's threads on screen (their
@@ -13031,7 +13581,6 @@ public final class SessionServer: @unchecked Sendable {
     /// while the app is still binding, and its hello must not be lost to that order.
     private func isPiProcess(_ pid: pid_t?, ofAgent agentID: AgentID) -> Bool {
         guard let pid else { return false }
-        if orchestratorRuntime?.runner.owns(agentID, pid: pid) == true { return true }
         if let session = rpcThread(forAgent: agentID)?.session, session.isAlive, session.processIdentifier == pid { return true }
         for case .rpc(let session, _) in sessions.values where session.isAlive && session.processIdentifier == pid {
             return session.launchAgentID == agentID && self.agentID(forSession: session.id) == nil
@@ -13117,6 +13666,7 @@ private struct RemoteStateView: Hashable {
     var whole: Bool
     /// Project summaries instead of full records (a client that listed `logicalProjects.summaries.v1`).
     var summaries: Bool
+    var includeIcons: Bool
 }
 
 /// The id of a remote request the host could not decode, so it can refuse it.
@@ -13201,8 +13751,10 @@ extension SessionServer {
     var handoffBlocker: String? {
         guard isStarted, ownershipFD >= 0 else { return "starting" }
         if pendingAdoption != nil { return "taking over" }
+        // Held in memory only: the next build would finish the deletion while Undo is still offered.
+        if !pendingDesignDeletions.isEmpty || designFoldersMoving > 0 { return "keeping a deleted design for Undo" }
         if store.recoveryError != nil { return "repairing its workspace" }
-        if orchestratorRuntime?.busy == true { return "running an Orchestrator team" }
+        if let reason = fleet?.dispatch.handoffBlocker { return reason }
         if stateWritesInFlight > 0 || !pendingMetadata.isEmpty || projectRuntimeWriterBusy || projectInputWriteCount > 0 { return "saving" }
         if !movingThreads.isEmpty || !automationStarts.isEmpty || !projectLaunches.isEmpty
             || !publicationPending.isEmpty || !publicationTransfers.isEmpty || !publicationTransferQueue.isEmpty
@@ -13212,7 +13764,9 @@ extension SessionServer {
             return "starting or moving work"
         }
         if harnessSwitches.values.contains(where: { $0.started || !$0.waiters.isEmpty }) { return "moving a thread to another harness" }
+        if fleet?.dispatch.holdsHandoff == true { return "moving a thread" }
         if keptStarts.values.contains(where: \.retrying) { return "starting an agent" }
+        if !switchedTurnWaits.isEmpty { return "continuing a turn on another account" }
         // One inside this process takes a message at once.
         if peerDeliveries.values.contains(where: { $0.delivery == .task && !$0.received && $0.client?.hostTools != nil }) { return "delivering a message" }
         // Prepared and sent to its agent in moments; then it is the agent's turn, and carried.
@@ -13263,19 +13817,22 @@ extension SessionServer {
         originStore.flush()
         runLog.flush()
         loopStore.flush()
+        changes.turnStore.writeThrough()
         return HostHandoff(
-            build: hostBuild, ownership: ownershipFD, agents: agents, terminals: sessions.values.compactMap { $0.pty?.handoff }, apps: apps,
+            build: hostBuild, ownership: ownershipFD, agents: agents, terminals: sessions.values.compactMap { $0.pty?.handoff }, apps: apps.live,
             connections: clients.values.filter { !$0.isRemote && $0.hostTools == nil && !$0.closeAfterFlush }.map { client in
                 HostHandoff.Connection(fd: client.fd, pid: client.peerPID, agentID: client.agentID, childrenAgentID: client.childrenAgentID,
                                        statusAgentID: client.statusAgentID, browserAgentID: client.browserAgentID,
                                        projectChildScopes: client.projectChildScopes, unread: client.lineBuffer.pending,
                                        unsent: client.pendingReplies.map(\.payload), unsentOffset: client.pendingReplyOffset)
             },
-            held: heldForHandoff, loops: loopRuntime, markers: threadProcessMarkers)
+            held: heldForHandoff, loops: loopRuntime, markers: threadProcessMarkers, writers: changes.writers.withValue { $0 },
+            endedApps: apps.ended)
     }
 
     /// Server queue: the process was not replaced after all; what `makeHandoff` stopped goes on.
     func abandonHandoff() {
+        changes.turnStore.delayWrites()
         apps.resumeAfterHandoff()
         for case .rpc(let session, let thread) in sessions.values where session.isAlive && thread.hostTools != nil {
             session.launchAgentID.flatMap { HostChildren.runtime(for: $0.rawValue) }?.resumeAfterHandoff()
@@ -13290,6 +13847,7 @@ extension SessionServer {
         if let reason = await enqueueValue({ self.handoffBlocker }) { return reason }
         // An agent being created waits on its checkout with its first message only in memory.
         guard spawningAgents == 0, creatingAgents.isEmpty, startingAutomationRuns.isEmpty, startingTerminals.isEmpty else { return "starting an agent" }
+        if let reason = storageQueries?.handoffBlocker() { return reason }
         guard let executable = HostHandoff.executable(of: bundle), let build = BundleVersionWatch.version(of: bundle) else { return "waiting for the new build" }
         if checkedBuild?.build != build || checkedBuild?.starts == false && checkedBuild!.at.duration(to: .now) > .seconds(60) {
             checkedBuild = (build, await Task.detached { HostHandoff.starts(executable) }.value, .now)
@@ -13316,6 +13874,8 @@ extension SessionServer {
             self.threadProcessMarkers = handoff.markers
             self.loopRuntime = handoff.loops
             self.pendingAdoption = nil
+            let handed = Set(handoff.agents.compactMap { $0.session.launchAgentID ?? self.agentID(forSession: $0.session.id) })
+            self.changes.writers.withValue { $0.endAgents(except: handed, at: ChangesService.nowMs()) }
             for connection in handoff.connections { self.adoptConnection(connection) }
             for terminal in handoff.terminals {
                 let queue = DispatchQueue(label: "shepherd.pty", target: self.queue)
@@ -13326,13 +13886,18 @@ extension SessionServer {
                 do { _ = try self.makeSessionOnQueue(params: params, adopting: agent) } catch {
                     // Its pipes close with these, so it ends as it would with its host.
                     ShepherdLog.error("rpc session \(agent.session.id) not taken over: \(error)")
+                    if let id = agent.session.launchAgentID { self.changes.agentEnded(id) }
                     kill(-agent.session.pid, SIGTERM)
                     for fd in agent.session.descriptors { close(fd) }
                 }
                 self.adoptedSessions.insert(agent.session.id)
             }
+            for id in handed { self.resumeHelperHold(id) }
+            // No agent output is read yet: these are the carried questions alone.
+            self.adoptedQuestions = Dictionary(self.store.state.agents.compactMap { agent in agent.waitingOn.map { (agent.id, $0) } },
+                                               uniquingKeysWith: { first, _ in first })
             self.adopt(handoff.held)
-            self.apps.adopt(handoff.apps)
+            self.apps.adopt(handoff.apps, ended: handoff.endedApps ?? [])
             ShepherdLog.info("host took over from build \(handoff.build ?? "?") in \(Int((ProcessInfo.processInfo.systemUptime - handoff.at) * 1000)) ms: "
                 + "\(handoff.agents.count) agents, \(handoff.terminals.count) terminals, \(handoff.apps.count) apps")
         }
@@ -13421,6 +13986,8 @@ extension SessionServer {
             harnessSwitches[move.agentID] = pending
             // Its engine was already asked to hold at its next boundary.
             thread.heldForHandOff = true
+            // With the thread at rest, nothing else may ask about its helpers again.
+            recheckHeldMove(move.agentID)
         }
         designGitMerges = held.designMerges
         for (design, run) in held.designMerges where run.merge.phase == .running {
@@ -13443,12 +14010,7 @@ extension SessionServer {
         client.pendingReplies = saved.unsent.map { ExtensionConnection.PendingReply(payload: $0) }
         client.pendingReplyOffset = saved.unsentOffset
         client.queuedReplyBytes = saved.unsent.reduce(0) { $0 + $1.count } - saved.unsentOffset
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        source.setEventHandler { [weak self] in self?.handleReadable(fd: fd) }
-        source.setCancelHandler { close(fd) }
-        client.readSource = source
-        clients[fd] = client
-        source.activate()
+        startReading(client)
         if !client.pendingReplies.isEmpty { drainReplies(for: client) }
     }
 }

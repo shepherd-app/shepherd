@@ -66,7 +66,7 @@ public enum KestrelSessionFile {
                 model: model, thinking: thinking, originStore: originStore, window: window, maxWindow: maxWindow)
     }
 
-    // Both Kestrel and Muse keep newline-delimited RPC messages, separate from native session state.
+    /// A harness's portable transcript is one RPC message per line, regardless of its native session format.
     static func preview(transcript: URL?, sessionID: String, model: String?, thinking: String?,
                         originStore: ThreadOriginStore?, window: Int = previewWindow, maxWindow: Int = previewMaxWindow) -> NativeThreadSnapshot? {
         guard let url = transcript, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
@@ -108,7 +108,12 @@ public enum KestrelSessionFile {
     /// What was said, oldest first, as "user: …" and "assistant: …" paragraphs, as `PiSessionFile.transcript` says a pi
     /// thread's: never thinking, tool calls or their results. Nil when nothing was said.
     public static func transcriptText(sessionID: String, cwd: String, home: URL) -> String? {
-        guard let url = transcriptFile(sessionID: sessionID, cwd: cwd, home: home), let data = FileManager.default.contents(atPath: url.path) else { return nil }
+        transcriptText(file: transcriptFile(sessionID: sessionID, cwd: cwd, home: home))
+    }
+
+    /// `transcriptText` of any harness's transcript file (one RPC message a line).
+    package static func transcriptText(file: URL?) -> String? {
+        guard let url = file, let data = FileManager.default.contents(atPath: url.path) else { return nil }
         let paragraphs = said(messages(data)).map { "\($0.role): \($0.text)" }
         return paragraphs.isEmpty ? nil : paragraphs.joined(separator: "\n\n")
     }
@@ -123,7 +128,7 @@ public enum KestrelSessionFile {
     static func said(_ messages: [RPCMessage]) -> [(role: String, text: String)] {
         messages.compactMap { message in
             guard message.role == "user" || message.role == "assistant" else { return nil }
-            let text = message.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
+            let text = message.texts.joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : (message.role, text)
         }
@@ -169,24 +174,14 @@ public enum KestrelSessionFile {
     /// `PaletteContentSearch.tailBudget` bytes that holds `query`, as `PaletteContentSearch` searches a pi thread's.
     public static func snippet(for query: String, sessionID: String, cwd: String, home: URL,
                                tailBudget: Int = PaletteContentSearch.tailBudget) -> String? {
-        guard !query.isEmpty, tailBudget > 0, let url = transcriptFile(sessionID: sessionID, cwd: cwd, home: home),
-              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0
-        let offset = size > UInt64(tailBudget) ? size - UInt64(tailBudget) : 0
-        try? handle.seek(toOffset: offset)
-        guard var data = try? handle.read(upToCount: Int(size - offset)), !data.isEmpty else { return nil }
-        if offset > 0 {
-            guard let newline = data.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
-            data = data[data.index(after: newline)...]
-        }
-        for message in said(messages(data)).reversed() {
-            guard !Task.isCancelled else { return nil }
-            for text in TranscriptSearch.said(role: message.role, texts: [message.text]) {
-                if let range = TranscriptSearch.range(of: query, in: text) { return PaletteContentSearch.snippet(around: range, in: text) }
-            }
-        }
-        return nil
+        snippet(for: query, transcript: transcriptFile(sessionID: sessionID, cwd: cwd, home: home), tailBudget: tailBudget)
+    }
+
+    /// `snippet` of any harness's transcript file.
+    static func snippet(for query: String, transcript: URL?, tailBudget: Int = PaletteContentSearch.tailBudget) -> String? {
+        guard let url = transcript else { return nil }
+        return PaletteContentSearch.snippet(for: query, inSessionAt: url, tailBudget: tailBudget,
+                                            reading: PaletteContentSearch.bareMessage)
     }
 
     // MARK: Copying, moving, removing
@@ -260,15 +255,6 @@ public enum KestrelSessionFile {
         return true
     }
 
-    /// Whether `url` is a conversation `pack` wrote.
-    static func isPack(_ url: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { try? handle.close() }
-        let head = (try? handle.read(upToCount: 256)) ?? Data()
-        guard let newline = head.firstIndex(of: UInt8(ascii: "\n")) else { return false }
-        return (try? JSONDecoder().decode(PackHeader.self, from: head[..<newline])) != nil
-    }
-
     /// A conversation another Mac packed (`pack`), made the session `sessionID` of `cwd` here by Kestrel's own copy, with its
     /// transcript, and `note` (the divider the thread draws) after its last message. A session of that id already there (an
     /// earlier try's) is replaced.
@@ -312,7 +298,9 @@ extension SessionServer {
 
 extension SessionServer {
     /// A copy of `agent`'s whole conversation under a new session id in `cwd`, in its harness's own files: pi's session file, or
-    /// Kestrel's session and transcript (`KestrelSessionFile`). For a Fork Thread or a side chat. Nil when it has said nothing yet.
+    /// Kestrel's session and transcript (`KestrelSessionFile`). A Muse, Codex, Claude Code or Antigravity thread's goes into
+    /// pi's session (`AdapterSession.fork`, `ClaudeHarness.fork`).
+    /// For a Fork Thread or a side chat. Nil when it has said nothing yet.
     func forkConversation(of agent: Agent, cwd: String) async throws -> String? {
         let sessionID = agent.effectivePiSessionID
         if agent.engine == .kestrel {
@@ -324,10 +312,38 @@ extension SessionServer {
             }.value
         }
         let root = pi.sessionsRoot
+        if let home = adapterHome(of: agent.engine) {
+            let forked = try await Task.detached(priority: .userInitiated) {
+                try AdapterSession.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root, home: home)
+            }.value
+            // Else pi's session is what the thread has: it moved here, and its harness has not started on it yet.
+            if let forked { return forked }
+        }
+        if agent.engine == .claude, let claude = harnesses[.claude] as? ClaudeHarness {
+            // Use the ordinary handoff import on first launch. Never share the parent's
+            // native resume ID with a fork or a read-only side chat.
+            let forked = try await Task.detached(priority: .userInitiated) {
+                try claude.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+            }.value
+            // Else pi's session, as for Muse.
+            if let forked { return forked }
+        }
         return try await Task.detached(priority: .userInitiated) {
             try PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
                 .map { try PiSessionFile.fork(sessionFile: $0.path, cwd: cwd, sessionsRoot: root) }
         }.value
+    }
+}
+
+extension SessionServer {
+    /// Where an adapter harness keeps its threads' transcripts; nil for pi, Kestrel and a harness this server lacks.
+    func adapterHome(of engine: AgentEngine?) -> URL? {
+        switch engine ?? .pi {
+        case .muse: (harnesses[.muse] as? MuseHarness)?.home
+        case .codex: (harnesses[.codex] as? CodexHarness)?.home
+        case .antigravity: (harnesses[.antigravity] as? AntigravityHarness)?.home
+        default: nil
+        }
     }
 }
 

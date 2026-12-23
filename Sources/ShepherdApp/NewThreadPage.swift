@@ -63,6 +63,7 @@ struct NewThreadPage: View {
     private let previewPicker: (query: String, tab: String?)?
 
     private var draft: NewThreadState { vm.newThread }
+    private var prompt: String { draft.orchestrator ? "What should the Orchestrator get done?" : "What should the agent work on?" }
 
     /// This Mac's designs, for the @ picker and the chips; nil with the Design tool off.
     private var references: DesignReferenceChips? { vm.designToolEnabled ? draft.referenceChips : nil }
@@ -74,7 +75,8 @@ struct NewThreadPage: View {
     /// The commands the slash menu offers before the thread exists (`NewThreadState.slashCommands`).
     private var commands: [NativeCommand] {
         NewThreadState.slashCommands(catalog: vm.slashCommands.catalog, hidden: vm.slashCommands.hidden,
-                                     skills: vm.settings.skillsInSlashMenu, goals: vm.settings.goalsEnabled, place: draft.place)
+                                     skills: vm.settings.skillsInSlashMenu,
+                                     goals: draft.offersGoals(vm.settings.goalsEnabled), place: draft.place)
     }
 
     /// The skills "$" lists: Settings ▸ Skills keeps them out of "/" only, as in the thread composer.
@@ -112,7 +114,7 @@ struct NewThreadPage: View {
         let _ = slash.update(query: query, commands: menuCommands)
         VStack(spacing: 0) {
             // The boards' toolbar row: 44pt under the window's 8pt padding, its title 28pt in (the page header is 52pt and 24 in).
-            DestinationPageHeader(title: "New thread", chrome: chrome, rule: false)
+            DestinationPageHeader(title: draft.orchestrator ? "New Orchestrator" : "New thread", chrome: chrome, rule: false)
                 .frame(height: SHToolbarMetrics.height)
                 .padding(.leading, chrome.showSidebar == nil ? SHToolbarMetrics.leadingPadding - SHPageMetrics.headerLeading : 0)
             // The boards' `.hero`: the composer and the suggestions under it, centred a little above the middle.
@@ -252,8 +254,8 @@ struct NewThreadPage: View {
             leadingControls
         } field: {
             ComposerTextField(text: Binding(get: { draft.prompt }, set: { draft.prompt = $0 }),
-                              caret: caret, placeholder: "What should the agent work on?",
-                              label: "What should the agent work on?", focus: $composing, attach: draft.attach,
+                              caret: caret, placeholder: prompt,
+                              label: prompt, focus: $composing, attach: draft.attach,
                               size: AppLayout.newThreadFieldSize)
             .dictating(dictates ? DictationController.shared.live(for: dictation)?.display : nil)
             .onReferencePaste(references == nil ? nil : { pasted in for reference in pasted { attach(reference) } })
@@ -287,19 +289,23 @@ struct NewThreadPage: View {
             .onComposerKey(.upArrow) {
                 if commandQuery != nil {
                     commandIndex = max(0, commandIndex - 1)
+                    SHRowSpeech.voiceOver.say { spokenMenuRow }
                     return .handled
                 }
                 guard mentionShown else { return .ignored }
                 mentions.move(-1)
+                SHRowSpeech.voiceOver.say { spokenMenuRow }
                 return .handled
             }
             .onComposerKey(.downArrow) {
                 if commandQuery != nil {
                     commandIndex = min(max(0, commandMatches.count - 1), commandIndex + 1)
+                    SHRowSpeech.voiceOver.say { spokenMenuRow }
                     return .handled
                 }
                 guard mentionShown else { return .ignored }
                 mentions.move(1)
+                SHRowSpeech.voiceOver.say { spokenMenuRow }
                 return .handled
             }
             // → drills into a design or a board; ← and ⌫ with nothing typed after the breadcrumb go back a level.
@@ -340,7 +346,7 @@ struct NewThreadPage: View {
             .modifier(CycleThinkingShortcut(focused: composing && !draft.starting && !draft.loadingDefaults,
                                           current: draft.thinkingLevel(vm).rawValue, levels: draft.thinkingLevels(vm).map(\.rawValue),
                                           choose: { id in if let level = ThinkingLevel(rawValue: id) { draft.setThinking(level) } }))
-            .accessibilityLabel("What should the agent work on?")
+            .accessibilityLabel(prompt)
         } controls: {
             controls
         }
@@ -373,11 +379,8 @@ struct NewThreadPage: View {
         let host = withMac ? fleet.chip : chip.host
         // The boards' `.line`: the attach button's 30pt, 10pt, then the chip's own 8pt inset.
         return HStack(spacing: SH.Space.m) {
-            Button { picking = true } label: { Image(systemName: "plus").font(.system(size: SHComposerMetrics.sendGlyph + 2)) }
-                .buttonStyle(.shIcon(size: SHComposerMetrics.actionSize, round: true))
+            SHComposerAttachButton(help: "Attach images (drop or paste also works), up to \(NativeImage.maxPerSend)") { picking = true }
                 .disabled(draft.attachments.isFull)
-                .help("Attach images (drop or paste also works), up to \(NativeImage.maxPerSend)")
-                .accessibilityLabel("Attach file")
             Button { toggle(.place) } label: { SHPlaceChipLabel(project: chip.project, host: host) }
                 .buttonStyle(.shComposerChip(active: menu == .place || menu == .base || menu == .branch))
                 .background { ComposerMenuRegion(dismissal: dismissal) }
@@ -401,16 +404,11 @@ struct NewThreadPage: View {
                     SHDictationButton(listening: DictationController.shared.live(for: dictation) != nil) { DictationController.shared.toggle(dictation) }
                         .help(DictationController.shared.live(for: dictation) != nil ? "Stop and insert" : "Dictate (hold \(KeybindingsStore.shared.display(.dictate)))")
                 }
-                if draft.starting && startingShown {
-                    SHBusyLabel("Starting…")
-                        .frame(height: SHComposerMetrics.actionSize)
-                        .accessibilityLabel("Starting")
-                } else {
+                SHComposerActionSlot(busy: draft.starting && startingShown ? "Starting…" : nil, busyAccessibility: "Starting") {
                     SHComposerActionButton(.send, enabled: draft.blocker(vm) == nil) { draft.send(vm) }
                         .help(draft.blocker(vm) ?? "Send (\(KeybindingsStore.shared.sendDisplay))")
                 }
             }
-            .shAnimation(.content, value: draft.starting && startingShown)
             // The page goes as the thread shows, which is at once: only a slow start says so.
             .task(id: draft.starting) {
                 startingShown = false
@@ -424,17 +422,18 @@ struct NewThreadPage: View {
     private func controlChips(short: Bool) -> some View {
         let levels = draft.thinkingLevels(vm)
         let tiers = draft.serviceTiers(vm)
-        // The harness leads the chip on its own ("Kestrel gpt-6"): the name is the model as its harness knows it.
+        let label = draft.selectedHarness.map { HarnessModelPicker.name(of: $0) + ", " + AgentEngine.parse(draft.model).model } ?? "default model"
         let summary = ModelSettingsSummary(model: AgentEngine.parse(draft.model).model, thinking: draft.thinkingLevel(vm).rawValue, thinkingOffered: !levels.isEmpty,
                                            speed: draft.serviceTier, speedOffered: tiers.count > 1, shortenedName: short,
-                                           qualified: draft.catalog?.isAmbiguous(draft.model) ?? false)
+                                           qualified: draft.catalog?.isAmbiguous(draft.model) ?? false,
+                                           displayName: ModelNames.shared.name(of: draft.model))
         return Button { openModels() } label: {
-            SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast, harness: draft.harnessName)
+            SHModelSettingsLabel(model: summary.name, thinking: summary.thinking, fast: summary.fast, harnessID: draft.selectedHarness?.rawValue)
         }
         .buttonStyle(.shComposerChip(active: menu == .settings))
         .background { ComposerMenuRegion(dismissal: dismissal) }
-        .help("Model settings: \(draft.model)")
-        .accessibilityLabel("Model settings: \(draft.model.isEmpty ? "default model" : draft.model)")
+        .help("Model settings: \(label)")
+        .accessibilityLabel("Model settings: \(draft.model.isEmpty ? "default model" : ModelNames.shared.name(of: draft.model) ?? draft.model)")
         .accessibilityValue(summary.value)
     }
 
@@ -517,7 +516,11 @@ struct NewThreadPage: View {
                               }, openSettings: { engine in
                                   menu = nil
                                   vm.openHarnessSettings(engine, hostID: draft.place?.host ?? draft.pickedMac(vm)?.id)
-                              }, close: { menu = nil; composing = true })
+                              }, close: { menu = nil; composing = true }, retry: {
+                                  await vm.retryFailedModels(hostID: draft.place?.host ?? draft.pickedMac(vm)?.id)
+                                  await draft.refreshModels(vm)
+                                  picker.update(draft.harnessPicker, current: draft.model)
+                              })
                     // The rail can change during insertion. Comparing the same mutable
                     // picker reference can replay the opening tab when the animation ends.
                     .shTransition(.overlay, anchor: pickerRoom.opensAbove ? .bottomTrailing : .topTrailing)
@@ -562,7 +565,7 @@ struct NewThreadPage: View {
             },
             onAdd: { section in
                 menu = nil
-                if let host = NewThreadPlaces.host(of: section) { vm.remoteSpacePickerHostID = host } else { vm.addSpaceFromPanel() }
+                if let host = NewThreadPlaces.host(of: section) { vm.spacePickerTarget = .host(host) } else { vm.addSpaceFromPanel() }
             },
             onWorktree: { draft.worktree = $0 },
             onChooseBranch: { menu = .branch },
@@ -639,6 +642,23 @@ struct NewThreadPage: View {
 
     // MARK: Design references
 
+    /// What was typed for the open list; nil with none open.
+    private var typedMenuQuery: String? {
+        if let commandQuery { return "/" + commandQuery }
+        return mentionShown ? mentions.mention.map { "@" + $0.text } : nil
+    }
+
+    /// The row ↵ would run in the open list, as that row is labelled.
+    private var spokenMenuRow: String? {
+        if commandQuery != nil { return slash.rows.indices.contains(commandIndex) ? slash.rows[commandIndex].spokenLabel : nil }
+        return mentionShown ? mentions.highlightedRow?.spokenLabel : nil
+    }
+
+    private var emptyMenuWords: String? {
+        if let commandQuery { return SHSlashMenu.emptyText(query: commandQuery) }
+        return mentionShown ? mentions.content.empty?.words : nil
+    }
+
     /// The slash menu or the @ picker, under the card as the page's other menus are: the commands
     /// for "/…", or designs, then a design's boards and a board's elements, or what it says before
     /// it has rows.
@@ -667,6 +687,7 @@ struct NewThreadPage: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .background { ComposerMenuRegion(dismissal: dismissal) }
+        .shSpeaksAfterTyping(typedMenuQuery) { spokenMenuRow ?? emptyMenuWords }
         .alignmentGuide(.bottom) { $0[.top] - AppLayout.menuGap }
         .shAnimation(.overlay, value: menu == nil ? openMenu : .none)
     }
@@ -785,9 +806,10 @@ struct ContinueCard: Equatable {
 
 extension ShepherdViewModel {
     /// The most recent running thread (automation runs and offline hosts' threads aside, pinned or
-    /// not), for the New thread page.
+    /// not), for the New thread page. Not one an Orchestrator runs: that is the Orchestrator's to continue.
     var continueCard: ContinueCard? {
-        for row in sidebarLists.activity where row.leading == .dot(.running) && !row.offline {
+        let lists = sidebarLists, dispatched = lists.dispatchedByOrchestrators
+        for row in lists.activity where row.leading == .dot(.running) && !row.offline && !dispatched.contains(row.id) {
             switch row.id {
             case .local(let id):
                 return ContinueCard(id: row.id, title: row.title, since: statusSince[id])
@@ -884,7 +906,7 @@ extension NewThreadState {
     /// The slash menu's commands before the thread exists: every command a pi on this Mac has
     /// listed since launch (`SessionServer.slashCommandCatalog`), less what a thread's menu leaves
     /// out (Settings ▸ Pi ▸ Slash commands, skills while Settings ▸ Skills keeps them out, /goal
-    /// without Goals). None for another host, whose commands this Mac never sees, or before a place.
+    /// without Goals or on a harness that runs none). None for another host, whose commands this Mac never sees, or before a place.
     /// ponytail: the union of this Mac's threads, not the chosen project's own registry; and empty
     /// until some pi has listed its commands since launch.
     nonisolated static func slashCommands(catalog: [NativeCommand], hidden: Set<String>, skills: Bool, goals: Bool,

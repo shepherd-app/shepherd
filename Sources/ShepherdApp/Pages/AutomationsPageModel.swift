@@ -201,8 +201,6 @@ struct AutomationsPageDetail: Equatable {
 struct AutomationsPageModel: Equatable {
     /// The table, after the filter.
     var rows: [AutomationsPageRow] = []
-    /// Every automation on every host, before the filter.
-    var total = 0
     var filter = ""
     var detail: AutomationsPageDetail?
     /// Says why the table is empty.
@@ -236,11 +234,11 @@ struct AutomationsPageModel: Equatable {
     /// first (absent until read). `selection` falls back to the first row the filter keeps;
     /// `pending` automations have a change on its way, so their controls wait. `models` are the
     /// run threads' models where a host says (`Agent.model`). `now`, `timeZone` and `locale`
-    /// word the dates (tests fix them).
+    /// word the dates (tests fix them). `names` name the models as their harnesses do (`ModelNames`).
     static func make(hosts: [AutomationHost], runs: [AutomationKey: [AutomationRun]], selection: AutomationKey?,
                      filter: String, pending: Set<AutomationKey> = [], triggers: [AutomationKey: AutomationTriggerStatus] = [:],
                      allPaused: Bool = false, runProblems: [AutomationKey: String] = [:], loops: LoopsPageInput = LoopsPageInput(), now: Date = Date(),
-                     timeZone: TimeZone = .current, locale: Locale = .current) -> AutomationsPageModel {
+                     timeZone: TimeZone = .current, locale: Locale = .current, names: ModelNameLookup = .none) -> AutomationsPageModel {
         let shared = AutomationsModel(hosts: hosts, runs: runs)
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
         let kept = query.isEmpty ? shared.rows : shared.rows.filter { row in
@@ -249,7 +247,6 @@ struct AutomationsPageModel: Equatable {
         }
         let selected = kept.first { $0.key == selection }?.key ?? kept.first?.key
         var model = AutomationsPageModel()
-        model.total = shared.rows.count
         model.filter = filter
         model.allPaused = allPaused
         let saved = Dictionary(hosts.flatMap { host in
@@ -288,10 +285,10 @@ struct AutomationsPageModel: Equatable {
         if let selected, var detail = shared.detail(selected, runs: runs[selected], now: now, timeZone: timeZone, locale: locale) {
             detail.runsProblem = runProblems[selected]
             let host = hosts.first { $0.id == selected.host }
-            model.detail = Self.detail(detail, host: host, busy: pending.contains(selected))
+            model.detail = Self.detail(detail, host: host, busy: pending.contains(selected), names: names)
             if let automation = saved[selected], let host, automation.isTriggered {
                 model.detail?.addTrigger(automation, host: host, runs: runs[selected], status: triggers[selected],
-                                         allPaused: allPaused, now: now, timeZone: timeZone, locale: locale)
+                                         allPaused: allPaused, now: now, timeZone: timeZone, locale: locale, names: names)
             }
             // A damaged history outranks a trigger's own banner: nothing starts until it is fixed.
             if let problem = detail.runsProblem {
@@ -336,13 +333,9 @@ struct AutomationsPageModel: Equatable {
             return LoopListColumns(isGoal: false, goal: "One thread per event", trigger: triggerKind(automation.trigger).0,
                                    triggerGlyph: fallbackGlyph)
         }
-        let latest = LoopWords.values(record?.readings ?? []).last
-        let goal = LoopWords.goalState(spec, cycles: record?.cycles ?? [], readings: record?.readings ?? [])
-        let (last, tone) = LoopWords.last(spec, cycle: record?.latest, goal: goal, now: now)
-        return LoopListColumns(isGoal: true, goal: spec.goal, now: latest.map { LoopWords.number($0.value) },
-                               nowUnit: latest == nil ? nil : spec.metric?.unit, trigger: LoopWords.trigger(automation),
-                               triggerGlyph: spec.onSlip ? SHGlyph.loops.symbolName : fallbackGlyph,
-                               last: record == nil ? nil : last, lastTone: tone)
+        let line = LoopGoalLine.make(spec, record: record, now: now)
+        return LoopListColumns(isGoal: true, goal: line.goal, now: line.now, nowUnit: line.unit, trigger: LoopWords.trigger(automation),
+                               triggerGlyph: spec.onSlip ? SHGlyph.loops.symbolName : fallbackGlyph, last: line.last, lastTone: line.lastTone)
     }
 
     /// Where a loop's threads run, as the list says it: its host's name ("This Mac", "build-01"), the
@@ -378,17 +371,10 @@ struct AutomationsPageModel: Equatable {
         if let cycle {
             card.cycleTitle = "Cycle \(cycle.number), " + LoopWords.started(cycle, now: now).prefix(1).lowercased()
                 + LoopWords.started(cycle, now: now).dropFirst()
-            let solved = cycle.suggestions.first { suggestion in cycle.options.contains { $0.suggestionID == suggestion.id } }
             card.steps = LoopWords.steps(cycle, now: now).map { cell in
                 let record = cycle.steps.last { $0.step == cell.step }
                 let took = record.flatMap { record in record.endedAt.map { LoopWords.duration($0 - record.startedAt) } }
-                var word = cell.word
-                if cell.state == .done, cell.step == .suggest, !cycle.suggestions.isEmpty {
-                    word = cycle.suggestions.count == 1 ? "1 suggestion" : "\(cycle.suggestions.count) suggestions"
-                } else if cell.state == .done, cell.step == .solutions, let solved {
-                    let count = cycle.options.count { $0.suggestionID == solved.id }
-                    word = "\(count) option\(count == 1 ? "" : "s") for “\(solved.title)”"
-                }
+                let word = cell.state == .done ? LoopWords.outcome(cell.step, of: cycle) ?? cell.word : cell.word
                 return LoopCardModel.Step(title: cell.title, word: word, took: cell.state == .done ? took : nil,
                                           attention: cell.attention, later: cell.state == .later)
             }
@@ -498,14 +484,6 @@ struct AutomationsPageModel: Equatable {
         return parts.joined(separator: " · ")
     }
 
-    static func gateWords(_ gate: AutomationAuthorGate) -> String {
-        switch gate {
-        case .collaborators: "Collaborators"
-        case .contributors: "Contributors"
-        case .anyone: "Anyone"
-        }
-    }
-
     /// The table's Last run: the run's word with its time ("Finished, 6h ago").
     static func lastRun(_ row: AutomationListRow, runsKnown: Bool) -> SHRunOutcome? {
         // Until the runs are read, a row without a run knows only whether it is on: an off one says "Off".
@@ -537,7 +515,7 @@ struct AutomationsPageModel: Equatable {
         return stamp[..<space] + "," + stamp[space...]
     }
 
-    static func detail(_ detail: AutomationDetail, host: AutomationHost?, busy: Bool) -> AutomationsPageDetail {
+    static func detail(_ detail: AutomationDetail, host: AutomationHost?, busy: Bool, names: ModelNameLookup = .none) -> AutomationsPageDetail {
         let row = detail.row
         let local = row.key.host == PageHost.localID
         let place = local ? "this Mac" : row.hostName
@@ -549,7 +527,7 @@ struct AutomationsPageModel: Equatable {
         // The model its run's thread uses, where the host says.
         let runAgent = row.run.flatMap { run in host?.state.agents.first { $0.id == run.agent } }
         if let model = runAgent?.model, !model.isEmpty {
-            facts.append(.init(label: "Model", value: model, mono: false))
+            facts.append(.init(label: "Model", value: names.name(of: model) ?? model, mono: false))
         }
         let runs = detail.runs.map { run in
             AutomationsPageRun(id: run.id, started: Self.comma(run.started), word: run.word, state: state(run.tone),
@@ -578,7 +556,8 @@ extension AutomationsPageDetail {
     /// A triggered automation's detail: what starts it and where its runs go, its trigger's
     /// state, what waits, and its runs as an inbox.
     mutating func addTrigger(_ automation: Automation, host: AutomationHost, runs: [AutomationRun]?,
-                             status: AutomationTriggerStatus?, allPaused: Bool, now: Date, timeZone: TimeZone, locale: Locale) {
+                             status: AutomationTriggerStatus?, allPaused: Bool, now: Date, timeZone: TimeZone, locale: Locale,
+                             names: ModelNameLookup = .none) {
         typealias Page = AutomationsPageModel
         triggered = true
         let thread: String? = if case .thread(let id) = automation.destination {
@@ -601,7 +580,7 @@ extension AutomationsPageDetail {
             for (index, item) in triggers.enumerated() {
                 trigger.append(.init(label: triggers.count == 1 ? "GitHub" : "GitHub \(index + 1)", value: Page.githubFact(item), mono: false))
             }
-            trigger.append(.init(label: "Who", value: Page.gateWords(automation.authorGate), mono: false))
+            trigger.append(.init(label: "Who", value: AutomationTriggerText.gate(automation.authorGate), mono: false))
             if let checked = status?.lastCheckedAt {
                 trigger.append(.init(label: "Checked", value: SHDuration.text(now.timeIntervalSince1970 - checked) + " ago", mono: false))
             }
@@ -611,7 +590,7 @@ extension AutomationsPageDetail {
         trigger.append(.init(label: "Limits", value: "\(AutomationTriggerText.limits(automation.limits))\(today)",
                              mono: false))
         if automation.model != nil || automation.thinking != nil || automation.serviceTier != nil {
-            let pins = [automation.model ?? "default", automation.thinking.map { "thinking " + $0.title.lowercased() },
+            let pins = [automation.model.map { names.name(of: $0) ?? $0 } ?? "default", automation.thinking.map { "thinking " + $0.title.lowercased() },
                         automation.serviceTier.map { "speed " + $0.title.lowercased() }].compactMap { $0 }
             facts.removeAll { $0.label == "Model" }
             trigger.append(.init(label: "Model", value: pins.joined(separator: " · "), mono: false))

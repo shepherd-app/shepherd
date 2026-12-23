@@ -17,7 +17,7 @@ struct AutomationTriggerAppTests {
         try StubPi.installAsEngine()
         let repo = try makeScratchRepo()
         let items = Locked<[GitHubItem]>([])
-        let source = AutomationTriggers.Source(activity: { _ in items.current }, originRepo: { _ in "acme/app" })
+        let source = AutomationTriggers.Source(activity: { _, _ in items.current }, originRepo: { _ in "acme/app" })
         let app = try AppHarness(triggerSource: source)
         defer { app.stop() }
         let space = Fixture.space(path: repo.path)

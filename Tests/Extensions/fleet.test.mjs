@@ -3,12 +3,10 @@
 // tool's text, never as a throw, and what another agent wrote is labelled as data.
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/fleet.test.mjs
 import "./hermetic-env.mjs";
+import { fakeShepherd } from "./fixtures/fake-shepherd.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as net from "node:net";
 import * as path from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -31,9 +29,11 @@ const output = (result) => result.content.map((block) => block.text).join("\n");
 
 /// The extension installed against a local Shepherd socket; `onFrame(frame, write)` answers each request.
 async function harness({ onFrame = () => {}, automation = false, defer = false, socket = true } = {}) {
-  const dir = await mkdtemp(`${tmpdir()}/sh-fleet-`);
+  const shepherd = await fakeShepherd("sh-fleet-", (frame) => { onFrame(frame, write); });
+  const { frames, sockets } = shepherd;
+  const write = (object) => { for (const s of sockets) s.write(JSON.stringify(object) + "\n"); };
   if (socket) {
-    process.env.SHEPHERD_SOCKET = `${dir}/s`;
+    process.env.SHEPHERD_SOCKET = shepherd.socketPath;
     process.env.SHEPHERD_AGENT_ID = "agent-1";
   } else {
     delete process.env.SHEPHERD_SOCKET;
@@ -41,24 +41,6 @@ async function harness({ onFrame = () => {}, automation = false, defer = false, 
   }
   if (automation) process.env.SHEPHERD_AUTOMATION = "1"; else delete process.env.SHEPHERD_AUTOMATION;
   if (defer) process.env.SHEPHERD_DEFER_TOOLS = "1"; else delete process.env.SHEPHERD_DEFER_TOOLS;
-  const frames = [];
-  const sockets = new Set();
-  const write = (object) => { for (const s of sockets) s.write(JSON.stringify(object) + "\n"); };
-  const server = net.createServer((s) => {
-    sockets.add(s);
-    let buffer = "";
-    s.on("data", (chunk) => {
-      buffer += chunk;
-      let newline;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
-        const frame = JSON.parse(buffer.slice(0, newline));
-        buffer = buffer.slice(newline + 1);
-        frames.push(frame);
-        onFrame(frame, write);
-      }
-    });
-  });
-  if (socket) await new Promise((resolve) => server.listen(process.env.SHEPHERD_SOCKET, resolve));
   const tools = new Map();
   const events = new Map();
   install({ registerTool: (tool) => tools.set(tool.name, tool), on: (event, cb) => events.set(event, cb) });
@@ -76,11 +58,9 @@ async function harness({ onFrame = () => {}, automation = false, defer = false, 
     },
     async close() {
       events.get("session_shutdown")?.();
-      for (const s of sockets) s.destroy();
-      await new Promise((resolve) => server.close(resolve));
+      await shepherd.close();
       delete process.env.SHEPHERD_AUTOMATION;
       delete process.env.SHEPHERD_DEFER_TOOLS;
-      await rm(dir, { recursive: true, force: true });
     },
   };
 }

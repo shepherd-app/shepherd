@@ -4,14 +4,12 @@
 // that takes longer to finish is not cut off early. The last test runs a real pi against
 // a local fake provider and reads what reached the wire: the system prompt and the tool schemas.
 import "./hermetic-env.mjs";
+import { fakeShepherd } from "./fixtures/fake-shepherd.mjs";
 import assert from "node:assert/strict";
 import { test, mock } from "node:test";
 import * as http from "node:http";
-import * as net from "node:net";
 import * as path from "node:path";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -27,7 +25,6 @@ const jiti = createJiti(import.meta.url, { alias: {
 const { default: install } = await jiti.import(path.join(root, "Extensions/shepherd-panes.ts"));
 
 const GATED = ["agent_send", "agent_read", "agent_steer", "agent_interrupt"];
-const RULE = "Only when the user explicitly asks you to, in this conversation.";
 const REFUSAL = "The user did not approve. Don't message other agents unless the user asks you to.";
 
 /// Every string an agent is shown about a tool.
@@ -41,29 +38,13 @@ function shownText(tool) {
 /// The extension installed against a local Shepherd socket. `onFrame(frame, write)` sees every
 /// request; `write(object)` answers on the connection.
 async function harness({ onFrame = () => {}, onMessage = () => {}, onUserMessage = () => {}, automation = false, defer = false } = {}) {
-  const dir = await mkdtemp(`${tmpdir()}/sh-words-`);
-  process.env.SHEPHERD_SOCKET = `${dir}/s`;
-  process.env.SHEPHERD_AGENT_ID = "agent-1";
   if (automation) process.env.SHEPHERD_AUTOMATION = "1"; else delete process.env.SHEPHERD_AUTOMATION;
   if (defer) process.env.SHEPHERD_DEFER_TOOLS = "1"; else delete process.env.SHEPHERD_DEFER_TOOLS;
-  const frames = [];
-  const sockets = new Set();
+  const shepherd = await fakeShepherd("sh-words-", (frame) => { onFrame(frame, write); });
+  const { frames, sockets } = shepherd;
   const write = (object) => { for (const socket of sockets) socket.write(JSON.stringify(object) + "\n"); };
-  const server = net.createServer((socket) => {
-    sockets.add(socket);
-    let buffer = "";
-    socket.on("data", (chunk) => {
-      buffer += chunk;
-      let newline;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
-        const frame = JSON.parse(buffer.slice(0, newline));
-        buffer = buffer.slice(newline + 1);
-        frames.push(frame);
-        onFrame(frame, write);
-      }
-    });
-  });
-  await new Promise((resolve) => server.listen(process.env.SHEPHERD_SOCKET, resolve));
+  process.env.SHEPHERD_SOCKET = shepherd.socketPath;
+  process.env.SHEPHERD_AGENT_ID = "agent-1";
   const tools = new Map();
   const events = new Map();
   install({ registerTool: (tool) => tools.set(tool.name, tool), on: (event, cb) => events.set(event, cb),
@@ -82,11 +63,9 @@ async function harness({ onFrame = () => {}, onMessage = () => {}, onUserMessage
     },
     async close() {
       events.get("session_shutdown")?.();
-      for (const socket of sockets) socket.destroy();
-      await new Promise((resolve) => server.close(resolve));
+      await shepherd.close();
       delete process.env.SHEPHERD_AUTOMATION;
       delete process.env.SHEPHERD_DEFER_TOOLS;
-      await rm(dir, { recursive: true, force: true });
     },
   };
 }

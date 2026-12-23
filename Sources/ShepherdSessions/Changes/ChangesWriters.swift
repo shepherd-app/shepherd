@@ -3,12 +3,13 @@ import ShepherdCore
 import ShepherdProtocol
 
 /// Who wrote in a working tree, and when: the evidence a turn's own files are cut by
-/// (`TurnAttribution`). In memory only, behind `ChangesService.writers`; every append is O(1)
-/// and no git runs under its lock. Nothing is persisted: no turn spans a relaunch, so a record
-/// settled before one keeps the files it was cut to.
-struct WriterLog {
+/// (`TurnAttribution`). In memory, behind `ChangesService.writers`; every append is O(1)
+/// and no git runs under its lock. Nothing is persisted: no turn spans a restart, so a record
+/// settled before one keeps the files it was cut to. Turns do span an update taken in place, which
+/// hands the log to the next build (`HostHandoff`).
+struct WriterLog: Codable {
     /// One agent's turn, from the start of its baseline to the end of its end capture.
-    struct Window: Equatable {
+    struct Window: Codable, Equatable {
         var agent: AgentID
         var turn: UUID
         var cwd: String
@@ -17,7 +18,7 @@ struct WriterLog {
         var settled: Settled?
     }
 
-    struct Settled: Equatable {
+    struct Settled: Codable, Equatable {
         var startTree: String
         /// The working tree when the turn ended, whatever else wrote in it.
         var realEnd: String
@@ -28,7 +29,7 @@ struct WriterLog {
     }
 
     /// An `edit` or `write` call, from its start to its end, as the host read the events.
-    struct Call: Equatable {
+    struct Call: Codable, Equatable {
         var id: String
         var agent: AgentID
         /// The turn it ran in, when the agent's turn was open.
@@ -44,7 +45,7 @@ struct WriterLog {
 
     /// A subagent run of an agent, as its publisher last reported it: a writer that outlives the
     /// turn that started it, and whose files arrive up to seconds after it wrote them.
-    struct Run: Equatable {
+    struct Run: Codable, Equatable {
         /// The run's id and its attempt: a resume is a new stretch of the same run.
         var key: String
         var agent: AgentID
@@ -60,7 +61,7 @@ struct WriterLog {
     /// Shepherd writing files for the person: an Undo, a Redo, a Revert, a Save. Or, as a tree
     /// event, running something that rewrites a whole working tree under them: a branch switch,
     /// an update from the base, a commit that runs hooks.
-    struct Span: Equatable {
+    struct Span: Codable, Equatable {
         var id: UUID
         /// Absolute. None for a tree event.
         var paths: [String]
@@ -69,13 +70,23 @@ struct WriterLog {
         var interval: TurnAttribution.Interval
     }
 
+    /// Items that had to be dropped while a turn could still need them, as far as they say where
+    /// they wrote: one entry per folder.
+    struct Loss: Codable, Equatable {
+        /// The folder the dropped writers ran in; nil for files Shepherd wrote by absolute path.
+        var cwd: String?
+        var interval: TurnAttribution.Interval
+        /// The paths they named, one for each parent folder as written: enough to tell whether
+        /// any of them lands in a working tree.
+        var paths: [String: String]
+    }
+
     static let windowCap = 256
     static let callCap = 4_096
     static let spanCap = 512
     static let runCap = 512
     /// Most files a publisher lists for one run.
     static let runFiles = 32
-    static let lostCap = 64
     /// How long a closed item stays when nothing open or undoable could still be judged by it, ms.
     static let keep: Double = 3_600_000
 
@@ -83,8 +94,10 @@ struct WriterLog {
     private(set) var calls: [Call] = []
     private(set) var spans: [Span] = []
     private(set) var runs: [Run] = []
-    /// Stretches an eviction forced out of the log while a turn could still need them.
+    /// Stretches during which who wrote is unknown, in every folder.
     private(set) var lost: [TurnAttribution.Interval] = []
+    /// What evictions dropped. Nil when nothing was, and in a log from a build that kept none.
+    private(set) var lostIn: [Loss]?
     private(set) var sequence = 0
     private var prompts: [AgentID: Double] = [:]
 
@@ -218,6 +231,35 @@ struct WriterLog {
         windows[index].settled = settled
     }
 
+    // MARK: Another build
+
+    /// This build took over from the one that kept the log. `running` are the turns recorded as
+    /// running; `logged` is false when that build handed no log over.
+    mutating func takeOver(running: [(agent: AgentID, record: TurnRecord)], logged: Bool, at time: Double) {
+        // Whoever began these (an app's connection, a host task) is gone, and nobody will end them.
+        for i in spans.indices where spans[i].interval.end == nil { spans[i].interval.end = max(time, spans[i].interval.start) }
+        var unknownSince: Double?
+        for (agent, record) in running {
+            if record.turn.endedAt != nil {
+                // Its end capture went with that build.
+                closeWindow(turn: record.turn.id, at: time)
+            } else if !logged {
+                let start = TurnAttribution.windowStart(promptedAt: nil, receivedAt: record.turn.startedAt)
+                windows.append(Window(agent: agent, turn: record.turn.id, cwd: record.cwd, interval: .init(start: start)))
+                unknownSince = min(unknownSince ?? start, start)
+                sequence += 1
+            }
+        }
+        // Who wrote during those turns before now is unknown: they own nothing.
+        if let unknownSince { lost.append(.init(start: unknownSince, end: max(time, unknownSince))) }
+    }
+
+    /// Ends whatever the agents outside `agents` had open: they were not handed over.
+    mutating func endAgents(except agents: Set<AgentID>, at time: Double) {
+        let logged = Set(windows.map(\.agent) + calls.map(\.agent) + runs.map(\.agent))
+        for agent in logged.subtracting(agents) { agentEnded(agent, at: time) }
+    }
+
     // MARK: Questions
 
     /// The agents whose latest turn is settled and overlaps `interval`: a writer that arrived
@@ -234,48 +276,131 @@ struct WriterLog {
     // MARK: Bounds
 
     /// Each agent's latest turn (the only one Undo can reach) and every open one.
-    private func protected() -> [TurnAttribution.Interval] {
+    private func protected() -> [Window] {
         var seen: Set<AgentID> = []
-        var kept: [TurnAttribution.Interval] = []
+        var kept: [Window] = []
         for window in windows.reversed() where seen.insert(window.agent).inserted || window.interval.end == nil {
-            kept.append(window.interval)
+            kept.append(window)
         }
         return kept
     }
 
-    private static func evict<Item>(_ items: inout [Item], cap: Int, protected: [TurnAttribution.Interval], lost: inout [TurnAttribution.Interval],
-                                    interval: (Item) -> TurnAttribution.Interval) {
-        while items.count > cap {
-            let forever = Double.greatestFiniteMagnitude
-            if let index = items.firstIndex(where: { item in !protected.contains { $0.overlaps(interval(item), now: forever) } }) {
-                items.remove(at: index)
-            } else {
-                // Nothing is safe to drop: the turns it could judge treat every file as other.
-                lost.append(interval(items.removeFirst()))
-                if lost.count > lostCap { lost.removeFirst() }
+    /// The protected windows' stretches, joined so that an eviction asks each item in log time.
+    private struct Reach {
+        private let windows: [Window]
+        private let all: [(start: Double, end: Double)]
+        private var near: [String: [(start: Double, end: Double)]] = [:]
+
+        init(_ windows: [Window]) {
+            self.windows = windows
+            all = Self.joined(windows)
+        }
+
+        private static func joined(_ windows: [Window]) -> [(start: Double, end: Double)] {
+            var joined: [(start: Double, end: Double)] = []
+            for interval in windows.map(\.interval).sorted(by: { $0.start < $1.start }) {
+                let end = interval.end ?? .greatestFiniteMagnitude
+                if let last = joined.last, interval.start <= last.end {
+                    joined[joined.count - 1].end = max(last.end, end)
+                } else {
+                    joined.append((interval.start, end))
+                }
+            }
+            return joined
+        }
+
+        private static func overlaps(_ joined: [(start: Double, end: Double)], _ interval: TurnAttribution.Interval) -> Bool {
+            var low = 0, high = joined.count
+            while low < high {
+                let middle = (low + high) / 2
+                if joined[middle].end > interval.start { high = middle } else { low = middle + 1 }
+            }
+            return low < joined.count && joined[low].start < (interval.end ?? .greatestFiniteMagnitude)
+        }
+
+        func overlaps(_ interval: TurnAttribution.Interval) -> Bool { Self.overlaps(all, interval) }
+
+        /// Whether a protected window in `folder`, above it or below it overlaps `interval`.
+        mutating func overlaps(_ interval: TurnAttribution.Interval, near folder: String) -> Bool {
+            if let known = near[folder] { return Self.overlaps(known, interval) }
+            func holds(_ outer: String, _ inner: String) -> Bool { inner == outer || inner.hasPrefix(outer + "/") }
+            let joined = Self.joined(windows.filter { holds($0.cwd, folder) || holds(folder, $0.cwd) })
+            near[folder] = joined
+            return Self.overlaps(joined, interval)
+        }
+    }
+
+    /// Drops items over `cap`, the oldest of these first: one no protected window overlaps; one
+    /// that ran in an unrelated folder; any other; one still open. A `kept` item never goes, and
+    /// takes no room under the cap: a host full of idle threads would leave none for the rest.
+    private static func evict<Item>(_ items: inout [Item], cap: Int, reach: inout Reach, lostIn: inout [Loss]?,
+                                    kept: (Item) -> Bool, interval: (Item) -> TurnAttribution.Interval,
+                                    folders: (Item) -> [String], loss: (Item) -> (cwd: String?, paths: [String])) {
+        var spare = items.count(where: { !kept($0) }) - cap
+        while spare > 0 {
+            var clear: Int?, elsewhere: Int?, closed: Int?, open: Int?
+            for index in items.indices where !kept(items[index]) {
+                let when = interval(items[index])
+                if when.end == nil {
+                    open = open ?? index
+                } else if !reach.overlaps(when) {
+                    clear = index
+                    break
+                } else {
+                    closed = closed ?? index
+                    if elsewhere == nil, !folders(items[index]).contains(where: { reach.overlaps(when, near: $0) }) { elsewhere = index }
+                }
+            }
+            guard let index = clear ?? elsewhere ?? closed ?? open else { return }
+            let item = items.remove(at: index)
+            spare -= 1
+            let when = interval(item)
+            // Nothing was safe to drop: note where it wrote, for the turns it could judge.
+            if reach.overlaps(when) {
+                let (cwd, paths) = loss(item)
+                record(cwd: cwd, paths: paths, interval: when, in: &lostIn)
             }
         }
+    }
+
+    private static func record(cwd: String?, paths: [String], interval: TurnAttribution.Interval, in losses: inout [Loss]?) {
+        var list = losses ?? []
+        let index = list.firstIndex { $0.cwd == cwd } ?? list.count
+        if index == list.count { list.append(Loss(cwd: cwd, interval: interval, paths: [:])) }
+        list[index].interval.start = min(list[index].interval.start, interval.start)
+        list[index].interval.end = list[index].interval.end.flatMap { end in interval.end.map { max(end, $0) } }
+        for path in paths { list[index].paths[(path as NSString).deletingLastPathComponent] = path }
+        losses = list
     }
 
     private mutating func trim() {
         guard windows.count > Self.windowCap || calls.count > Self.callCap || spans.count > Self.spanCap || runs.count > Self.runCap else { return }
         let protected = protected()
-        Self.evict(&windows, cap: Self.windowCap, protected: protected, lost: &lost) { $0.interval }
-        Self.evict(&calls, cap: Self.callCap, protected: protected, lost: &lost) { $0.interval }
-        Self.evict(&spans, cap: Self.spanCap, protected: protected, lost: &lost) { $0.interval }
-        Self.evict(&runs, cap: Self.runCap, protected: protected, lost: &lost) { $0.interval }
+        let turns = Set(protected.map(\.turn))
+        var reach = Reach(protected)
+        // An open window or run and an agent's latest window stay. The caps count only what can
+        // go; the agents and their live runs bound the rest.
+        Self.evict(&windows, cap: Self.windowCap, reach: &reach, lostIn: &lostIn, kept: { turns.contains($0.turn) },
+                   interval: { $0.interval }, folders: { [$0.cwd] }, loss: { ($0.cwd, []) })
+        Self.evict(&calls, cap: Self.callCap, reach: &reach, lostIn: &lostIn, kept: { _ in false },
+                   interval: { $0.interval }, folders: { [$0.cwd] }, loss: { ($0.cwd, [$0.path]) })
+        Self.evict(&spans, cap: Self.spanCap, reach: &reach, lostIn: &lostIn, kept: { _ in false },
+                   interval: { $0.interval }, folders: { $0.tree.map { [$0] } ?? $0.paths }, loss: { ($0.tree, $0.paths) })
+        Self.evict(&runs, cap: Self.runCap, reach: &reach, lostIn: &lostIn, kept: { $0.interval.end == nil },
+                   interval: { $0.interval }, folders: { [$0.cwd] }, loss: { ($0.cwd, $0.files) })
     }
 
     /// Drops what ended over an hour ago and before every open and undoable turn began.
     mutating func prune(now: Double) {
-        let protected = protected()
-        let cutoff = min(now - Self.keep, protected.map(\.start).min() ?? .greatestFiniteMagnitude)
+        let cutoff = min(now - Self.keep, protected().map(\.interval.start).min() ?? .greatestFiniteMagnitude)
         func stale(_ interval: TurnAttribution.Interval) -> Bool { interval.end.map { $0 < cutoff } ?? false }
         windows.removeAll { stale($0.interval) }
         calls.removeAll { stale($0.interval) }
         spans.removeAll { stale($0.interval) }
         runs.removeAll { stale($0.interval) }
         lost.removeAll { stale($0) }
+        lostIn?.removeAll { stale($0.interval) }
+        if lostIn?.isEmpty == true { lostIn = nil }
     }
 }
 
@@ -283,6 +408,16 @@ struct WriterLog {
 
 extension ChangesService {
     static func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
+
+    /// Takes up the writer log of the build this host took over from, nil from one that hands
+    /// none over. Before anything can write in it: the server's init.
+    func adopt(_ log: WriterLog?) {
+        let running = turnStore.running()
+        writers.withValue { current in
+            if let log { current = log }
+            current.takeOver(running: running, logged: log != nil, at: Self.nowMs())
+        }
+    }
 
     /// Server queue. The host is about to prompt `agentID`: the turn it starts begins now,
     /// before any write the prompt can cause.
@@ -396,7 +531,7 @@ extension ChangesService {
         guard reclassifying.withValue({ $0.insert(agentID).inserted }) else { return }
         captureQueue(agentID).async { [self] in
             reclassifying.withValue { $0.remove(agentID) }
-            reclassifyQuietly(agentID: agentID)
+            _ = try? reclassify(agentID: agentID)
         }
     }
 }

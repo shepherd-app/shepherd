@@ -31,6 +31,8 @@ names are ours, and Ghostty's view is `GhosttyTerminal.TerminalSurfaceView`.
 - `AppTerminalView.onSelectionChange` and `selectionSnapshot()` (text, origin and line height), for
   the Add to message bar.
 - `AppTerminalView`'s host-drop callbacks `acceptsHostDrop` and `onHostDrop`.
+- `AppTerminalView+Accessibility.swift` (role, name, visible rows and selection for VoiceOver), its
+  `accessibilityText` storage, and `TerminalSurfaceCoordinator.isDisplayVisible` readable.
 - Plain Space stays with the focused terminal, so it can't activate a control elsewhere in the
   window.
 - A publicly readable `TerminalViewState.attachedView`. Focus and rendering use it instead of

@@ -1,0 +1,871 @@
+import Foundation
+import Testing
+@testable import ShepherdSessions
+
+/// Frames as `codex app-server` 0.154.0's generated types shape them. No CLI, account or service is involved.
+@Suite("Codex session protocol")
+struct CodexAdapterTests {
+    final class Fixture {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("codex-\(UUID())")
+        var host = [CodexFrame]()
+        var server = [CodexFrame]()
+        var time = Date(timeIntervalSince1970: 2_000_000_000)
+
+        var environment: [String: String] {
+            ["SHEPHERD_CODEX_HOME": directory.path, "SHEPHERD_CODEX_BINARY": "/fixture/codex",
+             "SHEPHERD_CODEX_SESSION": "thread", "SHEPHERD_CODEX_ACCESS": "full", "SHEPHERD_CODEX_THINKING": "high"]
+        }
+        deinit { try? FileManager.default.removeItem(at: directory) }
+
+        func bridge(_ extra: [String: String] = [:]) throws -> CodexBridge {
+            let config = try CodexConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture")
+            return try CodexBridge(configuration: config, now: { [unowned self] in time },
+                                   host: { [unowned self] in host.append($0) }, server: { [unowned self] in server.append($0) })
+        }
+
+        func requests(_ method: String) -> [CodexFrame] { server.filter { $0["method"] as? String == method } }
+
+        func params(_ method: String) throws -> CodexFrame {
+            try #require(requests(method).last?["params"] as? CodexFrame)
+        }
+
+        func answer(_ bridge: CodexBridge, _ method: String, _ result: CodexFrame) throws {
+            let id = try #require(requests(method).last?["id"] as? Int)
+            try bridge.receiveServer(["id": id, "result": result])
+        }
+
+        func refuse(_ bridge: CodexBridge, _ method: String, _ message: String, data: CodexFrame? = nil, code: Int = -32600) throws {
+            let id = try #require(requests(method).last?["id"] as? Int)
+            var error: CodexFrame = ["code": code, "message": message]
+            error["data"] = data
+            try bridge.receiveServer(["id": id, "error": error])
+        }
+
+        static func opened(_ thread: String, sandbox: String = "dangerFullAccess", approval: String = "never") -> CodexFrame {
+            ["thread": ["id": thread], "model": "gpt-fixture", "approvalPolicy": approval, "approvalsReviewer": "user",
+             "sandbox": ["type": sandbox, "networkAccess": false] as CodexFrame]
+        }
+
+        /// Signs in and lists the models, up to the thread request.
+        func greet(_ bridge: CodexBridge) throws {
+            try bridge.initialize()
+            try answer(bridge, "initialize", ["userAgent": "fixture"])
+            try answer(bridge, "account/read", ["account": ["type": "apiKey"], "requiresOpenaiAuth": true])
+            let efforts = ["medium", "high"].map { ["reasoningEffort": $0] }
+            try answer(bridge, "model/list", ["data": [
+                ["model": "gpt-fixture", "isDefault": true, "defaultReasoningEffort": "medium",
+                 "supportedReasoningEfforts": efforts, "serviceTiers": [["id": "priority"]]] as CodexFrame,
+                ["model": "gpt-small", "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [["reasoningEffort": "medium"]]] as CodexFrame,
+            ]])
+        }
+
+        func open(_ extra: [String: String] = [:], thread: String = "native") throws -> CodexBridge {
+            let bridge = try self.bridge(extra)
+            try greet(bridge)
+            try answer(bridge, "thread/start", Self.opened(thread))
+            host.removeAll()
+            return bridge
+        }
+
+        func send(_ bridge: CodexBridge, _ text: String, id: String, behavior: String? = nil) throws {
+            var frame: CodexFrame = ["type": "prompt", "id": id, "message": text]
+            frame["streamingBehavior"] = behavior
+            try bridge.receiveHost(frame)
+        }
+
+        func begin(_ bridge: CodexBridge, turn: String) throws {
+            try answer(bridge, "turn/start", ["turn": ["id": turn]])
+        }
+
+        func complete(_ bridge: CodexBridge, turn: String, status: String = "completed", info: Any? = nil) throws {
+            var value: CodexFrame = ["id": turn, "status": status]
+            if let info { value["error"] = ["message": "server prose", "codexErrorInfo": info] as CodexFrame }
+            try bridge.receiveServer(["method": "turn/completed", "params": ["threadId": "native", "turn": value] as CodexFrame])
+        }
+
+        func item(_ bridge: CodexBridge, _ method: String, turn: String, _ item: CodexFrame) throws {
+            try bridge.receiveServer(["method": method, "params": ["threadId": "native", "turnId": turn, "item": item] as CodexFrame])
+        }
+
+        /// Codex records a message it was sent, the last one by default.
+        func read(_ bridge: CodexBridge, turn: String, by method: String = "turn/start") throws {
+            let client = try #require(try params(method)["clientUserMessageId"] as? String)
+            try item(bridge, "item/completed", turn: turn, ["type": "userMessage", "id": "u-\(client)", "clientId": client,
+                                                           "content": [CodexFrame]()])
+        }
+
+        /// The steers each `queue_update` named, oldest first.
+        var queues: [[String]] { events("queue_update").map { $0["steering"] as? [String] ?? [] } }
+
+        /// What `clear_queue` gives back.
+        func clear(_ bridge: CodexBridge) throws -> (steering: [String], followUp: [String]) {
+            let id = UUID().uuidString
+            try bridge.receiveHost(["type": "clear_queue", "id": id])
+            let data = try #require(response(id)?["data"] as? CodexFrame)
+            return (data["steering"] as? [String] ?? [], data["followUp"] as? [String] ?? [])
+        }
+
+        /// The text of each user message the thread was told of.
+        var said: [String] {
+            messages.filter { $0["role"] as? String == "user" }
+                .compactMap { ($0["content"] as? [CodexFrame])?.first?["text"] as? String }
+        }
+
+        func response(_ id: String) -> CodexFrame? { host.first { $0["type"] as? String == "response" && $0["id"] as? String == id } }
+        func answered(_ id: String) -> Bool { response(id) != nil }
+        func events(_ type: String) -> [CodexFrame] { host.filter { $0["type"] as? String == type } }
+        var messages: [CodexFrame] { events("message_end").compactMap { $0["message"] as? CodexFrame } }
+
+        func inputText(_ frame: CodexFrame) -> [String] {
+            (frame["input"] as? [CodexFrame] ?? []).compactMap { $0["text"] as? String }
+        }
+
+        /// The last turn's input in order, a picture by its address.
+        func input() throws -> [String] {
+            (try params("turn/start")["input"] as? [CodexFrame] ?? []).compactMap { ($0["text"] ?? $0["url"]) as? String }
+        }
+
+        /// Sends "first" with a picture, which Codex takes; the process is gone before it records it.
+        func lose(_ bridge: CodexBridge) throws {
+            try bridge.receiveHost(["type": "prompt", "id": "lost", "message": "first",
+                                    "images": [["type": "image", "mimeType": "image/png", "data": "AA=="]]])
+            try begin(bridge, turn: "lost")
+            try bridge.disconnected("gone")
+        }
+
+        func resume(_ extra: [String: String] = [:]) throws -> CodexBridge {
+            let bridge = try self.bridge(extra)
+            try greet(bridge)
+            try answer(bridge, "thread/resume", Self.opened("native"))
+            return bridge
+        }
+    }
+
+    @Test(arguments: [("full", false, "danger-full-access", "never"), ("restricted", false, "workspace-write", "on-request"),
+                      ("readOnly", false, "read-only", "never"), ("restricted", true, "workspace-write", "never"),
+                      ("full", true, "workspace-write", "never"), ("nonsense", false, "workspace-write", "on-request")])
+    func startAndResumeAskForExactlyTheirAccess(_ run: (String, Bool, String, String)) throws {
+        let (access, helper, sandbox, approval) = run
+        let fixture = Fixture()
+        var env = ["SHEPHERD_CODEX_ACCESS": access]
+        if helper { env["SHEPHERD_CODEX_CHILD_DIR"] = fixture.directory.path }
+        let type = ["danger-full-access": "dangerFullAccess", "workspace-write": "workspaceWrite", "read-only": "readOnly"][sandbox]!
+        for method in ["thread/start", "thread/resume"] {
+            let bridge = try fixture.bridge(env)
+            try fixture.greet(bridge)
+            let params = try fixture.params(method)
+            #expect(params["sandbox"] as? String == sandbox)
+            #expect(params["approvalPolicy"] as? String == approval)
+            #expect(params["approvalsReviewer"] as? String == "user")
+            #expect(params["serviceTier"] as? String == "default")
+            #expect(params["cwd"] as? String == "/fixture")
+            let config = try #require(params["config"] as? CodexFrame)
+            #expect((config["agents"] as? CodexFrame)?["enabled"] as? Bool == false)
+            #expect((config["features"] as? [String: Bool])?.values.contains(true) == false)
+            #expect((config["features"] as? [String: Bool])?.count == 11)
+            #expect((config["skills"] as? CodexFrame)?["include_instructions"] as? Bool == false)
+            #expect(((config["projects"] as? CodexFrame)?["/fixture"] as? [String: String])?["trust_level"] == "untrusted")
+            if method == "thread/resume" {
+                #expect(params["threadId"] as? String == "native")
+                #expect(params["excludeTurns"] as? Bool == true)
+            }
+            try fixture.answer(bridge, method, Fixture.opened("native", sandbox: type, approval: approval))
+            try fixture.send(bridge, "hello", id: "p")
+            try fixture.begin(bridge, turn: "t")
+        }
+    }
+
+    /// The Keychain holds the person's own Codex sign-ins, and a process with plugins on downloads them as it starts.
+    @Test func everyCodexKeepsSignInsInFilesAndStartsWithItsFeaturesOff() {
+        let arguments = CodexConfiguration.arguments
+        #expect(arguments.first == "app-server")
+        let settings = stride(from: 1, to: arguments.count, by: 2).map { arguments[$0...].prefix(2) }
+        #expect(settings.allSatisfy { $0.count == 2 && $0.first == "-c" })
+        let values = settings.compactMap(\.last)
+        #expect(values.prefix(3) == ["cli_auth_credentials_store=\"file\"", "mcp_oauth_credentials_store=\"file\"", "check_for_update_on_startup=false"])
+        #expect(values.dropFirst(3).allSatisfy { $0.hasPrefix("features.") && $0.hasSuffix("=false") })
+        #expect(values.count == 3 + CodexConfiguration.featuresOff.count)
+        #expect(values.contains("features.plugins=false"))
+    }
+
+    /// By these the host finds a thread's commands (`ThreadProcessSweep`), so an update never stops one left running. A thread
+    /// started and one resumed are the same launch.
+    @Test func onlyAThreadsCommandsCarryItsMarks() throws {
+        let fixture = Fixture()
+        let thread = ThreadProcessSweep.threadKey, bash = ThreadProcessSweep.bashKey
+        func marks(_ extra: [String: String]) throws -> [String] {
+            let environment = fixture.environment.merging(extra) { $1 }
+            let configuration = try CodexConfiguration(environment: environment, cwd: "/fixture")
+            #expect(!configuration.childEnvironment(environment).keys.contains { $0.hasPrefix("SHEPHERD_") })
+            #expect(configuration.launchArguments.starts(with: CodexConfiguration.arguments))
+            return Array(configuration.launchArguments.dropFirst(CodexConfiguration.arguments.count))
+        }
+
+        let helper = try marks([thread: "marker", bash: "attempt", "SHEPHERD_CODEX_CHILD_DIR": fixture.directory.path])
+        #expect(helper == ["-c", "shell_environment_policy.set={\(thread)=\"marker\",\(bash)=\"attempt\"}"])
+
+        // Each launch of a thread has a scope of its own, spelled as the sweep looks for it.
+        let prefix = "shell_environment_policy.set={\(thread)=\"marker\",\(bash)=\""
+        let scopes = try (0..<2).map { _ in
+            let setting = try #require(try marks([thread: "marker"]).last)
+            #expect(setting.hasPrefix(prefix) && setting.hasSuffix("\"}"))
+            // `runsCommand` reads arguments too: codex itself must not look like a command of its thread's.
+            #expect(!setting.contains("\(thread)=marker"))
+            let scope = String(setting.dropFirst(prefix.count).dropLast(2))
+            #expect(UUID(uuidString: scope)?.uuidString.lowercased() == scope)
+            return scope
+        }
+        #expect(Set(scopes).count == 2)
+
+        #expect(try marks([:]).isEmpty)
+        #expect(try marks([bash: "attempt"]).isEmpty)
+        #expect(try marks([thread: "a\",b=\"c"]).isEmpty)
+    }
+
+    /// Codex answers a request that has none with "missing field `params`".
+    @Test func everyRequestCarriesItsParams() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "hello", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.send(bridge, "nudge", id: "s", behavior: "steer")
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        try fixture.complete(bridge, turn: "t", status: "interrupted")
+        try bridge.receiveHost(["type": "set_session_name", "id": "n", "name": "Cedar"])
+        try bridge.receiveHost(["type": "compact", "id": "c"])
+        let requests = fixture.server.filter { $0["id"] != nil && $0["method"] != nil }
+        #expect(requests.compactMap { $0["method"] as? String }
+            == ["initialize", "account/read", "model/list", "thread/start", "turn/start", "turn/steer", "turn/interrupt",
+                "thread/name/set", "thread/compact/start"])
+        for request in requests {
+            let method = request["method"] as? String ?? ""
+            #expect(request["params"] is CodexFrame, "\(method)")
+        }
+        #expect(try fixture.params("model/list").isEmpty)
+    }
+
+    @Test func aSignedOutCodexStartsNoThread() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge()
+        try bridge.initialize()
+        try fixture.answer(bridge, "initialize", [:])
+        #expect(fixture.server.contains { $0["method"] as? String == "initialized" })
+        #expect(throws: CodexFailure.self) {
+            try fixture.answer(bridge, "account/read", ["account": NSNull(), "requiresOpenaiAuth": true])
+        }
+        #expect(fixture.requests("thread/start").isEmpty)
+    }
+
+    @Test(arguments: [("dangerFullAccess", "never", true), ("workspaceWrite", "on-request", false), ("readOnly", "never", false)])
+    func aBroaderReplyIsRefusedAndANarrowerOneSaysSo(_ reply: (String, String, Bool)) throws {
+        let (sandbox, approval, refused) = reply
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(["SHEPHERD_CODEX_ACCESS": "restricted"])
+        try fixture.greet(bridge)
+        let opened = Fixture.opened("native", sandbox: sandbox, approval: approval)
+        if refused {
+            #expect(throws: CodexFailure.self) { try fixture.answer(bridge, "thread/start", opened) }
+            return
+        }
+        try fixture.answer(bridge, "thread/start", opened)
+        #expect(fixture.messages.count == (sandbox == "workspaceWrite" ? 0 : 1))
+    }
+
+    /// Only a thread Shepherd asks about can say Codex may ask.
+    @Test(arguments: [("full", "workspaceWrite", "on-request", "Shepherd still allows what Codex asks for; some actions may be refused."),
+                      ("restricted", "readOnly", "on-request", "It may ask before acting, or refuse."),
+                      ("readOnly", "readOnly", "on-request", "It may ask before acting, or refuse.")])
+    func aNarrowerThreadSaysWhatThatMeansForIt(_ run: (String, String, String, String)) throws {
+        let (access, sandbox, approval, means) = run
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(["SHEPHERD_CODEX_ACCESS": access])
+        try fixture.greet(bridge)
+        try fixture.answer(bridge, "thread/start", Fixture.opened("native", sandbox: sandbox, approval: approval))
+        #expect(fixture.messages.compactMap { $0["content"] as? String }
+            == ["Codex is running this thread with less access than Shepherd asked for, as on a managed Mac. " + means])
+    }
+
+    @Test func aPromptDuringATurnWaitsAndIsAnsweredWhenCodexTakesIt() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "first", id: "1")
+        #expect(!fixture.answered("1"))
+        try fixture.send(bridge, "second", id: "2")
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.read(bridge, turn: "t1")
+        #expect(fixture.requests("turn/start").count == 1)
+        #expect(!fixture.answered("2"))
+        try fixture.complete(bridge, turn: "t1")
+        #expect(fixture.requests("turn/start").count == 2)
+        #expect(try fixture.inputText(fixture.params("turn/start")) == ["second"])
+        #expect(!fixture.answered("2"))
+        try fixture.begin(bridge, turn: "t2")
+        #expect(fixture.response("2")?["success"] as? Bool == true)
+        #expect(fixture.events("agent_start").count == 2)
+        #expect(fixture.events("agent_settled").count == 1)
+    }
+
+    @Test func aSteerThatLostItsTurnGoesOnceAsAnOrdinaryMessage() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "first", id: "1")
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.read(bridge, turn: "t1")
+        try fixture.send(bridge, "nudge", id: "2", behavior: "steer")
+        #expect(try fixture.params("turn/steer")["expectedTurnId"] as? String == "t1")
+        try fixture.refuse(bridge, "turn/steer", "no active turn to steer")
+        #expect(fixture.requests("turn/start").count == 1)
+        try fixture.complete(bridge, turn: "t1")
+        #expect(try fixture.inputText(fixture.params("turn/start")) == ["nudge"])
+        try fixture.begin(bridge, turn: "t2")
+        #expect(fixture.response("2")?["success"] as? Bool == true)
+    }
+
+    /// It stays the host's steer, by the host's own words, so the thread keeps its pictures and where it came from.
+    @Test func aRefusedSteerStillHeldGoesBackAsASteer() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "first", id: "1")
+        try fixture.begin(bridge, turn: "t1")
+        try bridge.receiveHost(["type": "prompt", "id": "2", "message": "look", "streamingBehavior": "steer",
+                                "images": [["type": "image", "mimeType": "image/png", "data": "AA=="]]])
+        try fixture.refuse(bridge, "turn/steer", "cannot steer a review turn")
+        try fixture.send(bridge, "later", id: "3")
+        let back = try fixture.clear(bridge)
+        #expect(back.steering == ["look"])
+        #expect(back.followUp == ["later"])
+        try fixture.complete(bridge, turn: "t1")
+        #expect(fixture.requests("turn/start").count == 1)
+    }
+
+    /// Sent now, it would start the turn the person just stopped.
+    @Test func aSteerRefusedByAStopStartsNothing() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "first", id: "1")
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.send(bridge, "nudge", id: "2", behavior: "steer")
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        try fixture.refuse(bridge, "turn/steer", "no active turn to steer")
+        #expect(fixture.response("2")?["success"] as? Bool == false)
+        try fixture.complete(bridge, turn: "t1", status: "interrupted")
+        #expect(fixture.requests("turn/start").count == 1)
+    }
+
+    @Test func aSteerIsCodexsOnlyOnceItIsRead() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "first", id: "1")
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.read(bridge, turn: "t1")
+        try fixture.send(bridge, "nudge", id: "2", behavior: "steer")
+        #expect(fixture.queues.isEmpty)
+        try fixture.answer(bridge, "turn/steer", ["turnId": "t1"])
+        let named = try #require(fixture.host.firstIndex { $0["type"] as? String == "queue_update" })
+        let answered = try #require(fixture.host.firstIndex { $0["id"] as? String == "2" })
+        #expect(named < answered, "an answer first would read as already taken")
+        #expect(fixture.queues == [["nudge"]])
+        #expect(try fixture.clear(bridge).steering.isEmpty, "the running turn may still read it")
+        try fixture.read(bridge, turn: "t1", by: "turn/steer")
+        #expect(fixture.queues == [["nudge"], []])
+        #expect(fixture.said == ["first", "nudge"])
+        try fixture.complete(bridge, turn: "t1")
+        #expect(try fixture.clear(bridge).steering.isEmpty)
+        #expect(fixture.queues.count == 2)
+    }
+
+    @Test(arguments: ["interrupted", "failed", "completed", "disconnected", "answeredLate"])
+    func aSteerItsTurnNeverReadGoesBackOnce(_ end: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "first", id: "1")
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.read(bridge, turn: "t1")
+        try bridge.receiveHost(["type": "set_instructions", "id": "i", "text": "board", "section": "design"])
+        try bridge.receiveHost(["type": "custom_message", "id": "r", "content": "a report", "deliverAs": "context"])
+        try fixture.send(bridge, "nudge", id: "2", behavior: "steer")
+        let sent = try fixture.inputText(fixture.params("turn/steer"))
+        #expect(sent.count == 3)
+        if end == "answeredLate" {
+            try fixture.complete(bridge, turn: "t1", status: "interrupted")
+            #expect(try fixture.clear(bridge).steering.isEmpty, "Codex has not said it took it")
+            try fixture.answer(bridge, "turn/steer", ["turnId": "t1"])
+        } else {
+            try fixture.answer(bridge, "turn/steer", ["turnId": "t1"])
+            if end == "disconnected" { try bridge.disconnected("gone") } else { try fixture.complete(bridge, turn: "t1", status: end) }
+        }
+        #expect(fixture.queues == [["nudge"]])
+        #expect(try fixture.clear(bridge).steering == ["nudge"])
+        #expect(fixture.queues == [["nudge"], []])
+        #expect(try fixture.clear(bridge).steering.isEmpty)
+        #expect(fixture.said == ["first"])
+        guard end != "disconnected" else { return }
+        try fixture.send(bridge, "nudge", id: "3")
+        #expect(try fixture.inputText(fixture.params("turn/start")) == sent, "its instructions and report go with the next one")
+    }
+
+    /// The host knows a steer by the text its user message carries, which has the skill written in.
+    @Test func aSteersSkillIsNamedAsItsMessageCarriesIt() throws {
+        let fixture = Fixture()
+        let roots = fixture.directory.appendingPathComponent("skills", isDirectory: true)
+        let skill = roots.appendingPathComponent("tidy", isDirectory: true)
+        try FileManager.default.createDirectory(at: skill, withIntermediateDirectories: true)
+        try Data("---\nname: tidy\ndescription: Tidies\n---\nSweep first.\n".utf8).write(to: skill.appendingPathComponent("SKILL.md"))
+        let bridge = try fixture.open(["SHEPHERD_CODEX_SKILLS": String(decoding: JSONEncoder().encode([roots.path]), as: UTF8.self)])
+        try fixture.send(bridge, "first", id: "1")
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.read(bridge, turn: "t1")
+        try fixture.send(bridge, "$tidy the docs", id: "2", behavior: "steer")
+        try fixture.answer(bridge, "turn/steer", ["turnId": "t1"])
+        let named = try #require(fixture.queues.last?.first)
+        #expect(named.contains("Sweep first."))
+        try fixture.read(bridge, turn: "t1", by: "turn/steer")
+        #expect(fixture.said.last == named)
+    }
+
+    private static let unread = "[An earlier message from the person, which Codex did not receive]\n"
+
+    /// Codex records an opening message only once the turn gets that far. The thread keeps it either way, and one Codex
+    /// never recorded goes with the next.
+    @Test(arguments: ["failed", "interrupted", "disconnected", "aheadOfItsAnswer"])
+    func theOpeningMessageIsKeptWhenCodexNeverRecordsIt(_ end: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "set_instructions", "id": "i", "text": "board", "section": "design"])
+        try bridge.receiveHost(["type": "prompt", "id": "1", "message": "first",
+                                "images": [["type": "image", "mimeType": "image/png", "data": "AA=="]]])
+        if end == "aheadOfItsAnswer" {
+            try bridge.receiveServer(["method": "turn/started", "params": ["threadId": "native", "turn": ["id": "t1"]] as CodexFrame])
+            try fixture.complete(bridge, turn: "t1", status: "failed", info: "serverOverloaded")
+            try fixture.begin(bridge, turn: "t1")
+        } else {
+            try fixture.begin(bridge, turn: "t1")
+            if end == "disconnected" {
+                try bridge.disconnected("gone")
+            } else {
+                try fixture.complete(bridge, turn: "t1", status: end, info: end == "failed" ? "serverOverloaded" : nil)
+            }
+        }
+        #expect(fixture.said == ["first"])
+        #expect(fixture.messages.map { $0["role"] as? String } == ["user", "assistant"])
+        #expect((fixture.messages.first?["content"] as? [CodexFrame])?.count == 2)
+        let message = try #require(fixture.host.firstIndex { $0["type"] as? String == "message_start" })
+        let over = try #require(fixture.host.firstIndex { $0["type"] as? String == "agent_end" })
+        #expect(message < over)
+        #expect(fixture.response("1")?["success"] as? Bool == true)
+        try bridge.receiveHost(["type": "get_messages", "id": "m"])
+        let saved = (fixture.response("m")?["data"] as? CodexFrame)?["messages"] as? [CodexFrame]
+        #expect(saved?.count == 2)
+        guard end != "disconnected" else { return }
+        try fixture.send(bridge, "again", id: "2")
+        #expect(try fixture.input() == ["[Shepherd instructions for this thread]\nboard", Self.unread + "first",
+                                        "data:image/png;base64,AA==", "again"])
+        try fixture.begin(bridge, turn: "t2")
+        try fixture.read(bridge, turn: "t2")
+        try fixture.complete(bridge, turn: "t2")
+        try fixture.send(bridge, "more", id: "3")
+        #expect(try fixture.input() == ["more"])
+        #expect(fixture.said == ["first", "again"])
+    }
+
+    /// Kept across processes until a message that carries it is read, and then never sent again.
+    @Test func aMessageCodexNeverRecordedIsDeliveredOnceAfterAResume() throws {
+        let fixture = Fixture()
+        try fixture.lose(try fixture.open())
+        let lost = [Self.unread + "first", "data:image/png;base64,AA=="]
+
+        let second = try fixture.resume()
+        try fixture.send(second, "again", id: "1")
+        #expect(try fixture.input() == lost + ["again"])
+        try fixture.begin(second, turn: "t1")
+        try fixture.send(second, "nudge", id: "s", behavior: "steer")
+        #expect(try fixture.inputText(fixture.params("turn/steer")) == ["nudge"], "the opening message has it")
+        try second.disconnected("gone")
+
+        let third = try fixture.resume()
+        try fixture.send(third, "still there?", id: "2")
+        #expect(try fixture.input() == lost + [Self.unread + "again", "still there?"])
+        try fixture.begin(third, turn: "t2")
+        try fixture.read(third, turn: "t2")
+        try third.disconnected("gone")
+
+        let fourth = try fixture.resume()
+        try fixture.send(fourth, "go on", id: "3")
+        #expect(try fixture.input() == ["go on"])
+    }
+
+    /// The conversation a new Codex thread is given has it already.
+    @Test func aMessageCodexNeverRecordedIsNotRepeatedAfterAWholeHandover() throws {
+        let fixture = Fixture()
+        try fixture.lose(try fixture.open())
+        let bridge = try fixture.bridge()
+        try fixture.greet(bridge)
+        try fixture.refuse(bridge, "thread/resume", "no rollout found for thread id native")
+        try fixture.answer(bridge, "thread/start", Fixture.opened("second"))
+        try fixture.answer(bridge, "thread/inject_items", [:])
+        #expect(handovers(fixture).last?.components(separatedBy: "first").count == 2)
+        try fixture.send(bridge, "again", id: "1")
+        #expect(try fixture.input() == ["again"])
+    }
+
+    /// Another harness answered it since, so Codex reads it before that and not as something still to do.
+    @Test func aMessageCodexNeverRecordedComesBeforeWhatWasSaidElsewhere() throws {
+        let fixture = Fixture()
+        try fixture.lose(try fixture.open())
+        let file = fixture.directory.appendingPathComponent("later.json")
+        try Data(#"{"version":1,"messages":[{"role":"assistant","content":[{"type":"text","text":"from elsewhere"}],"timestamp":3000000000000}]}"#.utf8)
+            .write(to: file)
+        let bridge = try fixture.resume(["SHEPHERD_CODEX_SEED": file.path])
+        try fixture.answer(bridge, "thread/inject_items", [:])
+        let text = try #require(handovers(fixture).last)
+        #expect(text.components(separatedBy: "first").count == 2)
+        let first = try #require(text.range(of: "first")), later = try #require(text.range(of: "from elsewhere"))
+        #expect(first.lowerBound < later.lowerBound)
+        try fixture.send(bridge, "again", id: "1")
+        #expect(try fixture.input() == ["again"])
+    }
+
+    /// A report is in the thread already, and never as the person's words.
+    @Test func aReportCodexNeverRecordedGoesWithTheNextMessage() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "custom_message", "id": "r", "content": "a report", "triggerTurn": true])
+        let report = try fixture.inputText(fixture.params("turn/start"))
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.complete(bridge, turn: "t1", status: "failed", info: "serverOverloaded")
+        #expect(fixture.said.isEmpty)
+        try fixture.send(bridge, "go", id: "1")
+        #expect(try fixture.inputText(fixture.params("turn/start")) == report + ["go"])
+    }
+
+    /// Codex keeps an interrupted turn's command running; one an earlier turn left in the background is not this Stop's.
+    @Test func stopEndsTheTurnsOwnCommands() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func run(_ id: String, _ process: String, turn: String) throws {
+            try fixture.item(bridge, "item/started", turn: turn, ["type": "commandExecution", "id": id, "command": "serve",
+                                                                  "processId": process, "status": "inProgress"])
+        }
+        try fixture.send(bridge, "serve", id: "1")
+        try fixture.begin(bridge, turn: "t1")
+        try run("a", "11", turn: "t1")
+        try fixture.complete(bridge, turn: "t1")
+        #expect(fixture.requests("thread/backgroundTerminals/terminate").isEmpty)
+        #expect(fixture.events("tool_execution_end").last?["isError"] as? Bool == false)
+
+        try fixture.send(bridge, "build", id: "2")
+        try fixture.begin(bridge, turn: "t2")
+        try run("b", "22", turn: "t2")
+        try run("c", "33", turn: "t2")
+        try fixture.item(bridge, "item/completed", turn: "t2", ["type": "commandExecution", "id": "c", "command": "serve",
+                                                                "processId": "33", "status": "completed", "exitCode": 0])
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        try fixture.complete(bridge, turn: "t2", status: "interrupted")
+        #expect(fixture.requests("thread/backgroundTerminals/terminate").count == 1)
+        let ended = try fixture.params("thread/backgroundTerminals/terminate")
+        #expect(ended["threadId"] as? String == "native" && ended["processId"] as? String == "22")
+        #expect(fixture.events("tool_execution_end").last?["isError"] as? Bool == true)
+        try fixture.refuse(bridge, "thread/backgroundTerminals/terminate", "no")
+        #expect((fixture.messages.last?["content"] as? String)?.contains("may still be running") == true)
+    }
+
+    @Test func anUnconfirmedSteerIsReportedAndNeverResent() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "first", id: "1")
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.send(bridge, "nudge", id: "2", behavior: "steer")
+        fixture.time += CodexBridge.quickLimit
+        try bridge.tick()
+        #expect(fixture.response("2")?["success"] as? Bool == false)
+        try fixture.complete(bridge, turn: "t1")
+        #expect(fixture.requests("turn/start").count == 1)
+        #expect(fixture.requests("turn/steer").count == 1)
+    }
+
+    @Test func stopBeforeTheTurnHasAnIdInterruptsItWhenItDoes() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "first", id: "1")
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(fixture.requests("turn/interrupt").isEmpty)
+        try fixture.begin(bridge, turn: "t1")
+        #expect(try fixture.params("turn/interrupt")["turnId"] as? String == "t1")
+        try fixture.refuse(bridge, "turn/interrupt", "no active turn to interrupt")
+        #expect(fixture.response("stop")?["success"] as? Bool == true)
+    }
+
+    @Test func stopWithNoTurnIsDone() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(fixture.response("stop")?["success"] as? Bool == true)
+        #expect(fixture.requests("turn/interrupt").isEmpty)
+    }
+
+    @Test func clearQueueGivesBackWhatIsHeldOnce() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "first", id: "1")
+        try fixture.send(bridge, "later", id: "2")
+        try fixture.send(bridge, "now", id: "3", behavior: "steer")
+        for id in ["a", "b"] { try bridge.receiveHost(["type": "clear_queue", "id": id]) }
+        let first = try #require(fixture.response("a")?["data"] as? CodexFrame)
+        #expect(first["followUp"] as? [String] == ["later"])
+        #expect(first["steering"] as? [String] == ["now"])
+        #expect((fixture.response("b")?["data"] as? CodexFrame)?["followUp"] as? [String] == [])
+    }
+
+    @Test func aThreadThatWasNeverWrittenIsReplacedQuietly() throws {
+        let fixture = Fixture()
+        _ = try fixture.open()
+        let bridge = try fixture.bridge()
+        try fixture.greet(bridge)
+        fixture.host.removeAll()
+        try fixture.refuse(bridge, "thread/resume", "no rollout found for thread id native")
+        try fixture.answer(bridge, "thread/start", Fixture.opened("second"))
+        #expect(fixture.requests("thread/inject_items").isEmpty)
+        #expect(fixture.messages.isEmpty)
+        #expect(bridge.threadID == "second")
+    }
+
+    @Test func aResumeWaitsForTheOldProcessThenSaysSo() throws {
+        let fixture = Fixture()
+        _ = try fixture.open()
+        let bridge = try fixture.bridge()
+        try fixture.greet(bridge)
+        try fixture.refuse(bridge, "thread/resume", "thread native already has an active writer")
+        fixture.time += 0.25
+        try bridge.tick()
+        #expect(fixture.requests("thread/resume").count == 2)
+        fixture.time += CodexBridge.writerWait
+        #expect(throws: CodexFailure.self) {
+            try fixture.refuse(bridge, "thread/resume", "thread native already has an active writer")
+        }
+    }
+
+    private func seed(_ fixture: Fixture) throws -> [String: String] {
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let file = fixture.directory.appendingPathComponent("seed.json")
+        try Data(#"{"version":1,"messages":[{"role":"user","content":[{"type":"text","text":"pick a day"}],"timestamp":1}]}"#.utf8)
+            .write(to: file)
+        return ["SHEPHERD_CODEX_SEED": file.path]
+    }
+
+    private func handovers(_ fixture: Fixture) -> [String] {
+        fixture.requests("thread/inject_items").compactMap {
+            (((($0["params"] as? CodexFrame)?["items"] as? [CodexFrame])?.first?["content"] as? [CodexFrame])?.first?["text"]) as? String
+        }
+    }
+
+    /// A crash before the thread answers, and one after it took the conversation but before it said so.
+    @Test(arguments: [false, true]) func aHandoverArrivesExactlyOnce(afterStart: Bool) throws {
+        let fixture = Fixture()
+        let env = try seed(fixture)
+        let first = try fixture.bridge(env)
+        try fixture.greet(first)
+        if afterStart { try fixture.answer(first, "thread/start", Fixture.opened("lost")) }
+
+        let second = try fixture.bridge(env)
+        try fixture.greet(second)
+        try fixture.answer(second, "thread/start", Fixture.opened("native"))
+        try fixture.answer(second, "thread/inject_items", [:])
+        let text = try #require(handovers(fixture).last)
+        #expect(text.components(separatedBy: "pick a day").count == 2)
+        #expect(second.threadID == "native")
+
+        let count = handovers(fixture).count
+        let third = try fixture.bridge(env)
+        try fixture.greet(third)
+        try fixture.answer(third, "thread/resume", Fixture.opened("native"))
+        #expect(handovers(fixture).count == count)
+    }
+
+    @Test func aHandoverInterruptedOnAnExistingThreadMovesToANewOne() throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        try fixture.send(first, "written", id: "1")
+        try fixture.begin(first, turn: "t")
+        try fixture.item(first, "item/completed", turn: "t", ["type": "agentMessage", "id": "a", "text": "noted"])
+        let file = fixture.directory.appendingPathComponent("later.json")
+        try Data(#"{"version":1,"messages":[{"role":"user","content":[{"type":"text","text":"from elsewhere"}],"timestamp":3000000000000}]}"#.utf8)
+            .write(to: file)
+        let env = ["SHEPHERD_CODEX_SEED": file.path]
+        let second = try fixture.bridge(env)
+        try fixture.greet(second)
+        try fixture.answer(second, "thread/resume", Fixture.opened("native"))
+        #expect(fixture.requests("thread/inject_items").count == 1)
+
+        let third = try fixture.bridge(env)
+        try fixture.greet(third)
+        try fixture.answer(third, "thread/start", Fixture.opened("fresh"))
+        let text = try #require(handovers(fixture).last)
+        #expect(text.contains("noted") && text.components(separatedBy: "from elsewhere").count == 2)
+    }
+
+    @Test func changedInstructionsGoWithTheNextMessageOnce() throws {
+        let fixture = Fixture()
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let file = fixture.directory.appendingPathComponent("instructions.md")
+        try Data("old rules".utf8).write(to: file)
+        let env = ["SHEPHERD_CODEX_INSTRUCTIONS": file.path]
+        let first = try fixture.open(env)
+        try fixture.send(first, "a", id: "1")
+        #expect(try fixture.inputText(fixture.params("turn/start")) == ["a"])
+        try fixture.begin(first, turn: "t")
+        try fixture.read(first, turn: "t")
+
+        try Data("new rules".utf8).write(to: file)
+        let second = try fixture.bridge(env)
+        try fixture.greet(second)
+        try fixture.answer(second, "thread/resume", Fixture.opened("native"))
+        try second.receiveHost(["type": "set_instructions", "id": "i", "text": "board", "section": "design"])
+        try fixture.send(second, "b", id: "2")
+        let header = "[Shepherd instructions for this thread]\n"
+        #expect(try fixture.inputText(fixture.params("turn/start")) == [header + "new rules", header + "board", "b"])
+        try fixture.begin(second, turn: "t2")
+
+        // Codex took the message and was gone before it read it.
+        let third = try fixture.bridge(env)
+        try fixture.greet(third)
+        try fixture.answer(third, "thread/resume", Fixture.opened("native"))
+        try fixture.send(third, "b", id: "2")
+        #expect(try fixture.inputText(fixture.params("turn/start")) == [header + "new rules", "b"])
+        try fixture.begin(third, turn: "t3")
+        try fixture.read(third, turn: "t3")
+        try fixture.complete(third, turn: "t3")
+        try fixture.send(third, "c", id: "3")
+        #expect(try fixture.inputText(fixture.params("turn/start")) == ["c"])
+    }
+
+    @Test func everyItemBecomesTheThreadsOwnRows() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "1")
+        let client = try #require(try fixture.params("turn/start")["clientUserMessageId"] as? String)
+        try fixture.begin(bridge, turn: "t")
+        let items: [CodexFrame] = [
+            ["type": "userMessage", "id": "u", "clientId": client, "content": [CodexFrame]()],
+            ["type": "reasoning", "id": "r", "summary": ["thought"], "content": [String]()],
+            ["type": "commandExecution", "id": "c", "command": "false", "status": "failed", "exitCode": 1, "aggregatedOutput": "no"],
+            ["type": "fileChange", "id": "f", "status": "completed", "changes": [
+                ["path": "a.txt", "kind": ["type": "add"], "diff": "new\n"] as CodexFrame,
+                ["path": "b.txt", "kind": ["type": "update"], "diff": "@@ -1 +1 @@\n-old\n+new\n"] as CodexFrame,
+            ]],
+            ["type": "mcpToolCall", "id": "m", "server": "docs", "tool": "find", "status": "completed",
+             "arguments": ["query": "q"], "result": ["content": [["type": "text", "text": "found"]]]],
+            ["type": "webSearch", "id": "w", "query": "swift"],
+            ["type": "imageView", "id": "v", "path": "/shot.png"],
+            ["type": "imageGeneration", "id": "g", "status": "completed", "result": ""],
+            ["type": "somethingNew", "id": "n"],
+            ["type": "plan", "id": "p", "text": "the plan"],
+            ["type": "agentMessage", "id": "a", "text": "done"],
+        ]
+        for item in items { try fixture.item(bridge, "item/completed", turn: "t", item) }
+        try fixture.complete(bridge, turn: "t")
+        let names = fixture.events("tool_execution_start").compactMap { $0["toolName"] as? String }
+        #expect(names == ["bash", "write", "edit", "mcp__docs__find", "web_search", "read", "image_generation", "somethingNew"])
+        #expect(fixture.events("tool_execution_end").count == names.count)
+        let edit = try #require(fixture.events("tool_execution_start").first { $0["toolName"] as? String == "edit" }?["args"] as? CodexFrame)
+        #expect(edit["edits"] as? [[String: String]] == [["oldText": "old", "newText": "new"]])
+        let shell = fixture.messages.first { $0["role"] as? String == "toolResult" }
+        #expect(((shell?["content"] as? [CodexFrame])?.first?["text"] as? String) == "no\nCommand exited with code 1")
+        #expect(fixture.messages.first?["role"] as? String == "user")
+        #expect(fixture.events("agent_start").count == 1 && fixture.events("agent_settled").count == 1)
+    }
+
+    @Test func aCompactionTurnIsNotAnAnswer() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "compact", "id": "no", "customInstructions": "keep"])
+        #expect(fixture.response("no")?["success"] as? Bool == false)
+        try bridge.receiveHost(["type": "compact", "id": "c"])
+        try fixture.answer(bridge, "thread/compact/start", [:])
+        try fixture.send(bridge, "after", id: "1")
+        try bridge.receiveServer(["method": "turn/started", "params": ["threadId": "native", "turn": ["id": "k"]] as CodexFrame])
+        for method in ["item/started", "item/completed"] {
+            try fixture.item(bridge, method, turn: "k", ["type": "contextCompaction", "id": "cc"])
+        }
+        try fixture.complete(bridge, turn: "k")
+        #expect(fixture.events("compaction_start").count == 1)
+        #expect(fixture.events("compaction_end").first?["aborted"] as? Bool == false)
+        #expect(fixture.events("agent_start").isEmpty && fixture.events("agent_end").isEmpty)
+        #expect(fixture.requests("turn/start").count == 1)
+    }
+
+    @Test func modelEffortAndSpeedGoWithTheNextTurn() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "set_service_tier", "id": "s", "tier": "fast"])
+        try fixture.send(bridge, "a", id: "1")
+        var params = try fixture.params("turn/start")
+        #expect(params["serviceTier"] as? String == "priority")
+        #expect(params["effort"] as? String == "high")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.complete(bridge, turn: "t")
+        try bridge.receiveHost(["type": "set_model", "id": "m", "provider": "openai", "modelId": "gpt-small"])
+        try bridge.receiveHost(["type": "get_state", "id": "g"])
+        let state = try #require(fixture.response("g")?["data"] as? CodexFrame)
+        #expect(state["thinkingLevel"] as? String == "medium")
+        #expect((state["model"] as? CodexFrame)?["serviceTiers"] as? [String] == [])
+        try fixture.send(bridge, "b", id: "2")
+        params = try fixture.params("turn/start")
+        #expect(params["model"] as? String == "gpt-small")
+        #expect(params["serviceTier"] as? String == "default")
+        #expect(params["effort"] as? String == nil)
+    }
+
+    @Test(arguments: [("usageLimitExceeded", CodexProblem.usageLimit), ("rateLimitExceeded", .rateLimit),
+                      ("contextWindowExceeded", .contextFull), ("serverOverloaded", .overloaded),
+                      ("responseStreamDisconnected", .network), ("somethingElse", .other)])
+    func aFailedTurnSaysWhyInItsOwnWords(info: String, problem: CodexProblem) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "a", id: "1")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.complete(bridge, turn: "t", status: "failed", info: info)
+        #expect(fixture.messages.last?["errorMessage"] as? String == problem.message)
+        #expect(!fixture.host.contains { "\($0)".contains("server prose") })
+    }
+
+    @Test func signedOutEndsTheTurnAndTheAdapter() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "a", id: "1")
+        try fixture.begin(bridge, turn: "t")
+        #expect(throws: CodexFailure.self) { try fixture.complete(bridge, turn: "t", status: "failed", info: "unauthorized") }
+        #expect(fixture.messages.last?["errorMessage"] as? String == CodexProblem.signedOut.message)
+        #expect(fixture.events("agent_settled").count == 1)
+    }
+
+    @Test func refusedRequestsSayWhatWasWrong() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "a", id: "1")
+        try fixture.refuse(bridge, "turn/start", "too long", data: ["input_error_code": "input_too_large"])
+        #expect(fixture.response("1")?["error"] as? String == CodexProblem.inputTooLarge.message)
+    }
+
+    /// Titles and suggested prompts ask a thread's engine for a reply outside its conversation: Codex has none to give.
+    @Test func aReplyOutsideTheConversationIsRefusedAndCodexNeverHearsOfIt() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        let sent = fixture.server.count
+        try bridge.receiveHost(["type": "complete", "id": "title", "prompt": "Name this", "systemPrompt": "Reply with a title"])
+        #expect(fixture.response("title")?["success"] as? Bool == false)
+        #expect(fixture.server.count == sent)
+    }
+
+    @Test func otherThreadsAndUnknownEventsAreIgnored() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        for method in ["turn/started", "item/agentMessage/delta", "error"] {
+            try bridge.receiveServer(["method": method, "params": ["threadId": "child", "turn": ["id": "x"]] as CodexFrame])
+        }
+        try bridge.receiveServer(["method": "configWarning", "params": ["summary": "x"]])
+        try bridge.receiveServer(["method": "someday/new", "params": ["threadId": "native"]])
+        #expect(fixture.host.isEmpty)
+        try bridge.receiveServer(["id": "q", "method": "item/commandExecution/requestApproval", "params": CodexFrame()])
+        #expect(fixture.server.last?["error"] is CodexFrame)
+    }
+}

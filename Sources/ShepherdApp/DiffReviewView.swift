@@ -115,14 +115,13 @@ enum ChangesFollow {
     @discardableResult
     static func turnChanged(_ session: ReviewSession, old: ChangesTurn?, turn: ChangesTurn, actions: ReviewActions) -> Bool {
         session.followedTurn = turn
-        let settled = turn.state != .running && (old?.id != turn.id || old?.state != turn.state)
-        guard settled else { return false }
+        guard turn.settled(since: old) else { return false }
         if let sentAt = session.sentAt, turn.startedAt >= sentAt, !session.scopeChosen {
             session.sentAt = nil
             actions.setScope(.lastTurn)
             return true
         }
-        guard session.scope.comparesWorkingTree || session.scope.kind == .lastTurn else { return false }
+        guard session.scope.followsTurns else { return false }
         actions.refresh()
         return true
     }
@@ -143,7 +142,7 @@ enum ChangesFollow {
     static func workingTreeChanged(_ session: ReviewSession, actions: ReviewActions, reloaded: Bool = false) {
         guard session.workingTreeChanged else { return }
         session.workingTreeChanged = false
-        guard !reloaded, session.engine != nil, session.scope.comparesWorkingTree || session.scope.kind == .lastTurn else { return }
+        guard !reloaded, session.engine != nil, session.scope.followsTurns else { return }
         actions.refresh()
     }
 }
@@ -526,7 +525,7 @@ private struct ReviewFileStrip: View {
     }
 
     private var items: [SHFileStrip.Item] {
-        let listed = Dictionary((session.list?.files ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let listed = session.listedFiles
         return session.files.map { file in
             let entry = listed[file.id]
             return SHFileStrip.Item(id: file.id, path: file.displayPath, status: entry?.shStatus ?? file.reviewStatus,
@@ -543,7 +542,7 @@ private struct ChangesFileListColumn: View {
     let session: ReviewSession
 
     var body: some View {
-        let listed = Dictionary((session.list?.files ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let listed = session.listedFiles
         let items = session.files.map { file in
             let entry = listed[file.id]
             return SHChangesFileList.Item(id: file.id, path: file.displayPath, status: entry?.shStatus ?? file.reviewStatus,
@@ -642,9 +641,9 @@ private struct ReviewDiffList: View, Equatable {
 
     var body: some View {
         let _ = SHRenderProbe.tick("review.diffList")
-        let canRevert = model.actions.revert != nil && (session.engine == nil ? !session.isPRMode : session.scope == .uncommitted)
+        let canRevert = model.canRevert
         let canOpen = model.actions.open != nil
-        let listed = Dictionary((session.list?.files ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let listed = session.listedFiles
         ScrollViewReader { proxy in
             // Vertical only: each file's code scrolls sideways under its own scrollbar, so headers,
             // gutters and comments stay in the viewport.
@@ -839,20 +838,14 @@ private struct DiffFileSection: View, Equatable {
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                .onTapGesture { model.point(at: file.id) }
+                .onTapGesture { model.show(file.id) }
                 .contextMenu {
                     Button("Show Whole File") { model.revealWholeFile(file.id) }
                         .disabled(file.isBinary)
                     if canRevert {
-                        Button("Revert File…") {
-                            // After its "Don't ask again", Revert acts at once.
-                            if AppSettings.shared.skipped(.revertFile) != nil { model.actions.revert?(file, model.cwd) } else { model.reverting = file }
-                        }
+                        Button("Revert File…") { model.requestRevert(file) }
                     }
-                    Button("Copy Path") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(file.displayPath, forType: .string)
-                    }
+                    Button("Copy Path") { ShepherdViewModel.copyToPasteboard(file.displayPath) }
                 }
     }
 

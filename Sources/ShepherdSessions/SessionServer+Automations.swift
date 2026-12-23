@@ -93,7 +93,19 @@ extension SessionServer {
         // A bare model or an unqualified Pi transcript belongs to Pi. Only an unpinned new thread
         // may take another installed harness by default. Refuse a missing engine before adding its tab.
         var config = config
-        if harnessOffer.runtimeStore(for: config.model.map { AgentEngine.parse($0).engine } ?? .pi) != nil {
+        let asked = config.model.map { AgentEngine.parse($0).engine } ?? .pi
+        // Until the first look for codex or agy ends its switch reads as off, and an automation can fire before then.
+        if asked == .codex {
+            let discovery = harnessOffer.codex
+            let found = await Task.detached { discovery.refresh() }.value
+            if let reason = found.reason { throw AgentStartFailure(message: reason) }
+        }
+        if asked == .antigravity {
+            let discovery = harnessOffer.antigravity
+            let found = await Task.detached { discovery.refresh() }.value
+            if let reason = found.reason { throw AgentStartFailure(message: reason) }
+        }
+        if harnessOffer.runtimeStore(for: asked) != nil {
             let requested = config.model ?? (config.piSessionID == nil ? nil : "pi:")
             config.model = try await spawnModel(requested, validateModel: false).get()
         }
@@ -208,15 +220,29 @@ extension SessionServer {
     @MainActor
     public func autoStartAutomations() async {
         // Loop steps that were live when the host stopped are over before anything fires again.
-        if HostHandoff.received == nil { await enqueueValue { self.recoverLoopCycles() } }
+        if !tookOver { await enqueueValue { self.recoverLoopCycles() } }
         await automationTriggers.start()
         automationHosting?.triggersChanged()
+        // After an update taken in place the runs go on, and an automation with none was stopped.
+        guard !tookOver else { return }
         let pending = state.automations.filter { $0.projectID == nil && $0.enabled && !$0.deleteAfterRun && $0.agentID == nil && !$0.isTriggered }
         for automation in pending {
             do { try await startAutomation(automation.id) } catch {
                 ShepherdLog.warning("automation \(automation.name) failed to start: \(error)")
+                await recordLaunchFailure(automation.id, error: error)
             }
         }
+    }
+
+    /// A launch run that started nothing shows as a failed run, or the automation reads as never run. Not when a Run now got
+    /// there first, nor while the run history can't be written (the push would repeat for a run that isn't kept).
+    @MainActor
+    private func recordLaunchFailure(_ id: AutomationID, error: any Error) async {
+        guard await automationRunHistoryProblem() == nil,
+              let automation = state.automations.first(where: { $0.id == id }), automation.agentID == nil,
+              !startingAutomationRuns.contains(id) else { return }
+        await recordAutomationFailure(id, trigger: nil, triggerURL: nil, message: String(describing: error))
+        automationHosting?.triggersChanged()
     }
 
     @MainActor
@@ -230,10 +256,11 @@ extension SessionServer {
             case .update(let id, _, _, _, _, _), .delete(let id), .start(let id), .stop(let id): target = id
             }
             if let target, state.automations.contains(where: { $0.id == target && $0.projectID != nil }) {
-                return .failed(code: "project_scope", message: "Use the Project's revision-checked automation controls.")
+                return .failed(code: "project_scope", message: "Use the Project's revision-checked loop controls.")
             }
             switch request {
-            case .create(let automation, let start):
+            case .create(var automation, let start):
+                automation.trigger = Self.anchored(automation.trigger, saved: nil)
                 try await addAutomation(automation)
                 automationHosting?.stateChanged()
                 automationHosting?.triggersChanged()
@@ -260,8 +287,9 @@ extension SessionServer {
                 return .automations(infos)
             case .update(let automationID, let name, let prompt, let cwd, let enabled, let settings):
                 guard var automation = state.automations.first(where: { $0.id == automationID }) else {
-                    return .failed(code: "not_found", message: "unknown automation \(automationID)")
+                    return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
+                let saved = automation.trigger
                 if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     automation.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
@@ -273,13 +301,14 @@ extension SessionServer {
                         return .failed(code: "invalid_automation", message: error.message)
                     }
                 }
+                automation.trigger = Self.anchored(automation.trigger, saved: saved)
                 try await updateAutomation(automation)
                 automationHosting?.triggersChanged()
                 automationHosting?.stateChanged()
                 return .ok
             case .delete(let automationID):
                 guard state.automations.contains(where: { $0.id == automationID }) else {
-                    return .failed(code: "not_found", message: "unknown automation \(automationID)")
+                    return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
                 // Stop the run too: a skill deleting an automation means
                 // "make it gone", not "orphan its agent".
@@ -288,6 +317,8 @@ extension SessionServer {
                 } catch is AutomationTriggers.Damaged {
                     // The trigger already cannot fire. Deleting its definition doesn't need to rewrite its state.
                 }
+                // A Goal loop's stop above only pauses its triggers; its cycles' threads stop here.
+                await enqueueValue { self.stopLoopCycles(automationID) }
                 try await removeAutomation(automationID)
                 await automationTriggers.forget(automationID)
                 automationHosting?.stateChanged()
@@ -297,7 +328,7 @@ extension SessionServer {
                 return .ok
             case .stop(let automationID):
                 guard state.automations.contains(where: { $0.id == automationID }) else {
-                    return .failed(code: "not_found", message: "unknown automation \(automationID)")
+                    return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
                 try await stopAutomation(automationID)
                 return .ok
@@ -305,6 +336,18 @@ extension SessionServer {
         } catch {
             return .failed(code: "failed", message: String(describing: error))
         }
+    }
+
+    /// A schedule saved with no start is counted from now, which `COUNT` needs to ever end. An
+    /// unchanged rule keeps what it had, so editing something else doesn't begin the count again.
+    private static func anchored(_ trigger: AutomationTrigger, saved: AutomationTrigger?) -> AutomationTrigger {
+        guard case .schedule(var schedule) = trigger, schedule.start == nil else { return trigger }
+        if case .schedule(let previous)? = saved, previous.rrule == schedule.rrule {
+            schedule.start = previous.start
+        } else {
+            schedule.start = Date().timeIntervalSince1970
+        }
+        return .schedule(schedule)
     }
 
     // MARK: Unscoped runs
@@ -315,7 +358,7 @@ extension SessionServer {
     @MainActor
     public func startAutomation(_ id: AutomationID) async throws {
         guard let previous = state.automations.first(where: { $0.id == id }) else {
-            throw AgentStartFailure(message: "automation no longer exists")
+            throw AgentStartFailure(message: "loop no longer exists")
         }
         guard previous.projectID == nil else {
             throw LogicalProjectsError("project_scope", "Use the Project's revision-checked run action.")
@@ -326,7 +369,7 @@ extension SessionServer {
             try await startTriggeredRun(previous, events: [])
             return
         }
-        guard automationHosting != nil else { throw AgentStartFailure(message: "automations aren't served") }
+        guard automationHosting != nil else { throw AgentStartFailure(message: "loops aren't served") }
         guard startingAutomationRuns.insert(id).inserted else {
             throw AgentStartFailure(message: "\(previous.name) is already running")
         }
@@ -410,7 +453,7 @@ extension SessionServer {
     public func stopAutomation(_ id: AutomationID) async throws {
         let automation = state.automations.first { $0.id == id }
         guard automation?.projectID == nil else {
-            throw LogicalProjectsError("project_scope", "Use the Project's revision-checked automation controls.")
+            throw LogicalProjectsError("project_scope", "Use the Project's revision-checked loop controls.")
         }
         if automation?.isTriggered == true {
             try await automationTriggers.pause(id)
@@ -449,7 +492,7 @@ extension SessionServer {
     }
 
     /// Event ids of an automation's runs that are still going: its run threads that work, ask or
-    /// haven't settled a first turn. A thread destination counts while its own turn runs.
+    /// haven't settled a first turn, or wait on their helpers. A thread destination counts while its own turn runs.
     public func liveTriggeredRuns(_ id: AutomationID, runs: [AutomationRun]) -> [String?] {
         let state = self.state
         // A Project automation's runs are its open runs (Project tasks not yet settled).
@@ -460,7 +503,7 @@ extension SessionServer {
             guard agent.automationOrigin?.automationID == id else { return nil }
             // Idle before its first turn settles is pi still starting.
             let starting = agent.status == .idle && runs.last { $0.agentID == agent.id }.map { $0.endedAt == nil && $0.settledAt == nil } ?? false
-            let live = agent.status == .working || agent.status == .blocked || starting
+            let live = agent.status == .working || agent.status == .blocked || starting || isWaitingOnHelpers(agent.id)
             return live ? .some(agent.automationOrigin?.eventID) : nil
         }
     }
@@ -474,14 +517,14 @@ extension SessionServer {
     /// Project task.
     @MainActor
     public func startTriggeredRun(_ automation: Automation, events: [AutomationEvent]) async throws {
-        guard let hosting = automationHosting else { throw AgentStartFailure(message: "automations aren't served") }
+        guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         // A Goal loop's event starts a cycle; a Run loop's starts one run, as always.
         if automation.loop != nil { return try await startCycle(automation, events: events) }
         if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
         let prompt = AutomationRunText.prompt(automation, events: events, now: Date())
         if let projectID = automation.projectID {
             guard let project = state.projects.first(where: { $0.id == projectID }) else {
-                throw AgentStartFailure(message: "The automation's Project no longer exists")
+                throw AgentStartFailure(message: "The loop's Project no longer exists")
             }
             let title = events.first.map { e in e.number.map { "#\($0) \(e.title)" } ?? e.title } ?? automation.name
             let taskID = try await runProjectAutomation(projectID: projectID, expectedRevision: project.revision,
@@ -496,11 +539,16 @@ extension SessionServer {
             return
         }
         if case .thread(let agentID) = automation.destination {
-            guard state.agents.contains(where: { $0.id == agentID }) else {
-                throw AgentStartFailure(message: "The automation's thread no longer exists")
+            func requireThread() throws {
+                guard state.agents.contains(where: { $0.id == agentID }) else {
+                    throw AgentStartFailure(message: "The loop's thread no longer exists")
+                }
             }
+            try requireThread()
+            await startThreadForAutomation(agentID)
+            try requireThread()
             guard await pushMessage(toAgent: agentID, text: prompt, delivery: .task) else {
-                throw AgentStartFailure(message: "The automation's thread isn't running")
+                throw AgentStartFailure(message: "The loop's thread isn't running")
             }
             await openAutomationThreadRun(automation.id, agentID: agentID, trigger: AutomationRunText.summary(events),
                                           triggerURL: events.count == 1 ? events[0].url : nil)

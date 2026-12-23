@@ -193,6 +193,39 @@ public struct SHGlance: Codable, Hashable, Sendable {
         }
     }
 
+    /// How soon a newer glance must reach the surfaces.
+    public enum Change: Equatable, Sendable {
+        /// Nothing they draw differs (when it was read aside).
+        case same
+        /// Only what a card says as its work goes on: a running thread's command and when that
+        /// started (so also the running threads' order), its subagents, changes and queue.
+        case progress
+        /// Anything else: which threads there are, their state, a question, a result, a host.
+        case news
+    }
+
+    public func change(from last: SHGlance) -> Change {
+        if items == last.items, hosts == last.hosts, omitted == last.omitted { return .same }
+        return settledItems == last.settledItems && hosts == last.hosts && omitted == last.omitted ? .progress : .news
+    }
+
+    /// The items without what counts as progress. Running ones rank by when their call started,
+    /// so they are put in a fixed order here.
+    private var settledItems: [Item] {
+        var settled = items.map { item in
+            var item = item
+            item.command = nil
+            item.subagents = nil
+            item.changes = nil
+            item.queued = 0
+            if item.state == .running { item.since = nil }
+            return item
+        }
+        let running = settled.indices.filter { settled[$0].state == .running }
+        for (index, item) in zip(running, running.map { settled[$0] }.sorted { $0.id < $1.id }) { settled[index] = item }
+        return settled
+    }
+
     public var needsYou: [Item] { items.filter { $0.state == .needsYou } }
     public var working: [Item] { items.filter { $0.state == .running } }
     public var failed: [Item] { items.filter { $0.state == .failed } }
@@ -266,6 +299,24 @@ public struct SHGlance: Codable, Hashable, Sendable {
         return copy
     }
 
+    /// The glance once a card's button was accepted and nothing will read the thread again soon: an answered
+    /// question's thread is `.running`, a stopped turn's `.done`. `updated` stays, so nothing reads as freshly
+    /// seen. Unchanged when the item is gone, or asks something other than `dialogID`.
+    public func settling(_ id: String, as state: State, dialogID: String? = nil, at now: Date) -> SHGlance {
+        guard let index = items.firstIndex(where: { $0.id == id && (dialogID == nil || $0.dialogID == dialogID) }) else { return self }
+        var copy = self
+        copy.items[index].state = state
+        copy.items[index].since = now
+        copy.items[index].tag = nil
+        copy.items[index].question = nil
+        copy.items[index].options = []
+        copy.items[index].confirms = false
+        copy.items[index].dialogID = nil
+        copy.items[index].command = nil
+        copy.items = Self.ordered(copy.items)
+        return copy
+    }
+
     /// One item, when it is still known.
     public func item(_ id: String) -> Item? { items.first { $0.id == id } }
 }
@@ -299,5 +350,47 @@ public enum SHGlanceAction: Codable, Hashable, Sendable {
     public var isPrimary: Bool {
         if case .answer(_, true) = self { return true }
         return false
+    }
+}
+
+/// Which glance the surfaces are written next: news at once, progress held so that many running
+/// threads' new commands become one write.
+public struct SHGlancePacer: Sendable {
+    public enum Step: Equatable, Sendable {
+        /// Write what was offered now; anything held is older, so drop its timer.
+        case publish
+        /// Held: `release()` it within the progress interval (a timer already running will do).
+        case hold
+        case nothing
+    }
+
+    /// What the surfaces were last written.
+    public private(set) var published: SHGlance?
+    /// The newest glance not yet written.
+    public private(set) var held: SHGlance?
+
+    public init(published: SHGlance? = nil) { self.published = published }
+
+    public mutating func offer(_ next: SHGlance, force: Bool = false) -> Step {
+        let change = published.map(next.change(from:)) ?? .news
+        if force || change == .news {
+            wrote(next)
+            return .publish
+        }
+        held = change == .progress ? next : nil
+        return held == nil ? .nothing : .hold
+    }
+
+    /// The held glance, now counted as written; nil when nothing is held.
+    public mutating func release() -> SHGlance? {
+        guard let next = held else { return nil }
+        wrote(next)
+        return next
+    }
+
+    /// The surfaces were written `glance`.
+    public mutating func wrote(_ glance: SHGlance) {
+        published = glance
+        held = nil
     }
 }

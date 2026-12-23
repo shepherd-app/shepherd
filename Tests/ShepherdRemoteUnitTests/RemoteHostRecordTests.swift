@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 import Testing
 @testable import ShepherdRemote
 
@@ -32,11 +33,8 @@ struct RemoteHostRecordTests {
     }
 
     @Test(arguments: [nil, "", "   "] as [String?])
-    func aBlankTokenKeepsTheSavedOneUnlessATokenIsRequired(token: String?) throws {
+    func aBlankTokenKeepsTheSavedOne(token: String?) throws {
         #expect(try RemoteHostEntry(name: "", address: "mac", port: "7433", token: token).token == nil)
-        #expect(throws: RemoteHostEntry.Problem.token) {
-            try RemoteHostEntry(name: "", address: "mac", port: "7433", token: token, requireToken: true)
-        }
     }
 
     @Test func recordsRoundTripInOrder() {
@@ -58,6 +56,56 @@ struct RemoteHostRecordTests {
         // The first route is still the address and port a build before routes reads.
         let object = try #require(try JSONSerialization.jsonObject(with: saved) as? [[String: Any]])
         #expect(object[0]["address"] as? String == "10.77.20.10" && object[0]["port"] as? Int == 7434)
+    }
+
+    @Test(arguments: [
+        // Nothing answers the first, and another Mac answers the second.
+        ([.timeout, .rejected(code: FleetProtocol.Code.wrongHost, message: ""), nil], 3, nil),
+        ([.timeout, .timeout, .timeout], 3, .unreachable),
+        // A refused token is refused on every route.
+        ([.rejected(code: RemoteProtocol.unauthorizedCode, message: ""), nil, nil], 1, .tokenRefused),
+    ] as [([RemoteHostClientError?], Int, RemoteHostFailure.Kind?)])
+    func theFirstRouteThatAnswersIsUsed(answers: [RemoteHostClientError?], tried: Int, failure: RemoteHostFailure.Kind?) async {
+        let record = RemoteHostRecord(name: "Mac mini", routes: ["10.0.0.2", "mac-mini.local", "100.64.0.2"].map { RemoteHostRoute(host: $0, port: 7434) })
+        var hosts: [String] = []
+        var ended: RemoteHostFailure.Kind?
+        do {
+            let index = try await record.firstRoute { index, route in
+                hosts.append(route.host)
+                if let error = answers[index] { throw error }
+                return index
+            }
+            #expect(index == tried - 1)
+        } catch { ended = RemoteHostFailure(error).kind }
+        #expect(ended == failure)
+        #expect(hosts == record.routes.prefix(tried).map(\.host))
+    }
+
+    @Test func theRoundFollowsTheOrderAskedFor() async throws {
+        let record = RemoteHostRecord(name: "Mac mini", routes: ["10.0.0.2", "mac-mini.local", "100.64.0.2"].map { RemoteHostRoute(host: $0, port: 7434) })
+        var tried: [Int] = []
+        let index = try await record.firstRoute(order: [2, 0, 1]) { index, _ in
+            tried.append(index)
+            if index == 2 { throw RemoteHostClientError.timeout }
+            return index
+        }
+        #expect(index == 0 && tried == [2, 0])
+    }
+
+    @Test func aCancelledRoundTriesNoOtherRoute() async {
+        let record = RemoteHostRecord(name: "Mac mini", routes: ["10.0.0.2", "mac-mini.local"].map { RemoteHostRoute(host: $0, port: 7434) })
+        let round = Task {
+            var tried = 0
+            do {
+                try await record.firstRoute { _, _ in
+                    tried += 1
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    throw RemoteHostClientError.timeout
+                }
+            } catch { return (tried, error is CancellationError) }
+            return (tried, false)
+        }
+        #expect(await round.value == (1, true))
     }
 
     @Test(arguments: [nil, Data(), Data("{".utf8), Data("{\"name\":\"x\"}".utf8)] as [Data?])

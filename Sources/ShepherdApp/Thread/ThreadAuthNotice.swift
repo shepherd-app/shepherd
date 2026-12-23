@@ -48,7 +48,7 @@ struct ThreadAuthActions {
     var providerKnown: (String) -> Bool = ThreadAuthNotice.known
 }
 
-/// The line or card itself, at the thread's end.
+/// The card itself, at the thread's end.
 struct ThreadAuthNoticeView: View {
     let notice: ThreadAuthNotice
     let actions: ThreadAuthActions?
@@ -61,7 +61,7 @@ struct ThreadAuthNoticeView: View {
         case .notSignedIn(let provider, let model, let at):
             SHAgentNotSignedInCard(provider: ThreadAuthNotice.providerName(provider), model: model,
                                    reason: ThreadAuthNotice.reason(provider: provider, available: provider.map { actions?.providerKnown($0) ?? ThreadAuthNotice.known($0) }),
-                                   time: at.formatted(date: .omitted, time: .shortened), signIn: { actions?.signIn(provider) }, customPicker: true) {
+                                   time: at.formatted(date: .omitted, time: .shortened), signIn: { actions?.signIn(provider) }) {
                 Button("Use another model") {
                     picker.open(nil, recent: RecentModels.load().map(\.id), current: nil)
                     presented = true
@@ -75,18 +75,23 @@ struct ThreadAuthNoticeView: View {
                     }, chooseThinking: { _ in }, chooseSpeed: { _ in }, openSettings: {
                         presented = false
                         context?.openSettings($0, nil)
-                    }, close: { presented = false })
-                    .task {
-                        var list: ModelListing
-                        if let context { list = await context.listing().forNewThreads }
-                        else { list = ModelListing(models: await actions?.models() ?? [], defaultModel: nil) }
-                        guard !Task.isCancelled else { return }
-                        // A missing Pi account doesn't exclude the same provider on another harness.
-                        if let provider { list.models.removeAll { $0.hasPrefix(provider + "/") } }
-                        picker.update(HarnessModelPicker(listing: list, on: context?.harnesses), current: nil)
-                    }
+                    }, close: { presented = false }, retry: {
+                        await context?.retryFailed(nil)
+                        await loadModels(without: provider)
+                    })
+                    .task { await loadModels(without: provider) }
                 }
             }
         }
+    }
+
+    private func loadModels(without provider: String?) async {
+        var list: ModelListing
+        if let context { list = await context.listing().forNewThreads }
+        else { list = ModelListing(models: await actions?.models() ?? [], defaultModel: nil) }
+        guard !Task.isCancelled else { return }
+        // A missing Pi account doesn't exclude the same provider on another harness.
+        if let provider { list.models.removeAll { $0.hasPrefix(provider + "/") } }
+        picker.update(HarnessModelPicker(listing: list, on: context?.harnesses), current: nil)
     }
 }

@@ -42,10 +42,10 @@ struct ThreadModelPicker: View {
                 switch style {
                 case .sheet:
                     HarnessModelSheet(picker: picker, models: models, current: current, host: host?.id, settings: settings,
-                                      modelEnabled: canChangeModel, choose: choose, openSettings: openSettings)
+                                      modelEnabled: canChangeModel, choose: choose, openSettings: openSettings, retry: retry)
                 case .popover:
                     HarnessModelPopover(picker: picker, models: models, current: current, host: host?.id, settings: settings,
-                                        modelEnabled: canChangeModel, choose: choose, openSettings: openSettings, close: close)
+                                        modelEnabled: canChangeModel, choose: choose, openSettings: openSettings, retry: retry, close: close)
                 }
             }
         }
@@ -81,7 +81,7 @@ struct ThreadModelPicker: View {
             currentSpeed: (lead?.serviceTier ?? store.serviceTier).rawValue,
             enabled: live,
             chooseThinking: { [conversation, store] level in
-                Task {
+                Task.immediate {
                     if let conversation { await conversation.pickThinking(level, store: store) }
                     else { await store.setThinking(level) }
                 }
@@ -89,7 +89,7 @@ struct ThreadModelPicker: View {
             chooseSpeed: { [store] id in
                 guard let tier = ServiceTier(rawValue: id) else { return }
                 if let lead { _ = lead.chooseServiceTier(tier) }
-                else { Task { await store.setServiceTier(tier) } }
+                else { Task.immediate { await store.setServiceTier(tier) } }
             })
     }
 
@@ -130,8 +130,15 @@ struct ThreadModelPicker: View {
         }
     }
 
+    /// Try again. With no answer the page stays as it is.
+    private func retry() async {
+        guard let host, let listing = await ComposerStates.shared.retryListing(for: host), !Task.isCancelled else { return }
+        adopt(listing)
+    }
+
     private func adopt(_ source: ModelListing) {
         failure = nil
+        if conversation?.lead == nil { state.adoptModels(source) }
         let (listing, next) = ProjectConversationModel.picker(source, lead: conversation?.lead)
         self.listing = listing
         if next != models { models = next }

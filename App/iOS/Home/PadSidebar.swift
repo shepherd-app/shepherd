@@ -22,9 +22,12 @@ struct PadSidebar: View {
     var body: some View {
         let feed = HomeFeed.of(hosts)
         SHSidebar(topBar: PadSidebarTopBar().padding(.top, topInset)) {
-            ScrollView {
-                // Room to scroll the last row clear of the fade.
-                SidebarContent().padding(.bottom, SHSidebarMetrics.touchListFade)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    SidebarContent(reveal: { proxy.scrollTo($0) })
+                }
+                // Room to scroll the last row clear of the fade: a margin, so a row scrolled to clears it too.
+                .contentMargins(.bottom, SHSidebarMetrics.touchListFade, for: .scrollContent)
             }
             .scrollIndicators(.hidden)
             // The list ends in the board's 28pt fade (`.gduo-sbl:after`), so a row cut by the footer's line fades out instead of poking above it.
@@ -36,7 +39,7 @@ struct PadSidebar: View {
             }
             .refreshable {
                 hosts.retryAll()
-                await feed.refresh()
+                await feed.refresh(rereadQuiet: true)
             }
         } footer: {
             SidebarFooterBar().overlay(alignment: .top) { SHHairline() }
@@ -106,6 +109,13 @@ struct SidebarItem: View, Equatable {
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
 
+    /// New Orchestrator: the New thread form for the first connected Mac that has them on.
+    private var newOrchestrator: (title: String, action: () -> Void)? {
+        hosts.hosts.first { $0.connectedClient != nil && $0.supports(RemoteProtocol.orchestratorsCapability) }.map { host in
+            ("New Orchestrator", { navigator.present(.newThread(.orchestrator(host: host.id))) })
+        }
+    }
+
     static func == (a: SidebarItem, b: SidebarItem) -> Bool {
         a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor
             && (!a.item.isDoneHeader || a.done == b.done)
@@ -121,7 +131,8 @@ struct SidebarItem: View, Equatable {
                                        toggle: { sidebar.toggle(section) },
                                        markAllSeen: section == .done ? { sidebar.markSeen(done) } : nil,
                                        chip: section == .projects && projects.serving
-                                           ? ("New project", { navigator.present(.projects(.create(host: nil))) }) : nil,
+                                           ? ("New project", { navigator.present(.projects(.create(host: nil))) })
+                                           : section == .orchestrators ? newOrchestrator : nil,
                                        textAction: phone && section == .needsYou ? ("Answer in Needs you", { navigator.open(.home(.needsYou)) }) : nil)
             case .project(let project):
                 Button { navigator.open(.projects(.project(project.ref))) } label: {
@@ -150,6 +161,10 @@ struct SidebarItem: View, Equatable {
                 groupRow(group, open: open)
             case .row(let row):
                 threadRow(row)
+                // Once, under Needs you: its row in its group, or under the thread that started it, says only that it waits.
+                if phone, row.section == .needsYou, !row.groupMember, !row.fleetNested, case .remote(let ref) = row.id {
+                    HomeAnswer(ref: FleetRef(host: ref.hostID, agent: ref.agentID))
+                }
             }
         }
     }
@@ -176,7 +191,10 @@ struct SidebarItem: View, Equatable {
         .accessibilityLabel(row.accessibilityLabel)
         .accessibilityValue(row.contextDescription)
         .accessibilityAddTraits(row.selected || cursor == row.id ? .isSelected : [])
-        .modifier(SentFoldAction(fold: row.fold))
+        .modifier(SentFoldAction(fold: row.fold) { SidebarThreads.of(hosts).toggleFold($0) })
+        .accessibilityActions {
+            if phone, let thread = row.threadRef { ThreadRowAccessibilityActions(thread: thread, hosts: hosts, navigator: navigator) }
+        }
         .contextMenu { PadSidebarRowMenu(row: row) }
     }
 
@@ -229,7 +247,7 @@ struct SidebarItem: View, Equatable {
             if let host { ForgeHooks.open(ForgeItemKey(host: host, ref: pin.ref), store: store, navigator: navigator) }
         } label: {
             SHSidebarRow(pin.title, leading: .glyph(ForgeSymbol.kind(pin.ref.kind), attention: pin.tagTone == .attention),
-                         accessory: .text(pin.tag, tone: pin.tagTone?.state))
+                         accessory: .text(pin.tag, tone: pin.tagTone?.agentState))
                 .equatable()
         }
         .buttonStyle(.plain)
@@ -257,25 +275,14 @@ struct SidebarItem: View, Equatable {
     }
 }
 
-private extension SidebarActivityItem {
-    var isDoneHeader: Bool {
-        if case .header(.done, _, _) = self { true } else { false }
+extension SidebarActivityItem {
+    /// The thread the element draws, if it is a thread's row.
+    var threadRef: AgentRef? {
+        if case .row(let row) = self { row.threadRef } else { nil }
     }
-}
 
-/// A sender's chevron as a named VoiceOver action: the row is one element, so its button isn't reachable on its own.
-private struct SentFoldAction: ViewModifier {
-    let fold: SidebarFold?
-    @Environment(MobileHosts.self) private var hosts
-
-    func body(content: Content) -> some View {
-        if let fold {
-            content.accessibilityAction(named: fold.open ? "Hide threads it started" : "Show threads it started") {
-                SidebarThreads.of(hosts).toggleFold(fold.key)
-            }
-        } else {
-            content
-        }
+    fileprivate var isDoneHeader: Bool {
+        if case .header(.done, _, _) = self { true } else { false }
     }
 }
 
@@ -362,14 +369,27 @@ struct PadSidebarButton: View {
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
-        let button = Button("Show sidebar", systemImage: "sidebar.left") { withSHAnimation(.pane) { navigator.padColumns = .all } }
-            .tint(Color.sh.textPrimary)
         if inBar {
-            button
+            Button("Show sidebar", systemImage: "sidebar.left", action: show)
+                .tint(Color.sh.textPrimary)
         } else {
-            // The board's 40pt circle (DuoOpenSidePane), not the large control's.
-            button.labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle)
-                .frame(width: MobileLayout.padHeaderButton, height: MobileLayout.padHeaderButton)
+            // The board's 40pt circle (DuoOpenSidePane): the glass is the label's own, since a `.glass` button sizes it to the glyph.
+            Button(action: show) {
+                Image(systemName: "sidebar.left")
+                    .foregroundStyle(Color.sh.textPrimary)
+                    .frame(width: MobileLayout.padHeaderButton, height: MobileLayout.padHeaderButton)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    // The touch target reaches past the circle.
+                    .contentShape(Rectangle().inset(by: (MobileLayout.padHeaderButton - SH.Height.touch) / 2))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show sidebar")
+            // The circle does not grow with the text, so the glyph stops where a bar's would.
+            .shBarTitleType()
         }
+    }
+
+    private func show() {
+        withSHAnimation(.pane) { navigator.padColumns = .all }
     }
 }

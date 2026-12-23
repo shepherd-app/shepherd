@@ -32,6 +32,52 @@ struct ContextTests {
         #expect(sent["customInstructions"] == nil)
     }
 
+    /// Antigravity compacts for itself: nothing offers Compact, and an older client that asks is told why.
+    @Test func antigravityThreadsHaveNoManualCompactionOrGoals() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        host.server.setGoalsEnabled(true)
+        let agent = try await PiAgent.launch(on: host, env: ["SHEPHERD_HARNESS_ENGINE": "antigravity"])
+        let snapshot = try await agent.ready()
+        let context = try #require(snapshot.context)
+        #expect(context.supportsManualCompaction == false && context.supportsCompactInstructions == false)
+        #expect(context.autoCompactAt == nil && context.autoCompact == nil && context.keepRecent == nil)
+        #expect(!snapshot.supportedActions.contains("compact"))
+        #expect(try await compact(agent, from: snapshot) == .failure(code: "unsupported", message: "Antigravity compacts on its own."))
+        #expect(agent.stdin("compact").isEmpty)
+        let goal = try await agent.send("/goal ship it", from: snapshot)
+        #expect(goal == .failure(code: "unsupported", message: "Goals don’t work on Antigravity yet. Send your message without /goal."))
+        #expect(!agent.stdin("prompt").contains { $0["message"] as? String == "/goal ship it" })
+    }
+
+    @Test func museThreadsRefuseGoalInPlainWords() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        // With Goals off every harness refuses /goal, with another message.
+        host.server.setGoalsEnabled(true)
+        let agent = try await PiAgent.launch(on: host, env: ["SHEPHERD_HARNESS_ENGINE": "muse"])
+        let snapshot = try await agent.ready()
+        let result = try await agent.send("/goal ship it", from: snapshot)
+        #expect(result == .failure(code: "unsupported", message: "Goals don’t work on Muse Code yet. Send your message without /goal."))
+        #expect(!agent.stdin("prompt").contains { $0["message"] as? String == "/goal ship it" })
+    }
+
+    /// A new thread's first words are refused after they left the composer, so the thread keeps them.
+    @Test func aMuseThreadSaysWhyItsOpeningGoalWasNotSent() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        host.server.setGoalsEnabled(true)
+        let agent = try await PiAgent.launch(on: host, env: ["SHEPHERD_HARNESS_ENGINE": "muse"])
+        let opening = try #require(OpeningPrompt("/goal ship it", agentID: agent.agent.id))
+        await host.server.sendOpeningPrompt(opening, sessionID: agent.sessionID)
+        _ = try await agent.snapshot("the refusal in the thread") { s in
+            (s.messages + s.provisional).contains { row in
+                row.role == "error" && row.blocks.contains { $0.text.contains("Muse Code") && $0.text.contains("/goal ship it") }
+            }
+        }
+        #expect(agent.stdin("prompt").isEmpty)
+    }
+
     /// pi's total and window, the auto-compact mark from pi's settings (the project's here), and
     /// the host's split and largest items scaled to pi's total.
     @Test func theSnapshotCarriesPisTotalAndTheHostsSplit() async throws {

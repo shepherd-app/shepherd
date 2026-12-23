@@ -1,11 +1,11 @@
 import Testing
+import ShepherdRemote
 @testable import ShepherdApp
 
 /// The Settings search field lists matching rows under their section and jumps to the first
 /// section with a match.
 @Suite("Settings search")
 struct SettingsSearchTests {
-
     /// Sub-pages open from a page and highlight it in the nav.
     @Test func subPagesHighlightTheirParent() {
         #expect(SettingsSection.allCases.filter { $0.parent != nil } == [.subagents, .piSlashCommands])
@@ -42,13 +42,15 @@ struct SettingsSearchTests {
         ("zoom", .appearance, ["Text size"]),
         ("iphone", .fleet, ["Phones and tablets"]),
         ("registerCommand", .piSlashCommands, ["Extensions"]),
-        ("session naming", .models, ["Titles and commit messages"]),
+        ("session naming", .models, ["Short text"]),
         (".mcp.json", .tools, ["Also use a repo’s .mcp.json"]),
-        ("concurrency", .pi, ["Run at most"]),
         ("tool_search", .pi, ["Load rarely used tools on demand"]),
         ("claude code", .hooks, [".claude/settings.json"]),
+        ("sign in", .claude, ["Subscriptions"]),
         ("config.toml", .hooks, [".codex/hooks.json"]),
+        ("full access", .codex, ["Codex"]),
         ("where they live", .subagents, ["Folder"]),
+        ("agy", .antigravity, ["Antigravity"]),
     ] as [(String, SettingsSection, [String])])
     func rowsMatchByKeyword(query: String, section: SettingsSection, rows: [String]) {
         #expect(section.matches(for: query) == rows)
@@ -58,7 +60,7 @@ struct SettingsSearchTests {
     /// the switch, Projects on an older host, neither before the host has answered.
     @Test func experimentsSearchFollowsTheHostsRowInProjectsPlace() {
         let experiments = SettingsSection.experiments
-        #expect(experiments.matches(for: "engineers", experiment: .orchestrators) == ["Orchestrators"])
+        #expect(experiments.matches(for: "subthreads", experiment: .orchestrators) == ["Orchestrators"])
         #expect(experiments.matches(for: "Orchestrators", experiment: .orchestrators) == ["Orchestrators"])
         #expect(experiments.matches(for: "engineers", experiment: .projects).isEmpty)
         #expect(experiments.matches(for: "projects", experiment: .orchestrators).isEmpty)
@@ -67,7 +69,7 @@ struct SettingsSearchTests {
         #expect(!experiments.matches(for: "Experiments", experiment: .orchestrators).contains("Projects"))
         #expect(experiments.matches(for: "Experiments", experiment: .orchestrators).contains("Orchestrators"))
         #expect(!experiments.matches(for: "Experiments", experiment: .none).contains("Projects"))
-        #expect(SettingsSection.hits(for: "engineers", experiment: .orchestrators).map(\.item) == ["Orchestrators"])
+        #expect(SettingsSection.hits(for: "dispatch", experiment: .orchestrators).map(\.item) == ["Orchestrators"])
     }
 
     /// Every row is found by its own title, in any case, so a new row can't be added unsearchable.
@@ -86,7 +88,6 @@ struct SettingsSearchTests {
         #expect(SettingsSection.experiments.items.contains("Projects"))
     }
 
-
     /// Naming the page lists everything on it.
     @Test(arguments: SettingsSection.allCases)
     func matchingASectionTitleListsAllItsRows(section: SettingsSection) {
@@ -100,13 +101,11 @@ struct SettingsSearchTests {
         #expect(SettingsSection.fleet.matches(for: "lin").isEmpty)
     }
 
-
-
     /// Pi's own settings are found on Pi, Shepherd's on Tools and Agents, each row on one page only.
     @Test func harnessOwnedRowsAreFoundOnPi() {
         for item in ["Subscription usage", "Extensions", "Commands in the / menu", "Compact at", "Trim old tool output",
                      "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand", "Native subagents",
-                     "Show subagent runs", "Run at most"] {
+                     "Show subagent runs"] {
             #expect(SettingsSection.pi.items.contains(item), "\(item)")
             #expect(!SettingsSection.tools.items.contains(item) && !SettingsSection.agents.items.contains(item), "\(item)")
         }
@@ -140,6 +139,31 @@ struct SettingsSearchTests {
     @Test func piThemeSyncIsNotASetting() {
         #expect(SettingsSection.allCases.allSatisfy { !$0.items.contains("Sync pi theme") })
         #expect(SettingsSection.appearance.matches(for: "theme") == ["Mode"])
+    }
+
+    /// The saved page values are the app's own and never change with the catalog's.
+    @Test func savedPagesKeepTheirValues() {
+        #expect(SettingsSection.allCases.map(\.rawValue) == ["general", "appearance", "keyboard", "pi", "kestrel", "muse", "claude", "codex", "antigravity", "models", "agents",
+                                                             "instructions", "skills", "tools", "hooks", "projects", "worktrees", "apps", "fleet",
+                                                             "advanced", "experiments", "subagents", "piSlashCommands"])
+        for section in SettingsSection.allCases { #expect(SettingsSection(section.page) == section) }
+    }
+
+    /// A row this Mac's switches keep off its page is not found, and one they put there is.
+    @Test func searchFollowsTheSwitchesOnThisMac() {
+        let off = SettingsCatalog.Shown(designTool: false, computerUse: false, nativeSubagents: false)
+        let on = SettingsCatalog.Shown(designTool: true, computerUse: true, nativeSubagents: true)
+        for (query, section) in [("design_get", SettingsSection.tools), ("computer use", .tools)] {
+            #expect(section.matches(for: query, shown: off).isEmpty, "\(query)")
+        }
+        #expect(SettingsSection.tools.matches(for: "computer use", shown: on) == ["Computer use"])
+        #expect(SettingsSection.tools.matches(for: "design_get", shown: on) == ["Design references"])
+        #expect(SettingsSection.pi.matches(for: "concurrency", shown: on).isEmpty, "how many helpers run has no limit to set")
+    }
+
+    @Test func experimentsFindsEveryRowItsPageDraws() {
+        #expect(SettingsSection.experiments.matches(for: "dictation") == ["Dictation"])
+        #expect(SettingsSection.experiments.matches(for: "thread groups") == ["Thread groups"])
     }
 
     @Test(arguments: ["", "   ", "zzzz-no-such-setting"])

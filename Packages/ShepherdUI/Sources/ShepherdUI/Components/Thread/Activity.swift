@@ -162,7 +162,7 @@ public struct SHActivityLine: View {
         .shAnimation(.content, value: [label, headline.meta])
         .padding(.leading, SH.Space.xs)
         .padding(.trailing, SH.Space.m)
-        .frame(minHeight: SHThreadMetrics.activityHeight)
+        .frame(minHeight: SHThreadMetrics.activityHeight, alignment: .leading)
     }
 
     private func headlineMeta(_ meta: String) -> some View {
@@ -211,7 +211,7 @@ public struct SHActivityLine: View {
         .shAnimation(.content, value: [label, meta])
         .padding(.leading, SH.Space.xs)
         .padding(.trailing, SH.Space.m)
-        .frame(minHeight: SHThreadMetrics.activityHeight)
+        .frame(minHeight: SHThreadMetrics.activityHeight, alignment: .leading)
     }
 
     /// The running call (ActivityHeadlines › B, the live line): no glyph and nothing spins; the description (or the verb) and the
@@ -288,6 +288,10 @@ public struct SHActivityLine: View {
 struct SHActivityWords: Layout {
     /// The least room the meta gets.
     let metaMinimum: CGFloat
+    /// What the meta is offered past the room left for it. Placing measures again at the width the
+    /// line reported, which comes back a rounding error short of the meta: a `ViewThatFits` meta
+    /// then dropped its last part ("read 1 · 2s" drew "read 1", pushed in by half the loss).
+    private static let slack: CGFloat = 0.5
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
         measure(proposal.width, subviews).size
@@ -300,7 +304,7 @@ struct SHActivityWords: Layout {
         guard subviews.count > 1 else { return }
         if parts.meta > 0 {
             subviews[1].place(at: CGPoint(x: bounds.minX + parts.label.width + SH.Space.m, y: bounds.midY), anchor: .leading,
-                              proposal: ProposedViewSize(width: parts.meta, height: nil))
+                              proposal: ProposedViewSize(width: parts.meta + Self.slack, height: nil))
         } else {
             subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .zero)
         }
@@ -310,11 +314,10 @@ struct SHActivityWords: Layout {
     private func measure(_ width: CGFloat?, _ subviews: Subviews) -> (size: CGSize, label: CGSize, meta: CGFloat) {
         let label = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
         guard subviews.count > 1 else { return (label, label, 0) }
-        let metaSize = subviews[1].sizeThatFits(ProposedViewSize(width: width.map { max(0, $0 - label.width - SH.Space.m) }, height: nil))
+        let metaSize = subviews[1].sizeThatFits(ProposedViewSize(width: width.map { max(0, $0 - label.width - SH.Space.m) + Self.slack }, height: nil))
         let room = width.map { $0 - label.width - SH.Space.m }
         // All of it when it fits; else what is left, unless that is too little to read.
-        // All of it when it fits; else what is left, unless that is too little to read.
-        let meta = room.map { metaSize.width <= $0 + 0.01 || $0 >= metaMinimum ? min(metaSize.width, $0) : 0 } ?? metaSize.width
+        let meta = room.map { metaSize.width <= $0 + Self.slack || $0 >= metaMinimum ? min(metaSize.width, $0 + Self.slack) : 0 } ?? metaSize.width
         guard meta > 0 else { return (label, label, 0) }
         return (CGSize(width: label.width + SH.Space.m + meta, height: max(label.height, metaSize.height)), label, meta)
     }

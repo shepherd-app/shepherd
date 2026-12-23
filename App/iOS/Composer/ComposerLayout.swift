@@ -20,6 +20,12 @@ extension MobileLayout {
     static func composerBottomEdge(compact: Bool) -> CGFloat { compact ? 30 : 22 }
     /// The largest bottom inset that is a home indicator's; a bigger one is the keyboard, which keeps `composerBottom` above it.
     static let homeIndicatorInsetMax: CGFloat = 40
+    /// The composer's padding under its pill, so the pill's bottom edge is where the board draws it from the screen's edge. Not where the
+    /// bars run down the side (iPhone Duo), nor with the keyboard up, which keep the usual padding above the safe area (nil).
+    static func composerBottomPadding(compact: Bool, bottomInset: CGFloat, sideBars: Bool) -> CGFloat? {
+        guard !sideBars, bottomInset > 0, bottomInset <= homeIndicatorInsetMax else { return nil }
+        return composerBottomEdge(compact: compact) - bottomInset
+    }
     /// The Up next rows' most height before they scroll: three rows (a steering one included)
     /// with half of a fourth peeking, at the default text size (scaled with Dynamic Type), and
     /// never more than `queueShare` of the composer's room.
@@ -29,6 +35,8 @@ extension MobileLayout {
     /// subagents and Up next share one card, so each keeps some of it.
     static let trayRowsMaxHeight: CGFloat = 5.5 * SH.Height.touch
     static let trayShare: CGFloat = 0.35
+    /// The tray's share with no Up next under it, so its three rows stand whole (MobileSteer).
+    static let trayAloneShare: CGFloat = 0.5
     /// The share of the composer's room a question's text and answers may take before they
     /// scroll; the rest keeps its actions in reach.
     static let questionScrollShare: CGFloat = 0.7
@@ -39,6 +47,9 @@ extension MobileLayout {
     static let queueHoldRenewal: Duration = .seconds(60)
     /// The editor sheet's field: at least this many lines.
     static let queueEditorLines = 3
+    /// How long an open editor waits for another composer of its thread to take it over before it closes: a change of shell or
+    /// pose builds the composer again.
+    static let queueEditorHandOver: Duration = .milliseconds(500)
     /// Older pages the context sheet's Largest and Show summary load, at most, to find an entry.
     static let findPageLimit = 20
 }

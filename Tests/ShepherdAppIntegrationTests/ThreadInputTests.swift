@@ -145,6 +145,43 @@ struct ThreadInputTests {
         try await eventuallyOnMain("the acknowledged image to leave the draft") { thread.input.attachments.isEmpty }
     }
 
+    @Test func pastingCellsCopiedWithTheirPictureInsertsTheText() async throws {
+        let thread = ComposerThread(focused: true, images: true)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString(#"{\rtf1 a\tab b}"#, forType: .rtf)
+        pasteboard.setString("a\tb", forType: .string)
+        pasteboard.setData(try #require(NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
+            NSColor.red.setFill(); rect.fill(); return true
+        }.tiffRepresentation), forType: .tiff)
+        let editor = try #require(thread.focusedEditor as? ComposerTextField.Editor)
+        editor.pasteboard = { pasteboard }
+        editor.paste(nil)
+        try await eventuallyOnMain("the text to reach the draft") { thread.store.draft == "a\tb" }
+        #expect(thread.input.attachments.isEmpty && thread.input.preparingImages == 0)
+    }
+
+    @Test func pastingStyledTextCopiedBehindAPictureKeepsBoth() async throws {
+        let thread = ComposerThread(focused: true, images: true)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setData(try #require(NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
+            NSColor.red.setFill(); rect.fill(); return true
+        }.tiffRepresentation), forType: .tiff)
+        pasteboard.setString(#"{\rtf1 caption}"#, forType: .rtf)
+        pasteboard.setString("caption", forType: .string)
+        let editor = try #require(thread.focusedEditor as? ComposerTextField.Editor)
+        editor.pasteboard = { pasteboard }
+        editor.paste(nil)
+        try await eventuallyOnMain("the text and the picture to reach the draft") {
+            thread.store.draft == "caption" && thread.input.attachments.items.count == 1
+        }
+    }
+
     @Test func nativeComposerKeysKeepNewlinesCompletionAndSendingSeparate() async throws {
         let thread = ComposerThread(focused: true)
         defer { thread.close() }
@@ -183,6 +220,32 @@ struct ThreadInputTests {
         try key(36, "\r")
         try await eventuallyOnMain("Return to send") { thread.store.sentCount == 1 }
         #expect(thread.store.draft.isEmpty)
+    }
+
+    /// A suggested prompt in the empty field (SuggestB): Tab, or a click on its cap, puts it there to edit; nothing is sent.
+    @Test func tabOrItsCapPutsTheSuggestedPromptInTheField() async throws {
+        AccessibilityNode.enable()
+        let thread = ComposerThread(focused: true, suggestedPrompt: "Run the ledger tests")
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        let cap = "Use suggestion: Run the ledger tests"
+        func shown() -> Bool { thread.window.layout(); return thread.window.controls().compactMap(\.label).contains(cap) }
+        try await eventuallyOnMain("the suggestion to show") { shown() }
+        let editor = try #require(thread.focusedEditor as? ComposerTextField.Editor)
+        func tab(_ modifiers: NSEvent.ModifierFlags = []) throws {
+            editor.keyDown(with: try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: thread.window.window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+                isARepeat: false, keyCode: 48)))
+        }
+        try tab()
+        try await eventuallyOnMain("Tab to use it") { thread.store.draft == "Run the ledger tests" }
+        try await eventuallyOnMain("the cap to go") { !shown() }
+
+        thread.store.draft = ""
+        try await eventuallyOnMain("an empty field to offer it again") { shown() }
+        _ = try thread.window.press(cap)
+        try await eventuallyOnMain("the cap to use it") { thread.store.draft == "Run the ledger tests" }
+        #expect(!thread.requests.contains { if case .send = $0 { true } else { false } })
     }
 
     @Test func aMultilineDraftGrowsToEightLinesWithoutLosingItsText() async throws {
@@ -356,6 +419,59 @@ struct ThreadInputTests {
         try await eventuallyOnMain("file provider to finish") { input.preparingImages == 0 }
         #expect(input.available)
         #expect(store.attachedFiles.map(\.path) == [file.path])
+    }
+
+    /// Another thread shown, or a question, while a large photo is read: it still lands in this thread's draft.
+    @Test func aDropReadWhileTheComposerIsAwayStillLands() async throws {
+        let input = ThreadInput()
+        let store = NativeThreadStore()
+        let file = try makeScratchDirectory("away-composer-input").appendingPathComponent("notes.txt")
+        try Data("notes".utf8).write(to: file)
+        let (files, reply) = AsyncStream<URL>.makeStream()
+        defer { reply.finish() }
+        input.prepareImages = { _ in
+            for await file in files { return [(file, nil)] }
+            return []
+        }
+        let owner = UUID()
+        input.setAvailable(true, for: owner)
+        input.attach([NSItemProvider()], store: store, localFiles: true)
+        input.setAvailable(false, for: owner)
+        reply.yield(file)
+        try await eventuallyOnMain("file provider to finish") { input.preparingImages == 0 }
+        input.setAvailable(true, for: owner)
+        #expect(store.attachedFiles.map(\.path) == [file.path])
+    }
+
+    /// Many threads shown while a photo is read: this one lets its history go, and the drop still lands in its draft.
+    @Test func aDropReadAsTheThreadsHistoryIsReleasedStillLands() async throws {
+        let input = ThreadInput()
+        let store = NativeThreadStore()
+        let file = try makeScratchDirectory("released-composer-input").appendingPathComponent("shot.png")
+        try ThreadImagesControlTests.png(.systemBlue).write(to: file)
+        let image = try #require(ImageFile(url: file))
+        let (files, reply) = AsyncStream<URL>.makeStream()
+        defer { reply.finish() }
+        input.prepareImages = { _ in
+            for await file in files { return [(file, image)] }
+            return []
+        }
+        input.setAvailable(true, for: UUID())
+        var snapshot = ComposerThread.snapshot(messages: 2, commands: [])
+        snapshot.supportedActions.append("sendImages")
+        let served = snapshot
+        let polling = Task { await store.run(request: { _ in .snapshot(value: served) }) }
+        defer { polling.cancel(); store.stop() }
+        try await eventuallyOnMain("the thread to load") { store.ready }
+        input.attach([NSItemProvider()], store: store, localFiles: true)
+        polling.cancel()
+        store.suspend()
+        store.release()
+        #expect(store.session == nil)
+        reply.yield(file)
+        try await eventuallyOnMain("file provider to finish") { input.preparingImages == 0 }
+        #expect(input.attachments.images.count == 1)
+        #expect(input.attachments.error == nil)
     }
 
     @Test func aDropWhileTheThreadStartsSurvivesItsFirstSession() async throws {

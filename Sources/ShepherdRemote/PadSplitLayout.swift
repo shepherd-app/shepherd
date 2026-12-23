@@ -12,6 +12,25 @@ public enum PadSplitLayout {
         window.width < window.height
     }
 
+    // MARK: Sidebar swipes
+
+    /// How far, or how fast, a swipe has to go to show or hide the overlaid sidebar.
+    public static let sidebarSwipeDistance: CGFloat = 60
+    public static let sidebarSwipeFlick: CGFloat = 300
+
+    /// Whether a drag on the sidebar's card or scrim starts putting it away: leftward, and more sideways than not.
+    public static func sidebarSwipeBegins(velocity: CGPoint) -> Bool {
+        -velocity.x > abs(velocity.y)
+    }
+
+    /// Whether the swipe shows (`opening`) or hides the sidebar as the finger lifts: far enough or flicked that way, and not
+    /// flicked back.
+    public static func sidebarSwipeTakes(translation: CGFloat, velocity: CGFloat, opening: Bool) -> Bool {
+        let way: CGFloat = opening ? 1 : -1
+        let speed = velocity * way
+        return speed > -sidebarSwipeFlick && (translation * way > sidebarSwipeDistance || speed > sidebarSwipeFlick)
+    }
+
     // MARK: Side pane (the Mac's `ShellLayout.rightPane`)
 
     /// The thread keeps at least this beside a docked pane.
@@ -52,6 +71,11 @@ public enum PadSplitLayout {
 
     // MARK: Across the hinge
 
+    /// Whether a flat hinged display (iPhone Duo) splits a column `column` wide at its middle: only
+    /// where the pane would dock. Held upright the column is too narrow and the hinge runs across
+    /// it, so the pane takes the column. By width alone: the keyboard changes the height.
+    public static func splitsAtMiddle(column: CGFloat) -> Bool { pane(column: column) != .alone }
+
     /// Unfolding (compact to regular) with a thread's screens pushed over it: the screens on top
     /// that are side-pane tabs (Changes, a diff, Terminal, Subagents, a run, Files, Browser) leave
     /// the stack and the pane opens beside the thread on the topmost one's tab. `tabs` is the
@@ -65,7 +89,8 @@ public enum PadSplitLayout {
 }
 
 /// The side pane's tabs (DuoSidePaneTabs board; the Mac's `SidePaneTab`): Changes, Files,
-/// Terminal, Subagents and Browser, and Side chat while the thread has one (`/btw`).
+/// Terminal, Subagents and Browser, and Side chat while the thread has one (`/btw`). The Mac's tabs take their names and glyphs here;
+/// its terminal is a tab under the thread instead, and it adds Pull request and Design.
 public enum PadSidePaneTab: String, CaseIterable, Codable, Hashable, Sendable {
     case changes, files, terminal, subagents, browser, sideChat
 
@@ -77,6 +102,17 @@ public enum PadSidePaneTab: String, CaseIterable, Codable, Hashable, Sendable {
         case .subagents: "Subagents"
         case .browser: "Browser"
         case .sideChat: "Side chat"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .changes: "plus.forwardslash.minus"
+        case .files: "folder"
+        case .terminal: "apple.terminal"
+        case .subagents: "person.2"
+        case .browser: "globe"
+        case .sideChat: "bubble.left.and.bubble.right"
         }
     }
 }

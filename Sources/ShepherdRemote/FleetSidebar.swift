@@ -40,6 +40,11 @@ public struct FleetSidebarGroups: Equatable, Sendable {
     public var automationRuns: [FleetAutomationRow] = []
 
     public init() {}
+
+    /// The badge's count: every thread waiting on you. Pinning moves a thread's row, never whether it asks, as the Mac's badge has it.
+    public var waitingCount: Int {
+        needsYou.count + pinned.count { if case .attention = $0 { true } else { false } }
+    }
 }
 
 /// One triggered automation's run threads, folded under one row as the Mac's Spaces mode does ("pr-loop · 3"): how
@@ -75,13 +80,32 @@ public struct FleetSidebarState: Equatable, Sendable {
         /// was opened (`Agent.completionSeen`); nil from an older host.
         var stamp: Double?
         var hostSeen: Bool?
+        /// The thread moved after the completion `stamp` names (a send, a crash): its seen mark says nothing of that.
+        var movedSince = false
+        /// `Agent.lastActiveAt` and `Agent.lastFailure` as last observed.
+        var activity: Double?
+        var failure: String?
+    }
+    /// What a thread showed while it was on screen here.
+    private struct Opened: Equatable, Sendable {
+        let completion: Int
+        let activity: Double?
+        let failure: String?
     }
 
     public private(set) var pins: [FleetRef]
+    /// Pins `reconcile` let go of, kept for this launch: a moving thread can leave its old Mac before the new one lists it.
+    private var droppedPins: [DroppedPin] = []
+    private struct DroppedPin: Equatable, Sendable {
+        let ref: FleetRef
+        let index: Int
+    }
     private var records: [FleetRef: Record] = [:]
     private var generation = 0
     private var endpoints: [UUID: String] = [:]
     private var seen: [FleetRef: Int] = [:]
+    /// What each thread showed while it was on screen here (`failureSeen`).
+    private var opened: [FleetRef: Opened] = [:]
     /// The thread opened last, and the completion it showed while open.
     private var reading: FleetRef?
     private var readingGeneration: Int?
@@ -108,7 +132,9 @@ public struct FleetSidebarState: Equatable, Sendable {
 
     /// Pinning again moves nothing; unpinning then pinning puts it last, as on the Mac.
     public mutating func pin(_ ref: FleetRef) {
-        if !pins.contains(ref) { pins.append(ref) }
+        guard !pins.contains(ref) else { return }
+        droppedPins.removeAll { $0.ref.agent == ref.agent }
+        pins.append(ref)
     }
 
     public mutating func unpin(_ ref: FleetRef) {
@@ -126,40 +152,87 @@ public struct FleetSidebarState: Equatable, Sendable {
     }
 
     /// Follows the hosts' pushed state. A pin goes when its host is no longer configured, or when a connected host no longer
-    /// has its thread; never for a host that is offline or not reached yet. `sessions` is each connected host's connection id.
+    /// has its thread; never for a host that is offline or not reached yet. A thread that moved takes its pin with it, and one listed again where it was pinned takes it back. `sessions` is each connected host's connection id.
     public mutating func reconcile(_ hosts: [FleetHost], sessions _: [UUID: UUID]) {
         let configured = Set(hosts.map(\.id))
-        pins.removeAll { !configured.contains($0.host) }
+        followPins(hosts)
         openRunGroups = openRunGroups.filter { configured.contains($0.host) }
         records = records.filter { configured.contains($0.key.host) }
         seen = seen.filter { configured.contains($0.key.host) }
+        opened = opened.filter { configured.contains($0.key.host) }
         endpoints = endpoints.filter { configured.contains($0.key) }
         for host in hosts {
             let endpoint = "\(host.address):\(host.port)"
             if let old = endpoints[host.id], old != endpoint {
                 records = records.filter { $0.key.host != host.id }
                 seen = seen.filter { $0.key.host != host.id }
+                opened = opened.filter { $0.key.host != host.id }
                 if reading?.host == host.id { readingGeneration = nil }
             }
             endpoints[host.id] = endpoint
         }
         for host in hosts where host.phase.isConnected {
             let live = Set(host.state.agents.map { FleetRef(host: host.id, agent: $0.id) })
-            pins.removeAll { $0.host == host.id && !live.contains($0) }
             records = records.filter { $0.key.host != host.id || live.contains($0.key) }
             seen = seen.filter { $0.key.host != host.id || live.contains($0.key) }
+            opened = opened.filter { $0.key.host != host.id || live.contains($0.key) }
             for agent in host.state.agents {
                 observe(FleetRef(host: host.id, agent: agent.id), finished: agent.status == .done,
-                        activity: agent.lastActiveAt, stamp: agent.completedAt, hostSeen: agent.completionSeen)
+                        activity: agent.lastActiveAt, stamp: agent.completedAt, hostSeen: agent.completionSeen,
+                        failure: agent.lastFailure)
             }
         }
         if let reading, reading == selected, let record = records[reading], record.finished {
             readingGeneration = record.generation
         }
+        if let selected { noteOpened(selected) }
+    }
+
+    private mutating func noteOpened(_ ref: FleetRef) {
+        guard let record = records[ref] else { return }
+        opened[ref] = Opened(completion: record.stamp.map { Int($0) } ?? record.generation, activity: record.activity,
+                             failure: record.failure)
+    }
+
+    /// Whether a failed last turn of `ref` was seen: the thread was on screen here as it is now, or the host says its
+    /// completion was opened on some device, or it was marked seen here. A host relaunched since reports the thread idle,
+    /// so this reads the completion, not whether the thread reads Done. A crash or a failed start moves the thread without
+    /// completing it, so only the on-screen record speaks for a thread that moved since its completion.
+    public func failureSeen(_ ref: FleetRef) -> Bool {
+        guard let record = records[ref] else { return false }
+        let current = record.stamp.map { Int($0) } ?? record.generation
+        if opened[ref] == Opened(completion: current, activity: record.activity, failure: record.failure) { return true }
+        return !record.movedSince && (record.hostSeen == true || seen[ref] == current)
+    }
+
+    private mutating func followPins(_ hosts: [FleetHost]) {
+        let configured = Set(hosts.map(\.id))
+        var live: [UUID: Set<AgentID>] = [:]
+        var moved: [AgentID: FleetRef] = [:]
+        for host in hosts where host.phase.isConnected {
+            live[host.id] = Set(host.state.agents.map(\.id))
+            for agent in host.state.agents where agent.movedFrom != nil { moved[agent.id] = FleetRef(host: host.id, agent: agent.id) }
+        }
+        var kept: [FleetRef] = []
+        for (index, pin) in pins.enumerated() {
+            if !configured.contains(pin.host) || live[pin.host].map({ !$0.contains(pin.agent) }) ?? false {
+                droppedPins.append(DroppedPin(ref: pin, index: index))
+            } else {
+                kept.append(pin)
+            }
+        }
+        for entry in droppedPins {
+            let isBack = live[entry.ref.host]?.contains(entry.ref.agent) == true
+            guard let now = isBack ? entry.ref : moved[entry.ref.agent] else { continue }
+            if !kept.contains(now) { kept.insert(now, at: min(entry.index, kept.count)) }
+            droppedPins.removeAll { $0 == entry }
+        }
+        pins = kept
     }
 
     /// A host's `stamp` is the completion's generation, the one every device and the host agree on.
-    private mutating func observe(_ ref: FleetRef, finished: Bool, activity: Double?, stamp: Double?, hostSeen: Bool?) {
+    private mutating func observe(_ ref: FleetRef, finished: Bool, activity: Double?, stamp: Double?, hostSeen: Bool?,
+                                  failure: String?) {
         let previous = records[ref]
         // ponytail: without a stamp (an older host), observed edges only. A whole run between
         // observations can be missed.
@@ -167,7 +240,8 @@ public struct FleetSidebarState: Equatable, Sendable {
         if completed { generation += 1 }
         let observed = completed ? generation : previous?.generation ?? 0
         records[ref] = Record(finished: finished, generation: finished ? stamp.map { Int($0) } ?? observed : observed,
-                              completedAt: completed ? activity : previous?.completedAt, stamp: stamp, hostSeen: hostSeen)
+                              completedAt: completed ? activity : previous?.completedAt, stamp: stamp, hostSeen: hostSeen,
+                              movedSince: stamp.map { (activity ?? $0) > $0 } ?? false, activity: activity, failure: failure)
     }
 
     /// The host's completion `generation` names, when it is the host's own: what to tell it was seen.
@@ -176,12 +250,18 @@ public struct FleetSidebarState: Equatable, Sendable {
         return (ref, stamp)
     }
 
+    /// What `host` was not told: completions seen here that it still calls unseen. Sent again when it reconnects.
+    public func unreportedMarks(host: UUID) -> [(FleetRef, Double)] {
+        seen.compactMap { ref, generation in ref.host == host ? hostMark(ref, generation) : nil }
+    }
+
     /// The thread on screen changed. Opening another thread marks the one read before seen (the completion it showed);
     /// opening the same one again, or leaving for a page (nil), changes nothing. Returns the completions to tell their
     /// hosts were seen (`RemoteAgentAction.markSeen`), so Done clears on every device.
     @discardableResult
     public mutating func select(_ ref: FleetRef?) -> [(FleetRef, Double)] {
         selected = ref
+        if let ref { noteOpened(ref) }
         guard let ref, ref != reading else { return [] }
         var marks: [(FleetRef, Double)] = []
         if let reading, let readingGeneration {
@@ -276,7 +356,7 @@ public struct FleetSidebarState: Equatable, Sendable {
         })
         groups.runs = runOrder.map { key in
             let rows = runRows[key] ?? []
-            let name = model.automations.first { $0.host == key.host && $0.automationID == key.automation }?.name ?? "Automation"
+            let name = model.automations.first { $0.host == key.host && $0.automationID == key.automation }?.name ?? "Loop"
             return FleetRunGroup(key: key, name: name, hostTag: rows.first?.hostTag, rows: rows,
                                  unread: rows.count { unread.contains($0.ref) },
                                  rollup: waiting.contains(key) ? .waiting : rows.contains { running.contains($0.ref) } ? .running : .quiet,

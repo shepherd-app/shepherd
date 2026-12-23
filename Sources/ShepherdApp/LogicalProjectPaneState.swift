@@ -2,9 +2,9 @@ import Foundation
 import ShepherdRemote
 import ShepherdCore
 
-/// The pane's tabs, in the boards' order (ProjectLead-Started): Threads, Files, Automations; then Usage.
+/// The pane's tabs, in the boards' order (ProjectLead-Started): Threads, Files, Loops; then Usage.
 enum LogicalProjectPaneTab: String, CaseIterable, Identifiable {
-    case threads = "Threads", files = "Files", automations = "Automations", usage = "Usage"
+    case threads = "Threads", files = "Files", automations = "Loops", usage = "Usage"
     var id: Self { self }
 }
 

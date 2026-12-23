@@ -13,7 +13,7 @@ enum TurnAttribution {
     static let lead: Double = 2_000
 
     /// A stretch of host-clock ms; an open end is still running.
-    struct Interval: Equatable, Sendable {
+    struct Interval: Codable, Equatable, Sendable {
         var start: Double
         var end: Double?
 
@@ -44,11 +44,6 @@ enum TurnAttribution {
         }
 
         var paths: Set<String> { Set([path] + (oldPath.map { [$0] } ?? [])) }
-    }
-
-    /// Another writer was in the working tree during `window`: any of `writers` overlaps it.
-    static func isShared(window: Interval, writers: [Interval], now: Double) -> Bool {
-        writers.contains { $0.overlaps(window, now: now) }
     }
 
     /// The rule. A file Shepherd wrote for the person is other; a solo turn owns the rest; a
@@ -85,7 +80,7 @@ enum TurnAttribution {
         var saved: Set<String> = []
         /// An agent that shared the working tree, for a message that names no file.
         var partner: AgentID?
-        /// The log lost something that overlapped the window: nothing can be proven own.
+        /// The log lost something that could have written here during the window: nothing can be proven own.
         var lossy = false
     }
 
@@ -100,7 +95,7 @@ enum TurnAttribution {
             evidence.shared = true
             if evidence.partner == nil { evidence.partner = agent }
         }
-        func overlapping(_ interval: Interval) -> Bool { isShared(window: window.interval, writers: [interval], now: now) }
+        func overlapping(_ interval: Interval) -> Bool { interval.overlaps(window.interval, now: now) }
         for other in log.windows where other.agent != window.agent && overlapping(other.interval) && sameTree(other.cwd) {
             join(other.agent)
         }
@@ -135,7 +130,13 @@ enum TurnAttribution {
                 evidence.saved.formUnion(span.paths.compactMap(savedPath))
             }
         }
-        if log.lost.contains(where: overlapping) {
+        // What was dropped matters only to the tree it could have written in.
+        let dropped = (log.lostIn ?? []).contains { loss in
+            guard overlapping(loss.interval) else { return false }
+            if let cwd = loss.cwd, sameTree(cwd) { return true }
+            return loss.paths.values.contains { relative($0, loss.cwd ?? "/") != nil }
+        }
+        if dropped || log.lost.contains(where: overlapping) {
             evidence.lossy = true
             evidence.shared = true
         }

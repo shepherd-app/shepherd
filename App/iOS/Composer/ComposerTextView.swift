@@ -22,16 +22,32 @@ struct ComposerTextView: View {
     var caret: DictationCaret? = nil
     /// A hardware keyboard's key going down or up (iPad's hold-to-talk key); true when it was taken.
     var presses: ((UIKeyboardHIDUsage, Bool) -> Bool)? = nil
+    /// The first words shown put the caret back where `caret` last had it.
+    var restoresCaret = false
+    /// A hardware keyboard's key the composer may take (↩ sends; ↩, Tab and Esc drive an open list), with whether an input method is composing; true when it did.
+    var composerKey: ((SHComposerKey.Key, EventModifiers, Bool) -> Bool)? = nil
+    /// The next prompt the empty field offers in the placeholder's place, with Use beside it (SuggestBPad) or, `suggestionFills`,
+    /// at the row's end (SuggestBPhone).
+    var suggestion: String? = nil
+    var suggestionFills = false
+    var useSuggestion: () -> Void = {}
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Field(text: $text, focused: $focused, font: .sh(style, category: UIContentSizeCategory(dynamicTypeSize)),
-              dark: colorScheme == .dark, label: label, pasteImages: pasteImages, dictation: dictation, caret: caret, presses: presses)
+              dark: colorScheme == .dark, label: label, pasteImages: pasteImages, dictation: dictation, caret: caret, presses: presses,
+              restoresCaret: restoresCaret,
+              composerKey: composerKey,
+              tab: suggestion == nil ? nil : { useSuggestion(); return true })
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text(placeholder).font(.sh(style)).foregroundStyle(Color.sh.textTertiary)
-                        .allowsHitTesting(false).accessibilityHidden(true)
+                    if let suggestion {
+                        SHTouchSuggestion(suggestion, fills: suggestionFills, use: useSuggestion)
+                    } else {
+                        Text(placeholder).font(.sh(style)).foregroundStyle(Color.sh.textTertiary)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                 }
             }
     }
@@ -46,6 +62,9 @@ struct ComposerTextView: View {
         let dictation: DictationDisplay?
         let caret: DictationCaret?
         let presses: ((UIKeyboardHIDUsage, Bool) -> Bool)?
+        let restoresCaret: Bool
+        let composerKey: ((SHComposerKey.Key, EventModifiers, Bool) -> Bool)?
+        let tab: (() -> Bool)?
 
         func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -65,17 +84,23 @@ struct ComposerTextView: View {
             coordinator.parent = self
             view.pasteImages = pasteImages
             view.presses = presses
+            view.composerKey = composerKey
+            view.tab = tab
             view.tintColor = UIColor(Color.sh.lantern)
             view.accessibilityLabel = label
             let restyled = coordinator.drawn != Drawn(font: font, dark: dark)
             if restyled || SHSkillChips.text(of: view.attributedText) != text {
                 // A new appearance or text size redraws the chips where the caret is; new words put it at the end.
                 let caret = restyled && SHSkillChips.text(of: view.attributedText) == text ? view.selectedRange : nil
+                // Read before the words are set, which moves the caret it records.
+                let kept = coordinator.drawn == nil && restoresCaret ? self.caret?.range : nil
                 coordinator.updating = true
                 view.attributedText = SHSkillChips.attributed(text, tokens: ComposerSkillToken.ranges(in: text), name: ComposerSkillToken.name,
                                                               attributes: coordinator.attributes, dark: dark)
                     ?? NSAttributedString(string: text, attributes: coordinator.attributes)
-                view.selectedRange = caret ?? NSRange(location: view.attributedText.length, length: 0)
+                let length = view.attributedText.length
+                view.selectedRange = kept.flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? caret ?? NSRange(location: length, length: 0)
+                self.caret?.range = view.selectedRange
                 coordinator.updating = false
                 coordinator.drawn = Drawn(font: font, dark: dark)
                 coordinator.revision += 1

@@ -80,12 +80,27 @@ struct DesignJumpCard: View {
             }
         }
         .onAppear { fieldFocused = true }
-        .onKeyPress(.upArrow) { model.move(-1); return .handled }
-        .onKeyPress(.downArrow) { model.move(1); return .handled }
+        .onKeyPress(.upArrow) { move(-1) }
+        .onKeyPress(.downArrow) { move(1) }
+        .shSpeaksAfterTyping(model.query.isEmpty ? nil : model.query) { spokenRow ?? Self.emptyText(model) }
         .onKeyPress(.tab) { model.cycleScope(); return .handled }
         .onKeyPress(.escape) { close(); return .handled }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Jump to a board")
+    }
+
+    private func move(_ step: Int) -> KeyPress.Result {
+        model.move(step)
+        SHRowSpeech.voiceOver.say { spokenRow }
+        return .handled
+    }
+
+    private var spokenRow: String? {
+        model.highlighted.map { SHRowSpeech.jump(title: $0.title, meta: $0.meta, tag: $0.tag) }
+    }
+
+    private static func emptyText(_ model: DesignJumpModel) -> String {
+        model.query.isEmpty ? (model.scope == .thisDesign ? "No boards yet" : "No designs yet") : "No matches"
     }
 
     private func list(rows: [DesignJumpItem], highlight: Int, pictures: Int) -> some View {
@@ -105,7 +120,7 @@ struct DesignJumpCard: View {
                             .id(item.id)
                     }
                     if rows.isEmpty {
-                        Text(model.query.isEmpty ? (model.scope == .thisDesign ? "No boards yet" : "No designs yet") : "No matches")
+                        Text(Self.emptyText(model))
                             .font(Font.sh(.caption))
                             .foregroundStyle(Color.sh.textTertiary)
                             .frame(maxWidth: .infinity, minHeight: SHJumpMetrics.rowHeight)
@@ -133,27 +148,23 @@ struct DesignJumpCard: View {
     }
 }
 
-/// The toast after a jump lands (JumpLanded), centered over the canvas's bottom: Back returns the
+/// The toast after a jump lands (JumpLanded), below the canvas header: Back returns the
 /// canvas to where it was. It goes by itself after a while, or as the canvas is touched.
 struct DesignJumpBackLayer: View {
     var screen: DesignScreenModel
 
     var body: some View {
-        ZStack {
+        Group {
             if let back = screen.jumpBack {
                 SHJumpBackToast(title: back.title, shortcut: KeybindingsStore.shared.display(.designJumpBack),
                                 back: { screen.goBackFromJump() }, close: { screen.dismissJumpBack(back.id) })
-                .padding(.horizontal, SH.Space.xl)
-                .padding(.bottom, SHJumpMetrics.backBottom)
                 .id(back.id)
-                .shTransition(.sheet, edge: .bottom)
+                .shTransition(.sheet, edge: .top)
                 .task(id: back.id) {
                     guard (try? await Task.sleep(for: DesignJumpBack.lifetime)) != nil else { return }
                     screen.dismissJumpBack(back.id)
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .shAnimation(.sheet, value: screen.jumpBack?.id)
     }
 }

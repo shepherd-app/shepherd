@@ -39,7 +39,7 @@ struct AutomationsPageTests {
         #expect(model.rows.map(\.name) == ["Triage new issues", "Nightly migrations dry run"])
         #expect(model.rows.map(\.host) == ["This Mac", "build-01"])
         #expect(model.rows.map(\.selected) == [true, false], "nothing chosen: the first row is selected")
-        #expect(model.total == 2 && model.emptyText == nil)
+        #expect(model.emptyText == nil)
     }
 
     @Test func theFilterMatchesNameHostOrPromptAndTheSelectionFollowsIt() {
@@ -54,7 +54,7 @@ struct AutomationsPageTests {
         #expect(filtered.rows.map(\.selected) == [true])
         #expect(filtered.detail?.name == "Stale branch cleanup")
         let none = make(hosts, filter: "deploy")
-        #expect(none.rows.isEmpty && none.detail == nil && none.total == 2)
+        #expect(none.rows.isEmpty && none.detail == nil)
         #expect(none.emptyText?.contains("deploy") == true)
         #expect(make([host(PageHost.localID, PageHost.localName, automations: [])]).emptyText?.hasPrefix("No loops yet") == true)
     }

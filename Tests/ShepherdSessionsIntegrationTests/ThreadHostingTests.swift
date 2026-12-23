@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 import ShepherdCore
 import ShepherdProtocol
@@ -14,10 +16,7 @@ import ShepherdTestSupport
 struct ThreadHostingTests {
     private func host(threadsStartThreads: Bool = false) throws -> (ScratchServer, path: String, token: String) {
         let h = try ScratchServer.fresh()
-        h.server.serveThreads(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false, threadsStartThreads: threadsStartThreads)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        h.server.serveStubThreads(threadsStartThreads: threadsStartThreads)
         let path = h.dir.appendingPathComponent("h.sock").path
         let tokenURL = h.dir.appendingPathComponent("remote-token")
         try h.server.startLocalListener(path: path, tokenURL: tokenURL)
@@ -75,6 +74,40 @@ struct ThreadHostingTests {
         let cwd = h.server.state.tabs.first { $0.id == agent.tabID }?.layout.leaves.first?.cwd
         #expect(cwd?.hasSuffix("/threads/\(id.rawValue)") == true)
         try await eventuallyOnMain("the stub pi to launch") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue } }
+    }
+
+    /// The New thread page on this Mac: images over one frame are compressed to fit, not sent as they are (which ends the
+    /// connection).
+    @Test func theAppStartsAThreadWithImagesOverOneFrame() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let space = Space(name: "acme-web", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let client = try await connect(path, token)
+        defer { client.disconnect() }
+        let image = NativeImage(mimeType: "image/png", data: try Self.noise())
+        #expect(image.data.count > NDJSON.maxPayloadBytes * 3 / 4 && image.data.count <= NativeImage.maxBytes)
+
+        let id = AgentID()
+        let started = try await client.startThread(RemoteThreadStart(
+            spaceID: space.id, cwd: space.path, initialPrompt: "Match this", initialImages: [image], agentID: id))
+        #expect(started == id && h.server.state.agents.contains { $0.id == id })
+    }
+
+    /// Random pixels, which PNG can't shrink.
+    private static func noise() throws -> Data {
+        let width = 800, height = 400
+        let pixels = (0..<(width * height * 4)).map { _ in UInt8.random(in: .min ... .max) }
+        let provider = try #require(CGDataProvider(data: Data(pixels) as CFData))
+        let image = try #require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 
     /// Done is the host's: a finished thread opened on the iPhone (over TCP) leaves the Mac's Done (its app over
@@ -402,17 +435,17 @@ struct ThreadHostingTests {
         try await eventuallyOnMain("its worktree") { FileManager.default.fileExists(atPath: path + "/web/index.html") }
         #expect(spawned.first?.cwd.hasSuffix("/web") == true, "it starts in the same folder of its worktree")
 
-        // The child is three below the thread the person started: it starts none, here or on another Mac.
+        // The child is three below the thread the person started, and starts one of its own.
         let childCaller = try ExtensionClient(path: h.socketPath)
         try childCaller.send(.helloAgent(agentID: id))
         try childCaller.send(.spawnAgent(id: 2, agentID: id, cwd: space.path, prompt: "Go deeper"))
-        guard case .error(2, FleetDispatchCode.tooDeep, _) = try await childCaller.reply() else { Issue.record("a thread three deep started another"); return }
-        #expect(h.server.state.agents.count == 2)
+        guard case .agents(2, let deeper, _) = try await childCaller.reply() else { Issue.record("a thread three deep was refused another"); return }
+        #expect(h.server.state.agents.first { $0.id == deeper.first?.id }?.startedBy?.depth == 4)
     }
 
     /// With Threads can start threads off, a thread whose turn a person didn't start is refused; one whose turn a person started may start
-    /// threads, at most three running at once.
-    @Test func agentSpawnNeedsAPersonsTurnAndHoldsToTheCap() async throws {
+    /// threads, as many as it likes.
+    @Test func agentSpawnNeedsAPersonsTurnAndHasNoLimit() async throws {
         try StubPi.installAsEngine()
         let (h, _, _) = try host()
         defer { h.stop() }
@@ -435,13 +468,28 @@ struct ThreadHostingTests {
 
         let caller = try ExtensionClient(path: h.socketPath)
         try caller.send(.helloAgent(agentID: lead.id))
-        for id in 2...4 {
+        for id in 2...13 {
             try caller.send(.spawnAgent(id: id, agentID: lead.id, cwd: space.path, prompt: "Part \(id)"))
             guard case .agents(id, _, _) = try await caller.reply() else { Issue.record("spawn \(id) refused"); return }
         }
-        try caller.send(.spawnAgent(id: 5, agentID: lead.id, cwd: space.path, prompt: "One too many"))
-        guard case .error(5, "held_limit", _) = try await caller.reply() else { Issue.record("a fourth thread started while three ran"); return }
-        #expect(h.server.state.agents.count { $0.startedBy?.agentID == lead.id } == 4, "the three and the idle one")
+        #expect(h.server.state.agents.count { $0.startedBy?.agentID == lead.id } == 13, "the twelve and the idle one")
+    }
+
+    @Test func locatingASpaceAtTheFolderItHasStopsNoThread() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let space = Space(name: "acme-web", path: PiSessionFolder.realPath(h.dir.path))
+        try await h.server.addSpace(space)
+        let client = try await connect(path, token)
+        defer { client.disconnect() }
+        let id = try await client.createAgent(spaceID: space.id, cwd: nil, model: nil, thinking: nil, initialPrompt: nil)
+        let session = try #require(h.server.state.tabs.first?.layout.firstLeaf.sessionID)
+
+        try await h.server.relocateSpaceStoppingThreads(space.id, to: space.path)
+
+        #expect(await h.server.sessionInfo(sessionID: session)?.isAlive == true)
+        #expect(h.server.state.agents.map(\.id) == [id])
     }
 
     @Test func theAppMovesADormantThreadToAnotherSpaceAndItStaysDormant() async throws {
@@ -685,6 +733,44 @@ struct ThreadHostingTests {
 
         try await client.closePane(agentID: id, paneID: opened)
         #expect(leaf(opened) == nil)
+    }
+
+    /// A terminal whose folder is gone is refused: a command meant for it never runs in the home folder.
+    @Test func aTerminalInAMissingFolderIsRefusedAndNothingIsTyped() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let space = Space(name: "acme-web", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let client = try await connect(path, token)
+        defer { client.disconnect() }
+        let id = try await client.createAgent(spaceID: space.id, cwd: nil, model: nil, thinking: nil, initialPrompt: nil)
+        let agent = try #require(h.server.state.agents.first { $0.id == id })
+        func layout() -> PaneNode? { h.server.state.tabs.first { $0.id == agent.tabID }?.layout }
+        let hosting = ThreadHosting(defaults: { fatalError() }, launch: { AgentLaunchSettings() },
+                                    shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+        let before = try #require(layout())
+        let sessions = await h.server.listSessions().count
+        let gone = h.dir.path + "/gone"
+
+        let outcome = await h.server.handleTerminalRequest(
+            .open(agentID: id, axis: .vertical, cwd: gone, relativeTo: nil, command: "rm build.log"), hosting: hosting)
+
+        #expect(outcome == .failed(code: "no_such_directory", message: "\(gone) is missing"))
+        #expect(layout() == before)
+        #expect(await h.server.listSessions().count == sessions)
+
+        // A restored tab whose folder has gone starts no shell either.
+        let opened = try await client.openPane(agentID: id, relativeTo: agent.paneID!, axis: .vertical)
+        let session = try #require(layout()?.leaf(withID: opened)?.sessionID)
+        h.server.killSession(session)
+        try await h.server.updatePaneSession(tabID: agent.tabID, paneID: opened, sessionID: nil)
+        let moved = try #require(layout()).updatingLeaf(opened) { $0.cwd = gone }
+        try await h.server.updateLayoutStructure(tabID: agent.tabID, layout: moved)
+        await #expect(throws: RemoteHostClientError.self) {
+            try await client.agentAction(agentID: id, action: .startTerminal(paneID: opened))
+        }
+        #expect(layout()?.leaf(withID: opened)?.sessionID == nil)
     }
 
     /// The app tells the host which pane has its keyboard (`focusThread`) and its terminals report

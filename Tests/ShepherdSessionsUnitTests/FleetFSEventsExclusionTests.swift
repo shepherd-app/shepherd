@@ -29,4 +29,11 @@ struct FleetFSEventsExclusionTests {
         #expect(!excluded("/other/.build/debug/app"))
         #expect(!excluded("/repo2/.build/debug/app"))
     }
+
+    @Test func theStreamLeavesOutOnlyBuildFoldersAtTheRootAndNoMoreThanItTakes() {
+        let paths = FleetFSEvents.streamExclusions(root: "/repo")
+        #expect(paths.count <= 8)
+        #expect(paths.allSatisfy { FleetFSEvents.isExcluded($0, root: "/repo", names: FleetFSEvents.excludedDirectoryNames) })
+        #expect(paths.allSatisfy { ($0 as NSString).deletingLastPathComponent == "/repo" })
+    }
 }

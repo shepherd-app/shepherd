@@ -11,7 +11,6 @@ struct RootView: View {
     private var themes: ThemeManager { .shared }
     private var updater: AppUpdater { .shared }
     @Environment(\.colorScheme) private var systemColorScheme
-    @Environment(\.openWindow) private var openWindow
     @State private var liveSidebarWidth: Double?
     /// The window is mid live resize (its drag, not a frame set in code): threads lay out
     /// only the rows that cover them while it lasts (`ThreadView.eagerCount`).
@@ -76,6 +75,10 @@ struct RootView: View {
                     }
                     WorkspaceView(vm: vm)
                         .environment(\.workspaceTopInset, noticed ? 0 : toolbar)
+                        .overlay(alignment: .top) {
+                            DesignToastLayer(vm: vm, overPage: false)
+                                .padding(.top, noticed ? 0 : AppLayout.headerHeight + AppLayout.toolbarTop)
+                        }
                 }
                 if !wide {
                     WorkspaceHeaderView(
@@ -98,8 +101,10 @@ struct RootView: View {
                     leadingInset: docked || isFullScreen ? 0 : AppLayout.trafficLightInset,
                     showSidebar: docked ? nil : { vm.toggleSidebar() }))
             }
-            // A deletion's toast, over the bottom of the column (DesignDeleted).
-            .overlay { DesignToastLayer(vm: vm) }
+            .overlay(alignment: .top) {
+                DesignToastLayer(vm: vm, overPage: true)
+                    .padding(.top, AppLayout.headerHeight + AppLayout.toolbarTop)
+            }
             .frame(maxWidth: .infinity)
             .background(Color.sh.bgWindow)
             // Every mounted layout reflows when the column's width changes; relaid out on each
@@ -153,7 +158,6 @@ struct RootView: View {
         }
         .background { MenuStateSync(vm: vm) }
         .background { ThreadLinksSync(vm: vm) }
-        .background { MainWindowReader() }
         .shDensity(appearance.sidebarRowDensity)
         .environment(\.threadCommands, vm.threadCommands)
         .environment(\.modelPickerContext, vm.modelPickerContext)
@@ -175,7 +179,6 @@ struct RootView: View {
         .ignoresSafeArea()
         .onAppear {
             vm.systemAppearanceChanged(systemColorScheme)
-            MainWindow.open = { [openWindow] in openWindow(id: MainWindow.id) }
         }
         .onChange(of: systemColorScheme) { vm.systemAppearanceChanged(systemColorScheme) }
         // The overlaid sidebar is for picking: it closes once something is picked.
@@ -353,7 +356,7 @@ private struct DestinationLayer: View {
         case .fleet?: FleetDestination(vm: vm, chrome: chrome).inWindowPadding()
         case .usage?: UsageDestination(vm: vm, chrome: chrome)
         case .project?:
-            if vm.orchestratorsAvailable { OrchestratorDestination(vm: vm, chrome: chrome) } else { LogicalProjectDestination(vm: vm, chrome: chrome) }
+            LogicalProjectDestination(vm: vm, chrome: chrome)
         case nil: EmptyView()
         }
     }
@@ -422,7 +425,7 @@ struct WorkspaceHeaderView: View {
                     .id(agent.id)
             } else if let agent = vm.selectedAgent, vm.activeTabID == agent.tabID, let design = vm.design(drawnBy: agent) {
                 let system = design.systemNamespace.flatMap { vm.designSystems.summary($0) }?.namespace
-                DesignToolbar(name: design.name, system: vm.designSystemName(design),
+                DesignToolbar(name: design.name, system: design.systemNamespace,
                               swatches: vm.designSystemSwatches(system, count: 3),
                               openSystem: system.map { namespace in { vm.openDesignSystem(namespace) } }, leadingInset: leadingInset,
                               showSidebar: showSidebar, designs: { vm.openDestination(.designs) }, screen: vm.designScreen(design.id),

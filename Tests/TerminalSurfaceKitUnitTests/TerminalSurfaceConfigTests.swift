@@ -1,7 +1,31 @@
 import AppKit
 import Foundation
+import GhosttyTerminal
 import Testing
 @testable import TerminalSurfaceKit
+
+/// A paste with newlines into a program without bracketed paste is held until the user agrees.
+@Suite("Terminal paste confirmation")
+struct TerminalPasteConfirmationTests {
+    @Test(arguments: [
+        ("make\n", "Paste 1 line?"),
+        ("cd /tmp\nls", "Paste 2 lines?"),
+        ("a\r\n\r\nb\r\n", "Paste 3 lines?"),
+    ])
+    func aPasteAsksWithItsLineCount(contents: String, question: String) {
+        #expect(terminalPasteQuestion(kind: .paste, contents: contents) == question)
+    }
+
+    @Test func aProgramsClipboardRequestIsRefused() {
+        #expect(terminalPasteQuestion(kind: .osc52Read, contents: "secret") == nil)
+        #expect(terminalPasteQuestion(kind: .osc52Write, contents: "secret") == nil)
+    }
+
+    /// The vendored surface denies every request unless its delegate conforms.
+    @MainActor @Test func theSurfaceStateAnswersConfirmations() {
+        #expect(TerminalViewState.self is any TerminalSurfaceClipboardConfirmationDelegate.Type)
+    }
+}
 
 /// Links a terminal program prints are opened by the app, so only browser and mail schemes
 /// may leave the surface.

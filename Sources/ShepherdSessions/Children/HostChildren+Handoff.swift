@@ -62,6 +62,26 @@ extension HostChildren {
         }
     }
 
+    /// Stopping the parent's engine, which ends this runtime, loses nothing: no helper or workflow runs, and no result is
+    /// waiting to reach the parent or about to start its turn. Asked of the runtime itself, since the rows aren't published
+    /// with Settings ▸ Pi ▸ Subagent display off. A result whose delivery went unanswered doesn't count: it is never sent
+    /// again, and the next runtime reads it from disk.
+    var canEndWithParent: Bool {
+        lock.withLock {
+            handoffBlocker == nil && !parentWorking && !runs.values.contains { $0.live } && !pending.values.contains { !$0.uncertain }
+        }
+    }
+
+    /// A helper or workflow is at work, which stopping the parent's engine would end.
+    var hasHelperAtWork: Bool {
+        lock.withLock { workflows.values.contains { $0.state == "running" } || runs.values.contains { $0.live && !$0.paused } }
+    }
+
+    /// A result is on its way to the parent or due to be sent (never one whose delivery went unanswered).
+    var hasPendingResult: Bool {
+        lock.withLock { sending || pending.values.contains { !$0.uncertain } }
+    }
+
     /// Stops reading every helper and describes them; nil when one is in the middle of something. Nothing is read after it
     /// until `resumeAfterHandoff`.
     func handoff() -> Handoff? {
@@ -162,7 +182,7 @@ extension HostChildren {
             Thread.detachNewThread { self?.stop(run, reason: Self.clip(reason), expected: closed) }
         }
         process.onOutput = { [weak self] in
-            self?.lock.withLock { if run.closed === closed && !run.exited { run.lastOutputAt = Self.now() } }
+            self?.lock.withLock { if let self, run.closed === closed && !run.exited { run.lastOutputAt = self.configuration.awakeClock() } }
         }
         process.onClose = { [weak self] code, signal in self?.finish(run, code: code, signal: signal, expected: closed) }
     }
@@ -181,8 +201,8 @@ extension HostChildren {
             "added": run.added, "removed": run.removed,
             "files": run.files.map { ["path": $0.path, "added": $0.added, "removed": $0.removed] as [String: Any] },
             "needsReply": run.needsReply, "questionNotified": run.questionNotified, "paused": run.paused, "settled": run.settled,
-            "cancelled": run.cancelled, "stalled": run.stalled, "stderr": run.stderr, "lastOutputAt": run.lastOutputAt,
-            "launchTools": run.launchCounts.toolCalls, "launchTurns": run.launchCounts.turns, "controlsPending": run.controlsPending,
+            "cancelled": run.cancelled, "stalled": run.stalled, "stderr": run.stderr, "lastOutputAwake": run.lastOutputAt,
+            "launchTools": run.launchCounts.toolCalls, "launchTurns": run.launchCounts.turns, "launchTokens": run.launchTokens, "controlsPending": run.controlsPending,
             "relayTools": run.relayTools,
             "runningTools": run.runningTools.map { ["id": $0.id, "name": $0.name, "args": $0.args, "activity": $0.activity] as [String: Any] },
         ]
@@ -244,10 +264,12 @@ extension HostChildren {
         run.exitCode = (v["exitCode"] as? Int).map { Int32($0) }
         run.lastStop = v["lastStop"] as? String
         run.omittedInFlight = v["omittedInFlight"] as? Int
-        run.paused = flag("paused"); run.settled = flag("settled"); run.cancelled = flag("cancelled"); run.stalled = flag("stalled")
+        run.paused = flag("paused") && run.engine == .pi; run.settled = flag("settled"); run.cancelled = flag("cancelled"); run.stalled = flag("stalled")
         run.stderr = text("stderr")
-        run.lastOutputAt = v["lastOutputAt"] as? Double ?? run.lastOutputAt
+        // An older build's "lastOutputAt" was wall time, which this clock can't read: its silence starts over.
+        run.lastOutputAt = v["lastOutputAwake"] as? Double ?? configuration.awakeClock()
         run.launchCounts = (int("launchTools"), int("launchTurns"))
+        run.launchTokens = int("launchTokens")
         run.controlNotice = v["controlNotice"] as? String
         run.controlRequestID = v["controlRequestID"] as? String
         run.controlsPending = flag("controlsPending")

@@ -10,64 +10,70 @@ import ShepherdRemote
 /// its next turn or commit on the host.
 struct ChangesScreen: View {
     let ref: AgentRef
-    let file: String?
+    /// Above the fold in iPhone Duo's laptop pose (DuoLaptopChanges): the thread's bar stays, so the head is the column's own
+    /// and the options are in the thread's menu.
+    var embedded = false
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @FocusState private var editorFocused: Bool
 
     var body: some View {
-        VerticalBars { verticalBars in content(inline: verticalBars && sizeClass == .regular) }
+        VerticalBars { verticalBars in content(verticalBars: verticalBars) }
     }
 
-    /// `inline`: the bars run down the side (iPhone Duo's inner display), so the head starts at the top edge (DuoBookChanges).
-    @ViewBuilder private func content(inline: Bool) -> some View {
+    @ViewBuilder private func content(verticalBars: Bool) -> some View {
+        // The bars run down the side (iPhone Duo's inner display), so the head starts at the top edge (DuoBookChanges).
+        let inline = verticalBars && sizeClass == .regular
         let store = ReviewStores.shared.store(for: ref)
+        let presentation = navigator.reviewPresentation.state(for: ref)
         let host = hosts.host(ref.host)
         let agent = host?.agent(ref.agent)
-        let highlighted = store.entry(matching: file)?.id
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: MobileLayout.reviewCardSpacing) {
-                    if let problem = store.overview?.turnHistoryProblem {
-                        SHBanner(.failed, title: "Turn history", message: problem, stacked: true) {
-                            Button("Refresh") { store.refresh() }.buttonStyle(.sh(.ghost, size: .s))
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: MobileLayout.reviewCardSpacing) {
+                if let problem = store.overview?.turnHistoryProblem {
+                    SHBanner(.failed, title: "Turn history", message: problem, stacked: true) {
+                        Button("Refresh") { store.refresh() }.buttonStyle(.sh(.ghost, size: .s))
+                    }
+                }
+                ReviewRefreshError(store: store)
+                let branch = store.overview?.branch ?? agent?.worktreeBranch
+                if !store.entries.isEmpty || branch != nil {
+                    ReviewSummaryCard(totals: store.totals, branch: branch, status: (ref, BranchStatusStore.of(ref), host))
+                }
+                ReviewLoadState(store: store) { store.refresh() }
+                if !store.entries.isEmpty {
+                    ReviewSectionHead(title: "Files", note: "Tap a line in a diff to comment on it", shortNote: "Tap a line to comment")
+                    SHLazyListCard(store.summaries) { summary in
+                        Button { navigator.open(.review(.diff(ref, path: summary.path))) } label: {
+                            SHReviewFileRow(SHReviewFileRow.Item(summary)).equatable()
                         }
+                        .buttonStyle(.plain)
                     }
-                    if let error = store.loadError, store.loaded {
-                        SHBanner(.failed, title: "Couldn't refresh the changes", message: error)
-                    }
-                    let branch = store.overview?.branch ?? agent?.worktreeBranch
-                    if !store.entries.isEmpty || branch != nil {
-                        ReviewSummaryCard(totals: store.totals, branch: branch, status: (ref, BranchStatusStore.of(ref), host))
-                    }
-                    ReviewLoadState(store: store) { store.refresh() }
-                    if !store.entries.isEmpty {
-                        ReviewSectionHead(title: "Files", note: "Tap a line in a diff to comment on it", shortNote: "Tap a line to comment")
-                        ReviewLazyCard(store.summaries) { summary in
-                            Button { navigator.open(.review(.diff(ref, path: summary.path))) } label: {
-                                SHReviewFileRow(SHReviewFileRow.Item(summary), selected: summary.id == highlighted).equatable()
-                            }
-                            .buttonStyle(.plain)
-                            .id(summary.id)
-                        }
-                        if !store.comments.isEmpty {
-                            ReviewSectionHead(title: "Your comments", count: "\(store.comments.count)")
-                            ForEach(store.comments) { comment in
-                                ReviewCommentCard(comment: comment, showsFile: true,
-                                                  onEdit: { open(comment, store: store) },
-                                                  onDelete: { store.deleteComment(fileID: comment.fileID, lineID: comment.lineID) })
-                            }
+                }
+                // Also over an empty or failed diff: Send still sends them. One being written on a file the diff leaves out has only
+                // this list to be in.
+                let unlisted = store.unlistedComments
+                let comments = store.comments + unlisted.filter { note in !store.comments.contains { $0.id == note.id } }
+                if !comments.isEmpty {
+                    ReviewSectionHead(title: "Your comments", count: store.comments.isEmpty ? nil : "\(store.comments.count)")
+                    ForEach(comments) { comment in
+                        if store.selection == ReviewStore.LineKey(fileID: comment.fileID, lineID: comment.lineID),
+                           unlisted.contains(where: { $0.id == comment.id }) {
+                            SHCommentEditor(text: store.draftBinding, isFocused: $editorFocused, onSave: { store.saveDraft() },
+                                            onCancel: { store.clearSelection() })
+                        } else {
+                            ReviewCommentCard(comment: comment, showsFile: true,
+                                              onEdit: { open(comment, store: store) },
+                                              onDelete: { store.deleteComment(fileID: comment.fileID, lineID: comment.lineID) })
                         }
                     }
                 }
-                .padding(.horizontal, MobileLayout.gutter)
-                .padding(.top, SH.Space.xs)
-                .padding(.bottom, SH.Space.xl)
             }
-            .onChange(of: store.summaries.count, initial: true) { _, _ in
-                if let highlighted { proxy.scrollTo(highlighted, anchor: .center) }
-            }
+            .padding(.horizontal, MobileLayout.gutter)
+            .padding(.top, SH.Space.xs)
+            .padding(.bottom, SH.Space.xl)
         }
         .background(Color.sh.bgWindow)
         .task(id: host?.session) { await BranchStatusStore.of(ref).load(host) }
@@ -77,34 +83,13 @@ struct ChangesScreen: View {
                 if sent { finishReview() }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if inline {
-                ChangesTitle(store: store, pickBase: { store.pickingBase = true }, alignment: .leading)
-                    .shBarTitleType()
-                    .padding(.horizontal, MobileLayout.padThreadGutter)
-                    .frame(maxWidth: .infinity, minHeight: SHPadPaneMetrics.duoHeadHeight, alignment: .leading)
-                    .background(Color.sh.bgWindow)
-            }
-        }
-        .ignoresSafeArea(.container, edges: inline ? .top : [])
-        .toolbar(.hidden, for: .tabBar)
-        .navigationTitle("Changes")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(removing: inline ? .title : nil)
-        .toolbar {
-            if !inline {
-                ToolbarItem(placement: .principal) { Group {
-                    ChangesTitle(store: store) { store.pickingBase = true }
-                }.shBarTitleType() }
-            }
-            // The system's ••• menu, which overflows with the bar where it runs down the side.
-            ToolbarOverflowMenu {
-                ReviewOptionsItems(store: store,
-                                   askAgentToCommit: CommitHooks.available(host: host) ? finishReview : nil)
-            }
-        }
-        .sheet(isPresented: Binding(get: { store.pickingBase }, set: { store.pickingBase = $0 })) {
-            ChangesBasePicker(store: store) { store.pickingBase = false }
+        .modifier(DuoColumnHead(shown: verticalBars || embedded, leading: inline || embedded, underBar: embedded) {
+            ChangesTitle(store: store, pickBase: { presentation.pickingBase = true }, alignment: inline || embedded ? .leading : .center)
+        })
+        .modifier(ChangesBar(store: store, presentation: presentation, host: host, verticalBars: verticalBars, embedded: embedded,
+                             finishReview: finishReview))
+        .sheet(isPresented: Binding(get: { presentation.pickingBase }, set: { presentation.pickingBase = $0 })) {
+            ChangesBasePicker(store: store) { presentation.pickingBase = false }
         }
         .task(id: host?.session) { await store.loadIfNeeded(hosts: hosts) }
         .reviewViewer(ref)
@@ -112,13 +97,52 @@ struct ChangesScreen: View {
     }
 
     private func finishReview() {
-        if !navigator.finishQueuedReview(ref, hosts: hosts) { dismiss() }
+        if embedded {
+            navigator.finishArrangedReview(ref, hosts: hosts)
+        } else if !navigator.finishQueuedReview(ref, hosts: hosts) {
+            dismiss()
+        }
     }
 
-    /// A comment in the list opens its file's diff with its line selected.
+    /// A comment in the list opens its file's diff with its line selected; with no file here to open, it is edited in the list.
     private func open(_ comment: ReviewComment, store: ReviewStore) {
         store.select(fileID: comment.fileID, lineID: comment.lineID)
+        guard store.entry(comment.fileID) != nil else { return }
         navigator.open(.review(.diff(ref, path: comment.filePath)))
+    }
+}
+
+/// The pushed screen's own bar: its title and ••• menu.
+private struct ChangesBar: ViewModifier {
+    let store: ReviewStore
+    let presentation: ReviewPresentation
+    let host: MobileHost?
+    let verticalBars: Bool
+    let embedded: Bool
+    let finishReview: () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content
+                .toolbar(verticalBars ? .automatic : .hidden, for: .tabBar)
+                .navigationTitle("Changes")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(removing: verticalBars ? .title : nil)
+                .toolbar {
+                    if !verticalBars {
+                        ToolbarItem(placement: .principal) { Group {
+                            ChangesTitle(store: store) { presentation.pickingBase = true }
+                        }.shBarTitleType() }
+                    }
+                    // The system's ••• menu, which overflows with the bar where it runs down the side.
+                    ToolbarOverflowMenu {
+                        ReviewOptionsItems(store: store,
+                                           askAgentToCommit: CommitHooks.available(host: host) ? finishReview : nil)
+                    }
+                }
+        }
     }
 }
 
@@ -139,8 +163,11 @@ struct ReviewActionBar: View {
                 SHBanner(.failed, title: "Couldn't send the review", message: error) {
                     Button("Dismiss") { store.actionError = nil }.buttonStyle(.sh(.ghost, size: .s))
                 }
+                // Its tint is see-through, and it floats over the list.
+                .background(Color.sh.bgWindow, in: RoundedRectangle(cornerRadius: SH.Radius.m))
                 .padding(.horizontal, MobileLayout.gutter)
             }
+            ReviewCopyNotice(store: store)
             ReviewGlassBar {
                 ReviewGlassBarItem(title: store.sendTitle) {
                     Task { finished(await store.sendComments(hosts: hosts)) }
@@ -163,9 +190,9 @@ struct ReviewActionBar: View {
     }
 }
 
-/// The review's options, in the bar's ••• menu: refresh, Discard comments, Ask agent to commit
-/// where Commit… commits directly (`askAgentToCommit` runs once the agent took it). What to
-/// compare is the title's menu.
+/// The review's options, in the bar's ••• menu: refresh, the diff's options and Copy patch,
+/// Discard comments, Ask agent to commit where Commit… commits directly (`askAgentToCommit` runs
+/// once the agent took it). What to compare is the title's menu.
 struct ReviewOptionsItems: View {
     @Bindable var store: ReviewStore
     var askAgentToCommit: (() -> Void)? = nil
@@ -173,6 +200,7 @@ struct ReviewOptionsItems: View {
 
     var body: some View {
         Button("Refresh", systemImage: "arrow.clockwise") { store.refresh() }
+        ReviewDiffOptionItems(store: store)
         if !store.comments.isEmpty {
             Button("Discard comments", systemImage: "trash", role: .destructive) { store.discardComments() }
         }

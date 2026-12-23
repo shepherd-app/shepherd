@@ -18,7 +18,7 @@ enum FleetDispatchGit {
 
     /// What the sending checkout is at: the commit to pin, the folder under the repo's root, the checkout's top, and whether HEAD
     /// has commits no remote ref holds (they travel as a bundle, slice 4c).
-    struct Pin: Equatable, Sendable {
+    struct Pin: Codable, Equatable, Sendable {
         var sha: String
         var subdir: String?
         var root: String
@@ -95,6 +95,7 @@ enum FleetDispatchGit {
 
     /// `fleet/<slug of the title>`, with a short suffix of `dispatchID` only when that branch or its
     /// folder already exists or another dispatch in flight has claimed it, so retries and repeat tasks never collide.
+    /// A number follows once that is taken too: a dispatch sent back to a Mac left its earlier tries' branches there.
     /// `exact` takes a requested name as it is (a thread the person started on a branch, or with a name for its new one); otherwise only a
     /// name under `fleet/` is taken.
     static func branchName(title: String, requested: String?, dispatchID: UUID, repo: String, claimed: Set<String> = [], exact: Bool = false) -> String {
@@ -105,7 +106,10 @@ enum FleetDispatchGit {
                 || FileManager.default.fileExists(atPath: GitWorktree.destination(repo: repo, branch: name))
         }
         guard taken(base) else { return base }
-        return base + "-" + String(dispatchID.uuidString.lowercased().prefix(6))
+        let own = base + "-" + String(dispatchID.uuidString.lowercased().prefix(6))
+        var name = own, number = 2
+        while taken(name) { name = "\(own)-\(number)"; number += 1 }
+        return name
     }
 
     private static func isValidBranch(_ name: String, repo: String) -> Bool {

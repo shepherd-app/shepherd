@@ -17,8 +17,6 @@ final class MobilePairing {
         case paired([String])
     }
 
-    /// The Macs found on this network that this device isn't already paired with.
-    private(set) var found: [FoundMac] = []
     var picked: String?
     var code = "" {
         didSet {
@@ -31,13 +29,17 @@ final class MobilePairing {
     var linkText = ""
     private(set) var link: FleetPairingLink?
     private(set) var linkProblem: String?
+    /// The last scan read a QR that isn't Shepherd's.
+    private(set) var scanProblem: String?
+    /// A scanned QR named this Mac (`FleetProtocol.advertisedIDHash`): the code goes to it and no other.
+    private(set) var expecting: String?
 
     @ObservationIgnored private let hosts: MobileHosts
     @ObservationIgnored private let browse: @MainActor (@escaping @Sendable ([FoundMac]) -> Void) -> () -> Void
     @ObservationIgnored private var stopBrowsing: (() -> Void)?
-    @ObservationIgnored private var every: [FoundMac] = []
-    /// A scanned QR named this Mac (`FleetProtocol.advertisedIDHash`): pairing checks it answers.
-    @ObservationIgnored private var expecting: String?
+    private var every: [FoundMac] = []
+    /// Saved Macs tried again because they showed up on the network, each once.
+    @ObservationIgnored private var asked: Set<UUID> = []
 
     /// Where Macs are found: Bonjour. The simulator fixtures (no network to browse) replace it.
     @MainActor static var source: @MainActor (@escaping @Sendable ([FoundMac]) -> Void) -> () -> Void = MobilePairing.bonjour
@@ -62,7 +64,7 @@ final class MobilePairing {
         stopBrowsing = browse { [weak self] macs in
             Task { @MainActor in
                 self?.every = macs
-                self?.filter()
+                self?.askSaved()
             }
         }
     }
@@ -71,25 +73,63 @@ final class MobilePairing {
         stopBrowsing?()
         stopBrowsing = nil
         every = []
-        found = []
+        asked = []
+        expecting = nil
+        scanProblem = nil
         link = nil
         linkText = ""
         linkProblem = nil
     }
 
-    /// Macs this device already holds (by id, or any route it has for them) aren't offered again.
-    private func filter() {
-        let held = Set(hosts.hosts.flatMap { $0.record.routes.map { "\($0.host):\($0.port)" } })
-        let heldIDs = Set(hosts.hosts.compactMap { $0.fleetID.map(FleetProtocol.advertisedIDHash) })
-        let shown = every.filter { mac in
-            !(mac.idHash.map(heldIDs.contains) ?? false) && (mac.address.map { !held.contains("\($0):\(mac.port ?? 0)") } ?? true)
+    /// The Macs found on this network that this device can pair with: not one it already holds (by id, or any route it has for it),
+    /// unless that Mac no longer accepts this device or a scanned QR names it. It reads each host's last failure, so a refusal that
+    /// arrives while the screen is up lists the Mac.
+    var found: [FoundMac] {
+        let held = hosts.hosts.filter { !Self.needsPairing($0) }
+        return every.filter { mac in
+            (expecting != nil && mac.idHash == expecting) || !held.contains { Self.isSame($0, mac) }
         }
-        if shown != found { found = shown }
-        if let picked, !shown.contains(where: { $0.id == picked }) { self.picked = nil }
     }
 
-    /// The Mac the code will go to: the one chosen, or the only one found.
-    var mac: FoundMac? { found.first { $0.id == picked } ?? (found.count == 1 ? found.first : nil) }
+    /// The Mac refused what this device holds for it: only a new code gets it back.
+    private static func needsPairing(_ host: MobileHost) -> Bool {
+        switch host.lastFailure?.kind {
+        case .sharedTokenRetired?, .tokenRefused?, .tokenMissing?: true
+        default: false
+        }
+    }
+
+    private static func isSame(_ host: MobileHost, _ mac: FoundMac) -> Bool {
+        if let fleetID = host.fleetID, mac.idHash == FleetProtocol.advertisedIDHash(fleetID) { return true }
+        return host.record.routes.contains { $0.host == mac.address && $0.port == mac.port }
+    }
+
+    /// A saved Mac that is down but on the network is tried now, not at the end of its backoff: a Mac that revoked this device stops
+    /// listening when it was its last one, so its refusal is heard only once it shows a code.
+    private func askSaved() {
+        guard hosts.foreground else { return }
+        for host in hosts.hosts where !asked.contains(host.id) && host.phase != .connected && host.phase != .connecting && !Self.needsPairing(host) {
+            guard every.contains(where: { Self.isSame(host, $0) }) else { continue }
+            asked.insert(host.id)
+            hosts.retry(host.id)
+        }
+    }
+
+    /// The Mac the code will go to: the one a QR named (nil until it is found), else the one chosen, or the only one found.
+    var mac: FoundMac? {
+        let found = found
+        if let expecting { return found.first { $0.idHash == expecting } }
+        return found.first { $0.id == picked } ?? (found.count == 1 ? found.first : nil)
+    }
+
+    /// A QR was scanned and its Mac has not been found.
+    var awaitingScanned: Bool { expecting != nil && link == nil && mac == nil }
+
+    /// A row the person tapped: choosing another Mac than a scanned one forgets the scan's.
+    func pick(_ mac: FoundMac) {
+        picked = mac.id
+        if mac.idHash != expecting { expecting = nil }
+    }
 
     var ready: Bool { (link != nil || mac != nil) && code.count == FleetProtocol.codeLength && phase != .working }
 
@@ -120,6 +160,7 @@ final class MobilePairing {
                 link = read
                 code = read.code
                 picked = nil
+                expecting = nil
             }
         case .malformed: linkProblem = "That isn't a pairing link Shepherd can read. Ask the Mac for a new one."
         case .otherEdition, .notALink: linkProblem = "That isn't a pairing link. It starts with shepherd://fleet/join."
@@ -129,10 +170,17 @@ final class MobilePairing {
     /// A scanned QR: its code is entered and the Mac it names is chosen. False for any other QR.
     @discardableResult
     func take(scanned text: String) -> Bool {
-        guard let link = FleetProtocol.parsePairLink(text) else { return false }
-        code = link.code
-        expecting = link.advertisedID
-        if let named = found.first(where: { $0.idHash == link.advertisedID }) { picked = named.id }
+        guard let scanned = FleetProtocol.parsePairLink(text) else {
+            scanProblem = "That isn't a Shepherd code."
+            return false
+        }
+        scanProblem = nil
+        link = nil
+        linkText = ""
+        linkProblem = nil
+        code = scanned.code
+        expecting = scanned.advertisedID
+        if let named = found.first(where: { $0.idHash == scanned.advertisedID }) { picked = named.id }
         return true
     }
 
@@ -151,6 +199,7 @@ final class MobilePairing {
             }
             phase = .paired(ids.compactMap { hosts.host($0)?.name })
             code = ""
+            expecting = nil
             link = nil
             linkText = ""
         } catch {

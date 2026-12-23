@@ -53,21 +53,17 @@ struct HooksModelTests {
     @Test func rowsGroupByEventWithSourcesAndSwitches() {
         let model = HooksModel(home: Self.home, support: URL(fileURLWithPath: "/nonexistent-support"))
         model.apply(Self.snapshot)
-        #expect(model.rail.map(\.label) == ["All hooks", "Before a tool runs", "After a tool runs", "When the agent finishes"])
-        #expect(model.rail.map(\.count) == [3, 1, 1, 1] && model.emptyEvents == 9)
+        #expect(model.groups.map(\.event) == ["PreToolUse", "PostToolUse", "Stop"])
         let rows = model.groups.flatMap(\.rows)
         #expect(rows.map(\.source) == ["This Mac · ~/.shepherd/hooks.json", "payments · .shepherd/hooks.json", "payments · .shepherd/hooks.json"])
         #expect(rows.map(\.locked) == [false, false, false] && rows.map(\.on) == [true, true, false])
         #expect(rows[2].matcher == "always" && rows[2].matcherIsAny && rows[0].matcher == "Bash")
-        model.filter = "Stop"
-        #expect(model.groups.map(\.event) == ["Stop"])
     }
 
     @Test func sourcesSayEachFilesStateAndOfferItsAction() {
         let model = HooksModel(home: Self.home, support: URL(fileURLWithPath: "/nonexistent-support"))
         model.apply(Self.snapshot)
         #expect(model.sections.map(\.name) == ["This Mac", "payments", "ledger"])
-        #expect(model.fileCount == 5, "a file that isn't there isn't counted")
         let mac = model.sections[0].files
         #expect(mac.map(\.shownPath) == ["~/.shepherd/hooks.json", "~/.claude/settings.json"])
         #expect(mac[1].dimmed && mac[1].action == nil, "a file switched off is dimmed and offers nothing")

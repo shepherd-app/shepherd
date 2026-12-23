@@ -5,27 +5,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { projectConfigHost } from "./fixtures/project-config-host.mjs";
-import { childrenSource, harness, providerServer, scratchHome, tempDir, withEnv } from "./fixtures/children-harness.mjs";
+import { harness, put, withEnv, withFixtureParent } from "./fixtures/children-harness.mjs";
 
-const PARENT = (dir, home) => ({
-  HOME: dir, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", SHEPHERD_CLIPROXYAPI_CONFIG: undefined,
-  SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_AGENT_ID: "fixture", SHEPHERD_SOCKET: path.join(dir, "shepherd.sock"), SHEPHERD_EXT_CHILDREN: childrenSource,
-});
 // A parent whose helpers can really start, against a local provider that answers "done".
-async function withParent(label, fn, { models } = {}) {
-  const dir = tempDir(label), fixture = providerServer(() => ({ text: "done" }));
-  const port = await fixture.listen();
-  const host = await projectConfigHost(path.join(dir, "shepherd.sock"));
-  try {
-    const home = scratchHome(dir, { port });
-    return await withEnv(PARENT(dir, home), async () => {
-      const h = await harness(dir, models ? { models } : {});
-      try { return await fn(h, { dir, home }); } finally { await h.shutdown(); }
-    });
-  } finally { await host.close(); await fixture.close(); fs.rmSync(dir, { recursive: true, force: true }); }
-}
-const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
+const withParent = (label, fn, { models } = {}) => withFixtureParent(label, () => ({ text: "done" }), async ({ dir, home }) => {
+  const h = await harness(dir, models ? { models } : {});
+  try { return await fn(h, { dir, home }); } finally { await h.shutdown(); }
+});
 const finished = (h, id) => h.tools.get("shepherd_child_result").execute("c", { id }, undefined, undefined, h.ctx).then(async (r) => r.details);
 const settle = async (h, id) => { for (let i = 0; i < 400; i++) { const r = await finished(h, id); if (["complete", "failed", "stopped"].includes(r.state)) return r; await new Promise((x) => setTimeout(x, 25)); } throw Error("never settled"); };
 

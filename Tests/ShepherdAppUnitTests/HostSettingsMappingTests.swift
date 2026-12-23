@@ -35,44 +35,28 @@ struct HostSettingsMappingTests {
         #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).defaultModel == nil)
     }
 
-    @Test func aClientExplainsEveryBundledExtensionTheMacServes() {
-        for bundled in HostSettingsMapping.bundled {
-            #expect(HostSettingsPresentation.note(forBundled: bundled.id) != nil, "no note for \(bundled.id)")
-        }
-        #expect(HostSettingsPresentation.note(forBundled: "someday") == nil)
+    /// A switch the Mac serves is a row both apps draw, and a row's switch is one the Mac serves.
+    @Test func everyBundledSwitchTheMacServesHasOneRow() {
+        #expect(SettingsCatalog.Row.allCases.compactMap(\.bundled).sorted() == HostSettingsMapping.bundled.map(\.id).sorted())
     }
 
-
-    /// Trimming old tool output is Settings ▸ Agents on the Mac and one more switch in a client's list.
-    @Test func aClientCanSwitchOldToolOutputTrimmingOffAndOn() {
+    /// Each Context switch (trim old tool output, defer rarely used tools, Codemode) is Settings ▸ Agents on the Mac and one
+    /// more switch in a client's list, on until switched off.
+    @Test(arguments: ["context", "deferTools", "codemode"])
+    func aClientCanSwitchAContextSwitchOffAndOn(_ id: String) throws {
         let app = AppSettings(store: Fixture.defaults())
-        #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).bundledExtensions.first { $0.id == "context" }?.on == true)
-        HostSettingsMapping.apply(.bundledExtension(id: "context", on: false), to: app)
-        #expect(!app.trimToolOutput)
-        #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).bundledExtensions.first { $0.id == "context" }?.on == false)
-    }
-
-    /// Deferring rarely used tools is Settings ▸ Agents on the Mac and one more switch in a client's list, on until switched off.
-    @Test func aClientCanSwitchToolDeferralOffAndOn() {
-        let app = AppSettings(store: Fixture.defaults())
+        let keys: [String: KeyPath<AppSettings, Bool>] = ["context": \.trimToolOutput, "deferTools": \.deferTools, "codemode": \.codemode]
+        let key = try #require(keys[id])
         func on() -> Bool? {
-            HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).bundledExtensions.first { $0.id == "deferTools" }?.on
+            HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).bundledExtensions.first { $0.id == id }?.on
         }
         #expect(on() == true)
-        HostSettingsMapping.apply(.bundledExtension(id: "deferTools", on: false), to: app)
-        #expect(!app.deferTools && on() == false)
-        HostSettingsMapping.apply(.bundledExtension(id: "deferTools", on: true), to: app)
-        #expect(app.deferTools && on() == true)
+        HostSettingsMapping.apply(.bundledExtension(id: id, on: false), to: app)
+        #expect(!app[keyPath: key] && on() == false)
+        if id == "codemode" { #expect(app.deferTools, "Codemode leaves tool deferral alone") }
+        HostSettingsMapping.apply(.bundledExtension(id: id, on: true), to: app)
+        #expect(app[keyPath: key] && on() == true)
         #expect(HostSettingsMapping.bundled.map(\.id).suffix(3) == ["context", "deferTools", "codemode"], "listed beside the other Context switches")
-    }
-
-    @Test func aClientCanSwitchCodemodeWithoutChangingToolDeferral() {
-        let app = AppSettings(store: Fixture.defaults())
-        #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).bundledExtensions.first { $0.id == "codemode" }?.on == true)
-        HostSettingsMapping.apply(.bundledExtension(id: "codemode", on: false), to: app)
-        #expect(!app.codemode && app.deferTools)
-        HostSettingsMapping.apply(.bundledExtension(id: "codemode", on: true), to: app)
-        #expect(app.codemode)
     }
 
     @Test func aClientsChangeLandsInTheMacsSettings() {
@@ -103,7 +87,6 @@ struct HostSettingsMappingTests {
         #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil) == before)
     }
 
-
     /// Every case a client can send changes the field it names, as the reply reads back, except the legacy ones that are
     /// inert on purpose. The exhaustive switch stops the build on a case with no row here: add a sample change for it.
     @Test func everyChangeMovesItsFieldExceptTheInertLegacyCases() {
@@ -111,7 +94,7 @@ struct HostSettingsMappingTests {
             switch change {
             case .goalCrossProviderEvaluation, .commitRemainingWork, .deleteLocalBranch, .mergePRAutomatically, .mergeMethod,
                  .updatePiDaily, .updateExtensionsDaily, .loopsEnabled: true
-            case .defaultModel, .defaultThinking, .defaultServiceTier, .textGenerationModel, .visionModel, .namingModel, .compactAtPercent,
+            case .defaultModel, .defaultThinking, .defaultServiceTier, .textGenerationModel, .promptSuggestions, .visionModel, .namingModel, .compactAtPercent,
                  .queueDelivery, .goalsEnabled, .projectsEnabled, .orchestratorsEnabled, .worktreeBase, .fetchBeforeCreating, .generatePRDescriptions, .closeOnMerge,
                  .bundledExtension, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap, .fleetUncommitted, .fleetSnapshotExcludes,
                  .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf, .designToolEnabled, .threadsStartThreads, .subThreadPlace,
@@ -122,7 +105,7 @@ struct HostSettingsMappingTests {
         let host = UUID()
         let samples: [HostSettingChange] = [
             .defaultModel("acme/model-a"), .defaultThinking(.high), .defaultServiceTier(.fast), .textGenerationModel("acme/text"),
-            .visionModel("acme/vision"), .namingModel("acme/naming"), .compactAtPercent(80), .queueDelivery(.oneAtATime),
+            .promptSuggestions(false), .visionModel("acme/vision"), .namingModel("acme/naming"), .compactAtPercent(80), .queueDelivery(.oneAtATime),
             .goalCrossProviderEvaluation(true), .goalsEnabled(true), .projectsEnabled(true), .orchestratorsEnabled(true), .worktreeBase(.head),
             .fetchBeforeCreating(false), .commitRemainingWork(false), .generatePRDescriptions(false), .deleteLocalBranch(false),
             .mergePRAutomatically(true), .mergeMethod(.merge), .closeOnMerge(true), .bundledExtension(id: "review", on: false),
@@ -159,6 +142,7 @@ struct HostSettingsMappingTests {
             $0.agents.defaultThinking = .high
             $0.agents.defaultServiceTier = .fast
             $0.agents.textGenerationModel = "acme/store-text"
+            $0.agents.promptSuggestions = false
             $0.agents.visionModel = "acme/store-vision"
             $0.agents.compactAtPercent = 80
             $0.agents.queueDelivery = .oneAtATime
@@ -171,7 +155,7 @@ struct HostSettingsMappingTests {
         #expect(app.defaultModel.isEmpty && app.codemode, "AppSettings still holds its own values")
         let reply = HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil)
         #expect(reply.defaultModel == "acme/store-model" && reply.defaultThinking == .high && reply.defaultServiceTier == .fast)
-        #expect(reply.textGenerationModel == "acme/store-text" && reply.visionModel == "acme/store-vision" && reply.compactAtPercent == 80)
+        #expect(reply.textGenerationModel == "acme/store-text" && !reply.promptSuggestions && reply.visionModel == "acme/store-vision" && reply.compactAtPercent == 80)
         #expect(reply.queueDelivery == .oneAtATime && reply.threadsStartThreads && reply.subThreadPlace == .worktree)
         for id in ["context", "deferTools", "codemode"] {
             #expect(reply.bundledExtensions.first { $0.id == id }?.on == false, Comment(rawValue: id))
@@ -231,11 +215,6 @@ struct HostSettingsMappingTests {
                 && !app.threadGroupsEnabled,
                 "AppSettings still holds its own values")
         let reply = HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil)
-        #expect(reply.goalsEnabled)
-        #expect(reply.projectsEnabled)
-        #expect(reply.designToolEnabled)
-        #expect(reply.computerUseEnabled)
-        #expect(reply.threadGroupsEnabled)
         var expected = before
         expected.goalsEnabled = true
         expected.projectsEnabled = true
@@ -272,14 +251,6 @@ struct HostSettingsMappingTests {
         #expect(app.fleetWeights.isEmpty && !app.fleetThreadsCanSend && app.fleetThreadCap == HostSettings.fleetThreadCapDefault
                 && app.fleetAutoDispatch == nil && app.fleetBatteryCountsHalf, "AppSettings still holds its own values")
         let reply = HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil)
-        #expect(reply.fleetWeights == weights)
-        #expect(reply.fleetThreadsCanSend)
-        #expect(reply.fleetThreadCap == 7)
-        #expect(reply.fleetUncommitted == .leaveBehind)
-        #expect(reply.fleetSnapshotExcludes == excludes)
-        #expect(reply.fleetCheckIgnores == ignores)
-        #expect(reply.fleetAutoDispatch == false)
-        #expect(!reply.fleetBatteryCountsHalf)
         var expected = before
         expected.fleetWeights = weights
         expected.fleetThreadsCanSend = true
@@ -359,6 +330,23 @@ struct HostSettingsMappingTests {
         }
     }
 
+    @Test(arguments: ["Bearer ${keychain:gh/Authorization}", "Bearer old"], ["tok", "bearer tok"])
+    func aReplacedTokenKeepsTheHeadersScheme(written: String, typed: String) throws {
+        let secrets = ["Authorization": typed]
+        let entry = try HostConfigMapping.entry(#"{"mcpServers":{"gh":{"url":"https://x.dev/mcp","headers":{"Authorization":"\#(written)"}}}}"#,
+                                                secrets: secrets)
+        #expect(entry.headers["Authorization"] == "Bearer ${keychain:gh/Authorization}")
+        #expect(HostConfigMapping.withoutSchemes(secrets, for: entry) == ["Authorization": "tok"])
+    }
+
+    /// With no scheme in the file, what was typed is the whole header.
+    @Test func aHeaderWithoutASchemeTakesTheSecretAsTyped() throws {
+        let entry = try HostConfigMapping.entry(#"{"mcpServers":{"gh":{"url":"https://x.dev/mcp","headers":{"Authorization":""}}}}"#,
+                                                secrets: ["Authorization": "Bearer tok"])
+        #expect(entry.headers["Authorization"] == "${keychain:gh/Authorization}")
+        #expect(HostConfigMapping.withoutSchemes(["Authorization": "Bearer tok"], for: entry) == ["Authorization": "Bearer tok"])
+    }
+
     /// A remote read never carries a value written literally into the host's file: references and
     /// an auth scheme before one stay, anything else is masked.
     @Test func aRemoteReadMasksLiteralValues() throws {
@@ -397,5 +385,4 @@ struct HostSettingsMappingTests {
         row.accounts = PiAccountList(accounts: [PiAccount(id: "a1", name: "work")], active: "a1", rotate: false)
         #expect(HostInventoryMapping.provider(row).accountList == nil)
     }
-
 }

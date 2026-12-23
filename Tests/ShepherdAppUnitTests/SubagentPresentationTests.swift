@@ -110,19 +110,6 @@ struct SubagentPresentationTests {
         #expect(summary == SubagentPresentation.tray(tray).summary)
     }
 
-    @Test func summaryLinesDropInlineMarkdown() {
-        var run = Self.run(state: "complete", endedAt: Self.t0 + 60_000)
-        run.summary = "Added 6 tests to `NativePresentationTests`; all pass on **macOS**. Then iOS."
-        #expect(SubagentPresentation.summaryLine(run) == "Added 6 tests to NativePresentationTests; all pass on macOS.")
-        run.summary = "Kept an unpaired ` and 2 * 3."
-        #expect(SubagentPresentation.summaryLine(run) == "Kept an unpaired ` and 2 * 3.")
-    }
-
-    @Test(arguments: [("Fixed it.", "Fixed it"), ("Fixed it", "Fixed it"), ("Wait...", "Wait..."), ("Done?", "Done?")])
-    func aSentenceLeadingALineDropsItsPeriod(sentence: String, line: String) {
-        #expect(SubagentPresentation.lineWithoutFinalPeriod(sentence) == line)
-    }
-
     // MARK: Inspector
 
     @Test func aLiveHeaderShowsModelThinkingTurnsAndTokens() {
@@ -183,11 +170,6 @@ struct SubagentPresentationTests {
     @Test(arguments: [(AppLayout.inspectorMaxFiles + 1, "1 more file"), (AppLayout.inspectorMaxFiles + 3, "3 more files")])
     func filesPastTheListAreCounted(count: Int, text: String) {
         #expect(SubagentPresentation.moreFiles(count) == text)
-    }
-
-    @Test(arguments: [("anthropic/claude-sonnet", "claude-sonnet"), ("gpt-5", "gpt-5"), ("cpa/~anthropic/claude-haiku", "claude-haiku")])
-    func modelTagsDropTheProvider(model: String, tag: String) {
-        #expect(SubagentPresentation.modelTag(model) == tag)
     }
 
     // MARK: A finished run's position

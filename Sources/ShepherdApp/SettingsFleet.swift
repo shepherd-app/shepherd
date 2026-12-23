@@ -43,7 +43,7 @@ struct FleetSettings: View {
         .shAnimation(.disclosure, value: serve?.problem)
         .shAnimation(.content, value: serve?.status)
         .shAnimation(.list, value: model.deviceRows.map(\.id))
-        .shAnimation(.disclosure, value: model.problem)
+        .shAnimation(.disclosure, value: model.shownProblem)
         .shAnimation(.disclosure, value: model.deviceProblem)
         .task {
             await model.refresh()
@@ -97,15 +97,12 @@ struct FleetSettings: View {
 struct FleetDispatchControls {
     var autoDispatch: Binding<Bool>
     var threadsCanSend: Binding<Bool>
-    var threadCap: Binding<Int>
     var batteryCountsHalf: Binding<Bool>
 }
 
 /// Settings ▸ Fleet ▸ Dispatch (FleetSettings): how work moves between Macs on its own.
 private struct FleetDispatchGroup: View {
     let controls: FleetDispatchControls
-
-    static func capTitle(_ cap: Int) -> String { "\(cap) at a time" }
 
     var body: some View {
         SettingsGroup(title: "Where threads run") {
@@ -114,16 +111,6 @@ private struct FleetDispatchGroup: View {
             }
             SettingsRow(title: "Threads can send work to other Macs") {
                 SettingsSwitch(label: "Threads can send work to other Macs", isOn: controls.threadsCanSend)
-            }
-            SettingsRow(title: "At most per thread") {
-                SHPopupMenu(Self.capTitle(controls.threadCap.wrappedValue), minWidth: 0) {
-                    Picker("At most per thread", selection: controls.threadCap) {
-                        ForEach(Array(HostSettings.fleetThreadCapRange), id: \.self) { Text(Self.capTitle($0)).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                }
-                .accessibilityLabel("At most per thread")
             }
             SettingsRow(title: "On battery") {
                 SHPopupMenu(controls.batteryCountsHalf.wrappedValue ? "Counts half" : "Counts full", minWidth: 0) {
@@ -156,7 +143,7 @@ extension FleetSettings {
                                 dismiss: { dismissNotInFleet(mac.id) })
                     .shTransition(.list)
             }
-            if let problem = model.problem {
+            if let problem = model.shownProblem {
                 SettingsRow(title: "", problem: problem) { EmptyView() }
                     .shTransition(.disclosure)
             }
@@ -176,7 +163,7 @@ extension FleetSettings {
 
     /// Phones and tablets paired as clients.
     @ViewBuilder fileprivate var devices: some View {
-        SettingsGroup(title: "Phones and tablets", links: model.devicesReady && model.snapshot.port != nil
+        SettingsGroup(title: "Phones and tablets", links: model.offersDeviceCode
                       ? [SettingsLink("Add a device") { addingDevice = true }] : []) {
             if model.deviceRows.isEmpty {
                 SettingsRow(title: "No devices", subtitle: "Paired devices can read and send on every Mac in the fleet.") { EmptyView() }
@@ -254,41 +241,6 @@ struct FleetMacRowView: View {
         case .connecting: "Connecting…"
         case .offline: "Offline"
         case .thisMac, .notInFleet: nil
-        }
-    }
-}
-
-/// The line under the page's explanation: a dot, where sync stands, and after a dot who is away (FleetSettings).
-struct FleetSyncLineView: View {
-    let line: FleetSyncLine
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: SH.Space.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
-                dot
-                text
-            }
-            .accessibilityElement(children: .combine)
-            if let notice = line.notice {
-                Text(notice)
-                    .font(.sh(.ui))
-                    .foregroundStyle(Color.sh.textTertiary)
-            }
-        }
-    }
-
-    private var text: some View {
-        let sh = Color.sh
-        return (line.lead.map { Text($0).foregroundStyle(sh.textSecondary) } ?? Text(""))
-            + (line.lead != nil && line.tail != nil ? Text("  ·  ").foregroundStyle(sh.textTertiary) : Text(""))
-            + (line.tail.map { Text($0).foregroundStyle(sh.textTertiary) } ?? Text(""))
-    }
-
-    @ViewBuilder private var dot: some View {
-        switch line.tone {
-        case .inSync: SHStatusDot(.done, size: AppLayout.fleetDotSize)
-        case .catchingUp: SHStatusDot(.running, size: AppLayout.fleetDotSize)
-        case .alone: SHStatusDot(.idle, size: AppLayout.fleetDotSize)
         }
     }
 }

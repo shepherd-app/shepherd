@@ -4,7 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdRemote
 
-/// What a touch composer and thread header draw: the meta line, Up next rows, slash matches,
+/// What a touch composer and thread header draw: Up next rows, slash matches,
 /// model choices, thinking levels and question options.
 @Suite("Composer presentation")
 struct ComposerPresentationTests {
@@ -15,13 +15,6 @@ struct ComposerPresentationTests {
     private func message(_ id: UUID, _ text: String, state: NativeQueuedMessage.State = .queued, images: [String?] = []) -> NativeQueuedMessage {
         NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: "image/png", name: $0) }, sentAt: 0,
                             state: state)
-    }
-
-    // MARK: Header
-
-    @Test func aRunningTurnShowsItsElapsedTime() {
-        #expect(NativeThreadMeta(runningSince: 10_000, now: 31_000).elapsed == "21s")
-        #expect(NativeThreadMeta(runningSince: nil, now: 31_000).elapsed == nil)
     }
 
     // MARK: Up next
@@ -146,6 +139,26 @@ struct ComposerPresentationTests {
     }
 
     // MARK: Model and thinking
+
+    @Test func draftHarnessComesFromTheSelectionEvenWhenModelsMatch() {
+        let shared = "anthropic/claude-opus-5-6"
+        #expect(NativeModelChoices.selectedHarness(shared) == .pi)
+        #expect(NativeModelChoices.selectedHarness("kestrel:" + shared) == .kestrel)
+        #expect(NativeModelChoices.selectedHarness("muse:" + shared) == .muse)
+        #expect(NativeModelChoices.selectedHarness(nil) == nil)
+        #expect(NativeModelChoices.selectedHarness("") == nil)
+    }
+
+    @Test(arguments: [
+        ("claude-opus-5-6", "Opus 5.6"),
+        ("claude-opus-5-6-fast", "Opus 5.6-fast"),
+        ("claude-sonnet-4-20250514", "claude-sonnet-4-20250514"),
+        ("vendor/claude-opus-5-6", "vendor/claude-opus-5-6"),
+        ("gpt-6-mini", "gpt-6-mini"),
+    ])
+    func composerModelNamePreservesVariants(name: String, expected: String) {
+        #expect(NativeModelChoices.composerName(name) == expected)
+    }
 
     @Test func modelsGroupByProviderInTheHostsOrder() {
         let sections = NativeModelChoices.sections(["anthropic/claude-opus", "openai/gpt-5", "anthropic/claude-sonnet"],

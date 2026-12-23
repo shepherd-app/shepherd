@@ -26,6 +26,23 @@ extension MuseAdapter {
     }
 }
 
+/// A Muse Code thread's conversation for the Mac app, which reads its own threads' files.
+public enum MuseSessionFile {
+    /// Muse's home, beside pi's.
+    public static func home(beside piHome: URL) -> URL {
+        piHome.deletingLastPathComponent().appendingPathComponent("muse", isDirectory: true)
+    }
+
+    public static func transcript(sessionID: String, cwd: String, home: URL) -> URL? {
+        MuseHarness(home: home).transcript(sessionID: sessionID, cwd: cwd)
+    }
+
+    /// `MuseHarness.fork`.
+    public static func fork(sessionID: String, cwd: String, sessionsRoot: URL, home: URL) throws -> String? {
+        try MuseHarness(home: home).fork(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot)
+    }
+}
+
 /// Muse always uses a managed installation. The MSP server owns the subscription credential;
 /// Shepherd supplies a key only for an explicit pay-as-you-go selection.
 struct MuseHarness: AgentHarness {
@@ -37,6 +54,13 @@ struct MuseHarness: AgentHarness {
         HarnessRuntimeStore(root: home.deletingLastPathComponent().appendingPathComponent("harnesses")).active(id.rawValue)
     }
     var binary: URL? { runtime?.appendingPathComponent("Helpers/muse") }
+    /// The adapter has no restart recovery.
+    var continuesInterruptedTurns: Bool { false }
+    var takesHistoryAsText: Bool { true }
+    func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
+        HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).msp.json"))
+    }
+    var keepsGoals: Bool { false }
 
     struct Problem: LocalizedError, CustomStringConvertible {
         let description: String
@@ -57,9 +81,12 @@ struct MuseHarness: AgentHarness {
     }
 
     func transcript(sessionID: String, cwd: String) -> URL? {
-        guard Self.validID(sessionID) else { return nil }
-        let file = home.appendingPathComponent("sessions/\(sessionID).harness-transcript")
-        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+        AdapterSession.transcript(sessionID: sessionID, home: home)
+    }
+
+    /// `AdapterSession.fork`.
+    func fork(sessionID: String, cwd: String, sessionsRoot: URL) throws -> String? {
+        try AdapterSession.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot, home: home)
     }
 
     static func environment(home: URL, inherited: [String: String]) -> [String: String] {
@@ -90,6 +117,9 @@ struct MuseHarness: AgentHarness {
         var env = Self.environment(home: home, inherited: ProcessInfo.processInfo.environment)
         env.merge(launch.toolEnvironment) { $1 }
         env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
+        // A goal runs on a gate the Muse adapter doesn't have, so its threads get no goal controller.
+        env[GoalExtension.environmentKey] = nil
+        env["SHEPHERD_GOALS_ENABLED"] = "0"
         env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue
         env["SHEPHERD_DEFER_TOOLS"] = nil
         env["SHEPHERD_SOCKET"] = launch.socketPath
@@ -110,30 +140,22 @@ struct MuseHarness: AgentHarness {
             env["SHEPHERD_MUSE_MCP"] = try MuseTools.servers(agent: agent, cwd: cwd, launch: launch)
         }
         if agent.coordinatorFor == nil {
-            var sections = [KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome)]
-            if agent.sideChatOf == nil && env["SHEPHERD_PANES"] != "0" { sections.append(KestrelLaunch.threadRules) }
             if !launch.skillDirectories.isEmpty {
                 env["SHEPHERD_MUSE_SKILLS"] = String(decoding: try JSONEncoder().encode(launch.skillDirectories.map(\.path)), as: UTF8.self)
             }
-            let prompt = sections.filter { !$0.isEmpty }.joined(separator: "\n\n")
-            if !prompt.isEmpty {
-                let file = home.appendingPathComponent("prompts/\(session).md")
-                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                try PiHome.write(Data(prompt.utf8), to: file, mode: 0o600)
+            if let file = try AdapterSession.instructionsFile(cwd: cwd, launch: launch,
+                                                              threadRules: agent.sideChatOf == nil && env["SHEPHERD_PANES"] != "0",
+                                                              home: home, session: session) {
                 env["SHEPHERD_MUSE_INSTRUCTIONS"] = file.path
             }
         }
         return SessionCommand(argv: [executable.path, "--muse-rpc"], env: env)
     }
 
-    func models() -> ModelListing {
-        guard let binary,
-              !MuseAccounts.supportsApp(Bundle.main.bundleIdentifier) || (try? MuseDistribution.verify(binary)) != nil,
-              let env = try? environment(),
-              let listing = try? Self.catalog(binary: binary, home: home, environment: env) else {
-            return ModelListing(models: [], defaultModel: nil)
-        }
-        return listing
+    func models() throws -> ModelListing {
+        guard let binary else { return ModelListing(models: [], defaultModel: nil) }
+        if MuseAccounts.supportsApp(Bundle.main.bundleIdentifier) { try MuseDistribution.verify(binary) }
+        return try Self.catalog(binary: binary, home: home, environment: environment())
     }
 
     /// A model list can be cached by Muse even when signed out. Never treat it as proof of login.
@@ -174,11 +196,13 @@ struct MuseHarness: AgentHarness {
 
     static func listing(_ rows: [[String: Any]]) -> ModelListing {
         var models = [String](), levels = [String: [String]](), contexts = [String: String](), preferred: String?
+        var named: [(id: String, name: String?)] = []
         for row in rows {
             guard let model = row["modelId"] as? String, validID(model) else { continue }
             let id = "meta/" + model
             guard !models.contains(id) else { continue }
             models.append(id)
+            named.append((id, row["displayLabel"] as? String))
             if row["isDefault"] as? Bool == true { preferred = id }
             if let variants = row["variants"] as? [String] {
                 levels[id] = variants.map { $0 == "none" ? "off" : $0 }.filter { ThinkingLevel(rawValue: $0) != nil }
@@ -187,6 +211,7 @@ struct MuseHarness: AgentHarness {
         }
         return ModelListing(models: models, defaultModel: preferred ?? models.first,
                             withoutThinking: models.filter { levels[$0]?.isEmpty == true },
-                            thinkingLevels: levels.isEmpty ? nil : levels, contexts: contexts.isEmpty ? nil : contexts)
+                            thinkingLevels: levels.isEmpty ? nil : levels, contexts: contexts.isEmpty ? nil : contexts,
+                            names: ModelListing.names(named))
     }
 }

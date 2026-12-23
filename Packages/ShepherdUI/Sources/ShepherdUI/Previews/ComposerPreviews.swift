@@ -83,15 +83,6 @@ private struct SHPreviewSizedControls: View {
                 SHSlashCommand(name: "resume", description: "Pick a previous session to continue", arguments: "[session]"),
                 SHSlashCommand(name: "release-notes", description: "Draft release notes since the last tag", arguments: "[tag]", tag: "prompt"),
             ], total: 23, query: "re", selection: .constant(0)) { _ in }
-            HStack(alignment: .top, spacing: SH.Space.xl) {
-                SHModelPicker(query: .constant(""), sections: [
-                    SHModelSection(title: "Recent", options: [
-                        SHModelOption(id: "a/claude-opus", title: "claude-opus", isCurrent: true),
-                        SHModelOption(id: "a/claude-sonnet", title: "claude-sonnet", fast: true),
-                    ]),
-                    SHModelSection(title: "Anthropic", options: [SHModelOption(id: "a/claude-haiku", title: "claude-haiku", note: "200K")]),
-                ], selection: .constant(0), onChoose: { _ in }, onClose: {})
-            }
         }
     }
 }
@@ -194,5 +185,18 @@ struct SHQuestionDockSample: View {
             SHQuestionDockHidden(question: "How should I handle Orbit’s uncommitted edits?") {}
         }
         .frame(width: 600)
+    }
+}
+
+/// The shared attach button and action slot: at rest, full (disabled), and the wait's words in Send's place.
+#Preview("Attach and action slot") {
+    SHPreviewBoth {
+        HStack(spacing: SH.Space.l) {
+            SHComposerAttachButton(help: "Attach images") {}
+            SHComposerAttachButton(help: "Attach images") {}.disabled(true)
+            SHComposerActionSlot(busy: nil) { SHComposerActionButton(.send) {} }
+            SHComposerActionSlot(busy: "Starting…") { SHComposerActionButton(.send) {} }
+        }
+        .padding(SH.Space.l)
     }
 }

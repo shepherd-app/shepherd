@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 import ShepherdCore
@@ -146,7 +145,7 @@ struct RemoteDesignService: Sendable {
             }
             guard offset <= data.count else { throw RemoteDesignRefusal.badOffset(offset, size: data.count) }
             let end = min(data.count, offset + RemoteProtocol.designChunkBytes)
-            return .chunk(RemoteDesignChunk(sha256: Self.sha256(data), offset: offset, total: data.count, data: data.subdata(in: offset..<end)))
+            return .chunk(RemoteDesignChunk(sha256: FleetSyncProtocol.hash(data), offset: offset, total: data.count, data: data.subdata(in: offset..<end)))
         case .renameSystem(let namespace, let title):
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, trimmed.utf8.count <= DesignComment.maxTextBytes else {
@@ -319,10 +318,6 @@ struct RemoteDesignService: Sendable {
             throw DesignStoreError.invalidPath(raw, error)
         }
     }
-
-    static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
 }
 
 /// DesignStore's metadata-validated digest/ranged-read pattern, for kept pictures rather than
@@ -362,7 +357,7 @@ actor ReferencePictureReader {
             sha = known.sha256
         } else {
             guard let data = try? read(handle, size), data.count == size else { return nil }
-            sha = RemoteDesignService.sha256(data)
+            sha = FleetSyncProtocol.hash(data)
             whole = data
         }
         let end = offset + min(RemoteProtocol.designChunkBytes, size - offset)

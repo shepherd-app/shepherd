@@ -30,4 +30,57 @@ struct GitDiffRevertTests {
         #expect(try git(["ls-files", "--stage", "--", "a.txt"], in: repo) == otherIndex)
         #expect(try git(["rev-parse", "HEAD"], in: repo) == head)
     }
+
+    @Test(.enabled(if: (try? FileManager.default.temporaryDirectory
+        .resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == false))
+    func revertingARenameThatOnlyChangedCaseKeepsTheFile() throws {
+        let repo = try makeScratchRepo(files: ["Foo.swift": "struct Foo {}\n"])
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try git(["mv", "Foo.swift", "foo.swift"], in: repo)
+        let file = try #require(GitDiff.load(cwd: repo.path, reference: nil).first)
+        #expect(file.isRenamed)
+
+        try GitDiff.revert(file, cwd: repo.path)
+
+        #expect(try FileManager.default.contentsOfDirectory(atPath: repo.path).filter { $0 != ".git" } == ["Foo.swift"])
+        #expect(try git(["status", "--porcelain"], in: repo).isEmpty)
+    }
+}
+
+@Suite("Review diff under the person's git settings", .integrationTimeLimit)
+struct GitDiffSettingsTests {
+    @Test func aNameWithAQuoteOrBackslashIsListedAndCommits() throws {
+        let tracked = [#"say "hi".txt"#, #"back\slash.txt"#]
+        let repo = try makeScratchRepo(files: Dictionary(uniqueKeysWithValues: tracked.map { ($0, "a\n") }))
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let new = [#"new "one".txt"#, #"new\two.txt"#]
+        for path in tracked + new {
+            try "b\n".write(to: repo.appendingPathComponent(path), atomically: true, encoding: .utf8)
+        }
+
+        let files = try GitDiff.load(cwd: repo.path, reference: nil)
+
+        #expect(Set(files.map(\.displayPath)) == Set(tracked + new))
+        try BranchGit.commit(cwd: repo.path, paths: files.map(\.displayPath), message: "Commit all", amend: false)
+        #expect(try git(["status", "--porcelain"], in: repo).isEmpty)
+    }
+
+    @Test(arguments: [["diff.mnemonicprefix", "true"], ["diff.noprefix", "true"], ["diff.external", "true"]])
+    func theListedPathsStillCommit(setting: [String]) throws {
+        let repo = try makeScratchRepo(files: ["ledger.go": "a\n"])
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try git(["config"] + setting, in: repo)
+        try "b\n".write(to: repo.appendingPathComponent("ledger.go"), atomically: true, encoding: .utf8)
+        // An empty file has no `---`/`+++` lines: its path comes from the `diff --git` line alone.
+        try Data().write(to: repo.appendingPathComponent("empty.go"))
+
+        let files = try GitDiff.load(cwd: repo.path, reference: nil)
+
+        #expect(files.map(\.oldPath) == ["ledger.go", nil])
+        #expect(files.map(\.newPath) == ["ledger.go", "empty.go"])
+        let viewed = try #require(GitDiff.fileChange(path: repo.appendingPathComponent("ledger.go").path))
+        #expect(viewed.file.oldPath == "ledger.go" && viewed.file.newPath == "ledger.go")
+        try BranchGit.commit(cwd: repo.path, paths: files.map(\.displayPath), message: "Commit both", amend: false)
+        #expect(try git(["status", "--porcelain"], in: repo).isEmpty)
+    }
 }

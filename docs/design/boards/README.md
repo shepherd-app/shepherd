@@ -14,3 +14,8 @@ compare the build with it after the thread is gone.
 - What the image can't settle (a glyph's fill, a size, a color) is a question, never a quiet choice.
   If you pick one, say which in your final message.
 - Differences from the design follow [DESIGN.md](../../../DESIGN.md#precedence).
+
+## Boards given as drawings
+
+- `DuoLaptopChanges.png`, `DuoLaptopChangesLight.png`: Changes in the laptop pose's switch, above the hinge.
+- `DuoLaptopChangesDiff.png`, `DuoLaptopChangesDiffLight.png`: a file opened there, its diff above the hinge.

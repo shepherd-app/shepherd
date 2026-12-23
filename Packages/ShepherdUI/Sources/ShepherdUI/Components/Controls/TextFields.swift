@@ -107,12 +107,11 @@ private struct SHFieldChrome: ViewModifier {
 
 private struct SHSearchGlyph: View {
     var size: CGFloat = 13
-    @Environment(\.shControlScale) private var scale
 
     var body: some View {
         Image(systemName: "magnifyingglass")
             .font(.system(size: size - 1, weight: .medium))
-            .foregroundStyle(scale.isSettings ? Color.sh.settingsMuted : Color.sh.textTertiary)
+            .foregroundStyle(Color.sh.textTertiary)
             .accessibilityHidden(true)
     }
 }
@@ -138,7 +137,7 @@ public struct SHSearchField: View {
         let settings = scale.isSettings && !large
         let row = HStack(spacing: large || settings ? SH.Space.m : SH.Space.s) {
             SHSearchGlyph(size: large ? 16 : 13)
-            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(settings ? Color.sh.settingsMuted : Color.sh.textTertiary))
+            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(Color.sh.textTertiary))
                 .textFieldStyle(.plain)
                 .accessibilityLabel(placeholder)
                 .font(large ? .shSans(16) : .shSans(settings ? SHSettingsControlMetrics.textSize : 12.5))

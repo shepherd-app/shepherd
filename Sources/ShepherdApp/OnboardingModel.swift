@@ -63,10 +63,6 @@ final class OnboardingModel {
         }
     }
 
-    func piInstallationChanged(installed: Bool) {
-        selectHarness(installed ? "pi" : nil)
-    }
-
     func selectHarness(_ id: String?) {
         signInHarness = id
         managedPiInstalled = id == "pi"

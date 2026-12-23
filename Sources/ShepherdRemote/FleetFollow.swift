@@ -18,8 +18,11 @@ public struct FleetFollowSaved: Equatable, Sendable {
     /// The saved token is this device's own, the one every Mac of a fleet accepts. Any other Mac (a pasted token, the shared one) is the
     /// user's own pairing and is left as it is.
     public var ownsToken: Bool
+    /// The person named it on this client: it keeps that name (`RemoteHostRecord.named`).
+    public var named: Bool
 
-    public init(id: UUID, fleetID: UUID?, name: String, routes: [RemoteHostRoute], group: UUID?, ownsToken: Bool) {
+    public init(id: UUID, fleetID: UUID?, name: String, routes: [RemoteHostRoute], group: UUID?, ownsToken: Bool, named: Bool = false) {
+        self.named = named
         self.id = id
         self.fleetID = fleetID
         self.name = name
@@ -57,7 +60,7 @@ public enum FleetFollow {
 
     /// What reading the fleet from the saved Mac `source` (which answered with `members`) changes.
     ///
-    /// - A Mac is found by its fleet id. One that is there gets the fleet's name and routes (a Mac that names no route keeps its own, and
+    /// - A Mac is found by its fleet id. One that is there gets the fleet's name (unless the person named it) and routes (a Mac that names no route keeps its own, and
     ///   one that is connected and reading its own fleet speaks for itself);
     ///   one that isn't is added unless `ignored` (the user forgot it); one that is in the source's group and not in the list is removed.
     /// - Only Macs on the device's own token are touched, and a removal needs a Mac the client placed in the same group.
@@ -85,7 +88,7 @@ public enum FleetFollow {
             guard held.ownsToken else { continue }
             // A connected Mac says what it is and how it is reached itself, better than another Mac does.
             let speaksForItself = held.id != source && views[held.id] != nil
-            let next = FleetFollowPlan.Update(id: held.id, name: speaksForItself ? held.name : member.name,
+            let next = FleetFollowPlan.Update(id: held.id, name: speaksForItself || held.named ? held.name : member.name,
                                               routes: routes.isEmpty || speaksForItself ? held.routes : routes, group: group)
             if next.name != held.name || next.routes != held.routes || held.group != group { plan.update.append(next) }
         }

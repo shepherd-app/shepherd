@@ -168,10 +168,11 @@ public enum AutomationTriggerText {
         }
     }
 
-    /// "Default", "claude-sonnet-4 · high", "claude-sonnet-4 · high · Fast".
-    public static func model(_ settings: AutomationSettings) -> String {
+    /// "Default", "claude-sonnet-4 · high", "claude-sonnet-4 · high · Fast"; the model as its harness names it, where
+    /// `names` says ("Claude Sonnet 4 · high").
+    public static func model(_ settings: AutomationSettings, names: ModelNameLookup = .none) -> String {
         let speed = settings.serviceTier.flatMap(ServiceTier.init(rawValue:))?.title
-        let parts = [settings.model, settings.thinking, speed].compactMap { $0 }.filter { !$0.isEmpty }
+        let parts = [settings.model.map { names.name(of: $0) ?? $0 }, settings.thinking, speed].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? "Default" : parts.joined(separator: " · ")
     }
 }
@@ -228,7 +229,6 @@ public struct AutomationTriggerDetail: Equatable, Sendable {
     /// "3 of 20 runs" (today).
     public var today: String?
     public var pending: [AutomationPendingRow]
-    public var allPaused: Bool
     public var storageDamaged: Bool
     /// The facts under the trigger.
     public var runsOn: String
@@ -245,7 +245,7 @@ public struct AutomationTriggerDetail: Equatable, Sendable {
         let day: (Double?) -> String? = { seconds in
             seconds.map { AutomationsModel.dayTime(Date(timeIntervalSince1970: $0), now: now, timeZone: timeZone, locale: locale) }
         }
-        let limits = settings.limits ?? .default
+        let limits = settings.limits?.applied(to: .default) ?? .default
         var github = false
         if case .github = trigger { github = true }
         let gate = settings.authorGate ?? .collaborators
@@ -258,7 +258,7 @@ public struct AutomationTriggerDetail: Equatable, Sendable {
                 AutomationPendingRow(id: event.id, summary: event.summary, url: event.url.flatMap(URL.init(string:)),
                                      when: AutomationsModel.stamp(Date(timeIntervalSince1970: event.occurredAt), timeZone: timeZone, locale: locale))
             },
-            allPaused: status?.allPaused ?? false, storageDamaged: status?.storageDamaged == true,
+            storageDamaged: status?.storageDamaged == true,
             runsOn: row.runsOn,
             workspace: settings.destination == .newThread || settings.destination == nil
                 ? AutomationTriggerText.workspace(settings.workspace ?? .worktree) : nil,

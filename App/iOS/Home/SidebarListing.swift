@@ -17,6 +17,8 @@ extension SidebarThreads {
         /// while any connected Mac serves Projects, as the Mac's section shows while Projects are on.
         var projects: [SidebarLogicalProject]
         var showsProjects: Bool
+        /// Any paired Mac has Orchestrators on: their section shows, where a new one starts.
+        var showsOrchestrators = false
         var archivedProjectsShown: Bool
         var selectedAutomation: AutomationKey?
         var forgePins: [SidebarForgePin]
@@ -26,6 +28,8 @@ extension SidebarThreads {
         var triggerStatuses: [AutomationKey: AutomationTriggerStatus]
         /// Each Goal loop's newest cycle: its step word, a waiting Pick.
         var loopCycles: [AutomationKey: LoopCycle] = [:]
+        /// The phone's Home lists threads before the places its tabs hold.
+        var threadsFirst = false
     }
 
     struct Listing: Equatable {
@@ -53,7 +57,7 @@ extension SidebarThreads {
         // A host that has not answered since launch lists what it last said as live, not offline (`MobileHost.answered`).
         let hostInputs = hosts.hosts.map { host in
             SidebarSource.Host(id: host.id, name: host.name,
-                               state: SidebarSource.presentationState(host.threadState, children: [:]),
+                               state: SidebarSource.presentationState(host.threadState, liveParents: []),
                                offline: !host.phase.isConnected && host.answered, fleetID: host.fleetID)
         }
         let source = SidebarPaired.source(hosts: hostInputs, state: state, designs: inputs.designs, threadGroups: inputs.threadGroups,
@@ -66,10 +70,10 @@ extension SidebarThreads {
         let lists = SidebarDerivation.lists(source, pins: SidebarPaired.pins(state), seen: SidebarPaired.seen(state))
         let collapsed = Set(collapsedSections.compactMap(SidebarActivitySection.init(rawValue:)))
         let presented = lists.presented(selected: inputs.selected, shortcuts: false, collapsed: collapsed, openFolds: openFolds)
-        // The Mac's own call (`ShepherdViewModel.sidebarActivityItems`): the same sections in the same order.
-        let items = presented.items(collapsed: collapsed, openRunGroups: openFolds, projects: inputs.projects, showsProjects: inputs.showsProjects,
+        // The Mac's own call (`ShepherdViewModel.sidebarActivityItems`): the same sections, the phone's threads first.
+        let items = presented.items(collapsed: collapsed, openRunGroups: openFolds, projects: inputs.projects, showsProjects: inputs.showsProjects, showsOrchestrators: inputs.showsOrchestrators,
                                     archivedProjectsShown: inputs.archivedProjectsShown, selectedAutomation: inputs.selectedAutomation,
-                                    forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem)
+                                    forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem, threadsFirst: inputs.threadsFirst)
         let listing = Listing(items: items, done: presented.done)
         listingCache = Cache(source: source, state: state, inputs: inputs, collapsed: collapsedSections, folds: openFolds, listing: listing)
         // Selecting a sender, or a thread it sent, shows what it sent; selecting a run opens its automation (as the Mac does).

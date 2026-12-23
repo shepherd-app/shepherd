@@ -266,6 +266,15 @@ struct NativeThreadWireTests {
         #expect((try Wire.object(empty)["context"] as? [String: Any])?.isEmpty == true)
     }
 
+    /// An older host never says it, so its client still offers Compact; an older client skips the field.
+    @Test func manualCompactionIsOptionalInTheContext() throws {
+        let context = NativeThreadContext(tokens: 1, supportsManualCompaction: false)
+        #expect(try Wire.roundTrip(context) == context)
+        #expect(try Wire.object(context)["supportsManualCompaction"] as? Bool == false)
+        #expect(try Wire.decode(NativeThreadContext.self, #"{"tokens":1}"#).supportsManualCompaction == nil)
+        #expect(try Wire.object(NativeThreadContext(tokens: 1))["supportsManualCompaction"] == nil)
+    }
+
     /// The split's newer parts (the agent's written files, reasoning, images, what no part explains, and the
     /// prompt's and instruction files' own sizes) round trip, an older host's split decodes with none of them, and a
     /// split with none of them sends nothing more than an older client reads.
@@ -381,6 +390,15 @@ struct NativeThreadWireTests {
         snapshot.parkedForUpdate = true
         #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
         #expect(try Wire.object(snapshot)["parkedForUpdate"] as? Bool == true)
+    }
+
+    /// A suggested prompt round trips, and stays off the wire when there is none.
+    @Test func aSuggestedPromptRoundTripsAndStaysOffTheWireWithoutOne() throws {
+        var snapshot = NativeThreadSnapshot(piSessionID: "s", generation: "g", revision: 2, running: false, supportedActions: [],
+                                            dialogsSupported: true, dialogs: [], messages: [], provisional: [], clipped: false)
+        #expect(try Wire.object(snapshot)["suggestedPrompt"] == nil)
+        snapshot.suggestedPrompt = "Run the ledger tests"
+        #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
     }
 
     /// What a snapshot shortened round trips, an older host's snapshot says nothing of it (the client
@@ -527,7 +545,6 @@ struct NativeThreadWireTests {
         let snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
         #expect(snapshot.runtime == nil && snapshot.stats == nil && snapshot.commands == nil)
         #expect(snapshot.subagents == nil && snapshot.widgets == nil)
-        #expect(!snapshot.isRPC)
     }
 
     @Test func absentV2FieldsStayOffTheWire() throws {
@@ -678,6 +695,14 @@ struct NativeImageLimitTests {
         let frame = try NDJSON.encode(RemoteReply.nativeThread(id: 9, result: .imageChunk(value: chunk)))
         #expect(frame.count - 1 <= NDJSON.maxPayloadBytes)
         #expect(frame.count < NDJSON.maxPayloadBytes / 2, "base64 of 256 KiB is about 350 KB")
+    }
+
+    /// A text block's pictures round trip, and an older host's block, which has none, still reads.
+    @Test func aReplysPicturesRoundTripAndAreOptional() throws {
+        let image = NativeReplyImage(source: "/tmp/a.png", imageID: "reply|assistant:1|0|ab", mimeType: "image/png", width: 8, height: 6, byteCount: 90)
+        let block = NativeThreadBlock(kind: .text, text: "![A](/tmp/a.png)", replyImages: [image])
+        #expect(try JSONDecoder().decode(NativeThreadBlock.self, from: JSONEncoder().encode(block)) == block)
+        #expect(try JSONDecoder().decode(NativeThreadBlock.self, from: Data(#"{"kind":"text","text":"Hi"}"#.utf8)).replyImages == nil)
     }
 
     @Test func theImageCapabilityIsAdvertised() {

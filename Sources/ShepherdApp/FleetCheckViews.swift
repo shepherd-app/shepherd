@@ -140,7 +140,7 @@ private struct FleetCheckGrid: View {
             .padding(.horizontal, SH.Space.m)
             .padding(.bottom, SH.Space.l)
             .frame(maxWidth: .infinity, alignment: .top)
-            .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+            .fleetCard()
             .accessibilityElement(children: .contain)
             .accessibilityLabel("What each Mac has")
             Text(check.footer)
@@ -266,7 +266,7 @@ private struct FleetCheckPanel: View {
         .padding(.horizontal, AppLayout.fleetCheckPanelInset)
         .padding(.bottom, AppLayout.fleetCheckPanelInset)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(detail.title.isEmpty ? "Details" : detail.title)
     }

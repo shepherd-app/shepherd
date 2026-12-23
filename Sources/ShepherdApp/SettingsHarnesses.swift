@@ -45,7 +45,7 @@ struct HarnessAccountSettings: View {
     let vm: ShepherdViewModel
     var engine: AgentEngine = .kestrel
     private var name: String { HarnessModelPicker.name(of: engine) }
-    private var inventory: ClientHostConfig.Page { engine == .pi ? .providers : engine == .muse ? .muse : .kestrel }
+    private var inventory: ClientHostConfig.Page { .accounts(for: engine) }
     private var muse: MuseAccount { MuseAccount(host: vm.harnessSettingsHostID == nil ? "this Mac" : host?.name ?? "the host") }
     @State private var signingOut: HostProviderStatus?
     var preview: [HostProviderStatus]? = nil
@@ -66,13 +66,20 @@ struct HarnessAccountSettings: View {
         let remote = vm.harnessSettingsHostID != nil
         let manager = remote ? nil : vm.settings.harnessManager.flatMap { $0.manages(engine.rawValue) ? $0 : nil }
         let version = manager?.state(engine.rawValue).version
-        let showAccounts = preview != nil || remote || version != nil || (manager == nil && engine != .muse)
+        let showAccounts = preview != nil || remote || version != nil || (manager == nil && ![.muse, .claude, .codex].contains(engine))
         let supported = target.map { config.canRead($0) && config.canEdit($0) && (engine == .pi || $0.supports(.harnessAccounts)) }
         SettingsPage(title: remote ? "\(name) on \(target?.name ?? "another Mac")" : name) {
             if let manager {
                 HarnessInstallationCard(manager: manager, settings: vm.settings, id: engine.rawValue)
             } else if !remote, engine == .kestrel {
                 HarnessSwitchGroup(settings: vm.settings, id: "kestrel", version: KestrelEngine.version)
+            }
+            if engine == .codex {
+                VStack(alignment: .leading, spacing: SH.Space.xs) {
+                    SettingsNote(text: CodexAccount.access)
+                    SettingsNote(text: CodexAccount.home)
+                }
+                .padding(.horizontal, SH.Space.xs)
             }
             if showAccounts {
                 accountGroups(target: target, remote: remote, supported: supported)
@@ -104,7 +111,7 @@ struct HarnessAccountSettings: View {
                     SHInlineProblem(remote ? "Update Shepherd on \(target.name) to manage \(name) accounts." : "Restart Shepherd’s background service to manage \(name) accounts.")
                 } else {
                     if let problem = config.problems[target.id], selected == nil { SHInlineProblem(problem) }
-                    if let rows = engine == .pi ? config.providers[target.id] : engine == .muse ? config.muse[target.id] : config.kestrel[target.id] {
+                    if let rows = config.accounts(on: target, page: inventory) {
                         accounts(rows, on: target)
                             .disabled(config.busy.contains(target.id))
                     } else if config.problems[target.id] == nil {
@@ -129,13 +136,61 @@ struct HarnessAccountSettings: View {
         var revision: Int
     }
 
+    /// Codex keeps one login, so each row says what signing in to it would replace.
+    @ViewBuilder private func codexAccounts(_ rows: [HostProviderStatus], on host: SettingsHost?) -> some View {
+        SettingsGroup(title: "Subscription") {
+            ForEach(rows.filter { $0.badge == "Subscription" }) { row in
+                codexRow(row, among: rows, detail: CodexAccount.subscription(row), action: "Sign in with ChatGPT", on: host)
+            }
+        }
+        SettingsGroup(title: "API keys") {
+            ForEach(rows.filter { $0.badge == "API key" }) { row in
+                codexRow(row, among: rows, detail: CodexAccount.key(row), action: "Add API key", on: host)
+            }
+        }
+        if let host, rows.contains(where: { $0.problem != nil }) {
+            Button("Check again") {
+                let local = vm.harnessSettingsHostID == nil
+                Task {
+                    await config.refresh(.codex, on: host)
+                    // This app keeps its own look at codex, which its switch and pickers follow.
+                    if local { await vm.settings.look(at: CodexDiscovery.shared, force: true) }
+                }
+            }
+            .buttonStyle(.sh(.secondary, size: .s))
+        }
+    }
+
+    private func codexRow(_ row: HostProviderStatus, among rows: [HostProviderStatus], detail: String, action: String,
+                          on host: SettingsHost?) -> some View {
+        SubscriptionSettingsRow(name: row.name,
+                                detail: [detail, CodexAccount.replaces(row, among: rows)].compactMap { $0 }.joined(separator: "\n"),
+                                problem: row.problem) {
+            if row.isSignedIn {
+                remove(row, on: host)
+            } else {
+                Button(action) { selected = row }
+                    .buttonStyle(.sh(.bold, size: .s))
+                    .accessibilityHint("Sign in to \(row.name) for \(name)")
+            }
+        }
+    }
+
     @ViewBuilder private func accounts(_ rows: [HostProviderStatus], on host: SettingsHost?) -> some View {
+        if engine == .codex {
+            codexAccounts(rows, on: host)
+        } else {
+            otherAccounts(rows, on: host)
+        }
+    }
+
+    @ViewBuilder private func otherAccounts(_ rows: [HostProviderStatus], on host: SettingsHost?) -> some View {
         let subscriptions = rows.filter { $0.badge == "Subscription" }
         let keys = rows.filter { $0.badge == "API key" }
         let isMuse = engine == .muse
         let footnote = subscriptions.first?.isSignedIn == true ? muse.warning : muse.sharing
         SettingsGroup(title: isMuse ? "Subscription" : "Subscriptions", footnote: isMuse ? footnote : nil,
-                      trailing: !isMuse && vm.harnessSettingsHostID == nil ? "~/…/Kestrel" : nil) {
+                      trailing: engine == .kestrel && vm.harnessSettingsHostID == nil ? "~/…/Kestrel" : nil) {
             ForEach(subscriptions) { row in
                 let detail = isMuse ? muse.subscription(row) : (row.isSignedIn ? HostInventoryPresentation.subscriptionUsage(row) ?? row.detail ?? "Signed in" : row.detail ?? "Not signed in")
                 SubscriptionSettingsRow(name: isMuse ? "Meta" : row.name, detail: detail, problem: row.problem) {
@@ -198,8 +253,12 @@ struct HarnessLoginSheet: View {
     @State private var input = ""
     @State private var paste = false
     @State private var attempt = 0
+    /// The sign-in this sheet started, once the host answers.
+    @State private var signIn: UUID?
     @State private var verification: MuseVerification?
     @State private var browserProblem: String?
+    /// Codex and Antigravity: the person chose a code over this Mac's browser.
+    @State private var useCode = false
 
     @MainActor private final class MuseVerification: NSObject, ASWebAuthenticationPresentationContextProviding {
         let window: NSWindow
@@ -227,17 +286,36 @@ struct HarnessLoginSheet: View {
     }
     @State private var saving = false
 
+    private struct Following: Equatable {
+        var signIn: UUID?
+        var connected: Bool
+    }
+
     private var name: String { HarnessModelPicker.name(of: engine) }
     private var key: Bool { provider.badge == "API key" && (engine != .pi || provider.signIn?.keyForm != false) }
-    private var page: ClientHostConfig.Page { engine == .pi ? .providers : engine == .muse ? .muse : .kestrel }
+    private var page: ClientHostConfig.Page { .accounts(for: engine) }
+    /// Codex's and Antigravity's browser sign-ins answer on the host's loopback, so only the Mac that runs the host takes them.
+    private var hostBrowser: Bool { [.codex, .antigravity].contains(engine) && remoteName == nil && !useCode && !key }
+    private var replaces: String? {
+        engine == .codex ? CodexAccount.replaces(provider, among: config.accounts(on: host, page: page) ?? []) : nil
+    }
     private var progress: HostSignInProgress? { key ? nil : config.progress(on: host, page: page) }
     private var url: URL? {
         // A paired host can send an address to open automatically. Never dispatch app or file URLs.
         if engine == .muse { return MuseAccount.verificationURL(progress?.authorizationURL) }
+        if engine == .codex { return CodexAccount.verificationURL(progress?.authorizationURL) }
+        if engine == .antigravity { return HostSignInProgress.antigravityAuthorizationURL(progress?.authorizationURL) }
+        if engine == .claude, remoteName == nil, let address = progress?.localAuthorizationURL,
+           let local = URL(string: address), local.scheme == "https", local.host == "claude.com",
+           local.path == "/cai/oauth/authorize", local.user == nil, local.password == nil, local.port == nil {
+            return local
+        }
         guard let address = progress?.authorizationURL, let url = URL(string: address), url.host != nil,
               let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
         return url
     }
+    /// Google's code is in, and its page has nothing more to do.
+    private var confirming: Bool { engine == .antigravity && progress?.phase == .waiting && progress?.prompt == nil && progress?.message != nil }
     private var failure: String? {
         if let browserProblem { return browserProblem }
         if progress?.authorizationURL != nil, url == nil { return "The host sent an invalid sign-in address." }
@@ -248,9 +326,11 @@ struct HarnessLoginSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             SHSheetHeader(key ? "API key for \(provider.name)" : "Sign in to \(provider.name)",
                           subtitle: remoteName.map { "For \(name) on \($0)" } ?? (engine == .kestrel && provider.id == "openai" ? "With your ChatGPT plan, for Kestrel" : "For \(name)"),
-                          leading: .badge(PiSignInCatalog.badge(provider.id)), close: { if !saving { dismiss() } })
+                          close: { if !saving { dismiss() } })
             VStack(alignment: .leading, spacing: SHPiSignInMetrics.bodyGap) {
                 if let failure { SHFailureBox(key ? "Couldn’t save key" : "Sign-in failed", detail: failure) }
+                if let replaces { SettingsNote(text: replaces) }
+                if engine == .codex, !key, !hostBrowser { SettingsNote(text: CodexAccount.deviceHelp) }
                 if key {
                     SecureField("API key", text: $input).privacySensitive().textFieldStyle(.sh(mono: true))
                 } else if failure == nil {
@@ -260,7 +340,9 @@ struct HarnessLoginSheet: View {
                         Text(deviceCode).font(.sh(.mono, weight: .semibold)).textSelection(.enabled).privacySensitive()
                         Text("Enter this code on the sign-in page.")
                     }
-                    if engine != .muse, let prompt = progress?.prompt {
+                    if engine == .claude, progress?.prompt == nil {
+                        Text(progress?.message ?? (done ? "Signed in." : url == nil ? "Starting Claude Code sign-in…" : "Approve Claude Code in your browser."))
+                    } else if engine != .muse, let prompt = progress?.prompt {
                         Text(prompt.message)
                         if prompt.kind == .select {
                             Menu("Choose…") {
@@ -273,6 +355,8 @@ struct HarnessLoginSheet: View {
                             SecureField(prompt.placeholder ?? "Answer", text: $input)
                                 .privacySensitive().textFieldStyle(.sh(mono: true)).accessibilityLabel(prompt.message)
                         }
+                    } else if confirming, let message = progress?.message {
+                        SHBusyLabel(message)
                     } else {
                         SHSignInSteps {
                             SHSignInStepRow(url == nil ? "Open \(site) in your browser" : "Opened \(site) in your browser", state: url != nil || done ? .done : .now)
@@ -297,7 +381,11 @@ struct HarnessLoginSheet: View {
             .padding(.horizontal, SHPiSignInMetrics.sheetInset)
             .padding(.bottom, SHPiSignInMetrics.bodyBottom)
             SHSheetFooter {
-                if let url, progress?.phase == .waiting {
+                if hostBrowser, progress?.phase != .done {
+                    Button("Use a code instead") { useCode = true; attempt += 1 }.buttonStyle(.sh(.ghost))
+                } else if engine == .claude, let url, progress?.phase == .waiting {
+                    Button("Open browser") { openSignIn(url) }.buttonStyle(.sh(.ghost))
+                } else if let url, progress?.phase == .waiting, !confirming {
                     Button("Copy link") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(url.absoluteString, forType: .string) }
                         .buttonStyle(.sh(.ghost))
                 }
@@ -311,7 +399,7 @@ struct HarnessLoginSheet: View {
                             .disabled(input.isEmpty || saving)
                     } else if failure != nil {
                         Button("Try again") { attempt += 1 }.buttonStyle(.sh(.primary))
-                    } else if let url {
+                    } else if let url, engine != .claude, !confirming {
                         Button("Open browser again") { openSignIn(url) }.buttonStyle(.sh(.secondary))
                     }
                 }
@@ -321,11 +409,20 @@ struct HarnessLoginSheet: View {
         .background(Color.sh.bgRaised)
         .interactiveDismissDisabled(saving)
         .onChange(of: progress?.prompt?.id) { _, _ in input = "" }
-        .onChange(of: url) { _, newURL in if let newURL, progress?.phase == .waiting { openSignIn(newURL) } }
+        .onChange(of: url) { _, newURL in
+            guard let newURL, progress?.phase == .waiting else { return }
+            // agy has opened this one itself.
+            if engine == .antigravity, hostBrowser { return }
+            // The CLI may print its manual fallback first. Don't open two tabs or
+            // send a local user down the code path before BROWSER has run.
+            if engine == .claude, remoteName == nil, progress?.localAuthorizationURL == nil { return }
+            openSignIn(newURL)
+        }
         .task(id: attempt) {
             verification?.session.cancel()
             verification = nil
             browserProblem = nil
+            signIn = nil
             config.dismissProblem(on: host)
             guard !key else { return }
             paste = false
@@ -334,12 +431,17 @@ struct HarnessLoginSheet: View {
             guard !Task.isCancelled else { return }
             let request: RemoteHostConfigRequest = engine == .pi
                 ? .providerSignIn(provider: provider.id, method: provider.badge == "API key" ? .apiKey : .oauth)
-                : .harnessAccount(harness: engine.rawValue, provider: provider.id, action: .signIn)
-            await config.perform(request, on: host)
+                : .harnessAccount(harness: engine.rawValue, provider: provider.id, action: hostBrowser ? .signInInBrowser : .signIn)
+            let result = await config.perform(request, on: host)
             if Task.isCancelled {
                 if progress != nil { await config.cancelSignIn(on: host) }
                 return
             }
+            if case .signIn(let started) = result { signIn = started.id }
+        }
+        // Following is apart from starting: a lost connection ends a follow, and the host's return starts another.
+        .task(id: Following(signIn: signIn, connected: host.isConnected)) {
+            guard let signIn, progress?.id == signIn else { return }
             await config.follow(signInOn: host, page: page)
             if !Task.isCancelled, progress?.phase == .done { dismiss() }
         }

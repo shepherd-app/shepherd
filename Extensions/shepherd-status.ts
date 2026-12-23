@@ -137,6 +137,8 @@ export function skillSigils(text: string, skills: { has(name: string): boolean }
 // Tools that wait on the user (e.g. ask_user from the human extension,
 // question-style tools). While one is executing the agent is blocked.
 const USER_WAIT_TOOL = /(?:^|[^a-z0-9])(?:ask|question)(?:[^a-z0-9]|$)/i;
+// A server's `ask_question` asks its server, not the person.
+const waitsOnUser = (name: string) => !name.startsWith("mcp__") && USER_WAIT_TOOL.test(name);
 
 // Shepherd's sidebar says in a word or two why an agent waits ("retention?").
 // The asking tools belong to other extensions, so each gets an optional
@@ -454,6 +456,9 @@ export default function shepherdStatus(pi: ExtensionAPI) {
               if (++calls > 128) throw Error("Shepherd codemode limit reached: 128 tool calls per script");
               const rules = unbriefedRules(args[0]);
               if (rules) throw Error(rules);
+              // The script's deadline runs while a person reads: it would abort the question, which pi tells nobody, so it
+              // would stay on screen and its answer be dropped. The exact name: USER_WAIT_TOOL also matches other tools.
+              if (args[0] === "ask_user") throw Error("Not run: a script stops after 5 minutes and would drop the question. Call ask_user directly, outside codemode.");
               args[1] = nestedArguments(args[0], args[1], deadline - Date.now());
               const startedAt = Date.now();
               const outcome = await ctx.executeTool(...args);
@@ -566,7 +571,7 @@ export default function shepherdStatus(pi: ExtensionAPI) {
     try {
       shortTools.clear();
       for (const tool of pi.getAllTools()) {
-        if (!USER_WAIT_TOOL.test(tool.name)) continue;
+        if (!waitsOnUser(tool.name)) continue;
         const schema = tool.parameters as unknown as { properties?: Record<string, unknown> } | undefined;
         const properties = schema?.properties;
         if (!schema || !properties || typeof properties !== "object") continue;
@@ -978,7 +983,7 @@ export default function shepherdStatus(pi: ExtensionAPI) {
   });
 
   pi.on("tool_execution_start", (event) => {
-    if (!USER_WAIT_TOOL.test(event.toolName)) return;
+    if (!waitsOnUser(event.toolName)) return;
     pendingWaits.add(event.toolCallId);
     send("blocked");
   });

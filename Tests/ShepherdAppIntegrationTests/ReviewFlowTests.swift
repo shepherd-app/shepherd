@@ -255,8 +255,8 @@ struct ReviewFlowTests {
     }
 
     /// `review_diff` with `cwd` reviews another repository or worktree in the agent's one
-    /// review; without it, the agent's own directory. Comments belong to the diff they were
-    /// made on, so a new target starts over and the same target keeps them.
+    /// review; without it, the agent's own directory. A new target starts over, and the same
+    /// target keeps the comments.
     @Test func anAgentsReviewFollowsTheRequestedRepositoryAndStartsOverWhenItChanges() async throws {
         let app = try AppHarness()
         defer { app.stop() }
@@ -272,8 +272,6 @@ struct ReviewFlowTests {
         try await eventuallyOnMain("the agent's diff to load") { !session.isLoading }
 
         for (id, cwd, files) in [(2, other.path, ["other.txt"]), (3, nil, ["file.txt", "new.txt"])] as [(Int, String?, [String])] {
-            session.comments = [ReviewComment(fileID: "f", lineID: 0, filePath: "f", lineNumber: 1, text: "on the old target")]
-            session.summary = "old summary"
             session.viewed = ["f"]
 
             let reply = try await app.extensionRequest(.requestReview(id: id, agentID: agent.agent.id, cwd: cwd, reference: nil))
@@ -282,7 +280,7 @@ struct ReviewFlowTests {
             #expect(text.hasPrefix("Review reloaded"))
             #expect(vm.reviewSessions.count == 1 && vm.reviewSessions.values.first === session)
             #expect(session.cwd == (cwd ?? agent.piPane.cwd))
-            #expect(session.comments.isEmpty && session.summary.isEmpty && session.viewed.isEmpty)
+            #expect(session.viewed.isEmpty)
             try await eventuallyOnMain("the new target's diff to load") { !session.isLoading && session.files.map(\.displayPath) == files }
         }
         #expect(app.server.state.tabs.map(\.layout) == [agent.tab.layout], "a review never touches the layout")
@@ -290,6 +288,62 @@ struct ReviewFlowTests {
         session.comments = [try comment(on: session, "same target")]
         _ = try await app.extensionRequest(.requestReview(id: 4, agentID: agent.agent.id, cwd: own.path, reference: nil))
         #expect(session.comments.map(\.text) == ["same target"])
+    }
+
+    /// Unsent comments win: an agent asking for another diff (another directory, or a git
+    /// reference in the same one) is told its request was not shown, and hiding the pane keeps
+    /// the review.
+    @Test func unsentCommentsSurviveAnAgentsOtherRequestsAndHidingThePane() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let own = try Self.dirtyRepo()
+        let other = try makeScratchRepo(files: ["other.txt": "before\n"])
+        defer { for repo in [own, other] { try? FileManager.default.removeItem(at: repo) } }
+        let space = Fixture.space(path: own.path)
+        let agent = Fixture.agent(in: space)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
+        _ = try await app.extensionRequest(.requestReview(id: 1, agentID: agent.agent.id, cwd: nil, reference: nil))
+        let session = try #require(vm.reviewSessions.values.first)
+        try await eventuallyOnMain("the agent's diff to load") { !session.isLoading }
+        session.comments = [try comment(on: session, "not sent yet")]
+
+        for (id, cwd, reference) in [(2, other.path, nil), (3, nil, "HEAD")] as [(Int, String?, String?)] {
+            let reply = try await app.extensionRequest(.requestReview(id: id, agentID: agent.agent.id, cwd: cwd, reference: reference))
+
+            guard case .error(id, "unsent_review", _) = reply else { Issue.record("unexpected reply \(reply)"); return }
+            #expect(vm.reviewSessions.count == 1 && vm.reviewSessions.values.first === session)
+            #expect(session.cwd == agent.piPane.cwd && session.comments.map(\.text) == ["not sent yet"])
+        }
+
+        vm.selectAgent(agent.agent.id)
+        vm.toggleRightPane()
+        vm.toggleRightPane()
+        #expect(vm.rightPaneContent == nil && vm.reviewSessions.values.first === session)
+        vm.toggleRightPane()
+        #expect(vm.reviewSessions.values.first === session && session.comments.map(\.text) == ["not sent yet"])
+    }
+
+    /// A refused `review_diff` leaves the host reading the folder under review, not the one asked for.
+    @Test func aRefusedRequestLeavesTheReviewedFolderReadable() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let own = try makeScratchRepo(files: ["own.txt": "before\n"])
+        let other = try Self.dirtyRepo()
+        defer { for repo in [own, other] { try? FileManager.default.removeItem(at: repo) } }
+        let space = Fixture.space(path: own.path)
+        let agent = Fixture.agent(in: space)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
+        _ = try await app.extensionRequest(.requestReview(id: 1, agentID: agent.agent.id, cwd: other.path, reference: nil))
+        let session = try #require(vm.reviewSessions.values.first)
+        try await eventuallyOnMain("the agent's diff to load") { !session.isLoading }
+        session.comments = [try comment(on: session, "not sent yet")]
+
+        let reply = try await app.extensionRequest(.requestReview(id: 2, agentID: agent.agent.id, cwd: own.path, reference: nil))
+        guard case .error(2, "unsent_review", _) = reply else { Issue.record("unexpected reply \(reply)"); return }
+        vm.loadChanges(session)
+        try await eventuallyOnMain("the review to reload") { !session.isLoading }
+
+        #expect(session.loadError == nil && session.files.map(\.displayPath) == ["file.txt", "new.txt"])
     }
 
     /// The host reads only a folder the agent's `review_diff` asked for, or its own, never any path.
@@ -576,6 +630,45 @@ struct ReviewFlowTests {
         #expect(session.files.map(\.displayPath) == ["file.txt", "new.txt"])
     }
 
+    /// "move here" takes an open review with the thread: a Revert lands in the checkout the pane lists, and
+    /// one confirmed before the move writes nothing.
+    @Test func anOpenReviewFollowsAThreadThatMovesToAnotherCheckout() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let repo = try Self.dirtyRepo()
+        let holder = try makeScratchDirectory("checkouts")
+        defer { for url in [repo, holder] { try? FileManager.default.removeItem(at: url) } }
+        let other = holder.appendingPathComponent("other")
+        try git(["worktree", "add", "-q", "-b", "agent/other", other.path], in: repo)
+        try "theirs\n".write(to: other.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        let space = Fixture.space(path: repo.path)
+        let agent = Fixture.agent(in: space)
+        PiSessionFile.seedIfMissing(sessionID: agent.agent.effectivePiSessionID, cwd: repo.path, sessionsRoot: app.server.pi.sessionsRoot)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
+        vm.openReview(agentID: agent.agent.id, path: nil)
+        let session = try #require(vm.reviewSessions.values.first)
+        try await eventuallyOnMain("the diff to load") { !session.isLoading && session.list != nil }
+        session.scopeChosen = true
+        session.comments = [try comment(on: session, "still mine")]
+        let confirmed = try #require(session.files.first { $0.displayPath == "file.txt" })
+        let confirmedIn = session.cwd
+
+        await vm.relocateThread(agent.agent.id, to: other.path)
+
+        try await eventuallyOnMain("the other checkout's diff to load") {
+            session.cwd != confirmedIn && !session.isLoading && session.files.map(\.displayPath) == ["file.txt"]
+        }
+        #expect(session.comments.map(\.text) == ["still mine"])
+        #expect(session.otherDirectoryName == nil)
+        vm.revertReviewFile(session, file: confirmed, in: confirmedIn)
+        vm.revertReviewFile(session, file: try #require(session.files.first), in: session.cwd)
+        try await eventuallyOnMain("the thread's checkout to return to HEAD") {
+            (try? String(contentsOf: other.appendingPathComponent("file.txt"), encoding: .utf8)) == "before\n"
+        }
+        #expect(try String(contentsOf: repo.appendingPathComponent("file.txt"), encoding: .utf8) == "after\n")
+    }
+
     @Test func openingAReviewAtAPathReplacesTheInspectorAndFocusesTheFile() async throws {
         let app = try AppHarness()
         defer { app.stop() }
@@ -595,7 +688,6 @@ struct ReviewFlowTests {
         #expect(vm.reviewSessions.count == 1)
         #expect(session.focusFile == "\(repo.path)/file.txt" && session.focusRequest != before)
     }
-
 
     @Test(arguments: [false, true])
     func closingALoadingReviewCancelsBothJobsBeforeDiffWork(remote: Bool) async throws {

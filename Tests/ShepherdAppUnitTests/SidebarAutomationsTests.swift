@@ -102,7 +102,7 @@ struct SidebarAutomationsTests {
         let row = try #require(lists.automationRows.first)
         #expect(row.word == "paused" && row.tone == .failed && row.unread == 2 && row.paused && row.triggered && !row.live)
         #expect(row.help == "pr-loop: gh isn't signed in.")
-        #expect(row.accessibilityLabel == "pr-loop, automation, paused, 2 unread, 1 run")
+        #expect(row.accessibilityLabel == "pr-loop, loop, paused, 2 unread, 1 run")
     }
 
     @Test func runsFoldClosedAndOpenUnderTheirRow() throws {
@@ -140,7 +140,7 @@ struct SidebarAutomationsTests {
         let online = lists(offline: false)
         let row = try #require(online.automationRows.first)
         #expect(row.key == AutomationKey(host: hostID, automation: remote.id) && row.word == "1 running")
-        #expect(row.accessibilityLabel.hasPrefix("nightly on build-01, automation"))
+        #expect(row.accessibilityLabel.hasPrefix("nightly on build-01, loop"))
         #expect(online.automations.map(\.title) == ["Scheduled run"] && online.working.isEmpty)
         let offline = lists(offline: true)
         #expect(offline.automationRows.isEmpty, "an offline host's automations aren't shown")

@@ -85,12 +85,18 @@ simctl=(xcrun simctl)
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/shepherd-ios-fixture.XXXXXX")
 booted_by_us=false
+keyboard_kept=false
+# Whether iOS puts the on-screen keyboard away once it has seen a hardware key (its default).
+minimizes_keyboard() {
+    "${simctl[@]}" spawn "$device" defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool "$1" >/dev/null 2>&1
+}
 # One trap owns every exit: success, failure and Ctrl-C. It opens with set +e so a failing
 # shutdown (e.g. a device that never booted) can never abort the trap before delete and
 # the work-dir removal run. --platform with --set owns its device: shut it down and delete it. A -d
 # device is yours: shut it down only when this run booted it.
 cleanup() {
     set +e
+    [[ "$keyboard_kept" == true ]] && minimizes_keyboard true
     if [[ -n "$platform" && -n "$device" ]]; then
         "${simctl[@]}" shutdown "$device" >/dev/null 2>&1
         "${simctl[@]}" delete "$device" >/dev/null 2>&1
@@ -195,6 +201,10 @@ for attempt in 1 2 3; do
     "${simctl[@]}" shutdown "$device" >/dev/null 2>&1 || true
     sleep 20
 done
+# The device remembers a hardware key that any earlier run typed, and from then on no field raises the on-screen keyboard: keep it for
+# this run. The UI flows count on the default, so it is put back on exit.
+keyboard_kept=true
+minimizes_keyboard false || echo "the on-screen keyboard may stay away: its setting could not be changed"
 if [[ -n "$pose" ]]; then
     parse_status=0
     "${simctl[@]}" spawn "$device" "$work/duopose" -position=invalid >"$work/invalid-pose.log" 2>&1 || parse_status=$?
@@ -213,6 +223,7 @@ cr=$(printf '\r')
 # A posed Duo turns the app itself; only a plain device asks the fixture to turn its window.
 fixture_orientation=$orientation
 [[ -n "$pose" ]] && fixture_orientation=portrait
+pose_requests=0
 for screen in "${screens[@]}"; do
     for scheme in "${schemes[@]}"; do
         suffix="$scheme"
@@ -229,6 +240,11 @@ for screen in "${screens[@]}"; do
         [[ -n "${FIXTURE_KEEP_DATA:-}" ]] || "${simctl[@]}" uninstall "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
         "${simctl[@]}" install "$device" "$app"
         "${simctl[@]}" ui "$device" appearance "$scheme"
+        # A screen that folds or turns the Duo leaves it that way: pose it again for the next one.
+        if [[ $pose_requests -gt 0 ]]; then
+            "${simctl[@]}" spawn "$device" "$work/duopose" -position="$pose" -deviceOrientation="$device_orientation" -duration=0 -wait
+            sleep 2
+        fi
         # An app that printed nothing never started, which a busy machine does now and then: launch it once more.
         # A screen that fails says so, and one that dies at launch dies twice.
         for launch in 1 2; do
@@ -246,9 +262,10 @@ for screen in "${screens[@]}"; do
             # and fresh rendering after the system has moved the windows between displays.
             requests=$(grep -c '^FIXTURE POSE ' "$log" 2>/dev/null || true)
             if [[ ${requests:-0} -gt $pose_requests && -n "$pose" ]]; then
-                requested=$(grep '^FIXTURE POSE ' "$log" | tail -1 | cut -d' ' -f3)
-                case "$requested" in closed|open)
-                    "${simctl[@]}" spawn "$device" "$work/duopose" -position="$requested" -deviceOrientation="$device_orientation" -duration=1 -wait
+                # "FIXTURE POSE <pose> [device orientation]": the run's own orientation unless the screen turns the device.
+                read -r _ _ requested turned < <(grep '^FIXTURE POSE ' "$log" | tail -1) || true
+                case "$requested" in closed|book|open)
+                    "${simctl[@]}" spawn "$device" "$work/duopose" -position="$requested" -deviceOrientation="${turned:-$device_orientation}" -duration=1 -wait
                     ;; esac
                 pose_requests=$requests
             fi

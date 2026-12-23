@@ -60,7 +60,7 @@ public enum RemoteProtocol {
     public static let appRelayCapability = Capability.appRelay.rawValue
     /// And it reads a loop's change pushed as `automationsChanged(automationID:)` (`loopsCapability`),
     /// which a host sends a remote client only when it lists it.
-    public static let clientCapabilities = [nativeThreadStalledCapability, nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability, terminalFlowCapability, loopsCapability, projectSummariesCapability, orchestratorThreadsCapability, nativeGoalReadyCapability]
+    public static let clientCapabilities = [nativeThreadStalledCapability, nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability, terminalFlowCapability, loopsCapability, projectSummariesCapability, nativeGoalReadyCapability]
     public static let version = 1
     /// A host's final reply to a `hello` whose token it refused; it closes the connection after.
     public static let unauthorizedCode = "unauthorized"
@@ -73,6 +73,8 @@ public enum RemoteProtocol {
     /// host's own ("host speaks protocol 1").
     public static let versionMismatchCode = "protocol_version"
     public static let workspaceRepairRequiredCode = "workspace_repair_required"
+    /// A `stateFetch` refused because the workspace does not fit in one frame.
+    public static let stateTooLargeCode = "too_large"
     public static let pasteCapability = Capability.paste.rawValue
     public static let paneControlCapability = Capability.paneControl.rawValue
     public static let agentActionsCapability = Capability.agentActions.rawValue
@@ -83,6 +85,9 @@ public enum RemoteProtocol {
     /// The host answers `RemoteAgentQuery.moveToCheckout`: a thread re-pointed at another existing
     /// checkout of its repository (the branch picker's "move here"), its pi restarted there.
     public static let worktreeMoveCapability = Capability.worktreeMove.rawValue
+    /// The host pushes a thread's subagent rows as they change (`agentChildrenChanged`), and every thread's as the client
+    /// connects, to a client that lists this in `hello`. Older hosts are asked (`RemoteAgentQuery.children`).
+    public static let agentChildrenCapability = Capability.agentChildren.rawValue
     public static let agentInspectionCapability = Capability.agentInspection.rawValue
     /// The host answers `RemoteAgentQuery.terminals`: what each of an agent's terminal panes runs
     /// and how far its output has got. Older hosts leave a client with plain tabs.
@@ -152,6 +157,9 @@ public enum RemoteProtocol {
     /// its settings carry the pick. An older host refuses the change as unknown, so a client
     /// offers the picker only here.
     public static let hostSettingsVisionModelCapability = Capability.hostSettingsVisionModel.rawValue
+    /// The host suggests a next prompt after a turn (`NativeThreadSnapshot.suggestedPrompt`) and takes its switch
+    /// (`HostSettingChange.promptSuggestions`).
+    public static let hostSettingsPromptSuggestionsCapability = Capability.hostSettingsPromptSuggestions.rawValue
     /// The host answers `RemoteRequest.hostInventory`: its MCP servers and their status, its
     /// subagent profiles, and its providers' sign-in state, read-only (`RemoteHostInventoryRequest`).
     public static let hostInventoryCapability = Capability.hostInventory.rawValue
@@ -282,6 +290,9 @@ public enum RemoteProtocol {
     /// The host serves the images pi saved in a thread (`NativeThreadRequest.image`) and names them in its snapshots
     /// (`NativeThreadBlock.imageID`). An older host sends only the "Image" chip, and a client draws that.
     public static let nativeImagesCapability = Capability.nativeImages.rawValue
+    /// The host names the local images an agent's reply shows (`NativeThreadBlock.replyImages`) and serves them as it does the
+    /// thread's own (`NativeThreadRequest.image`). An older host names none, and a client draws their chips.
+    public static let nativeReplyImagesCapability = Capability.nativeReplyImages.rawValue
     public static let nativeGoalCapability = Capability.nativeGoal.rawValue
     /// Listed by a client (in `clientCapabilities`): it reads a goal in the `ready` state (Goal on, no task
     /// yet). A host leaves a Ready goal out of an older client's snapshots, which cannot decode it.
@@ -426,12 +437,9 @@ public enum RemoteProtocol {
     /// The host creates a new file in a thread's folder (`RemoteAgentQuery.fileCreate`) and lists each entry's
     /// modification time (`ThreadFileEntry.modified`). Served only to a client offered `filesCapability`.
     public static let filesCreateCapability = Capability.filesCreate.rawValue
-    /// Orchestrators: `RemoteRequest.orchestrators` lists, reads, pages and (through the lead's inbox) directs a host's lead
-    /// threads, answered `RemoteReply.orchestrators`. Offered only while the host serves them (`SessionServer.orchestratorsAvailable`).
+    /// Orchestrators: `RemoteRequest.orchestrators` starts one, and stops or resumes all its work. An Orchestrator is a thread
+    /// (`Agent.orchestrator`), so everything else is what any thread's. Offered only while the host has them on.
     public static let orchestratorsCapability = Capability.orchestrators.rawValue
-    public static let orchestratorComposerCapability = Capability.orchestratorComposer.rawValue
-    public static let orchestratorThreadsCapability = Capability.orchestratorThreads.rawValue
-    public static let orchestratorSchedulerCapability = Capability.orchestratorScheduler.rawValue
 
     /// What a retired host withholds from `hello` and capability changes: the logical Project feature,
     /// not `projects.v1` and the other Space-level project capabilities, which are not that feature.
@@ -446,7 +454,7 @@ public enum RemoteProtocol {
         projectSummariesCapability, projectsExperimentCapability,
     ]
 
-    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, projectSummariesCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeThreadStalledCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, usageDashboardCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, createAgentServiceTierCapability, createAgentIDCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, orchestratorsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, threadGroupsExperimentCapability, harnessesCapability, harnessAccountsCapability, threadGroupsCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, worktreeStorageCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetSyncCompactCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetMoveHarnessCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, fleetDispatchLoopCapability, orchestratorsCapability, orchestratorComposerCapability, orchestratorThreadsCapability, orchestratorSchedulerCapability]
+    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, projectSummariesCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeThreadStalledCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, agentChildrenCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostSettingsPromptSuggestionsCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, nativeReplyImagesCapability, createAgentServiceTierCapability, createAgentIDCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, orchestratorsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, threadGroupsExperimentCapability, harnessesCapability, harnessAccountsCapability, threadGroupsCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, worktreeStorageCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetSyncCompactCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetMoveHarnessCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, fleetDispatchLoopCapability, orchestratorsCapability, usageDashboardCapability]
 
     public static func composedInput(text: String, submit: Bool) -> Data {
         var payload = Data("\u{1B}[200~".utf8)
@@ -527,11 +535,20 @@ public struct ModelListing: Hashable, Sendable {
     public var newThreadModels: [String]?
     /// Enabled harness ids in picker order, including those without a signed-in provider. Older hosts omit this.
     public var enabledHarnesses: [String]?
+    /// The enabled harnesses whose models the host couldn't read, though they may be signed in: a picker offers to ask again
+    /// (`listModels`' `retryFailed`). nil when none failed, and from a host that does not say.
+    public var failedHarnesses: [String]?
+    /// The name each harness gives its models ("Claude Opus 4.6"), keyed like `contexts`, only where it differs from
+    /// the id. Absent from older hosts and harnesses that name none: a picker then shows the id (`name(of:)`).
+    public var names: [String: String]?
 
     public init(models: [String], defaultModel: String?, withoutThinking: [String]? = nil, thinkingLevels: [String: [String]]? = nil,
                 serviceTiers: [String: [String]]? = nil, contexts: [String: String]? = nil, withoutImages: [String]? = nil,
-                newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil) {
+                newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil, failedHarnesses: [String]? = nil,
+                names: [String: String]? = nil) {
+        self.failedHarnesses = failedHarnesses
         self.newThreadModels = newThreadModels
+        self.names = names
         self.enabledHarnesses = enabledHarnesses
         self.models = models
         self.defaultModel = defaultModel
@@ -542,13 +559,39 @@ public struct ModelListing: Hashable, Sendable {
         self.withoutImages = withoutImages
     }
 
+    /// The name `model`'s harness gives it, as listed or led by "pi:"; nil where the listing names none.
+    public func name(of model: String) -> String? {
+        guard let names, !names.isEmpty else { return nil }
+        if let name = names[model] { return name }
+        return model.hasPrefix("pi:") ? names[String(model.dropFirst(3))] : nil
+    }
+
+    /// Keeps only the names that say more than the id, so a reply carries none for a harness that names models by id.
+    public static func names(_ pairs: [(id: String, name: String?)]) -> [String: String]? {
+        var names: [String: String] = [:]
+        for pair in pairs {
+            guard let name = pair.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name.count <= 120 else { continue }
+            let bare = pair.id.split(separator: "/", maxSplits: 1).last.map(String.init) ?? pair.id
+            if name != pair.id && name != bare && names[pair.id] == nil { names[pair.id] = name }
+        }
+        return names.isEmpty ? nil : names
+    }
+
     /// This listing as the New thread picker reads it: `newThreadModels` as its models, and a default among them.
     public var forNewThreads: ModelListing {
         guard let newThreadModels else { return self }
         var listing = self
         listing.models = newThreadModels
-        if let defaultModel, !newThreadModels.contains(defaultModel) { listing.defaultModel = newThreadModels.first }
+        if let defaultModel, !newThreadModels.contains(defaultModel) { listing.defaultModel = firstDefault }
         return listing
+    }
+
+    /// The first model offered that can stand as the default nobody chose: Antigravity's only when no other harness is on,
+    /// signed in or not (`AgentEngine.byDefault`).
+    public var firstDefault: String? {
+        let offered = newThreadModels ?? models
+        guard let enabledHarnesses, enabledHarnesses != [AgentEngine.antigravity.rawValue] else { return offered.first }
+        return offered.first { AgentEngine.parse($0).engine != .antigravity }
     }
 
     /// The models an image reading pick may offer: all of them when the host does not say
@@ -755,8 +798,11 @@ public struct RemoteWorktreeOperation: Codable, Hashable, Sendable {
     public var error: String?
     public var progress: [String]
     public var prURL: String?
-    public init(id: UUID, finished: Bool = false, error: String? = nil, progress: [String] = [], prURL: String? = nil) {
-        self.id = id; self.finished = finished; self.error = error; self.progress = progress; self.prURL = prURL
+    /// What a finished operation left for the person to know, such as a branch it kept.
+    public var note: String?
+    public init(id: UUID, finished: Bool = false, error: String? = nil, progress: [String] = [], prURL: String? = nil,
+                note: String? = nil) {
+        self.id = id; self.finished = finished; self.error = error; self.progress = progress; self.prURL = prURL; self.note = note
     }
 }
 
@@ -1096,8 +1142,9 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
     /// List a directory on the host (for the remote cwd/space pickers).
     /// Empty path means the host user's home directory.
     case listDir(id: Int, path: String)
-    /// The host's pi model ids and default (for the remote model picker).
-    case listModels(id: Int)
+    /// The host's pi model ids and default (for the remote model picker). `retryFailed` asks each harness whose last ask
+    /// failed again, rather than answer with the failure the host keeps for a while; an older host ignores it.
+    case listModels(id: Int, retryFailed: Bool? = nil)
     /// Local clients only (`hostDrainCapability`): the app is newer than its background host,
     /// which keeps serving and exits once no agent is busy, so launchd starts the new build.
     /// Answered `ok`.
@@ -1185,7 +1232,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
     case projects(id: Int, request: RemoteProjectsRequest)
     case logicalProjectRuntime(id: Int, request: ProjectRuntimeTransport)
     case logicalProjects(id: Int, request: LogicalProjectsRequest)
-    /// An owner viewer's read or command for the host's Orchestrators (`RemoteProtocol.orchestratorsCapability`). Answered `orchestrators`.
+    /// Starts an Orchestrator (answered `agentCreated`), or stops or resumes one (`ok`) (`RemoteProtocol.orchestratorsCapability`).
     case orchestrators(id: Int, request: OrchestratorRequest)
     case projectExecution(id: Int, request: ProjectExecutionRequest)
     /// Read or change the host's designs (`RemoteProtocol.designsCapability`).
@@ -1218,7 +1265,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case sessionID, cols, rows, data, viewportGeneration, paused
         case path, spaceID, cwd, model, thinking, initialPrompt, worktreeBranch
         case text, submit, agentID, paneID, axis, relativeTo, split, ratio, action, query, fetchFirst, worktreeBase, worktreeFetchFirst
-        case automationID, initialImages, serviceTier
+        case automationID, initialImages, serviceTier, retryFailed
         case requestToken, outcome, result
         case thread, step, update
         case code, from, introduction, hostID, at, sync, device, devices
@@ -1556,7 +1603,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
                 path: try c.decode(String.self, forKey: .path)
             )
         case .listModels:
-            return .listModels(id: try c.decode(Int.self, forKey: .id))
+            return .listModels(id: try c.decode(Int.self, forKey: .id), retryFailed: try c.decodeIfPresent(Bool.self, forKey: .retryFailed))
         case .drain:
             return .drain(id: try c.decode(Int.self, forKey: .id))
         case .hostUpdateGate:
@@ -1912,9 +1959,10 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             try c.encode(Kind.listDir, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(path, forKey: .path)
-        case .listModels(let id):
+        case .listModels(let id, let retryFailed):
             try c.encode(Kind.listModels, forKey: .type)
             try c.encode(id, forKey: .id)
+            try c.encodeIfPresent(retryFailed, forKey: .retryFailed)
         case .drain(let id):
             try c.encode(Kind.drain, forKey: .type)
             try c.encode(id, forKey: .id)
@@ -2052,10 +2100,12 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     /// The host's pi models as "provider/id" (may be empty), its configured default, and the ones
     /// that take no thinking level (absent from a host that does not say; see `ModelListing`).
     /// `thinkingLevels`: the configured levels of the models that have them (`ModelListing`).
-    /// `newThreadModels` and `enabledHarnesses`: models and tabs for thread pickers (`ModelListing`).
+    /// `newThreadModels`, `enabledHarnesses` and `failedHarnesses`: models and tabs for thread pickers (`ModelListing`).
+    /// `names`: what each harness calls its models, where that differs from the id (`ModelListing.names`).
     case models(id: Int, models: [String], defaultModel: String?, withoutThinking: [String]? = nil, thinkingLevels: [String: [String]]? = nil,
                 serviceTiers: [String: [String]]? = nil, contexts: [String: String]? = nil, withoutImages: [String]? = nil,
-                newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil)
+                newThreadModels: [String]? = nil, enabledHarnesses: [String]? = nil, failedHarnesses: [String]? = nil,
+                names: [String: String]? = nil)
     /// Space created on the host (the state push carries the full snapshot).
     case spaceAdded(id: Int, spaceID: SpaceID)
     /// Agent created and its pi process spawned on the host.
@@ -2088,10 +2138,6 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     case projects(id: Int, result: RemoteProjectsResult)
     case logicalProjectRuntime(id: Int, result: ProjectRuntimeResult)
     case logicalProjects(id: Int, result: LogicalProjectsResult)
-    /// An Orchestrators request's answer (`RemoteRequest.orchestrators`).
-    case orchestrators(id: Int, result: OrchestratorResult)
-    /// nil invalidates committed pages; text replacements go only to readers of that thread.
-    case orchestratorsChanged(stream: OrchestratorStream?)
     case projectExecution(id: Int, result: ProjectExecutionResult)
     case projectExecutionChanged(key: ProjectExecutionKey, revision: UInt64)
     /// A design request's answer (`RemoteRequest.design`).
@@ -2161,6 +2207,8 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     /// its threads as its own, as it happens and for every waiting agent when the app connects:
     /// the thread's can't-start and sign-in cards, opened or not.
     case agentStartProblem(agentID: AgentID, problem: NativeStartProblem?)
+    /// A thread's subagent rows, replacing what the client had; empty when it has none (`agentChildrenCapability`).
+    case agentChildrenChanged(agentID: AgentID, children: [ChildRun])
     /// The background host's automations changed: a run's log, a trigger's status, or a loop's
     /// cycle. Pushed only to this Mac's app that shows its threads as its own, which reads them
     /// again. A hint: it names the automation and cycle when one changed, so a client can read
@@ -2182,7 +2230,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case sessionID, data, exitCode, spaceID, agentID, paneID
         case hostBuild, hostID, name, build, fleetEnabled, myTokenHash, sync, manifest
         case sample, readiness, record, check
-        case path, parent, dirs, models, defaultModel, withoutThinking, thinkingLevels, serviceTiers, contexts, withoutImages, newThreadModels, enabledHarnesses, attachment, options
+        case path, parent, dirs, models, defaultModel, withoutThinking, thinkingLevels, serviceTiers, contexts, withoutImages, newThreadModels, enabledHarnesses, failedHarnesses, names, attachment, options
         case snapshot, settings, status
         case designID, revision, commentsRevision
         case url, push
@@ -2191,6 +2239,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case automationID, cycleID, kind
         case page, tool, problem
         case processes
+        case children
         case links, notes
         case request
         case vocabulary
@@ -2204,13 +2253,13 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case agentResult, helloOk, ok, paneOpened, error, state, stateChanged, attached, output, sessionExited
         case dirListing, models, spaceAdded, agentCreated, uploadResult, creationOptions
         case automationResult, forgeResult
-        case instructions, suggestions, dictation, usage, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects, orchestrators
+        case instructions, suggestions, dictation, usage, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects
         case hostConfig, hooks, apps
-        case design, designChanged, designSystemsChanged, fleetViewChanged, capabilitiesChanged, orchestratorsChanged
+        case design, designChanged, designSystemsChanged, fleetViewChanged, capabilitiesChanged
         case tunnel
         case browserClaimed, browserDrive, logicalProjectRuntime
         case designRelay, agentNotify, appRelay, settingsChanged, toolFinished, threadNotice, agentStartProblem, automationsChanged, automationNotify, designNotesChanged, designGitChanged, designImportProgress, appsChanged
-        case pullRequestLinks
+        case pullRequestLinks, agentChildrenChanged
     }
 
     public init(from decoder: Decoder) throws {
@@ -2260,6 +2309,9 @@ public enum RemoteReply: Codable, Hashable, Sendable {
                                        cycleID: try c.decodeIfPresent(UUID.self, forKey: .cycleID))
         case .appsChanged:
             return .appsChanged(processes: try c.decode([RemoteAppProcess].self, forKey: .processes))
+        case .agentChildrenChanged:
+            return .agentChildrenChanged(agentID: try c.decode(AgentID.self, forKey: .agentID),
+                                         children: try c.decode([ChildRun].self, forKey: .children))
         case .automationNotify:
             // A kind a newer host sends reads as an ordinary banner.
             return .automationNotify(title: try c.decode(String.self, forKey: .title), body: try c.decode(String.self, forKey: .body),
@@ -2358,10 +2410,6 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             return .projectExecutionChanged(key: try c.decode(ProjectExecutionKey.self, forKey: .executionKey), revision: try c.decode(UInt64.self, forKey: .executionRevision))
         case .logicalProjects:
             return .logicalProjects(id: try c.decode(Int.self, forKey: .id), result: try c.decode(LogicalProjectsResult.self, forKey: .result))
-        case .orchestrators:
-            return .orchestrators(id: try c.decode(Int.self, forKey: .id), result: try c.decode(OrchestratorResult.self, forKey: .result))
-        case .orchestratorsChanged:
-            return .orchestratorsChanged(stream: try c.decodeIfPresent(OrchestratorStream.self, forKey: .result))
         case .projects:
             return .projects(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteProjectsResult.self, forKey: .result))
         case .skills:
@@ -2433,7 +2481,9 @@ public enum RemoteReply: Codable, Hashable, Sendable {
                 contexts: try c.decodeIfPresent([String: String].self, forKey: .contexts),
                 withoutImages: try c.decodeIfPresent([String].self, forKey: .withoutImages),
                 newThreadModels: try c.decodeIfPresent([String].self, forKey: .newThreadModels),
-                enabledHarnesses: try c.decodeIfPresent([String].self, forKey: .enabledHarnesses)
+                enabledHarnesses: try c.decodeIfPresent([String].self, forKey: .enabledHarnesses),
+                failedHarnesses: try c.decodeIfPresent([String].self, forKey: .failedHarnesses),
+                names: try c.decodeIfPresent([String: String].self, forKey: .names)
             )
         case .spaceAdded:
             return .spaceAdded(
@@ -2590,13 +2640,6 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encode(Kind.logicalProjects, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(result, forKey: .result)
-        case .orchestratorsChanged(let stream):
-            try c.encode(Kind.orchestratorsChanged, forKey: .type)
-            try c.encodeIfPresent(stream, forKey: .result)
-        case .orchestrators(let id, let result):
-            try c.encode(Kind.orchestrators, forKey: .type)
-            try c.encode(id, forKey: .id)
-            try c.encode(result, forKey: .result)
         case .projects(let id, let result):
             try c.encode(Kind.projects, forKey: .type)
             try c.encode(id, forKey: .id)
@@ -2683,6 +2726,10 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case .appsChanged(let processes):
             try c.encode(Kind.appsChanged, forKey: .type)
             try c.encode(processes, forKey: .processes)
+        case .agentChildrenChanged(let agentID, let children):
+            try c.encode(Kind.agentChildrenChanged, forKey: .type)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(children, forKey: .children)
         case .automationNotify(let title, let body, let kind, let automationID):
             try c.encode(Kind.automationNotify, forKey: .type)
             try c.encode(title, forKey: .title)
@@ -2731,7 +2778,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encode(path, forKey: .path)
             try c.encodeIfPresent(parent, forKey: .parent)
             try c.encode(dirs, forKey: .dirs)
-        case .models(let id, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses):
+        case .models(let id, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let failedHarnesses, let names):
             try c.encode(Kind.models, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(models, forKey: .models)
@@ -2743,6 +2790,8 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encodeIfPresent(withoutImages, forKey: .withoutImages)
             try c.encodeIfPresent(newThreadModels, forKey: .newThreadModels)
             try c.encodeIfPresent(enabledHarnesses, forKey: .enabledHarnesses)
+            try c.encodeIfPresent(failedHarnesses, forKey: .failedHarnesses)
+            try c.encodeIfPresent(names, forKey: .names)
         case .spaceAdded(let id, let spaceID):
             try c.encode(Kind.spaceAdded, forKey: .type)
             try c.encode(id, forKey: .id)

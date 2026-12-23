@@ -23,7 +23,6 @@ struct DesignsScreen: View {
                     .foregroundStyle(Color.sh.textPrimary)
                     .padding(.horizontal, SH.Space.xs)
                     .accessibilityAddTraits(.isHeader)
-                DesignActionBanners()
                 if !model.available {
                     // While a host is still connecting the screen has nothing to say yet: its refusal would flash by.
                     if !hosts.hosts.contains(where: { $0.phase == .connecting }) {
@@ -65,7 +64,7 @@ struct DesignsScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color.sh.bgWindow)
-        .modifier(DesignActionPrompts(prompt: $prompt))
+        .modifier(DesignActionPrompts(prompt: $prompt, headerHeight: MobileDesignLayout.titleSize + SH.Space.m))
         .refreshable { await designs.refresh() }
         .task { await designs.refresh() }
         .navigationTitle("Designs")
@@ -96,7 +95,7 @@ struct DesignTileView: View, Equatable {
     static func == (a: DesignTileView, b: DesignTileView) -> Bool { a.tile == b.tile && (a.source == nil) == (b.source == nil) }
 
     var body: some View {
-        SHDesignTile(name: tile.name, detail: tile.detail, host: tile.hostTag, action: open) {
+        SHDesignTile(name: tile.name, detail: tile.detail, host: tile.hostTag, spoken: tile.system, action: open) {
             GeometryReader { proxy in
                 if let first = tile.firstBoard {
                     let size = CGSize(width: first.width, height: first.height)

@@ -283,6 +283,37 @@ struct FleetContentSyncTests {
         #expect(FileManager.default.fileExists(atPath: entry), "its files stay")
     }
 
+    /// A file that outgrows what can be sent holds its whole extension back: the other Mac keeps the one it has, switched on.
+    @Test func anExtensionWithASyncedFileGrownTooBigStaysAsItWasOnTheOtherMac() async throws {
+        let (a, b) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let theirs = try YourPiFixture()
+        let native = theirs.dev.appendingPathComponent("lib/native.bin")
+        try Data("v1".utf8).write(to: native)
+        _ = try theirs.importAndSwitchOn(on: a)
+        let index = Self.extensionFile(b, "added/acme-tool/index.ts")
+        let entry = index.standardizedFileURL.path
+        func listed() throws -> Bool { ((try b.piJSON())["extensions"] as? [String])?.contains(entry) == true }
+        try await eventually("B to load it") { try listed() }
+
+        try Data(count: FleetSyncProtocol.maxBlobBytes + 1).write(to: native, options: .atomic)
+        let edited = "export default function acme() { return 2 }\n"
+        try edited.write(to: theirs.dev.appendingPathComponent("index.ts"), atomically: true, encoding: .utf8)
+        // Whatever A says after this comes from a look that saw both.
+        try await a.save(.agents, "after the build")
+        try await b.waitForText(.agents, "after the build")
+        let original = "export default function acme() {}\n"
+        #expect(a.server.fleetSyncWinner(FleetUnit.extensionFile("added/acme-tool/index.ts"))?.blobHash == FleetSyncProtocol.hash(Data(original.utf8)))
+        #expect(Self.text(index) == original)
+        #expect(try listed())
+
+        // Back within the limit, the whole of it goes.
+        try Data("v2".utf8).write(to: native, options: .atomic)
+        try await eventually("B to take the update") {
+            try Self.text(index) == edited && Self.text(Self.extensionFile(b, "added/acme-tool/lib/native.bin")) == "v2" && listed()
+        }
+    }
+
     // MARK: Who may read it
 
     @Test func aDeviceWithATokenOfItsOwnCannotFetchASkillOrExtensionUnit() async throws {

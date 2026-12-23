@@ -171,15 +171,14 @@ private struct ForgePullRequestActions: View {
         case .open:
             HStack(spacing: 0) {
                 Button { vm.forgeMerge() } label: { strong("Merge") }
-                    .buttonStyle(.shBar)
+                    .buttonStyle(.shBar(leading: SHDesignsHomeMetrics.barButtonPadding, trailing: SH.Space.m))
                     .help(store.mergeOptions.whenReady ? "\(ForgePresentation.title(store.mergeOptions.method)) when reviews and checks allow"
                           : ForgePresentation.title(store.mergeOptions.method))
                 Button { mergeMenu.toggle() } label: { Image(systemName: "chevron.down").font(.shSans(AppLayout.forgeChevron, .semibold)).foregroundStyle(Color.sh.textTertiary) }
-                    .buttonStyle(.shBar)
-                    .padding(.leading, -SH.Space.s)
+                    .buttonStyle(.shBar(leading: SH.Space.m, trailing: SH.Space.m))
                     .accessibilityLabel("Merge options")
             }
-            .background(mergeMenu ? Color.sh.bgSelected : Color.clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
+            .background(mergeMenu ? Color.sh.bgSelected : Color.clear, in: Capsule())
         case .draft:
             Button { Task { await store.perform(.setDraft(ref: detail.ref, draft: false)) } } label: { strong("Ready for review") }.buttonStyle(.shBar)
         case .closed:
@@ -261,6 +260,7 @@ private struct ForgeDestructiveMenuRow: View {
             .onHover { hovering = $0 }
             .onTapGesture(perform: action)
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
     }
 }
 
@@ -325,7 +325,7 @@ private struct ForgePullRequestSummary: View {
         let now = store.now()
         ForgeColumns {
             HStack(spacing: SH.Space.m) {
-                stateMenu(label: badge.label, tone: badge.tone)
+                stateMenu(label: badge.label)
                 Text("\(summary.ref.repoName) #\(summary.ref.number)").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
             }
             ForgeTitle(title: summary.title, editable: detail.state != .merged, lineSpacing: AppLayout.forgeTitleLineSpacing) { await store.perform(.editTitle(ref: summary.ref, title: $0)) }
@@ -425,11 +425,11 @@ private struct ForgePullRequestSummary: View {
     }
 
     /// The state tag; open and draft pull requests change state from its menu.
-    @ViewBuilder private func stateMenu(label: String, tone: ForgeTone) -> some View {
+    @ViewBuilder private func stateMenu(label: String) -> some View {
         let ref = detail.ref
         switch detail.state {
         case .merged:
-            ForgeStateTag(label: label, tone: tone, plain: true)
+            ForgeStateTag(label: label)
         default:
             Menu {
                 switch detail.state {
@@ -443,7 +443,7 @@ private struct ForgePullRequestSummary: View {
                     Button("Reopen Pull Request") { Task { await store.perform(.setOpen(ref: ref, open: true)) } }
                 }
             } label: {
-                ForgeStateTag(label: label, tone: tone, chevron: true, plain: true)
+                ForgeStateTag(label: label, chevron: true)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)

@@ -6,6 +6,8 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
+private func check(_ ok: Bool, _ what: String) { FixtureCheck.check(ok, what) }
+
 // The November mobile audit's surfaces: Home's lazy Pinned card with many pins, a thread while
 // its host reconnects and while it is offline (one line and one button in the same place), and
 // iPad thread switches that flip visibility instead of remounting.
@@ -14,10 +16,14 @@ extension FixtureCatalog {
         let preview = FixtureData.ref(FixtureData.preview)
         return [
             FixtureScreen(name: "home-pins-many", hosts: FreshnessFixtures.manyThreads(50), prepare: FreshnessFixtures.pinAll),
+            // More threads than the iPad's sidebar holds, for walking it with the keyboard (KeyboardFlows).
+            FixtureScreen(name: "sidebar-many", hosts: FreshnessFixtures.manyThreads(50)),
             FixtureScreen(name: "thread-reconnecting", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],
                           prepare: FreshnessFixtures.reconnecting),
             FixtureScreen(name: "thread-offline", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],
                           prepare: FreshnessFixtures.offline),
+            FixtureScreen(name: "thread-refused", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)],
+                          prepare: FreshnessFixtures.refused),
             // The real ReviewStore over large files: what it holds, letting it go off screen, and a
             // fetch that a shed overtakes. Checks only; its shot is the thread.
             FixtureScreen(name: "review-retention", hosts: ReviewRetentionFixture.hosts(), routes: [.thread(preview)],
@@ -50,11 +56,6 @@ extension FixtureCatalog {
 }
 
 @MainActor enum FreshnessFixtures {
-    static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-        fflush(stdout)
-    }
-
     /// One host with `count` idle threads, each with a long-ish name.
     static func manyThreads(_ count: Int) -> [FixtureHostData] {
         let agents = (1...count).map { index in
@@ -78,16 +79,34 @@ extension FixtureCatalog {
 
     /// The thread on screen; then its host's next hello goes unanswered and the app reconnects.
     static func reconnecting(_ app: MobileApp) async {
-        FixtureHost.running(FixtureData.studio)?.holdHello()
-        app.hosts.retry(FixtureData.studio)
-        await FixtureWindows.wait("connecting", seconds: 5) { app.hosts.host(FixtureData.studio)?.phase == .connecting }
-        try? await Task.sleep(for: .milliseconds(500))
+        let studio = FixtureData.studio
         SidebarAutomationsCheck.enableAccessibility()
-        try? await Task.sleep(for: .seconds(1))
-        let labels = SidebarAutomationsCheck.labels()
-        check(labels.contains { $0.hasPrefix("Reconnecting to Studio") }, "the notice says it is reconnecting")
-        check(labels.contains("Connecting…") && !labels.contains("Retry connection"), "the button waits while a try is under way")
-        check(!labels.contains { $0.contains("is offline") }, "a reconnect is not called offline")
+        func away() -> Bool {
+            let labels = SidebarAutomationsCheck.labels()
+            return labels.contains { $0.contains("stopped answering") || $0.hasPrefix("Reconnecting to Studio") } && labels.contains { $0.contains("Offline") }
+        }
+        // Back from the background, the Mac answering at once: nothing calls it away.
+        app.hosts.setForeground(false)
+        app.hosts.setForeground(true)
+        var flashed = false
+        for _ in 0..<40 where app.hosts.host(studio)?.phase != .connected {
+            flashed = flashed || away()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        check(!flashed && app.hosts.host(studio)?.phase == .connected, "a quick return does not call the Mac away")
+
+        // The Mac goes silent: its connection drops, and each try hangs. The bar and the title hold from the drop on.
+        FixtureHost.running(studio)?.holdHello()
+        FixtureHost.running(studio)?.dropConnections()
+        await FixtureWindows.wait("the bar", seconds: 10) { away() }
+        await FixtureWindows.wait("a try that hangs", seconds: 30) { app.hosts.host(studio)?.phase == .connecting }
+        var gone = 0
+        for _ in 0..<30 {
+            if !away() { gone += 1 }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        check(gone == 0, "the bar and Offline hold through a try that hangs (\(gone) of 30 looks without them)")
+        check(SidebarAutomationsCheck.labels().contains { $0.hasPrefix("Reconnecting to Studio") }, "the notice says it is reconnecting")
     }
 
     /// The thread on screen; then its host disconnects (as after a failed try).
@@ -95,9 +114,23 @@ extension FixtureCatalog {
         app.hosts.disconnect(FixtureData.studio)
         await FixtureWindows.wait("offline", seconds: 5) { app.hosts.host(FixtureData.studio)?.phase == .disconnected }
         SidebarAutomationsCheck.enableAccessibility()
-        try? await Task.sleep(for: .seconds(1))
+        // Said once it has lasted: a return to the app closes connections too.
+        await FixtureWindows.wait("the bar", seconds: 5) { SidebarAutomationsCheck.labels().contains { $0.contains("Studio stopped answering") } }
         let labels = SidebarAutomationsCheck.labels()
-        check(labels.contains { $0.contains("Studio is offline") } && labels.contains("Retry connection"), "offline says so, with Retry")
+        check(labels.contains { $0.contains("Studio stopped answering") } && labels.contains("Retry"), "offline says so, with Retry")
+        check(labels.contains { $0.contains("Offline") }, "the title does not call a thread it can't reach running")
+    }
+
+    /// The thread on screen; then its host drops and refuses this device: the thread says why, not that the Mac stopped answering.
+    static func refused(_ app: MobileApp) async {
+        SidebarAutomationsCheck.enableAccessibility()
+        FixtureHost.running(FixtureData.studio)?.refuseToken()
+        FixtureHost.running(FixtureData.studio)?.dropConnections()
+        let reason = RemoteHostFailure(kind: .sharedTokenRetired, detail: "").message(host: "Studio")
+        await FixtureWindows.wait("the refusal", seconds: 30) { SidebarAutomationsCheck.labels().contains(reason) }
+        let labels = SidebarAutomationsCheck.labels()
+        check(labels.contains(reason) && !labels.contains { $0.contains("stopped answering") }, "a Mac that refuses says why")
+        check(labels.contains("Retry connection") && labels.contains { $0.contains("Offline") }, "with Retry connection, and the title reads Offline")
     }
 
     /// iPad: preview, then another thread, then back and forth. Kept threads flip visibility:
@@ -242,11 +275,6 @@ extension FixtureCatalog {
     /// What the older host's whole diff costs the review once it lands.
     static var legacyCost: Int { legacyFiles.reduce(0) { $0 + ReviewStore.cost(ChangesFileDiff(file: $1)) } }
 
-    static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-        fflush(stdout)
-    }
-
     /// Fetches, colors and draws the review's files (as its screen does) until it holds more than `floor`.
     static func fill(_ store: ReviewStore, above floor: Int = .max) async {
         for entry in store.entries {
@@ -287,12 +315,13 @@ extension FixtureCatalog {
         store.toggleViewed(files[2])
         store.toggleCollapsed(files[3])
 
-        // Revision replaced: the old rows go with their hunks at once; the new revision's fill the
-        // cache past its budget and push the old revision's hunks out. Every row is the new text.
+        // Revision replaced: the files on hand land with the new list in one step, never emptied out, and the old rows go
+        // with their hunks. Fetching the rest fills the cache past its budget and pushes the old revision's hunks out.
         box.secondRevision = true
         await store.load(hosts: app.hosts)
-        check(store.list?.revision == second && store.cachedRowFiles == 0 && store.diffs.isEmpty && store.texts.isEmpty,
-              "a new revision lets go of the old rows, hunks and text at once")
+        check(store.list?.revision == second && store.cachedRowFiles == 0 && store.diffs.count == 40
+              && store.diffs.values.allSatisfy { $0.hunks[0].lines[0].text.contains("rev2_") },
+              "a new revision replaces every file on hand at once and lets go of the old rows")
         await fill(store)
         let shown = sources(store)
         check(!shown.isEmpty && shown.allSatisfy { $0.contains("rev2_") }, "every drawn row is the new revision's text")
@@ -406,10 +435,6 @@ extension FixtureCatalog {
         +let value = compute(\(version + 2))
         +let label = "version\(version)"
         """).first!
-    }
-
-    private static func check(_ ok: Bool, _ message: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(message)")
     }
 
     static func run(_ app: MobileApp) async {
@@ -538,11 +563,6 @@ extension FixtureCatalog {
                 : .nativeThread(id: id, result: .failure(code: "busy", message: "The agent is busy. Try again."))
         }
         return hosts
-    }
-
-    static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-        fflush(stdout)
     }
 
     nonisolated static let recoveredIDs = (UUID(), UUID())
@@ -682,11 +702,6 @@ extension FixtureCatalog {
             return .nativeThread(id: id, result: .failure(code: "busy", message: "The agent is busy. Try again."))
         }
         return hosts
-    }
-
-    static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-        fflush(stdout)
     }
 
     /// Sends the draft once the shared store is running, again if a scene change refused it

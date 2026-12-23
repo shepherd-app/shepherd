@@ -19,8 +19,8 @@ public enum InstructionsHostFiles: Equatable, Sendable {
     }
 }
 
-/// A state as a dot in a tone and a word unless the dot says it all (Projects' host rows draw it too).
-public struct InstructionsChip: Equatable, Sendable {
+/// The tone of a state's dot and word (Projects' host rows).
+public enum InstructionsChip {
     public enum Tone: Equatable, Sendable {
         case done
         case attention
@@ -29,14 +29,6 @@ public struct InstructionsChip: Equatable, Sendable {
         case working
         /// It answered with an error: `failed`.
         case failed
-    }
-
-    public var tone: Tone
-    public var word: String?
-
-    public init(_ tone: Tone, _ word: String? = nil) {
-        self.tone = tone
-        self.word = word
     }
 }
 

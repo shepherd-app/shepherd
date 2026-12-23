@@ -21,6 +21,14 @@ extension AutomationHosting.Defaults {
                                                  worktreeFetchBeforeCreate: false, projectsEnabled: false)
 }
 
+/// The messages the stub pi logging to `log` was prompted with, without the goal policy the host sends every pi as it starts.
+private func prompts(in log: URL) -> [String] {
+    ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { line -> String? in
+        let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+        return object?["type"] as? String == "prompt" ? object?["message"] as? String : nil
+    }.filter { !$0.hasPrefix(#"/shepherd-goal {"action":"configure","#) }
+}
+
 /// A Goal loop's cycle on a real server with no app: Run now starts a Suggest thread, its report
 /// (and only its report) moves the cycle, a step that settles without one asks for a person, and a
 /// pick from a client starts Build on its own worktree. Step threads run the stub pi; what their
@@ -196,6 +204,105 @@ struct LoopCycleServerTests {
         #expect(held?.contains("Cycle 1") == true, "new events wait while the cycle needs a person")
     }
 
+    @Test func theClocksPassAfterTheMacSleptKeepsAStepRunning() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await goalLoop(on: h)
+        try await h.server.startAutomation(automation.id)
+        try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
+        await h.server.enqueueValue { @Sendable in h.server.tickLoops(now: Date().addingTimeInterval(10_800), asleep: 10_800) }
+        #expect(try await cycle(automation, on: h).steps.map(\.state) == [.running])
+    }
+
+    /// A step that ends its turn to wait on background helpers isn't judged while they run. Once they end,
+    /// a parent their report wakes goes on; one nothing wakes is judged then.
+    @Test(arguments: [false, true]) func aStepWaitingOnHelpersIsJudgedOnlyAfterThem(wakes: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await goalLoop(on: h)
+        h.server.setHelperGraceForTests(wakes ? .seconds(600) : .milliseconds(200))
+        try await h.server.startAutomation(automation.id)
+        try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
+        let suggest = try #require(step(.suggest, of: automation, on: h))
+        let server = h.server
+        try await eventually("its opening turn to end") { @Sendable in
+            await server.enqueueValue { server.rpcThread(forAgent: suggest.id).map { $0.actualTurnSettled && !$0.running } == true }
+        }
+        func status() -> AgentStatus? { h.server.state.agents.first { $0.id == suggest.id }?.status }
+        func liveRuns() async -> Int { h.server.liveTriggeredRuns(automation.id, runs: await h.server.automationRuns(automation.id)).count }
+
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.setAgentChildren(agentID: suggest.id, children: [ChildRun(runID: "helper", label: "Helper", state: "running")]))
+        try reporter.send(.setAgentStatus(agentID: suggest.id, status: .working))
+        try reporter.send(.setAgentStatus(agentID: suggest.id, status: .done))
+        try await eventuallyOnMain("its turn to end") { status() == .done }
+        #expect(try await cycle(automation, on: h).steps.first?.state == .running)
+        #expect(await liveRuns() == 1)
+
+        try reporter.send(.setAgentChildren(agentID: suggest.id, children: [ChildRun(runID: "helper", label: "Helper", state: "complete")]))
+        if wakes {
+            try await eventually("the helper to end") { @Sendable in
+                await server.enqueueValue { server.rpcThread(forAgent: suggest.id)?.hasUnfinishedSubagents == false }
+            }
+            #expect(try await cycle(automation, on: h).steps.first?.state == .running, "the report that wakes it follows")
+            try reporter.send(.setAgentStatus(agentID: suggest.id, status: .working))
+            try await eventuallyOnMain("it to wake") { status() == .working }
+            guard case .loopResult = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates")]), socket: h.socketPath) else {
+                Issue.record("the report was refused"); return
+            }
+            #expect(try await cycle(automation, on: h).phase == .solving)
+        } else {
+            try await eventually("the step to fail") { @Sendable in
+                (try? await server.enqueue { try server.loopStore.cycles(automation.id).last })??.steps.first?.state == .failed
+            }
+            #expect(try await cycle(automation, on: h).steps.first?.failure == "it ended without its report")
+            #expect(await liveRuns() == 0)
+        }
+    }
+
+    /// An update taken in place while a step waits on a helper: the next build still waits, then judges the step.
+    @Test func aStepWaitingOnHelpersIsStillHeldInTheNextBuild() async throws {
+        // In a process of its own: a server frozen for good would hold up the tests beside it.
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported { try await LoopCycleServerTests.heldStepAcrossAHandOver() }
+        }
+    }
+
+    private static func heldStepAcrossAHandOver() async throws {
+        let tests = LoopCycleServerTests()
+        let old = try ScratchServer.fresh()
+        let (automation, _) = try await tests.goalLoop(on: old)
+        try await old.server.startAutomation(automation.id)
+        try await eventuallyOnMain("the Suggest thread") { tests.step(.suggest, of: automation, on: old) != nil }
+        let suggest = try #require(tests.step(.suggest, of: automation, on: old))
+        let before = old.server
+        try await eventually("its opening turn to end") { @Sendable in
+            await before.enqueueValue { before.rpcThread(forAgent: suggest.id).map { $0.actualTurnSettled && !$0.running } == true }
+        }
+        let reporter = try ExtensionClient(path: old.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.setAgentChildren(agentID: suggest.id, children: [ChildRun(runID: "helper", label: "Helper", state: "running")]))
+        try reporter.send(.setAgentStatus(agentID: suggest.id, status: .working))
+        try reporter.send(.setAgentStatus(agentID: suggest.id, status: .done))
+        try await eventually("the step's settle to be held") { @Sendable in
+            await before.enqueueValue { before.loopRuntime.heldSettles.contains(suggest.id) }
+        }
+
+        let next = try await HostHandoffTests.handOver(old, configure: { $0.setHelperGraceForTests(.milliseconds(200)) })
+        defer { next.stop() }
+        tests.serve(next)
+        let after = next.server
+        #expect(after.isWaitingOnHelpers(suggest.id))
+        #expect(try await tests.cycle(automation, on: next).steps.first?.state == .running)
+
+        try reporter.send(.setAgentChildren(agentID: suggest.id, children: [ChildRun(runID: "helper", label: "Helper", state: "complete")]))
+        try await eventually("the step to be judged") { @Sendable in
+            (try? await after.enqueue { try after.loopStore.cycles(automation.id).last })??.steps.first?.state == .failed
+        }
+        #expect(try await tests.cycle(automation, on: next).steps.first?.failure == "it ended without its report")
+    }
+
     @Test func aPickFromAClientStartsBuildOnANewWorktree() async throws {
         let remote = try RemoteHost()
         defer { remote.stop() }
@@ -236,6 +343,313 @@ struct LoopCycleServerTests {
             (try? await h.server.enqueue { try h.server.loopStore.cycles(automation.id).last })??.phase == .reviewing
         }
         #expect(try await cycle(automation, on: h).pullRequestURL == "https://github.com/acme/checkout/pull/318")
+    }
+
+    /// A lookup that failed as the Build turn ended, or after a restart, is asked again, not read as "no pull request".
+    @Test func aFailedLookupDoesNotFailABuildOrDropItFromThePoll() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await goalLoop(on: h)
+        let answer = Locked<Result<ThreadPullRequest?, URLError>>(.success(nil))
+        var hosting = h.server.headlessPullRequestHosting(closeOnMerge: { false })
+        hosting.lookup = { _ in try answer.current.get() }
+        let links = h.server.servePullRequestLinks(hosting)
+        try await h.server.startAutomation(automation.id)
+        try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
+        let suggest = try #require(step(.suggest, of: automation, on: h))
+        _ = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates")]), socket: h.socketPath)
+        try await eventuallyOnMain("the Solutions thread") { step(.solutions, of: automation, on: h) != nil }
+        let solutions = try #require(step(.solutions, of: automation, on: h))
+        _ = try await ask(.loopOptions(id: 2, agentID: solutions.id, options: [LoopOption(id: "1", suggestionID: "", letter: "", title: "Redis"),
+                                                                             LoopOption(id: "2", suggestionID: "", letter: "", title: "LRU")]), socket: h.socketPath)
+        let picking = try await cycle(automation, on: h)
+        try await h.server.enqueue { @Sendable in
+            try h.server.loopControl(automation.id, cycleID: picking.id, revision: picking.revision, .pick(optionID: "s1-b", text: nil, by: .person))
+        }
+        try await eventuallyOnMain("the Build thread") { step(.build, of: automation, on: h) != nil }
+        let build = try #require(step(.build, of: automation, on: h))
+        // The poll has seen the thread before it has a pull request.
+        await links.poll()
+
+        answer.withValue { $0 = .failure(URLError(.notConnectedToInternet)) }
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.setAgentStatus(agentID: build.id, status: .working))
+        try await eventuallyOnMain("Build to work") { h.server.state.agents.first { $0.id == build.id }?.status == .working }
+        try reporter.send(.setAgentStatus(agentID: build.id, status: .done))
+        try await eventually("the grace to start over") { @Sendable in
+            await h.server.enqueueValue { (h.server.loopRuntime.buildSettled[build.id] ?? 0) > Date().timeIntervalSince1970 + 90 }
+        }
+        await h.server.enqueueValue { @Sendable in h.server.tickLoops(now: Date().addingTimeInterval(SessionServer.buildPullRequestGrace + 20)) }
+        #expect(try await cycle(automation, on: h).steps.last?.state == .running)
+
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/checkout", number: 318)
+        answer.withValue { $0 = .success(ThreadPullRequest(ref: ref, state: .open)) }
+        await links.poll()
+        try await eventually("the cycle to wait for review") { @Sendable in
+            (try? await h.server.enqueue { try h.server.loopStore.cycles(automation.id).last })??.phase == .reviewing
+        }
+
+        // A restarted host has no link, and its first lookup may fail too.
+        links.forget(build.id)
+        answer.withValue { $0 = .failure(URLError(.notConnectedToInternet)) }
+        await links.poll()
+        answer.withValue { $0 = .success(ThreadPullRequest(ref: ref, state: .merged)) }
+        await links.poll()
+        try await eventually("the merge to be seen") { @Sendable in
+            (try? await h.server.enqueue { try h.server.loopStore.cycles(automation.id).last })??.prState == .merged
+        }
+    }
+
+    /// No thread's link covers it, so the poll asks by the pull request's URL.
+    @Test func thePollReadsALoopsPullRequestOnceItsBuildThreadIsGone() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await goalLoop(on: h)
+        let url = "https://github.com/acme/checkout/pull/318"
+        let stopped = LoopCycle(number: 1, startedAt: 100, phase: .stopped,
+                                steps: [LoopStepRecord(step: .build, agentID: AgentID(), state: .done, startedAt: 100)],
+                                pick: LoopPick(optionID: nil, text: "Cache it", by: .person, at: 100), pullRequestURL: url, prState: .open)
+        try await h.server.enqueue { @Sendable in try h.server.loopStore.saveCycle(automation.id, stopped) }
+        let asked = Locked<[String]>([])
+        var hosting = h.server.headlessPullRequestHosting(closeOnMerge: { false })
+        hosting.lookupURL = { url, _ in
+            asked.withValue { $0.append(url) }
+            if asked.current.count == 1 { throw URLError(.notConnectedToInternet) }
+            return ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/checkout", number: 318), state: .merged)
+        }
+        let links = h.server.servePullRequestLinks(hosting)
+
+        await links.poll()
+        #expect(try await cycle(automation, on: h).prState == .open, "a failed lookup changes nothing")
+        await links.poll()
+        #expect(try await cycle(automation, on: h).prState == .merged)
+        await links.poll()
+        #expect(asked.current == [url, url], "a merged one isn't asked about again")
+    }
+
+    private func stopCycle(_ cycle: LoopCycle, of automation: Automation, on h: ScratchServer) async throws {
+        try await h.server.enqueue { @Sendable in
+            try h.server.loopControl(automation.id, cycleID: cycle.id, revision: cycle.revision, .stop)
+        }
+    }
+
+    @Test func aStopWhileAStepReadsItsMetricStartsNoThread() async throws {
+        // The reading holds until the test lets it go.
+        let reading = Locked(false), released = Locked(false)
+        var source = ScratchServer.noGitHub
+        source.readMetric = { _, _ throws(AutomationTriggers.SourceError) in
+            reading.withValue { $0 = true }
+            try? await eventually("the reading to be let go") { @Sendable in released.withValue { $0 } }
+            return 412
+        }
+        let h = try ScratchServer(triggerSource: source)
+        defer { h.stop() }
+        defer { released.withValue { $0 = true } }
+        try StubPi.installAsEngine()
+        let repo = try makeScratchRepo()
+        try await h.server.addSpace(Space(name: "acme-checkout", path: repo.path))
+        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: repo.path,
+                                    loop: LoopSpec(goal: "p95 of checkout under 300 ms",
+                                                   metric: LoopMetricSpec(source: .command("bench"), unit: "ms", target: 300), onSlip: false))
+        try await h.server.addAutomation(automation)
+        serve(h)
+        try await h.server.startAutomation(automation.id)
+        try await eventually("the reading to start") { @Sendable in reading.withValue { $0 } }
+        let first = try await cycle(automation, on: h)
+        try await stopCycle(first, of: automation, on: h)
+        released.withValue { $0 = true }
+        try await eventually("the reading to land") { @Sendable in
+            await h.server.enqueueValue { !h.server.loopStore.readings(automation.id).isEmpty }
+        }
+
+        // The next cycle's Suggest starts after the stopped one's would have.
+        try await h.server.startAutomation(automation.id)
+        let second = try await cycle(automation, on: h)
+        try await eventuallyOnMain("cycle 2's Suggest") {
+            h.server.state.agents.contains { $0.automationOrigin?.loopStep?.cycleID == second.id }
+        }
+        #expect(!h.server.state.agents.contains { $0.automationOrigin?.loopStep?.cycleID == first.id })
+    }
+
+    @Test func aStopWhileAStepsWorktreeIsMadeRemovesItAndStartsNoThread() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, repo) = try await goalLoop(on: h)
+        // `git worktree add` holds in its hook until the test lets it go.
+        let adding = h.dir.appendingPathComponent("adding"), release = h.dir.appendingPathComponent("release")
+        defer { try? Data().write(to: release) }
+        let hook = repo.appendingPathComponent(".git/hooks/post-checkout")
+        try FileManager.default.createDirectory(at: hook.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\ntouch '\(adding.path)'\nwhile [ ! -e '\(release.path)' ]; do sleep 0.05; done\n".utf8).write(to: hook)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+
+        try await h.server.startAutomation(automation.id)
+        try await eventually("the worktree to be under way") { @Sendable in FileManager.default.fileExists(atPath: adding.path) }
+        #expect(try git(["branch", "--list", "automation/*"], in: repo).isEmpty == false)
+        try await stopCycle(try await cycle(automation, on: h), of: automation, on: h)
+        try Data().write(to: release)
+
+        try await eventually("its branch to go") { @Sendable in try git(["branch", "--list", "automation/*"], in: repo).isEmpty }
+        #expect(try git(["worktree", "list", "--porcelain"], in: repo).components(separatedBy: "\n").filter { $0.hasPrefix("worktree ") }.count == 1)
+        #expect(step(.suggest, of: automation, on: h) == nil)
+        #expect(try await cycle(automation, on: h).steps.map(\.state) == [.stopped])
+    }
+
+    /// A goal loop whose Suggest thread's pi waits for the file `boot`, with a person's note held behind the step's prompt.
+    /// Its launch is over, so a Stop from here finds a thread that stays.
+    private func heldStep(on h: ScratchServer, boot: URL, env: [String: String] = [:]) async throws -> (Automation, Agent, note: UUID) {
+        try StubPi.installAsEngine()
+        let repo = try makeScratchRepo()
+        try await h.server.addSpace(Space(name: "acme-checkout", path: repo.path))
+        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: repo.path,
+                                    loop: LoopSpec(goal: "p95 of checkout under 300 ms"))
+        try await h.server.addAutomation(automation)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = env.merging(["STUB_PI_STARTUP_GATE": boot.path]) { _, gate in gate }
+        var hosting = h.server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub })
+        let start = hosting.startAgent, started = Locked(false)
+        hosting.startAgent = { config in
+            let id = try await start(config)
+            started.withValue { $0 = true }
+            return id
+        }
+        h.server.serveAutomations(hosting)
+
+        try await h.server.startAutomation(automation.id)
+        try await eventuallyOnMain("the Suggest thread to have started") { started.withValue { $0 } }
+        let suggest = try #require(step(.suggest, of: automation, on: h))
+        let note = UUID()
+        let sent = try await h.server.nativeThread(agentID: suggest.id, request: .send(
+            expectedSessionID: "", generation: "", operationID: note, text: "Check the tax cache too", delivery: .followUp))
+        #expect(sent == .accepted(operationID: note), "held while pi starts")
+        return (automation, suggest, note)
+    }
+
+    private func held(by agentID: AgentID, on h: ScratchServer) async -> [UUID] {
+        await h.server.enqueueValue { @Sendable in h.server.rpcThread(forAgent: agentID)?.unreadOpeningPrompts.map(\.entry.id) ?? [] }
+    }
+
+    @Test func aStopWhileAStepsPiStartsTakesBackItsPrompt() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let boot = h.dir.appendingPathComponent("boot"), log = h.dir.appendingPathComponent("pi-stdin.jsonl")
+        defer { try? Data().write(to: boot) }
+        let (automation, suggest, note) = try await heldStep(on: h, boot: boot, env: ["STUB_PI_LOG": log.path])
+        #expect(await held(by: suggest.id, on: h).count == 2)
+
+        try await stopCycle(try await cycle(automation, on: h), of: automation, on: h)
+        #expect(h.server.state.agents.contains { $0.id == suggest.id })
+        #expect(await held(by: suggest.id, on: h) == [note], "what a person sent stays")
+
+        try Data().write(to: boot)
+        try await eventually("the note to reach pi") { @Sendable in prompts(in: log).contains("Check the tax cache too") }
+        #expect(prompts(in: log) == ["Check the tax cache too"], "the step's prompt was held ahead of it")
+    }
+
+    /// The Stop lands before there is a thread, and a person sends to it before its start returns. The loop's folder is
+    /// in no Space, so nothing here can name the checkout's repository from the thread.
+    @Test func aStopBeforeAStepsThreadExistsStopsItOnceStartedAndKeepsWhatWasSent() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        try StubPi.installAsEngine()
+        let repo = try makeScratchRepo()
+        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: repo.path,
+                                    loop: LoopSpec(goal: "p95 of checkout under 300 ms"))
+        try await h.server.addAutomation(automation)
+        let boot = h.dir.appendingPathComponent("boot"), log = h.dir.appendingPathComponent("pi-stdin.jsonl")
+        defer { try? Data().write(to: boot) }
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_LOG": log.path, "STUB_PI_STARTUP_GATE": boot.path]
+        var hosting = h.server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub })
+        let start = hosting.startAgent
+        let starting = Locked(false), stopped = Locked(false), started = Locked(false), sent = Locked(false)
+        defer {
+            stopped.withValue { $0 = true }
+            sent.withValue { $0 = true }
+        }
+        hosting.startAgent = { config in
+            starting.withValue { $0 = true }
+            try await eventually("the Stop") { @Sendable in stopped.withValue { $0 } }
+            let id = try await start(config)
+            started.withValue { $0 = true }
+            try await eventually("the note to be sent") { @Sendable in sent.withValue { $0 } }
+            return id
+        }
+        h.server.serveAutomations(hosting)
+
+        try await h.server.startAutomation(automation.id)
+        try await eventually("the start to be under way") { @Sendable in starting.withValue { $0 } }
+        try await stopCycle(try await cycle(automation, on: h), of: automation, on: h)
+        stopped.withValue { $0 = true }
+        try await eventually("the thread to have started") { @Sendable in started.withValue { $0 } }
+        let suggest = try #require(step(.suggest, of: automation, on: h))
+        let note = UUID()
+        let reply = try await h.server.nativeThread(agentID: suggest.id, request: .send(
+            expectedSessionID: "", generation: "", operationID: note, text: "Check the tax cache too", delivery: .followUp))
+        #expect(reply == .accepted(operationID: note))
+        sent.withValue { $0 = true }
+
+        try await eventually("the step's prompt to be taken back") { @Sendable in
+            await h.server.enqueueValue { h.server.rpcThread(forAgent: suggest.id)?.unreadOpeningPrompts.map(\.entry.id) == [note] }
+        }
+        try Data().write(to: boot)
+        try await eventually("the note to reach pi") { @Sendable in prompts(in: log).contains("Check the tax cache too") }
+        #expect(prompts(in: log) == ["Check the tax cache too"])
+        #expect(h.server.state.agents.contains { $0.id == suggest.id })
+    }
+
+    @Test func aStopAfterAStepsPiExitedKeepsItsPromptFromRetry() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let boot = h.dir.appendingPathComponent("boot")
+        defer { try? Data().write(to: boot) }
+        let (automation, suggest, _) = try await heldStep(on: h, boot: boot, env: ["STUB_PI_STARTUP_EXIT": "1"])
+        try Data().write(to: boot)
+        try await eventually("its pi to have exited") { @Sendable in
+            try await h.server.nativeThread(agentID: suggest.id, request: .snapshot()).snapshotValue?.startProblem != nil
+        }
+        try await stopCycle(try await cycle(automation, on: h), of: automation, on: h)
+
+        let tab = try #require(h.server.state.tabs.first { $0.id == suggest.tabID })
+        let paneID = try #require(suggest.paneID)
+        let leaf = try #require(tab.layout.leaf(withID: paneID))
+        await h.server.retryStart(sessionID: try #require(leaf.sessionID))
+        let log = h.dir.appendingPathComponent("retry.jsonl")
+        let info = try await h.server.createSession(params: CreateSessionParams(
+            cwd: leaf.cwd, command: StubPi.command, env: ["STUB_PI_LOG": log.path], runtime: .rpc))
+        try await h.server.updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
+        try await eventually("the note to reach pi") { @Sendable in prompts(in: log).contains("Check the tax cache too") }
+        #expect(prompts(in: log) == ["Check the tax cache too"], "the step's prompt was held ahead of it")
+    }
+
+    @Test func deletingALoopStopsItsRunningStep() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        try StubPi.installAsEngine()
+        let repo = try makeScratchRepo()
+        try await h.server.addSpace(Space(name: "acme-checkout", path: repo.path))
+        let automation = Automation(name: "Checkout latency", prompt: "Make checkout fast.", cwd: repo.path,
+                                    loop: LoopSpec(goal: "p95 of checkout under 300 ms"))
+        try await h.server.addAutomation(automation)
+        let log = h.dir.appendingPathComponent("pi-stdin.jsonl")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_LOG": log.path]
+        h.server.serveAutomations(h.server.headlessAutomationHosting(launch: { [launch] in launch }, defaults: { .stub }))
+
+        try await h.server.startAutomation(automation.id)
+        try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
+        let suggest = try #require(step(.suggest, of: automation, on: h))
+        try await eventually("its pi to serve") { @Sendable in
+            await h.server.enqueueValue { h.server.rpcThread(forAgent: suggest.id)?.isServable == true }
+        }
+        _ = await h.server.handleAutomationRequest(.delete(automationID: automation.id))
+
+        #expect(h.server.state.automations.isEmpty)
+        #expect(h.server.state.agents.contains { $0.id == suggest.id }, "its thread stays, as after Stop cycle")
+        try await eventually("its turn to be stopped") { @Sendable in
+            (try? String(contentsOf: log, encoding: .utf8))?.contains("\"abort\"") == true
+        }
     }
 
     /// Threads at once holds for step threads: with one, a second Solutions waits for the first's report.

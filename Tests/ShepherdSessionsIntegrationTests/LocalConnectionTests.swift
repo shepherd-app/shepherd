@@ -8,7 +8,7 @@ import ShepherdTestSupport
 
 /// The app's link to the host on its own Mac (`host.sock`) ends only when the host does: a busy
 /// host, a large workspace or an app that reads slowly fails or waits, and the link stays. A
-/// paired host over TCP keeps its stricter rules, checked beside each.
+/// paired host over TCP keeps stricter rules for requests and state, checked beside those.
 @Suite("Local connection", .integrationTimeLimit)
 struct LocalConnectionTests {
     struct Host {
@@ -47,6 +47,25 @@ struct LocalConnectionTests {
     private static func fetchState(_ client: RemoteHostClient) async throws -> ShepherdState? {
         guard case .state(_, let state) = try await client.request(timeout: 30, { .stateFetch(id: $0) }) else { return nil }
         return state
+    }
+
+    // MARK: Terminal replay
+
+    /// A paired device is replayed the newest lines; this Mac's app, all the host keeps.
+    @Test func theLocalAppIsReplayedAllTheScrollbackTheHostKeeps() async throws {
+        let host = try Host()
+        defer { host.scratch.stop() }
+        let info = try await host.scratch.shell("awk 'BEGIN{for(i=1;i<=1500;i++)print \"line \" i}'; echo END; sleep 30")
+        try await host.scratch.waitForScreen(info.id, toContain: "END")
+        let (client, _) = try await host.client(local: true)
+        defer { client.disconnect() }
+        let received = Locked(Data())
+        client.onOutput = { _, data in received.withValue { $0.append(data) } }
+        _ = try await client.attach(sessionID: info.id, cols: 80, rows: 24)
+
+        let whole = try await host.scratch.server.attachSnapshot(sessionID: info.id, replay: true).replay
+        try await eventually("the whole scrollback") { received.current.count >= whole.count }
+        #expect(received.current == whole)
     }
 
     // MARK: Request timeouts
@@ -302,18 +321,4 @@ struct LocalConnectionTests {
         // The terminal runs to its end with no app to show it: the host reads it again.
         try await host.scratch.waitForScreen(shell.id, toContain: "FLOOD_DONE", timeout: .seconds(60))
     }
-
-    @Test func aPairedClientThatStopsReadingIsDroppedAsBefore() async throws {
-        let host = try Host()
-        defer { host.scratch.stop() }
-        // No end: loopback TCP buffers grow to megabytes, and the host must still give up on it.
-        let shell = try await host.scratch.shell("yes acme-output")
-        let (client, _) = try await host.client(local: false)
-        defer { client.disconnect() }
-        client.onOutputConsumed = { _, _, _ in }
-        _ = try await client.attach(sessionID: shell.id, cols: 80, rows: 24)
-        // The host gives up on it (the client, its reads paused, hears so only once it reads again).
-        try await eventually("the host to drop the stalled paired client") { host.scratch.server.remoteClientCount == 0 }
-    }
-
 }

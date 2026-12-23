@@ -105,11 +105,9 @@ struct DesignSystemChatPane: View {
     let thread: AgentLayoutModel.Thread
 
     var body: some View {
-        VStack(spacing: 0) {
-            SHDesignPaneTabs([SHDesignPaneTabs.Tab(id: "chat", title: "Chat")], selection: "chat")
-                .designChatOptions(refresh: { [vm, agentID = thread.agentID] in
-                    Task { await vm.threadStores.store(for: agentID).refresh(fresh: true) }
-                })
+        DesignChatColumn(screen: nil, refresh: { [vm, agentID = thread.agentID] in
+            Task { await vm.threadStores.store(for: agentID).refresh(fresh: true) }
+        }, focusChat: { [vm, paneID = thread.paneID] in vm.focusedPaneID = paneID }) {
             if let pane = model.tab.layout.leaf(withID: thread.paneID) {
                 let agentID = thread.agentID
                 AgentThreadPane(
@@ -124,11 +122,10 @@ struct DesignSystemChatPane: View {
                     workingDirectory: pane.cwd,
                     restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
                     designChat: true)
-                .shComposerSize(.compact)
+                .announcesUnsentMessages(of: vm.threadStores.store(for: agentID)) { [vm] in vm.isWatching(.agent(agentID)) }
+                .environment(\.threadHarness, thread.engine ?? .pi)
             }
         }
-        .frame(maxHeight: .infinity)
-        .simultaneousGesture(TapGesture().onEnded { [vm] in vm.focusedPaneID = thread.paneID })
     }
 }
 

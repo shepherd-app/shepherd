@@ -776,20 +776,24 @@ private struct SHQueuePill: View {
 public struct SHQueueEditor: View {
     let number: Int
     @Binding var text: String
+    /// Save stays available on blank words (a capture's note).
+    let allowsEmpty: Bool
     let onSave: () -> Void
     let onCancel: () -> Void
     @FocusState private var focused: Bool
     /// The caret starts after the text, as the composer's does, rather than over all of it.
     @State private var selection: TextSelection?
 
-    public init(number: Int, text: Binding<String>, onSave: @escaping () -> Void, onCancel: @escaping () -> Void) {
+    public init(number: Int, text: Binding<String>, allowsEmpty: Bool = false, onSave: @escaping () -> Void,
+                onCancel: @escaping () -> Void) {
         self.number = number
         _text = text
+        self.allowsEmpty = allowsEmpty
         self.onSave = onSave
         self.onCancel = onCancel
     }
 
-    private var canSave: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canSave: Bool { allowsEmpty || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     public var body: some View {
         let sh = Color.sh

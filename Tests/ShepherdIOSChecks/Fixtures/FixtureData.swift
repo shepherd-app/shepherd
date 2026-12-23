@@ -49,9 +49,14 @@ struct FixtureHostData {
     /// Answers hello as a host that doesn't know the token does: `shared_token_retired` ("Pair again"), then it closes.
     var refusesToken = false
     var models: [String] = ["anthropic/claude-opus", "anthropic/claude-sonnet", "openai/gpt-5"]
+    /// What each harness calls its models (`ModelListing.names`); nil answers as an older host does.
+    var names: [String: String]? = ["anthropic/claude-opus": "Claude Opus", "anthropic/claude-sonnet": "Claude Sonnet",
+                                    "openai/gpt-5": "GPT-5"]
     /// What New thread's picker offers where another harness is on (`ModelListing.newThreadModels`); nil is pi alone.
     var newThreadModels: [String]? = nil
     var enabledHarnesses: [String]? = nil
+    /// The harnesses whose models the host couldn't read (`ModelListing.failedHarnesses`).
+    var failedHarnesses: [String]? = nil
     /// The models `listModels` says take no thinking level; nil answers as an older host does.
     var withoutThinking: [String]? = nil
     /// The levels models.json configures per model (`ModelListing.thinkingLevels`).
@@ -101,15 +106,14 @@ struct FixtureHostData {
 
     /// Everything this build knows, `designs.v1` only while the host has designs to serve, and
     /// `issuesAndPRs.v1` only while it answers them. An updated host: it has the Orchestrators switch
-    /// (`experiments.orchestrators.v1`) and serves them (`orchestrators.v1`) only while the switch is on, so never by default.
+    /// (`experiments.orchestrators.v1`) and serves them (`orchestrators.v2`) only while the switch is on, so never by default.
     var defaultCapabilities: [String] {
         commonCapabilities.filter { !RemoteProtocol.logicalProjectCapabilities.contains($0) }
     }
 
     private var commonCapabilities: [String] {
         RemoteProtocol.capabilities.filter {
-            $0 != RemoteProtocol.orchestratorsCapability && $0 != RemoteProtocol.orchestratorComposerCapability
-                && $0 != RemoteProtocol.orchestratorSchedulerCapability
+            $0 != RemoteProtocol.orchestratorsCapability
                 && (designs != nil || !RemoteProtocol.designCapabilities.contains($0))
                 && (forge != nil || ($0 != RemoteProtocol.forgeCapability && $0 != RemoteProtocol.forgeBrowseCapability))
                 && (fleet != nil || ($0 != RemoteProtocol.fleetViewCapability && $0 != RemoteProtocol.fleetFollowCapability && $0 != RemoteProtocol.fleetUpdateViewCapability))
@@ -250,7 +254,7 @@ enum FixtureData {
 @MainActor enum FixtureCatalog {
     static var all: [FixtureScreen] {
         home + thread + context + newThread + subagents + review + changes + commit + search + settings + hooks + apps + automations + automationFlow + loops + windows + terminal + clientState + duo + chrome + fleetScreens + checkoutNotice + goal
-            + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + OrchestratorFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + threadFlows + paneContent + capture + sidebarReal + launchLeftovers + threadImages + questionPictures + dictation + sideChat + usage
+            + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + threadFlows + paneContent + capture + sidebarReal + launchLeftovers + threadImages + questionPictures + dictation + sideChat + usage
     }
 
     static func screen(named name: String) -> FixtureScreen? {

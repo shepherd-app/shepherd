@@ -19,32 +19,26 @@ extension ShepherdViewModel {
                 if branchPullRequests[agentID] != nil { branchPullRequests.removeValue(forKey: agentID) }
                 return
             }
-            let store: ForgeStore
-            if let existing = branchPullRequests[agentID] {
-                store = existing
-            } else {
-                store = ForgeStore(transport: { [weak self] in
-                    await self?.forge($0) ?? .failure(ForgeError(.unreachable, "Shepherd is closing."))
-                })
-                branchPullRequests[agentID] = store
-            }
+            let store = branchStore(for: agentID)
             if store.selection == ref { await store.loadDetail() } else { await store.open(ref) }
         }
+    }
+
+    /// The pane's store for the thread's pull request, made the first time it is wanted.
+    private func branchStore(for agentID: AgentID) -> ForgeStore {
+        if let existing = branchPullRequests[agentID] { return existing }
+        let store = ForgeStore(transport: { [weak self] in
+            await self?.forge($0) ?? .failure(ForgeError(.unreachable, "Shepherd is closing."))
+        })
+        branchPullRequests[agentID] = store
+        return store
     }
 
     /// The branch card's pull request: open it beside the thread, in the side pane's Pull request
     /// tab. The card already knows the pull request, so the tab is offered before the pane's own
     /// lookup has caught up.
     func showBranchPullRequest(_ ref: ForgeItemRef, for agentID: AgentID) {
-        let store: ForgeStore
-        if let existing = branchPullRequests[agentID] {
-            store = existing
-        } else {
-            store = ForgeStore(transport: { [weak self] in
-                await self?.forge($0) ?? .failure(ForgeError(.unreachable, "Shepherd is closing."))
-            })
-            branchPullRequests[agentID] = store
-        }
+        let store = branchStore(for: agentID)
         if store.selection != ref { Task { await store.open(ref) } }
         showSidePane(.local(agentID), tab: .pullRequest)
     }

@@ -8,24 +8,6 @@ import ShepherdSidebar
 // The pieces Issues & PRs' sidebar list, pages and pins share: tone colors, dots, avatars, the
 // state tag, activity rows and the floating field.
 
-extension ForgeTone {
-    /// Every tone but merged is the agent state of its name.
-    var agentState: AgentState? { AgentState(rawValue: rawValue) }
-    /// Merged has no agent state: it draws in the syntax keyword's purple, as the boards do.
-    @MainActor var color: Color { agentState?.color ?? Color.sh.synKeyword }
-    @MainActor var textColor: Color { agentState?.textColor ?? Color.sh.synKeyword }
-    @MainActor var fill: Color { agentState?.tint ?? Color.sh.bgSelected }
-}
-
-/// A row's state dot.
-struct ForgeDot: View {
-    let tone: ForgeTone
-
-    var body: some View {
-        Circle().fill(tone.color).frame(width: SHPageMetrics.dot, height: SHPageMetrics.dot).accessibilityHidden(true)
-    }
-}
-
 /// An author's initial in a circle (the boards' `.av`): `bgSelected`, 10 semibold in `textSecondary`.
 struct ForgeAvatar: View {
     let login: String
@@ -43,29 +25,23 @@ struct ForgeAvatar: View {
 }
 
 /// The page's state chip (the boards' `.prs`): "Open", "Draft", "Merged" in 12 medium on `bgSelected` at radius 10, with a
-/// chevron when it is a menu. Pins and the pane use its glyph and tone.
+/// chevron when it is a menu. Neutral, whatever the state.
 struct ForgeStateTag: View {
     let label: String
-    let tone: ForgeTone
-    var symbol: String? = nil
     var chevron = false
-    /// The page's own chip: neutral, whatever the state.
-    var plain = false
 
     var body: some View {
         HStack(spacing: SH.Space.xs) {
-            if let symbol { Image(systemName: symbol).font(.sh(.caption)) }
-            Text(label).font(plain ? .sh(.caption, weight: .medium) : .sh(.ui))
+            Text(label).font(.sh(.caption, weight: .medium))
             if chevron {
                 Image(systemName: "chevron.down").font(.shSans(AppLayout.forgeChevron, .semibold))
-                    .foregroundStyle(plain ? Color.sh.textTertiary : tone.textColor)
+                    .foregroundStyle(Color.sh.textTertiary)
             }
         }
-        .foregroundStyle(plain ? Color.sh.textPrimary : tone.textColor)
-        .padding(.horizontal, plain ? SH.Space.m : SH.Space.s)
-        .frame(height: plain ? AppLayout.forgeTagHeight : SH.Height.controlS - SH.Space.xxs)
-        .background(plain ? Color.sh.bgSelected : tone.fill,
-                    in: RoundedRectangle(cornerRadius: plain ? AppLayout.forgeTagRadius : SH.Radius.s))
+        .foregroundStyle(Color.sh.textPrimary)
+        .padding(.horizontal, SH.Space.m)
+        .frame(height: AppLayout.forgeTagHeight)
+        .background(Color.sh.bgSelected, in: RoundedRectangle(cornerRadius: AppLayout.forgeTagRadius))
         .fixedSize()
     }
 }
@@ -249,7 +225,7 @@ private struct ForgeCommentBox: View {
     /// A comment's words with their inline Markdown (`code`, **bold**, links) as written.
     private func paragraph(_ text: String) -> some View {
         let words = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-        return Text(words)
+        return Text(SHLinkSchemes.filtered(words))
             .shText(.ui)
             .foregroundStyle(Color.sh.textPrimary)
             .textSelection(.enabled)

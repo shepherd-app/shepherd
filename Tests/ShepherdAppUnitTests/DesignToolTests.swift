@@ -35,13 +35,14 @@ struct DesignToolTests {
 
     @Test func boardsKeepTheirViewsAndNewOnesTakeFreeSlots() {
         let slots: [DesignPath: UInt64] = [Self.paths[0]: 1, Self.paths[1]: 1]
-        let assignment = DesignLivePlan.assign(slots: slots, wanted: [Self.paths[0], Self.paths[2]])
-        #expect(assignment == DesignLivePlan.Assignment(evict: [], create: [Self.paths[2]]))
+        let assignment = DesignTouchLivePlan.assign(slots: slots, wanted: [Self.paths[0], Self.paths[2]], cap: DesignLivePlan.liveCap)
+        #expect(assignment == DesignTouchLivePlan.Assignment(evict: [], create: [Self.paths[2]]))
     }
 
     @Test func aFullSetGivesUpTheLeastRecentlyWantedViewsFirst() {
         let slots: [DesignPath: UInt64] = [Self.paths[0]: 5, Self.paths[1]: 2, Self.paths[2]: 9, Self.paths[3]: 1, Self.paths[4]: 7]
-        let assignment = DesignLivePlan.assign(slots: slots, wanted: [Self.paths[2], Self.paths[5], Self.paths[6]])
+        let assignment = DesignTouchLivePlan.assign(slots: slots, wanted: [Self.paths[2], Self.paths[5], Self.paths[6]],
+                                                   cap: DesignLivePlan.liveCap)
         #expect(assignment.create == [Self.paths[5], Self.paths[6]])
         #expect(assignment.evict == [Self.paths[3], Self.paths[1]])
     }
@@ -54,7 +55,7 @@ struct DesignToolTests {
             let visible = Array(Self.paths[start..<min(start + 4, Self.paths.count)])
             let wanted = DesignLivePlan.wanted(visible: visible, selected: nil, zoom: 1)
             for path in wanted where slots[path] != nil { slots[path] = UInt64(stamp + 1) }
-            let assignment = DesignLivePlan.assign(slots: slots, wanted: wanted)
+            let assignment = DesignTouchLivePlan.assign(slots: slots, wanted: wanted, cap: DesignLivePlan.liveCap)
             for path in assignment.evict { slots.removeValue(forKey: path) }
             for path in assignment.create { slots[path] = UInt64(stamp + 1) }
             created += assignment.create.count
@@ -154,7 +155,7 @@ struct DesignToolTests {
           "C.dc.html":{"x":0,"y":920,"w":390,"h":844}},
          "order":["B.dc.html","A.dc.html","B.dc.html","A.dc.html"]}
         """.utf8))
-        #expect(DesignScreenModel.canvasOrder(index).map(\.rawValue) == ["B.dc.html", "A.dc.html", "C.dc.html"])
+        #expect(DesignReferenceReading.canvasOrder(index).map(\.rawValue) == ["B.dc.html", "A.dc.html", "C.dc.html"])
         let boards = DesignScreenModel.boards(index, selected: [], tokens: [:])
         #expect(boards.map(\.id) == ["B.dc.html", "A.dc.html", "C.dc.html"])
         let visible = DesignScreenModel.visible(boards, viewport: SHCanvasViewport(offset: .zero, zoom: 0.25),
@@ -183,7 +184,7 @@ struct DesignToolTests {
     /// a selected element, and the elements most recent last, the last five labelled.
     @Test func theViewRecordNamesWhatTheScreenShowsInTheGrammar() throws {
         let index = try Self.index()
-        let order = DesignScreenModel.canvasOrder(index)
+        let order = DesignReferenceReading.canvasOrder(index)
         let picks: [DesignScreenModel.Pick] = [
             .init(board: Self.path("A-phone.dc.html")),
             .init(board: Self.path("A.dc.html"), element: Self.element("A.dc.html", 12, [1, 0, 2])),

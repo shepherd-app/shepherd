@@ -2,13 +2,14 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
-/// Settings on the iPhone and the iPad: each row's value, and the words for a host's settings,
-/// as the Mac's Settings pages say them.
+/// Settings on the iPhone and the iPad: each page's value on the list, and what a host's form says. The rows' own words are
+/// `SettingsCatalog`'s.
 public enum HostSettingsPresentation {
-    /// Defaults' value: the model without its provider ("claude-opus"), or "Agent’s default".
-    public static func defaultsValue(_ settings: HostSettings) -> String {
+    /// Defaults' value: the model as its harness names it ("Claude Opus"), else without its provider ("claude-opus"), or
+    /// "Agent’s default".
+    public static func defaultsValue(_ settings: HostSettings, names: ModelNameLookup = .none) -> String {
         guard let model = settings.defaultModel, !model.isEmpty else { return "Agent’s default" }
-        return model.split(separator: "/").last.map(String.init) ?? model
+        return names.name(of: model) ?? model.split(separator: "/").last.map(String.init) ?? model
     }
 
     /// Extensions' value: how many load, Shepherd's that are on and the host's own ("6").
@@ -30,51 +31,6 @@ public enum HostSettingsPresentation {
     /// list foot) it names the program, "pi 0.87.1", as the Mac's Settings footer does.
     public static func agentVersion(_ settings: HostSettings?, namingPi: Bool = false) -> String? {
         settings?.piVersion.map { "\(namingPi ? "pi" : "agent") \($0)" }
-    }
-
-    /// What a bundled extension does, under its switch (Settings ▸ Extensions); nil for one
-    /// this client doesn't know yet.
-    public static func note(forBundled id: String) -> String? {
-        switch id {
-        case "panes": "Lets agents open and drive terminals, message or spawn agents, manage automations and notify."
-        case "review": "Lets agents open the review pane with `review_diff`."
-        case "nativeSubagents": "Helpers, agent files and workflows. Needs agent 0.85.1 or later."
-        case "subagents": "Shows subagent runs in their thread. Off doesn't stop them running."
-        case "mcp": "Use the host’s MCP servers. Servers on Search use codemode scripts or, when codemode is off, tool search."
-        case "browser": "Lets agents open, read, click through and photograph pages in their thread's Browser on the host."
-        case "usage": "Shows subscription limits in Sign-in using the host’s signed-in account. Agents never load this extension."
-        case "context": "Clips one huge tool result and, as the context fills, replaces the oldest tool output, file contents, reasoning and screenshots with a line saying what they were. The thread keeps all of it."
-        case "deferTools": "Keeps the browser, other-thread, automation and review tools out of every request until the model calls one from a codemode script, or loads it with a tool search."
-        case "designReferences": "Lets a thread read the design pieces you hand it with `design_get`. Only a thread you sent one to gets the tool."
-        case "codemode": "Lets the agent batch tool calls with JavaScript, up to 128 calls and five minutes per script. Direct classifier and image-model calls are disabled. Spaces can override this default. Applies when agents start or restart."
-        default: nil
-        }
-    }
-
-    public static func title(_ level: ThinkingLevel) -> String {
-        level.title
-    }
-
-    public static func title(_ mode: NativeQueueMode) -> String {
-        switch mode {
-        case .oneAtATime: "One per turn"
-        case .all: "All at once"
-        }
-    }
-
-    public static func title(_ base: HostSettings.WorktreeBase) -> String {
-        switch base {
-        case .fresh: "Remote default"
-        case .head: "Current branch"
-        }
-    }
-
-    public static func title(_ action: HostSettings.WorktreeDeleteAction) -> String {
-        switch action {
-        case .ask: "Ask"
-        case .keepWorktree: "Keep worktree"
-        case .removeWorktree: "Remove worktree"
-        }
     }
 
     /// A host's form: what happens to its agents when Shepherd is quit there

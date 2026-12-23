@@ -23,11 +23,14 @@ public final class PiModelCatalog: @unchecked Sendable {
         public var images: Bool?
         /// The model's list price, per million tokens, as pi prices each call (`calculateCost`); nil when pi gave none.
         public var price: UsagePrice?
+        /// What pi's catalog or models.json calls it ("Claude Opus 4.6"); pi gives the id where neither says.
+        public var name: String?
 
         public init(id: String, context: String? = nil, contextWindow: Int? = nil, reasoning: Bool = true, api: String? = nil, thinkingLevels: [String]? = nil, images: Bool? = nil,
-                    price: UsagePrice? = nil) {
+                    price: UsagePrice? = nil, name: String? = nil) {
             self.price = price
             self.id = id
+            self.name = name
             self.context = context
             self.contextWindow = contextWindow
             self.reasoning = reasoning
@@ -48,6 +51,8 @@ public final class PiModelCatalog: @unchecked Sendable {
     private let lock = NSLock()
     private var cached: (fingerprint: String, entries: [Entry], defaultModel: String?)?
     private var generation = 0
+    private let loading = NSLock()
+    private var failure: (inputs: String, version: Int, retry: ContinuousClock.Instant)?
     private var refreshTimer: DispatchSourceTimer?
 
     public convenience init(home: PiHome, ready: @escaping @Sendable () -> Bool) {
@@ -113,22 +118,34 @@ public final class PiModelCatalog: @unchecked Sendable {
     /// Blocking, like `modelIDs()`.
     public func entries() -> [Entry] {
         guard available else { return [] }
-        let fingerprint = changeKey
-        let (kept, request) = lock.withLock { (cached, generation) }
-        if let kept, kept.fingerprint == fingerprint { return kept.entries }
+        if let kept = lock.withLock({ cached }), kept.fingerprint == changeKey { return kept.entries }
 
-        guard ready() else { return [] }
+        loading.lock()
+        defer { loading.unlock() }
+        let (snapshot, version) = lock.withLock { (cached, generation) }
+        if let snapshot, snapshot.fingerprint == changeKey { return snapshot.entries }
+        guard available, ready() else { return [] }
+        // Preparing a new home can create settings. Use the files pi will actually see.
+        let inputs = changeKey
+        if let failure, failure.inputs == inputs, failure.version == version, .now < failure.retry { return [] }
         let line = PiLaunch.listModels(home: files)
         // Both commands are synchronous in the pinned engine and flush before EOF shuts pi down.
         // The state identifies pi's automatic default when settings don't pin one. No prompt runs.
         let input = Data("{\"id\":\"shepherd-models\",\"type\":\"get_available_models\"}\n{\"id\":\"shepherd-model-state\",\"type\":\"get_state\"}\n".utf8)
         guard let result = try? BoundedCommand.run(line.argv, environment: environment, input: input, timeout: timeout, outputLimit: 8 << 20),
-              result.status == 0 else { return [] }
+              result.status == 0 else {
+            failure = (inputs, version, .now + .seconds(1))
+            return []
+        }
+        failure = nil
 
         let output = String(decoding: result.output, as: UTF8.self)
         let entries = Self.parseEntries(output)
-        lock.withLock {
-            if request == generation { cached = (fingerprint, entries, Self.parseDefaultModel(output)) }
+        let defaultModel = Self.parseDefaultModel(output)
+        if inputs == changeKey {
+            lock.withLock {
+                if generation == version { cached = (inputs, entries, defaultModel) }
+            }
         }
         return entries
     }
@@ -158,7 +175,13 @@ public final class PiModelCatalog: @unchecked Sendable {
             guard refreshTimer == nil else { return }
             let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
             timer.schedule(wallDeadline: .now(), repeating: .seconds(24 * 60 * 60), leeway: .seconds(10 * 60))
-            timer.setEventHandler { [weak self] in self?.refresh() }
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                _ = self.refresh()
+                // Refresh rewrites models-store.json, invalidating the picker and Kestrel's launch
+                // metadata. Warm them here, off the server queue, rather than on the first prompt.
+                _ = self.entries()
+            }
             timer.resume()
             refreshTimer = timer
         }
@@ -189,6 +212,7 @@ public final class PiModelCatalog: @unchecked Sendable {
     private struct Model: Decodable {
         var provider: String
         var id: String
+        var name: String?
         var contextWindow: Int?
         var reasoning: Bool
         var api: String?
@@ -236,7 +260,7 @@ public final class PiModelCatalog: @unchecked Sendable {
                              price: model.cost.flatMap { cost in
                                  cost.input.map { UsagePrice(input: $0, output: cost.output ?? 0, cacheRead: cost.cacheRead ?? 0,
                                                              cacheWrite: cost.cacheWrite ?? 0) }
-                             })
+                             }, name: model.name)
             }
         }
         // Keep accepting the older table format from alternate/debug engines.
@@ -280,6 +304,7 @@ extension ModelListing {
                   withoutImages: entries.contains { $0.images != nil } ? entries.filter { $0.images == false }.map(\.id) : nil)
         let contexts = entries.compactMap { entry in entry.context.map { (entry.id, $0) } }
         self.contexts = contexts.isEmpty ? nil : Dictionary(contexts, uniquingKeysWith: { first, _ in first })
+        names = ModelListing.names(entries.map { ($0.id, $0.name) })
     }
 
     /// The listing as catalog rows, for a picker and the thinking chip. A model the listing does
@@ -289,7 +314,7 @@ extension ModelListing {
         let blind = withoutImages.map(Set.init)
         return models.map { id in
             PiModelCatalog.Entry(id: id, context: contexts?[id], reasoning: !plain.contains(id),
-                                 images: blind.map { !$0.contains(id) })
+                                 images: blind.map { !$0.contains(id) }, name: names?[id])
         }
     }
 }

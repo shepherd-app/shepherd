@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 import os
@@ -137,6 +136,8 @@ public final class DesignStore: @unchecked Sendable {
     public static let maxFiles = DesignImport.maxFiles
     /// How many checkpoints, and how many bytes of them, a design keeps (tests lower them).
     var checkpointCaps = (count: DesignCheckpointName.maxPerDesign, bytes: DesignCheckpointName.maxBytesPerDesign)
+    /// Off in a test standing in for a Mac on an older Shepherd, which takes another Mac's comments.json whole.
+    var mergesFleetComments = true
 
     private let queue = DispatchQueue(label: "shepherd.designs", qos: .userInitiated)
 
@@ -349,9 +350,19 @@ public final class DesignStore: @unchecked Sendable {
         // Keep what each board held, so an unwanted change can be undone board by board.
         var kept: [DesignPath: Data] = [:]
         for path in before.keys { if let data = try? Data(contentsOf: self.fileURL(id, path)) { kept[path] = data } }
-        let value = try body()
-        self.forget(id)
-        var design = try self.load(id)
+        let value: T
+        var design: Loaded
+        do {
+            value = try body()
+            self.forget(id)
+            design = try self.load(id)
+        } catch {
+            // A design that no longer reads still keeps what a board held before it changed or went.
+            for (path, data) in kept where (try? Data(contentsOf: self.fileURL(id, path))) != data {
+                _ = try? self.keepVersionData(id, path, data)
+            }
+            throw error
+        }
         let after = try self.files(of: id, &design)
         for (path, hash) in before where after[path] != nil && after[path] != hash {
             if let data = kept[path] { _ = try? self.keepVersionData(id, path, data) }
@@ -364,7 +375,8 @@ public final class DesignStore: @unchecked Sendable {
     /// (`project/…`, `assets/…`, `thread-notes.json`, `comments.json`) with its content, nil to remove it. One step of
     /// the store's queue, in the order they were handed over, so no board write lands half way through and a later
     /// change never lands before an earlier one. A design that isn't here yet gets its folder; one that can't be read
-    /// yet (its canvas hasn't arrived) is written and read once it can. `done` answers whether the design reads now.
+    /// yet (its canvas hasn't arrived) is written and read once it can. `comments.json` is merged with the one here, so
+    /// neither Mac's comments are lost. `done` answers whether the design reads now.
     func applyFleetFiles(_ id: DesignID, _ files: [String: Data?], done: @escaping @Sendable (Result<Bool, Error>) -> Void) {
         queue.async {
             do {
@@ -374,7 +386,10 @@ public final class DesignStore: @unchecked Sendable {
                 guard exists || files.values.contains(where: { $0 != nil }) else { return done(.success(false)) }
                 let write = {
                     for (relative, data) in files.sorted(by: { $0.key < $1.key }) {
-                        if let data { try FleetFileTree.write(data, to: relative, under: folder) }
+                        if var data {
+                            if relative == "comments.json", self.mergesFleetComments { data = Self.keepingOwnComments(data, in: folder) }
+                            try FleetFileTree.write(data, to: relative, under: folder)
+                        }
                         else { try FleetFileTree.remove(relative, under: folder) }
                     }
                 }
@@ -394,6 +409,24 @@ public final class DesignStore: @unchecked Sendable {
                 done(.failure(error))
             }
         }
+    }
+
+    /// What to write for another Mac's `comments.json`: its own bytes, unless the one here holds comments or replies it
+    /// lacks (`DesignComments.adding`). Either file unreadable leaves it as it came.
+    private static func keepingOwnComments(_ incoming: Data, in folder: URL) -> Data {
+        let decoder = JSONDecoder()
+        guard let own = try? Data(contentsOf: folder.appendingPathComponent("comments.json")),
+              let local = try? decoder.decode(DesignComments.self, from: own),
+              let theirs = try? decoder.decode(DesignComments.self, from: incoming),
+              let merged = theirs.adding(local),
+              let data = try? encodedComments(merged) else { return incoming }
+        return data
+    }
+
+    private static func encodedComments(_ file: DesignComments) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
+        return try encoder.encode(file)
     }
 
     /// `keepVersion` for content already read (the board as it was before git replaced it).
@@ -548,7 +581,7 @@ public final class DesignStore: @unchecked Sendable {
             for path in paths {
                 guard let sha = files[path] else { throw DesignStoreError.noSuchBoard(path) }
                 let data: Data
-                guard let object = render.project[path.rawValue], let captured = objects[object], Self.sha256(captured) == sha else {
+                guard let object = render.project[path.rawValue], let captured = objects[object], FleetSyncProtocol.hash(captured) == sha else {
                     throw DesignStoreError.io("\(path) changed while its rendering was pinned.")
                 }
                 data = captured
@@ -576,7 +609,7 @@ public final class DesignStore: @unchecked Sendable {
         return try await run {
             guard let folder = self.folder(for: id) else { throw DesignStoreError.invalidDesignID(id.rawValue) }
             let pin = folder.appendingPathComponent("pins", isDirectory: true).appendingPathComponent(sha256 + DesignPath.fileExtension)
-            guard let data = try? Data(contentsOf: pin), Self.sha256(data) == sha256 else { return nil }
+            guard let data = try? Data(contentsOf: pin), FleetSyncProtocol.hash(data) == sha256 else { return nil }
             return String(decoding: data, as: UTF8.self)
         }
     }
@@ -588,7 +621,7 @@ public final class DesignStore: @unchecked Sendable {
             let pins = folder.appendingPathComponent("pins", isDirectory: true)
             guard let sha = try Self.pinIndex(pins).sha256(revision: revision, board: path),
                   let data = try? Data(contentsOf: pins.appendingPathComponent(sha + DesignPath.fileExtension)),
-                  Self.sha256(data) == sha else { return nil }
+                  FleetSyncProtocol.hash(data) == sha else { return nil }
             return DesignBoardSource(path: path, source: String(decoding: data, as: UTF8.self), sha256: sha, revision: revision)
         }
     }
@@ -606,7 +639,7 @@ public final class DesignStore: @unchecked Sendable {
             for raw in held.boards {
                 guard let path = DesignPath(raw), let sha = index.sha256(revision: revision, board: path),
                       let data = try? Data(contentsOf: pins.appendingPathComponent(sha + DesignPath.fileExtension)),
-                      Self.sha256(data) == sha else { return nil }
+                      FleetSyncProtocol.hash(data) == sha else { return nil }
                 boards.append(DesignBoardSource(path: path, source: String(decoding: data, as: UTF8.self), sha256: sha, revision: revision))
             }
             return (boards, held.boardCount)
@@ -684,7 +717,7 @@ public final class DesignStore: @unchecked Sendable {
             get throws {
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-                return DesignStore.sha256(try encoder.encode(self))
+                return FleetSyncProtocol.hash(try encoder.encode(self))
             }
         }
     }
@@ -708,7 +741,7 @@ public final class DesignStore: @unchecked Sendable {
                 throw DesignStoreError.io("The pinned rendering exceeds the design export size limit.")
             }
             total += data.count
-            let name = Self.sha256(data) + (board ? DesignPath.fileExtension : ".blob")
+            let name = FleetSyncProtocol.hash(data) + (board ? DesignPath.fileExtension : ".blob")
             if retainingBytes { objects[name] = data }
             return name
         }
@@ -744,7 +777,7 @@ public final class DesignStore: @unchecked Sendable {
             guard let manifest = try Self.pinIndex(pins).renders?["\(revision)"] else { return nil }
             func read(_ name: String) throws -> Data {
                 guard Self.isPinObject(name), let data = try? Data(contentsOf: pins.appendingPathComponent(name)),
-                      Self.sha256(data) == String(name.prefix(64)) else {
+                      FleetSyncProtocol.hash(data) == String(name.prefix(64)) else {
                     throw DesignStoreError.io("A pinned rendering input is no longer kept.")
                 }
                 return data
@@ -778,11 +811,11 @@ public final class DesignStore: @unchecked Sendable {
             guard let page else { return try render.sha256 }
             guard let canvas = render.project["canvas.json"],
                   let data = try? Data(contentsOf: pins.appendingPathComponent(canvas)),
-                  Self.sha256(data) == String(canvas.prefix(64)) else { return nil }
+                  FleetSyncProtocol.hash(data) == String(canvas.prefix(64)) else { return nil }
             return try Self.referenceRenderSHA(render, index: DesignIndex.decode(data), page: page) { path in
                 guard let name = render.project[path.rawValue],
                       let data = try? Data(contentsOf: pins.appendingPathComponent(name)),
-                      Self.sha256(data) == String(name.prefix(64)) else { return nil }
+                      FleetSyncProtocol.hash(data) == String(name.prefix(64)) else { return nil }
                 return String(decoding: data, as: UTF8.self)
             }
         }
@@ -813,7 +846,7 @@ public final class DesignStore: @unchecked Sendable {
         render.project = render.project.filter { path, _ in
             DesignPath(path).map(members.contains) ?? true
         }
-        render.project["canvas.json"] = sha256(try scoped.encoded())
+        render.project["canvas.json"] = FleetSyncProtocol.hash(try scoped.encoded())
         return try render.sha256
     }
 
@@ -1017,7 +1050,7 @@ public final class DesignStore: @unchecked Sendable {
         var extraBytes = 0
         for (path, source) in sources.sorted(by: { $0.key < $1.key }) {
             let data = Data(source.utf8)
-            let sha = Self.sha256(data)
+            let sha = FleetSyncProtocol.hash(data)
             shas[path] = sha
             guard files[path] != sha else { continue }
             if files[path] == nil {
@@ -1116,7 +1149,7 @@ public final class DesignStore: @unchecked Sendable {
             let url = folder.appendingPathComponent(name)
             guard let data = try? Data(contentsOf: url) else { return nil }
             let saved = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date(timeIntervalSince1970: 0)
-            return Kept(version: DesignBoardVersion(number: number, sha256: Self.sha256(data), bytes: data.count,
+            return Kept(version: DesignBoardVersion(number: number, sha256: FleetSyncProtocol.hash(data), bytes: data.count,
                                                     savedAt: (saved.timeIntervalSince1970 * 1000).rounded()), url: url)
         }
         .sorted { $0.version.number < $1.version.number }
@@ -1265,7 +1298,7 @@ public final class DesignStore: @unchecked Sendable {
                 if let url = try? self.fileURL(id, copy) { try? FileManager.default.removeItem(at: url) }
                 throw DesignStoreError.io("could not write canvas.json: \(error.localizedDescription)")
             }
-            files[copy] = Self.sha256(data)
+            files[copy] = FleetSyncProtocol.hash(data)
             design.index = next
             design.files = files
             try self.commit(&design, id)
@@ -1994,7 +2027,7 @@ public final class DesignStore: @unchecked Sendable {
                     hash = cached
                 } else {
                     guard let data = try? Data(contentsOf: url) else { continue }
-                    hash = ServedHash(size: data.count, modified: modified, sha256: Self.sha256(data))
+                    hash = ServedHash(size: data.count, modified: modified, sha256: FleetSyncProtocol.hash(data))
                 }
                 seen[relative] = hash
                 files.append(RemoteDesignFileInfo(path: relative, sha256: hash.sha256, size: hash.size))
@@ -2013,7 +2046,7 @@ public final class DesignStore: @unchecked Sendable {
             _ = try self.load(id)
             guard let project = self.projectFolder(for: id) else { throw DesignStoreError.invalidDesignID(id.rawValue) }
             guard let data = Self.readInside(project.appendingPathComponent(path), root: project) else { return nil }
-            return (data, Self.sha256(data))
+            return (data, FleetSyncProtocol.hash(data))
         }
     }
 
@@ -2091,7 +2124,7 @@ public final class DesignStore: @unchecked Sendable {
             sha = known.sha256
         } else {
             guard let data = try? Data(contentsOf: resolved), data.count == size else { return nil }
-            sha = Self.sha256(data)
+            sha = FleetSyncProtocol.hash(data)
             pieceHashes[id, default: [:]][key] = ServedHash(size: size, modified: modified, sha256: sha)
             whole = data
         }
@@ -2390,10 +2423,8 @@ public final class DesignStore: @unchecked Sendable {
     /// Bumps the comments' revision and writes them atomically.
     private func saveComments(_ file: inout DesignComments, _ id: DesignID) throws {
         file.revision += 1
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
         do {
-            try encoder.encode(file).write(to: try commentsURL(id), options: .atomic)
+            try Self.encodedComments(file).write(to: try commentsURL(id), options: .atomic)
         } catch {
             file.revision -= 1
             throw DesignStoreError.io("could not write comments.json: \(error.localizedDescription)")
@@ -2501,7 +2532,7 @@ public final class DesignStore: @unchecked Sendable {
             let values = try? url.resourceValues(forKeys: Set(keys))
             guard values?.isRegularFile == true, values?.isSymbolicLink != true, let path = DesignPath(relative),
                   let data = try? Data(contentsOf: url) else { continue }
-            files[path] = Self.sha256(data)
+            files[path] = FleetSyncProtocol.hash(data)
         }
         design.files = files
         loaded[id] = design
@@ -2549,12 +2580,8 @@ public final class DesignStore: @unchecked Sendable {
         }
         return url
     }
-
-    static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
 }
 
-private extension String {
+extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }

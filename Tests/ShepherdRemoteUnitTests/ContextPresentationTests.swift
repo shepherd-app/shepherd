@@ -14,6 +14,15 @@ struct ContextPresentationTests {
         NativeThreadContext(tokens: tokens, window: window, autoCompactAt: auto ? 183_616 : nil, autoCompact: auto, keepRecent: 20_000, split: split)
     }
 
+    @Test func automaticallyManagedClaudeContextDoesNotOfferPiCompaction() throws {
+        let value = NativeThreadContext(tokens: 199_000, window: 200_000, supportsCompactInstructions: false,
+                                        supportsManualCompaction: false)
+        let context = try JSONDecoder().decode(NativeThreadContext.self, from: JSONEncoder().encode(value))
+        let details = NativeContextDetails(context: context, model: "anthropic/sonnet")
+        #expect(!details.compactOffered && details.mark == nil)
+        #expect(details.note == "The agent manages compaction automatically.")
+    }
+
     @Test func nativePressureOverridesPercentAndSurvivesSnapshotCoding() throws {
         let value = NativeThreadContext(tokens: 900, window: 1000, pressure: "normal", supportsCompactInstructions: false)
         var context = try JSONDecoder().decode(NativeThreadContext.self, from: JSONEncoder().encode(value))
@@ -193,6 +202,12 @@ struct ContextPresentationTests {
         #expect(note?.hasPrefix("Reasoning is 100k of it.") == true)
         let written = NativeContextSplit(system: 6_800, instructions: 1_400, messages: 31_600, toolResults: 38_200, toolCalls: 90_000)
         #expect(NativeContextDetails(context: Self.context(tokens: 178_000, split: written), model: nil).note?.hasPrefix("Tool call contents are 90k of it.") == true)
+    }
+
+    @Test func aThreadWithNoManualCompactionOffersNone() {
+        var context = Self.context(tokens: 184_000)
+        context.supportsManualCompaction = false
+        #expect(!NativeContextDetails(context: context, model: nil).compactOffered)
     }
 
     @Test func compactingAndJustCompactedHaveTheirOwnDetails() {

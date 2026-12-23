@@ -72,7 +72,8 @@ struct SidePaneView: View {
                         VStack(spacing: 0) {
                             SideChatHead(end: { [vm, owner] in vm.endSideChat(of: owner) })
                             SHHairline()
-                            RemoteAgentThreadPane(vm: vm, ref: sideChat, agentName: "Side chat", isFocused: false, active: active)
+                            RemoteAgentThreadPane(vm: vm, ref: sideChat, agentName: "Side chat", isFocused: false, active: active,
+                                                  engine: vm.remoteAgent(sideChat)?.engine)
                         }
                         .id(sideChat)
                         .shTransition(.content)
@@ -237,6 +238,15 @@ struct SideChatTab: View {
                 agentName: "Side chat",
                 workingDirectory: cwd,
                 restartPi: { [vm, sideChatID] in vm.retryAgentStart(sideChatID, newConversation: $0) })
+            // A side chat is never the selection: the person is on it while they watch its owner and its tab shows.
+            .announcesUnsentMessages(of: vm.threadStores.store(for: sideChatID)) { [vm, owner, active] in
+                guard active else { return false }
+                return switch owner {
+                case .local(let id): vm.isWatching(.agent(id))
+                case .remote(let ref): vm.isWatching(.remote(ref))
+                }
+            }
+            .environment(\.threadHarness, record?.engine ?? .pi)
         }
     }
 

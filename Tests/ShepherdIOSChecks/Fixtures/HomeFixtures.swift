@@ -10,7 +10,31 @@ import UIKit
 extension FixtureCatalog {
     static var home: [FixtureScreen] {
         let settle: @MainActor (MobileApp) async -> Void = { app in await HomeFeed.of(app.hosts).refresh() }
+        let answers: @MainActor (MobileApp) async -> Void = { app in
+            await settle(app)
+            guard app.navigator.layout != .pad else { return }
+            SidebarAutomationsCheck.enableAccessibility()
+            await FixtureCheck.wait("the question", seconds: 10) { SidebarAutomationsCheck.labels().contains("Is this a regression from #231?") }
+            let labels = SidebarAutomationsCheck.labels()
+            FixtureCheck.report("FIXTURE CHECK \(labels.contains(HomeFixtureData.triageMessage) ? "ok" : "FAILED"): a confirm shows what it approves")
+            let asked = labels.count { $0 == "Is this a regression from #231?" }
+            FixtureCheck.report("FIXTURE CHECK \(asked == 1 ? "ok" : "FAILED"): the question is asked once (\(asked))")
+        }
         let fleet = HomeFixtureData.fleet()
+        var icons = FixtureData.hosts()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let logo = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48), format: format).pngData { _ in
+            UIColor.systemTeal.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 48, height: 48), cornerRadius: 12).fill()
+            UIColor.white.setFill()
+            let mountain = UIBezierPath()
+            mountain.move(to: CGPoint(x: 6, y: 36))
+            mountain.addLine(to: CGPoint(x: 24, y: 9))
+            mountain.addLine(to: CGPoint(x: 42, y: 36))
+            mountain.fill()
+        }
+        icons[0].state.sidebarIcons = [FixtureData.shepherdSpace.id.rawValue: logo]
         var family = ThreadFixtures.hosts()[0]
         family.state.automations = []
         family.state.agents.removeAll { $0.id == FixtureData.dock }
@@ -19,8 +43,24 @@ extension FixtureCatalog {
                                                             at: FixtureData.start + Double(index), depth: 1)
             if family.state.agents[index].id == FixtureData.deletion { family.state.agents[index].engine = .kestrel }
         }
+        let orchestrated = HomeFixtureData.orchestrated()
+        // A flattened chain: only the middle thread crosses from acme-web to acme-api.
+        var chain = family
+        if let index = chain.state.agents.firstIndex(where: { $0.id == FixtureData.preview }) {
+            chain.state.agents[index].spaceID = FixtureData.orbitSpace.id
+            chain.state.agents[index].startedBy = StartedBy(agentID: FixtureData.deletion, agentTitle: "Fix remote subagent deletion",
+                                                            at: FixtureData.start + 10, depth: 2)
+        }
         return [
             FixtureScreen(name: "home", prepare: settle),
+            // An Orchestrator with its threads under it, each saying what its work has come to; and the form that starts one.
+            FixtureScreen(name: "sidebar-orchestrators", hosts: orchestrated, prepare: settle),
+            // Home on a Mac with Orchestrators on and none made yet, for the flow that starts the first.
+            FixtureScreen(name: "home-orchestrators-none", hosts: HomeFixtureData.withOrchestrators(NewThreadFixtures.hosts()), prepare: settle),
+            FixtureScreen(name: "newthread-orchestrator", hosts: HomeFixtureData.withOrchestrators(NewThreadFixtures.hosts()), presented: .newThread(.orchestrator(host: FixtureData.studio)), prepare: settle),
+            FixtureScreen(name: "sidebar-icons", hosts: icons, prepare: settle),
+            FixtureScreen(name: "sidebar-chain", hosts: [chain], prepare: settle),
+            FixtureScreen(name: "sidebar-chain-selected", hosts: [chain], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             FixtureScreen(name: "sidebar-family", hosts: [family], prepare: settle),
             FixtureScreen(name: "sidebar-family-selected", hosts: [family], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             // Thread groups (GroupsB): Checkout launch gathers threads of Studio and build-01, its question in Needs you too; New Group's sheet.
@@ -29,11 +69,20 @@ extension FixtureCatalog {
                           prepare: settle),
             FixtureScreen(name: "thread-groups-new", hosts: HomeFixtureData.grouped(),
                           presented: .search(.nameGroup(threads: [FixtureData.ref(FixtureData.extensions)], group: nil)), prepare: settle),
+            // The phone's Home answers in place: a confirm says what it approves, once, though its thread is in a group too.
+            FixtureScreen(name: "home-answers", hosts: HomeFixtureData.groupedAsking(), prepare: answers),
+            // The same when another thread started the one that asks, so it is listed under its starter too.
+            FixtureScreen(name: "home-answers-started", hosts: HomeFixtureData.startedAsking(), prepare: answers),
             FixtureScreen(name: "home-fleet", hosts: fleet, prepare: { app in
                 await settle(app)
                 await HostNoticeCheck.run(app, label: "Retry MacBook Air") { app in app.hosts.host(FixtureData.laptop)?.phase == .connecting }
             }),
             FixtureScreen(name: "home-empty", hosts: []),
+            // The iPhone's and the closed Duo's thread rows (rows boards): a finished row offers the swipes' actions to VoiceOver,
+            // its Pin pins, and the shot is its Delete's confirmation.
+            FixtureScreen(name: "home-swipes", prepare: { app in await settle(app); await ThreadRowSwipeCheck.run(app) }),
+            // Macs that take neither Mute nor Delete, as while they are offline: a row's swipe has only Pin.
+            FixtureScreen(name: "home-pin-only", hosts: HomeFixtureData.pinOnly(), prepare: settle),
             // iPad: the overview with nothing in its columns and Macs that cannot be reached: one (as the closed screen
             // shows it), then more than a screen holds, which scrolls so New thread stays reachable.
             FixtureScreen(name: "overview-offline-one", hosts: HomeFixtureData.offline(1), prepare: { app in
@@ -83,9 +132,9 @@ extension FixtureCatalog {
                               SidebarAutomationsCheck.enableAccessibility()
                               try? await Task.sleep(for: .seconds(1))
                               let labels = SidebarAutomationsCheck.labels()
-                              // The destination row reads "Automations"; a group header would read "Automations, <n>".
-                              FixtureCheck.report(labels.contains("Automations") && !labels.contains { $0.hasPrefix("Automations,") }
-                                  ? "FIXTURE CHECK ok: no Automations group without runs" : "FIXTURE CHECK FAILED: the empty sidebar's labels \(labels.filter { $0.hasPrefix("Automations") })")
+                              // The destination row reads "Loops"; a group header would read "Loops, <n>".
+                              FixtureCheck.report(labels.contains("Loops") && !labels.contains { $0.hasPrefix("Loops,") }
+                                  ? "FIXTURE CHECK ok: no Loops group without runs" : "FIXTURE CHECK FAILED: the empty sidebar's labels \(labels.filter { $0.hasPrefix("Loops") })")
                           }),
             // The Mac's thread groups and row menu (run on an iPad with --sidebar, and on an iPhone): Working, Done with Mark
             // all seen, and Pinned. The check pins a thread through the store the menu calls, reads the groups as drawn, and
@@ -421,7 +470,7 @@ enum HomeFixtureData {
                         FixtureData.assistant("t2", "NilPointer in PlaceOrder started 40 minutes after #231 merged.",
                                               at: started - FixtureData.start - 3_600_000),
                     ], running: true, dialogs: [NativeThreadDialog(id: "d-triage", kind: .confirm, title: "Is this a regression from #231?",
-                                                                   message: "NilPointer in PlaceOrder started 40 minutes after #231 merged.")]),
+                                                                   message: triageMessage)]),
                     migrations: finished(at: started - 43_200_000),
                 ]),
             FixtureHostData(id: FixtureData.laptop, name: "MacBook Air", state: ShepherdState(), online: false),
@@ -443,6 +492,24 @@ enum HomeFixtureData {
         return hosts
     }
 
+    static let triageMessage = "NilPointer in PlaceOrder started 40 minutes after #231 merged."
+
+    /// `grouped()` with the thread that asks for a yes or no in a group too.
+    static func groupedAsking() -> [FixtureHostData] {
+        var hosts = grouped()
+        hosts[1].state.agents[2].group = hosts[1].state.agents[0].group
+        return hosts
+    }
+
+    /// The fleet with build-01's asking thread started by another of its threads.
+    static func startedAsking() -> [FixtureHostData] {
+        var hosts = fleet()
+        let starter = hosts[1].state.agents[0]
+        hosts[1].state.automations.removeAll { $0.agentID == triage }
+        hosts[1].state.agents[2].startedBy = StartedBy(agentID: starter.id, agentTitle: starter.name, at: FixtureData.start, depth: 1)
+        return hosts
+    }
+
     /// The fleet with Checkout launch across two Macs (Studio's question and preview, build-01's restyle) and Q3 cleanup on build-01.
     static func grouped() -> [FixtureHostData] {
         var hosts = fleet()
@@ -456,11 +523,57 @@ enum HomeFixtureData {
         return hosts
     }
 
+    static func withOrchestrators(_ hosts: [FixtureHostData]) -> [FixtureHostData] {
+        var hosts = hosts
+        hosts[0].capabilities = (hosts[0].capabilities ?? hosts[0].defaultCapabilities) + [RemoteProtocol.orchestratorsCapability]
+        return hosts
+    }
+
+    /// Studio with Orchestrators on: one whose threads work, ask, and wait for a merge, and one piece not started.
+    static func orchestrated() -> [FixtureHostData] {
+        var host = ThreadFixtures.hosts()[0]
+        host.capabilities = host.defaultCapabilities + [RemoteProtocol.orchestratorsCapability]
+        host.state.automations = []
+        let now = Date(timeIntervalSince1970: FixtureData.start / 1000), space = FixtureData.shepherdSpace.id
+        // The one that asks first: on a real host the thread that needs the person is the one whose agent asked.
+        let workers = host.state.agents.filter { $0.id != FixtureData.extensions }.sorted { $0.status == .blocked && $1.status != .blocked }.map(\.id).prefix(2)
+        var lead = OrchestratorLead()
+        for (index, thread) in workers.enumerated() {
+            guard let id = try? lead.add(.init(title: "Piece \(index + 1)", brief: "Do it", spaceID: space), at: now) else { continue }
+            _ = lead.claim(id, thread: thread, branch: "orchestrator/w\(id)", at: now)
+            _ = lead.started(id, thread: thread, model: nil)
+            if index == 0 { lead.needsPerson(thread, "Asked you a question in its thread", tellLead: false, at: now) }
+            if index == 1 { lead.turnEnded(thread, text: "Opened it", pullRequest: .init(number: 412, url: "https://example.com/412", merged: false), at: now) }
+        }
+        _ = try? lead.add(.init(title: "Add low-stock filter", brief: "Do it", spaceID: space, after: [1]), at: now)
+        host.state.agents.removeAll { $0.id != FixtureData.extensions && !workers.contains($0.id) }
+        for index in host.state.agents.indices {
+            if host.state.agents[index].id == FixtureData.extensions {
+                host.state.agents[index].name = "Storefront"
+                host.state.agents[index].orchestrator = lead
+            } else {
+                host.state.agents[index].startedBy = StartedBy(agentID: FixtureData.extensions, agentTitle: "Storefront",
+                                                               at: FixtureData.start + Double(index), depth: 1)
+            }
+        }
+        return [host]
+    }
+
     /// `count` Macs with a notice and no thread. Unreachable ones keep retrying, so their notices flip between Retry and
     /// Connecting; `refusing` ones are up and refuse the token, which holds still.
     static func offline(_ count: Int, refusing: Bool = false) -> [FixtureHostData] {
         (1...count).map {
             FixtureHostData(id: UUID(), name: String(format: "build-%02d", $0), state: ShepherdState(), online: refusing, refusesToken: refusing)
+        }
+    }
+
+    /// The fleet on hosts that can neither mute nor delete a thread.
+    static func pinOnly() -> [FixtureHostData] {
+        let missing = [RemoteProtocol.agentActionsCapability, RemoteProtocol.worktreeActionsCapability, RemoteProtocol.pushMuteCapability]
+        return FixtureData.hosts().map { host in
+            var host = host
+            host.capabilities = host.defaultCapabilities.filter { !missing.contains($0) }
+            return host
         }
     }
 
@@ -568,7 +681,7 @@ enum HomeFixtureData {
         enableAccessibility()
         try? await Task.sleep(for: .seconds(1))
         print("FIXTURE ACCESSIBILITY \(all.count) elements, \(labels().count) labelled")
-        for element in all.filter({ $0.accessibilityLabel?.contains("Triage") == true || $0.accessibilityLabel?.hasPrefix("Automations") == true }) {
+        for element in all.filter({ $0.accessibilityLabel?.contains("Triage") == true || $0.accessibilityLabel?.hasPrefix("Loops") == true }) {
             print("FIXTURE ELEMENT \(type(of: element)) \(element.accessibilityLabel ?? "") frame=\(element.accessibilityFrame)")
         }
         let model = HomeFeed.of(app.hosts).model
@@ -581,12 +694,12 @@ enum HomeFixtureData {
         check(Set(listed.map(\.hostName)) == ["Studio", "build-01"], "the group spans both connected hosts (\(listed.map { "\($0.hostName): \($0.name)" }))")
         let titles = labels()
         // The waiting run is a thread in Needs you (the Mac's rule); its automation's row says it asked.
-        let triage = titles.filter { $0.hasPrefix("Triage new Sentry issues, automation, needs you") }
+        let triage = titles.filter { $0.hasPrefix("Triage new Sentry issues, loop, needs you") }
         check(triage.count == 1, "the attention run is drawn once, in Needs you (\(triage.count): \(triage))")
         // The Automations section is the Mac's: a header with its count and one row per active automation, on both hosts.
-        let header = all.first { $0.accessibilityLabel?.hasPrefix("Automations, ") == true && $0.accessibilityTraits.contains(.header) }
-        check(header != nil, "the Automations header reads its count (labels: \(titles.filter { $0.hasPrefix("Automations") }))")
-        let rows = titles.filter { $0.contains(", automation, ") && $0.contains(" on ") }
+        let header = all.first { $0.accessibilityLabel?.hasPrefix("Loops, ") == true && $0.accessibilityTraits.contains(.header) }
+        check(header != nil, "the Loops header reads its count (labels: \(titles.filter { $0.hasPrefix("Loops") }))")
+        let rows = titles.filter { $0.contains(", loop, ") && $0.contains(" on ") }
         check(Set(rows.compactMap { $0.components(separatedBy: " on ").last?.components(separatedBy: ",").first }) == ["Studio", "build-01"],
               "an automation row for each host (\(rows))")
         if let frame = all.first(where: { $0.accessibilityLabel?.hasPrefix("Merge PR #24 after CI") == true })?.accessibilityFrame {
@@ -602,7 +715,7 @@ enum HomeFixtureData {
         try? await Task.sleep(for: .seconds(1))
         app.navigator.padColumns = .all
         try? await Task.sleep(for: .seconds(1))
-        if let run = attention.first?.run, let thread = all.first(where: { $0.accessibilityLabel?.hasPrefix("Triage new Sentry issues, automation, needs you") == true }) {
+        if let run = attention.first?.run, let thread = all.first(where: { $0.accessibilityLabel?.hasPrefix("Triage new Sentry issues, loop, needs you") == true }) {
             let pressed = thread.accessibilityActivate()
             await FixtureCheck.wait("the run's thread to open", seconds: 5) { app.navigator.selectedThread == AgentRef(host: run.host, agent: run.agent) }
             check(pressed && app.navigator.selectedThread == AgentRef(host: run.host, agent: run.agent), "activating a run opens its thread")
@@ -610,5 +723,44 @@ enum HomeFixtureData {
             check(false, "a run row to activate (labels: \(labels().prefix(40)))")
         }
         app.navigator.open(.thread(FixtureData.ref(FixtureData.preview)))
+    }
+}
+
+/// A thread row's VoiceOver actions are the long-press menu's Pin, Mute and Delete, each once, and run as the menu's do. The
+/// swipes themselves need a touch: UIFlows/RowSwipeFlows.
+@MainActor enum ThreadRowSwipeCheck {
+    static func run(_ app: MobileApp) async {
+        // The iPad's and the open Duo's rows are the sidebar's, which neither swipe nor add these. At an accessibility text size
+        // (run-simulator.sh -t) the finished row starts below the first screen, so the shot is Home as it opens.
+        guard app.navigator.layout != .pad, !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory else { return }
+        func check(_ ok: Bool, _ what: String) { FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)") }
+        SidebarAutomationsCheck.enableAccessibility()
+        let ref = FixtureData.ref(FixtureData.deletion)
+        func row() -> NSObject? {
+            SidebarAutomationsCheck.all.first { $0.accessibilityLabel?.hasPrefix("Fix remote subagent deletion") == true }
+        }
+        func names() -> [String] { row()?.accessibilityCustomActions?.map(\.name) ?? [] }
+        func press(_ name: String) -> Bool {
+            guard let action = row()?.accessibilityCustomActions?.first(where: { $0.name == name }) else { return false }
+            if let handler = action.actionHandler { return handler(action) }
+            guard let target = action.target as? NSObject, target.responds(to: action.selector) else { return false }
+            _ = target.perform(action.selector, with: action)
+            return true
+        }
+        await FixtureCheck.wait("the finished row's actions", seconds: 10) { names().contains("Delete") }
+        for name in ["Pin", "Mute", "Delete"] {
+            check(names().filter { $0 == name }.count == 1, "the row offers \(name) once (\(names()))")
+        }
+        let sidebar = SidebarThreads.of(app.hosts)
+        check(press("Pin"), "Pin can be run")
+        await FixtureCheck.wait("the thread to be pinned", seconds: 5) { sidebar.isPinned(ref) }
+        await FixtureCheck.wait("the pinned row to offer Unpin", seconds: 5) { names().contains("Unpin") }
+        check(press("Unpin"), "Unpin can be run")
+        await FixtureCheck.wait("the thread to be unpinned", seconds: 5) { !sidebar.isPinned(ref) }
+        await FixtureCheck.wait("the unpinned row's actions", seconds: 5) { names().contains("Delete") }
+        check(press("Delete"), "Delete can be run")
+        await FixtureCheck.wait("Delete's confirmation", seconds: 5) { app.navigator.presented?.route == .search(.delete(ref)) }
+        check(app.navigator.presented?.route == .search(.delete(ref)) && app.hosts.host(ref.host)?.agent(ref.agent) != nil,
+              "Delete asks first: the thread is still there")
     }
 }

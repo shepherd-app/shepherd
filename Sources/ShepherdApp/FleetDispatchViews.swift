@@ -15,7 +15,6 @@ final class FleetThreadActions: @unchecked Sendable {
     /// Opens the thread that ran a result's work (the card's Open thread), and its changes (Review changes).
     var openResult: @MainActor (FleetDispatchCard) -> Void = { _ in }
     var reviewResult: @MainActor (FleetDispatchCard) -> Void = { _ in }
-    /// Opens the thread that sent this one (the header's "sent by" link).
     /// Tries the Mac's link again now (the offline banner's Retry).
     var retryHost: @MainActor () -> Void = {}
     /// The move card's Cancel (a move waiting for the turn to end) and Dismiss (a failed one).
@@ -161,7 +160,7 @@ struct FleetDispatchCardView: View, Equatable {
         }
         .padding(AppLayout.fleetMoveCardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(card.accessibilityLabel)
     }
@@ -219,7 +218,7 @@ struct FleetDispatchCardView: View, Equatable {
         }
         .padding(AppLayout.fleetMoveCardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(card.accessibilityLabel)
     }
@@ -278,6 +277,7 @@ struct FleetCompactDispatchRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(card.accessibilityLabel)
         .accessibilityAddTraits(card.remoteAgentID == nil ? [] : .isButton)
+        .accessibilityAction { if card.remoteAgentID != nil { actions?.card(.open, card) } }
         .modifier(FleetCardAccessibilityActions(card: card, actions: actions))
     }
 
@@ -350,7 +350,7 @@ struct FleetBehindMacCard: View, Equatable {
         }
         .padding(AppLayout.fleetMoveCardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .combine)
     }
 }
@@ -390,7 +390,7 @@ struct FleetResultCard: View, Equatable {
                     Text(time).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textTertiary)
                 }
             }
-            Text(Self.styled(result.text))
+            Text(SHLinkSchemes.filtered(Self.styled(result.text)))
                 .font(.sh(.ui, weight: .regular))
                 .lineSpacing(AppLayout.fleetProseSpacing)
                 .foregroundStyle(sh.textPrimary)
@@ -417,7 +417,7 @@ struct FleetResultCard: View, Equatable {
         }
         .padding(AppLayout.fleetMoveCardInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Result from \(title) on \(result.host)")
     }
@@ -513,39 +513,5 @@ struct FleetGoesBackBanner: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(sh.bgSunken, in: RoundedRectangle(cornerRadius: SH.Radius.m))
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// "Mac mini stopped answering 2 minutes ago. Work there keeps running; this view catches up when it reconnects."
-struct FleetOfflineBannerView: View {
-    let banner: FleetOfflineBanner
-    let retry: () -> Void
-
-    var body: some View {
-        let sh = Color.sh
-        // The age moves on by itself.
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            HStack(spacing: SH.Space.l) {
-                Image(systemName: "wifi.slash")
-                    .font(.sh(.ui, weight: .medium))
-                    .accessibilityHidden(true)
-                Text(banner.message(now: context.date)).font(.sh(.ui, weight: .regular)).frame(maxWidth: .infinity, alignment: .leading)
-                Button(action: retry) {
-                    Text("Retry")
-                        .font(.sh(.caption, weight: .medium))
-                        .padding(.horizontal, SH.Space.l)
-                        .frame(height: AppLayout.fleetCardButtonHeight)
-                        .shBorder(sh.lantern, radius: SH.Radius.s)
-                }
-                .buttonStyle(.plain)
-            }
-            .foregroundStyle(sh.lanternText)
-            .padding(.vertical, SH.Space.m)
-            .padding(.horizontal, SH.Space.xxl)
-            .frame(maxWidth: .infinity)
-            .background(sh.lanternTint)
-            .overlay(alignment: .bottom) { SHHairline() }
-            .accessibilityElement(children: .combine)
-        }
     }
 }

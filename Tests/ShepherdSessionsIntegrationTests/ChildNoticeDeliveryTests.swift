@@ -62,6 +62,47 @@ struct ChildNoticeDeliveryTests {
         sends.current[0].finish(.accepted)
     }
 
+    /// A thread changing harness gives the parent no further turn to take a held result in.
+    @Test(arguments: ["queued message", "stop"])
+    func aMoveDeliversAHeldResultAsContextOnly(_ hold: String) async throws {
+        let sends = Locked<[Send]>([])
+        let runtime = makeRuntime(try makeScratchDirectory("move"), deliveries: sends)
+        defer { runtime.shutdown() }
+        runtime.parentEvent(.agentStart)
+        if hold == "stop" { runtime.parentStopped(explicit: true) } else { runtime.parentInput() }
+        runtime.enqueueNotice("a", "result")
+        runtime.deliverForMove()
+        runtime.ticks.sync {}
+        #expect(sends.current.isEmpty, "never into a running turn")
+        runtime.parentEvent(.agentSettled)
+        runtime.ticks.sync {}
+        #expect(sends.current.isEmpty)
+
+        runtime.deliverForMove()
+        try await eventually("the held result") { sends.current.count == 1 }
+        #expect(sends.current[0].text == "result" && !sends.current[0].trigger)
+        #expect(runtime.hasPendingResult, "until it is acknowledged")
+        runtime.deliverForMove()
+        runtime.ticks.sync {}
+        #expect(sends.current.count == 1)
+        sends.current[0].finish(.accepted)
+        #expect(!runtime.hasPendingResult)
+        #expect(!runtime.lock.withLock { runtime.parentWorking })
+    }
+
+    @Test func aMoveLeavesAnOrdinaryResultToWakeTheParent() async throws {
+        let sends = Locked<[Send]>([])
+        let runtime = makeRuntime(try makeScratchDirectory("move-wake"), deliveries: sends)
+        defer { runtime.shutdown() }
+        runtime.enqueueNotice("a", "result")
+        runtime.deliverForMove()
+        try await eventually("the wake") { sends.current.count == 1 }
+        #expect(sends.current[0].trigger)
+        sends.current[0].finish(.accepted)
+        runtime.ticks.sync {}
+        #expect(sends.current.count == 1)
+    }
+
     @Test func continuingGoalGetsBothKindsOfNoticeWithoutASecondWake() async throws {
         let sends = Locked<[Send]>([])
         let runtime = makeRuntime(try makeScratchDirectory("goal-boundary"), deliveries: sends)

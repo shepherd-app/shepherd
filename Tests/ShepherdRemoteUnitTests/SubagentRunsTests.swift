@@ -252,13 +252,6 @@ struct SubagentRunsTests {
         #expect(nativeRunTally([]) == nil)
     }
 
-    @Test func aFinishedGroupStatusSpansFirstStartToLastEnd() {
-        let runs = [Self.run("a", state: "complete", startedAt: 0, endedAt: 600_000),
-                    Self.run("b", state: "complete", startedAt: 60_000, endedAt: 2_700_000)]
-        #expect(nativeRunGroupStatus(runs) == "all done · 45m")
-        #expect(nativeRunGroupStatus([Self.run("a")]) == nil)
-    }
-
     @Test func theInspectorMetaEndsInWhenAFinishedRunEnded() {
         var run = Self.run("t", state: "complete", endedAt: 0)
         run.model = "anthropic/claude-sonnet"
@@ -276,6 +269,13 @@ struct SubagentRunsTests {
         (Self.run("d", state: "complete"), [.rerun]), (Self.run("f", state: "failed"), [.rerun]),
     ])
     func eachPhaseOffersItsControls(run: ChildRun, controls: [NativeRunControl]) {
+        #expect(nativeRunControls(run) == controls)
+    }
+
+    @Test(arguments: [("kestrel:fixture/model", [NativeRunControl.stop]), ("muse:fixture/model", [.stop]), ("fixture/model", [.pause, .stop])])
+    func onlyAPiHelperOffersPause(model: String, controls: [NativeRunControl]) {
+        var run = Self.run("r")
+        run.model = model
         #expect(nativeRunControls(run) == controls)
     }
 

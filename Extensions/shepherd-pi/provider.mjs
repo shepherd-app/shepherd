@@ -1,8 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 // Pi's documented package-root override selects branding and the project
@@ -163,10 +161,7 @@ export async function createModelRuntime(sdk, {
     authPath = join(agentDir, "auth.json"), modelsPath = join(agentDir, "models.json"),
     compat, ...options
 } = {}) {
-    const orchestrator = process.env.SHEPHERD_ORCHESTRATOR_AUTH === "1";
-    if (orchestrator) delete process.env.SHEPHERD_ORCHESTRATOR_AUTH;
     if (!sdk.AuthStorage) sdk = await providerSDK(sdk, packageDir);
-    if (orchestrator) return orchestratorRuntime(sdk, agentDir, compat);
     const models = modelsPath && modelSnapshots(sdk, modelsPath, agentDir);
     await models?.update();
     const credentials = options.credentials ?? safeCredentials(sdk, authPath);
@@ -223,130 +218,6 @@ export async function createModelRuntime(sdk, {
             return withStreamIdleTimeout(model, options, request => runtime.streamSimple(model, context, request));
         },
     };
-}
-
-// Load only the selected transport. Never run an extension credential check or
-// refreshModels in the worker: the broker owns those and any stored overlays.
-async function transportFor(sdk, agentDir, model, registrations, compat) {
-    const { provider, id, api } = model;
-    let native;
-    const legacy = {};
-    if (registrations.length) {
-        const paths = [...new Set(registrations.map(entry => entry[0]))];
-        const loader = new sdk.DefaultResourceLoader({
-            cwd: agentDir, agentDir, noExtensions: true, additionalExtensionPaths: paths,
-            settingsManager: sdk.SettingsManager.create(agentDir, agentDir, { projectTrusted: false }),
-            noSkills: true, noThemes: true, noPromptTemplates: true, noContextFiles: true,
-        });
-        await loader.reload();
-        const loaded = loader.getExtensions();
-        if (loaded.errors.length) throw new Error();
-        const actual = [];
-        for (const { name, config, extensionPath } of loaded.runtime.pendingProviderRegistrations) {
-            if (name !== provider) continue;
-            assertSafeProviderConfig(config);
-            const entry = config.models?.find(m => m.id === id && (!m.type || m.type === "chat"));
-            actual.push([extensionPath, "legacy", config.name, config.api, config.baseUrl,
-                !!config.streamSimple, !!entry, entry?.api, entry?.baseUrl]);
-            if (config.api !== undefined) legacy.api = config.api;
-            if (config.streamSimple !== undefined) legacy.streamSimple = config.streamSimple;
-        }
-        for (const { provider: candidate, extensionPath } of loaded.runtime.pendingNativeProviderRegistrations) {
-            if (candidate.id !== provider) continue;
-            const entry = candidate.getModels().find(m => m.id === id);
-            actual.push([extensionPath, "native", candidate.name, candidate.baseUrl, entry?.provider, entry?.api, entry?.baseUrl]);
-            native = candidate;
-        }
-        if (JSON.stringify(actual) !== JSON.stringify(registrations)) throw new Error();
-    }
-    if (native) return native;
-    if (legacy.streamSimple && legacy.api === api) return { ...legacy, stream: legacy.streamSimple };
-    const catalog = await sdk.ModelRuntime.create({
-        credentials: sdk.AuthStorage.inMemory(), modelsPath: null, refreshOnCreate: false,
-    });
-    const builtin = catalog.getProvider(provider);
-    if (builtin?.getModels().some(m => m.api === api)) return builtin;
-    return (compat ?? await sdk.module("node_modules/@earendil-works/pi-ai/dist/compat.js")).getApiProvider(api);
-}
-
-// Only the private RPC launch inherits fd 3. Compose an empty pi-ai Models
-// collection with a single transport and a broker-backed provider auth method.
-// No ambient provider, auth.json, models.json or worker refresh can take over.
-async function orchestratorRuntime(sdk, agentDir, compat) {
-    const socket = new Socket({ fd: 3, readable: true, writable: true });
-    const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
-    const receive = async () => {
-        try {
-            const line = await lines.next();
-            if (!line.done) return JSON.parse(line.value);
-        } catch {}
-        throw new Error("Lost the Orchestrator sign-in connection. Retry this assignment.");
-    };
-    try {
-        const { provider, id, model, registrations, oauth, subscription } = await receive();
-        if (!provider || !id || !Array.isArray(registrations) || model?.provider !== provider || model.id !== id ||
-            !model.api || typeof model.baseUrl !== "string" || (model.type && model.type !== "chat")) throw new Error();
-        Object.freeze(model);
-        const transport = await transportFor(sdk, agentDir, model, registrations, compat);
-        if (!transport?.streamSimple || !transport.stream) throw new Error();
-        const { createModels } = await sdk.module("node_modules/@earendil-works/pi-ai/dist/index.js");
-        const models = createModels({ credentials: sdk.AuthStorage.inMemory() });
-        let pending;
-        const resolve = () => pending ??= (async () => {
-            socket.write(Buffer.of(1));
-            const result = await receive();
-            if (!result.auth) throw new Error("Authentication failed for " + provider + ". Check sign-in in Settings and retry.");
-            return result;
-        })().finally(() => { pending = undefined; });
-        models.setProvider(Object.freeze({
-            id: provider, name: transport.name ?? provider, getModels: () => [model],
-            auth: { apiKey: { check: async () => ({ type: oauth ? "oauth" : "api_key", source: "host" }), resolve } },
-            stream: transport.stream.bind(transport),
-            streamSimple: transport.streamSimple.bind(transport),
-            fetchDeferred: transport.fetchDeferred?.bind(transport),
-            cancelDeferred: transport.cancelDeferred?.bind(transport),
-        }));
-        const changed = () => { throw new Error("The selected model changed. Start a new assignment with an available model."); };
-        function selected(candidate) {
-            if (candidate?.provider !== provider || candidate.id !== id || candidate.api !== model.api ||
-                candidate.baseUrl !== model.baseUrl || (candidate.type && candidate.type !== "chat")) changed();
-            return model;
-        }
-        async function getAuth(target) {
-            if (target !== provider) selected(target);
-            return resolve();
-        }
-        return {
-            ...delegate(models, `${queries} refresh`),
-            getAuth,
-            getError: () => undefined,
-            getPhysicalModel: models.getModel.bind(models),
-            getAvailableSnapshot: () => [model],
-            hasConfiguredAuth: name => name === provider,
-            isUsingOAuth: name => name === provider && oauth,
-            isUsingSubscription: name => name === provider && subscription,
-            getProviderAuthStatus: name => ({ configured: name === provider, source: "host" }),
-            getRegisteredProviderIds: () => [provider],
-            listCredentials: async () => [],
-            settleCredentialWrites: async () => {},
-            registerProvider: changed, unregisterProvider: changed, registerNativeProvider: changed,
-            registerVirtualModel: changed, unregisterVirtualModel: changed,
-            async prepareRequest(target) {
-                const { auth, env } = await getAuth(selected(target));
-                return { model: auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model,
-                    options: { apiKey: auth.apiKey, headers: auth.headers, env } };
-            },
-            streamSimple(target, context, options) {
-                selected(target);
-                return withStreamIdleTimeout(model, options, request => models.streamSimple(model, context, request));
-            },
-            ...Object.fromEntries(["stream", "complete", "completeSimple", "streamDeferred", "fetchDeferred", "cancelDeferred"]
-                .map(method => [method, (target, ...args) => models[method](selected(target), ...args)])),
-        };
-    } catch {
-        socket.destroy();
-        throw new Error("Model unavailable. Check the provider extension and sign-in in Settings, then retry.");
-    }
 }
 
 // Shepherd: bounds a model request that goes quiet, and names a request that never got going.

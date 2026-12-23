@@ -164,6 +164,30 @@ struct FleetMoveTests {
         #expect(Self.copy(of: agent.id, on: b) != nil && Self.copy(of: agent.id, on: a)?.movedTo != nil)
     }
 
+    @Test func moveWhenItsDoneStaysWhenTheTurnItWaitedForSentWorkAway() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let parent = try await a.parent("Ship checkout")
+        try parent.hello()
+        // Its status goes on that same connection: `report` says hello on one of its own, and the host could push the result there.
+        try parent.extension.send(.setAgentStatus(agentID: parent.agent.id, status: .working))
+        try await FleetDispatchTests.wait("the thread to be working") { Self.copy(of: parent.agent.id, on: a)?.status == .working }
+        let started = try await Self.move(parent.agent.id, from: a, to: "Mac mini", when: .whenDone)
+        #expect(started.state == .waitingTurn)
+
+        let info = try parent.info(try await parent.dispatch("Fix it.", key: "away", host: "Mac mini"))
+        let thread = try await b.runningThread()
+        try parent.extension.send(.setAgentStatus(agentID: parent.agent.id, status: .done))
+        try await FleetDispatchTests.wait("the move to end") { a.sent().first { $0.id == started.id }?.state == .failed }
+        #expect(a.sent().first { $0.id == started.id }?.failure == FleetDispatchCode.hasDispatches)
+        #expect(Self.copy(of: parent.agent.id, on: a)?.movedTo == nil && Self.copy(of: parent.agent.id, on: b) == nil)
+        // The thread is still here to take the result.
+        try b.report(thread.id, .working)
+        try await FleetDispatchTests.wait("the Mac mini to see it working") { b.taken().first?.activity == "working" }
+        try b.report(thread.id, .done)
+        #expect(await parent.nextMessage()?.text.contains("Result from \(info.title)") == true)
+    }
+
     @Test func stopAndMoveStopsARunningTurnAndItsPiAndMovesTheThread() async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
@@ -195,6 +219,174 @@ struct FleetMoveTests {
         #expect(Self.copy(of: agent.id, on: a)?.movedTo != nil && Self.copy(of: agent.id, on: b)?.status != .working)
         #expect(Self.copy(of: agent.id, on: b)?.worktreePath.map { URL(fileURLWithPath: $0).lastPathComponent } == worktree.lastPathComponent
                 || Self.copy(of: agent.id, on: b)?.worktreeBranch == Self.branch)
+    }
+
+    /// A move takes no queue with it: it is refused while messages would stay behind, and one that waits for the turn ends when the
+    /// queue is paused under it.
+    @Test func aMoveNeverLeavesQueuedMessagesBehind() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        _ = try #require(try await a.server.respawnAgent(AgentSpawn(agent: agent, cwd: "", settings: AgentLaunchSettings())))
+        try await FleetDispatchTests.wait("pi to serve") {
+            await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.isServable == true }
+        }
+        await a.server.enqueueValue { @Sendable in
+            a.server.rpcThread(forAgent: agent.id)?.send(id: UUID(), text: "slow", delivery: .followUp, images: []) { _ in }
+        }
+        try a.report(agent.id, .working)
+        try await FleetDispatchTests.wait("the held turn to start") {
+            let running = await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.running == true }
+            return running && Self.copy(of: agent.id, on: a)?.status == .working
+        }
+        await a.server.enqueueValue { @Sendable in
+            a.server.rpcThread(forAgent: agent.id)?.send(id: UUID(), text: "then the docs", delivery: .followUp, images: []) { _ in }
+        }
+        try await FleetDispatchTests.wait("the message to queue") {
+            await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.items.count == 1 }
+        }
+        let problem = "This thread has 1 queued message. Send or delete it before moving it."
+
+        do {
+            try await Self.move(agent.id, from: a, to: "Mac mini", when: .now)
+            Issue.record("Stop and move would leave the message behind")
+        } catch RemoteHostClientError.rejected(_, let message) {
+            #expect(message == problem)
+        }
+        // The queue goes at the turn's end, so a move that waits for it is taken.
+        let waiting = try await Self.move(agent.id, from: a, to: "Mac mini", when: .whenDone)
+        #expect(waiting.state == .waitingTurn)
+        // Work another Mac dispatched into this thread: the move that ends below takes nothing from the result it owes.
+        let workID = UUID()
+        _ = Self.engineOf(a) { engine -> Void in
+            var work = FleetDispatchRecord(id: workID, parentHostID: UUID(), parentHostName: "Mac Studio", state: .running,
+                                           title: "Fix it", task: "Fix it.", repoKey: "", createdAt: engine.now)
+            work.remoteAgentID = agent.id
+            engine.inbound[workID] = FleetDispatch.Inbound(record: work, startedWorking: true)
+        }
+
+        await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.stop { _ in } }
+        try await FleetDispatchTests.wait("the queue to pause") {
+            await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: agent.id)?.paused == true }
+        }
+        try a.report(agent.id, .done)
+        try await FleetDispatchTests.wait("the waiting move to end") { a.sent().first { $0.id == waiting.id }?.state == .failed }
+        #expect(a.sent().first { $0.id == waiting.id }?.failureDetail == problem)
+        #expect(Self.copy(of: agent.id, on: a)?.movedTo == nil && Self.copy(of: agent.id, on: b) == nil)
+        try await FleetDispatchTests.wait("the turn's result to be sent") {
+            Self.engineOf(a) { [.delivering, .failed].contains($0.inbound[workID]?.record.state) } == true
+        }
+    }
+
+    /// A message sent to a sleeping thread waits in this Mac's memory for a pi, and a move would neither start one nor carry it.
+    @Test func aMoveIsRefusedWhileAMessageWaitsForThePiToStart() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: UUID(), text: "then the docs", sentAt: 0), images: [])
+        await a.server.enqueueValue { @Sendable in a.server.waitingForPi[agent.id] = [item] }
+
+        for when in [FleetMoveRequest.When.now, .whenDone] {
+            do {
+                try await Self.move(agent.id, from: a, to: "Mac mini", when: when)
+                Issue.record("The move (\(when)) would leave the message behind")
+            } catch RemoteHostClientError.rejected(_, let message) {
+                #expect(message == "This thread has 1 queued message. Send or delete it before moving it.")
+            }
+        }
+        #expect(Self.copy(of: agent.id, on: a)?.movedTo == nil && Self.copy(of: agent.id, on: b) == nil)
+        let waiting = await a.server.enqueueValue { @Sendable in a.server.waitingForPi[agent.id] }
+        #expect(waiting == [item])
+    }
+
+    @Test func aSendToASleepingThreadThatIsMovingIsRefused() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        _ = Self.engineOf(a) { $0.holdCommit = true }
+        let started = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await FleetDispatchTests.wait("the worktree to wait on the Mac mini") { b.taken().first?.move?.stage == .staged }
+
+        func expectRefused() async throws {
+            let send = NativeThreadRequest.send(expectedSessionID: "", generation: "", operationID: UUID(), text: "then the docs", delivery: .followUp)
+            do {
+                let result = try await a.server.nativeThread(agentID: agent.id, request: send)
+                Issue.record("The send was taken: \(result)")
+            } catch RemoteHostClientError.rejected(let code, _) {
+                #expect(code == "thread_moving")
+            }
+            let waiting = await a.server.enqueueValue { @Sendable in a.server.waitingForPi[agent.id] }
+            #expect(waiting == nil)
+        }
+        try await expectRefused()
+
+        _ = Self.engineOf(a) { $0.holdCommit = false }
+        _ = Self.engineOf(a) { $0.linkChanged() }
+        try await Self.finish(started.id, from: a)
+        // A client that hasn't dropped the thread yet sends to the tombstone.
+        try await expectRefused()
+    }
+
+    // MARK: This Mac updates in place
+
+    /// A take-over carries the running turn, so the move waiting for it goes on; a restart still ends it.
+    @Test func aMoveThatWaitsForTheTurnSurvivesATakeOverAndNotARestart() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        try a.report(agent.id, .working)
+        try await FleetDispatchTests.wait("the thread to be working") { Self.copy(of: agent.id, on: a)?.status == .working }
+        let started = try await Self.move(agent.id, from: a, to: "Mac mini", when: .whenDone)
+        #expect(Self.engineOf(a) { $0.holdsHandoff } == false, "a move that only waits doesn't hold an update")
+
+        _ = Self.engineOf(a) { (engine: FleetDispatch) -> Void in engine.tookOver = true; engine.load() }
+        #expect(Self.engineOf(a) { $0.record(started.id)?.state == .waitingTurn } == true)
+        try a.report(agent.id, .done)
+        try await Self.finish(started.id, from: a)
+
+        let (second, _) = try await Self.thread(on: a, branch: "perf/fixtures", name: "Cache the fixtures")
+        try a.report(second.id, .working)
+        try await FleetDispatchTests.wait("the second thread to be working") { Self.copy(of: second.id, on: a)?.status == .working }
+        let dropped = try await Self.move(second.id, from: a, to: "Mac mini", when: .whenDone)
+        _ = Self.engineOf(a) { (engine: FleetDispatch) -> Void in engine.tookOver = false; engine.load() }
+        #expect(Self.engineOf(a) { $0.record(dropped.id)?.state == .failed } == true)
+    }
+
+    /// Past the turn, the move has stopped it: an update waits until the move ends.
+    @Test func anUpdateWaitsForAMoveUnderWay() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        _ = Self.engineOf(a) { $0.holdCommit = true }
+        let started = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await FleetDispatchTests.wait("the update to wait for the move") {
+            await a.server.enqueueValue { @Sendable in a.server.handoffBlocker == "moving a thread" }
+        }
+        _ = Self.engineOf(a) { $0.cancelMove(started.id) }
+        #expect(Self.engineOf(a) { $0.holdsHandoff } == false)
+    }
+
+    /// A restart that cuts a move short leaves a dispatched thread owing the result it still owed.
+    @Test func aRestartThatCutsAMoveShortLeavesADispatchedThreadOwingItsResult() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let agent = AgentID(), moveID = UUID(), workID = UUID()
+        let owes = Self.engineOf(a) { engine -> Bool in
+            var work = FleetDispatchRecord(id: workID, parentHostID: UUID(), parentHostName: "Mac Studio", state: .running,
+                                           title: "Fix it", task: "Fix it.", repoKey: "", createdAt: engine.now)
+            work.remoteAgentID = agent
+            engine.inbound[workID] = FleetDispatch.Inbound(record: work, expectsResult: false)
+            engine.outbound[moveID] = FleetDispatchRecord(
+                id: moveID, kind: .move, parentHostID: engine.hostID, parentHostName: "MacBook Pro", state: .preparing, title: "Fix it", task: "",
+                repoKey: "", move: FleetMoveInfo(agentID: agent, stage: .stopping, sessionID: agent.rawValue), createdAt: engine.now)
+            engine.settleMovesAfterRestart()
+            let owes = engine.inbound[workID]?.expectsResult == true
+            engine.inbound[workID] = nil
+            engine.outbound[moveID] = nil
+            engine.save()
+            return owes
+        }
+        #expect(owes == true)
     }
 
     // MARK: The other Mac has no checkout
@@ -328,6 +520,21 @@ struct FleetMoveTests {
         try await FleetDispatchTests.wait("the other Mac to drop the move") { b.taken().first { $0.id == started.id }?.state != .preparing }
         #expect(Self.copy(of: agent.id, on: b) == nil)
         #expect(try git(["branch", "--list", Self.branch], in: b.folder).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    @Test func aMoveOfASentThreadThatLosesItsLinkStillOwesItsSenderTheResult() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try parent.info(try await parent.dispatch("Fix it.", key: "owed", host: "Mac mini"))
+        let thread = try await b.runningThread()
+        try FleetSnapshotTransferTests.write("notes\n", to: "NOTES.md", in: URL(fileURLWithPath: try #require(thread.worktreePath)))
+        _ = Self.engineOf(b) { engine in engine.wire = { _ in throw RemoteHostClientError.disconnected } }
+        let started = try await Self.move(thread.id, from: b, to: "MacBook Pro")
+        try await FleetDispatchTests.wait("the move to end") { b.sent().first { $0.id == started.id }?.state == .failed }
+        #expect(b.server.queue.sync { b.server.fleet?.dispatch.inbound.values.first?.expectsResult } == true)
+        #expect(Self.copy(of: thread.id, on: b)?.movedTo == nil)
     }
 
     @Test func neitherHostResurrectsTheCopyThatMovedAfterARestart() async throws {
@@ -482,6 +689,17 @@ struct FleetMoveTests {
         #expect(Self.copy(of: agent.id, on: a)?.movedTo == nil && Self.moves(a).isEmpty)
     }
 
+    /// A thread on a harness with its own files never leaves its Mac, and the move says so before it stops anything.
+    @Test(arguments: [(AgentEngine.muse, "Muse Code"), (.claude, "Claude Code"), (.codex, "Codex"), (.antigravity, "Antigravity")])
+    func aThreadBoundToItsMacIsRefusedBeforeItIsStopped(engine: AgentEngine, name: String) throws {
+        let spaceID = SpaceID()
+        let pane = LeafPane(cwd: "/tmp/acme-web")
+        var agent = Agent(id: AgentID(), name: "Bound thread", spaceID: spaceID, tabID: TabID(), paneID: pane.id, status: .working)
+        agent.engine = engine
+        #expect(FleetDispatch.moveProblem(for: agent, in: ShepherdState(), unattended: [])
+                == "Switch this \(name) thread to Pi before moving it to another Mac.")
+    }
+
     @Test func aMoveIdIsOneMoveWhicheverWayItIsRepeated() async throws {
         let (a, b, _) = try await Self.pair()
         defer { a.stop(); b.stop() }
@@ -495,6 +713,58 @@ struct FleetMoveTests {
         #expect(settled.id == id && settled.state == .done)
         #expect(Self.moves(a).count == 1 && b.taken().count == 1)
         #expect(b.server.state.agents.filter { $0.id == agent.id }.count == 1)
+    }
+
+    // MARK: Cancelled
+
+    @Test func aCancelThatCouldNotGoAtOnceIsSentAgainUntilTheOtherMacDropsTheMove() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let gate = FleetTestGate()
+        await gate.close()
+        _ = Self.engineOf(a) { engine in engine.wire = { chunk in await gate.pass(); return chunk } }
+        let started = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await FleetDispatchTests.wait("the conversation to be on its way") { await gate.waiting > 0 }
+        // The create still holds the move, as far as the cancel can tell.
+        _ = Self.engineOf(a) { engine in
+            engine.sending.insert(started.id)
+            engine.cancelMove(started.id)
+        }
+        #expect(b.taken().first?.state == .preparing)
+        _ = Self.engineOf(a) { engine in
+            engine.sending.remove(started.id)
+            engine.evaluate()
+        }
+        try await FleetDispatchTests.wait("the other Mac to drop the move") {
+            b.taken().first?.state == .cancelled && Self.engineOf(a) { $0.record(started.id)?.move?.cancelPending == false } == true
+        }
+        #expect(try git(["branch", "--list", Self.branch], in: b.folder).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        await gate.open()
+    }
+
+    @Test func aMoveThatOwesTheOtherMacNothingIsSettledAtOnce() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        try a.report(agent.id, .working)
+        try await FleetDispatchTests.wait("the thread to be working") { Self.copy(of: agent.id, on: a)?.status == .working }
+        let started = try await Self.move(agent.id, from: a, to: "Mac mini", when: .whenDone)
+        b.stop()
+        _ = Self.engineOf(a) { $0.cancelMove(started.id) }
+        #expect(Self.engineOf(a) { $0.record(started.id)?.move?.cancelPending } == false, "it only waited for the turn")
+
+        // One that failed towards a Mac that has since left the fleet has nobody to tell.
+        let owed = Self.engineOf(a) { engine -> Bool? in
+            let id = UUID()
+            engine.outbound[id] = FleetDispatchRecord(
+                id: id, kind: .move, parentHostID: engine.hostID, parentHostName: "MacBook Pro", targetHostID: UUID(), state: .failed,
+                title: "Fix it", task: "", repoKey: "",
+                move: FleetMoveInfo(agentID: AgentID(), stage: .worktree, sessionID: "s", cancelPending: true), createdAt: engine.now)
+            engine.sendMoveCancel(id)
+            return engine.outbound[id]?.move?.cancelPending
+        }
+        #expect(owed == .some(.some(false)))
     }
 
     // MARK: From a phone

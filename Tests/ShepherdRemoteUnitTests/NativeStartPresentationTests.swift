@@ -45,6 +45,15 @@ struct NativeStartPresentationTests {
         #expect(problem.advice() == "Retry to start it again.")
     }
 
+    @Test func aClaudeLaunchFailureNamesItsOwnHarnessOnThePairedClient() throws {
+        let failure = NativeStartProblem(kind: .exited, exitCode: 64)
+        let banner = try #require(NativeStartBanner(problem: failure, restart: nil, offered: true, live: true,
+                                                   host: "Studio", engine: .claude))
+        #expect(banner.title == "Claude Code exited while starting (code 64).")
+        #expect(banner.actions == [.retry])
+        #expect(failure.title(for: nil) == "The agent exited while starting (code 64).")
+    }
+
     @Test func everyKindHasATitleAndAdvice() {
         for kind in NativeStartProblem.Kind.allCases {
             let problem = NativeStartProblem(kind: kind)
@@ -79,6 +88,7 @@ struct NativeStartPresentationTests {
         let banner = NativeStartBanner(problem: problem, restart: nil, offered: true, live: true, host: "horizon")
         #expect(banner?.title == "pi has no model muse/muse-ember-1.1.")
         #expect(banner?.message.hasPrefix("horizon has no muse models") == true)
+        #expect(banner?.message.contains("Sign in to it on horizon (Settings ▸ Pi), then Retry. ") == true)
         // No model at all is still a sign-in.
         let none = NativeStartProblem(kind: .notSignedIn, lines: ["No models available."])
         #expect(none.missingModel == nil && none.title == "pi can't reach a model.")
@@ -156,10 +166,10 @@ struct NativeStartPresentationTests {
         #expect(shown.message.hasPrefix("Retry on orbit"))
     }
 
-    @Test func notSignedInOffersNoRetryWhereTheMacShowsItsSignInCardInstead() throws {
+    @Test func notSignedInOffersRetryOnAPhoneWhichCanSignTheHostIn() throws {
         let shown = try #require(banner(NativeStartProblem(kind: .notSignedIn)))
-        #expect(shown.actions.isEmpty)
-        #expect(shown.message == "Sign in to a provider for Shepherd's pi (Settings ▸ Pi), then Retry on orbit.")
+        #expect(shown.actions == [.retry])
+        #expect(shown.message == "Sign in to a provider for Shepherd's pi (Settings ▸ Pi), then Retry.")
     }
 
     @Test func aMissingFolderHasOnlyGuidance() throws {

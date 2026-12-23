@@ -38,7 +38,7 @@ struct ProjectSettingsScreen: View {
                 memory(project, editable: editable)
                 automations(project, host: host, editable: editable)
                 SettingsSection("Delete") {
-                    SettingsCard {
+                    SHListCard {
                         // Only where the owner serves it (`logicalProjectArchive.v1`). Archive pauses the project and takes it out of
                         // the list; Unarchive resumes it.
                         if projects.canArchive(ref) {
@@ -52,7 +52,7 @@ struct ProjectSettingsScreen: View {
                                 .disabled(!editable || deleting)
                             }
                         }
-                        SettingsControlRow("Delete project", note: "Removes its conversation, memory and automations. Threads and branches stay.") {
+                        SettingsControlRow("Delete project", note: "Removes its conversation, memory and loops. Threads and branches stay.") {
                             Button("Delete…", role: .destructive) { confirmingDelete = true }
                                 .buttonStyle(.settingsLink(.failed))
                                 .disabled(!editable || deleting)
@@ -80,7 +80,7 @@ struct ProjectSettingsScreen: View {
             Button("Delete project", role: .destructive) { delete() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes \(project?.name ?? "the project")’s conversation, memory and automations from \(host?.name ?? "its host"). "
+            Text("Removes \(project?.name ?? "the project")’s conversation, memory and loops from \(host?.name ?? "its host"). "
                  + "Threads stay in their spaces; branches and pull requests are untouched. "
                  + "The project’s files stay on that host: Shepherd does not delete them.")
         }
@@ -92,7 +92,7 @@ struct ProjectSettingsScreen: View {
         let settings = project.settings
         let textChanged = name != project.name || goal != project.goal
         SettingsSection("Project") {
-            SettingsCard {
+            SHListCard {
                 SettingsControlRow("Name") {
                     TextField("Name", text: $name)
                         .textFieldStyle(SHTextFieldStyle())
@@ -116,7 +116,7 @@ struct ProjectSettingsScreen: View {
                 Button("Save name and goal") {
                     Task { _ = await model.edit(ref, name: name.trimmingCharacters(in: .whitespacesAndNewlines), goal: goal) }
                 }
-                .buttonStyle(.settingsPill(.dark))
+                .buttonStyle(.shTouchPill(.primary))
                 .disabled(!editable || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -130,6 +130,9 @@ struct ProjectSettingsScreen: View {
             guard choice != current else { return }
             Task { _ = await model.saveSettings(ref) { change(&$0, choice) } }
         }), resetTitle: "Default", listing: models ?? ModelListing(models: [], defaultModel: nil))
+        .environment(\.retryModelListing, {
+            if let again = await ModelCatalog.retry(on: projects.host(ref)) { models = again }
+        })
         .disabled(!editable || models == nil)
     }
 
@@ -142,7 +145,7 @@ struct ProjectSettingsScreen: View {
         let addable = owned.filter { space in !linked.contains { $0.destination == .local && $0.spaceID == space.id } }
         let offers = project.spaceProposals.filter { $0.phase == .pending }
         SettingsSection("Spaces") {
-            SettingsCard {
+            SHListCard {
                 if linked.isEmpty {
                     SettingsControlRow("No spaces yet") { EmptyView() }
                 }
@@ -178,7 +181,7 @@ struct ProjectSettingsScreen: View {
             ForEach(offers) { ProjectSpaceOffer(ref: ref, proposal: $0) }
         }
         SettingsSection("Where work happens") {
-            SettingsCard {
+            SHListCard {
                 SettingsSwitchRow("The project can add spaces", note: "Linked folders appear in the conversation. When off, the project can only suggest spaces.",
                                   isOn: project.settings.canRequestSpaceLinks) { value in
                     Task { _ = await model.saveSettings(ref) { $0.canRequestSpaceLinks = value } }
@@ -244,15 +247,15 @@ struct ProjectSettingsScreen: View {
                         let text = instructions
                         Task { _ = await model.saveSettings(ref) { $0.instructions = text } }
                     }
-                    .buttonStyle(.settingsPill(.dark))
+                    .buttonStyle(.shTouchPill(.primary))
                     .disabled(!editable || instructions.count > limit)
                     Button("Revert") { instructions = project.settings.instructions }
-                        .buttonStyle(.settingsPill)
+                        .buttonStyle(.shTouchPill)
                 }
             }
         }
         SettingsSection("Brief for new threads") {
-            SettingsCard {
+            SHListCard {
                 if project.brief.isEmpty {
                     SettingsControlRow("Nothing pinned", note: "Every new thread receives pinned notes and files with its task.") { EmptyView() }
                 }
@@ -267,7 +270,7 @@ struct ProjectSettingsScreen: View {
             }
         }
         SettingsSection("What the project remembers") {
-            SettingsCard {
+            SHListCard {
                 if project.memory.isEmpty {
                     SettingsControlRow("Nothing yet") { EmptyView() }
                 }
@@ -288,10 +291,10 @@ struct ProjectSettingsScreen: View {
     @ViewBuilder private func automations(_ project: Project, host: MobileHost?, editable: Bool) -> some View {
         let rows = (host?.state.automations ?? []).filter { $0.projectID == project.id }
         let manageable = host?.supports(RemoteProtocol.logicalProjectAutomationsCapability) == true
-        SettingsSection("Automations") {
-            SettingsCard {
+        SettingsSection("Loops") {
+            SHListCard {
                 if rows.isEmpty {
-                    SettingsControlRow("No automations yet") { EmptyView() }
+                    SettingsControlRow("No loops yet") { EmptyView() }
                 }
                 ForEach(rows) { automation in
                     SettingsSwitchRow(automation.name, note: automation.prompt.split(whereSeparator: \.isNewline).first.map(String.init),

@@ -1,0 +1,400 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdTestSupport
+@testable import ShepherdSessions
+
+/// Names this test bundle, whose folder holds the built adapter.
+private final class BundleMarker {}
+
+/// A scratch host with Codex switched on: the real adapter (`shepherd-codex-adapter`) driving `stub-codex.py`,
+/// installed as Shepherd's own copy is.
+private struct CodexHost {
+    var host: ScratchServer
+    let codex: StubCodex
+    let project: URL
+    let harness: CodexHarness
+    let space: Space
+
+    var server: SessionServer { host.server }
+
+    static func launch() async throws -> CodexHost {
+        let host = try ScratchServer.fresh()
+        let codex = try StubCodex.install(in: try makeScratchDirectory("codex-e2e"))
+        let project = host.dir.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        // The stub pi a thread moves to reports the session it was launched on.
+        try Data(#"{"sessionIdFromArgs": true}"#.utf8).write(to: project.appendingPathComponent("stub-pi-startup.json"))
+        let discovery = CodexDiscovery(runtimes: HarnessRuntimeStore(root: codex.runtimes),
+                                       loginPath: { ProcessInfo.processInfo.environment["PATH"] }, verify: { _ in }, timeout: 20)
+        let status = discovery.refresh()
+        guard case .ready = status else { throw CocoaError(.executableNotLoadable) }
+        let adapter = Bundle(for: BundleMarker.self).bundleURL.deletingLastPathComponent()
+            .appendingPathComponent("shepherd-codex-adapter")
+        let harness = CodexHarness(home: codex.home, discovery: discovery, executable: adapter)
+        let space = Space(name: "cedar", path: project.path)
+        let result = CodexHost(host: host, codex: codex, project: project, harness: harness, space: space)
+        result.switchOn()
+        try await host.server.addSpace(space)
+        return result
+    }
+
+    private func switchOn() { Self.switchOn(server, harness) }
+
+    private static func switchOn(_ server: SessionServer, _ harness: CodexHarness) {
+        server.harnesses[.codex] = harness
+        server.setHarnesses(["codex": true])
+    }
+
+    mutating func restart() throws {
+        host.stop(keepFiles: true)
+        host = try ScratchServer(dir: host.dir)
+        switchOn()
+    }
+
+    /// The next build, once it took over from this one (`HostHandoffTests.handOver`).
+    func handOver() async throws -> CodexHost {
+        var next = self
+        let harness = harness
+        next.host = try await HostHandoffTests.handOver(host, configure: { CodexHost.switchOn($0, harness) })
+        return next
+    }
+
+    func config() -> NewAgentConfig {
+        var config = NewAgentConfig(spaceID: space.id, workingDirectory: project.path,
+                                    model: "codex:openai/gpt-fixture", thinking: .medium)
+        config.nameIsFinal = true
+        return config
+    }
+
+    func start(_ config: sending NewAgentConfig, settings: AgentLaunchSettings = AgentLaunchSettings()) async throws -> CodexThread {
+        let id = try await server.startNewAgent(config, launch: settings, defaultServiceTier: .standard)
+        return try thread(id)
+    }
+
+    /// The session in the thread's own pane.
+    func session(of id: AgentID) -> SessionID? {
+        let state = server.state
+        guard let agent = state.agents.first(where: { $0.id == id }), let pane = agent.paneID else { return nil }
+        return state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: pane)?.sessionID
+    }
+
+    func thread(_ id: AgentID) throws -> CodexThread {
+        let agent = try #require(server.state.agents.first { $0.id == id })
+        let session = try #require(self.session(of: id))
+        return CodexThread(pi: PiAgent(host: host, agent: agent, sessionID: session,
+                                       log: host.dir.appendingPathComponent("unused.log")))
+    }
+
+    /// The parameters of every thread Codex was asked to open, oldest first.
+    var opens: [[String: Any]] {
+        codex.received.filter { ["thread/start", "thread/resume"].contains($0["method"] as? String ?? "") }
+            .compactMap { $0["params"] as? [String: Any] }
+    }
+
+    /// The text of every part of every request for `method`.
+    func texts(_ method: String) -> [String] {
+        codex.requests(method).flatMap { params -> [[String: Any]] in
+            if let input = params["input"] as? [[String: Any]] { return input }
+            return (params["items"] as? [[String: Any]] ?? []).flatMap { $0["content"] as? [[String: Any]] ?? [] }
+        }.compactMap { $0["text"] as? String }
+    }
+
+    /// Ends the server and waits for every `codex` it started to be gone.
+    func finish() async throws {
+        host.stop(keepFiles: true)
+        let codex = codex
+        try await eventually("every codex process to end", timeout: .seconds(30)) {
+            codex.processIDs.allSatisfy { kill($0, 0) != 0 }
+        }
+    }
+
+    func stop() { host.stop() }
+}
+
+private struct CodexThread {
+    let pi: PiAgent
+    var agent: Agent { pi.agent }
+
+    func snapshot(_ what: String, where condition: (NativeThreadSnapshot) -> Bool) async throws -> NativeThreadSnapshot {
+        try await pi.snapshot(what, timeout: .seconds(30), where: condition)
+    }
+
+    func ready() async throws -> NativeThreadSnapshot {
+        try await snapshot("the thread to open") { !$0.piSessionID.isEmpty && $0.model != nil }
+    }
+
+    func settled(_ what: String, where condition: (NativeThreadSnapshot) -> Bool) async throws -> NativeThreadSnapshot {
+        try await snapshot(what) { !$0.running && $0.provisional.isEmpty && condition($0) }
+    }
+
+    /// Sends `text` and waits for the turn that answers it with `reply`.
+    @discardableResult
+    func turn(_ text: String, reply: String, from: NativeThreadSnapshot) async throws -> NativeThreadSnapshot {
+        let result = try await pi.send(text, from: from)
+        #expect(result.failureCode == nil, "\(result)")
+        return try await settled("the reply to \(text)") { $0.messages.last?.blocks.last?.text == reply }
+    }
+}
+
+private func expectAccess(_ opens: [[String: Any]], sandbox: String, approval: String,
+                          sourceLocation: SourceLocation = #_sourceLocation) {
+    #expect(!opens.isEmpty, sourceLocation: sourceLocation)
+    for params in opens {
+        #expect(params["sandbox"] as? String == sandbox, sourceLocation: sourceLocation)
+        #expect(params["approvalPolicy"] as? String == approval, sourceLocation: sourceLocation)
+        let agents = (params["config"] as? [String: Any])?["agents"] as? [String: Any]
+        #expect(agents?["enabled"] as? Bool == false, sourceLocation: sourceLocation)
+    }
+}
+
+private func userCount(_ snapshot: NativeThreadSnapshot, _ text: String) -> Int {
+    snapshot.messages.filter { $0.role == "user" && $0.blocks.first?.text == text }.count
+}
+
+@Suite("A Codex thread from start to finish", .integrationTimeLimit)
+struct CodexEndToEndTests {
+    @Test func aThreadWorksSteersStopsAndResumesAfterARestart() async throws {
+        var h = try await CodexHost.launch()
+        defer { h.stop() }
+        var thread = try await h.start(h.config())
+        var s = try await thread.turn("Hello", reply: "Reply to Hello", from: try await thread.ready())
+        #expect(thread.agent.engine == .codex)
+
+        s = try await thread.turn(#"call notify {"title":"Hi"}"#, reply: "Called notify", from: s)
+        #expect(s.messages.contains { $0.blocks.contains { $0.text.contains("notified: Hi") } })
+
+        _ = try await thread.pi.send("ask me", from: s)
+        let asking = try await thread.snapshot("the question") { !$0.dialogs.isEmpty }
+        let dialog = try #require(asking.dialogs.first)
+        #expect(dialog.title == "Which color?")
+        #expect(dialog.options == ["Red", "Blue"])
+        let answered = try await thread.pi.request(.answer(expectedSessionID: asking.piSessionID, generation: asking.generation,
+                                                           operationID: UUID(), dialogID: dialog.id, answer: .select(value: "Blue")))
+        #expect(answered.failureCode == nil, "\(answered)")
+        s = try await thread.settled("the answer") { $0.messages.last?.blocks.last?.text == "answered: Blue" }
+
+        _ = try await thread.pi.send("hang on", from: s)
+        let streaming = try await thread.snapshot("the first words") { s in
+            s.running && s.provisional.contains { $0.blocks.contains { $0.text.hasPrefix("Reply to") } }
+        }
+        let steered = try await thread.pi.send("go left", delivery: .steer, from: streaming)
+        #expect(steered.failureCode == nil, "\(steered)")
+        let codex = h.codex
+        try await eventually("the steer to reach Codex") { !codex.requests("turn/steer").isEmpty }
+        let running = try await thread.snapshot("the running turn") { $0.running }
+        let stopped = try await thread.pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation,
+                                                         operationID: UUID()))
+        #expect(stopped.failureCode == nil, "\(stopped)")
+        _ = try await thread.settled("the stop") { _ in true }
+        #expect(codex.requests("turn/interrupt").count == 1)
+        expectAccess(h.opens, sandbox: "danger-full-access", approval: "never")
+
+        let agent = thread.agent.id, opened = h.opens.count
+        try h.restart()
+        let restored = try #require(h.server.state.agents.first { $0.id == agent })
+        _ = try await h.server.respawnAgent(AgentSpawn(agent: restored, cwd: h.project.path, settings: AgentLaunchSettings()))
+        thread = try h.thread(agent)
+        s = try await thread.snapshot("the history back") { !$0.piSessionID.isEmpty && userCount($0, "Hello") == 1 }
+        s = try await thread.turn("still there?", reply: "Reply to still there?", from: s)
+        #expect(userCount(s, "Hello") == 1)
+        let resumes = Array(h.opens.dropFirst(opened))
+        #expect(codex.requests("thread/resume").count == 1)
+        expectAccess(resumes, sandbox: "danger-full-access", approval: "never")
+
+        for text in ["Hello", #"call notify {"title":"Hi"}"#, "ask me", "hang on", "go left", "still there?"] {
+            #expect((h.texts("turn/start") + h.texts("turn/steer")).filter { $0 == text }.count == 1, "\(text)")
+        }
+        #expect(codex.refused == nil)
+        #expect(!FileManager.default.fileExists(atPath: codex.home.appendingPathComponent("config.toml").path))
+        try await h.finish()
+    }
+
+    /// Codex took the steer and never read it: Stop puts it back in the thread's queue, whole and once.
+    @Test func aSteerStopLeavesUnreadGoesBackToTheQueue() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        let thread = try await h.start(h.config())
+        _ = try await thread.pi.send("hang on", from: try await thread.ready())
+        let streaming = try await thread.snapshot("the first words") { s in
+            s.running && s.provisional.contains { $0.blocks.contains { $0.text.hasPrefix("Reply to") } }
+        }
+        let steer = UUID()
+        let image = NativeImage(mimeType: "image/png", data: Data([1, 2, 3]), name: "kept.png")
+        let steered = try await thread.pi.send("unread nudge", delivery: .steer, images: [image], operationID: steer, from: streaming)
+        #expect(steered.failureCode == nil, "\(steered)")
+        let codex = h.codex
+        try await eventually("the steer to reach Codex") { !codex.requests("turn/steer").isEmpty }
+        let running = try await thread.snapshot("the steer still waiting") { $0.running && $0.queue?.items.first?.state == .steering }
+        let stopped = try await thread.pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation,
+                                                         operationID: UUID()))
+        #expect(stopped.failureCode == nil, "\(stopped)")
+        let back = try await thread.settled("the steer back in the queue") {
+            $0.queue?.paused == true && $0.queue?.items.first?.state == .queued
+        }
+        #expect(back.queue?.items.map { $0.id } == [steer])
+        #expect(back.queue?.items.first?.images.count == 1)
+        #expect(userCount(back, "unread nudge") == 0)
+
+        #expect(try await thread.pi.queue(.sendNow(ids: [steer]), from: back).failureCode == nil)
+        let done = try await thread.settled("the reply") { $0.messages.last?.blocks.last?.text == "Reply to unread nudge" }
+        #expect(userCount(done, "unread nudge") == 1)
+        #expect(done.queue?.items.isEmpty == true)
+        try await h.finish()
+    }
+
+    @Test func aThreadSwitchesHarnessAndBackAndForksWithEachHandOverOnce() async throws {
+        try StubPi.installAsEngine()
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        var config = h.config()
+        config.initialName = "Cedar"
+        let thread = try await h.start(config)
+        var s = try await thread.turn("Hello", reply: "Reply to Hello", from: try await thread.ready())
+        let server = h.server, agentID = thread.agent.id
+
+        let away = try await thread.pi.request(.setModel(expectedSessionID: s.piSessionID, generation: s.generation,
+                                                         operationID: UUID(), model: "pi:stub/model-a"))
+        #expect(away.failureCode == nil, "\(away)")
+        try await eventually("the thread to move to Pi", timeout: .seconds(60)) {
+            guard server.state.agents.first(where: { $0.id == agentID })?.engine == nil else { return false }
+            return try await server.enqueue { server.harnessSwitches[agentID] == nil }
+        }
+        // What was said on Pi, which the stub writes to no session file of its own.
+        let file = try #require(PiSessionFile.file(sessionID: thread.agent.effectivePiSessionID, cwd: h.project.path,
+                                                   sessionsRoot: server.pi.sessionsRoot))
+        let last = try #require(try String(contentsOf: file, encoding: .utf8).split(separator: "\n").last)
+        let parent = try #require((try JSONSerialization.jsonObject(with: Data(last.utf8)) as? [String: Any])?["id"] as? String)
+        let now = Date()
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let entry: [String: Any] = [
+            "type": "message", "id": "pi-note", "parentId": parent, "timestamp": formatter.string(from: now),
+            "message": ["role": "user", "content": "said on Pi", "timestamp": Int(now.timeIntervalSince1970 * 1000)] as [String: Any],
+        ]
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: JSONSerialization.data(withJSONObject: entry) + Data("\n".utf8))
+        try handle.close()
+
+        let onPi = try await thread.snapshot("the thread on Pi") { !$0.piSessionID.isEmpty && !$0.running }
+        let opened = h.opens.count
+        let back = try await thread.pi.request(.setModel(expectedSessionID: onPi.piSessionID, generation: onPi.generation,
+                                                         operationID: UUID(), model: "codex:openai/gpt-fixture"))
+        #expect(back.failureCode == nil, "\(back)")
+        try await eventually("the thread to move back", timeout: .seconds(60)) {
+            guard server.state.agents.first(where: { $0.id == agentID })?.engine == .codex else { return false }
+            return try await server.enqueue { server.harnessSwitches[agentID] == nil }
+        }
+        let returned = try h.thread(agentID)
+        s = try await returned.ready()
+        s = try await returned.turn("welcome back", reply: "Reply to welcome back", from: s)
+        expectAccess(Array(h.opens.dropFirst(opened)), sandbox: "danger-full-access", approval: "never")
+        #expect(h.texts("thread/inject_items").filter { $0.contains("said on Pi") }.count == 1)
+        #expect(!h.texts("thread/inject_items").contains { $0.contains("Hello") }, "Codex's own thread already has it")
+        #expect(userCount(s, "Hello") == 1)
+
+        let sessionID = try #require(try await server.forkConversation(of: returned.agent, cwd: h.project.path))
+        var forkConfig = h.config()
+        forkConfig.piSessionID = sessionID
+        let beforeFork = h.opens.count, injected = h.texts("thread/inject_items").count
+        let fork = try await h.start(forkConfig)
+        let forked = try await fork.snapshot("the fork's history") { userCount($0, "Hello") == 1 && !$0.running }
+        _ = try await fork.turn("a fork", reply: "Reply to a fork", from: forked)
+        expectAccess(Array(h.opens.dropFirst(beforeFork)), sandbox: "danger-full-access", approval: "never")
+        let handOver = h.texts("thread/inject_items").dropFirst(injected)
+        #expect(handOver.filter { $0.contains("Hello") }.count >= 1)
+        #expect(handOver.filter { $0.contains("said on Pi") }.count == 1)
+
+        for text in ["Hello", "welcome back", "a fork"] {
+            #expect(h.texts("turn/start").filter { $0 == text }.count == 1, "\(text)")
+        }
+        #expect(h.codex.refused == nil)
+        try await h.finish()
+    }
+
+    /// An update moves an idle thread to the new build's engine, which stops the old one and every command under it.
+    @Test func anUpdateLeavesACommandRunningInTheBackgroundAlone() async throws {
+        // In a process of its own, as each hand-over is: the server handed over from is frozen for good.
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                let old = try await CodexHost.launch()
+                let codex = old.codex
+                let serving = try await old.start(old.config()), idle = try await old.start(old.config())
+                _ = try await serving.pi.send("serve in the background", from: try await serving.ready())
+                // The command's own row may come after the reply.
+                _ = try await serving.settled("the reply, with the command left running") {
+                    $0.messages.contains { $0.blocks.contains { $0.text == "Reply to serve in the background" } }
+                }
+                try await idle.turn("Hello", reply: "Reply to Hello", from: try await idle.ready())
+                let command = try #require(codex.commandIDs.first)
+                let servingID = serving.agent.id, idleID = idle.agent.id
+
+                let next = try await old.handOver()
+                defer { next.stop() }
+                let moved = Locked<[AgentID]>([])
+                let refresh = Task { @MainActor in
+                    await next.server.refreshAdoptedEngines(every: .milliseconds(20), idleFor: .zero) { agent in
+                        moved.withValue { $0.append(agent.id) }
+                        return AgentSpawn(agent: agent, cwd: next.project.path, settings: AgentLaunchSettings())
+                    }
+                }
+                defer { refresh.cancel() }
+
+                // The other thread moves and takes a turn, with the serving one looked at all the while.
+                try await eventually("the idle thread to move", timeout: .seconds(60)) {
+                    next.session(of: idleID).map { $0 != idle.pi.sessionID } ?? false
+                }
+                let after = try next.thread(idleID)
+                try await after.turn("again", reply: "Reply to again",
+                                     from: try await after.snapshot("the history back") { userCount($0, "Hello") == 1 })
+                #expect(codex.requests("thread/resume").count == 1)
+                #expect(moved.current == [idleID])
+                #expect(kill(command, 0) == 0)
+
+                codex.finishCommands()
+                try await eventually("the command to end by itself") { codex.finished(command) }
+                try await eventually("the serving thread to move once it has", timeout: .seconds(60)) {
+                    codex.requests("thread/resume").count == 2
+                }
+                #expect(moved.current == [idleID, servingID])
+                #expect(codex.refused == nil)
+                await refresh.value
+                try await next.finish()
+            }
+        }
+    }
+
+    @Test func restrictedThreadsSideChatsAndHelpersGetLess() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        var settings = AgentLaunchSettings()
+        settings.nativeSubagents = true
+        let thread = try await h.start(h.config(), settings: settings)
+        let s = try await thread.turn("Hello", reply: "Reply to Hello", from: try await thread.ready())
+        expectAccess(h.opens, sandbox: "danger-full-access", approval: "never")
+
+        var startedByAnother = h.config()
+        startedByAnother.startedBy = StartedBy(agentID: thread.agent.id, agentTitle: "Cedar", at: 0, depth: 1)
+        var opened = h.opens.count
+        let restricted = try await h.start(startedByAnother)
+        _ = try await restricted.turn("careful", reply: "Reply to careful", from: try await restricted.ready())
+        expectAccess(Array(h.opens.dropFirst(opened)), sandbox: "workspace-write", approval: "on-request")
+
+        var aside = h.config()
+        aside.sideChatOf = thread.agent.id
+        opened = h.opens.count
+        let sideChat = try await h.start(aside)
+        _ = try await sideChat.turn("by the way", reply: "Reply to by the way", from: try await sideChat.ready())
+        expectAccess(Array(h.opens.dropFirst(opened)), sandbox: "read-only", approval: "never")
+
+        opened = h.opens.count
+        _ = try await thread.pi.send(
+            #"call shepherd_child_start {"task":"report back","model":"codex:openai/gpt-fixture","delivery":"report"}"#, from: s)
+        try await eventually("the helper's thread", timeout: .seconds(60)) { h.opens.count > opened }
+        expectAccess(Array(h.opens.dropFirst(opened)), sandbox: "workspace-write", approval: "never")
+        #expect(h.codex.refused == nil)
+        try await h.finish()
+    }
+}

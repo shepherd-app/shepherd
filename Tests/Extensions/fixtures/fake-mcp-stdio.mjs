@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // A scripted MCP server on stdio for the extension tests: newline-delimited JSON-RPC,
 // tools/list in pages of two, and tools that echo, fail, wait, read the environment, and change
-// the tool list. FAKE_MCP_CRASH makes it die at start with a message on stderr; FAKE_MCP_PIDFILE
-// gets its pid; FAKE_MCP_LOG gets every message it received; FAKE_MCP_TOOLS=<n> adds n tools shaped
-// like a real server's catalog (fake-mcp-catalog.mjs); FAKE_MCP_CATALOG_FILE serves a catalog of its own.
+// the tool list. FAKE_MCP_PIDFILE gets its pid; FAKE_MCP_LOG gets every message it received;
+// FAKE_MCP_TOOLS=<n> adds n tools shaped like a real server's catalog (fake-mcp-catalog.mjs);
+// FAKE_MCP_CATALOG_FILE serves a catalog of its own.
 import * as fs from "node:fs";
 import { spawn } from "node:child_process";
 import * as catalog from "./fake-mcp-catalog.mjs";
@@ -19,10 +19,6 @@ if (process.env.FAKE_MCP_PIDFILE) fs.writeFileSync(process.env.FAKE_MCP_PIDFILE,
 if (process.env.FAKE_MCP_ENVFILE) fs.writeFileSync(process.env.FAKE_MCP_ENVFILE, JSON.stringify(process.env));
 // FAKE_MCP_ARGVFILE gets what it was started with: its arguments and working directory.
 if (process.env.FAKE_MCP_ARGVFILE) fs.writeFileSync(process.env.FAKE_MCP_ARGVFILE, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));
-if (process.env.FAKE_MCP_CRASH) {
-  process.stderr.write("fake-mcp: can't read its config\n");
-  process.exit(3);
-}
 // FAKE_MCP_CATALOG_FILE names a JSON array of tools ({name, description, inputSchema}) served instead of the built-in ones.
 const tools = process.env.FAKE_MCP_CATALOG_FILE
   ? JSON.parse(fs.readFileSync(process.env.FAKE_MCP_CATALOG_FILE, "utf8"))

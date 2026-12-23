@@ -2,6 +2,7 @@ import Foundation
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdViews
 import SwiftUI
 import Testing
 @testable import ShepherdApp
@@ -42,6 +43,19 @@ extension ThreadPreviewTests {
                                      ready: { fixture.store.ready && fixture.store.contextDetails != nil }) {
                 fixture.thread(contextDetailsOpen: true)
             }
+        }
+    }
+
+    /// A Codex thread's ring: the provider's own count, with no instructions to compact by.
+    @Test func codexContext() async throws {
+        let context = NativeThreadContext(tokens: 42_000, window: 200_000, supportsCompactInstructions: false, split: Self.contextSplit)
+        var snapshot = Self.withContext(ActivityThreads.idle, context)
+        snapshot.model = "codex:openai/gpt-6"
+        let fixture = ThreadFixture(snapshot)
+        defer { fixture.store.stop() }
+        try await Preview.render("thread-codex-context", size: CGSize(width: 1180, height: 900),
+                                 ready: { fixture.store.ready && fixture.store.contextDetails != nil }) {
+            fixture.thread(contextDetailsOpen: true)
         }
     }
 

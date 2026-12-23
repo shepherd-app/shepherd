@@ -41,7 +41,7 @@ private enum Outbox {
      }
     """
 
-    static var file: DiffFile { GitDiff.parse(diff)[0] }
+    static var file: DiffFile { DiffFile.parse(diff)[0] }
 
     static func rows(_ layout: ChangesLayout, revealed: IndexSet = []) -> [SHChangesRow] {
         ChangesRows.rows(file, layout: layout, revealed: revealed, truncated: false, colors: nil, words: nil, tints: (.green, .red))
@@ -145,27 +145,6 @@ struct ChangesRowsTests {
         let tinted = added.text.runs.filter { $0.backgroundColor != nil }.map { String(added.text[$0.range].characters) }
         #expect(!tinted.isEmpty && !tinted.contains(added.source), "some words, never the whole line: \(tinted)")
     }
-
-    /// Each unchanged line's number sits beside it; a hunk that only adds starts after the old
-    /// line its header names.
-    @Test func aHunkThatOnlyAddsStartsAfterItsHeadersOldLine() {
-        #expect(ChangesRows.oldStart("@@ -12,0 +13,5 @@ func x()") == 12)
-        let hunk = DiffHunk(header: "@@ -12,0 +13,2 @@", lines: [DiffLine(kind: .added, text: "a", oldLine: nil, newLine: 13, id: 1)])
-        #expect(ChangesRows.firstOldLine(hunk) == 13 && ChangesRows.lastOldLine(hunk) == 12)
-    }
-
-    /// A comment follows its line into a file fetched again (whole): the same side, number and
-    /// text; a comment whose line is gone keeps its text and cite.
-    @Test func commentsReanchorToTheirLineInAFileFetchedAgain() throws {
-        let file = Outbox.file
-        let line = try #require(file.hunks[2].lines.first { $0.kind == .added })
-        let comment = ReviewComment(fileID: file.id, lineID: 999, filePath: file.displayPath, lineNumber: 101, marker: "+",
-                                    content: line.text, text: "Wrap it")
-        let gone = ReviewComment(fileID: file.id, lineID: 998, filePath: file.displayPath, lineNumber: 5, marker: "+", content: "x", text: "Gone")
-        let moved = ChangesRows.reanchor([comment, gone], in: file)
-        #expect(moved[0].lineID == line.id && moved[0].text == "Wrap it")
-        #expect(moved[1] == gone)
-    }
 }
 
 @Suite("Changes pane copy")
@@ -210,11 +189,27 @@ struct ChangesTextTests {
         #expect(ChangesText.compareLead(session) == .turn(title: "The agent’s last turn", detail: ChangesText.turnDetail(turn)))
     }
 
-    @Test func copyingAPatchAsACommandWrapsItInAHereDocument() {
-        #expect(changesApplyCommand("diff --git a/x b/x\n") == "git apply --3way <<'SHEPHERD_PATCH'\ndiff --git a/x b/x\nSHEPHERD_PATCH\n")
-        #expect(changesApplyCommand("SHEPHERD_PATCH").hasPrefix("git apply --3way <<'SHEPHERD_PATCH_'"), "a marker the patch never holds")
-    }
+    /// Revert discards back to HEAD, so only a diff of the working tree against HEAD offers it.
+    @Test func onlyADiffOfTheWorkingTreeAgainstHEADOffersRevert() {
+        for (reference, offered) in [(nil, true), ("pr", false), ("main..HEAD", false), ("HEAD", false)] as [(String?, Bool)] {
+            let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: reference)
+            session.isPRMode = reference == "pr"
+            #expect(session.canRevertFiles == offered, "\(reference ?? "no reference")")
+        }
+        let loading = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, isLoading: true)
+        #expect(!loading.canRevertFiles, "the files up may still be a reference's")
+        let failed = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, loadError: "git failed")
+        #expect(!failed.canRevertFiles)
 
+        let engine = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil)
+        engine.engine = ChangesEngine.unused
+        #expect(engine.canRevertFiles)
+        engine.list = ChangesList(scope: .branch(base: nil), revision: ChangesRevision(old: "a", new: "b"),
+                                  comparison: ChangesComparison(head: "agent/x", base: "main"), files: [])
+        #expect(!engine.canRevertFiles, "the branch's files are still up")
+        engine.scope = .branch(base: nil)
+        #expect(!engine.canRevertFiles)
+    }
 
     /// The agent's reply to a sent review turns the pane to Last turn; any other settled turn
     /// reloads a scope it can change.

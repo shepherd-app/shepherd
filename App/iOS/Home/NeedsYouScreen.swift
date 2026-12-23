@@ -65,7 +65,7 @@ private struct NeedsYouCards: View {
             .frame(maxWidth: MobileLayout.homeMaxWidth)
             .frame(maxWidth: .infinity)
         }
-        .refreshable { await HomeFeed.of(hosts).refresh() }
+        .refreshable { await HomeFeed.of(hosts).refresh(rereadQuiet: true) }
     }
 }
 
@@ -133,7 +133,7 @@ private struct NeedsYouDetail: View {
                         Text(item.question).shText(.body).foregroundStyle(sh.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
-                        if let message = item.message { messageBox(message) }
+                        if let message = item.message { AttentionMessage(message) }
                         Text(item.dialogID == nil
                              ? "Open the thread to see what it is waiting for."
                              : "Answer this one in the thread.")
@@ -199,7 +199,7 @@ private struct NeedsYouDetail: View {
         let sh = Color.sh
         return SHQuestionCard(question: item.question) {
             VStack(alignment: .leading, spacing: SH.Space.xs) {
-                if let message = item.message { messageBox(message).padding(.horizontal, SHTouchQuestionMetrics.headInset) }
+                if let message = item.message { AttentionMessage(message).padding(.horizontal, SHTouchQuestionMetrics.headInset) }
                 VStack(spacing: SH.Space.xxs) {
                     ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                         SHQuestionRadioRow(SHQuestionDockOption(number: index + 1, title: option, detail: nil, recommended: false),
@@ -207,27 +207,18 @@ private struct NeedsYouDetail: View {
                     }
                 }
             }
-            .disabled(busy)
+            .disabled(busy || item.reconnecting)
             HStack(spacing: SHTouchQuestionMetrics.footerSpacing) {
                 Spacer(minLength: 0)
                 Button("Open thread") { open() }
                     .font(.sh(.ui)).foregroundStyle(sh.textSecondary).buttonStyle(.plain)
                 Button("Answer") { Task { await answer() } }
                     .buttonStyle(.sh(.primary, size: .m))
-                    .disabled(busy)
+                    .disabled(busy || item.reconnecting)
             }
             .padding(.horizontal, SHTouchQuestionMetrics.headInset)
             .padding(.top, SHTouchQuestionMetrics.footerTop - SH.Space.l)
         }
-    }
-
-    private func messageBox(_ message: String) -> some View {
-        Text(message).shText(.code).foregroundStyle(Color.sh.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-            .padding(SH.Space.l)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .shCard(radius: SHListMetrics.cardRadius, fill: Color.sh.bgSunken)
     }
 
     private func open() { navigator.open(projects.route(item)) }

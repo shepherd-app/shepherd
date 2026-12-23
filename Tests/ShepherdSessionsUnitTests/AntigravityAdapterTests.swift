@@ -1,0 +1,622 @@
+import Foundation
+import Testing
+@testable import ShepherdSessions
+
+/// Frames as the Agent Client Protocol v1 schema and Antigravity's ACP page describe them. No CLI, account or service.
+@Suite("Antigravity session protocol")
+struct AntigravityAdapterTests {
+    final class Fixture {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("antigravity-\(UUID())")
+        var host = [AntigravityFrame]()
+        var server = [AntigravityFrame]()
+        var clock = ContinuousClock.now
+        deinit { try? FileManager.default.removeItem(at: directory) }
+
+        var environment: [String: String] {
+            ["SHEPHERD_ANTIGRAVITY_HOME": directory.path, "SHEPHERD_ANTIGRAVITY_BINARY": "/fixture/agy",
+             "SHEPHERD_ANTIGRAVITY_SESSION": "thread", "SHEPHERD_ANTIGRAVITY_MODEL": "gemini",
+             "SHEPHERD_ANTIGRAVITY_THINKING": "high"]
+        }
+
+        static func options(model: String = "gemini", level: String = "high") -> [AntigravityFrame] {
+            [["id": "model", "type": "select", "currentValue": model,
+              "options": [["value": "gemini", "name": "Gemini"], ["value": "other", "name": "Other"]]],
+             ["id": "thought_level", "type": "select", "currentValue": level,
+              "options": [["value": "low", "name": "Low"], ["value": "high", "name": "High"], ["value": "extra", "name": "Extra"]]]]
+        }
+
+        func make(_ extra: [String: String] = [:]) throws -> AntigravityBridge {
+            let config = try AntigravityConfiguration(environment: environment.merging(extra) { $1 }, cwd: "/fixture")
+            return try AntigravityBridge(configuration: config, host: { [unowned self] in self.host.append($0) },
+                                         server: { [unowned self] in self.server.append($0) }, now: { [unowned self] in self.clock })
+        }
+
+        func open(full: Bool = false, mode: String? = nil, _ extra: [String: String] = [:]) throws -> AntigravityBridge {
+            var extra = extra
+            if full { extra["SHEPHERD_ANTIGRAVITY_FULL_ACCESS"] = "1" }
+            let bridge = try make(extra)
+            try bridge.initialize()
+            try reply(bridge, "initialize", ["protocolVersion": 1])
+            var result: AntigravityFrame = ["sessionId": "native", "configOptions": Self.options()]
+            if let mode { result["modes"] = ["currentModeId": mode] }
+            try reply(bridge, server.last?["method"] as? String ?? "", result)
+            return bridge
+        }
+
+        func requests(_ method: String) -> [AntigravityFrame] { server.filter { $0["method"] as? String == method } }
+
+        func params(_ method: String) throws -> AntigravityFrame {
+            try #require(requests(method).last?["params"] as? AntigravityFrame)
+        }
+
+        func reply(_ bridge: AntigravityBridge, _ method: String, _ result: AntigravityFrame, at index: Int? = nil) throws {
+            let all = requests(method)
+            let request = try #require(index.map { all[$0] } ?? all.last)
+            try bridge.receiveServer(["id": try #require(request["id"]), "result": result])
+        }
+
+        func fail(_ bridge: AntigravityBridge, _ method: String, code: Int) throws {
+            let id = try #require(requests(method).last?["id"])
+            try bridge.receiveServer(["id": id, "error": ["code": code, "message": "private words"] as AntigravityFrame])
+        }
+
+        func update(_ bridge: AntigravityBridge, _ update: AntigravityFrame) throws {
+            try bridge.receiveServer(["method": "session/update", "params": ["sessionId": "native", "update": update] as AntigravityFrame])
+        }
+
+        func say(_ bridge: AntigravityBridge, _ text: String, kind: String = "agent_message_chunk", id: String = "m") throws {
+            try update(bridge, ["sessionUpdate": kind, "messageId": id, "content": ["type": "text", "text": text]])
+        }
+
+        func prompt(_ bridge: AntigravityBridge, _ message: String, behavior: String = "followUp") throws {
+            try bridge.receiveHost(["type": "prompt", "id": message, "message": message, "streamingBehavior": behavior])
+        }
+
+        /// The text blocks of every prompt agy was sent.
+        var prompts: [[String]] {
+            requests("session/prompt").map { frame in
+                ((frame["params"] as? AntigravityFrame)?["prompt"] as? [AntigravityFrame] ?? []).compactMap { $0["text"] as? String }
+            }
+        }
+
+        func events(_ type: String) -> [AntigravityFrame] { host.filter { $0["type"] as? String == type } }
+
+        var messages: [AntigravityFrame] { events("message_end").compactMap { $0["message"] as? AntigravityFrame } }
+
+        func ask(_ bridge: AntigravityBridge, id: Int, options: [String] = ["allow_once", "allow_always", "reject_once"]) throws {
+            try bridge.receiveServer(["id": id, "method": "session/request_permission", "params": [
+                "sessionId": "native",
+                "toolCall": ["toolCallId": "t\(id)", "title": "Run", "kind": "execute", "rawInput": ["command": "make"]] as AntigravityFrame,
+                "options": options.map { ["optionId": "id-" + $0, "name": $0, "kind": $0] },
+            ] as AntigravityFrame])
+        }
+
+        /// What Shepherd answered agy's request `id` with.
+        func outcome(_ id: Int) -> [String: String]? {
+            server.last { $0["method"] == nil && $0["id"] as? Int == id }
+                .flatMap { ($0["result"] as? AntigravityFrame)?["outcome"] as? [String: String] }
+        }
+
+        var dialog: AntigravityFrame? { events("extension_ui_request").last }
+
+        func question(_ bridge: AntigravityBridge, id: Int, _ params: AntigravityFrame) throws {
+            try bridge.receiveServer(["id": id, "method": "elicitation/create",
+                                      "params": params.merging(["message": "Proceed?"]) { given, _ in given }])
+        }
+
+        /// How Shepherd answered agy's question `id`.
+        func action(_ id: Int) -> AntigravityFrame? {
+            server.last { $0["method"] == nil && $0["id"] as? Int == id }?["result"] as? AntigravityFrame
+        }
+
+        func answer(_ bridge: AntigravityBridge, _ dialog: String, _ value: String) throws {
+            try bridge.receiveHost(["type": "extension_ui_response", "id": dialog, "value": value])
+        }
+    }
+
+    @Test func onlyAFullAccessThreadIsLaunchedWithTheFlagOnStartAndOnResume() throws {
+        for full in [true, false] {
+            let fixture = Fixture()
+            let expected = full ? ["acp", "--dangerously-skip-permissions"] : ["acp"]
+            #expect(try fixture.open(full: full).configuration.arguments == expected)
+            #expect(fixture.requests("session/new").count == 1)
+            #expect(try fixture.open(full: full).configuration.arguments == expected)
+            #expect(try fixture.params("session/resume")["sessionId"] as? String == "native")
+            #expect(fixture.requests("authenticate").isEmpty)
+        }
+    }
+
+    @Test func instructionsGoOnceAndAPickedSkillPointsAtItsFile() throws {
+        let fixture = Fixture()
+        let skill = fixture.directory.appendingPathComponent("skills/release/SKILL.md")
+        try FileManager.default.createDirectory(at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("---\nname: release\ndescription: fixture\n---\nShip it.\n".utf8).write(to: skill)
+        let roots = String(decoding: try JSONEncoder().encode([skill.deletingLastPathComponent().deletingLastPathComponent().path]), as: UTF8.self)
+        let bridge = try fixture.open(["SHEPHERD_ANTIGRAVITY_SKILLS": roots])
+        try fixture.prompt(bridge, "/skill:release now")
+        let first = try #require(fixture.prompts.first)
+        #expect(first.first?.hasPrefix("[Shepherd instructions for this thread]\n") == true)
+        #expect(first.contains { $0.contains("picked the skill release") && $0.contains("release/SKILL.md") })
+        #expect(first.last == "now")
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        try fixture.prompt(bridge, "again")
+        #expect(fixture.prompts.last == ["again"])
+    }
+
+    @Test(arguments: ["plan", "accept-edits"]) func aSavedModeIsResetBeforeAnythingIsSent(mode: String) throws {
+        for full in [true, false] {
+            let fixture = Fixture()
+            let bridge = try fixture.open(full: full, mode: mode)
+            try fixture.prompt(bridge, "hello")
+            #expect(try fixture.params("session/set_mode")["modeId"] as? String == "default")
+            #expect(fixture.prompts.isEmpty)
+            try fixture.reply(bridge, "session/set_mode", [:])
+            #expect(fixture.prompts == [["hello"]])
+        }
+        let fixture = Fixture()
+        let bridge = try fixture.open(mode: mode)
+        #expect(throws: AntigravityFailure.self) { try fixture.fail(bridge, "session/set_mode", code: -32603) }
+    }
+
+    /// ACP lets the reply leave out both the mode and the options.
+    @Test(arguments: [true, false]) func aResumedSessionThatReportsNothingIsStillSetUp(full: Bool) throws {
+        let fixture = Fixture()
+        _ = try fixture.open(full: full)
+        fixture.server.removeAll()
+        func resume(_ result: Any) throws -> AntigravityBridge {
+            let bridge = try fixture.make(full ? ["SHEPHERD_ANTIGRAVITY_FULL_ACCESS": "1"] : [:])
+            try bridge.initialize()
+            try fixture.reply(bridge, "initialize", ["protocolVersion": 1])
+            try fixture.prompt(bridge, "hello")
+            try bridge.receiveServer(["id": try #require(fixture.requests("session/resume").last?["id"]), "result": result])
+            return bridge
+        }
+        for result in [AntigravityFrame(), NSNull(), ["modes": NSNull(), "configOptions": NSNull()]] as [Any] {
+            let bridge = try resume(result)
+            #expect(try fixture.params("session/set_mode")["modeId"] as? String == "default")
+            #expect(fixture.prompts.isEmpty)
+            let mode = try #require(fixture.requests("session/set_mode").last?["id"])
+            try bridge.receiveServer(["id": mode, "result": NSNull()])
+            #expect(try fixture.params("session/set_config_option")["value"] as? String == "gemini")
+            try fixture.reply(bridge, "session/set_config_option", [:])
+            #expect(fixture.prompts == [["hello"]])
+            fixture.server.removeAll()
+        }
+        let bridge = try resume(AntigravityFrame())
+        #expect(throws: AntigravityFailure.self) { try fixture.fail(bridge, "session/set_mode", code: -32603) }
+    }
+
+    @Test func aListThatLacksTheThreadsModelIsRefused() throws {
+        let fixture = Fixture()
+        #expect(throws: AntigravityFailure.self) { _ = try fixture.open(["SHEPHERD_ANTIGRAVITY_MODEL": "gone"]) }
+    }
+
+    /// Null means unchanged in an update.
+    @Test func aNullFieldLeavesWhatACallAlreadySaid() throws {
+        var tool = AntigravityTool()
+        tool.merge(["rawInput": NSNull(), "status": "pending"])
+        #expect(!tool.described)
+        tool.merge(["kind": "execute", "rawInput": ["command": "make"], "rawOutput": "built"])
+        tool.merge(["status": "completed", "title": NSNull(), "content": NSNull(), "rawInput": NSNull(), "rawOutput": NSNull()])
+        #expect(tool.command == "make" && tool.text == "built" && tool.ended)
+        #expect(tool.arguments.keys.sorted() == ["command"])
+    }
+
+    @Test func fullAccessAllowsOnceAndShowsNothing() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open(full: true)
+        try fixture.ask(bridge, id: 90)
+        try fixture.ask(bridge, id: 91)
+        #expect(fixture.outcome(90)?["optionId"] == "id-allow_once")
+        #expect(fixture.outcome(91)?["optionId"] == "id-allow_once")
+        #expect(fixture.events("extension_ui_request").isEmpty)
+        // With no one-time allow the person is asked, and is never offered the saved one.
+        try fixture.ask(bridge, id: 92, options: ["allow_always", "reject_once"])
+        #expect(fixture.dialog?["options"] as? [String] == ["Reject"])
+        try fixture.answer(bridge, try #require(fixture.dialog?["id"] as? String), "Allow once")
+        #expect(fixture.outcome(92)?["optionId"] == "id-reject_once")
+    }
+
+    @Test func aCallFirstHeardOfInItsRequestIsNamedUnderFullAccess() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open(full: true)
+        try fixture.prompt(bridge, "build")
+        try fixture.ask(bridge, id: 90)
+        #expect(fixture.outcome(90)?["optionId"] == "id-allow_once")
+        let row = try #require(fixture.events("tool_execution_start").last)
+        #expect(row["toolName"] as? String == "bash")
+        #expect((row["args"] as? AntigravityFrame)?["command"] as? String == "make")
+        try fixture.update(bridge, ["sessionUpdate": "tool_call_update", "toolCallId": "t90", "status": "completed"])
+        #expect(fixture.events("tool_execution_start").count == 1)
+        #expect(fixture.events("tool_execution_end").last?["toolName"] as? String == "bash")
+    }
+
+    @Test func aRestrictedThreadIsAskedAndAStaleAnswerAllowsNothing() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.ask(bridge, id: 90)
+        #expect(fixture.dialog?["title"] as? String == "Antigravity: Run")
+        #expect((fixture.dialog?["message"] as? String)?.contains("make") == true)
+        #expect(fixture.dialog?["options"] as? [String] == ["Reject", "Allow once"])
+        let first = try #require(fixture.dialog?["id"] as? String)
+        try fixture.answer(bridge, first, "Allow once")
+        #expect(fixture.outcome(90)?["optionId"] == "id-allow_once")
+        try fixture.ask(bridge, id: 91)
+        let sent = fixture.server.count
+        try fixture.answer(bridge, first, "Allow once")
+        #expect(fixture.server.count == sent)
+        try fixture.answer(bridge, try #require(fixture.dialog?["id"] as? String), "something else")
+        #expect(fixture.outcome(91)?["optionId"] == "id-reject_once")
+        try fixture.ask(bridge, id: 92, options: ["allow_once"])
+        try bridge.receiveHost(["type": "extension_ui_response", "id": fixture.dialog?["id"] ?? "", "cancelled": true])
+        #expect(fixture.outcome(92)?["outcome"] == "cancelled")
+    }
+
+    @Test func questionsAreShownWithFullAccessAndCheckedByType() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open(full: true)
+        let schema: AntigravityFrame = ["type": "object", "required": ["count"], "properties": [
+            "count": ["type": "integer", "title": "How many?"],
+            "sure": ["type": "boolean", "title": "Sure?"],
+        ]]
+        try bridge.receiveServer(["id": 90, "method": "elicitation/create",
+                                  "params": ["mode": "form", "message": "Details", "requestedSchema": schema] as AntigravityFrame])
+        #expect(fixture.dialog?["title"] as? String == "How many?")
+        try fixture.answer(bridge, try #require(fixture.dialog?["id"] as? String), "many")
+        #expect((fixture.dialog?["message"] as? String)?.contains("doesn't fit") == true)
+        try fixture.answer(bridge, try #require(fixture.dialog?["id"] as? String), "3")
+        #expect(fixture.dialog?["options"] as? [String] == ["Yes", "No"])
+        try fixture.answer(bridge, try #require(fixture.dialog?["id"] as? String), "No")
+        let result = try #require(fixture.server.last?["result"] as? AntigravityFrame)
+        #expect(result["action"] as? String == "accept")
+        #expect((result["content"] as? AntigravityFrame)?["count"] as? Int == 3)
+        #expect((result["content"] as? AntigravityFrame)?["sure"] as? Bool == false)
+
+        try bridge.receiveServer(["id": 91, "method": "elicitation/create",
+                                  "params": ["mode": "url", "message": "Visit", "url": "https://example.com"] as AntigravityFrame])
+        #expect((fixture.server.last?["result"] as? AntigravityFrame)?["action"] as? String == "decline")
+        #expect(fixture.messages.last?["content"] as? String == "Antigravity asked something Shepherd can't show, so it was declined.")
+        try bridge.receiveServer(["id": 92, "method": "fs/read_text_file", "params": AntigravityFrame()])
+        #expect((fixture.server.last?["error"] as? AntigravityFrame)?["code"] as? Int == -32601)
+    }
+
+    /// agy may not answer `session/new` until it has its answer.
+    @Test(arguments: [true, false]) func aQuestionAskedWhileOpeningIsAnsweredOrStopped(stopped: Bool) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.make()
+        try bridge.initialize()
+        try fixture.reply(bridge, "initialize", ["protocolVersion": 1])
+        try fixture.prompt(bridge, "hello")
+        try fixture.question(bridge, id: 90, ["mode": "form", "requestId": 2])
+        let dialog = try #require(fixture.dialog?["id"] as? String)
+        #expect(fixture.action(90) == nil)
+        if stopped { try bridge.receiveHost(["type": "abort", "id": "stop"]) } else { try fixture.answer(bridge, dialog, "Accept") }
+        #expect(fixture.action(90)?["action"] as? String == (stopped ? "cancel" : "accept"))
+        #expect(!bridge.ready && fixture.prompts.isEmpty)
+        try fixture.reply(bridge, "session/new", ["sessionId": "native", "configOptions": Fixture.options()])
+        #expect(bridge.ready && fixture.prompts.count == 1)
+        #expect(fixture.requests("session/cancel").count == (stopped ? 1 : 0))
+    }
+
+    @Test func aQuestionDeclinedWhileOpeningIsSavedOnceTheThreadOpens() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.make()
+        try bridge.initialize()
+        try fixture.reply(bridge, "initialize", ["protocolVersion": 1])
+        try fixture.question(bridge, id: 90, ["mode": "url", "url": "https://example.com"])
+        #expect(fixture.action(90)?["action"] as? String == "decline")
+        #expect(fixture.messages.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: bridge.history.file.path))
+        try fixture.reply(bridge, "session/new", ["sessionId": "native", "configOptions": Fixture.options()])
+        try fixture.prompt(bridge, "hello")
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        #expect(fixture.events("agent_settled").count == 1)
+        let saved = try Data(contentsOf: bridge.history.file).split(separator: 10).map {
+            (try JSONSerialization.jsonObject(with: Data($0)) as? AntigravityFrame)?["role"] as? String
+        }
+        #expect(saved == ["custom", "user"])
+    }
+
+    @Test func aFormWithNoFieldsAsksToGoAhead() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open(full: true)
+        let empty: AntigravityFrame = ["mode": "form", "requestedSchema": ["type": "object", "properties": AntigravityFrame()] as AntigravityFrame]
+        for (id, answer, action) in [(90, "Accept", "accept"), (91, "Decline", "decline"), (92, nil, "cancel")] as [(Int, String?, String)] {
+            try fixture.question(bridge, id: id, empty)
+            #expect(fixture.dialog?["message"] as? String == "Proceed?")
+            #expect(fixture.dialog?["options"] as? [String] == ["Decline", "Accept"])
+            let dialog = try #require(fixture.dialog?["id"] as? String)
+            if let answer { try fixture.answer(bridge, dialog, answer) }
+            else { try bridge.receiveHost(["type": "extension_ui_response", "id": dialog, "cancelled": true]) }
+            #expect(fixture.action(id)?["action"] as? String == action)
+        }
+        #expect((fixture.action(90)?["content"] as? AntigravityFrame)?.isEmpty == true)
+        #expect(!fixture.messages.contains { $0["role"] as? String == "custom" })
+
+        try fixture.prompt(bridge, "one")
+        try fixture.question(bridge, id: 93, empty)
+        let open = try #require(fixture.dialog?["id"] as? String)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(fixture.action(93)?["action"] as? String == "cancel")
+        let sent = fixture.server.count
+        try fixture.answer(bridge, open, "Accept")
+        #expect(fixture.server.count == sent)
+    }
+
+    @Test func aFieldShepherdCannotDrawIsDeclinedInTheOpen() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        let schema: AntigravityFrame = ["type": "object", "properties": ["where": ["type": "object", "title": "private words"]]]
+        try fixture.question(bridge, id: 90, ["mode": "form", "requestedSchema": schema])
+        #expect(fixture.action(90)?["action"] as? String == "decline")
+        #expect(fixture.dialog == nil)
+        #expect(fixture.messages.count == 1 && fixture.messages.first?["display"] as? Bool == true)
+        #expect((fixture.messages.first?["content"] as? String)?.contains("private words") == false)
+    }
+
+    @Test func choicesAreReadByLabelValueOrNumberEvenWithCommas() throws {
+        let items: AntigravityFrame = ["anyOf": [["const": "pg", "title": "Postgres, with pgvector"], ["const": "plain", "title": "Postgres"],
+                                                 ["const": "tests", "title": "Yes, and update the tests"]]]
+        let field = try #require(AntigravityQuestion.Field(name: "f", schema: ["type": "array", "items": items, "maxItems": 2.0], required: true))
+        for (text, expected) in [
+            ("Postgres, with pgvector", ["pg"]),
+            ("postgres, yes, and update the tests", ["plain", "tests"]),
+            ("Postgres, with pgvector\nPostgres", ["pg", "plain"]),
+            ("3, pg", ["tests", "pg"]),
+            ("Postgres, plain, 2,", ["plain"]),
+        ] {
+            #expect(field.parse(text) as? [String] == expected, "\(text)")
+        }
+        for text in ["Postgres with pgvector", "MySQL", "Postgres, MySQL", "4", "1, 2, 3"] { #expect(field.parse(text) == nil, "\(text)") }
+
+        let one = try #require(AntigravityQuestion.Field(name: "f", schema: ["type": "string", "enum": ["Red", "red", "Blue"]], required: true))
+        #expect(one.parse("red") as? String == "red" && one.parse("BLUE") as? String == "Blue")
+        let free = try #require(AntigravityQuestion.Field(name: "f", schema: ["type": "array", "items": ["type": "string"]], required: true))
+        #expect(free.parse("a, b\nc") as? [String] == ["a", "b", "c"])
+    }
+
+    @Test func aLostConversationIsHandedShepherdsCopyAndSaysSo() throws {
+        let fixture = Fixture()
+        var bridge = try fixture.open()
+        try fixture.prompt(bridge, "pick a day")
+        try fixture.say(bridge, "Friday")
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+
+        fixture.server.removeAll()
+        fixture.host.removeAll()
+        bridge = try fixture.make()
+        try bridge.initialize()
+        try fixture.reply(bridge, "initialize", ["protocolVersion": 1])
+        try fixture.fail(bridge, "session/resume", code: -32002)
+        try fixture.reply(bridge, "session/new", ["sessionId": "second", "configOptions": Fixture.options()])
+        #expect(fixture.messages.filter { $0["role"] as? String == "custom" }.count == 1)
+        try fixture.prompt(bridge, "which?")
+        #expect(fixture.prompts.last?.first?.contains("Friday") == true)
+        #expect(fixture.prompts.last?.last == "which?")
+    }
+
+    /// Titles and suggested prompts ask a thread's engine for a reply outside its conversation: Antigravity never gives one.
+    @Test func aReplyOutsideTheConversationIsRefusedAndAgyNeverHearsOfIt() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        let sent = fixture.server.count
+        try bridge.receiveHost(["type": "complete", "id": "title", "prompt": "Name this", "systemPrompt": "Reply with a title"])
+        let response = try #require(fixture.events("response").last)
+        #expect(response["id"] as? String == "title" && response["success"] as? Bool == false)
+        #expect(fixture.server.count == sent)
+    }
+
+    @Test func wordsAndThoughtAreSavedAsSeparateMessages() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "hello")
+        try fixture.say(bridge, "hm", kind: "agent_thought_chunk", id: "t")
+        try fixture.say(bridge, "Hi ", id: "a")
+        try fixture.say(bridge, "there", id: "a")
+        try fixture.update(bridge, ["sessionUpdate": "something_new"])
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        let content = fixture.messages.compactMap { ($0["content"] as? [AntigravityFrame])?.first }
+        #expect(content.compactMap { $0["thinking"] as? String } == ["hm"])
+        #expect(content.compactMap { $0["text"] as? String } == ["hello", "Hi there"])
+        #expect(fixture.events("agent_settled").count == 1)
+    }
+
+    @Test func aToolCallBecomesARowWithItsPathAndChange() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "edit it")
+        try fixture.update(bridge, ["sessionUpdate": "tool_call", "toolCallId": "e", "kind": "edit", "title": "Edit file",
+                                    "status": "pending"])
+        #expect(fixture.events("tool_execution_start").isEmpty)
+        try fixture.update(bridge, ["sessionUpdate": "tool_call_update", "toolCallId": "e", "status": "completed",
+                                    "content": [["type": "diff", "path": "/fixture/a", "oldText": "one", "newText": "two"]]])
+        let args = try #require(fixture.events("tool_execution_start").first?["args"] as? AntigravityFrame)
+        #expect(args["path"] as? String == "/fixture/a" && args["oldText"] as? String == "one" && args["newText"] as? String == "two")
+        #expect(fixture.events("tool_execution_end").first?["isError"] as? Bool == false)
+
+        try fixture.update(bridge, ["sessionUpdate": "tool_call", "toolCallId": "c", "kind": "execute", "status": "in_progress",
+                                    "rawInput": ["command": "make"]])
+        try fixture.update(bridge, ["sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "failed",
+                                    "content": [["type": "content", "content": ["type": "text", "text": "no rule"]] as AntigravityFrame]])
+        let end = try #require(fixture.events("tool_execution_end").last)
+        #expect(end["toolName"] as? String == "bash" && end["isError"] as? Bool == true)
+        #expect(fixture.messages.filter { $0["role"] as? String == "toolResult" }.count == 2)
+    }
+
+    /// The host matches what it was told to what a history read returns, by role, time and text.
+    @Test func everyMessageAnnouncedIsTheOneSavedEvenWhileAToolRuns() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        func key(_ message: AntigravityFrame) -> String {
+            let blocks = message["content"] as? [AntigravityFrame] ?? []
+            let words = blocks.compactMap { $0["text"] as? String ?? $0["id"] as? String }
+            return "\(message["role"] ?? "") \(message["timestamp"] as? Double ?? 0) \(words)"
+        }
+        func saved() throws -> [String] {
+            try bridge.receiveHost(["type": "get_messages", "id": "read"])
+            let data = try #require(fixture.events("response").last?["data"] as? AntigravityFrame)
+            return (data["messages"] as? [AntigravityFrame] ?? []).map(key)
+        }
+        func run(_ id: String, _ status: String) throws {
+            try fixture.update(bridge, ["sessionUpdate": "tool_call_update", "toolCallId": id, "kind": "execute", "status": status,
+                                        "rawInput": ["command": "make \(id)"]])
+        }
+        try fixture.prompt(bridge, "build")
+        try fixture.say(bridge, "Building")
+        try run("a", "in_progress")
+        try run("a", "completed")
+        try run("b", "in_progress")
+        try fixture.say(bridge, "Still going")
+        #expect(try saved() == fixture.messages.map(key))
+        #expect(fixture.messages.count == 4)
+        try run("b", "completed")
+        try fixture.say(bridge, "Done")
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        #expect(try saved() == fixture.messages.map(key))
+        #expect(fixture.messages.compactMap { $0["role"] as? String }
+                == ["user", "assistant", "assistant", "toolResult", "assistant", "assistant", "toolResult", "assistant"])
+    }
+
+    @Test func aSteerGoesInAtOnceAndTheTurnSettlesOnce() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "one")
+        try fixture.prompt(bridge, "two", behavior: "steer")
+        #expect(fixture.prompts == [["one"], ["two"]])
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"], at: 0)
+        #expect(fixture.events("agent_settled").isEmpty)
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"], at: 1)
+        #expect(fixture.events("agent_start").count == 1 && fixture.events("agent_settled").count == 1)
+    }
+
+    @Test func followUpsAndReportsWaitForTheTurnToEnd() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "one")
+        try fixture.prompt(bridge, "later")
+        try bridge.receiveHost(["type": "custom_message", "id": "r", "customType": "shepherd-child", "content": "helper done",
+                                "triggerTurn": true, "deliverAs": "followUp"])
+        #expect(fixture.prompts == [["one"]])
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        // The follow-up carries the report, so nothing more is sent for it.
+        #expect(fixture.prompts.count == 2)
+        #expect(fixture.prompts[1].first?.contains("helper done") == true && fixture.prompts[1].last == "later")
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        #expect(fixture.prompts.count == 2)
+    }
+
+    /// Settling makes the host forget the messages it handed over.
+    @Test func aHeldMessageKeepsTheThreadUnsettledUntilItsOwnTurnEnds() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "one")
+        try fixture.prompt(bridge, "later")
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        #expect(fixture.prompts == [["one"], ["later"]])
+        #expect(fixture.events("agent_end").count == 1 && fixture.events("agent_settled").isEmpty)
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        #expect(fixture.events("agent_end").count == 2 && fixture.events("agent_settled").count == 1)
+        #expect(fixture.host.last?["type"] as? String == "agent_settled")
+    }
+
+    @Test(arguments: [true, false]) func aFailureSettlesOnlyWithNoMessageHeld(held: Bool) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "one")
+        if held { try fixture.prompt(bridge, "later") }
+        _ = try bridge.disconnected()
+        #expect(fixture.prompts == [["one"]])
+        #expect(fixture.events("agent_end").count == 1)
+        #expect(fixture.events("agent_settled").count == (held ? 0 : 1))
+    }
+
+    @Test func clearQueueGivesBackWhatIsHeldAndItIsNeverSent() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "one")
+        try fixture.prompt(bridge, "later")
+        try bridge.receiveHost(["type": "clear_queue", "id": "clear"])
+        #expect((fixture.events("response").last?["data"] as? AntigravityFrame)?["followUp"] as? [String] == ["later"])
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        #expect(fixture.prompts == [["one"]])
+    }
+
+    @Test func instructionsSurviveAnEarlyErrorAndGoOnce() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "set_instructions", "id": "set", "text": "Draw."])
+        try fixture.prompt(bridge, "one")
+        try fixture.fail(bridge, "session/prompt", code: -32603)
+        try fixture.prompt(bridge, "two")
+        #expect(fixture.prompts.last == ["[Shepherd instructions for this thread]\nDraw.", "two"])
+        try fixture.say(bridge, "ok")
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
+        try fixture.prompt(bridge, "three")
+        #expect(fixture.prompts.last == ["three"])
+    }
+
+    @Test func stopCancelsTheOpenRequestAndSettlesOnce() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "one")
+        try fixture.ask(bridge, id: 90)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(fixture.requests("session/cancel").count == 1)
+        #expect(fixture.outcome(90)?["outcome"] == "cancelled")
+        try fixture.ask(bridge, id: 91)
+        #expect(fixture.outcome(91)?["outcome"] == "cancelled")
+        #expect(!fixture.events("response").contains { $0["id"] as? String == "stop" })
+        try fixture.reply(bridge, "session/prompt", ["stopReason": "cancelled"])
+        #expect(fixture.events("agent_settled").count == 1)
+        #expect(fixture.messages.last?["stopReason"] as? String == "aborted")
+        #expect(fixture.events("response").last?["id"] as? String == "stop")
+        #expect(bridge.deadline == nil)
+    }
+
+    @Test func aStopAgyNeverAnswersEndsTheProcessAfterTenSeconds() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "one")
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        try bridge.tick()
+        fixture.clock = fixture.clock.advanced(by: .seconds(10))
+        #expect(throws: AntigravityFailure.self) { try bridge.tick() }
+        #expect(fixture.events("agent_settled").count == 1)
+        #expect((fixture.messages.last?["errorMessage"] as? String)?.hasPrefix("Antigravity didn't stop.") == true)
+    }
+
+    @Test(arguments: [("max_tokens", "length"), ("cancelled", "aborted"), ("refusal", "error"), ("max_turn_requests", "error")])
+    func eachStopReasonEndsTheTurnItsWay(reason: String, stop: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "one")
+        try fixture.reply(bridge, "session/prompt", ["stopReason": reason])
+        #expect(fixture.messages.last?["stopReason"] as? String == stop)
+        #expect((fixture.messages.last?["errorMessage"] != nil) == (stop == "error"))
+    }
+
+    @Test func errorsNameTheCodeAndNeverAgysWords() throws {
+        for (code, expected) in [(-32000, "Sign in to Antigravity in Settings"), (-32603, "(error -32603)")] {
+            let fixture = Fixture()
+            let bridge = try fixture.open()
+            try fixture.prompt(bridge, "one")
+            try fixture.fail(bridge, "session/prompt", code: code)
+            let message = try #require(fixture.messages.last?["errorMessage"] as? String)
+            #expect(message.contains(expected) && !message.contains("private words"))
+        }
+    }
+
+    @Test func framesAreSplitOnNewlinesAndBadOnesRefused() throws {
+        var lines = AntigravityLines()
+        #expect(try lines.append(Data(#"{"id":1}"#.utf8)).isEmpty)
+        #expect(try lines.append(Data("\n\n{\"id\":2}\n{".utf8)).count == 2)
+        #expect(try lines.append(Data("}\n".utf8)).count == 1)
+        for bad in ["nonsense\n", "[1]\n"] {
+            #expect(throws: AntigravityFailure.self) { var lines = AntigravityLines(); _ = try lines.append(Data(bad.utf8)) }
+        }
+        #expect(throws: AntigravityFailure.self) {
+            var small = AntigravityLines(limit: 8)
+            _ = try small.append(Data(#"{"long":"value"}"#.utf8))
+        }
+    }
+}

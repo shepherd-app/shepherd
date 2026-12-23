@@ -241,7 +241,7 @@ private struct ProjectOverview: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            SettingsCard {
+            SHListCard {
                 Button { navigator.open(.projects(.settings(ref))) } label: {
                     SettingsRow("Spaces", subtitle: names.isEmpty ? "None yet · add in settings" : names.joined(separator: ", "),
                               subtitleMono: false, leading: .symbol("folder"))
@@ -254,7 +254,7 @@ private struct ProjectOverview: View {
             }
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                 SettingsCaption("Suggestions")
-                SettingsCard {
+                SHListCard {
                     ForEach(Self.suggestions(firstSpace: names.first), id: \.self) { text in
                         Button { store.draft = text } label: {
                             SettingsRow(text, leading: .symbol("sparkles"), chevron: false)

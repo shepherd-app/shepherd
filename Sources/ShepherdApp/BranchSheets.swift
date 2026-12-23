@@ -21,7 +21,8 @@ struct BranchUpdateSheet: View {
 
     enum Stage: Equatable {
         case reading
-        case ready(behind: Int)
+        /// `fetched`: false when the fetch failed and the cached ref stands; nil when origin has no such base.
+        case ready(behind: Int, fetched: Bool? = true)
         case running
         case conflict(BranchGit.Conflict)
         case failed(String)
@@ -76,7 +77,7 @@ struct BranchUpdateSheet: View {
         func code(_ text: String) -> Text { Text(text).font(.sh(.mono)) }
         switch stage {
         case .reading: return Text("Fetching origin/\(base)…")
-        case .ready(let behind): return Text(behind == 0 ? "\(branch) is up to date. Fetched just now." : "\(branch) is \(behind) behind. Fetched just now.")
+        case .ready(let behind, let fetched): return Text(Self.readyMessage(branch: branch, behind: behind, fetched: fetched))
         case .running: return Text("Updating \(branch)…")
         case .conflict(let conflict):
             return Text("Updating ") + code(branch) + Text(" from ") + code("origin/\(base)")
@@ -99,6 +100,15 @@ struct BranchUpdateSheet: View {
         }
     }
 
+    nonisolated static func readyMessage(branch: String, behind: Int, fetched: Bool?) -> String {
+        let state = behind == 0 ? "\(branch) is up to date" : "\(branch) is \(behind) behind"
+        return switch fetched {
+        case true?: "\(state). Fetched just now."
+        case false?: "\(state) · cached — fetch failed"
+        case nil: "\(state)."
+        }
+    }
+
     /// "Stopped at commit 2 of 3", or "Stopped" for a merge.
     static func conflictLabel(_ conflict: BranchGit.Conflict) -> String {
         if let step = conflict.step, let steps = conflict.steps { return "Stopped at commit \(step) of \(steps)" }
@@ -107,15 +117,18 @@ struct BranchUpdateSheet: View {
 
     private func read() async {
         let (cwd, recorded) = (cwd, recordedBase)
-        let (conflict, base, behind) = await Task.detached { () -> (BranchGit.Conflict?, String?, Int) in
+        let (conflict, base, behind, fetched) = await Task.detached { () -> (BranchGit.Conflict?, String?, Int, Bool?) in
             let base = recorded ?? BranchCardGitReader.read(cwd: cwd, base: nil).base
-            if let conflict = BranchGit.conflict(cwd: cwd) { return (conflict, base, 0) }
-            if let base { _ = GitWorktree.fetch(repo: cwd, branch: base) }
-            return (nil, base, BranchCardGitReader.read(cwd: cwd, base: base).behind)
+            if let conflict = BranchGit.conflict(cwd: cwd) { return (conflict, base, 0, nil) }
+            var fetched: Bool? = true
+            if let base, !GitWorktree.fetch(repo: cwd, branch: base) {
+                fetched = BranchGit.hasOriginRef(cwd: cwd, base: base) ? false : nil
+            }
+            return (nil, base, BranchCardGitReader.read(cwd: cwd, base: base).behind, fetched)
         }.value
         resolvedBase = base
         if conflict == nil, base == nil { stage = .failed("This checkout has no base to update from: origin has no default branch."); return }
-        stage = conflict.map(Stage.conflict) ?? .ready(behind: behind)
+        stage = conflict.map(Stage.conflict) ?? .ready(behind: behind, fetched: fetched)
     }
 
     private func update() {

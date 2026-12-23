@@ -155,11 +155,6 @@ final class HookEditorModel: Identifiable {
             testing = false
         }
     }
-
-    /// The test's line under its outcome ("sample bash · exit 2 · 41 ms", "… · on Studio" on a host).
-    static func testMeta(_ result: HookTestResult, event: HookEvent, matcher: String, host: String? = nil) -> String {
-        HooksPresentation.testMeta(result, event: event, matcher: matcher) + (host.map { " · on \($0)" } ?? "")
-    }
 }
 
 /// The sheet itself.
@@ -301,7 +296,7 @@ struct HookEditSheet: View {
             }
             if let result = editor.testResult {
                 HookTestResultCard(outcome: result.outcome,
-                                   meta: HookEditorModel.testMeta(result, event: editor.event, matcher: editor.matcher, host: nil),
+                                   meta: HooksPresentation.testMeta(result, event: editor.event, matcher: editor.matcher),
                                    output: HookTestOutput(result), outputOpen: $editor.outputOpen)
             }
         }
@@ -408,16 +403,6 @@ struct HookToolChip: View {
             .padding(.horizontal, SH.Space.s).frame(height: AppLayout.hooksChipHeight)
             .background(hit ? Color.sh.runningTint : Color.clear, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
             .shBorder(hit ? Color.sh.running : Color.sh.lineSubtle, radius: SH.Radius.xs)
-    }
-}
-
-/// The sheets' close button: a bordered 26pt circle.
-struct HookSheetClose: View {
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) { Image(systemName: "xmark").font(.sh(.micro)) }
-            .buttonStyle(.shIcon(bordered: true, size: AppLayout.hooksCloseSize))
-            .accessibilityLabel("Close")
     }
 }
 

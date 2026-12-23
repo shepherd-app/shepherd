@@ -94,8 +94,9 @@ struct CommitFileRowView: View, Equatable {
                     Text(item.name)
                         .font(.shMono(MobileLayout.touchBodyFont - 1, .medium))
                         .foregroundStyle(sh.textPrimary)
-                        .lineLimit(stacked ? 3 : 1)
-                        .truncationMode(.tail)
+                        .lineLimit(stacked ? 3 : 2)
+                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                         .layoutPriority(1)
                     if stacked { SHDiffStat(added: item.added, removed: item.removed, font: .shSans(MobileLayout.touchDetailFont)) }
                 }
@@ -131,7 +132,7 @@ struct CommitFileList: View {
     let store: ReviewCommitStore
 
     var body: some View {
-        ReviewLazyCard(store.rows) { row in
+        SHLazyListCard(store.rows) { row in
             CommitFileRowView(item: SHCommitFileRow.Item(row)) { store.toggle(row.id) }.equatable()
         }
     }
@@ -161,15 +162,17 @@ struct CommitOptionRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Only the words are padded: the switch's 44pt target already fits inside the row.
+            .padding(.vertical, SH.Space.m + SH.Space.xxs)
+            // The switch dims itself when disabled, so only the words take the row's dimming.
+            .opacity(enabled ? 1 : MobileLayout.touchDisabledOpacity)
             Toggle(title, isOn: $isOn)
                 .labelsHidden()
-                .tint(sh.primary)
+                .toggleStyle(.shTouchSwitch)
         }
         .padding(.horizontal, MobileLayout.gutter)
-        .padding(.vertical, SH.Space.m + SH.Space.xxs)
         .frame(maxWidth: .infinity, minHeight: MobileLayout.touchRowHeight)
         .contentShape(Rectangle())
-        .opacity(enabled ? 1 : MobileLayout.touchDisabledOpacity)
         .accessibilityRepresentation {
             Toggle(isOn: $isOn) {
                 Text(title)
@@ -185,7 +188,7 @@ struct CommitOptions: View {
 
     var body: some View {
         if let info = store.info {
-            ReviewCard {
+            SHListCard {
                 CommitOptionRow(title: "Push after commit", detail: reviewCommitPushDetail(info), monoDetail: true,
                                 isOn: Binding(get: { store.push || store.pullRequest }, set: { store.push = $0 }))
                     .disabled(store.pullRequest || !reviewCommitCanPush(info))

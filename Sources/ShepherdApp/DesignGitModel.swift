@@ -325,13 +325,6 @@ extension ShepherdViewModel {
         }
     }
 
-    func stopDesignGitMerge(_ id: DesignID) {
-        Task {
-            try? await designGitCall(id, .gitStopMerge(designID: id), remote: { _ in () })
-            refreshDesignGit(id)
-        }
-    }
-
     /// Review merge: the panel in its merge mode, the first merged file selected.
     func reviewDesignGitMerge(_ id: DesignID) {
         let git = designGit(id)
@@ -475,8 +468,6 @@ struct DesignGitCanvasLayer: View {
                         .shTransition(.sheet, edge: .top)
                 }
             }
-            .padding(.top, SHGitMetrics.noticeTop)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .shAnimation(.sheet, value: git.openedNotice)
         }
     }

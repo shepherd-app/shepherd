@@ -596,7 +596,6 @@ extension AppLayout {
     static let spaceAgentSheetWidth: CGFloat = 620
     static let spaceInstallSheetWidth: CGFloat = 560
     static let spaceSkillNameWidth: CGFloat = 140
-    static let spaceSheetLabelWidth: CGFloat = 112
     static let spaceSegmentHeight: CGFloat = 22
     static let spaceSegmentPadding: CGFloat = 10
     static let spaceSheetTitleSize: CGFloat = SHCardSheetMetrics.titleSize

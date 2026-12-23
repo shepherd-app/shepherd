@@ -32,7 +32,7 @@ struct LoopGoalCard: View {
                     .accessibilityLabel("Loop name")
                 Text("Name").font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).accessibilityHidden(true)
             }
-            SettingsSegments("Kind", selection: $loop.kind, options: [(.run, "Run"), (.goal, "Goal")])
+            SHTouchSegments("Kind", selection: $loop.kind, options: [(.run, "Run"), (.goal, "Goal")])
                 .disabled(savedGoal)
                 .listRowInsets(EdgeInsets(top: SH.Space.s, leading: SH.Space.l, bottom: SH.Space.s, trailing: SH.Space.l))
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
@@ -95,7 +95,7 @@ struct LoopSummarySections: View {
             LoopSummaryRow(row: loop.limitsRow(maxConcurrent: form.maxConcurrent), page: .limits)
             LoopSummaryRow(row: LoopEditorRow("Runs on", detail: form.workspace == .worktree ? "A new worktree each step" : "The folder",
                                               value: loop.placement == .auto ? "Auto across the Fleet" : "Its host"), page: .runsOn)
-            LoopSummaryRow(row: loop.stepModelsRow, page: .stepModels)
+            LoopSummaryRow(row: loop.stepModelsRow(names: ModelNames.shared.lookup), page: .stepModels)
         } header: {
             Text("Run")
         } footer: {
@@ -475,34 +475,20 @@ struct LoopSignalsPage: View {
         ("Issues", \.issues), ("Pull requests", \.pullRequests), ("CI failures", \.ciFailures), ("Security alerts", \.alerts),
     ]
 
-    private var github: LoopGitHubSignals? {
-        for signal in loop.signals { if case .github(let github) = signal { return github } }
-        return nil
-    }
+    private var github: LoopGitHubSignals? { loop.githubSignals }
 
     private var commands: [(index: Int, command: String)] {
         loop.signals.enumerated().compactMap { index, signal in if case .command(let command) = signal { (index, command) } else { nil } }
     }
 
-    private func updateGitHub(_ change: (inout LoopGitHubSignals) -> Void) {
-        if let index = loop.signals.firstIndex(where: { if case .github = $0 { true } else { false } }), case .github(var github) = loop.signals[index] {
-            change(&github)
-            loop.signals[index] = .github(github)
-        } else {
-            var github = LoopGitHubSignals(issues: false, pullRequests: false, ciFailures: false, alerts: false)
-            change(&github)
-            loop.signals.append(.github(github))
-        }
-    }
-
     private func githubBinding(_ path: WritableKeyPath<LoopGitHubSignals, Bool>) -> Binding<Bool> {
-        Binding(get: { github?[keyPath: path] ?? false }, set: { on in updateGitHub { $0[keyPath: path] = on } })
+        Binding(get: { github?[keyPath: path] ?? false }, set: { on in loop.updateGitHub { $0[keyPath: path] = on } })
     }
 
     private func setFilter(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if github == nil, text.isEmpty { return }
-        updateGitHub { $0.filter = text.isEmpty ? nil : text }
+        loop.updateGitHub { $0.filter = text.isEmpty ? nil : text }
     }
 
     private func addCommand() {
@@ -755,7 +741,7 @@ struct LoopSourcesBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
             SettingsCaption("Sources", tone: .loud) { EmptyView() }
-            SettingsCard {
+            SHListCard {
                 ForEach(Array(sources.enumerated()), id: \.offset) { _, status in
                     let words = LoopWords.sourceStatus(status)
                     VStack(alignment: .leading, spacing: SH.Space.xxs) {
@@ -770,9 +756,4 @@ struct LoopSourcesBlock: View {
             }
         }
     }
-}
-
-extension String {
-    /// "Every 5 min" from "every 5 min".
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

@@ -39,10 +39,7 @@ struct LocalHostRoutingTests {
                       pins: (ShepherdState) -> [String] = { _ in [] },
                       beforeConnect: (ShepherdViewModel) async -> Void = { _ in }) async throws -> Setup {
         let host = try ScratchServer()
-        host.server.serveThreads(ThreadHosting(defaults: {
-            ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        host.server.serveStubThreads()
         _ = host.server.serveAgentQueries(WorktreeHosting(defaults: { .init(generateDescription: false) },
                                                           deleteAgent: { id, _ in try await host.server.deleteAgent(id) }))
         let origin = host.dir.appendingPathComponent("origin.git"), repo = host.dir.appendingPathComponent("acme-web")

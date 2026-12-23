@@ -54,6 +54,40 @@ struct HostChildrenTests {
         #expect(runtime.lock.withLock { runtime.pending.isEmpty })
     }
 
+    /// With subagent display off no row says a helper is running: the runtime does. A report-only result then starts no
+    /// turn, and the restart still follows its delivery.
+    @Test func aReplacedKeyWaitsForAHelperNoRowShows() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        var launch = Self.subagents
+        launch.subagentDisplay = false
+        let thread = try await kestrel.startThread(launch: launch)
+        let agentID = thread.agent.id, tabID = thread.agent.tabID, paneID = try #require(thread.agent.paneID)
+        func engine() -> SessionID? { server.state.tabs.first { $0.id == tabID }?.layout.leaf(withID: paneID)?.sessionID }
+        let release = #"n=0; while [ ! -f release ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done"#
+        _ = try await thread.send(Self.call("shepherd_child_start", ["task": Self.call("shell", ["command": release]),
+                                                                     "model": "kestrel:fixture/fixture", "delivery": "report"]),
+                                  from: try await thread.ready())
+        let started = try await thread.settled("the parent's turn over") { $0.messages.contains { $0.role == "toolResult" } }
+        #expect(Self.row(started) == nil)
+        let runtime = try #require(HostChildren.runtime(for: agentID.rawValue))
+        #expect(runtime.lock.withLock { runtime.runs.values.contains { $0.live } })
+
+        let first = engine()
+        await server.kestrelKeyChanged(provider: "fixture")
+        let waiting = try await server.enqueue { server.harnessSwitches[agentID] == nil && server.staleKeyEngines[agentID] != nil }
+        #expect(waiting && engine() == first)
+        #expect(runtime.lock.withLock { runtime.runs.values.contains { $0.live } })
+
+        try Data().write(to: kestrel.project.appendingPathComponent("release"))
+        try await eventually("the engine to start again", timeout: .seconds(60)) { engine() != first }
+        #expect(runtime.lock.withLock { runtime.runs.values.allSatisfy { $0.state == "complete" } })
+        try await eventually("the restart to finish", timeout: .seconds(60)) {
+            try await server.enqueue { server.harnessSwitches[agentID] == nil }
+        }
+    }
+
     @Test func aKestrelThreadsKestrelHelperAsksItsParentAndFinishesWithTheAnswer() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
@@ -153,6 +187,32 @@ struct HostChildrenTests {
         #expect(stuck.messages.last?.blocks.last?.text.contains("Workflow script failed: Script execution timed out after 2000ms") == true)
     }
 
+    @Test func aCutAnswerAndWorkflowResultSayWhereTheRestIs() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let thread = try await kestrel.startThread(launch: Self.subagents)
+        let ready = try await thread.ready()
+        _ = try await thread.send(Self.call("shepherd_child_start", ["task": "long 20000", "model": "kestrel:fixture/fixture"]), from: ready)
+        // Rows are published up to 0.4 s behind the helper, so its notice can be answered before its row shows.
+        let told = try await thread.settled("the cut answer's notice") {
+            Self.row($0)?.state == "complete" && $0.messages.last?.blocks.last?.text.hasPrefix("read: ") == true
+        }
+        let run = try #require(Self.row(told))
+        let file = try #require(run.sessionFile)
+        let notice = try #require(told.messages.last?.blocks.last?.text)
+        let mark = "[Cut at 16 KiB. The full conversation is in \(file)]"
+        #expect(notice.contains("\(mark)\nSession: \(file)\nAttempt: "), "\(notice)")
+        let runtime = try #require(HostChildren.runtime(for: thread.agent.id.rawValue))
+        let output = try #require(runtime.lock.withLock { runtime.runs[run.runID]?.output })
+        #expect(output.utf8.count <= HostChildren.maxText)
+        #expect(output.hasSuffix("\n\(mark)"))
+
+        _ = try await thread.send(Self.call("shepherd_workflow", ["workflowScript": "return 'x'.repeat(20000);"]), from: told)
+        _ = try await thread.settled("the cut workflow result's notice") {
+            $0.messages.last?.blocks.last?.text.contains("returns the whole output.]") == true
+        }
+    }
+
     @Test func theCardsStopAndMessageAHelperOnAKestrelThread() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
@@ -171,6 +231,68 @@ struct HostChildrenTests {
         let resumed = try await thread.snapshot("the helper resumed with the message") { Self.row($0)?.state == "complete" }
         let messages = try await Self.transcript(thread, resumed, runID: run.runID)
         #expect(messages.last { $0.role == "user" }?.origin == .user, "the person's message reads as theirs, not the parent's")
+    }
+
+    @Test func aPiThreadRunsAReadOnlyClaudeHelper() async throws {
+        let staged = try #require(StagedPiEngine.found)
+        let engine = try #require(BundledPiEngine(contents: staged.package.deletingLastPathComponent().deletingLastPathComponent()))
+        let dir = try makeScratchDirectory("pi-claude")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Stand in for --claude-rpc. Never start Claude or open an account.
+        let adapter = dir.appendingPathComponent("adapter")
+        let script = """
+            #!/bin/sh
+            exec "\(engine.node.path)" --input-type=module -e '
+            import { createInterface } from "node:readline";
+            import { writeFileSync } from "node:fs";
+            const args = process.argv.slice(1);
+            const value = key => args[args.indexOf(key) + 1];
+            const emit = frame => console.log(JSON.stringify(frame));
+            const model = {provider:"anthropic", id:value("--model")};
+            const tools = value("--helper").split(",");
+            emit({type:"extension_ui_request", method:"notify", message:JSON.stringify({shepherdChildTools:tools})});
+            for await (const line of createInterface({input:process.stdin})) {
+              const {type,id} = JSON.parse(line);
+              emit({type:"response", id, success:true, data:{model, models:[model]}});
+              if (type === "prompt") {
+                const text = [args[0], model.id, value("--tools"), value("--thinking")].join(" ");
+                const message = {role:"assistant", stopReason:"stop", content:[{type:"text",text}]};
+                writeFileSync(value("--session"), JSON.stringify(message) + "\\n");
+                emit({type:"message_end", message});
+                emit({type:"agent_settled"});
+              }
+            }
+            ' -- "$@"
+            """
+        try script.write(to: adapter, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
+        let setup = Self.json(["command": adapter.path, "binary": "/fixture/claude", "home": dir.path, "tools": ClaudeHarness.helperTools] as [String: Any])
+        let parent = try await RealPi.launch(engine: engine, nativeChildren: true, environment: ["SHEPHERD_CLAUDE_CHILD": setup])
+        defer { parent.stop() }
+        // No default profiles ship: a space's own read-only one, as the profile form saves it.
+        let agents = parent.project.appendingPathComponent(".shepherd/agents", isDirectory: true)
+        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        var profile = SubagentProfileText("---\nname: reader\ndescription: Read only\n---\nInspect and report.\n")
+        profile.set("tools", list: ["read", "grep", "find", "ls"])
+        try profile.text.write(to: agents.appendingPathComponent("reader.md"), atomically: true, encoding: .utf8)
+        let ready = try await parent.ready()
+        let model = "claude:anthropic/claude-opus-5-6"
+        _ = try await parent.send(Self.call("shepherd_child_start", ["task": "inspect", "agent": "reader", "model": model + ":minimal", "delivery": "report"]), from: ready)
+        let answer = try await parent.settled("the helper start reply") { $0.messages.last?.role == "assistant" }
+        let reply = answer.messages.last?.blocks.last?.text ?? ""
+        try #require(reply.contains(model), "Pi did not start the requested helper: \(reply)")
+        let done = try await parent.snapshot("the Claude helper's result") { Self.row($0)?.isTerminal == true }
+        let run = try #require(Self.row(done))
+        try #require(run.state == "complete", "Claude helper did not finish: \(run.exitReason ?? run.state)")
+        #expect(run.model == model)
+        #expect(run.sessionFile?.hasSuffix("/messages.jsonl") == true)
+        let expected = "--claude-rpc claude-opus-5-6 Glob,Grep,Read low"
+        #expect(run.output == expected)
+        guard case .transcript(let page) = try await parent.request(.subagentTranscript(expectedSessionID: done.piSessionID, runID: run.runID)) else {
+            Issue.record("no Claude helper transcript")
+            return
+        }
+        #expect(page.messages.flatMap { $0.blocks.map(\.text) }.contains(expected))
     }
 
     @Test(arguments: ["call", "profile", "default"])
@@ -234,12 +356,12 @@ struct HostChildrenTests {
         #expect(texts.contains("first task") && texts.contains("second task"), "the resumed helper keeps its conversation")
     }
 
-    @Test func settingsLimitAKestrelThreadsHelpersAndAForkCarriesItsConversation() async throws {
+    @Test func settingsShapeAKestrelThreadsHelpersAndAForkCarriesItsConversation() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         var settings = Self.subagents
-        // Settings ▸ Agents ▸ Subagents: run at most one, on Kestrel's fixture model, with the parent's conversation.
-        settings.childEnvironment = ["SHEPHERD_CHILD_CONCURRENCY": "1", "SHEPHERD_CHILD_MODEL": "kestrel:fixture/fixture", "SHEPHERD_CHILD_CONTEXT": "fork"]
+        // Settings ▸ Agents ▸ Subagents: on Kestrel's fixture model, with the parent's conversation.
+        settings.childEnvironment = ["SHEPHERD_CHILD_MODEL": "kestrel:fixture/fixture", "SHEPHERD_CHILD_CONTEXT": "fork"]
         let thread = try await kestrel.startThread(launch: settings)
         var snapshot = try await thread.ready()
         _ = try await thread.send("remember the word heron", from: snapshot)
@@ -248,9 +370,9 @@ struct HostChildrenTests {
         _ = try await thread.send(Self.call("shepherd_child_start", ["task": "slow work", "delivery": "report"]), from: snapshot)
         snapshot = try await thread.settled("the first helper at work") { $0.subagents?.first?.state == "running" && $0.messages.count >= 5 }
         _ = try await thread.send(Self.call("shepherd_child_start", ["task": "second"]), from: snapshot)
-        let refused = try await thread.settled("the second start's answer") { $0.messages.count >= 8 }
-        let answer = refused.messages.last { $0.role == "toolResult" }?.blocks.map(\.text).joined() ?? ""
-        #expect(answer.contains("1 helpers are already running"), "\(answer)")
+        let second = try await thread.settled("the second start's answer") { $0.messages.count >= 8 }
+        let answer = second.messages.last { $0.role == "toolResult" }?.blocks.map(\.text).joined() ?? ""
+        #expect(answer.contains("native-") && !answer.contains("already running"), "\(answer)")
 
         let done = try await thread.settled("the first helper's result") { $0.subagents?.first?.state == "complete" }
         let run = try #require(done.subagents?.first)

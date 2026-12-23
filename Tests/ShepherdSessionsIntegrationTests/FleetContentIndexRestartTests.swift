@@ -12,8 +12,7 @@ struct FleetContentIndexRestartTests {
                         "scripts/run.sh": "#!/bin/sh\necho hi\n", "docs/guide.md": "guide\n"]
 
     private func make(_ root: URL, _ storage: URL) -> FleetContentIndex {
-        let classifier = FleetGitClassifier { _, paths in .init(tracked: [], untracked: Set(paths ?? [])) }
-        return FleetContentIndex(root: root.path, storage: storage, classifier: classifier)
+        FleetContentIndex(root: root.path, storage: storage, isCheckout: { _ in true })
     }
 
     private func write(_ path: String, _ text: String, in root: URL) throws {

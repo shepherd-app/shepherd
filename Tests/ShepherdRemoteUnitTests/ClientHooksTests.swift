@@ -81,7 +81,7 @@ struct ClientHooksTests {
         #expect(page.groups.map(\.event) == ["SessionStart", "PreToolUse", "Stop"])
         #expect(page.groups[1].rows[0].source == "This Mac · ~/.shepherd/hooks.json")
         #expect(page.groups[2].rows[0].matcher == "always" && page.groups[2].rows[0].matcherIsAny)
-        #expect(page.hookCount == 3 && page.fileCount == 3)
+        #expect(page.hookCount == 3)
         #expect(page.sections.map(\.name) == ["This Mac", "payments"])
         #expect(page.sections[1].files.map(\.state) == ["Not read: switched off above"])
     }

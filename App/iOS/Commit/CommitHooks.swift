@@ -21,6 +21,29 @@ enum CommitHooks {
             navigator.present(.review(.commit(thread)))
         }
     }
+
+    /// Dismisses the commit. Closing a finished one (or one whose outcome never came back) reloads the review, so what was
+    /// committed leaves it.
+    static func close(_ store: ReviewCommitStore, ref: AgentRef, navigator: MobileNavigator, hosts: MobileHosts, dismiss: () -> Void) {
+        dismiss()
+        let succeeded = if case .succeeded = store.outcome { true } else { false }
+        if store.closed(), !succeeded || !navigator.finishQueuedReview(ref, hosts: hosts) {
+            Task { await ReviewStores.shared.store(for: ref).load(hosts: hosts) }
+        }
+    }
+
+    /// "Ask agent to commit": sends the turn, then dismisses the commit; a refusal shows in the commit instead.
+    static func askAgent(ref: AgentRef, navigator: MobileNavigator, hosts: MobileHosts, dismiss: @escaping () -> Void) {
+        let review = ReviewStores.shared.store(for: ref)
+        Task {
+            if await review.commit(hosts: hosts) {
+                dismiss()
+                navigator.finishQueuedReview(ref, hosts: hosts)
+            } else {
+                CommitStores.shared.store(for: ref, hosts: hosts).error = review.actionError
+            }
+        }
+    }
 }
 
 /// One commit store per agent, kept while the app runs, so a commit that is still running shows

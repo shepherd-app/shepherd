@@ -531,7 +531,7 @@ public struct SHQuestionHeading: View {
     public var body: some View {
         let M = SHTouchQuestionMetrics.self
         HStack(alignment: .top, spacing: M.headSpacing) {
-            let asked = Text(SHProseInline.attributed(question)).foregroundStyle(Color.sh.textPrimary)
+            let asked = Text(SHProseInline.unrouted(question)).foregroundStyle(Color.sh.textPrimary)
             let more = Text(count > 1 ? "\u{2002}1 of \(count)" : "").font(.sh(.caption, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
             Text("\(asked)\(more)")
                 .font(.sh(.title))
@@ -601,7 +601,7 @@ public struct SHQuestionDetails: View {
     private var text: some View {
         VStack(alignment: .leading, spacing: SH.Space.m) {
             ForEach(paragraphs.indices, id: \.self) { index in
-                Text(SHProseInline.attributed(paragraphs[index]))
+                Text(SHProseInline.unrouted(paragraphs[index]))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -623,6 +623,19 @@ struct SHQuestionRadio: View {
         Circle().strokeBorder(picked ? sh.primary : sh.textTertiary, lineWidth: picked ? M.radioPickedRing : M.radioLine)
             .frame(width: M.radio, height: M.radio)
             .accessibilityHidden(true)
+    }
+}
+
+/// The radio beside a top-aligned line of text: centred on that first line at every text size.
+struct SHQuestionLineRadio: View {
+    let picked: Bool
+    /// The first line's font.
+    let font: Font
+
+    var body: some View {
+        Text(verbatim: " ").font(font).hidden().accessibilityHidden(true)
+            .frame(width: SHTouchQuestionMetrics.radio)
+            .overlay { SHQuestionRadio(picked: picked) }
     }
 }
 
@@ -653,7 +666,7 @@ public struct SHQuestionRadioRow: View {
         let shape = RoundedRectangle(cornerRadius: T.rowRadius)
         Button(action: pick) {
             HStack(alignment: .top, spacing: T.rowSpacing) {
-                SHQuestionRadio(picked: picked).padding(.top, SH.Space.xxs)
+                SHQuestionLineRadio(picked: picked, font: .sh(.body))
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
                     title.fixedSize(horizontal: false, vertical: true)
                     if let detail = option.detail {
@@ -788,7 +801,8 @@ public struct SHQuestionTextRow: View {
         .onTapGesture { focus.wrappedValue = .text }
         #else
         HStack(alignment: .top, spacing: SHTouchQuestionMetrics.rowSpacing) {
-            SHQuestionRadio(picked: typed).padding(.top, SH.Space.xxs)
+            SHQuestionLineRadio(picked: typed, font: .sh(.body))
+                .padding(.vertical, M.textRowInset)
             TextField(text: $text, prompt: Text(Self.placeholder).foregroundStyle(sh.textTertiary), axis: .vertical) {
                 Text(Self.placeholder)
             }

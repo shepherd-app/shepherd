@@ -38,6 +38,12 @@ final class FakeFleet: @unchecked Sendable {
         }
     }
 
+    /// What every thread here waits on, and the answers it was sent (a push's reply).
+    private var _dialogs: [NativeThreadDialog] = [], _answers: [String: NativeDialogAnswer] = [:]
+    var dialogs: [NativeThreadDialog] { get { lock.withLock { _dialogs } } set { lock.withLock { _dialogs = newValue } } }
+    var answers: [String: NativeDialogAnswer] { lock.withLock { _answers } }
+    func answered(_ dialog: String, _ answer: NativeDialogAnswer) { lock.withLock { _answers[dialog] = answer } }
+
     /// The fleet this Mac serves a device (`fleet.view.v1`); nil: Fleet is off here.
     var view: FleetSnapshot? { get { lock.withLock { _view } } set { lock.withLock { _view = newValue } } }
     /// The Send work here weights its host settings hold.
@@ -175,6 +181,13 @@ final class FakeMac: @unchecked Sendable {
                 write(client, .helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: capabilities, hostID: hostID))
             case .stateFetch(let id):
                 write(client, .state(id: id, state: ShepherdState()))
+            case .nativeThread(let id, _, .answer(_, _, let operation, let dialog, let answer)):
+                fleet.answered(dialog, answer)
+                write(client, .nativeThread(id: id, result: .accepted(operationID: operation)))
+            case .nativeThread(let id, _, _):
+                write(client, .nativeThread(id: id, result: .snapshot(value: NativeThreadSnapshot(
+                    piSessionID: "s1", generation: "g1", revision: 1, running: true, supportedActions: [], dialogsSupported: true,
+                    dialogs: fleet.dialogs, messages: [], provisional: [], clipped: false))))
             case .fleetRead(let id):
                 if let view = view ?? fleet.view { write(client, .fleetResult(id: id, result: FleetResult(snapshot: view))) }
                 else { write(client, .error(id: id, code: FleetProtocol.Code.off, message: "Enable Fleet in Settings ▸ Experiments.")) }

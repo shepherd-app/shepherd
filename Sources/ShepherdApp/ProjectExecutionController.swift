@@ -72,7 +72,7 @@ final class ProjectExecutionController {
             // Nothing ran there yet.
             if let worktree {
                 let repo = space.path
-                await Task.detached { try? GitWorktree.remove(repo: repo, branch: worktree.branch, worktree: worktree.path) }.value
+                _ = await Task.detached { try? GitWorktree.remove(repo: repo, branch: worktree.branch, worktree: worktree.path) }.value
             }
             throw error
         }

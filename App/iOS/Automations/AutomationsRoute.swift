@@ -28,7 +28,7 @@ enum AutomationsHooks {
         case .phone:
             navigator.open(.automations(.detail(host: key.host, automation: key.automation)))
         case .pad:
-            AutomationsStore.choose(key)
+            navigator.loopWindow.chosen = key
             navigator.open(.home(.automations))
         }
     }
@@ -43,6 +43,14 @@ enum AutomationsHooks {
     static func openPick(_ key: AutomationKey, navigator: MobileNavigator) {
         open(key, navigator: navigator)
         navigator.present(.automations(.pick(host: key.host, automation: key.automation)))
+    }
+}
+
+extension MobileRoute {
+    /// A screen under Loops (a loop's detail or journal), for the sidebar's row.
+    var isAutomations: Bool {
+        if case .automations = self { return true }
+        return false
     }
 }
 

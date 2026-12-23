@@ -129,7 +129,9 @@ public enum LoopWords {
                 let word = record.failure.map { "Failed: \($0)" } ?? "Failed"
                 return LoopStepCell(step: step, title: title, word: word, state: .failed, action: cycle.phase.isEnded ? open : .retry)
             case .stopped:
-                return LoopStepCell(step: step, title: title, word: "Stopped", state: .failed, action: open)
+                // Its thread may be gone. Past the pick, another Solutions would only take the cycle back.
+                let over = cycle.phase.isEnded || (step == .solutions && cycle.pick != nil)
+                return LoopStepCell(step: step, title: title, word: "Stopped", state: .failed, action: over ? open : .retry)
             case .interrupted:
                 return LoopStepCell(step: step, title: title, word: "Interrupted", state: .failed,
                                     action: cycle.phase == .interrupted ? .retry : open)
@@ -754,6 +756,24 @@ public struct LoopSpecForm: Equatable, Sendable {
         if signals.indices.contains(index) { signals.remove(at: index) }
     }
 
+    /// The loop's GitHub signal, the first when it has more than one.
+    public var githubSignals: LoopGitHubSignals? {
+        for signal in signals { if case .github(let github) = signal { return github } }
+        return nil
+    }
+
+    /// Changes the GitHub signal, adding one with every kind off when there is none.
+    public mutating func updateGitHub(_ change: (inout LoopGitHubSignals) -> Void) {
+        if let index = signals.firstIndex(where: { if case .github = $0 { true } else { false } }), case .github(var github) = signals[index] {
+            change(&github)
+            signals[index] = .github(github)
+        } else {
+            var github = LoopGitHubSignals(issues: false, pullRequests: false, ciFailures: false, alerts: false)
+            change(&github)
+            signals.append(.github(github))
+        }
+    }
+
     // MARK: Steps
 
     public func stepModel(_ step: LoopStep) -> LoopStepModel? { stepModels[step] }
@@ -849,16 +869,19 @@ public struct LoopSpecForm: Equatable, Sendable {
     }
 
     /// "Suggest: claude-haiku-4-5 · low"; "Each step uses the loop's model" when none has its own.
-    public var stepModelsRow: LoopEditorRow {
+    public var stepModelsRow: LoopEditorRow { stepModelsRow(names: .none) }
+
+    /// `stepModelsRow`, each model named as its harness names it (`ModelNames`).
+    public func stepModelsRow(names: ModelNameLookup) -> LoopEditorRow {
         let own = Self.modelSteps.compactMap { step in stepModels[step].map { (step, $0) } }
         guard !own.isEmpty else { return LoopEditorRow("Step models", detail: "Each step uses the loop's model") }
-        let detail = own.map { step, model in LoopWords.title(step) + ": " + Self.modelWords(model) }.joined(separator: ", ")
+        let detail = own.map { step, model in LoopWords.title(step) + ": " + Self.modelWords(model, names: names) }.joined(separator: ", ")
         return LoopEditorRow("Step models", detail: detail, value: "\(own.count)")
     }
 
     /// "claude-haiku-4-5 · low", "The loop's model · high".
-    public static func modelWords(_ model: LoopStepModel) -> String {
-        let name = model.model.map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? "The loop's model"
+    public static func modelWords(_ model: LoopStepModel, names: ModelNameLookup = .none) -> String {
+        let name = model.model.map { names.name(of: $0) ?? $0.split(separator: "/").last.map(String.init) ?? $0 } ?? "The loop's model"
         return name + (model.thinking.map { " · " + $0.title.lowercased() } ?? "")
     }
 

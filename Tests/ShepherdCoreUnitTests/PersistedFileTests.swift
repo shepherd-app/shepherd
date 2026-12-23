@@ -15,12 +15,7 @@ struct PersistedFileTests {
     }
 
     private func load(_ json: String) throws -> PersistedFile<Settings> {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("persisted-\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("file.json")
-        try Data(json.utf8).write(to: url)
-        return PersistedFile<Settings>.load(from: url)
+        try load(bytes: Data(json.utf8))
     }
 
     private func off(_ json: String) throws -> [String]? {

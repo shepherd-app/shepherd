@@ -171,7 +171,7 @@ struct FleetCornerPreviewTests {
     }
 
     /// Mounts the cast: This Mac's threads in the workspace, the mini as a connected Mac with its own.
-    func mount(_ cast: Cast, minimized: Bool = false, style: SHSidebarStyle = .activity, cap: Int = 3, selected: AgentID? = nil) async throws -> (PreviewWorkspace, ShepherdViewModel) {
+    func mount(_ cast: Cast, minimized: Bool = false, style: SHSidebarStyle = .activity, selected: AgentID? = nil) async throws -> (PreviewWorkspace, ShepherdViewModel) {
         let workspace = try PreviewWorkspace()
         let space = Space(name: "payments-api", path: workspace.dir.path)
         var tabs: [ShepherdCore.Tab] = []
@@ -194,7 +194,6 @@ struct FleetCornerPreviewTests {
             record.spaceID = space.id
             return record
         }
-        workspace.vm.fleetPage.threadCap = { cap }
         workspace.vm.fleetPage.update(snapshot)
         workspace.vm.fleetCornerMinimized = minimized
         workspace.settings.sidebarStyle = style
@@ -322,6 +321,37 @@ struct FleetCornerPreviewTests {
         }
     }
 
+    @Test func selectedSubthreadUsesOneLineInDone() async throws {
+        let workspace = try PreviewWorkspace()
+        defer { workspace.stop() }
+        let space = Space(name: "payments-api", path: workspace.dir.path)
+        let (parent, parentTab) = try await workspace.agent("Review checkout", in: space, order: 0, status: .done)
+        var (child, childTab) = try await workspace.agent("Check receipts", in: space, order: 1, status: .done)
+        child.startedBy = StartedBy(agentID: parent.id, agentTitle: parent.name, at: 1, depth: 1)
+        child.engine = .kestrel
+        // Launch opens the most recently active thread. Were that the parent, selecting the child would mark the parent read and move both to Recents.
+        child.lastActiveAt = Date().timeIntervalSince1970 * 1000
+        let other = Space(name: "checkout-web", path: workspace.dir.appendingPathComponent("web").path)
+        var (review, reviewTab) = try await workspace.agent("Review form", in: other, order: 0, status: .done)
+        review.startedBy = StartedBy(agentID: parent.id, agentTitle: parent.name, at: 2, depth: 1)
+        try await workspace.seed(ShepherdState(spaces: [space, other], tabs: [parentTab, childTab, reviewTab], agents: [parent, child, review]))
+        let vm = workspace.vm
+        vm.selectAgent(child.id)
+        vm.showAgentShortcutBadges = true
+        let rows = vm.presentedSidebarLists.done
+        #expect(rows.map(\.title) == [parent.name, child.name, review.name], "Sections: \(vm.presentedSidebarLists.all.map { ($0.title, $0.section) })")
+        #expect(rows.map { $0.context?.space } == [space.name, nil, other.name])
+        let nested = try #require(rows.first { $0.id == .local(child.id) })
+        #expect(nested.fleetNested && nested.selected)
+        let view = SHSidebarRow(nested.title, leading: nested.leading, selected: nested.selected, accessory: nested.accessory,
+                                elbow: nested.fleetNested, subtitle: nested.displayedSubtitle, context: nested.context)
+            .shDensity(.standard).frame(width: Self.size.width)
+        #expect(NSHostingView(rootView: view).fittingSize.height == SHSidebarMetrics.rowHeight(.standard))
+        try await Preview.renderMatrix("sidebar-done-subthread", size: CGSize(width: Self.size.width, height: 520)) {
+            SidebarView(vm: vm).shDensity(.standard)
+        }
+    }
+
     /// Every stage a sent thread shows (FleetSubthreads), then a sender that folds, what is back and a sender that isn't here.
     @Test func everyStageOfASentThread() async throws {
         let space = Space(name: "payments-api", path: "/tmp/p")
@@ -353,8 +383,7 @@ struct FleetCornerPreviewTests {
         thread(.done, "Bump Swift tools to 6.2", status: .done, at: 30)
         // A thread another of these started: it nests flat under the top one.
         cast.local.append(Self.thread("Shard UI tests", .working, in: space, at: 10, from: fixFlaky, senderHost: P.mini, senderHostName: "Mac mini"))
-        let live = cast.records.filter { $0.state.countsAgainstCap }.count
-        let (workspace, vm) = try await mount(cast, cap: live, selected: speed.id)
+        let (workspace, vm) = try await mount(cast, selected: speed.id)
         defer { workspace.stop() }
         let working = vm.presentedSidebarLists.working
         let lines = working.compactMap { $0.subtitle?.text }
@@ -402,7 +431,7 @@ struct FleetCornerPreviewTests {
             Self.record(.waitingWake, "Split slow UI tests", sender: sender, target: P.studio, host: "Mac Studio", minutes: 3),
         ]
         records[2].remoteAgentID = nil
-        let cards = FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot, cap: 3, locale: Locale(identifier: "en_US")))
+        let cards = FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot, locale: Locale(identifier: "en_US")))
             .sorted { $0.createdAt < $1.createdAt }
         #expect(cards.allSatisfy { $0.compact != nil })
         try await Preview.renderMatrix("fleet-corner-compact-rows", size: CGSize(width: 760, height: 220)) {

@@ -216,12 +216,13 @@ public struct NativeContextDetails: Equatable, Sendable {
     /// The parts under a row: at most this many.
     static let childLimit = 4
 
-    public init(context: NativeThreadContext, model: String?) {
+    /// `modelName` is what the model's harness calls it (`ModelNames`), shown in place of its id.
+    public init(context: NativeThreadContext, model: String?, modelName: String? = nil) {
         let window = context.window
         let windowText = window.map(nativeContextTokens)
         func fraction(_ tokens: Int) -> Double { window.map { $0 > 0 ? min(1, Double(tokens) / Double($0)) : 0 } ?? 0 }
         let split = context.split
-        let modelMeta = [model.map(nativeContextModelName), windowText].compactMap { $0 }.joined(separator: " · ")
+        let modelMeta = [modelName ?? model.map(nativeContextModelName), windowText].compactMap { $0 }.joined(separator: " · ")
         variant = split == nil ? .simple : .split
         title = "Context"
         meta = modelMeta.isEmpty ? nil : modelMeta
@@ -240,7 +241,7 @@ public struct NativeContextDetails: Equatable, Sendable {
         footnote = nil
         breakdown = nil
         summaryEntryID = context.summaryEntryID
-        compactOffered = context.compacting == nil
+        compactOffered = context.compacting == nil && context.supportsManualCompaction != false
         supportsCompactInstructions = context.supportsCompactInstructions ?? true
 
         if let run = context.compacting {
@@ -296,7 +297,9 @@ public struct NativeContextDetails: Equatable, Sendable {
             variant = .almostFull
             title = "Context almost full"
             meta = nil
-            if !supportsCompactInstructions {
+            if !compactOffered {
+                note = "The agent manages compaction automatically."
+            } else if !supportsCompactInstructions {
                 title = context.pressure == "blocked" ? "Context limit reached" : "Context almost full"
                 note = "Compact the conversation to free up space."
             } else {
@@ -359,14 +362,6 @@ public struct NativeContextDetails: Equatable, Sendable {
 public func nativeContextModelName(_ model: String) -> String {
     guard let slash = model.firstIndex(of: "/") else { return model }
     return String(model[model.index(after: slash)...])
-}
-
-/// "0:08" since a compaction started.
-public func nativeElapsedClock(from start: Double, now: Date) -> String {
-    let seconds = max(0, Int((now.timeIntervalSince1970 * 1000 - start) / 1000))
-    return seconds >= 3600
-        ? String(format: "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
-        : String(format: "%d:%02d", seconds / 60, seconds % 60)
 }
 
 // MARK: - Compactions in the thread

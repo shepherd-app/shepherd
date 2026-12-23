@@ -115,63 +115,6 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) {
     await runtime.settleCredentialWrites();
   });
 
-  test(`${entry}: a worker keeps exactly its broker model and requests fresh transport credentials`, { timeout: 15000 }, async t => {
-    const home = mkdtempSync(join(scratchHome, "worker-"));
-    const adapter = new URL("../../Extensions/shepherd-pi/provider.mjs", import.meta.url);
-    const code = `
-      import assert from "node:assert/strict";
-      import { createModelRuntime } from ${JSON.stringify(adapter)};
-      import * as sdk from ${JSON.stringify(pathToFileURL(join(packageDir, entry)))};
-      const runtime = await createModelRuntime(sdk);
-      const { modelRuntime } = await sdk.createAgentSessionServices({ cwd: process.cwd(), agentDir: process.cwd(),
-        modelRuntime: runtime, resourceLoaderOptions: { noExtensions: true } });
-      assert.equal(modelRuntime, runtime);
-      const [model] = runtime.getAvailableSnapshot();
-      assert.deepEqual(runtime.getModels(), [model]);
-      assert.deepEqual(await runtime.getAvailable(), [model]);
-      assert.deepEqual(await runtime.listCredentials(), []);
-      assert.equal(runtime.isUsingSubscription("fixture"), true);
-      assert.equal(process.env.SHEPHERD_ORCHESTRATOR_AUTH, undefined);
-      await assert.rejects(runtime.getAuth({ ...model, id: "other" }), /selected model changed/);
-      assert.throws(() => runtime.streamSimple({ ...model, baseUrl: "https://other.invalid" }, { messages: [] }), /selected model changed/);
-      assert.throws(() => runtime.registerProvider("fixture", {}), /selected model changed/);
-      const [first, second] = await Promise.all([runtime.getAuth(model), runtime.getAuth(model)]);
-      assert.equal(first.auth.apiKey, "key1");
-      assert.deepEqual(second, first);
-      let headers;
-      const stream = runtime.streamSimple(model, { messages: [{ role:"user", content:"test", timestamp: Date.now() }] }, {
-        timeoutMs: 2000, fetch: async (url, init) => {
-          headers = new Headers(init?.headers ?? url.headers);
-          return new Response("denied", { status: 401 });
-        }
-      });
-      await Array.fromAsync(stream);
-      assert.equal(headers?.get("authorization"), "Bearer key2");
-      assert.equal(headers?.get("x-fixture"), "request-only");
-      process.exit(0);`;
-    const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
-      cwd: home, env: { PATH: process.env.PATH, HOME: home, PI_CODING_AGENT_DIR: home, PI_PACKAGE_DIR: packageDir,
-        PI_OFFLINE: "1", SHEPHERD_ORCHESTRATOR_AUTH: "1" }, stdio: ["ignore", "pipe", "pipe", "pipe"],
-    });
-    t.after(() => { if (child.exitCode === null) child.kill(); });
-    let requests = 0, errors = "";
-    child.stderr.on("data", chunk => { errors += chunk; });
-    const peer = child.stdio[3];
-    const model = { provider: "fixture", id: "mock", api: "openai-completions", baseUrl: "https://fixture.invalid",
-      name: "Fixture", input: ["text"], maxTokens: 128, contextWindow: 1024, reasoning: false,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-    const send = value => peer.write(JSON.stringify(value) + "\n");
-    send({ provider: model.provider, id: model.id, model, registrations: [], oauth: true, subscription: true });
-    peer.on("data", chunk => {
-      assert.deepEqual(chunk, Buffer.of(1));
-      send({ auth: { apiKey: `key${++requests}`, headers: { "x-fixture": "request-only" } } });
-    });
-    const [status] = await once(child, "close");
-    assert.equal(status, 0, errors);
-    assert.equal(requests, 2);
-    assert.deepEqual(readdirSync(home).filter(file => /^(auth|models|models-store)\.json/.test(file)), []);
-  });
-
   test(`${entry}: SDK dispatch aborts a stalled provider, preserves Stop and enriches failures`, async () => {
     const agentDir = mkdtempSync(join(scratchHome, "stream-"));
     const sdk = await import(pathToFileURL(join(packageDir, entry)));

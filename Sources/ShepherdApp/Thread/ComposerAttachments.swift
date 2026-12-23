@@ -7,8 +7,8 @@ import ShepherdRemote
 /// Images waiting in a composer (a thread's, or the New thread page's) and the rules a send
 /// takes: at most `NativeImage.maxPerSend`, each a raster image of at most `NativeImage.maxBytes`
 /// once resized. Dropped, pasted and picked files are resized on the way in
-/// (`AppImageDrop.resolve`: longest edge 2000px, JPEG stays JPEG, everything else PNG) before
-/// they get here. Pure: files are read off the main actor (`ImageFile.read`) before `add(files:)`.
+/// (`AppImageDrop.resolve`: longest edge 2000px, JPEG stays JPEG, HEIC becomes JPEG, everything else
+/// PNG) before they get here, and `ImageFile` shrinks one still over the byte limit. Pure: files are read off the main actor (`ImageFile.read`) before `add(files:)`.
 struct ComposerAttachments: Equatable {
     private(set) var items: [ImageAttachment] = []
     /// Why the last add left something out.
@@ -18,6 +18,11 @@ struct ComposerAttachments: Equatable {
     var error: String? { rejection ?? oversize.map { Self.oversizeMessage($0.name) } }
     /// The first image over `NativeImage.maxBytes`: Send waits until it is removed.
     var oversize: ImageAttachment? { items.first { $0.isOversize } }
+
+    /// Said after a relaunch in a composer whose draft had attachments: only its words are kept.
+    static let unsavedMessage = "Draft attachments weren't saved across app restarts. Attach them again before sending."
+    /// The line is about the draft the relaunch brought back: it goes once that draft is emptied or holds an attachment again.
+    var saysUnsaved: Bool { rejection == Self.unsavedMessage }
 
     static func oversizeMessage(_ name: String) -> String {
         "\(name) is over \(NativeImage.maxBytes / 1024 / 1024) MB after resizing. Remove it or send a smaller one."
@@ -85,6 +90,9 @@ final class ThreadInput {
     var capture: CaptureDraft? {
         didSet { attachments.reserved = capture == nil ? 0 : 1 }
     }
+    /// A capture that left with a send, and how many of that send's first images are its own, until the send settles: a
+    /// refusal puts the chip back (`ThreadSubmissions.restore`).
+    @ObservationIgnored var sentCaptures: [UUID: (draft: CaptureDraft, images: Int)] = [:]
     /// Dropped or pasted images still being read off the main actor: Send and Restore wait for them,
     /// so an image never lands in the draft after the one it was added to.
     private(set) var preparingImages = 0
@@ -95,7 +103,6 @@ final class ThreadInput {
     var landsInQuestion = false
     private(set) var available = false
     @ObservationIgnored private var availableComposers: Set<UUID> = []
-    @ObservationIgnored private var generation = 0
     /// How dropped images are resized and read; a test holds it to see Send wait.
     @ObservationIgnored var prepareImages: ([NSItemProvider]) async -> [(URL, ImageFile?)] = { providers in
         await ImageFile.read(await AppImageDrop.resolve(providers))
@@ -116,13 +123,12 @@ final class ThreadInput {
         wheelIntentUntil = Date().addingTimeInterval(0.35)
     }
 
-    /// One thread can be shown in more than one composer. Invalidate reads only when the last one goes away.
+    /// One thread can be shown in more than one composer: it takes input while any of them does.
     func setAvailable(_ available: Bool, for owner: UUID) {
         if available { availableComposers.insert(owner) } else { availableComposers.remove(owner) }
         let hasComposer = !availableComposers.isEmpty
         guard self.available != hasComposer else { return }
         self.available = hasComposer
-        generation += 1
     }
 
     func focus() {
@@ -134,17 +140,20 @@ final class ThreadInput {
     func attach(_ providers: [NSItemProvider], store: NativeThreadStore, localFiles: Bool, imagesSupported: Bool? = nil) {
         guard available else { return }
         attachments.clearError()
-        let generation = generation
         let session = store.session?.piSessionID
+        let supportsImages = imagesSupported ?? store.supportedActions.contains("sendImages")
         preparingImages += 1
         let prepare = prepareImages
         Task {
             let files = await prepare(providers)
             preparingImages -= 1
             // An initial session does not replace the draft the user already started, and a host that restarted meanwhile (a new
-            // pi process for the same conversation: `generation`) keeps the image; only another conversation does not get it.
-            guard available, self.generation == generation, session == nil || store.session?.piSessionID == session else { return }
-            add(files: files, store: store, localFiles: localFiles, imagesSupported: imagesSupported)
+            // pi process for the same conversation) keeps the image; only another conversation does not get it. Leaving the
+            // thread during the read changes nothing: the draft it goes in is the thread's. A thread whose history was released
+            // meanwhile has no session and no actions until it is pulled again, so it takes what it took at the drop.
+            let released = session != nil && store.session == nil
+            guard released || session == nil || store.session?.piSessionID == session else { return }
+            add(files: files, store: store, localFiles: localFiles, imagesSupported: released ? supportsImages : imagesSupported)
         }
     }
 
@@ -214,15 +223,29 @@ struct ImageFile: Sendable {
     let thumbnail: CGImage?
 
     init?(url: URL) {
-        guard let type = UTType(filenameExtension: url.pathExtension.lowercased()), type.conforms(to: .image),
-              let data = try? Data(contentsOf: url), let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(source) > 0,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        guard let named = UTType(filenameExtension: url.pathExtension.lowercased()), named.conforms(to: .image),
+              var data = try? Data(contentsOf: url), var source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0 else { return nil }
+        // What the bytes are, not what the name says: pi and the model take the declared type at its word.
+        var mimeType = (CGImageSourceGetType(source) as String?).flatMap { UTType($0)?.preferredMIMEType } ?? ""
+        // A type a send cannot name is re-encoded as the iPhone's and iPad's images are.
+        if !NativeImage.threadMimeTypes.contains(mimeType) {
+            guard let prepared = try? NativeImagePreparation.prepare(data, name: url.lastPathComponent),
+                  let reread = CGImageSourceCreateWithData(prepared.data as CFData, nil) else { return nil }
+            (data, mimeType, source) = (prepared.data, prepared.mimeType, reread)
+        }
+        // Still over one image's limit after the drop's resize (a photo saved as PNG): shrunk as the iPhone and iPad
+        // shrink it. When that fails it stays as it is, a red chip.
+        if data.count > NativeImage.maxBytes, let prepared = try? NativeImagePreparation.prepare(data, name: url.lastPathComponent),
+           let reread = CGImageSourceCreateWithData(prepared.data as CFData, nil) {
+            (data, mimeType, source) = (prepared.data, prepared.mimeType, reread)
+        }
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int
         else { return nil }
         self.url = url
         self.data = data
-        mimeType = type == .jpeg ? "image/jpeg" : type == .gif ? "image/gif" : type == .webP ? "image/webp" : "image/png"
+        self.mimeType = mimeType
         pixels = CGSize(width: width, height: height)
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                                         kCGImageSourceThumbnailMaxPixelSize: Int(ThreadImageLoad.thumbnailPixels)]

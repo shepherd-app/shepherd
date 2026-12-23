@@ -1377,6 +1377,18 @@ struct NativeThreadStoreTests {
         #expect(model == "p/other" && level == "high")
     }
 
+    /// A move to another harness waits for the turn, or for helpers, while the host still names the old model:
+    /// picking that model again has to reach it.
+    @Test(arguments: [true, false])
+    func theCurrentModelIsSentWhileAMoveCouldBeWaiting(_ turn: Bool) async {
+        let (store, host, task) = await started(F.snapshot(running: turn, model: "p/current", subagents: turn ? nil : [F.run("helper")]))
+        defer { task.cancel() }
+        host.acceptAll()
+        await store.setModel("p/current")
+        guard host.actions.count == 1, case .setModel(_, _, _, let model) = host.actions[0] else { Issue.record("\(host.actions)"); return }
+        #expect(model == "p/current")
+    }
+
     /// A poll already on its way must not undo a pick. Only the host's answer (including its
     /// clamped level or refusal) settles it. Other composer controls need no guessed values.
     @Test(arguments: ["setModel", "setThinking", "setServiceTier"])
@@ -1419,6 +1431,203 @@ struct NativeThreadStoreTests {
         #expect(store.model == "p/current" && store.thinking == host.snapshot.thinking)
         #expect(store.serviceTier.rawValue == host.snapshot.serviceTier)
         #expect(store.notice == (action == "setModel" ? "No such model" : nil))
+    }
+
+    @Test(arguments: [true, false])
+    func latestPickerChoicesSurviveDelayedReplies(thinkingFirst: Bool) async {
+        let host = FakeHost(F.snapshot(actions: ["setThinking", "setServiceTier", "send"], model: "p/current",
+                                       serviceTier: "standard", serviceTiers: ["standard", "fast"]))
+        host.snapshot.thinking = "low"
+        let store = manualStore()
+        let gate = FirstPullGate()
+        let (opened, open) = AsyncStream<Void>.makeStream()
+        var applied: [String] = []
+        let loop = Task {
+            await store.run { request in
+                if case .snapshot = request { return try host.handle(request) }
+                if !gate.asked {
+                    gate.asked = true
+                    for await _ in opened { break }
+                }
+                switch request {
+                case .setThinking(_, _, let id, let level):
+                    applied.append(level)
+                    host.snapshot.thinking = level
+                    host.snapshot.revision += 1
+                    return .accepted(operationID: id)
+                case .setServiceTier(_, _, let id, let tier):
+                    applied.append(tier)
+                    host.snapshot.serviceTier = tier
+                    host.snapshot.revision += 1
+                    return .accepted(operationID: id)
+                default: return try host.handle(request)
+                }
+            }
+        }
+        defer { loop.cancel(); open.finish() }
+        await until { store.ready }
+        let first = Task {
+            if thinkingFirst { await store.setThinking("high") }
+            else { await store.setServiceTier(.fast) }
+        }
+        await until { gate.asked }
+        #expect(store.supports("setThinking") && store.supports("setServiceTier"))
+        #expect(!store.supports("send"))
+        if thinkingFirst {
+            await store.setThinking("medium")
+            await store.setThinking("low")
+            await store.setServiceTier(.fast)
+        } else {
+            await store.toggleServiceTier()
+            await store.setThinking("high")
+        }
+        host.snapshot.revision += 1
+        await store.refresh()
+        #expect(store.thinking == (thinkingFirst ? "low" : "high"))
+        #expect(store.serviceTier == (thinkingFirst ? .fast : .standard))
+        #expect(applied.isEmpty)
+        open.yield()
+        await first.value
+        #expect(applied == (thinkingFirst ? ["high", "low", "fast"] : ["fast", "standard", "high"]))
+        #expect(store.thinking == host.snapshot.thinking && store.serviceTier.rawValue == host.snapshot.serviceTier)
+        #expect(store.supports("send"))
+    }
+
+    @Test func aSupersededRefreshCannotFlashTheOldLevelDuringASpeedWrite() async {
+        let host = FakeHost(F.snapshot(actions: ["setThinking", "setServiceTier"],
+                                       serviceTier: "standard", serviceTiers: ["standard", "fast"]))
+        host.snapshot.thinking = "low"
+        let store = manualStore()
+        let first = FirstPullGate(), poll = FirstPullGate(), speed = FirstPullGate()
+        let (refreshes, releaseRefresh) = AsyncStream<Void>.makeStream()
+        let (polls, releasePoll) = AsyncStream<Void>.makeStream()
+        let (speeds, releaseSpeed) = AsyncStream<Void>.makeStream()
+        let loop = Task {
+            await store.run { request in
+                switch request {
+                case .setThinking(_, _, let id, let level):
+                    host.snapshot.thinking = level
+                    host.snapshot.revision += 1
+                    return .accepted(operationID: id)
+                case .snapshot where host.snapshot.thinking == "high" && !first.asked:
+                    first.asked = true
+                    for await _ in refreshes { break }
+                case .snapshot where first.asked && !poll.asked:
+                    poll.asked = true
+                    for await _ in polls { break }
+                case .setServiceTier(_, _, let id, let tier):
+                    speed.asked = true
+                    for await _ in speeds { break }
+                    host.snapshot.serviceTier = tier
+                    host.snapshot.revision += 1
+                    return .accepted(operationID: id)
+                default: break
+                }
+                return try host.handle(request)
+            }
+        }
+        defer { loop.cancel(); releaseRefresh.finish(); releasePoll.finish(); releaseSpeed.finish() }
+        await until { store.ready }
+        let pick = Task { await store.setThinking("high") }
+        await until { first.asked }
+        await store.setServiceTier(.fast)
+        let newer = Task { await store.refresh() }
+        await until { poll.asked }
+        releaseRefresh.finish()
+        await until { speed.asked }
+        #expect(store.thinking == "high" && store.serviceTier == .fast)
+        releasePoll.finish()
+        await newer.value
+        #expect(store.thinking == "high" && store.serviceTier == .fast)
+        releaseSpeed.finish()
+        await pick.value
+        #expect(store.thinking == "high" && store.serviceTier == .fast)
+    }
+
+    @Test(arguments: ["refused", "uncertain", "replacement"])
+    func failedOrReplacedPickerDoesNotSendQueuedChanges(_ outcome: String) async {
+        let host = FakeHost(F.snapshot(actions: ["setThinking", "setServiceTier"], model: "p/current",
+                                       serviceTier: "standard", serviceTiers: ["standard", "fast"]))
+        host.snapshot.thinking = "low"
+        let store = manualStore()
+        let gate = FirstPullGate()
+        let (opened, open) = AsyncStream<Void>.makeStream()
+        let loop = Task {
+            await store.run { request in
+                if case .setThinking = request {
+                    gate.asked = true
+                    for await _ in opened { break }
+                    if outcome == "uncertain" { throw RemoteHostClientError.outcomeUnknown(message: "Disconnected") }
+                    return .failure(code: "unavailable", message: "Level unavailable")
+                }
+                return try host.handle(request)
+            }
+        }
+        defer { loop.cancel(); open.finish() }
+        await until { store.ready }
+        let first = Task { await store.setThinking("high") }
+        await until { gate.asked }
+        await store.setServiceTier(.fast)
+        #expect(store.serviceTier == .fast)
+        if outcome == "replacement" {
+            host.snapshot.model = "p/other"
+            host.snapshot.revision += 1
+            await store.refresh()
+            #expect(store.thinking == "low" && store.serviceTier == .standard)
+        }
+        open.finish()
+        await first.value
+        #expect(host.actions.isEmpty, "Only the intercepted thinking request should have been sent")
+        #expect(store.thinking == "low" && store.serviceTier == .standard)
+        if outcome == "uncertain" { #expect(store.notice?.contains("unknown") == true) }
+        else { #expect(store.notice == "Level unavailable") }
+    }
+
+    /// A Project's owner saves the level first. The pick shows meanwhile, and only the latest of several follows it.
+    @Test(arguments: [true, false])
+    func aLevelTheOwnerIsSavingShowsAtOnceAndTheLatestPickWins(accepted: Bool) async {
+        let (store, host, task) = await started(F.snapshot(actions: ["setThinking"]))
+        defer { task.cancel() }
+        host.acceptAll()
+        let original = store.thinking
+        let gate = FirstPullGate()
+        let (opened, open) = AsyncStream<Void>.makeStream()
+        var saved: [String] = []
+        let save: @MainActor (String) async -> Bool = { level in
+            saved.append(level)
+            if !gate.asked {
+                gate.asked = true
+                for await _ in opened { break }
+            }
+            return accepted
+        }
+        let first = Task { await store.setThinking("high", savingFirst: save) }
+        await until { gate.asked }
+        #expect(store.savingThinking == "high" && store.thinking == original && host.actions.isEmpty)
+        await store.setThinking("medium", savingFirst: save)
+        await store.setThinking("max", savingFirst: save)
+        #expect(store.savingThinking == "max")
+        open.finish()
+        #expect(await first.value == accepted)
+        #expect(saved == (accepted ? ["high", "max"] : ["high"]))
+        let sent = host.actions.compactMap { if case .setThinking(_, _, _, let level) = $0 { level } else { nil } }
+        #expect(sent == (accepted ? ["high", "max"] : []))
+        #expect(store.savingThinking == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func refusedPickerChoiceRestoresConfirmedValue(thinking: Bool) async {
+        let (store, host, task) = await started(F.snapshot(actions: ["setThinking", "setServiceTier"],
+                                                           serviceTier: "standard", serviceTiers: ["standard", "fast"]))
+        defer { task.cancel() }
+        let original = store.thinking
+        host.answersUnchanged = true
+        host.action = { _ in .failure(code: "unavailable", message: "Pick another setting") }
+        if thinking { await store.setThinking(original == "low" ? "high" : "low") }
+        else { await store.setServiceTier(.fast) }
+        #expect(store.notice == "Pick another setting")
+        #expect(store.thinking == original && store.serviceTier == .standard)
+        #expect(store.supports("setThinking") && store.supports("setServiceTier"))
     }
 
     // MARK: Speed
@@ -2971,6 +3180,37 @@ struct NativeThreadStoreTests {
 
         #expect(!sent && store.draft.isEmpty && store.submissions.isEmpty, "known acceptance must not offer an accidental resend")
         #expect(store.notice == "The session changed while the action was pending. Check the thread before trying again.")
+    }
+
+    /// Moving a thread to another harness changes its generation, and a pull can show that before the host answers the
+    /// pick: the answer is what the person hears, a success or the reason the move failed.
+    @Test(arguments: [nil, "Couldn't switch this thread to Kestrel: it did not start in time."] as [String?])
+    func aPickThatMovedTheThreadHearsTheHostsAnswer(_ failure: String?) async {
+        let host = FakeHost(F.snapshot(actions: ["setModel"], model: "p/current"))
+        host.action = { request in
+            guard case .setModel(_, _, let id, _) = request else { return .failure(code: "x", message: "unexpected") }
+            if let failure { return .failure(code: "harness_failed", message: failure) }
+            return .accepted(operationID: id)
+        }
+        let store = manualStore()
+        let gate = Gate()
+        let task = Task {
+            await store.run { request in
+                let result = Result { try host.handle(request) }
+                if case .setModel = request { await gate.hold() }
+                return try result.get()
+            }
+        }
+        defer { task.cancel() }
+        await until { store.ready }
+        let pick = Task { await store.setModel("kestrel:p/new") }
+        await until { gate.held }
+        host.snapshot = F.snapshot(generation: "g2", actions: ["setModel"], model: "p/new")
+        await store.refresh()
+        gate.release()
+        await pick.value
+
+        #expect(store.notice == failure)
     }
 }
 

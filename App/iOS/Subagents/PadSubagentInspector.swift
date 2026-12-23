@@ -25,7 +25,6 @@ struct PadSubagentInspector: View {
                     SubagentListContent(ref: ref, store: store) { inspection.show(ref, runID: $0) }
                         .padding(MobileLayout.gutter)
                 }
-                .background(Color.sh.bgSunken)
             }
         }
         .background(Color.sh.bgWindow)
@@ -63,7 +62,7 @@ private struct PadRunHeader: View {
             .background(Color.sh.bgWindow)
             .overlay(alignment: .bottom) { SHHairline() }
         } else {
-            let meta = run.map { nativeRunInspectorMeta($0, withRole: false) }
+            let meta = run.map { nativeRunInspectorMeta($0, withRole: false, names: ModelNames.shared.lookup) }
             SHRunHeader(run.map(nativeRunAgentName) ?? "Subagent",
                         position: position.flatMap { siblings.count > 1 ? "\($0 + 1) of \(siblings.count)" : nil },
                         state: run.map { AgentState(nativeRunPhase($0)) } ?? .idle, meta: meta?.meta ?? "no longer listed",

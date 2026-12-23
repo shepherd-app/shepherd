@@ -25,11 +25,7 @@ struct ShepherdToolsExtensionsTests {
                                              "project_assign", "project_follow_up", "project_resolve", "project_outcome", "project_list_spaces",
                                              "project_propose_space", "project_no_reply", "project_remember", "project_pin", "project_unpin",
                                              "project_set_reminder", "project_cancel_reminder", "project_ask_decision", "project_close_decision"]
-    private static let lead = ["orchestrator_team", "orchestrator_recall", "orchestrator_report", "orchestrator_assign", "orchestrator_follow_up",
-                               "orchestrator_review", "orchestrator_inspect_schedule", "orchestrator_priority", "orchestrator_reorder", "orchestrator_pause",
-                               "orchestrator_resume", "orchestrator_dependencies", "orchestrator_dispatch", "orchestrator_read", "orchestrator_search",
-                               "orchestrator_edit", "orchestrator_write", "orchestrator_shell"]
-    private static let engineer = ["orchestrator_progress", "orchestrator_evidence"]
+    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks"]
     private static let project = #"{"projectID":"p1","goal":"ship"}"#
 
     /// A driver that lists a few of its tools, and one of its own that no thread is offered.
@@ -134,19 +130,17 @@ struct ShepherdToolsExtensionsTests {
         #expect(added(["SHEPHERD_PROJECT_COORDINATOR": "1"]) == [])
     }
 
-    @Test func anOrchestratorsThreadsGetTheirToolsByRole() {
-        #expect(added(["SHEPHERD_ORCHESTRATOR_ROLE": "lead"]) == Self.lead)
-        #expect(added(["SHEPHERD_ORCHESTRATOR_ROLE": "engineer"]) == Self.engineer)
-        #expect(added(["SHEPHERD_ORCHESTRATOR_ROLE": "manager"]) == [])
-        #expect(added(["SHEPHERD_ORCHESTRATOR_ROLE": ""]) == [])
-        #expect(Self.lead.count == 18)
+    @Test func onlyAnOrchestratorsOwnThreadGetsItsToolsBesideEverythingElse() {
+        #expect(added(["SHEPHERD_ORCHESTRATOR": "1"]) == Self.orchestrator)
+        #expect(added(["SHEPHERD_ORCHESTRATOR": ""]) == [])
+        #expect(added(["SHEPHERD_ORCHESTRATOR": "1", "SHEPHERD_EXT_BROWSER": "/x"]).contains("browser_open"))
     }
 
     @Test func namesStayUniqueWhateverIsOn() {
         let everything = ["SHEPHERD_EXT_BROWSER": "/x", "SHEPHERD_DESIGN_TOOLS": "1", "SHEPHERD_DESIGN_REFS": "on", "SHEPHERD_SUGGEST_FILES": "AGENTS.md",
                           "SHEPHERD_COMPUTER_USE": "/d", "SHEPHERD_COMPUTER_USE_HOME": "/h", "SHEPHERD_PROJECT_CONTEXT": Self.project,
-                          "SHEPHERD_PROJECT_COORDINATOR": "1", "SHEPHERD_ORCHESTRATOR_ROLE": "lead"]
-        for environment in [everything, everything.merging(["SHEPHERD_PROJECT_COORDINATOR": "0", "SHEPHERD_ORCHESTRATOR_ROLE": "engineer", "SHEPHERD_DESIGN_ID": "d"]) { $1 }] {
+                          "SHEPHERD_PROJECT_COORDINATOR": "1", "SHEPHERD_ORCHESTRATOR": "1"]
+        for environment in [everything, everything.merging(["SHEPHERD_PROJECT_COORDINATOR": "0", "SHEPHERD_DESIGN_ID": "d"]) { $1 }] {
             let all = names(environment, driver: Self.driverTools)
             #expect(Set(all).count == all.count)
         }
@@ -164,7 +158,7 @@ struct ShepherdToolsExtensionsTests {
         let environments: [[String: String]] = [
             ["SHEPHERD_EXT_BROWSER": "/x"], ["SHEPHERD_DESIGN_ID": "d1"], ["SHEPHERD_DESIGN_TOOLS": "1"], ["SHEPHERD_DESIGN_REFS": "granted"],
             ["SHEPHERD_SUGGEST_FILES": "AGENTS.md,APPEND_SYSTEM.md"], ["SHEPHERD_PROJECT_CONTEXT": Self.project], ["SHEPHERD_PROJECT_CONTEXT": Self.project, "SHEPHERD_PROJECT_COORDINATOR": "1"],
-            ["SHEPHERD_ORCHESTRATOR_ROLE": "lead"], ["SHEPHERD_ORCHESTRATOR_ROLE": "engineer"],
+            ["SHEPHERD_ORCHESTRATOR": "1"],
             ["SHEPHERD_COMPUTER_USE": "/d", "SHEPHERD_COMPUTER_USE_HOME": "/h"],
         ]
         for environment in environments {
@@ -192,9 +186,6 @@ struct ShepherdToolsExtensionsTests {
         #expect(try required("project_assign", coordinator) == ["expectedRevision", "spaceID", "title", "prompt"])
         #expect(try required("project_set_reminder", coordinator) == ["note"])
         #expect(try required("project_pr_status", coordinator) == ["spaceID", "number"])
-        #expect(try required("orchestrator_assign", ["SHEPHERD_ORCHESTRATOR_ROLE": "lead"]) == ["engineer", "expertise", "spaceID", "title", "prompt"])
-        #expect(try required("orchestrator_read", ["SHEPHERD_ORCHESTRATOR_ROLE": "lead"]) == ["spaceID", "path"])
-        #expect(try required("orchestrator_dispatch", ["SHEPHERD_ORCHESTRATOR_ROLE": "lead"]) == ["expectedRevision"])
     }
 
     @Test func parameterLimitsAreInTheNewSchemas() throws {
@@ -225,11 +216,7 @@ struct ShepherdToolsExtensionsTests {
         #expect(try property("project_set_reminder", "inMinutes", coordinator)["maximum"] as? Int == 10_080)
         #expect(try property("project_ask_decision", "options", coordinator)["minItems"] as? Int == 2)
         #expect(try schema(tool("project_read", coordinator))["additionalProperties"] as? Bool == false)
-        let lead = ["SHEPHERD_ORCHESTRATOR_ROLE": "lead"]
-        #expect(try property("orchestrator_priority", "value", lead)["minimum"] as? Int == -100)
-        #expect(try property("orchestrator_reorder", "assignmentIDs", lead)["uniqueItems"] as? Bool == true)
-        #expect(try property("orchestrator_recall", "query", lead)["pattern"] as? String == "\\S")
-        #expect(try property("orchestrator_edit", "newText", lead)["maxLength"] as? Int == 65_536)
+        #expect(try property("orchestrator_dispatch", "work", ["SHEPHERD_ORCHESTRATOR": "1"])["maxItems"] == nil, "no limit on how much is dispatched")
     }
 
     @Test func anOrdinaryThreadPassesADesignIDToEachDesignToolButTheOnesItOwns() throws {
@@ -748,18 +735,11 @@ struct ShepherdToolsExtensionsTests {
 
     // MARK: An Orchestrator
 
-    @Test func anOrchestratorFailureNamesWhatToDoWhenTheOutcomeIsUnknown() throws {
-        let plain = ShepherdTools.orchestratorFailure(code: nil, message: "The Orchestrator host did not answer in time", unknownOutcome: false)
-        #expect(plain == #"{"error":"orchestrator_unavailable","message":"The Orchestrator host did not answer in time"}"#)
-        let unknown = ShepherdTools.orchestratorFailure(code: "stale", message: "m", unknownOutcome: true)
-        #expect(unknown == #"{"error":"stale","message":"m","note":"The change may have been recorded. Read orchestrator_team before you repeat it.","outcome":"unknown"}"#)
-    }
-
-    @Test func theLeadsToolsSayWhichReadAndWhichChange() throws {
-        // A read carries no operation to repeat; the descriptions are the extension's own.
-        let lead = ["SHEPHERD_ORCHESTRATOR_ROLE": "lead"]
-        #expect(try tool("orchestrator_team", lead).description.hasPrefix("Read the available models and thinking levels, engineers"))
-        #expect(try tool("orchestrator_shell", lead).description.hasPrefix("Read-only, 5 seconds."))
-        #expect(try tool("orchestrator_progress", ["SHEPHERD_ORCHESTRATOR_ROLE": "engineer"]).description.hasPrefix("Report progress on your assignment to the lead"))
+    @Test func anOrchestratorsToolsAndInstructionsComeFromTheOneFile() throws {
+        let on = ["SHEPHERD_ORCHESTRATOR": "1"]
+        #expect(try schema(tool("orchestrator_dispatch", on))["required"] as? [String] == ["work"])
+        #expect(try schema(tool("orchestrator_finish", on))["required"] as? [String] == ["work", "outcome", "note"])
+        #expect(OrchestratorExtension.spec.instructions.contains("Dispatch, don't do."))
+        #expect(OrchestratorExtension.spec.tools.map(\.name) == Self.orchestrator)
     }
 }

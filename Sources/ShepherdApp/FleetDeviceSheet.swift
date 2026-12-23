@@ -25,12 +25,14 @@ struct FleetDeviceSheet: View {
                     FleetShareSection(link: link, title: "If the device can’t find this Mac",
                                       detail: "Send it a pairing link. On an iPhone or iPad it opens Add a Mac with this Mac and its code filled in, on any network the two share.")
                 }
+            } else if let problem = model.deviceCodeProblem {
+                SHSheetParagraph(problem, centered: true)
             } else {
                 SHSheetParagraph("Opening a code…", style: .small, centered: true)
             }
         } actions: {
-            if model.deviceCodeEnd == .closed {
-                Button("New code") { Task { await model.startDeviceCode() } }.buttonStyle(.sh(.secondary))
+            if model.deviceCodeEnd == .closed || model.deviceCodeProblem != nil {
+                Button(model.deviceCodeProblem == nil ? "New code" : "Try again") { Task { await model.startDeviceCode() } }.buttonStyle(.sh(.secondary))
             }
             Button(model.deviceCodeEnd == nil ? "Cancel" : "Done") { dismiss() }
                 .buttonStyle(.sh(model.deviceCodeEnd == nil ? .ghost : .primary)).keyboardShortcut(.cancelAction)

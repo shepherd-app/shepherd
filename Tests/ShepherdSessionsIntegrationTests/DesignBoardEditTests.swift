@@ -63,8 +63,8 @@ struct DesignBoardEditStoreTests {
         let source = try await h.server.designBoard(design.id, path: Self.a).source
         #expect(source == Self.board().replacingOccurrences(of: "<p>line-2</p>", with: "<p>second</p>")
             .replacingOccurrences(of: "<p>line-", with: "<p>row-"))
-        #expect(edited.result.sha256 == DesignStore.sha256(Data(source.utf8)))
-        #expect(try await h.server.designVersions(design.id, path: Self.a).map(\.sha256) == [DesignStore.sha256(Data(Self.board().utf8))],
+        #expect(edited.result.sha256 == FleetSyncProtocol.hash(Data(source.utf8)))
+        #expect(try await h.server.designVersions(design.id, path: Self.a).map(\.sha256) == [FleetSyncProtocol.hash(Data(Self.board().utf8))],
                 "what the edit replaced is the board's next version")
 
         await drainMainQueue()

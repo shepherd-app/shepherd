@@ -222,6 +222,8 @@ public enum HomeRoute: Hashable, Codable, Sendable {
 public enum NewThreadRoute: Hashable, Codable, Sendable {
     /// The prompt with its repo, host, model and thinking chips; `host` preselects one.
     case compose(host: UUID?)
+    /// The same form for an Orchestrator (`Agent.orchestrator`).
+    case orchestrator(host: UUID?)
 }
 
 /// Projects' screens (the Mac's ProjectLead behavior on iPhone, iPad and iPhone Duo). A Project is
@@ -346,9 +348,12 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     case hookSources
     /// Retain the old switch list's destination when restoring an existing scene.
     case harnesses
-    case pi, kestrel
+    case pi, kestrel, claude
     /// A picker targets its own Mac, not whichever Mac Settings would normally show.
     case muse(host: UUID?)
+    case codex(host: UUID?)
+    /// The same for Antigravity, whose agy is one Mac's own.
+    case antigravity(host: UUID?)
     case experiments
     /// Experiments ▸ Dictation on this device: the switch, the speech model (Parakeet's download) and the vocabulary.
     /// Pressing the mic before Parakeet is here opens it.

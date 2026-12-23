@@ -45,14 +45,9 @@ extension ShepherdViewModel {
             items.append(PaletteItem(id: "action.newProject", kind: .action("newProject"), section: .commands,
                                      title: "New project…", shortcut: keys.display(.newProject), icon: "square.stack.3d.up"))
         }
-        if let orchestrators {
+        if orchestratorsAvailable {
             items.append(PaletteItem(id: "action.newOrchestrator", kind: .action("newOrchestrator"), section: .commands,
                                      title: "New Orchestrator", shortcut: keys.display(.newProject), icon: "square.stack.3d.up"))
-            for lead in orchestrators.client.leads {
-                items.append(PaletteItem(id: "orchestrator.\(lead.id.rawValue)", kind: .action("orchestrator.\(lead.id.rawValue)"),
-                                         section: .projects, title: lead.name.isEmpty ? OrchestratorLeadRow.blankName : lead.name,
-                                         subtitle: lead.stopped ? "stopped" : nil, icon: "square.stack.3d.up"))
-            }
         }
         for connection in remoteHosts.connections where connection.phase == .connected {
             items.append(PaletteItem(id: "action.newRemoteSpace.\(connection.id.uuidString)",
@@ -67,7 +62,7 @@ extension ShepherdViewModel {
                                  title: "Settings…", shortcut: "⌘,", icon: "gearshape"))
         // The pages the boards' sidebar no longer lists (it draws New thread, Designs and Automations only).
         items.append(PaletteItem(id: "action.openFleet", kind: .action("openFleet"), section: .commands, title: "Open Fleet",
-                                 subtitle: fleetPage.page.footer.paletteDetail, icon: "desktopcomputer"))
+                                 subtitle: fleetPage.page.paletteDetail, icon: "desktopcomputer"))
         if designToolEnabled {
             items.append(PaletteItem(id: "action.openDesignSystems", kind: .action("openDesignSystems"), section: .commands,
                                      title: "Open Design systems", icon: "paintpalette"))
@@ -107,7 +102,7 @@ extension ShepherdViewModel {
             items += Self.pinPaletteItems(target: pinTarget, pinned: pinTarget.map(isPinned) ?? false)
             if visibleThread != nil {
                 items.append(PaletteItem(id: "action.model", kind: .action("model"), section: .thisThread,
-                                         title: "Choose model…", subtitle: visibleThread?.store.model.map(nativeModelShortName),
+                                         title: "Choose model…", subtitle: visibleThread?.store.model.map { ModelNames.shared.title($0) },
                                          shortcut: keys.display(.modelPicker), icon: "cpu"))
             }
             if let store = visibleThread?.store, let speed = Self.fastModePaletteItem(offered: store.offersServiceTier) {
@@ -381,8 +376,6 @@ extension ShepherdViewModel {
             requestThreadMove(.local(id), to: SpaceID(rawValue: value))
         case "fleetMove":
             if let (row, target) = movePaletteTargets().first(where: { $0.target.id.uuidString == value }) { requestFleetMove(row, to: target) }
-        case "orchestrator":
-            openOrchestrator(OrchestratorID(rawValue: value))
         case "sidePane":
             if let tab = SidePaneTab(rawValue: value) { selectSidePaneTab(tab) }
         case "appearance":
@@ -410,7 +403,7 @@ extension ShepherdViewModel {
         case .remoteOperation(let hostID, let agentID):
             remoteWorktreeSheet = RemoteAgentRef(hostID: hostID, agentID: agentID)
         case .remoteSpace(let hostID):
-            remoteSpacePickerHostID = hostID
+            spacePickerTarget = .host(hostID)
         case .project(let ref):
             openLogicalProject(ref)
         case .file(let agentID, let path):

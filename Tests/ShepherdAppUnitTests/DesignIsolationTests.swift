@@ -1,4 +1,4 @@
-import ShepherdSessions
+@testable import ShepherdSessions
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
@@ -54,7 +54,7 @@ struct DesignIsolationTests {
         var (state, thread, drawer) = workspace()
         let coordinator = Agent(name: "Private coordinator", spaceID: thread.spaceID, tabID: TabID(), coordinatorFor: ProjectID())
         state.agents.append(coordinator)
-        let infos = SessionServer.peerInfos(in: state, sender: thread.id)
+        let infos = SessionServer.peerList(in: state, sender: thread.id, details: false).rows
         #expect(infos.map(\.id) == [thread.id])
         #expect(infos.first?.isSelf == true)
         #expect(!infos.contains { $0.id == drawer.id })

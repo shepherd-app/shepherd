@@ -275,7 +275,7 @@ struct RemoteDesignTests {
             id2 += 1
         }
         #expect(data == Self.bytes(size))
-        #expect(RemoteDesignService.sha256(data) == head.sha256)
+        #expect(FleetSyncProtocol.hash(data) == head.sha256)
         #expect(try await refusal(second, 20, .asset(designID: id, blobID: "3f2a91c0", offset: size + 1)) == "invalid_offset")
         #expect(try await refusal(second, 21, .asset(designID: id, blobID: "3f2a91c0", offset: -1)) == "invalid_offset")
         #expect(try await refusal(second, 22, .asset(designID: id, blobID: "3f2a91c0", offset: .max)) == "invalid_offset")
@@ -611,7 +611,7 @@ extension RemoteDesignTests {
         guard case .chunk(let piece) = try await answer(raw, 2, .systemFile(namespace: "shepherd-design", path: "tokens.json", offset: 0)) else {
             Issue.record("expected a piece"); return
         }
-        #expect(piece.data == tokens && piece.total == tokens.count && piece.sha256 == RemoteDesignService.sha256(tokens) && piece.isLast)
+        #expect(piece.data == tokens && piece.total == tokens.count && piece.sha256 == FleetSyncProtocol.hash(tokens) && piece.isLast)
         #expect(try await refusal(raw, 3, .systemFile(namespace: "shepherd-design", path: "../state.json", offset: 0)) == RemoteDesignCode.noSuchFile)
         #expect(try await refusal(raw, 4, .systemFile(namespace: "shepherd-design", path: "tokens.json", offset: 1_000)) == "invalid_offset")
         #expect(try await refusal(raw, 5, .renameSystem(namespace: "shepherd-design", title: "x")) != nil, "a built-in is read-only")

@@ -77,7 +77,7 @@
         "followed": "yes",
         "hostProcess.afterNotice": "[\"kestrel\": true]",
         "hostProcess.before": "[:]",
-        "hostReply.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.17\",\"on\":true}]",
+        "hostReply.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"antigravity\",\"installed\":false,\"name\":\"Antigravity\",\"note\":\"Not installed\",\"on\":false},{\"id\":\"claude\",\"installed\":false,\"name\":\"Claude Code\",\"note\":\"Not installed\",\"on\":false},{\"id\":\"codex\",\"installed\":false,\"name\":\"Codex\",\"note\":\"Not installed\",\"on\":false},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.20\",\"on\":true}]",
         "stored": "{\"kestrel\":true}",
         "storedKeysChanged": "shepherd.agent.harnesses",
         "write": "[\"kestrel\": true]"
@@ -94,6 +94,18 @@
         "write": "false"
       },
       "step": "direct.shepherd.agent.notifyOnTurnFinished"
+    },
+    {
+      "fields": {
+        "followed": "yes",
+        "hostProcess.afterNotice": "false",
+        "hostProcess.before": "true",
+        "hostReply.promptSuggestions": "false",
+        "stored": "false",
+        "storedKeysChanged": "shepherd.agent.promptSuggestions",
+        "write": "false"
+      },
+      "step": "direct.shepherd.agent.promptSuggestions"
     },
     {
       "fields": {
@@ -717,7 +729,7 @@
       "fields": {
         "followed": "yes",
         "hostProcess.afterNotice": "Menlo",
-        "hostProcess.before": "sentinel-61",
+        "hostProcess.before": "sentinel-62",
         "stored": "\"Menlo\"",
         "storedKeysChanged": "shepherd.terminal.fontFamily",
         "write": "Menlo"
@@ -734,6 +746,17 @@
         "write": "14.0"
       },
       "step": "direct.shepherd.terminal.fontSize"
+    },
+    {
+      "fields": {
+        "followed": "yes",
+        "hostProcess.afterNotice": "false",
+        "hostProcess.before": "true",
+        "stored": "false",
+        "storedKeysChanged": "shepherd.thread.showsEditedFiles",
+        "write": "false"
+      },
+      "step": "direct.shepherd.thread.showsEditedFiles"
     },
     {
       "fields": {
@@ -944,12 +967,25 @@
     },
     {
       "fields": {
-        "capability": "hostSettings.visionModel.v1",
+        "capability": "hostSettings.promptSuggestions.v1",
         "reply.id": "10",
+        "reply.settings.promptSuggestions": "false",
+        "reply.type": "\"hostSettings\"",
+        "request.body": "{\"change\":{\"_0\":{\"promptSuggestions\":{\"_0\":false}}}}",
+        "request.id": "10",
+        "request.type": "\"hostSettings\"",
+        "stored.shepherd.agent.promptSuggestions": "false"
+      },
+      "step": "wire.promptSuggestions"
+    },
+    {
+      "fields": {
+        "capability": "hostSettings.visionModel.v1",
+        "reply.id": "11",
         "reply.settings.visionModel": "\"acme/vision\"",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"visionModel\":{\"_0\":\"acme/vision\"}}}}",
-        "request.id": "10",
+        "request.id": "11",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.agent.visionModel": "\"acme/vision\""
       },
@@ -958,11 +994,11 @@
     {
       "fields": {
         "capability": "hostSettings.agentDefaults.v1",
-        "reply.id": "11",
+        "reply.id": "12",
         "reply.settings.compactAtPercent": "80",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"compactAtPercent\":{\"_0\":80}}}}",
-        "request.id": "11",
+        "request.id": "12",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.agent.compactAtPercent": "80"
       },
@@ -971,10 +1007,10 @@
     {
       "fields": {
         "capability": "hostSettings.agentDefaults.v1",
-        "reply.id": "12",
+        "reply.id": "13",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"compactAtPercent\":{\"_0\":75}}}}",
-        "request.id": "12",
+        "request.id": "13",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.compactAtPercent.notOffered"
@@ -982,11 +1018,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "13",
+        "reply.id": "14",
         "reply.settings.queueDelivery": "\"oneAtATime\"",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"queueDelivery\":{\"_0\":\"oneAtATime\"}}}}",
-        "request.id": "13",
+        "request.id": "14",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.agent.queueDelivery": "\"oneAtATime\""
       },
@@ -995,10 +1031,10 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "14",
+        "reply.id": "15",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"goalCrossProviderEvaluation\":{\"_0\":true}}}}",
-        "request.id": "14",
+        "request.id": "15",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.goalCrossProviderEvaluation"
@@ -1006,11 +1042,11 @@
     {
       "fields": {
         "capability": "experiments.goals.v1",
-        "reply.id": "15",
+        "reply.id": "16",
         "reply.settings.goalsEnabled": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"goalsEnabled\":{\"_0\":true}}}}",
-        "request.id": "15",
+        "request.id": "16",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.experiments.goals": "true"
       },
@@ -1019,11 +1055,11 @@
     {
       "fields": {
         "capability": "experiments.projects.v1",
-        "reply.id": "16",
+        "reply.id": "17",
         "reply.settings.projectsEnabled": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"projectsEnabled\":{\"_0\":true}}}}",
-        "request.id": "16",
+        "request.id": "17",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.experiments.projects": "true"
       },
@@ -1032,11 +1068,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "17",
+        "reply.id": "18",
         "reply.settings.worktreeBase": "\"head\"",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"worktreeBase\":{\"_0\":\"head\"}}}}",
-        "request.id": "17",
+        "request.id": "18",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.worktree.baseMode": "\"head\""
       },
@@ -1045,11 +1081,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "18",
+        "reply.id": "19",
         "reply.settings.fetchBeforeCreating": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fetchBeforeCreating\":{\"_0\":false}}}}",
-        "request.id": "18",
+        "request.id": "19",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.worktree.fetchBeforeCreate": "false"
       },
@@ -1058,11 +1094,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "19",
+        "reply.id": "20",
         "reply.settings.generatePRDescriptions": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"generatePRDescriptions\":{\"_0\":false}}}}",
-        "request.id": "19",
+        "request.id": "20",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.worktree.generatePRDescription": "false"
       },
@@ -1071,11 +1107,11 @@
     {
       "fields": {
         "capability": "hostSettings.closeOnMerge.v1",
-        "reply.id": "20",
+        "reply.id": "21",
         "reply.settings.closeOnMerge": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"closeOnMerge\":{\"_0\":true}}}}",
-        "request.id": "20",
+        "request.id": "21",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.worktree.closeOnMerge": "true"
       },
@@ -1084,10 +1120,10 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "21",
+        "reply.id": "22",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"commitRemainingWork\":{\"_0\":false}}}}",
-        "request.id": "21",
+        "request.id": "22",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.commitRemainingWork"
@@ -1095,10 +1131,10 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "22",
+        "reply.id": "23",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"deleteLocalBranch\":{\"_0\":false}}}}",
-        "request.id": "22",
+        "request.id": "23",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.deleteLocalBranch"
@@ -1106,10 +1142,10 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "23",
+        "reply.id": "24",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"mergePRAutomatically\":{\"_0\":true}}}}",
-        "request.id": "23",
+        "request.id": "24",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.mergePRAutomatically"
@@ -1117,10 +1153,10 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "24",
+        "reply.id": "25",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"mergeMethod\":{\"_0\":\"merge\"}}}}",
-        "request.id": "24",
+        "request.id": "25",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.mergeMethod"
@@ -1128,11 +1164,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "25",
+        "reply.id": "26",
         "reply.settings.bundledExtensions[panes].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"panes\",\"on\":false}}}}",
-        "request.id": "25",
+        "request.id": "26",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.extension.panes": "false"
       },
@@ -1141,11 +1177,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "26",
+        "reply.id": "27",
         "reply.settings.bundledExtensions[review].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"review\",\"on\":false}}}}",
-        "request.id": "26",
+        "request.id": "27",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.extension.review": "false"
       },
@@ -1154,11 +1190,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "27",
+        "reply.id": "28",
         "reply.settings.bundledExtensions[nativeSubagents].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"nativeSubagents\",\"on\":false}}}}",
-        "request.id": "27",
+        "request.id": "28",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.extension.nativeSubagents": "false"
       },
@@ -1167,11 +1203,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "28",
+        "reply.id": "29",
         "reply.settings.bundledExtensions[subagents].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"subagents\",\"on\":false}}}}",
-        "request.id": "28",
+        "request.id": "29",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.extension.subagents": "false"
       },
@@ -1180,11 +1216,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "29",
+        "reply.id": "30",
         "reply.settings.bundledExtensions[mcp].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"mcp\",\"on\":false}}}}",
-        "request.id": "29",
+        "request.id": "30",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.extension.mcp": "false"
       },
@@ -1193,11 +1229,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "30",
+        "reply.id": "31",
         "reply.settings.bundledExtensions[browser].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"browser\",\"on\":false}}}}",
-        "request.id": "30",
+        "request.id": "31",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.extension.browser": "false"
       },
@@ -1206,11 +1242,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "31",
+        "reply.id": "32",
         "reply.settings.bundledExtensions[usage].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"usage\",\"on\":false}}}}",
-        "request.id": "31",
+        "request.id": "32",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.extension.usage": "false"
       },
@@ -1219,11 +1255,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "32",
+        "reply.id": "33",
         "reply.settings.bundledExtensions[designReferences].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"designReferences\",\"on\":false}}}}",
-        "request.id": "32",
+        "request.id": "33",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.extension.designReferences": "false"
       },
@@ -1232,11 +1268,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "33",
+        "reply.id": "34",
         "reply.settings.bundledExtensions[context].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"context\",\"on\":false}}}}",
-        "request.id": "33",
+        "request.id": "34",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.agent.trimToolOutput": "false"
       },
@@ -1245,11 +1281,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "34",
+        "reply.id": "35",
         "reply.settings.bundledExtensions[deferTools].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"deferTools\",\"on\":false}}}}",
-        "request.id": "34",
+        "request.id": "35",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.agent.deferTools": "false"
       },
@@ -1258,11 +1294,11 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "35",
+        "reply.id": "36",
         "reply.settings.bundledExtensions[codemode].on": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"codemode\",\"on\":false}}}}",
-        "request.id": "35",
+        "request.id": "36",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.agent.codemode": "false"
       },
@@ -1271,10 +1307,10 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "36",
+        "reply.id": "37",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"bundledExtension\":{\"id\":\"someday\",\"on\":false}}}}",
-        "request.id": "36",
+        "request.id": "37",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.bundledExtension.unknown"
@@ -1282,10 +1318,10 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "37",
+        "reply.id": "38",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"updatePiDaily\":{\"_0\":true}}}}",
-        "request.id": "37",
+        "request.id": "38",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.updatePiDaily"
@@ -1293,10 +1329,10 @@
     {
       "fields": {
         "capability": "none",
-        "reply.id": "38",
+        "reply.id": "39",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"updateExtensionsDaily\":{\"_0\":true}}}}",
-        "request.id": "38",
+        "request.id": "39",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.updateExtensionsDaily"
@@ -1304,11 +1340,11 @@
     {
       "fields": {
         "capability": "fleet.view.v1",
-        "reply.id": "39",
+        "reply.id": "40",
         "reply.settings.fleetWeights": "{\"fleet.weight.00000000-0000-4000-8000-0000000000A1\":\"prefer\"}",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fleetWeight\":{\"hostID\":\"00000000-0000-4000-8000-0000000000A1\",\"weight\":\"prefer\"}}}}",
-        "request.id": "39",
+        "request.id": "40",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.fleet.weights": "{\"fleet.weight.00000000-0000-4000-8000-0000000000A1\":\"prefer\"}"
       },
@@ -1317,11 +1353,11 @@
     {
       "fields": {
         "capability": "fleet.dispatch.v1",
-        "reply.id": "40",
+        "reply.id": "41",
         "reply.settings.fleetThreadsCanSend": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fleetThreadsCanSend\":{\"_0\":true}}}}",
-        "request.id": "40",
+        "request.id": "41",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.fleet.threadsCanSend": "true"
       },
@@ -1330,11 +1366,11 @@
     {
       "fields": {
         "capability": "fleet.dispatch.v1",
-        "reply.id": "41",
+        "reply.id": "42",
         "reply.settings.fleetThreadCap": "5",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fleetThreadCap\":{\"_0\":5}}}}",
-        "request.id": "41",
+        "request.id": "42",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.fleet.threadCap": "5"
       },
@@ -1343,11 +1379,11 @@
     {
       "fields": {
         "capability": "fleet.dispatch.v1",
-        "reply.id": "42",
+        "reply.id": "43",
         "reply.settings.fleetThreadCap": "10",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fleetThreadCap\":{\"_0\":1000}}}}",
-        "request.id": "42",
+        "request.id": "43",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.fleet.threadCap": "10"
       },
@@ -1356,11 +1392,11 @@
     {
       "fields": {
         "capability": "fleet.snapshot.v1",
-        "reply.id": "43",
+        "reply.id": "44",
         "reply.settings.fleetUncommitted": "\"leaveBehind\"",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fleetUncommitted\":{\"_0\":\"leaveBehind\"}}}}",
-        "request.id": "43",
+        "request.id": "44",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.fleet.uncommitted": "\"leaveBehind\""
       },
@@ -1369,11 +1405,11 @@
     {
       "fields": {
         "capability": "fleet.snapshot.v1",
-        "reply.id": "44",
+        "reply.id": "45",
         "reply.settings.fleetSnapshotExcludes": "{\"fleet.snapshotExcludes.acme-web-space\":{\"excluded\":[\"dist\"],\"included\":[]}}",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fleetSnapshotExcludes\":{\"excludes\":{\"excluded\":[\"dist\"],\"included\":[]},\"spaceID\":\"acme-web-space\"}}}}",
-        "request.id": "44",
+        "request.id": "45",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.fleet.snapshotExcludes": "{\"fleet.snapshotExcludes.acme-web-space\":{\"excluded\":[\"dist\"],\"included\":[]}}"
       },
@@ -1382,11 +1418,11 @@
     {
       "fields": {
         "capability": "fleet.check.v1",
-        "reply.id": "45",
+        "reply.id": "46",
         "reply.settings.fleetCheckIgnores": "{\"fleet.checkIgnore.00000000-0000-4000-8000-0000000000a1\":[\"check-a\",\"check-b\"]}",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fleetCheckIgnore\":{\"hostID\":\"00000000-0000-4000-8000-0000000000A1\",\"ids\":[\"check-a\",\"check-b\"]}}}}",
-        "request.id": "45",
+        "request.id": "46",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.fleet.checkIgnores": "{\"fleet.checkIgnore.00000000-0000-4000-8000-0000000000a1\":[\"check-a\",\"check-b\"]}"
       },
@@ -1395,11 +1431,11 @@
     {
       "fields": {
         "capability": "fleet.dispatch.v1",
-        "reply.id": "46",
+        "reply.id": "47",
         "reply.settings.fleetAutoDispatch": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fleetAutoDispatch\":{\"_0\":true}}}}",
-        "request.id": "46",
+        "request.id": "47",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.fleet.autoDispatch": "true"
       },
@@ -1408,11 +1444,11 @@
     {
       "fields": {
         "capability": "fleet.dispatch.v1",
-        "reply.id": "47",
+        "reply.id": "48",
         "reply.settings.fleetBatteryCountsHalf": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"fleetBatteryCountsHalf\":{\"_0\":false}}}}",
-        "request.id": "47",
+        "request.id": "48",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.fleet.batteryCountsHalf": "false"
       },
@@ -1421,11 +1457,11 @@
     {
       "fields": {
         "capability": "experiments.designTool.v1",
-        "reply.id": "48",
+        "reply.id": "49",
         "reply.settings.designToolEnabled": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"designToolEnabled\":{\"_0\":true}}}}",
-        "request.id": "48",
+        "request.id": "49",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.experiments.designTool": "true"
       },
@@ -1434,11 +1470,11 @@
     {
       "fields": {
         "capability": "hostSettings.subThreads.v1",
-        "reply.id": "49",
+        "reply.id": "50",
         "reply.settings.threadsStartThreads": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"threadsStartThreads\":{\"_0\":true}}}}",
-        "request.id": "49",
+        "request.id": "50",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.agent.threadsStartThreads": "true"
       },
@@ -1447,11 +1483,11 @@
     {
       "fields": {
         "capability": "hostSettings.subThreads.v1",
-        "reply.id": "50",
+        "reply.id": "51",
         "reply.settings.subThreadPlace": "\"worktree\"",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"subThreadPlace\":{\"_0\":\"worktree\"}}}}",
-        "request.id": "50",
+        "request.id": "51",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.agent.subThreadPlace": "\"worktree\""
       },
@@ -1460,11 +1496,11 @@
     {
       "fields": {
         "capability": "experiments.computerUse.v1",
-        "reply.id": "51",
+        "reply.id": "52",
         "reply.settings.computerUseEnabled": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"computerUseEnabled\":{\"_0\":true}}}}",
-        "request.id": "51",
+        "request.id": "52",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.experiments.computerUse": "true"
       },
@@ -1473,11 +1509,11 @@
     {
       "fields": {
         "capability": "experiments.threadGroups.v1",
-        "reply.id": "52",
+        "reply.id": "53",
         "reply.settings.threadGroupsEnabled": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"threadGroupsEnabled\":{\"_0\":true}}}}",
-        "request.id": "52",
+        "request.id": "53",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.experiments.threadGroups": "true"
       },
@@ -1486,11 +1522,11 @@
     {
       "fields": {
         "capability": "harnesses.v1",
-        "reply.id": "53",
-        "reply.settings.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.17\",\"on\":true}]",
+        "reply.id": "54",
+        "reply.settings.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"antigravity\",\"installed\":false,\"name\":\"Antigravity\",\"note\":\"Not installed\",\"on\":false},{\"id\":\"claude\",\"installed\":false,\"name\":\"Claude Code\",\"note\":\"Not installed\",\"on\":false},{\"id\":\"codex\",\"installed\":false,\"name\":\"Codex\",\"note\":\"Not installed\",\"on\":false},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.20\",\"on\":true}]",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"harness\":{\"id\":\"kestrel\",\"on\":true}}}}",
-        "request.id": "53",
+        "request.id": "54",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.agent.harnesses": "{\"kestrel\":true}"
       },
@@ -1499,10 +1535,10 @@
     {
       "fields": {
         "capability": "harnesses.v1",
-        "reply.id": "54",
+        "reply.id": "55",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"harness\":{\"id\":\"osprey\",\"on\":true}}}}",
-        "request.id": "54",
+        "request.id": "55",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.harness.unknown"
@@ -1510,11 +1546,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "55",
+        "reply.id": "56",
         "reply.settings.subagentDefaults": "{\"concurrency\":8,\"context\":\"fork\",\"model\":\"acme/child\",\"thinking\":\"high\"}",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"subagentDefaults\":{\"_0\":{\"concurrency\":8,\"context\":\"fork\",\"model\":\"acme/child\",\"thinking\":\"high\"}}}}}",
-        "request.id": "55",
+        "request.id": "56",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.children.concurrency": "8",
         "stored.shepherd.pi.children.context": "\"fork\"",
@@ -1526,11 +1562,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "56",
+        "reply.id": "57",
         "reply.settings.subagentDefaults": "{\"concurrency\":16,\"context\":\"fresh\"}",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"subagentDefaults\":{\"_0\":{\"concurrency\":99,\"context\":\"fresh\"}}}}}",
-        "request.id": "56",
+        "request.id": "57",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.children.concurrency": "16",
         "stored.shepherd.pi.children.context": "\"fresh\"",
@@ -1542,11 +1578,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "57",
+        "reply.id": "58",
         "reply.settings.worktreeDeleteAction": "\"keepWorktree\"",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"worktreeDeleteAction\":{\"_0\":\"keepWorktree\"}}}}",
-        "request.id": "57",
+        "request.id": "58",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.worktree.deleteAction": "\"keepWorktree\""
       },
@@ -1555,11 +1591,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "58",
+        "reply.id": "59",
         "reply.settings.skillsInSlashMenu": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"skillsInSlashMenu\":{\"_0\":false}}}}",
-        "request.id": "58",
+        "request.id": "59",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.skills.slashMenu": "false"
       },
@@ -1568,11 +1604,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "59",
+        "reply.id": "60",
         "reply.settings.mcpProjectConfig": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"mcpProjectConfig\":{\"_0\":true}}}}",
-        "request.id": "59",
+        "request.id": "60",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.mcp.projectConfig": "true"
       },
@@ -1581,11 +1617,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "60",
+        "reply.id": "61",
         "reply.settings.hiddenSlashCommands": "[\"fix-tests\"]",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"slashCommand\":{\"name\":\"fix-tests\",\"on\":false}}}}",
-        "request.id": "60",
+        "request.id": "61",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.slashCommands.hidden": "[\"fix-tests\"]"
       },
@@ -1595,11 +1631,11 @@
       "fields": {
         "capability": "hostSettings.v2",
         "reply.code": "\"settings_failed\"",
-        "reply.id": "61",
+        "reply.id": "62",
         "reply.message": "\"Not a slash command.\"",
         "reply.type": "\"error\"",
         "request.body": "{\"change\":{\"_0\":{\"slashCommand\":{\"name\":\"\",\"on\":false}}}}",
-        "request.id": "61",
+        "request.id": "62",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.slashCommand.refused"
@@ -1608,11 +1644,11 @@
       "fields": {
         "capability": "experiments.orchestrators.v1",
         "reply.code": "\"unsupported\"",
-        "reply.id": "62",
+        "reply.id": "63",
         "reply.message": "\"The host does not take this request.\"",
         "reply.type": "\"error\"",
         "request.body": "{\"change\":{\"_0\":{\"orchestratorsEnabled\":{\"_0\":true}}}}",
-        "request.id": "62",
+        "request.id": "63",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.orchestratorsEnabled"
@@ -1656,6 +1692,16 @@
         "value": "\"acme/text-c\""
       },
       "step": "sync.host.textGenerationModel"
+    },
+    {
+      "fields": {
+        "accepted": "yes",
+        "reply.settings.promptSuggestions": "true",
+        "stored.shepherd.agent.promptSuggestions": "true",
+        "unit": "setting:host.promptSuggestions",
+        "value": "true"
+      },
+      "step": "sync.host.promptSuggestions"
     },
     {
       "fields": {
@@ -1861,6 +1907,7 @@
         "shepherd.agent.deferTools": "{\"a\":\"followed\",\"aHostReplyFields\":[\"bundledExtensions[deferTools].on\"],\"b\":[\"bundledExtension.deferTools\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"bundledExtensions[deferTools].on\"]}",
         "shepherd.agent.harnesses": "{\"a\":\"followed\",\"aHostReplyFields\":[\"harnesses\"],\"b\":[\"harness\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"harnesses\"]}",
         "shepherd.agent.notifyOnTurnFinished": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
+        "shepherd.agent.promptSuggestions": "{\"a\":\"followed\",\"aHostReplyFields\":[\"promptSuggestions\"],\"b\":[\"promptSuggestions\"],\"c\":[\"host.promptSuggestions\"],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"promptSuggestions\"]}",
         "shepherd.agent.queueDelivery": "{\"a\":\"followed\",\"aHostReplyFields\":[\"queueDelivery\"],\"b\":[\"queueDelivery\"],\"c\":[\"host.queueDelivery\"],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"queueDelivery\"]}",
         "shepherd.agent.subThreadPlace": "{\"a\":\"followed\",\"aHostReplyFields\":[\"subThreadPlace\"],\"b\":[\"subThreadPlace\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"subThreadPlace\"]}",
         "shepherd.agent.textGenerationModel": "{\"a\":\"followed\",\"aHostReplyFields\":[\"textGenerationModel\"],\"b\":[\"textGenerationModel\",\"namingModel\"],\"c\":[\"host.textGenerationModel\"],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"textGenerationModel\"]}",
@@ -1916,6 +1963,7 @@
         "shepherd.skills.slashMenu": "{\"a\":\"followed\",\"aHostReplyFields\":[\"skillsInSlashMenu\"],\"b\":[\"skillsInSlashMenu\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"skillsInSlashMenu\"]}",
         "shepherd.terminal.fontFamily": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.terminal.fontSize": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
+        "shepherd.thread.showsEditedFiles": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.ui.density": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.ui.sidebarWidth": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.ui.textScale": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",

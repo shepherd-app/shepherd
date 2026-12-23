@@ -151,7 +151,7 @@ struct NewThreadControl: ControlWidget {
 
 struct NeedsYouControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.bailycase.shepherd.ios.needs-you", provider: NeedsYouCount()) { count in
+        StaticControlConfiguration(kind: GlanceStore.needsYouControlKind, provider: NeedsYouCount()) { count in
             ControlWidgetButton(action: OpenShepherdIntent(.needsYou)) {
                 Label {
                     Text("Needs you")

@@ -68,7 +68,7 @@ struct SubagentTraySection: View {
                             }
                         }
                     }
-                    .fittedScroll(maxHeight: min(rowsMaxHeight, composerMaxHeight * MobileLayout.trayShare))
+                    .fittedScroll(maxHeight: min(rowsMaxHeight, composerMaxHeight * (state.rows.isEmpty ? MobileLayout.trayAloneShare : MobileLayout.trayShare)))
                     if long {
                         SHSubagentTrayMoreRow(hidden: tray.rows.count - shown, expanded: state.trayExpanded) {
                             withSHAnimation(.disclosure) { state.trayExpanded.toggle() }
@@ -94,9 +94,9 @@ struct SubagentTraySection: View {
 
     private func row(_ value: SHSubagentTrayRun, run: NativeSubagent, selected: Bool, commands: SubagentCommands) -> some View {
         SHSubagentTrayRow(value, size: size, selected: selected, enabled: commands.enabled, actions: SHSubagentTrayActions(
-            open: { SubagentOpening.open(.run(ref, runID: run.runID), navigator: navigator) }))
+            open: { navigator.open(.subagents(.run(ref, runID: run.runID))) }))
             .contextMenu {
-                Button("Open", systemImage: "arrow.up.right") { SubagentOpening.open(.run(ref, runID: run.runID), navigator: navigator) }
+                Button("Open", systemImage: "arrow.up.right") { navigator.open(.subagents(.run(ref, runID: run.runID))) }
                 SubagentControlItems(run: run, commands: commands)
             }
             .accessibilityActions {

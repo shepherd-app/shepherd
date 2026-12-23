@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import ShepherdUI
 import ShepherdRemote
+import ShepherdCore
 
 /// The + beside the field (the boards' `.gt-att`): a menu of Photos and Files, where images come from, and Commands, which puts a
 /// slash in an empty field. Up to the images a message still has room for are taken, resized for the send as they arrive
@@ -30,11 +31,7 @@ struct AttachButton: View {
                 Button("Commands", systemImage: "slash.circle", action: commands)
             }
         } label: {
-            Image(systemName: "plus")
-                .font(.system(size: SHTouchComposerMetrics.plusGlyph, weight: .light))
-                .foregroundStyle(Color.sh.textSecondary)
-                .frame(width: SHTouchComposerMetrics.attachSize, height: SHTouchComposerMetrics.attachSize)
-                .contentShape(Rectangle())
+            SHTouchAttachLabel()
                 .shTouchTarget(height: SHTouchComposerMetrics.attachSize, width: SHTouchComposerMetrics.attachSize)
         }
         .disabled(!canAttach && commands == nil)
@@ -78,32 +75,26 @@ struct AttachButton: View {
 
 /// The model chip (the boards' `.md`): the current model in 13pt `textSecondary`, then the thinking level where the pill has room
 /// for it (iPad, iPhone Duo open), then a chevron. It opens the picker sheet when the agent can change model, and is plain text
-/// otherwise. `short` draws the model's short name (a design's chat, iPadDesign: "opus").
+/// otherwise. The harness stays visible even when the model name truncates.
 struct ModelChip: View {
+    let harness: AgentEngine?
     let model: String?
     /// The thinking level's title, drawn after the name.
     var thinking: String?
     let canChange: Bool
-    var short = false
     let open: () -> Void
 
     var body: some View {
-        let title = model.map(short ? NativeModelChoices.compactName : NativeModelChoices.shortName) ?? "Model"
+        // What its harness calls it, where a listing said; else the id without its provider.
+        let name = model.flatMap { ModelNames.shared.name(of: $0) }
+        let title = model.map { NativeModelChoices.chipTitle($0, name: name) } ?? "Model"
+        let identity = harness.map { HarnessModelPicker.name(of: $0) + ", " } ?? ""
         Button(action: open) {
-            HStack(spacing: SH.Space.xs) {
-                Text(title).lineLimit(1).truncationMode(.middle)
-                if let thinking { Text(thinking).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
-                if canChange { SHChipChevron() }
-            }
-            .font(.shSans(SHTouchComposerMetrics.chipSize))
-            .foregroundStyle(Color.sh.textSecondary)
-            .padding(.horizontal, SH.Space.xs)
-            .frame(minHeight: SHTouchComposerMetrics.attachSize)
-            .contentShape(Rectangle())
+            SHTouchModelChipLabel(model: title, harness: harness?.rawValue, thinking: thinking, changeable: canChange)
         }
         .buttonStyle(.plain)
         .disabled(!canChange)
-        .accessibilityLabel("Model, \(model ?? title)" + (thinking.map { ", thinking \($0)" } ?? ""))
+        .accessibilityLabel("Model, \(identity)\(name ?? model ?? title)" + (thinking.map { ", thinking \($0)" } ?? ""))
         .accessibilityHint(canChange ? "Choose the agent's model, thinking level and speed" : "")
     }
 }

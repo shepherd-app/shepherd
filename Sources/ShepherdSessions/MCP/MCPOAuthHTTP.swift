@@ -2,6 +2,7 @@ import Foundation
 
 extension MCPOAuth {
     /// Never follow redirects with a refresh token, verifier or client credential, or use browser/session cookies.
+    /// A configured server's own session takes this delegate too (`NativeMCP.HTTP`).
     final class HTTP: NSObject, URLSessionTaskDelegate {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {

@@ -43,25 +43,6 @@ enum DesignLivePlan {
         }
         return Array(result.prefix(cap))
     }
-
-    struct Assignment: Equatable {
-        /// Views to give up, least recently wanted first.
-        var evict: [DesignPath]
-        /// Boards that need a view.
-        var create: [DesignPath]
-    }
-
-    /// Makes room for the wanted boards among `slots` (each live board and when it was last
-    /// wanted): a board keeps its view; a new one takes a free slot, else the least recently
-    /// wanted slot no wanted board holds.
-    static func assign(slots: [DesignPath: UInt64], wanted: [DesignPath], cap: Int = liveCap) -> Assignment {
-        let missing = wanted.filter { slots[$0] == nil }
-        let free = max(0, cap - slots.count)
-        let evictable = slots.filter { !wanted.contains($0.key) }
-            .sorted { $0.value != $1.value ? $0.value < $1.value : $0.key < $1.key }
-            .map(\.key)
-        return Assignment(evict: Array(evictable.prefix(max(0, missing.count - free))), create: missing)
-    }
 }
 
 // MARK: Selection
@@ -473,7 +454,7 @@ final class DesignHost {
                                            hovered: hovered.flatMap { boards[$0] != nil ? $0 : nil }, zoom: zoom, cap: liveCap)
         }
         for path in wanted { slots[path]?.wanted = stamp }
-        let assignment = DesignLivePlan.assign(slots: slots.mapValues(\.wanted), wanted: wanted, cap: liveCap)
+        let assignment = DesignTouchLivePlan.assign(slots: slots.mapValues(\.wanted), wanted: wanted, cap: liveCap)
         for path in assignment.evict { releaseSlot(path) }
         for path in assignment.create { makeSlot(path) }
         images.protect(onScreen, in: imageNamespace)

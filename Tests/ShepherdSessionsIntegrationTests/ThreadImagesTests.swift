@@ -556,6 +556,79 @@ struct ThreadImagesTests {
         #expect(try await client.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue != nil)
     }
 
+    // MARK: Files a reply shows
+
+    /// A remote client draws the file a reply names, for saved history and for a reply that just landed: named with its size, fetched by id.
+    /// An id the thread never named, a file replaced since and one that is gone serve nothing, and the read is off the server queue.
+    @Test func aRemoteClientFetchesTheFilesItsRepliesShow() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let old = Self.png(side: 40, bytes: 300_000), new = Self.png(side: 24)
+        let oldFile = h.dir.appendingPathComponent("old.png")
+        try old.write(to: oldFile)
+        let history = h.dir.appendingPathComponent("h.json")
+        try JSONSerialization.data(withJSONObject: [
+            ["role": "user", "content": "Show me", "timestamp": 1000],
+            ["role": "assistant", "content": [["type": "text", "text": "![Old](\(oldFile.path))\n\n![Gone](gone.png)"]], "timestamp": 2000],
+        ]).write(to: history)
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": history.path])
+        let idle = try await pi.ready()
+
+        let tokenURL = h.dir.appendingPathComponent("token")
+        let port = try h.server.startRemoteListener(port: 0, tokenURL: tokenURL)
+        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let client = RemoteHostClient(); defer { client.disconnect() }
+        _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: "viewer")
+        #expect(client.capabilities.contains(RemoteProtocol.nativeReplyImagesCapability))
+        func shown() async throws -> [NativeReplyImage] {
+            let snapshot = try #require(try await client.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue)
+            #expect(snapshot.supportedActions.contains("replyImages"))
+            return snapshot.messages.flatMap(\.blocks).compactMap(\.replyImages).flatMap { $0 }
+        }
+        func piece(_ id: String, _ offset: Int = 0) async throws -> NativeThreadResult {
+            try await client.nativeThread(agentID: pi.agent.id, request: .image(expectedSessionID: idle.piSessionID, imageID: id, offset: offset))
+        }
+
+        let saved = try #require(try await shown().first)
+        #expect(try await shown().count == 1 && saved.source == oldFile.path && saved.width == 40 && saved.byteCount == old.count)
+        let queues = Locked<[String]>([])
+        try await h.server.enqueue {
+            h.server.rpcThread(forAgent: pi.agent.id)?.beforeImageVerification = {
+                queues.withValue { $0.append(String(cString: __dispatch_queue_get_label(nil))) }
+            }
+        }
+        var data = Data()
+        while data.count < saved.byteCount {
+            guard case .imageChunk(let chunk) = try await piece(saved.imageID, data.count) else { throw WireError("no piece at \(data.count)") }
+            data.append(chunk.data)
+        }
+        #expect(data == old)
+        #expect(queues.current.count == 1 && queues.current.allSatisfy { $0.contains("com.apple.root") }, "read once, off the server queue: \(queues.current)")
+
+        try new.write(to: h.dir.appendingPathComponent("new.png"))
+        _ = try await pi.send("tools:0 look\n\n![New](new.png)", from: idle)
+        try await eventually("the live reply's picture") { try await shown().contains { $0.source == "new.png" } }
+        let live = try #require(try await shown().first { $0.source == "new.png" })
+        guard case .imageChunk(let chunk) = try await piece(live.imageID) else { throw WireError("no chunk") }
+        #expect(chunk.data == new)
+
+        // Nothing a client makes up is served: a path, and another reply's place with a real picture's hash.
+        let hash = try #require(saved.imageID.split(separator: "|").last)
+        for made in [oldFile.path, "reply|assistant:9|0|\(hash)", "reply|\(oldFile.path)|0|\(hash)"] {
+            #expect(try await piece(made).failureCode == NativeImageCode.unknown, "\(made)")
+        }
+
+        // The file changes under the thread: the old id serves nothing, and the thread names what is there now, then nothing.
+        try Self.png(side: 30).write(to: h.dir.appendingPathComponent("new.png"))
+        try await h.server.enqueue { h.server.rpcThread(forAgent: pi.agent.id)?.dropVerifiedImages() }
+        #expect(try await piece(live.imageID).failureCode == NativeImageCode.unknown)
+        let changed = try #require(try await shown().first { $0.source == "new.png" })
+        #expect(changed.width == 30 && changed.imageID != live.imageID)
+        try FileManager.default.removeItem(at: h.dir.appendingPathComponent("new.png"))
+        #expect(try await piece(changed.imageID).failureCode == NativeImageCode.unknown)
+        #expect(try await shown().map(\.source) == [oldFile.path])
+    }
+
     @Test func aRemoteClientFetchesTheSameImage() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

@@ -4,24 +4,24 @@ import ShepherdProtocol
 import ShepherdRemote
 
 /// Settings ▸ Skills (SettingsSkills, SkillsStates): the agent skills every thread and
-/// automation in the fleet can use, kept in each Mac's own pi home (`<support>/pi/skills`, the
-/// only folder its pi reads skills from) and the same on every Mac: a change here is made on this
-/// Mac and the fleet carries it. A wide page: the installed skills (a filter, All / On /
-/// Updates, when This Mac last checked, Update N; a row opens in place, one at a time), then the
-/// skills its pi loads from elsewhere, read-only, beside a 280pt rail (how the agent
-/// uses skills, what they cost in every prompt, the options, and where they live). Browse skills.sh and
-/// Add from repo open sheets.
+/// automation in the fleet can use, kept in each Mac's support folder
+/// (`<support>/skills/installed`, which every harness reads) and the same on every Mac: a change
+/// here is made on this Mac and the fleet carries it. The installed skills (a filter, All / On /
+/// Updates, when This Mac last checked, Update N; a row opens its own page), then the skills its
+/// pi loads from elsewhere, read-only, then the options. Browse skills.sh and Add from repo open
+/// sheets.
 struct SkillsSettings: View {
     var vm: ShepherdViewModel
     var model: ClientSkills
     @State private var filter: ClientSkills.Filter = .all
     @State private var sheet: SkillsSheet?
-    @State private var toast: SHToast?
+    @Binding private var toast: SHToast?
     @Bindable private var settings = AppSettings.shared
     /// A row open when the page appears (previews draw an open row).
     private let initiallyOpen: String?
 
-    init(vm: ShepherdViewModel, model: ClientSkills, open: String? = nil) {
+    init(vm: ShepherdViewModel, model: ClientSkills, open: String? = nil, toast: Binding<SHToast?> = .constant(nil)) {
+        _toast = toast
         self.vm = vm
         self.model = model
         initiallyOpen = open
@@ -48,7 +48,10 @@ struct SkillsSettings: View {
                 AddSkillsSheet(vm: vm, model: model, initialRepo: repo) { self.sheet = nil }
             }
         }
-        .shToast(item: $toast)
+        // A toast that went unused takes its Undo with it; one a newer removal replaced is not nil.
+        .onChange(of: toast) { _, toast in
+            if toast == nil { model.dismissRemoval() }
+        }
         .onChange(of: model.removal) { _, removal in
             guard let removal else { return }
             vm.skillsOpenSkill = nil
@@ -103,7 +106,7 @@ struct SkillsSettings: View {
                     }
                 }
             }
-            outsideGroups(outsideItems(hosts, groups: groups))
+            outsideGroups(readOnlyGroups(hosts, groups: groups))
             SettingsGroup(title: "Options") {
                 SettingsRow(title: "Show in the / menu") {
                     SettingsSwitch(label: "Skills in the / menu", isOn: $settings.skillsInSlashMenu)
@@ -118,10 +121,9 @@ struct SkillsSettings: View {
     }
 
     /// The read-only groups: each title with its skills, and the notes and problems pi reported.
-    @ViewBuilder private func outsideGroups(_ items: [OutsideItem]) -> some View {
-        let groups = Self.split(items)
+    @ViewBuilder private func outsideGroups(_ groups: [OutsideGroup]) -> some View {
         ForEach(groups) { group in
-            SettingsGroup(title: group.title, footnote: group.notes.first, trailing: group.folder, lazy: true) {
+            SettingsGroup(title: group.title, footnote: group.note, trailing: group.folder, lazy: true) {
                 ForEach(group.skills) { row in
                     PiSkillListRow(row: row, local: group.local, open: { vm.openPiSkillFile(row.skill.path) },
                                    reveal: { vm.showPiSkillFile(row.skill.path) })
@@ -145,58 +147,27 @@ struct SkillsSettings: View {
         var local = true
         var skills: [PiSkillRow] = []
         var problems: [String] = []
-        var notes: [String] = []
+        var note: String?
     }
 
-    private static func split(_ items: [OutsideItem]) -> [OutsideGroup] {
-        var groups: [OutsideGroup] = []
-        for item in items {
-            switch item {
-            case .group(let title):
-                groups.append(OutsideGroup(id: item.id, title: title.kind == .packages ? "Packages" : "External skills", folder: title.folder))
-            case .skill(let row, let local):
-                if groups.isEmpty { groups.append(OutsideGroup(id: "skills", title: "External skills")) }
-                groups[groups.count - 1].skills.append(row)
-                groups[groups.count - 1].local = local
-            case .problem(let text):
-                if groups.isEmpty { groups.append(OutsideGroup(id: "skills", title: "External skills")) }
-                groups[groups.count - 1].problems.append(text)
-            case .note(let text):
-                if groups.isEmpty { groups.append(OutsideGroup(id: "skills", title: "External skills")) }
-                groups[groups.count - 1].notes.append(text)
-            }
-        }
-        return groups
-    }
-
-    private func outsideItems(_ hosts: [SkillsHost], groups: [PiSkillGroup]) -> [OutsideItem] {
+    private func readOnlyGroups(_ hosts: [SkillsHost], groups: [PiSkillGroup]) -> [OutsideGroup] {
         guard let reference = model.reference(in: hosts) else { return [] }
         guard let pi = model.pi(in: hosts) else {
             // This Mac always reports them (tests may not); a remote host too old to says so.
-            return reference.id == ShepherdViewModel.thisMacSkills ? [] : [.note("Update Shepherd on \(reference.name) to see external skills.")]
+            return reference.id == ShepherdViewModel.thisMacSkills ? []
+                : [OutsideGroup(id: "skills", title: SkillsPresentation.groupTitle(.setup), note: SkillsPresentation.piNotReported(reference.name))]
         }
         let local = pi.host.id == ShepherdViewModel.thisMacSkills
-        var items: [OutsideItem] = []
-        for group in groups {
-            items.append(.group(OutsideGroupTitle(kind: group.kind, count: group.rows.count,
-                                                  folder: group.kind == .setup ? pi.skills.agentDirectory + "/skills" : nil,
-                                                  opensFolder: local && group.kind == .setup)))
-            for row in group.rows {
-                items.append(.skill(row, local: local))
-            }
+        var result = groups.map { group in
+            OutsideGroup(id: "group:\(group.kind.rawValue):", title: SkillsPresentation.groupTitle(group.kind),
+                         folder: group.kind == .setup ? pi.skills.agentDirectory + "/skills" : nil,
+                         local: local, skills: group.rows)
         }
         if let problem = pi.skills.problem {
-            items.append(.group(OutsideGroupTitle(kind: .setup, count: nil, folder: nil, opensFolder: false)))
-            let message = switch PiSkills.Problem(rawValue: problem) {
-            case .piNotFound: "External skills unavailable. Check the harness installation."
-            case .nodeNotFound: "Node is required to list external skills."
-            case .piUnsupported: "Update the harness to list external skills."
-            case .timedOut: "Listing external skills timed out."
-            case .failed, nil: "Couldn’t read external skills."
-            }
-            items.append(.problem(message))
+            result.append(OutsideGroup(id: "group:setup:problem", title: SkillsPresentation.groupTitle(.setup),
+                                       problems: [SkillsPresentation.piProblem(problem)]))
         }
-        return items
+        return result
     }
 
     private func emptyMessage(_ hosts: [SkillsHost]) -> String {
@@ -224,34 +195,6 @@ enum SkillsSheet: Identifiable, Hashable {
         }
     }
 }
-
-/// One line of the list's read-only part: a group's title, one of pi's skills, why pi's skills
-/// couldn't be read, or a note.
-enum OutsideItem: Identifiable, Equatable {
-    case group(OutsideGroupTitle)
-    case skill(PiSkillRow, local: Bool)
-    case problem(String)
-    case note(String)
-
-    var id: String {
-        switch self {
-        case .group(let title): "group:\(title.kind.rawValue):\(title.count == nil ? "problem" : "")"
-        case .skill(let row, _): "skill:\(row.id)"
-        case .problem: "problem"
-        case .note(let text): "note:\(text)"
-        }
-    }
-}
-
-/// A read-only group's title: its kind, how many it holds, the folder it names, and whether Show
-/// folder acts (This Mac's own setup only).
-struct OutsideGroupTitle: Equatable {
-    let kind: PiSkillGroup.Kind
-    let count: Int?
-    let folder: String?
-    let opensFolder: Bool
-}
-
 
 /// One installed skill in the list: Update beside its switch while a newer commit waits (Updating
 /// while it goes). Compares by what it draws, so a switch redraws its own row and no other.

@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -14,15 +15,45 @@ extension FixtureCatalog {
         let settle: @MainActor (MobileApp) async -> Void = { app in
             let store = AutomationsStore.of(app.hosts)
             await store.refresh()
-            store.chosen = checkout
+            app.navigator.loopWindow.chosen = checkout
         }
         let detail = MobileRoute.automations(.detail(host: FixtureData.studio, automation: LoopFixtureData.checkout))
+        let movingPick = LoopFlowState(), movingDismiss = LoopFlowState()
         return [
             FixtureScreen(name: "loops-list", hosts: fleet, routes: [.home(.automations)], tab: .automations, prepare: settle),
             FixtureScreen(name: "loop-detail", hosts: fleet, routes: [.home(.automations), detail], tab: .automations, prepare: settle),
             FixtureScreen(name: "loop-pick", hosts: fleet, routes: [.home(.automations), detail],
                           presented: .automations(.pick(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
                           tab: .automations, prepare: settle),
+            // Two suggestions solved at once: the pick offers both, and the loop's page lists them.
+            FixtureScreen(name: "loop-detail-all", hosts: LoopFixtureData.fleet(allSolved: true), routes: [.home(.automations), detail], tab: .automations, prepare: settle),
+            FixtureScreen(name: "loop-pick-all", hosts: LoopFixtureData.fleet(allSolved: true), routes: [.home(.automations), detail],
+                          presented: .automations(.pick(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
+                          tab: .automations, prepare: settle),
+            // Explore and Dismiss, then an option of the second suggestion, each as the host receives it.
+            FixtureScreen(name: "loop-suggestions-flow", hosts: LoopFlowState().hosts(LoopFixtureData.fleet()), routes: [.home(.automations), detail],
+                          tab: .automations, prepare: { app in
+                              await settle(app)
+                              await LoopFlowState.exploreAndDismiss(app, checkout)
+                          }),
+            FixtureScreen(name: "loop-pick-flow", hosts: LoopFlowState().hosts(LoopFixtureData.fleet(allSolved: true)), routes: [.home(.automations), detail],
+                          presented: .automations(.pick(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
+                          tab: .automations, prepare: { app in
+                              await settle(app)
+                              await LoopFlowState.pickAcross(app, checkout)
+                          }),
+            // The loop reaches its next cycle with a pick, then a dismissal, open: option and suggestion ids are the same there.
+            FixtureScreen(name: "loop-pick-moved-on", hosts: movingPick.hosts(LoopFixtureData.fleet(allSolved: true)), routes: [.home(.automations), detail],
+                          presented: .automations(.pick(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
+                          tab: .automations, prepare: { app in
+                              await settle(app)
+                              await movingPick.movesOnUnderAPick(app, checkout)
+                          }),
+            FixtureScreen(name: "loop-dismiss-moved-on", hosts: movingDismiss.hosts(LoopFixtureData.fleet()), routes: [.home(.automations), detail],
+                          tab: .automations, prepare: { app in
+                              await settle(app)
+                              await movingDismiss.movesOnUnderADismissal(app, checkout)
+                          }),
             FixtureScreen(name: "loop-journal", hosts: fleet,
                           routes: [.home(.automations), detail, .automations(.journal(host: FixtureData.studio, automation: LoopFixtureData.checkout))],
                           tab: .automations, prepare: settle),
@@ -91,11 +122,12 @@ enum LoopFixtureData {
     }
 
     /// Home's fleet with Studio's four Goal loops and a nightly Run loop.
-    static func fleet() -> [FixtureHostData] {
+    /// `allSolved`: Checkout latency explored every suggestion, so its pick spans two.
+    static func fleet(allSolved: Bool = false) -> [FixtureHostData] {
         let now = Date().timeIntervalSince1970
         let space = HomeFixtureData.hiddenSpace
         let settings = FixtureData.hostSettings()
-        let records = self.records(now: now)
+        let records = allSolved ? solvedAcross(self.records(now: now)) : self.records(now: now)
         return HomeFixtureData.fleet().map { host in
             var host = host
             guard host.id == FixtureData.studio else { return host }
@@ -152,6 +184,21 @@ enum LoopFixtureData {
             }
             return host
         }
+    }
+
+    /// Checkout latency with its second suggestion solved too: a pick across both.
+    private static func solvedAcross(_ records: [AutomationID: Record]) -> [AutomationID: Record] {
+        var records = records
+        guard var cycle = records[checkout]?.cycles.popLast() else { return records }
+        cycle.suggestions[1].state = .solved
+        cycle.options += [
+            LoopOption(id: "batch-a", suggestionID: "batch", letter: "A", title: "One query for the cart", summary: "Drops a round trip; a larger query.",
+                       scope: "2 files", risk: "low", expect: "−20 to −30 ms", recommended: true),
+            LoopOption(id: "batch-b", suggestionID: "batch", letter: "B", title: "Check stock at payment", summary: "Faster carts; a late sold-out notice.",
+                       scope: "6 files", risk: "high", expect: "−40 ms"),
+        ]
+        records[checkout]?.cycles.append(cycle)
+        return records
     }
 
     struct Record {
@@ -230,5 +277,174 @@ enum LoopFixtureData {
             ci: Record(cycles: [ciCycle], readings: [LoopReading(at: now - hour, value: 97)], journal: []),
             bugs: Record(cycles: [bugsCycle], readings: [LoopReading(at: now - hour, value: 34)], journal: []),
         ]
+    }
+}
+
+/// Checkout latency's cycle as its host would move it: takes explore, dismiss and pick, and answers the next read with the result.
+private final class LoopFlowState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cycles: [LoopCycle]?
+
+    func hosts(_ fleet: [FixtureHostData]) -> [FixtureHostData] {
+        fleet.map { host in
+            var host = host
+            guard host.id == FixtureData.studio else { return host }
+            let earlier = host.reply
+            host.reply = { [self] request in
+                let reply = earlier?(request)
+                guard case .automation(let id, LoopFixtureData.checkout, .cycles) = request, case .automationResult(_, .cycles(let first))? = reply else { return reply }
+                return lock.withLock {
+                    if cycles == nil { cycles = first }
+                    return .automationResult(id: id, result: .cycles(cycles ?? first))
+                }
+            }
+            host.accepts = { [self] request in
+                guard case .automation(let id, LoopFixtureData.checkout, let command) = request else { return nil }
+                return lock.withLock {
+                    guard var cycle = cycles?.popLast() else { return nil }
+                    switch command {
+                    case .explore(cycle.id, cycle.revision, let suggestion):
+                        cycle.suggestions[cycle.suggestions.firstIndex { $0.id == suggestion }!].state = .exploring
+                    case .dismiss(cycle.id, cycle.revision, let suggestion, let reason):
+                        let index = cycle.suggestions.firstIndex { $0.id == suggestion }!
+                        cycle.suggestions[index].state = .dismissed
+                        cycle.suggestions[index].dismissReason = reason
+                    case .pick(cycle.id, cycle.revision, let option, _):
+                        cycle.phase = .building
+                        cycle.pick = LoopPick(optionID: option, by: .person, at: Date().timeIntervalSince1970)
+                    default:
+                        cycles?.append(cycle)
+                        return nil
+                    }
+                    cycle.revision += 1
+                    cycles?.append(cycle)
+                    return .automationResult(id: id, result: .ok)
+                }
+            }
+            return host
+        }
+    }
+
+    @MainActor private static var sent: [RemoteAutomationRequest] {
+        (FixtureHost.running(FixtureData.studio)?.accepted ?? []).compactMap { if case .automation(_, _, let command) = $0 { command } else { nil } }
+    }
+
+    @MainActor static func exploreAndDismiss(_ app: MobileApp, _ key: AutomationKey) async {
+        typealias T = TriggerFlowCheck
+        T.A.enableAccessibility()
+        let store = AutomationsStore.of(app.hosts)
+        await FixtureCheck.wait("the cycle's suggestions", seconds: 15) { T.element("Batch inventory checks", prefix: true) != nil }
+        guard let first = store.loops[key]?.latest else { return T.check(false, "the cycle was read") }
+        await T.press("Batch inventory checks", prefix: true)
+        await FixtureCheck.wait("the suggestion to be explored", seconds: 15) {
+            store.loops[key]?.latest?.suggestions[1].state == .exploring && !store.busy.contains(key)
+        }
+        let row = T.element("Move pricing to the edge", prefix: true)
+        let action = row?.accessibilityCustomActions?.first { $0.name.hasPrefix("Dismiss Suggestion") }
+        T.check(action?.actionHandler?(action!) == true, "a suggestion offers Dismiss")
+        try? await Task.sleep(for: .seconds(1))
+        await T.press("Dismiss")
+        await FixtureCheck.wait("the suggestion to be dismissed", seconds: 15) { store.loops[key]?.latest?.suggestions[2].state == .dismissed }
+        T.check(sent == [.explore(cycleID: first.id, revision: first.revision, suggestionID: "batch"),
+                         .dismiss(cycleID: first.id, revision: first.revision + 1, suggestionID: "edge", reason: nil)],
+                "the host took Explore then Dismiss, each at the revision shown: \(sent)")
+        await FixtureCheck.wait("the page to say so", seconds: 8) {
+            T.element("Batch inventory checks, Two round trips per cart, Solving", prefix: true) != nil
+                && T.element("Move pricing to the edge, Out of scope, Dismissed", prefix: true) != nil
+        }
+    }
+
+    /// The host's record of the cycle changes: the same one again, or the next, which waits on the same options.
+    private func change(toNext: Bool) {
+        lock.withLock {
+            guard var cycle = cycles?.popLast() else { return }
+            if toNext {
+                cycle.id = UUID()
+                cycle.number += 1
+                cycle.revision = 1
+            } else {
+                cycle.revision += 1
+            }
+            cycles?.append(cycle)
+        }
+    }
+
+    @MainActor func movesOnUnderAPick(_ app: MobileApp, _ key: AutomationKey) async {
+        typealias T = TriggerFlowCheck
+        T.A.enableAccessibility()
+        let store = AutomationsStore.of(app.hosts)
+        await FixtureCheck.wait("the options", seconds: 15) { T.element("Option A, Precompute at deploy") != nil }
+        guard let first = store.loops[key]?.latest else { return T.check(false, "the cycle was read") }
+        await T.press("Option A, Precompute at deploy")
+        await FixtureCheck.wait("the choice", seconds: 8) { T.element("Build A") != nil }
+
+        change(toNext: false)
+        await store.loadLoop(key)
+        try? await Task.sleep(for: .milliseconds(500))
+        T.check(store.loops[key]?.latest?.revision == first.revision + 1 && T.element("Build A") != nil && T.element(LoopPickModel.movedOn) == nil,
+                "the same cycle read again keeps the choice")
+
+        change(toNext: true)
+        await store.loadLoop(key)
+        await FixtureCheck.wait("the sheet to say the loop moved on", seconds: 8) { T.element(LoopPickModel.movedOn, prefix: true) != nil }
+        T.check(T.element("Build A") == nil && T.element("Build B") != nil, "the choice is dropped for the new cycle's recommendation")
+        guard let next = store.loops[key]?.latest else { return T.check(false, "the next cycle was read") }
+        await T.press("Build B")
+        await FixtureCheck.wait("the pick to be taken", seconds: 15) { app.navigator.presented == nil }
+        T.check(next.id != first.id && Self.sent == [.pick(cycleID: next.id, revision: 1, optionID: "b", text: nil)],
+                "only the new cycle's own option is sent: \(Self.sent)")
+    }
+
+    @MainActor func movesOnUnderADismissal(_ app: MobileApp, _ key: AutomationKey) async {
+        typealias T = TriggerFlowCheck
+        T.A.enableAccessibility()
+        let store = AutomationsStore.of(app.hosts)
+        func field() -> UITextField? {
+            func find(_ view: UIView) -> UITextField? { view as? UITextField ?? view.subviews.lazy.compactMap(find).first }
+            return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).lazy.compactMap(find).first
+        }
+        func openDismissal() async {
+            await FixtureCheck.wait("the suggestion", seconds: 15) { T.element("Move pricing to the edge", prefix: true) != nil }
+            let action = T.element("Move pricing to the edge", prefix: true)?.accessibilityCustomActions?.first { $0.name.hasPrefix("Dismiss Suggestion") }
+            T.check(action.map { $0.actionHandler?($0) == true } ?? false, "a suggestion offers Dismiss")
+            await FixtureCheck.wait("the reason's field", seconds: 8) { field()?.window != nil }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        await openDismissal()
+        guard let first = store.loops[key]?.latest, let typed = field() else { return T.check(false, "the dismissal opened") }
+        typed.becomeFirstResponder()
+        typed.insertText("Too early for the edge")
+        try? await Task.sleep(for: .milliseconds(500))
+        T.check(typed.text == "Too early for the edge", "a reason is typed")
+
+        change(toNext: true)
+        await store.loadLoop(key)
+        await FixtureCheck.wait("the dismissal to close", seconds: 8) { field() == nil }
+        T.check(Self.sent.isEmpty, "nothing was sent for the cycle that ended: \(Self.sent)")
+
+        await openDismissal()
+        T.check(field()?.text?.isEmpty != false, "the next cycle's reason starts empty: \(field()?.text ?? "")")
+        guard let next = store.loops[key]?.latest else { return T.check(false, "the next cycle was read") }
+        await T.press("Dismiss")
+        await FixtureCheck.wait("the suggestion to be dismissed", seconds: 15) { store.loops[key]?.latest?.suggestions[2].state == .dismissed }
+        T.check(next.id != first.id && Self.sent == [.dismiss(cycleID: next.id, revision: 1, suggestionID: "edge", reason: nil)],
+                "the old reason is not sent for the new cycle: \(Self.sent)")
+    }
+
+    @MainActor static func pickAcross(_ app: MobileApp, _ key: AutomationKey) async {
+        typealias T = TriggerFlowCheck
+        T.A.enableAccessibility()
+        let store = AutomationsStore.of(app.hosts)
+        await FixtureCheck.wait("both suggestions' options", seconds: 15) {
+            T.element("Option A, Precompute at deploy") != nil && T.element("Option B, Check stock at payment") != nil
+        }
+        guard let first = store.loops[key]?.latest else { return T.check(false, "the cycle was read") }
+        await T.press("Option A, One query for the cart, recommended")
+        await T.press("Build A")
+        await FixtureCheck.wait("the pick to be taken and the sheet to close", seconds: 15) {
+            store.loops[key]?.latest?.phase == .building && app.navigator.presented == nil
+        }
+        T.check(sent == [.pick(cycleID: first.id, revision: first.revision, optionID: "batch-a", text: nil)],
+                "the host took the second suggestion's option: \(sent)")
     }
 }

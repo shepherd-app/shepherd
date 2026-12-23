@@ -343,7 +343,7 @@ struct ComposerMenuTests {
         let solid = try #require(Self.menu(before, after, rows: 0..<band))
         #expect(abs(solid.width - Menu.models.width) <= 2, "the changed pixels belong to the picker: \(solid)")
         #expect(solid.minY >= AppLayout.menuMargin - 1, "the picker stays inside the thread: \(solid)")
-        #expect(solid.minY <= AppLayout.menuMargin + SHComposerMetrics.modelRowHeight, "and takes the room it has: \(solid)")
+        #expect(solid.minY <= AppLayout.menuMargin + 52, "and takes the room it has: \(solid)")
         let list = try #require(thread.menuScroll?.documentView)
         #expect(list.bounds.height > thread.menuScroll!.contentView.bounds.height, "the list scrolls inside the picker")
     }

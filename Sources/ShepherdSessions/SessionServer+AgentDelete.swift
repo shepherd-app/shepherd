@@ -6,14 +6,16 @@ extension SessionServer {
     /// as the agent's before anything is retired; after the agent is retired (`retire`, else
     /// `deleteAgent`), its processes must stop within `processTimeout` and `checkUnused` must pass,
     /// or the checkout is kept. Nothing happens for an agent that isn't on a worktree.
+    /// Returns the branch `GitWorktree.remove` kept, if it kept one.
     @MainActor
+    @discardableResult
     public func deleteAgentRemovingWorktree(_ id: AgentID, checkUnused: () throws -> Void = {},
                                             retire: (() async throws -> Void)? = nil,
-                                            processTimeout: Duration = .seconds(10)) async throws {
+                                            processTimeout: Duration = .seconds(10)) async throws -> String? {
         let state = self.state
         guard let agent = state.agents.first(where: { $0.id == id }),
               let branch = agent.worktreeOriginalBranch ?? agent.worktreeBranch,
-              let repo = state.spaces.first(where: { $0.id == agent.spaceID })?.path else { return }
+              let repo = state.spaces.first(where: { $0.id == agent.spaceID })?.path else { return nil }
         let path = agent.worktreePath ?? GitWorktree.destination(repo: repo, branch: branch)
         let sessionIDs = state.tabs.filter { $0.id == agent.tabID }.flatMap { $0.layout.leaves.compactMap(\.sessionID) }
         let (checkoutBranch, fingerprint) = try await Task.detached {
@@ -30,7 +32,7 @@ extension SessionServer {
             }
         }
         try checkUnused()
-        try await Task.detached {
+        return try await Task.detached {
             try GitWorktree.remove(repo: repo, branch: branch, worktree: path, fingerprint: fingerprint, checkoutBranch: checkoutBranch)
         }.value
     }

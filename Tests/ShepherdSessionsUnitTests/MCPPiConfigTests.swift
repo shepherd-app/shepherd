@@ -37,8 +37,8 @@ struct MCPPiConfigTests {
         let files = try #require(try entries(derived)["files"])
         // Search: codemode scripts call its tools without loading them (tool_search loads them where codemode is off).
         #expect(files["exposure"] == .string("codemode"))
-        #expect(files["command"] == .string("npx"))
-        #expect(args(files["args"]) == ["-y", "files"])
+        #expect(files["command"] == .string("/bin/zsh"))
+        #expect(args(files["args"]).suffix(3) == ["npx", "-y", "files"])
         #expect(files["enabled"] == nil)
         #expect(files["timeout"] == nil)
     }
@@ -69,8 +69,8 @@ struct MCPPiConfigTests {
         let derived = derive(["s": ["command": .string("x"), "disabled": .bool(true), "autoApprove": .array([.string("a")]),
                                     "shepherd": .object(["start": .string("alwaysOn"), "idleMinutes": .number(3), "note": .string("n")])]])
         let s = try #require(try entries(derived)["s"])
-        #expect(Set(s.keys) == ["command", "exposure"])
-        #expect(!String(decoding: derived.json, as: UTF8.self).contains("shepherd"))
+        #expect(Set(s.keys) == ["command", "args", "exposure"])
+        #expect(!String(decoding: derived.json, as: UTF8.self).contains("\"shepherd\""))
     }
 
     // MARK: Remote servers
@@ -178,11 +178,25 @@ struct MCPPiConfigTests {
         #expect(all["web"]?["command"] == nil)
     }
 
-    @Test func withNoSecretAServerIsStartedByPiItself() throws {
+    /// Open threads restart a server whose entry changed, so another server's first secret must change nothing.
+    @Test func anotherServersSecretLeavesAServersEntryAsItWas() throws {
+        let alone: [String: JSONValue] = ["command": .string("tool-b")]
+        let before = try entries(derive(["b": alone]))["b"]
+        let after = try entries(derive(["a": ["command": .string("tool-a"), "env": .object(["T": .string("${keychain:a/T}")])], "b": alone]))["b"]
+        #expect(before == after)
+    }
+
+    @Test func theProgramBehindTheWrapperIsTheServersOwn() throws {
+        let b = try #require(try entries(derive(["b": ["command": .string("/opt/tool-b"), "args": .array([.string("--x")])]]))["b"])
+        #expect(MCPPiConfig.program(command: "/bin/zsh", args: args(b["args"])) == "/opt/tool-b")
+        #expect(MCPPiConfig.program(command: "npx", args: ["-y", "x"]) == "npx")
+    }
+
+    @Test func withNoSecretAServerStillStartsThroughTheWrapper() throws {
         let derived = derive(["b": ["command": .string("tool-b"), "args": .array([.string("--x")]), "cwd": .string("~/work")]])
         let b = try #require(try entries(derived)["b"])
-        #expect(b["command"] == .string("tool-b"))
-        #expect(args(b["args"]) == ["--x"])
+        #expect(b["command"] == .string("/bin/zsh"))
+        #expect(args(b["args"]) == ["-f", "-c", "unset -m 'SHEPHERD_MCP_SECRET_*'; exec \"$@\"", "shepherd-mcp", "tool-b", "--x"])
         #expect(b["cwd"] == .string("~/work"))
         #expect(derived.secrets.isEmpty)
     }

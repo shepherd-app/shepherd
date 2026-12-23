@@ -71,6 +71,19 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var leading: SHSidebarRow.Leading
     public var accessory: SHSidebarRow.Accessory
     public var context: SHSidebarRow.ThreadContext?
+    /// The project a thread is in, by identity: names and paths can repeat or differ for one project.
+    struct ThreadSpace: Equatable {
+        let host: UUID
+        let id: SpaceID
+        /// The repository's canonical key, the same on every Mac (`Space.repoKey`).
+        let repoKey: String?
+
+        /// Space ids belong to one host, so across hosts only a shared repository says two are the same project.
+        func isSameProject(as other: ThreadSpace) -> Bool {
+            host == other.host ? id == other.id : repoKey != nil && repoKey == other.repoKey
+        }
+    }
+    var threadSpace: ThreadSpace?
     public var hasGoal = false
     public var selected = false
     /// One extra project level in the project sidebar, never in Activity.
@@ -82,6 +95,8 @@ public struct SidebarListRow: Identifiable, Equatable {
     /// A pinned thread stays in Pinned, including while it waits on the user.
     public var pinned = false
     public var section: SidebarActivitySection = .recents
+    /// An Orchestrator's row (`Agent.orchestrator`).
+    public var orchestrator = false
     /// App-owned completion generation, unchanged by sends or repeated snapshots.
     public var completion: Int?
     /// A remote thread whose host is not connected: its last known state, dimmed, and its menu
@@ -295,6 +310,8 @@ public struct SidebarLists: Equatable {
     /// Idle and seen threads, most recently active first (`Agent.lastActiveAt`).
     public var recents: [SidebarListRow] = []
     public var designs: [SidebarListRow] = []
+    /// Orchestrators, oldest first, so the list holds still while they work.
+    public var orchestrators: [SidebarListRow] = []
     /// The run threads folded under an active automation (`foldedUnder`), in `automationRows` order and most recently
     /// active first under each; one waiting on you is in Needs you instead.
     public var automations: [SidebarListRow] = []
@@ -313,6 +330,12 @@ public struct SidebarLists: Equatable {
 
     public var all: [SidebarListRow] { sections.flatMap(\.rows) }
 
+    /// The threads an Orchestrator runs. Read from the drawn rows: `activity` is from before they nest, so its rows don't say.
+    public var dispatchedByOrchestrators: Set<SidebarRowID> {
+        let leads = Set(orchestrators.filter(\.orchestrator).map(\.id))
+        return Set(orchestrators.filter { $0.sentRoot.map(leads.contains) ?? false }.map(\.id))
+    }
+
     /// Needs you, Designs, Automations and thread groups have no digit; folded groups and the threads under a closed sender have no
     /// visible hint or target. The badges and ⌘1–9 both read this.
     public var shortcutRows: [SidebarListRow] { shortcutRows(collapsed: []) }
@@ -325,12 +348,12 @@ public struct SidebarLists: Equatable {
     public func presented(selected: SidebarRowID?, shortcuts: Bool,
                    collapsed: Set<SidebarActivitySection> = [], openFolds: Set<String> = []) -> SidebarLists {
         var lists = self
-        for path in [\SidebarLists.pinned, \.needsYou, \.working, \.done, \.recents] {
+        for path in [\SidebarLists.pinned, \.orchestrators, \.needsYou, \.working, \.done, \.recents] {
             lists[keyPath: path] = lists[keyPath: path].foldingSent(open: openFolds)
         }
         let digits = shortcuts ? Dictionary(uniqueKeysWithValues: lists.shortcutRows(collapsed: collapsed, openFolds: openFolds).prefix(9).enumerated()
             .map { ($0.element.id, "⌘\($0.offset + 1)") }) : [:]
-        for path in [\SidebarLists.pinned, \.needsYou, \.working, \.done, \.recents, \.designs, \.automations] {
+        for path in [\SidebarLists.pinned, \.orchestrators, \.needsYou, \.working, \.done, \.recents, \.designs, \.automations] {
             for index in lists[keyPath: path].indices {
                 let id = lists[keyPath: path][index].id
                 lists[keyPath: path][index].selected = id == selected
@@ -445,10 +468,18 @@ public struct SidebarSource: Equatable {
         self.fleet = fleet
     }
 
+    /// The parents with a child still at work (not finished, not paused): all the sidebar reads of the child rows, so a
+    /// running child's progress (turns, tokens, its last activity) changes nothing it derives.
+    public static func liveParents(_ rows: [AgentID: [ChildRun]]) -> Set<AgentID> {
+        Set(rows.compactMap { parent, children in
+            children.contains { !$0.isTerminal && $0.paused != true } ? parent : nil
+        })
+    }
+
     /// Child work affects sidebar presentation, never the parent's actual turn status. Ignore tab
     /// layout and keep only whether each checkout has changes: Review Next needs that flag, not the
     /// exact file count.
-    public static func presentationState(_ state: ShepherdState, children: [AgentID: [ChildRun]]) -> ShepherdState {
+    public static func presentationState(_ state: ShepherdState, liveParents: Set<AgentID>) -> ShepherdState {
         var state = state
         state.tabs = []
         for index in state.agents.indices {
@@ -456,8 +487,7 @@ public struct SidebarSource: Equatable {
             if let checkout = agent.checkout {
                 state.agents[index].checkout = checkout.changedFiles > 0 ? AgentCheckout(branch: "", changedFiles: 1) : nil
             }
-            if (agent.status == .idle || agent.status == .done),
-               children[agent.id]?.contains(where: { !$0.isTerminal && $0.paused != true }) == true {
+            if (agent.status == .idle || agent.status == .done), liveParents.contains(agent.id) {
                 state.agents[index].status = .working
             }
         }
@@ -469,17 +499,17 @@ public struct SidebarSource: Equatable {
 /// sidebar reader builds the source, and the state it copies is per agent, so each read of an unchanged state would copy the
 /// whole agent list again; one derivation per change serves them all, and the lists and tree caches then compare the same buffers.
 public struct SidebarPresentationSlot {
-    private var last: (state: ShepherdState, children: [AgentID: [ChildRun]], presented: ShepherdState)?
+    private var last: (state: ShepherdState, liveParents: Set<AgentID>, presented: ShepherdState)?
     /// How many times the state was derived, not served from the last derivation.
     public private(set) var derivations = 0
 
     public init() {}
 
-    public mutating func presentationState(_ state: ShepherdState, children: [AgentID: [ChildRun]]) -> ShepherdState {
-        if let last, last.state == state, last.children == children { return last.presented }
-        let presented = SidebarSource.presentationState(state, children: children)
+    public mutating func presentationState(_ state: ShepherdState, liveParents: Set<AgentID>) -> ShepherdState {
+        if let last, last.state == state, last.liveParents == liveParents { return last.presented }
+        let presented = SidebarSource.presentationState(state, liveParents: liveParents)
         derivations += 1
-        last = (state, children, presented)
+        last = (state, liveParents, presented)
         return presented
     }
 }
@@ -602,7 +632,11 @@ public enum SidebarDerivation {
         func names(_ spaces: [Space]) -> [SpaceID: String] {
             Dictionary(spaces.lazy.filter { !$0.hidden }.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         }
+        func repos(_ spaces: [Space]) -> [SpaceID: String] {
+            Dictionary(spaces.lazy.compactMap { space in space.repoKey.map { (space.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        }
         let localNames = names(source.local.spaces)
+        let localRepos = repos(source.local.spaces)
         let workers = source.local.projectWorkerIDs
         for (index, agent) in source.local.agents.enumerated() {
             // A Project's coordinator is its conversation, never an ordinary thread row.
@@ -620,7 +654,10 @@ public enum SidebarDerivation {
                                opening: source.openingTurns.contains(agent.id), since: source.statusSince[agent.id])
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
             row.group = agent.group
-            row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue)
+            row.threadSpace = .init(host: PageHost.localID, id: agent.spaceID, repoKey: localRepos[agent.spaceID])
+            row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
+                                icon: source.local.sidebarIcons?[agent.spaceID.rawValue])
+            if let lead = agent.orchestrator { mark(&row, lead) }
             if let info = sentInfo(of: agent, source) { sent[row.id] = info }
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
             // A manual automation's watcher run folds under it while live; a triggered run's thread is ordinary but
@@ -660,6 +697,7 @@ public enum SidebarDerivation {
                                       uniquingKeysWith: { first, _ in first })
             let automations = Dictionary(host.state.automations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let hostNames = names(host.state.spaces)
+            let hostRepos = repos(host.state.spaces)
             let hostWorkers = host.state.projectWorkerIDs
             // A host sends no design's agent (`withoutDesigns`); one from before that is no thread either.
             for (index, agent) in host.state.agents.enumerated() where host.state.isSidebarThread(agent, workers: hostWorkers) {
@@ -679,7 +717,10 @@ public enum SidebarDerivation {
                 var row = remoteRow(agent, host: host, automation: watcher != nil, needsYou: needsYou, folded: parent != nil,
                                     namesHost: source.namesHosts)
                 row.group = agent.group
-                row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue)
+                row.threadSpace = .init(host: host.id, id: agent.spaceID, repoKey: hostRepos[agent.spaceID])
+                row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
+                                    icon: host.state.sidebarIcons?[agent.spaceID.rawValue])
+                if let lead = agent.orchestrator { mark(&row, lead) }
                 if let info = sentInfo(of: agent, host: host.id, source) { sent[row.id] = info }
                 if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
                 if let parent {
@@ -767,6 +808,10 @@ public enum SidebarDerivation {
                 pinnedRows[pin] = entry.row
                 continue
             }
+            if entry.row.orchestrator, entry.row.section != .needsYou {
+                lists.orchestrators.append(entry.row)
+                continue
+            }
             switch entry.row.section {
             case .needsYou: lists.needsYou.append(entry.row)
             case .working: lists.working.append(entry.row)
@@ -776,7 +821,7 @@ public enum SidebarDerivation {
             case .designs: lists.designs.append(entry.row)
             case .automations: lists.automations.append(entry.row)
             // A thread row is never a Project; Projects are listed from `state.projects`.
-            case .recents, .pinned, .projects, .groups: lists.recents.append(entry.row)
+            case .recents, .pinned, .projects, .orchestrators, .groups: lists.recents.append(entry.row)
             }
         }
         lists.pinned = pins.threads.compactMap { pinnedRows[$0] }
@@ -837,9 +882,9 @@ public enum SidebarDerivation {
         lists.supervisionQueues = supervisionQueues(source, lists: lists, seen: seen)
         // A sent thread under the thread that sent it, in whichever group that is (FleetSubthreads). `activity` and the digits read the rows
         // as derived, so they never see a thread twice.
-        var grouped = [lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents]
+        var grouped = [lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents, lists.orchestrators]
         SidebarSent.arrange(&grouped, by: sent)
-        (lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents) = (grouped[0], grouped[1], grouped[2], grouped[3], grouped[4])
+        (lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents, lists.orchestrators) = (grouped[0], grouped[1], grouped[2], grouped[3], grouped[4], grouped[5])
         return lists
     }
 
@@ -958,7 +1003,7 @@ public enum SidebarDerivation {
         let paused = automation.isTriggered && (allPaused || status?.allPaused == true || status?.state == .paused)
         let reason = paused || status?.state == .retrying ? status?.reason : nil
         let place = tally.hostName.map { " on \($0)" } ?? ""
-        var label = ["\(automation.name)\(place)", "automation", word]
+        var label = ["\(automation.name)\(place)", "loop", word]
         if unread > 0 { label.append("\(unread) unread") }
         if tally.runs > 0 { label.append(tally.runs == 1 ? "1 run" : "\(tally.runs) runs") }
         var row = SidebarAutomation(
@@ -1037,7 +1082,7 @@ public enum SidebarDerivation {
 
     private static func label(_ agent: Agent, word: String, automation: Bool, host: String?) -> String {
         var parts = [agent.name]
-        if automation { parts.append("automation") }
+        if automation { parts.append("loop") }
         if agent.worktreeBranch != nil { parts.append("worktree") }
         parts.append(word)
         if let host { parts.append("on \(host)") }

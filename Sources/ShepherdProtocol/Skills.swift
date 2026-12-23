@@ -209,7 +209,8 @@ public struct SkillsSnapshot: Codable, Hashable, Sendable {
     /// When the host last checked its skills' repositories for newer commits, in seconds since
     /// 1970.
     public var checkedAt: Double?
-    /// The host installs a newer commit as soon as a check finds one (Update automatically).
+    /// The host installs a newer commit as soon as a check finds one (Update automatically), except
+    /// over a skill edited there.
     public var autoUpdate: Bool
     /// The skills the host's pi loads from outside `directory` (`RemoteProtocol.piSkillsCapability`);
     /// nil from a host that predates it.
@@ -323,7 +324,8 @@ public enum RemoteSkillsRequest: Codable, Hashable, Sendable {
     case restore(name: String)
     /// Looks for newer commits of every skill's folder in its repository.
     case checkUpdates
-    /// Update automatically: install a newer commit as soon as a check finds one.
+    /// Update automatically: install a newer commit as soon as a check finds one, except over a
+    /// skill edited on the host.
     case configure(autoUpdate: Bool)
 }
 

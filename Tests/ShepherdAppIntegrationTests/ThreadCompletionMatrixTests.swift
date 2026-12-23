@@ -144,7 +144,9 @@ struct ThreadCompletionMatrixTests {
         capturePhase("after-refresh")
         if boundary == .hidden { deck.show() }
         // No forced layout between completion and this bounded recovery interval.
-        try await Task.sleep(for: .seconds(2))
+        // Twenty turns of the main actor, not one 2 s sleep: one long layout on a loaded Mac can outlast a single sleep, and the
+        // capture then runs before the frame after it, while a new reply is still at the start of its fade.
+        for _ in 0..<20 { try await Task.sleep(for: .milliseconds(100)) }
         let image = try ThreadWindowCapture.image(deck.window.window)
         capturePhase("final-image")
         let scroll = try #require(deck.scrollView)

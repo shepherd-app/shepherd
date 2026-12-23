@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
 

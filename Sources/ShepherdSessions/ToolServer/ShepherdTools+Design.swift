@@ -202,10 +202,6 @@ extension ShepherdTools {
         ], required: ["find", "replace"]), description, minItems: 1, maxItems: designEditsMax)
     }
 
-    private static let designSystemProperties: [(String, String)] = [
-        ("title", Schema.string("Its name as people read it")),
-    ]
-
     private static let tokensExample = ##"tokens.json, such as {"colors":[{"name":"--accent","value":"#4f46e5","source":{"file":"web/tokens.css","line":8}}],"##
         + ##""type":[{"name":"title","size":15,"weight":600}],"spacing":[{"name":"--space-4","px":16}],"radii":[],"##
         + ##""components":[{"name":"Button","source":{"file":"templates/partials/button.html"},"specimen":"components/Button.html"}]}"##

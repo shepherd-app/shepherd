@@ -16,7 +16,6 @@ extension AppLayout {
     static let onboardingDot: CGFloat = 6
     static let onboardingDotOn: CGFloat = 22
     static let onboardingTitleSize: CGFloat = 28
-    static let onboardingTitleLine: CGFloat = 34
     static let onboardingLeadSize: CGFloat = 15
     static let onboardingLeadWidth: CGFloat = 470
     static let onboardingListWidth: CGFloat = 520
@@ -30,10 +29,8 @@ extension AppLayout {
     static let onboardingStepTop: CGFloat = 40
     static let onboardingScan: CGFloat = 64
     static let onboardingRadio: CGFloat = 16
-    static let onboardingTick: CGFloat = 18
     static let onboardingButtonHeight: CGFloat = 32
     static let onboardingComposeWidth: CGFloat = 560
-    static let onboardingSend: CGFloat = 28
     static let onboardingBalanceSlack: CGFloat = 12
     static let onboardingBalanceShare: CGFloat = 1.1
     static let onboardingScanGlyph: CGFloat = 22
@@ -105,8 +102,11 @@ struct OnboardingView: View {
                 case .harnesses:
                     if let manager = vm.settings.harnessManager { harnesses(manager) }
                 case .signIn:
-                    if model.signInHarness == "muse" { harnessSignIn(.muse) }
+                    if model.signInHarness == "claude" { harnessSignIn(.claude) }
+                    else if model.signInHarness == "muse" { harnessSignIn(.muse) }
+                    else if model.signInHarness == "codex" { harnessSignIn(.codex) }
                     else if model.signInHarness == "kestrel" { harnessSignIn(.kestrel) }
+                    else if model.signInHarness == "antigravity" { antigravitySignIn }
                     else { signIn }
                 case .space: space
                 case .fleet: fleet
@@ -304,7 +304,7 @@ struct OnboardingView: View {
 
     private func harnesses(_ manager: HarnessManager) -> some View {
         let lead = manager.managesPi ? "Install one or more on this Mac. You can change this later in Settings."
-            : "Pi and Kestrel are built in. You can also install Muse Code from Meta."
+            : "Pi and Kestrel are built in. You can also install Muse Code from Meta, Claude Code from Anthropic, Codex from OpenAI or Antigravity from Google."
         return VStack(spacing: 0) {
             heading("Choose your harnesses", Text(lead), balance: lead)
             ScrollView {
@@ -346,6 +346,55 @@ struct OnboardingView: View {
         .task { manager.refresh() }
     }
 
+    private func antigravity(_ row: HostSettings.Harness?) -> AntigravityPresentation {
+        AntigravityPresentation(account: vm.localHost.flatMap { vm.harnessAccountConfig.antigravity[$0.id]?.first }, harness: row)
+    }
+
+    private var antigravityHost: SettingsHost? {
+        guard let local = vm.localHost, let client = local.settingsClient else { return nil }
+        return SettingsHost(id: local.id, name: "This Mac", client: client, capabilities: local.capabilities)
+    }
+
+    private func readAntigravity() async {
+        guard let host = antigravityHost else { return }
+        await vm.harnessAccountConfig.refresh(.antigravity, on: host)
+    }
+
+    private var antigravitySignIn: some View {
+        let state = antigravity(vm.settings.harnessRows.first { $0.id == "antigravity" })
+        let host = antigravityHost
+        return VStack(spacing: 0) {
+            heading("Sign in to Antigravity", Text("You can also sign in later in Settings."))
+            // This step follows the install, so a host that says it is missing hasn't looked again yet.
+            OnboardingRow(title: "Google", detail: state.signIn ?? (state.isMissing ? "Checking Antigravity…" : state.status)) {
+                OnboardingIcon(symbol: "person.badge.key", on: state.account?.auth == .signedIn)
+            } trailing: {
+                if state.offersSignIn {
+                    Button("Sign in with Google") { login = state.account }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                }
+            }
+            .padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)
+            if login == nil, let host, let problem = vm.harnessAccountConfig.problems[host.id] { SHInlineProblem(problem).padding(.top, SH.Space.s) }
+            if state.offersCheck {
+                Group {
+                    if let host, vm.harnessAccountConfig.busy.contains(host.id) {
+                        SHBusyLabel("Checking…")
+                    } else {
+                        Button("Check again") { if let host { Task { await vm.checkAntigravity(on: host) } } }
+                            .buttonStyle(SpaceLinkStyle()).disabled(host == nil)
+                    }
+                }
+                .frame(minHeight: SH.Height.controlS).padding(.top, SH.Space.m)
+            }
+        }
+        .task(id: vm.harnessAccountsRevision) { await readAntigravity() }
+        .sheet(item: $login) { provider in
+            if let host = antigravityHost {
+                HarnessLoginSheet(host: host, config: vm.harnessAccountConfig, provider: provider, engine: .antigravity)
+            }
+        }
+    }
+
     private var providers: [(id: String, title: String, detail: String)] {
         [("anthropic", "Claude Pro or Max", "With your Claude Pro or Max subscription"),
          ("openai-codex", "ChatGPT Plus or Pro", "With your ChatGPT subscription"),
@@ -358,14 +407,14 @@ struct OnboardingView: View {
     }
 
     private func harnessSignIn(_ engine: AgentEngine) -> some View {
-        let page: ClientHostConfig.Page = engine == .muse ? .muse : .kestrel
+        let page = ClientHostConfig.Page.accounts(for: engine)
         return VStack(spacing: 0) {
             heading("Sign in to \(HarnessModelPicker.name(of: engine))", Text("You can also sign in later in Settings."))
             if let local = vm.localHost, let client = local.settingsClient {
                 let host = SettingsHost(id: local.id, name: "This Mac", client: client, capabilities: local.capabilities)
                 let config = vm.harnessAccountConfig
                 VStack(spacing: SH.Space.xs) {
-                    if let rows = engine == .muse ? config.muse[host.id] : config.kestrel[host.id] {
+                    if let rows = config.accounts(on: host, page: page) {
                         ForEach(rows.filter { $0.badge == "Subscription" }) { row in
                             OnboardingRow(title: row.name, detail: row.detail) {
                                 OnboardingIcon(symbol: "person.badge.key", on: row.isSignedIn)
@@ -373,12 +422,16 @@ struct OnboardingView: View {
                                 if row.isSignedIn {
                                     Text("Signed in").font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
                                 } else {
-                                    Button(engine == .muse ? "Sign in with Meta" : "Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                    Button(engine == .muse ? "Sign in with Meta" : engine == .codex ? "Sign in with ChatGPT" : "Sign in") { login = row }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                         .accessibilityLabel("Sign in to \(row.name)")
                                 }
                             }
                         }
                         if engine == .muse { SettingsNote(text: MuseAccount(host: "this Mac").sharing) }
+                        if engine == .codex {
+                            SettingsNote(text: CodexAccount.access)
+                            SettingsNote(text: CodexAccount.home)
+                        }
                         let keys = rows.filter { $0.badge == "API key" }
                         if !keys.isEmpty {
                             OnboardingRow(title: "Use an API key") {
@@ -488,11 +541,17 @@ struct OnboardingView: View {
         .onDisappear { vm.fleet.stopFinding() }
     }
 
+    /// Only a git checkout can give the first thread its own worktree.
+    static func readyLead(space: String?, isRepo: Bool) -> String {
+        guard let space else { return "Start your first thread. It runs on this Mac." }
+        return "Start your first thread in \(space). It runs on this Mac\(isRepo ? " in its own worktree" : "")."
+    }
+
     private var ready: some View {
         let space = vm.state.spaces.first { $0.id == model.addedSpace }
         return VStack(spacing: 0) {
-            heading("You’re ready", space.map { Text("Start your first thread in \($0.name). It runs on this Mac in its own worktree.") }
-                    ?? Text("Start your first thread. It runs on this Mac."), top: AppLayout.onboardingMarkTop)
+            heading("You’re ready", Text(Self.readyLead(space: space?.name, isRepo: space.map(vm.spaceIsRepo) == true)),
+                    top: AppLayout.onboardingMarkTop)
             VStack(alignment: .leading, spacing: SH.Space.l) {
                 TextField("What should it work on?", text: Binding(get: { model.prompt }, set: { model.prompt = $0 }), axis: .vertical)
                     .textFieldStyle(.plain).font(.shSans(AppLayout.onboardingLeadSize)).foregroundStyle(Color.sh.textPrimary).lineLimit(1...4)
@@ -502,7 +561,7 @@ struct OnboardingView: View {
                     Image(systemName: "plus").accessibilityHidden(true)
                     Text("\(space?.name ?? "space") on This Mac")
                     Spacer(minLength: 0)
-                    Text(vm.newThread.model.isEmpty ? "Default model" : NativeModelChoices.shortName(vm.newThread.model))
+                    Text(vm.newThread.model.isEmpty ? "Default model" : ModelNames.shared.title(vm.newThread.model))
                     Text("\(vm.newThread.thinkingLevel(vm).title) effort")
                 }.font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1)
             }
@@ -562,38 +621,6 @@ private struct OnboardingRadio: View {
         ZStack {
             Circle().strokeBorder(on ? Color.sh.textPrimary : Color.sh.lineSubtle, lineWidth: on ? 5 : 1.5)
         }.frame(width: AppLayout.onboardingRadio, height: AppLayout.onboardingRadio).accessibilityHidden(true)
-    }
-}
-
-/// A step's mark in the copy (`gob-tick`): a ring, filled with a check when it is done.
-private struct OnboardingTick: View {
-    let state: SHStepState
-
-    var body: some View {
-        ZStack {
-            switch state {
-            case .done:
-                Circle().fill(Color.sh.textPrimary)
-                Image(systemName: "checkmark").font(.shSans(SHSettingsControlMetrics.popupChevronSize, .bold)).foregroundStyle(Color.sh.bgWindow)
-            case .failed:
-                Circle().fill(Color.sh.failed)
-                Image(systemName: "xmark").font(.shSans(SHSettingsControlMetrics.popupChevronSize, .bold)).foregroundStyle(Color.sh.bgWindow)
-            default:
-                Circle().strokeBorder(Color.sh.lineSubtle, lineWidth: 1.5)
-            }
-        }.frame(width: AppLayout.onboardingTick, height: AppLayout.onboardingTick).shAnimation(.content, value: state).accessibilityHidden(true)
-    }
-}
-
-/// The copy's progress rule (`gob-bar`): 3pt, full once it is done.
-private struct ProgressRule: View {
-    let done: Bool
-
-    var body: some View {
-        Capsule().fill(Color.sh.lineSubtle).frame(maxWidth: AppLayout.onboardingListWidth).frame(height: SH.Space.xs - SH.Space.xxs / 2)
-            .overlay(alignment: .leading) {
-                GeometryReader { geo in Capsule().fill(Color.sh.textPrimary).frame(width: geo.size.width * (done ? 1 : 0.35)) }
-            }.shAnimation(.content, value: done).accessibilityHidden(true)
     }
 }
 

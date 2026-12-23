@@ -9,6 +9,13 @@ import Foundation
 /// One action in a harness's own credential store. The key is request-only.
 public enum HarnessAccountAction: Codable, Hashable, Sendable {
     case signIn, signOut, saveKey(String)
+    /// Codex's or Antigravity's browser sign-in, whose page answers on the host's own loopback: only the app on that Mac sends it.
+    case signInInBrowser
+
+    /// Answers `.signIn`, which the client then follows.
+    public var startsSignIn: Bool { self == .signIn || self == .signInInBrowser }
+    /// Looks at the harness's command and its sign-in again. Only Antigravity takes it.
+    case check
 }
 
 /// What a client changes on a host (`RemoteRequest.hostConfig`, `RemoteProtocol.hostConfigCapability`).
@@ -144,6 +151,21 @@ public struct HostSignInPrompt: Codable, Hashable, Sendable, Identifiable {
 public struct HostSignInProgress: Codable, Hashable, Sendable {
     /// Validate on both sides: a paired host must not direct a system login to an arbitrary origin.
     public static func museVerificationURL(_ value: String?) -> URL? {
+        verificationURL(value, domains: ["meta.ai", "meta.com"])
+    }
+
+    /// Codex's sign-in pages, on `auth.openai.com` or ChatGPT, checked on both sides as Muse's is.
+    public static func codexVerificationURL(_ value: String?) -> URL? {
+        verificationURL(value, domains: ["openai.com", "chatgpt.com"])
+    }
+
+    /// Google's sign-in page for Antigravity, checked on both sides as Muse's is.
+    public static func antigravityAuthorizationURL(_ value: String?) -> URL? {
+        verificationURL(value, domains: ["accounts.google.com"])
+    }
+
+    /// An https address on one of `domains` or under it, on the default port and with no user.
+    private static func verificationURL(_ value: String?, domains: [String]) -> URL? {
         guard let value, value.utf8.count <= 4096, let url = URL(string: value, encodingInvalidCharacters: false),
               url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
               url.port == nil || url.port == 443, let host = url.host(percentEncoded: true)?.lowercased(),
@@ -151,7 +173,7 @@ public struct HostSignInProgress: Codable, Hashable, Sendable {
                   !label.isEmpty && label.count <= 63 && label.first != "-" && label.last != "-" &&
                   label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
               }) else { return nil }
-        return ["meta.ai", "meta.com"].contains { host == $0 || host.hasSuffix("." + $0) } ? url : nil
+        return domains.contains { host == $0 || host.hasSuffix("." + $0) } ? url : nil
     }
 
     public enum Phase: String, Codable, Hashable, Sendable {
@@ -167,6 +189,8 @@ public struct HostSignInProgress: Codable, Hashable, Sendable {
     /// The provider or MCP server.
     public var name: String
     public var authorizationURL: String?
+    /// Only a browser on the host Mac can return to the CLI's loopback listener.
+    public var localAuthorizationURL: String?
     /// A device sign-in: the code to enter at `authorizationURL`.
     public var deviceCode: String?
     /// The host waits for `complete`: a code from the page, or the address it ended on.

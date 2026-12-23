@@ -13,8 +13,10 @@ struct ModelCatalog: Sendable {
     struct Model: Sendable, Equatable {
         let id: String
         let provider: String
-        /// "claude-opus-4-5" for "anthropic/claude-opus-4-5".
+        /// What its harness calls it ("Claude Opus 4.5"), else "claude-opus-4-5" for "anthropic/claude-opus-4-5".
         let title: String
+        /// What its harness calls it, where the listing said (`ModelListing.names`).
+        let name: String?
         let context: String?
         let reasoning: Bool
         /// The row's second line: the levels the model takes ("Off, Minimal, Low, Medium,
@@ -23,7 +25,7 @@ struct ModelCatalog: Sendable {
         /// The levels the model takes (pi's spellings; none without reasoning): what a Project's reasoning menu offers before its
         /// coordinator serves.
         let levels: [String]
-        /// The id, lowercased: what a query matches.
+        /// The id and its name, lowercased: what a query matches.
         let key: String
         /// The model offers a raised service tier (Fast) on the host that listed it.
         let fast: Bool
@@ -49,8 +51,9 @@ struct ModelCatalog: Sendable {
         listing.thinkingLevels = levels
         let levels = NativeModelChoices.thinkingLevels(listing, hostTakesAllLevels: hostTakesAllLevels)
         models = entries.map {
-            Model(id: $0.id, provider: $0.provider, title: nativeModelShortName($0.id), context: $0.context, reasoning: $0.reasoning,
-                  thinking: NativeThinkingLevel.line(levels[$0.id] ?? []), levels: levels[$0.id] ?? [], key: $0.id.lowercased(),
+            Model(id: $0.id, provider: $0.provider, title: $0.name ?? nativeModelShortName($0.id), name: $0.name, context: $0.context,
+                  reasoning: $0.reasoning, thinking: NativeThinkingLevel.line(levels[$0.id] ?? []), levels: levels[$0.id] ?? [],
+                  key: ($0.id + ($0.name.map { " " + $0 } ?? "")).lowercased(),
                   fast: (serviceTiers?[$0.id] ?? []).contains { $0 != ServiceTier.standard.rawValue })
         }
         settingsSearchModels = models.map { SHModelOption(id: $0.id, title: $0.id, fast: $0.fast) }
@@ -74,9 +77,12 @@ struct ModelCatalog: Sendable {
         return engine.qualified(nativeModelShortName(model))
     }
 
-    /// The row's title where no provider header says which it is: the short name, or the whole id
-    /// when another provider offers the same name.
-    func title(_ id: String) -> String { isAmbiguous(id) ? id : nativeModelShortName(id) }
+    /// The row's title where no provider header says which it is: the model's name, else the short id, or the whole id
+    /// when another provider offers the same short id.
+    func title(_ id: String) -> String {
+        if let name = model(id)?.name { return name }
+        return isAmbiguous(id) ? id : nativeModelShortName(id)
+    }
 
     /// The picker's list for `query`: Recent (the `recent` ids that match, or all of them for no
     /// query, even ones the catalog lacks), then one section per provider in catalog order,
@@ -123,28 +129,11 @@ struct ModelCatalog: Sendable {
         return SHModelList(sections: sections)
     }
 
-    /// Two quick choices for the settings popover. The current model stays even if unavailable;
-    /// recent choices must still exist in the host's catalog. A model that offers a Fast tier
-    /// carries the bolt: the current one by what the thread or draft says (`currentOffersFast`),
-    /// the others by the catalog.
-    static func settingsModels(catalog: ModelCatalog?, current: String?, recent: [String], currentOffersFast: Bool = false) -> [SHModelOption] {
-        var ids = current.flatMap { $0.isEmpty ? nil : [$0] } ?? []
-        for id in recent where !ids.contains(id) && catalog?.model(id) != nil {
-            guard ids.count < 2 else { break }
-            ids.append(id)
-        }
-        return ids.map {
-            let isCurrent = $0 == current
-            return SHModelOption(id: $0, title: catalog?.title($0) ?? nativeModelShortName($0), isCurrent: isCurrent,
-                                 fast: isCurrent ? currentOffersFast : catalog?.model($0)?.fast ?? false)
-        }
-    }
-
     // MARK: This Mac's catalog
 
     /// Coalesce simultaneous loads; PiModelCatalog owns persistence and invalidation. Keeping
     /// another permanent cache here would hide sign-ins and custom-provider changes.
-    @MainActor private static var loadingLocal: [ObjectIdentifier: Task<ModelCatalog, Never>] = [:]
+    @MainActor private static var loadingLocal: [ObjectIdentifier: Task<(ModelCatalog, ModelListing), Never>] = [:]
 
     /// Read the fingerprinted catalog and derive picker rows off the main actor.
     @MainActor
@@ -153,11 +142,12 @@ struct ModelCatalog: Sendable {
         let task = loadingLocal[key] ?? Task.detached(priority: .utility) {
             let entries = source.entriesOrConfigured()
             let listing = source.listing()
-            return ModelCatalog(entries, levels: listing.thinkingLevels, serviceTiers: listing.serviceTiers)
+            return (ModelCatalog(entries, levels: listing.thinkingLevels, serviceTiers: listing.serviceTiers), listing)
         }
         loadingLocal[key] = task
-        let catalog = await task.value
+        let (catalog, listing) = await task.value
         loadingLocal[key] = nil
+        ModelNames.shared.learn(listing)
         return catalog
     }
 

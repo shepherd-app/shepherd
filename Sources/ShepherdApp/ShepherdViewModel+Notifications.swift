@@ -28,6 +28,7 @@ extension ShepherdViewModel {
     /// Tells the background host which local thread you are watching, so its phone pushes stay quiet too.
     func syncFocusedThread() {
         let watched = selectedAgentID.flatMap { isWatching(.agent($0)) ? $0 : nil }
+        if let watched { threadBanners.shown(watched) }
         if localHost != nil { remoteHosts.focusLocalThread(watched, pane: focusedPaneID) }
     }
 
@@ -69,7 +70,7 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The agent is gone: its question's banner goes with it. A subagent's question never posts
+    /// The agent is gone: its banners go with it. A subagent's question never posts
     /// one: it goes to its parent, which asks the user in its own thread when it must.
     func forgetNotifications(of agentID: AgentID) {
         threadBanners.forget(agentID)
@@ -148,9 +149,9 @@ extension ShepherdViewModel {
         case .reconnect?:
             if case .host(let id) = response.target { remoteHosts.reconnect(id: id) }
         case .option(let number, _)?:
-            Task { await answer(response.target, question: response.question, option: number, words: nil) }
+            Task { await answer(response.target, question: response.question, .option(number)) }
         case .reply?:
-            Task { await answer(response.target, question: response.question, option: nil, words: response.text) }
+            Task { await answer(response.target, question: response.question, .words(response.text ?? "")) }
         }
     }
 
@@ -207,14 +208,10 @@ extension ShepherdViewModel {
 
     /// An option or Reply…'s words, to pi's dialog that asked. A question answered elsewhere
     /// meanwhile takes nothing.
-    private func answer(_ target: BannerTarget, question: String?, option: Int?, words: String?) async {
-        guard let question, let thread = await snapshot(target) else { return }
-        guard let dialog = thread.dialogs.first(where: { $0.id == question }) else { return }
-        let prompt = NativeQuestionPrompt(dialog: dialog)
-        guard let reply = AgentBanners.answer(prompt, option: option, words: words),
-              let answer = prompt.dialogAnswer(reply) else { return }
-        _ = try? await request(target, .answer(expectedSessionID: thread.piSessionID, generation: thread.generation,
-                                               operationID: UUID(), dialogID: dialog.id, answer: answer))
+    private func answer(_ target: BannerTarget, question: String?, _ given: NotificationAnswer.Given) async {
+        guard let question, let thread = await snapshot(target),
+              let answer = try? NotificationAnswer.request(given, to: .dialog(question), in: thread) else { return }
+        _ = try? await request(target, answer)
     }
 
     // MARK: The thread

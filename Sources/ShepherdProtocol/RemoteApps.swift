@@ -108,7 +108,8 @@ public enum RemoteAppsRequest: Codable, Hashable, Sendable {
     /// `apps.v2`: every app's run on the host, This Mac's and every space's
     /// (`RemoteAppsResult.processes`).
     case processes
-    /// `apps.v2`: an ended app again, the same command in the same folder. A nil space: This Mac's.
+    /// `apps.v2`: an ended app again, its saved command (the run's once the app is gone) in the run's folder.
+    /// A nil space: This Mac's.
     case restart(spaceID: SpaceID?, name: String)
     /// `apps.v2`: the last `tail` lines of an app's output (`RemoteAppsResult.lines`), the line
     /// still being written last. A nil space: This Mac's.

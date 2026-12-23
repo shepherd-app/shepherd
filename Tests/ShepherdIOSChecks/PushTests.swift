@@ -3,6 +3,7 @@ import UserNotifications
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdUI
 
 /// Run with run-push.sh: injected HTTP, memory credentials, no APNs or permission requests.
 @main
@@ -43,18 +44,11 @@ struct PushTests {
         pickPush.destination = .loopPick(automationID)
         assert(PushRouter.route(pickPush) == .automations(.pick(host: hostID, automation: AutomationID(rawValue: automationID))))
         assert(PushButtons.actions(kind: "needsAnswer", options: []) == nil)
-        let asked: [AnyHashable: Any] = ["shepherd": ["detail": ["options": ["order_id", "payment_id"]]]]
-        assert(PushButtons.optionText("option:1", userInfo: asked) == "payment_id")
-        assert(PushButtons.optionText("option:2", userInfo: asked) == nil && PushButtons.optionText("open", userInfo: asked) == nil)
+        let options = ["order_id", "payment_id"]
+        assert(PushButtons.optionIndex("option:1", of: options) == 1)
+        assert(PushButtons.optionIndex("option:2", of: options) == nil && PushButtons.optionIndex("open", of: options) == nil)
         let categories = Dictionary(uniqueKeysWithValues: PushButtons.categories.map { ($0.identifier, $0.actions.map(\.identifier)) })
         assert(categories == ["needsAnswer": ["reply", "open"], "error": ["open"], "done": ["review"]])
-        // Reply…'s words pick the option they name, or answer a question that takes words.
-        let pick = NativeThreadDialog(id: "d1", kind: .select, title: "Which key joins a refund to the funnel?",
-                                      options: ["order_id", "payment_id"])
-        assert(PushActions.answer(" Payment_ID ", to: pick) == .select(value: "payment_id"))
-        assert(PushActions.answer("", to: pick) == nil)
-        assert(PushActions.answer("Rename new ones", to: NativeThreadDialog(id: "d2", kind: .input, title: "Rename?"))
-               == .input(value: "Rename new ones"))
 
         let suite = FileManager.default.temporaryDirectory.appendingPathComponent("push-check-\(UUID())").path
         let defaults = UserDefaults(suiteName: suite)!
@@ -62,6 +56,7 @@ struct PushTests {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(atPath: suite + ".plist")
         }
+        try await answers(defaults: defaults)
         let memory = PushKeychainMemory()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [RelayStub.self]
@@ -152,6 +147,52 @@ struct PushTests {
         RelayStub.set([(204, "")])
         await failed.disable(hostID: hostID)
         assert(failed.hostStates[hostID]?.error != nil && memory.read(host: hostID) == credential)
+
+        // A followed thread on a Mac that dropped is left as last sent, not re-stamped as running.
+        let followedAgent = Agent(id: AgentID(rawValue: agentID.uuidString.lowercased()), name: "followed", spaceID: SpaceID(),
+                                  tabID: TabID(), status: .working)
+        let followedRef = AgentRef(host: hostID, agent: followedAgent.id)
+        func fleet(_ phase: RemoteHostPhase) -> FleetModel {
+            FleetModel(hosts: [FleetHost(id: hostID, name: "Studio", address: "studio.local", port: 7433, phase: phase,
+                                         state: ShepherdState(agents: [followedAgent]))], digests: [:])
+        }
+        assert(GlanceBridge.offline(GlanceBridge.id(followedRef), in: fleet(.disconnected)))
+        assert(!GlanceBridge.offline(GlanceBridge.id(followedRef), in: fleet(.connected)))
+
+        // A thread on screen takes its pushes down; a Mac saying a thread no longer waits takes that question's.
+        func sent(_ agent: String, _ kind: String) -> PushPayload {
+            PushPayload.from(["shepherd": ["hostID": hostID.uuidString, "agentID": agent, "eventID": UUID().uuidString, "kind": kind]])!
+        }
+        let asker = agentID.uuidString.lowercased()
+        let shown = [DeliveredPushes.Delivered(id: "asked", payload: sent(asker, "needsAnswer")),
+                     DeliveredPushes.Delivered(id: "done", payload: sent(asker, "done")),
+                     DeliveredPushes.Delivered(id: "pick", payload: sent(automationID, "needsAnswer"))]
+        var removed: [String] = []
+        let taken = DeliveredPushes(delivered: { shown }, remove: { removed += $0 })
+        func thread(_ status: AgentStatus) -> [Agent] {
+            [Agent(id: AgentID(rawValue: asker), name: "asker", spaceID: SpaceID(), tabID: TabID(), status: status)]
+        }
+        await taken.heard(host: hostID, agents: thread(.blocked), newConnection: true)
+        assert(removed.isEmpty, "a waiting thread keeps its push")
+        await taken.heard(host: hostID, agents: thread(.working), newConnection: false)
+        assert(removed == ["asked"], "an answered question goes; a finished push and a loop's pick stay")
+        removed = []
+        await taken.heard(host: hostID, agents: thread(.working), newConnection: false)
+        assert(removed.isEmpty, "nothing stopped waiting")
+        await taken.heard(host: hostID, agents: thread(.idle), newConnection: true)
+        assert(removed == ["asked"], "answered while the app was away")
+        removed = []
+        await taken.read(AgentRef(host: hostID, agent: AgentID(rawValue: asker)))
+        assert(removed == ["asked", "done"])
+
+        // A push that lands while its thread is on screen goes when the thread leaves.
+        var landed: [DeliveredPushes.Delivered] = []
+        removed = []
+        let watched = DeliveredPushes(delivered: { landed }, remove: { removed += $0 })
+        await DeliveredPushes.read(AgentRef(host: hostID, agent: AgentID(rawValue: asker)), in: watched) {
+            landed = [DeliveredPushes.Delivered(id: "late", payload: sent(asker, "done"))]
+        }
+        assert(removed.contains("late"), "read again as the thread leaves the screen")
 
         // Early tap survives delegate configuration without a window, then drains once.
         defaults.set(RemoteHostRecord.encodeList([host.record]), forKey: MobileHosts.recordsKey)
@@ -255,6 +296,77 @@ struct PushTests {
         }
         assert(!allowed, "push enabled during permission must suppress the local post")
         print("PUSH CHECK COMPLETE: payload, renewal, durable intent, failed revoke/forget, multiwindow taps, local goal availability, permission race")
+    }
+}
+
+extension PushTests {
+    /// Reply… goes over the first of the Mac's routes that answers, to the question the push asked or to none.
+    @MainActor static func answers(defaults: UserDefaults) async throws {
+        let fleet = FakeFleet(), hostID = UUID()
+        let mac = try FakeMac(name: "Mac mini", fleet: fleet)
+        defer { mac.stop() }
+        let record = RemoteHostRecord(id: hostID, name: "Mac mini", routes: [
+            RemoteHostRoute(host: "127.0.0.1", port: 1), RemoteHostRoute(host: "127.0.0.1", port: mac.port),
+        ])
+        defaults.set(RemoteHostRecord.encodeList([record]), forKey: MobileHosts.recordsKey)
+        let tokens = HostTokens.memory()
+        try tokens.save(fleet.pastedToken, hostID)
+        let hosts = MobileHosts(defaults: defaults, tokens: tokens)
+        defer { defaults.removeObject(forKey: MobileHosts.recordsKey) }
+
+        func push(_ detail: [String: Any]? = nil, dialog: String? = nil, alert: String) -> PushPayload {
+            let event = dialog.map { NotificationAnswer.eventID(generation: "g1", dialog: $0) } ?? UUID()
+            var shepherd: [String: Any] = ["hostID": hostID.uuidString, "agentID": UUID().uuidString,
+                                           "eventID": event.uuidString, "kind": "needsAnswer"]
+            shepherd["detail"] = detail
+            var payload = PushPayload.from(["shepherd": shepherd])!
+            payload.alert = alert
+            return payload
+        }
+        func reply(_ text: String, to payload: PushPayload) async -> String? {
+            do {
+                try await PushActions.answer(.words(text), payload: payload, hosts: hosts)
+                return nil
+            } catch { return (error as? GlanceFailure)?.message ?? "\(error)" }
+        }
+        fleet.dialogs = [NativeThreadDialog(id: "d1", kind: .input, title: "Which key?"),
+                         NativeThreadDialog(id: "d2", kind: .input, title: "Which branch?")]
+        let second = push(dialog: "d2", alert: "Which branch?")
+        var failure = await reply("main", to: second)
+        assert(failure == nil && fleet.answers == ["d2": .input(value: "main")], "the second route answers the question asked: \(failure ?? "")")
+        failure = await reply("order_id", to: push(alert: "Which key?"))
+        assert(failure == nil && fleet.answers["d1"] == .input(value: "order_id"), "an older host's push is matched by its words")
+        fleet.dialogs = [NativeThreadDialog(id: "d3", kind: .input, title: "Which branch?")]
+        failure = await reply("main", to: second)
+        assert(failure == "That question was already answered." && fleet.answers["d3"] == nil, "the same words, another question")
+        failure = await reply("order_id", to: push(["options": 7], alert: "Which key?"))
+        assert(failure == NotificationAnswer.Refusal.unsure.message && fleet.answers["d3"] == nil)
+        // The app's own handling of a button: the second of two options that read the same.
+        let taps = PushAppDelegate()
+        taps.mobileHosts = hosts
+        fleet.dialogs = [NativeThreadDialog(id: "d4", kind: .select, title: "Deploy?", options: ["Deploy\nto staging", "Deploy\nto production"])]
+        await taps.act("option:1", text: nil, payload: push(["options": ["Deploy", "Deploy"]], dialog: "d4", alert: "Deploy?"), thread: "thread:x")
+        assert(fleet.answers["d4"] == .select(value: "Deploy\nto production"), "an option button answers by its number")
+        // A hook's consent is given in its thread: not from a push, nor from a widget or Live Activity drawn before that was so.
+        fleet.dialogs = [NativeThreadDialog(id: "d5", kind: .select, title: NativeHookAsk.title, options: [NativeHookAsk.deny, NativeHookAsk.allow]),
+                         NativeThreadDialog(id: "d6", kind: .select, title: "Which key?", options: ["order_id", "payment_id"])]
+        func glance(_ option: String, dialog: String) async -> String? {
+            do {
+                try await GlanceBridge.answer(.select(value: option), dialogID: dialog, session: SHGlance.Session(piSessionID: "s1", generation: "g1"),
+                                              host: hostID.uuidString, agent: UUID().uuidString, hosts: hosts)
+                return nil
+            } catch { return (error as? GlanceFailure)?.message ?? "\(error)" }
+        }
+        let refused = NotificationAnswer.Refusal.unanswerable.message
+        let byPush = await reply(NativeHookAsk.allow, to: push(dialog: "d5", alert: "A hook")), byGlance = await glance(NativeHookAsk.allow, dialog: "d5")
+        assert(byPush == refused && byGlance == refused && fleet.answers["d5"] == nil, "a hook is never approved outside its thread")
+        let unseen = await glance(NativeHookAsk.allow, dialog: "d7")
+        assert(unseen == refused && fleet.answers["d7"] == nil, "a question the host left out of the snapshot is not answered unseen")
+        let beside = await glance("payment_id", dialog: "d6")
+        assert(beside == nil && fleet.answers["d6"] == .select(value: "payment_id"), "the question beside it still takes its answer: \(beside ?? "")")
+        let kept = PushActions.failure(failure!, text: " order_id ", thread: "thread:x")
+        assert(kept.body == "\(failure!)\nYour answer: order_id" && kept.threadIdentifier == "thread:x")
+        print("PASS: push answers")
     }
 }
 

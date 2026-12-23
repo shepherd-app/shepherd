@@ -68,7 +68,7 @@ struct ProjectFolderPicker: View {
                 choose: { path in
                     close()
                     Task {
-                        do { await chosen(try await vm.addRemoteSpace(hostID: hostID, path: path)) }
+                        do { await chosen(try await vm.remoteHosts.addSpace(hostID: hostID, path: path)) }
                         catch { vm.remoteActionError = "Couldn't add the space on \(name): \(error)" }
                     }
                 },

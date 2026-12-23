@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdRemote
 
 extension MuseBridge {
     func event(_ method: String, _ params: MuseFrame) throws {
@@ -35,16 +36,24 @@ extension MuseBridge {
         case "turn/completed":
             guard let id = params["turnId"] as? String, id == turn else { return }
             let terminal = params["terminal"] as? String
+            var ending: MuseFrame = ["type": "agent_end"]
             if terminal != "completed" {
                 var message = assistant([], stop: terminal == "cancelled" ? "aborted" : "error")
                 if terminal != "cancelled" {
                     let error = params["error"] as? MuseFrame
                     switch error?["kind"] as? String {
-                    case "authRequired": message["errorMessage"] = "Sign in to Muse Code in Shepherd, then retry."
+                    case "authRequired": message["errorMessage"] = "Sign in to Muse Code in Shepherd, then send your message again."
                     case "mcpLinkError": message["errorMessage"] = "Muse Code could not connect to an MCP server."
-                    case "contextOverflow": message["errorMessage"] = "Muse Code ran out of context. Compact the conversation and retry."
-                    default: message["errorMessage"] = "Muse Code could not finish the turn. Retry or check your account in Settings."
+                    case "contextOverflow": message["errorMessage"] = "Muse Code ran out of context. Compact the conversation, then send your message again."
+                    default:
+                        message["errorMessage"] = "Muse Code could not finish the turn. Send your message again, or check your account in Settings."
+                        // The kind only, and only as a plain identifier: the server's prose can hold anything.
+                        if let kind = error?["kind"] as? String, MuseHarness.validID(kind) {
+                            ShepherdLog.warning("Muse Code turn failed: \(kind)")
+                        }
                     }
+                    // Failed-run and sign-in Notification hooks read it from here.
+                    ending["messages"] = [message]
                 }
                 try finish(message)
             }
@@ -53,7 +62,7 @@ extension MuseBridge {
             items.removeAll()
             dialogs.removeAll()
             try host(["type": "turn_end"])
-            try host(["type": "agent_end"])
+            try host(ending)
             try host(["type": "agent_settled"])
         case "item/started", "item/updated", "item/completed":
             guard let item = params["item"] as? MuseFrame, let id = item["itemId"] as? String else { return }
@@ -155,6 +164,8 @@ extension MuseBridge {
                 result["estimatedTokensAfter"] = item["tokensAfter"]
                 let aborted = item["status"] as? String != "completed" || item["outcome"] as? String != "compacted"
                 if !aborted {
+                    // The summary may have dropped them.
+                    sentInstructions.removeAll()
                     // Never carry pre-compaction pressure into the smaller context. A newer
                     // session/contextUsage may already have superseded the before count.
                     let prior = stats["contextUsage"] as? MuseFrame

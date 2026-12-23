@@ -78,6 +78,10 @@ struct PiLaunchTests {
             line: PiLaunch.draft(home: home, model: "anthropic/claude-haiku-4-5", prompt: "Summarise it's change"),
             script: "exec \(launcher)"
                 + #" --print --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve --thinking low --model 'anthropic/claude-haiku-4-5' -- 'Summarise it'"'"'s change'"#),
+        Row(name: "a one-shot draft that keeps its prompt out of the arguments",
+            line: PiLaunch.draft(home: home, model: "anthropic/claude-haiku-4-5", promptFile: URL(fileURLWithPath: "/tmp/it's")),
+            script: "exec \(launcher)"
+                + #" --print --no-session --no-tools --no-extensions --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve --thinking low --model 'anthropic/claude-haiku-4-5' < '/tmp/it'"'"'s'"#),
         Row(name: "a start Shepherd refuses",
             line: PiLaunch.refused(PiHomeProblem("the homes overlap")),
             script: #"print -r -u2 -- 'Shepherd won'"'"'t start pi: the homes overlap'; exit 78"#),
@@ -119,6 +123,54 @@ struct PiLaunchTests {
             #expect(picked.engine == (setting.hasPrefix("kestrel:") ? .kestrel : .pi))
             #expect(picked.model == (setting.hasPrefix("kestrel:") ? "openai/mini" : "anthropic/mini"))
         }
+    }
+
+    @Test(arguments: ["kestrel", "muse"])
+    func hookProposalsOfferOnlyTheEventsTheHarnessRuns(_ harness: String) throws {
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
+            "SHEPHERD_HARNESS_ENGINE": harness, HooksExtension.environmentKey: "/fixture/hooks",
+        ], userHome: "/fixture", stateDirectory: URL(fileURLWithPath: "/fixture"), queue: DispatchQueue(label: "fixture"))
+        let tool = try #require(features.tools.first { $0.name == "hook_propose" })
+        let choices = try #require(tool.parameters["properties"]?["event"]?["enum"]?.arrayValue)
+        let events = choices.compactMap(\.stringValue)
+        #expect(events.contains("SessionStart"))
+        #expect(events.contains("PreToolUse") == (harness == "kestrel"))
+        #expect(events.contains("Stop") == (harness == "kestrel"))
+    }
+
+    @Test(arguments: [("muse", "Muse Code"), ("antigravity", "Antigravity")])
+    func aRefusedHookProposalNamesTheThreadsOwnHarness(_ harness: String, _ name: String) throws {
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
+            "SHEPHERD_HARNESS_ENGINE": harness, HooksExtension.environmentKey: "/fixture/hooks",
+        ], userHome: "/fixture", stateDirectory: URL(fileURLWithPath: "/fixture"), queue: DispatchQueue(label: "fixture"))
+        var answers = [String]()
+        try #require(features.hooks).propose(id: "call", arguments: .object(["event": .string("PreToolUse"), "command": .string("true")])) { text, _ in
+            answers.append(text)
+        }
+        #expect(answers == ["PreToolUse hooks don’t run on \(name), so none was tested or added."])
+    }
+
+    /// Its card waits on the person, so a script's time limit must not apply to it.
+    @Test func aHookProposalIsNeverDeferredToAScript() throws {
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
+            "SHEPHERD_DEFER_TOOLS": "1", HooksExtension.environmentKey: "/fixture/hooks",
+        ], userHome: "/fixture", stateDirectory: URL(fileURLWithPath: "/fixture"), queue: DispatchQueue(label: "fixture"))
+        let tool = try #require(features.offered(features.tools).first { $0.name == "hook_propose" })
+        #expect(tool.codemode != true)
+    }
+
+    @Test func aMuseThreadIsNamedFromItsFirstPrompt() throws {
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
+            "SHEPHERD_HARNESS_ENGINE": "muse", "SHEPHERD_NEEDS_NAME": "1", "SHEPHERD_TEXT_GENERATION_MODELS": "pi:anthropic/mini",
+        ], userHome: "/fixture", stateDirectory: URL(fileURLWithPath: "/fixture"), queue: DispatchQueue(label: "fixture"))
+        var asked = 0
+        let namer = try #require(features.namer)
+        namer.generateExternal = { _, _, finish in asked += 1; finish(nil) }
+        #expect(!features.intercept(.prompt(message: "Fix a badge"), answer: { _ in }), "the prompt still goes to Muse Code")
+        #expect(asked == 0, "a prompt Muse Code hasn't accepted names nothing")
+        features.observe(.messageEnd(message: RPCMessage(role: "user", content: [.text("Fix a badge"), .image(mimeType: "image/png", data: "iVBORw==")])))
+        features.observe(.messageEnd(message: RPCMessage(role: "user", content: [.text("Then the tests")])))
+        #expect(asked == 1)
     }
 
     /// A draft runs on the text generation model from Settings; Automatic takes the first of the

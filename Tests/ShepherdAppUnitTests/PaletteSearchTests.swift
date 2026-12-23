@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdTestKit
 import Testing
 @testable import ShepherdApp
@@ -296,5 +297,47 @@ struct PaletteEntryTests {
         #expect(PaletteCard.emptyText(query: "", searching: false) == "Nothing here yet")
         #expect(PaletteCard.emptyText(query: "zebra", searching: true) == "Searching conversations…")
         #expect(PaletteCard.emptyText(query: "zebra", searching: false) == "No matches")
+    }
+}
+
+@Suite("Palette remote conversations", .timeLimit(.minutes(1)))
+@MainActor
+struct PaletteRemoteContentTests {
+    /// Both hosts are asked before either answers, and the one that never does holds no rows back.
+    @Test func aHostThatNeverAnswersDoesNotHoldBackAnother() async {
+        let stuck = UUID(), quick = UUID(), agent = AgentID()
+        let targets = [stuck, quick].map {
+            SearchTarget(host: $0, hostName: "studio", agent: agent, title: "Fix login", status: .idle, space: nil,
+                         online: true, searchable: true)
+        }
+        let (asked, askedContinuation) = AsyncStream.makeStream(of: UUID.self)
+        let (answer, release) = AsyncStream<Void>.makeStream()
+        let (rows, rowsContinuation) = AsyncStream.makeStream(of: [String].self)
+        let (never, _) = AsyncStream<Void>.makeStream()
+        let search = Task {
+            await ShepherdViewModel.searchRemoteContent(targets, search: { target in
+                askedContinuation.yield(target.host)
+                if target.host == stuck {
+                    for await _ in never {}
+                    return nil
+                }
+                for await _ in answer {}
+                return "…fix…"
+            }, deliver: { rowsContinuation.yield($0.map(\.id)) })
+        }
+        var hosts: Set<UUID> = []
+        for await host in asked {
+            hosts.insert(host)
+            if hosts.count == 2 { break }
+        }
+        release.finish()
+        var delivered: [String] = []
+        for await ids in rows {
+            delivered = ids
+            break
+        }
+        #expect(delivered == ["fuzzy.remoteAgent.\(quick.uuidString).\(agent.rawValue)"])
+        search.cancel()
+        await search.value
     }
 }

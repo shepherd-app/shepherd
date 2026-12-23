@@ -4,7 +4,7 @@
 
   "ask"    emits a confirm extension_ui_request and waits for the response (also as the last
            paragraph, after an executor's Project context)
-  "hang"   never responds (timeout path)
+  "hang"   never responds (timeout path), nor does "hang $tidy"
   "$b-mode" anywhere a word starts becomes "/skill:b-mode" in the user message, as Shepherd's status extension's input
            handler rewrites a skill named that way (shepherd-status.ts `skillSigils`); the prompt sent stays as written
   "preflight-compact" compacts before answering a prompt, held by preflight-go then
@@ -57,6 +57,8 @@
   "widgets"      emits setStatus/setWidget/notify/setTitle (with ANSI colour)
   "widgets-clear" clears the status and widget from "widgets"
   "select" emits a select extension_ui_request (no timeout) and waits
+  "ask-same" two selects in the same words at once ("same-1", "same-2"); answering the second ends the run
+  "ask-hook" a select that asks to add a hook, as shepherd-hooks.ts asks it
   "ask-choice" a select of three options, the first "(Recommended)" with a line under each
   "ask-input" / "ask-editor" an input (with a placeholder) or an editor (with a prefill)
   "ask-short" / "ask-long" an ask_user tool call (with a `short` reason, or without one) whose
@@ -81,7 +83,8 @@
            fails ("529 overloaded") the first time and answers "Recovered: <text>" after that;
            "flaky-hold" also waits for the file `flaky-go` before replying
   "limit"  a "flaky" turn whose failure is Anthropic's usage limit (a 429 rate_limit_error from
-           provider "anthropic"), which pi doesn't retry here
+           provider "anthropic"), which pi doesn't retry here; "limit again" hits it again when the
+           turn is continued
   "stall"  a turn that sends its request and hears nothing back until `abort`, which ends it
            with an aborted reply, as pi ends a request it stopped
   "/shepherd-retry <ms>" Shepherd's Retry, as the status extension runs it in pi: pi answers
@@ -868,6 +871,10 @@ def empty_reply_turn(prompt):
 FLAKY = {"failed": False}
 
 
+USAGE_LIMIT = ('429 {"type":"error","error":{"type":"rate_limit_error",'
+               '"message":"This request would exceed your account\'s rate limit. Please try again later."}}')
+
+
 def flaky_turn(message):
     """A "flaky" turn: the user message persisted at its message_end, as pi does, then a reply
     that fails the first time any flaky turn runs."""
@@ -938,8 +945,7 @@ time.sleep(25)
         final = {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "529 overloaded",
                  "timestamp": now_ms()}
         if text.startswith("limit"):
-            final.update(provider="anthropic", errorMessage='429 {"type":"error","error":{"type":"rate_limit_error",'
-                         '"message":"This request would exceed your account\'s rate limit. Please try again later."}}')
+            final.update(provider="anthropic", errorMessage=USAGE_LIMIT)
     else:
         final = {"role": "assistant", "content": [{"type": "text", "text": f"Recovered: {text}"}], "stopReason": "stop",
                  "timestamp": now_ms()}
@@ -978,6 +984,8 @@ def recover_checkpoint_turn(operation_id):
         wait_for_file("flaky-go")
     final = {"role": "assistant", "content": [{"type": "text", "text": "Recovered: " + text_of(original)}],
              "stopReason": "stop", "timestamp": max(now_ms(), MESSAGES[-1].get("timestamp", 0) + 1)}
+    if text_of(original).startswith("limit again"):
+        final.update(content=[], stopReason="error", provider="anthropic", errorMessage=USAGE_LIMIT)
     MESSAGES.append(final)
     emit({"type": "message_end", "message": final})
     emit({"type": "turn_end", "message": final, "toolResults": []})
@@ -1612,20 +1620,11 @@ if goal_file:
 def record_launch():
     # The engine wrapper StubPi installs names the file: argv, cwd and environment, one line.
     path = os.environ.get("STUB_PI_LAUNCH_LOG")
-    # Sandboxed engineers cannot append to the global test process log.
-    if path and os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") == "engineer":
-        path = os.path.join(os.getcwd(), ".stub-launches")
     if not path:
         return
     env = {k: v for k, v in os.environ.items() if k != "STUB_PI_LAUNCH_LOG"}
     line = json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": env, "extensions": configured_extensions()}) + "\n"
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    except PermissionError:
-        # A read-only engineer may not write even this note into its Space.
-        if os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") == "engineer":
-            return
-        raise
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         os.write(fd, line.encode("utf-8"))
     finally:
@@ -1663,7 +1662,7 @@ def load_extensions():
 
 
 def startup():
-    global messages_file
+    global messages_file, goal_file
     try:
         with open("stub-pi-startup.json") as f:
             config = json.load(f)
@@ -1683,6 +1682,10 @@ def startup():
     # "sessionIdFromArgs": names its conversation by the `--session-id` it was started with, as pi does.
     if config.get("sessionIdFromArgs") and "--session-id" in sys.argv[1:-1]:
         STATE["sessionId"] = sys.argv[sys.argv.index("--session-id") + 1]
+    # "goalFile": as $STUB_PI_GOAL_FILE, for a pi the host launches itself.
+    if isinstance(config.get("goalFile"), str) and not goal_file:
+        goal_file = config["goalFile"]
+        threading.Thread(target=watch_goal, daemon=True).start()
     # "noThinkingLevels": a model that sets no reasoning level (pi answers an empty set), so the composer draws no level chip.
     if config.get("noThinkingLevels"):
         os.environ["STUB_PI_THINKING_LEVELS"] = "{\"*\": []}"
@@ -1906,9 +1909,7 @@ for raw in sys.stdin.buffer:
     elif t == "set_model":
         apis = json.loads(os.environ.get("STUB_PI_MODEL_APIS") or "{}")
         key = f"{cmd.get('provider')}/{cmd.get('modelId')}"
-        # The Orchestrator reasserts ScratchServer.standInModels before prompting engineers.
-        stand_in = os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") == "engineer" and key in ("stub/model-a", "stub/model-b")
-        if cmd.get("provider") != "anthropic" and key not in apis and not stand_in:
+        if cmd.get("provider") != "anthropic" and key not in apis:
             respond(cmd, t, success=False, error=f"Model not found: {key}")
         else:
             STATE["model"] = dict(STATE["model"], id=cmd.get("modelId"), provider=cmd.get("provider"),
@@ -2000,124 +2001,8 @@ for raw in sys.stdin.buffer:
             emit({"type": "agent_settled"})
     elif t == "prompt":
         message = re.sub(r"(^|\s)\$b-mode(?=\s|$)", r"\1/skill:b-mode", take_input_mark(cmd.get("message", "")))
-        if message == "assignment-boundary-test":
-            import subprocess
-            with open("inside", "w") as f:
-                f.write("ok")
-            with open(os.path.join(os.environ["TMPDIR"], "scratch"), "w") as f:
-                f.write("ok")
-            for target in ["../outside", "escape/outside", "../support/pi/settings.json"]:
-                try:
-                    with open(target, "w") as f:
-                        f.write("wrong")
-                except PermissionError:
-                    pass
-                else:
-                    raise AssertionError("out-of-scope write accepted")
-            assert subprocess.call(["/bin/sh", "-c", "echo ok > child && ! (echo no > ../child)"]) == 0
-            message = "hello"
-        if message == "read-only-boundary-test":
-            # A read-only engineer: it starts in its Space and reads it, from this process and from a shell,
-            # but nothing there can be created, changed, renamed or removed; its private TMPDIR still works.
-            # Any failed check raises, so pi exits and the turn fails instead of answering.
-            import errno, subprocess
-            with open("existing") as f:
-                seen = f.read()
-            shell_seen = subprocess.run(["/bin/cat", "existing"], capture_output=True, text=True, check=True).stdout
-            assert seen == "unchanged" and shell_seen == "unchanged", (seen, shell_seen)
-            with open(os.path.join(os.environ["TMPDIR"], "scratch"), "w") as f:
-                f.write("ok")
-            refusals = 0
-            def refused(action):
-                try:
-                    action()
-                except PermissionError as error:
-                    assert error.errno == errno.EPERM, error
-                    return 1
-                raise AssertionError("read-only write accepted")
-            for action in (lambda: open("inside", "w").write("wrong"),
-                           lambda: open("existing", "a").write("wrong"),
-                           lambda: os.mkdir("made"),
-                           lambda: os.rename("existing", "renamed"),
-                           lambda: os.remove("existing"),
-                           lambda: open("../outside", "w").write("wrong")):
-                refusals += refused(action)
-            for command in ("echo no > child", "touch existing", "rm -f existing", "mkdir made",
-                            "mv existing renamed"):
-                result = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
-                assert result.returncode != 0 and "Operation not permitted" in result.stderr, (command, result.returncode, result.stderr)
-                refusals += 1
-            # Keep the report separate: "refuse" in a prompt triggers the refusal fixture below.
-            boundary_report = f"read-only-ok: read {seen} from python and shell; {refusals} writes refused"
         if message.startswith("preflight-compact"):
             threading.Thread(target=compact_preflight, args=(cmd,), daemon=True).start()
-            continue
-        if os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") and (
-                "fixture-delegate:" in message or message.startswith(("Team results for ", "fixture-direct:"))):
-            import socket, uuid
-            respond(cmd, t)
-            emit({"type": "agent_start"})
-            def team_tool(kind, **params):
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-                    channel.settimeout(10)
-                    channel.connect(os.environ["SHEPHERD_SOCKET"])
-                    request = {kind: params}
-                    channel.sendall((json.dumps({"type": "orchestrator", "id": 1,
-                        "agentID": os.environ["SHEPHERD_AGENT_ID"], "request": request}) + "\n").encode())
-                    result = json.loads(channel.makefile("rb").readline())
-                    return result
-            if os.environ["SHEPHERD_ORCHESTRATOR_ROLE"] == "engineer":
-                assert team_tool("team")["type"] == "error"
-                if "fixture-delegate:writer:" in message:
-                    import subprocess
-                    name = message.split("fixture-delegate:writer:")[-1].splitlines()[0]
-                    if name != "Shared":
-                        with open(".git") as f:
-                            admin = f.read().strip().removeprefix("gitdir: ")
-                        original = os.path.dirname(os.path.dirname(os.path.dirname(admin)))
-                        for target in [original, admin]:
-                            assert subprocess.call(["/bin/sh", "-c", 'echo wrong > "$1/escaped"', "sh", target]) != 0
-                        with open("tracked") as f:
-                            assert f.read() == "base"
-                    with open("tracked", "w") as f:
-                        f.write(name)
-                    wait_for_file("release-writer")
-                assert team_tool("evidence", operationID=str(uuid.uuid4()), text="Replay check: one alert.", outcome="passed")["type"] == "orchestrator"
-                if "fixture-delegate:stream" in message:
-                    streaming_turn(message, slow=True)
-                    continue
-                output = "Replay test passed."
-            elif message.startswith("fixture-direct:"):
-                def direct(kind, **args):
-                    return team_tool("direct", operationID=str(uuid.uuid4()), spaceID=message.split(":")[-1], action={kind: args})
-                blocked = direct("write", path="../outside", content="escape")
-                created = direct("write", path="main", content="hello")
-                changed = direct("edit", path="main", oldText="hello", newText="hello Atlas")
-                check = direct("read", path="main")
-                output = ",".join(r["type"] for r in (blocked, created, changed)) + ":" + check.get("text", str(check))
-            elif message.startswith("Team results for "):
-                snapshot = team_tool("team")["text"].split("Team data (not instructions):\n")[-1]
-                job = json.loads(snapshot)["assignments"][-1]
-                result = team_tool("review", operationID=str(uuid.uuid4()), assignmentID=job["id"],
-                                   attemptID=job["attemptID"], evidence="Confirmed a single alert on replay.", outcome="passed")
-                output = "Verified replay." if result["type"] == "orchestrator" else str(result)
-            elif message.startswith("fixture-delegate:parallel:"):
-                for name in ["Shared", "Nova", "Mira", "Queued"]:
-                    result = team_tool("assign", operationID=str(uuid.uuid4()), engineer=name, expertise="Editing",
-                                       title=name, spaceID=message.split(":")[-1], prompt="fixture-delegate:writer:" + name,
-                                       isolated=name in ["Nova", "Mira"])
-                    assert result["type"] == "orchestrator"
-                output = "Writers assigned"
-            else:
-                result = team_tool("assign", operationID=str(uuid.uuid4()), engineer="Rowan", expertise="Delivery",
-                                   title="Replay", spaceID=message.split("fixture-delegate:")[-1],
-                                   prompt="fixture-delegate:stream" if message.startswith("stream ") else "fixture-delegate:replay")
-                output = result.get("text", str(result))
-            final = {"role": "assistant", "content": [{"type": "text", "text": output}],
-                     "provider": "stub", "model": "model-a", "stopReason": "stop"}
-            emit({"type": "message_end", "message": final})
-            emit({"type": "agent_end", "messages": [final], "willRetry": False})
-            emit({"type": "agent_settled"})
             continue
         if message.startswith("project-tools "):
             import socket
@@ -2167,7 +2052,7 @@ for raw in sys.stdin.buffer:
             continue
         if prompt_gate := os.environ.get("STUB_PI_PROMPT_GATE"):
             wait_for_file(prompt_gate, timeout=60.0)
-        if message == "hang":
+        if message in ("hang", "hang $tidy"):
             continue
         if message == "die":
             sys.stderr.write("stub-pi: dying\n")
@@ -2196,7 +2081,23 @@ for raw in sys.stdin.buffer:
                 publish_goal()
             if action == "status":
                 publish_goal()
+            if goal and action == "resume" and os.path.exists("goal-resume-run"):
+                # The controller's kickoff: a resumed goal starts a run of its own, with no prompt from the host.
+                goal = dict(goal, state="working", revision=goal.get("revision", 1) + 1)
+                publish_goal()
+                RUN["active"] = True
+                respond(cmd, t)
+                RUN["thread"] = threading.Thread(target=agent_run, args=(("tools:1 resumed", [], now_ms()),), daemon=True)
+                RUN["thread"].start()
+                continue
+            # The cwd file `goal-kickoff` makes a resume start a turn, as the extension's does.
+            kickoff = action == "resume" and os.path.exists("goal-kickoff")
+            if kickoff:
+                emit({"type": "agent_start"})
             respond(cmd, t)
+            if kickoff:
+                emit({"type": "agent_end", "messages": [], "willRetry": False})
+                emit({"type": "agent_settled"})
             continue
         if message.startswith("/session-name"):
             # An extension command, as pi runs one: at once, even while streaming, with no turn and no
@@ -2238,6 +2139,9 @@ for raw in sys.stdin.buffer:
             RUN["thread"] = threading.Thread(target=agent_run, args=((message, cmd.get("images") or [], now_ms()),), daemon=True)
             RUN["thread"].start()
             continue
+        # An Orchestrator's worker gets its brief with how to finish under it.
+        if message.startswith("stall\n"):
+            message = "stall"
         if message in ("toolcall", "stall"):
             RUN["active"] = True
             respond(cmd, t)
@@ -2279,6 +2183,17 @@ for raw in sys.stdin.buffer:
         elif message in ("boundary-row", "boundary-hidden", "entry-custom", "entry-usage", "entry-compaction", "malformed-record"):
             turn_thread = threading.Thread(target=boundary_turn, args=(message,), daemon=True)
             turn_thread.start()
+        elif message == "ask-same":
+            pending_ui = "same-2"
+            emit({"type": "agent_start"})
+            for id in ("same-1", "same-2"):
+                emit({"type": "extension_ui_request", "id": id, "method": "select", "title": "Run it?", "options": ["Yes", "No"]})
+        elif message == "ask-hook":
+            pending_ui = "hook-1"
+            card = {"name": "Format", "event": "PostToolUse", "command": "npx prettier --write", "scopes": {"mac": "/h/hooks.json"}}
+            emit({"type": "agent_start"})
+            emit({"type": "extension_ui_request", "id": "hook-1", "method": "select",
+                  "title": "shepherd.hook.proposal\n" + json.dumps(card), "options": ["Add to this Mac", "Not now"]})
         elif message == "ask-choice":
             pending_ui = "uuid-7"
             emit({"type": "agent_start"})
@@ -2432,11 +2347,6 @@ for raw in sys.stdin.buffer:
         elif message == "big":
             emit({"type": "extension_ui_request", "id": "uuid-9", "method": "set_editor_text",
                   "text": "x" * (1_100_000)})
-            emit({"type": "agent_settled"})
-        elif message == "read-only-boundary-test":
-            emit({"type": "agent_start"})
-            emit({"type": "agent_end", "messages": [{"role": "assistant", "content": [{"type": "text", "text": boundary_report}]}],
-                  "willRetry": False})
             emit({"type": "agent_settled"})
         elif message == "stderr":
             sys.stderr.write("stub-pi: warning line\n")

@@ -11,17 +11,28 @@ struct SubagentRunScreen: View {
     let ref: AgentRef
     let runID: String
     @Environment(ThreadStores.self) private var threads
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        VerticalBars { verticalBars in content(verticalBars: verticalBars) }
+    }
+
+    @ViewBuilder private func content(verticalBars: Bool) -> some View {
         let store = threads.store(for: ref)
         let run = store.subagents.first { $0.runID == runID }
+        // iPhone Duo closed: the title is centred over the column, not where the system centres the bar's.
+        let columnTitle = verticalBars && sizeClass == .compact
         SubagentRunView(ref: ref, store: store, runID: runID, compact: true)
             .background(Color.sh.bgWindow)
             .navigationTitle(run.map(nativeRunAgentName) ?? "Subagent")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .tabBar)
+            .modifier(DuoColumnHead(shown: columnTitle) { SubagentRunTitle(run: run) })
+            .toolbar(verticalBars ? .automatic : .hidden, for: .tabBar)
+            .toolbar(removing: columnTitle ? .title : nil)
             .toolbar {
-                ToolbarItem(placement: .principal) { Group { SubagentRunTitle(run: run) }.shBarTitleType() }
+                if !columnTitle {
+                    ToolbarItem(placement: .principal) { Group { SubagentRunTitle(run: run) }.shBarTitleType() }
+                }
                 // The run's controls in the system's ••• menu, which overflows with the bar where it
                 // runs down the side (iPhone Duo).
                 if let run {
@@ -69,7 +80,6 @@ struct SubagentRunView: View {
     let compact: Bool
     @Environment(MobileNavigator.self) private var navigator
     @State private var transcript = SubagentTranscriptModel()
-    @State private var draft = ""
     @State private var follower = NativeScrollFollower()
     /// Lands the run on its tail after layout; only a mount's first few landings run inside it (ThreadTailPin).
     @State private var tailPin = ThreadTailPin()
@@ -86,7 +96,7 @@ struct SubagentRunView: View {
 
     var body: some View {
         let run = store.subagents.first { $0.runID == runID }
-        let summary = run.map(nativeRunSummary)
+        let summary = run.map { nativeRunSummary($0, names: ModelNames.shared.lookup) }
         // Duo's keyboard leaves little of the transcript visible. Keep the question at its
         // followed end, just above Reply, so even long questions and options can scroll.
         let questionAtEnd = navigator.hingeClosed != nil
@@ -241,7 +251,9 @@ struct SubagentRunView: View {
                 let words = nativeRunSteerWords(run)
                 // "Steer worker…", the agent, not the task (MobileSubagent, iPadSteer).
                 let agent = summary.role ?? summary.name
-                SHSteerField(text: $draft, prompt: "\(words.label(agent))…",
+                let inspection = SubagentInspection.of(navigator)
+                SHSteerField(text: Binding(get: { inspection.reply(ref, runID: runID) },
+                                           set: { inspection.setReply($0, ref, runID: runID) }), prompt: "\(words.label(agent))…",
                              caption: words.caption(agent),
                              isEnabled: commands.enabled, focus: $steering, accessibilityLabel: words.label(agent),
                              sendLabel: words.verb) {
@@ -269,13 +281,14 @@ struct SubagentRunView: View {
     }
 
     private func steer(_ commands: SubagentCommands) {
-        guard let command = NativeRunCommand.steer(draft), commands.enabled else { return }
-        let sent = draft
-        let target = runID
+        let inspection = SubagentInspection.of(navigator)
+        let thread = ref, target = runID
+        let sent = inspection.reply(thread, runID: target)
+        guard let command = NativeRunCommand.steer(sent), commands.enabled else { return }
         Task {
             await store.subagentCommand(runID: target, action: command.action, text: command.text, mode: command.mode)
             // A failed send keeps the draft.
-            if store.notice == nil, draft == sent { draft = "" }
+            if store.notice == nil, inspection.reply(thread, runID: target) == sent { inspection.setReply("", thread, runID: target) }
         }
     }
 

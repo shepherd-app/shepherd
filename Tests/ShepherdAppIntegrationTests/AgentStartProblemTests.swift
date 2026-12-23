@@ -106,6 +106,31 @@ struct AgentStartProblemTests {
         #expect(store.messages.map(\.entryID) == ["user:1733234567890", "assistant:1733234567891"])
     }
 
+    /// A sign-in a client makes lands in the host's own store, not the app's: the host starts the waiting thread
+    /// itself, so a phone's sign-in needs nothing from the Mac.
+    @Test func aSignInTheHostServedStartsTheThreadWaitingForIt() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        try Self.configurePi(in: app.dir, ["exit": "1", "stderr": "No models available."])
+        let space = Fixture.space(path: app.dir.path)
+        let agent = Fixture.agent("worker", in: space, piSession: SessionID())
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
+        let store = vm.threadStores.store(for: agent.agent.id)
+        let server = app.server, id = agent.agent.id
+        let polling = Task { await store.run(request: { try await server.nativeThread(agentID: id, request: $0) }) }
+        defer { polling.cancel(); store.stop() }
+        try await eventuallyOnMain("the thread to wait for a sign-in", timeout: .seconds(20)) { store.startProblem?.kind == .notSignedIn }
+
+        try Self.healPi(in: app.dir)
+        let auth = PiAuthStore(pi: server.pi)
+        let host = try #require(app.host)
+        host.restartOnSignIn(auth, on: server)
+        _ = auth.landed("anthropic")
+        try await eventuallyOnMain("pi to serve with no Retry pressed", timeout: .seconds(20)) { store.ready && store.startProblem == nil }
+        await auth.landing?.value
+    }
+
     /// A pi killed from outside while it works keeps the thread: the pane, the draft nobody sent
     /// and the queued follow-up all wait. The thread says it stopped, the row reads "can't start",
     /// and Retry starts pi on the same conversation with the queue paused.

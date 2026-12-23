@@ -19,6 +19,31 @@ struct ThreadLinkTests {
         ], open: open)
     }
 
+    @Test func peekKeepsItsGapButFlipsAboveTheComposerAndClearsTheRightEdge() {
+        let viewport = CGSize(width: 540, height: 500)
+        let card = CGSize(width: 360, height: 210)
+        let gap = SHThreadLinkMetrics.peekGap
+        var chip = CGRect(x: 60, y: 80, width: 140, height: 24)
+        let middle = SHThreadPeekLayout(chip: chip, bottomInset: 120).origin(for: card, in: viewport)
+        #expect(middle == CGPoint(x: 60, y: chip.maxY + gap))
+
+        chip.origin = CGPoint(x: 360, y: 260)
+        let edge = SHThreadPeekLayout(chip: chip, bottomInset: 120).origin(for: card, in: viewport)
+        #expect(edge.y + card.height == chip.minY - gap, "Below would fit the window but cover the composer")
+        #expect(edge.x + card.width <= viewport.width)
+        #expect((edge.x ... edge.x + card.width).contains(chip.midX), "The pointer can cross directly to the card")
+    }
+
+    @Test func peekStaysInAShortPaneWhenNeitherSideFits() {
+        let viewport = CGSize(width: 320, height: 300)
+        let chip = CGRect(x: 170, y: 124, width: 140, height: 24)
+        let layout = SHThreadPeekLayout(chip: chip, bottomInset: 100)
+        let card = CGSize(width: 310, height: 230)
+        let frame = CGRect(origin: layout.origin(for: card, in: viewport), size: card)
+        #expect(CGRect(origin: .zero, size: viewport).contains(frame))
+        #expect(frame.intersects(chip), "No dead space between the chip and the overlapping fallback")
+    }
+
     @Test func aWellFormedLinkNamesItsAgent() throws {
         #expect(SHThreadLinks.id(in: try #require(URL(string: "shepherd-thread://\(Self.known)"))) == Self.known)
         #expect(SHThreadLinks.id(in: try #require(URL(string: "SHEPHERD-THREAD://\(Self.known)"))) == Self.known, "the scheme ignores case")
@@ -84,6 +109,41 @@ struct ThreadLinkTests {
         router.open(try #require(URL(string: "https://example.com")))
         #expect(handedOn.map(\.absoluteString) == ["https://example.com"], "ordinary links still reach the conversation's opener")
         #expect(opened == [Self.known])
+    }
+
+    @Test func onlyWebMailAndAProjectsTaskLinksLeaveProse() throws {
+        var handedOn: [URL] = []
+        let router = SHProseLinkRouter()
+        router.outer = OpenURLAction { url in handedOn.append(url); return .handled }
+        let task = "shepherd-project-task://p/t1"
+        for refused in ["vscode://file/tmp/a", "ssh://host", "smb://host/share", "shortcuts://run-shortcut?name=x", task] {
+            router.open(try #require(URL(string: refused)))
+        }
+        #expect(handedOn.isEmpty)
+        router.tasks = SHProseTaskLinks(links: [:])
+        for allowed in [task, "HTTP://example.com", "mailto:a@example.com"] {
+            router.open(try #require(URL(string: allowed)))
+        }
+        #expect(handedOn.map(\.absoluteString) == [task, "HTTP://example.com", "mailto:a@example.com"])
+    }
+
+    /// A refused link does not look like one that a press would open.
+    @Test func aRefusedLinkIsDrawnAsItsWords() {
+        let source = "[docs](vscode://file/a) <a href=\"ssh://host\">shell</a> [site](https://example.com) [plan](PLAN.md)"
+        let styled = SHProseInline.styled(source)
+        #expect(String(styled.characters) == "docs shell site plan")
+        #expect(styled.runs.compactMap(\.link).map(\.absoluteString) == ["https://example.com", "PLAN.md"])
+        var plain = AttributedString("app")
+        plain.link = URL(string: "shortcuts://run-shortcut")
+        #expect(SHLinkSchemes.filtered(plain).runs.allSatisfy { $0.link == nil })
+    }
+
+    /// A question is a plain `Text`, so a press on its link goes straight to the system: a file link would run its file.
+    @Test func aQuestionKeepsOnlyWebAndMailLinks() {
+        let text = SHProseInline.unrouted("[plan](file:///tmp/run.command) [run](run.command) [thread](shepherd-thread://\(Self.known)) "
+            + "[site](https://example.com)")
+        #expect(String(text.characters) == "plan run thread site")
+        #expect(text.runs.compactMap(\.link).map(\.absoluteString) == ["https://example.com"])
     }
 
     /// Copy link copies a Markdown link that any composer can take and that parses back to the same thread.

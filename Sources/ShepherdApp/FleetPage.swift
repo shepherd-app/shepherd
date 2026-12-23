@@ -26,34 +26,6 @@ struct FleetPageActions {
     var joinWithCode: () -> Void = {}
 }
 
-extension FleetTone {
-    /// The color of words in this tone.
-    @MainActor var textColor: Color {
-        let sh = Color.sh
-        return switch self {
-        case .primary: sh.textPrimary
-        case .secondary: sh.textSecondary
-        case .tertiary: sh.textTertiary
-        case .good: sh.done
-        case .warn: sh.lanternText
-        case .bad: sh.failed
-        case .active: sh.running
-        }
-    }
-
-    /// The color of a gauge or dot in this tone.
-    @MainActor var fillColor: Color {
-        let sh = Color.sh
-        return switch self {
-        case .primary, .secondary, .tertiary: sh.textTertiary
-        case .good: sh.done
-        case .warn: sh.lantern
-        case .bad: sh.failed
-        case .active: sh.running
-        }
-    }
-}
-
 /// The page: the header, then the Macs tab (the Auto line, a list of Macs beside the chosen one's detail) or the Check tab.
 struct FleetPageContent: View {
     let page: FleetPage
@@ -206,7 +178,6 @@ struct FleetCapsuleWord: View {
     let title: String
     var systemImage: String?
     let action: () -> Void
-    @State private var hovering = false
 
     init(_ title: String, systemImage: String? = nil, action: @escaping () -> Void) {
         self.title = title
@@ -221,14 +192,8 @@ struct FleetCapsuleWord: View {
                 Text(title).font(.sh(.caption, weight: .regular))
             }
             .foregroundStyle(Color.sh.textPrimary)
-            .padding(.horizontal, SH.Space.l - SH.Space.xxs)
-            .frame(height: SH.Height.controlM)
-            .background(hovering ? Color.sh.bgHover : .clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .shAnimation(.hover, value: hovering)
+        .buttonStyle(.shBar)
     }
 }
 
@@ -283,56 +248,16 @@ struct FleetLimitStripView: View {
         .padding(.vertical, SH.Space.l)
         .padding(.horizontal, SH.Space.xl)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .combine)
     }
 }
 
-/// A 20pt pill: a dot and a word on a tint.
-struct FleetPill: View {
-    let label: String
-    let dot: Color
-    let foreground: Color
-    let fill: Color
-
-    init(text label: String, dot: Color, text foreground: Color, fill: Color) {
-        self.label = label
-        self.dot = dot
-        self.foreground = foreground
-        self.fill = fill
-    }
-
-    var body: some View {
-        HStack(spacing: SH.Space.s) {
-            Circle().fill(dot).frame(width: AppLayout.fleetDotSize, height: AppLayout.fleetDotSize)
-            Text(label).font(.sh(.caption, weight: .medium)).foregroundStyle(foreground).lineLimit(1)
-        }
-        .padding(.horizontal, SH.Space.s)
-        .frame(height: AppLayout.fleetPillHeight)
-        .background(fill, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label)
-    }
-}
-
-/// A rounded gauge: `fraction` of the track in `color`.
-struct FleetGauge: View {
-    let fraction: Double
-    let color: Color
-    let height: CGFloat
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: SH.Radius.xs).fill(Color.sh.lineSubtle)
-                RoundedRectangle(cornerRadius: SH.Radius.xs).fill(color)
-                    .frame(width: proxy.size.width * min(1, max(0, fraction)))
-            }
-        }
-        .frame(height: height)
-        .shComponentAnimation(.content, value: fraction)
-        .accessibilityHidden(true)
+extension View {
+    /// Fleet's card (FleetPage, the dispatch, move, check and invite views): raised, a strong hairline, radius 14, on the lift.
+    /// One style, so every Fleet card is drawn alike.
+    func fleetCard() -> some View {
+        shCard(radius: SH.Radius.xl, fill: Color.sh.bgRaised, line: Color.sh.lineStrong, lift: true)
     }
 }
 
@@ -443,7 +368,7 @@ struct FleetMacDetailView: View, Equatable {
         .padding(.vertical, SH.Space.xxl)
         .padding(.horizontal, AppLayout.fleetDetailInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+        .fleetCard()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(detail.name)
     }

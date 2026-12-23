@@ -18,7 +18,7 @@ extension ShepherdViewModel {
             selectedAgentID: selectedAgentID,
             remoteSelectionActive: selectedRemoteAgent != nil,
             // A Project page left over from before the experiment went off covers nothing.
-            destination: projectPageAvailable || !isProjectDestination ? destination : nil,
+            destination: projectsEnabled || !isProjectDestination ? destination : nil,
             parkedTabIDs: parkedTabIDs,
             shownTabIDs: shownTabIDs,
             agentIndex: agentIndex
@@ -37,9 +37,9 @@ extension ShepherdViewModel {
         if sidebarDragFrozenSize != nil { sidebarDragFrozenSize = nil }
     }
 
-    /// `mountedTabs` for the current inputs, built once per change: the workspace body and the
-    /// parking sweep each ask on every render.
-    private var resolvedMountedTabs: [Tab] {
+    /// Every layout the workspace keeps mounted (see `WorkspaceSelection`), built once per change:
+    /// the workspace body and the parking sweep each ask on every render.
+    var mountedTabs: [Tab] {
         let selection = workspaceSelection
         if let cached = mountedTabsCache, cached.selection == selection { return cached.tabs }
         let tabs = selection.mountedTabs
@@ -47,11 +47,11 @@ extension ShepherdViewModel {
         return tabs
     }
 
-    /// Cold parking bookkeeping, driven from `noteActiveTabVisited` so every
-    /// selection path is covered: the newly visible layout is unparked,
+    /// Cold parking bookkeeping, called by the workspace view on every active-tab change, which
+    /// covers all selection paths: the newly visible layout is unparked,
     /// recorded as shown and forgotten as hidden; every other mounted layout
     /// that has no hidden timestamp yet gets one now.
-    private func noteActiveTabForParking() {
+    func noteActiveTabVisited() {
         let active = activeTabID
         if let active {
             parkedTabIDs.remove(active)
@@ -97,15 +97,6 @@ extension ShepherdViewModel {
         syncParkSweepTimer()
     }
 
-    /// Called by the workspace view on every active-tab change, which covers all selection
-    /// paths: keeps cold-parking bookkeeping current.
-    func noteActiveTabVisited() {
-        noteActiveTabForParking()
-    }
-
-    /// Every layout the workspace keeps mounted (see `WorkspaceSelection`).
-    var mountedTabs: [Tab] { resolvedMountedTabs }
-
     /// The agents whose thread a mounted layout draws, the visible one and the hidden: the threads holding row views
     /// (`NativeThreadStores.mounted`). A layout cold parking or a Project took out, or nobody has shown, holds none. A tab's
     /// thread is the one the deck draws (`AgentLayoutModel.Resolver`): its first agent's, when that agent owns a pane of it.
@@ -140,9 +131,6 @@ extension ShepherdViewModel {
 
     /// The visible layout's id, without copying a `Tab`.
     var activeTabID: TabID? { workspaceSelection.activeTabID }
-
-    /// The one mounted layout the user actually sees.
-    func isVisibleTab(_ tab: Tab) -> Bool { workspaceSelection.isVisible(tab) }
 
     // MARK: Persistence plumbing
 
@@ -303,7 +291,14 @@ extension ShepherdViewModel {
         if let agent = state.agents.first(where: { $0.id == agentID }),
            let cwd = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.cwd,
            !Self.folderExists(cwd) {
-            locateSpaceFromPanel(agent.spaceID)
+            // The space's picker only when the space's folder went and took this one with it: a
+            // worktree lives elsewhere, and moving the space would leave this thread where it is.
+            if let space = state.spaces.first(where: { $0.id == agent.spaceID }), !Self.folderExists(space.path),
+               SessionServer.relocated(cwd, from: space.path, to: space.path) != nil {
+                locateSpaceFromPanel(agent.spaceID)
+            } else {
+                spacePickerTarget = .relocateThread(agentID)
+            }
             return
         }
         threadStores.store(for: agentID).restarting()
@@ -437,7 +432,8 @@ extension ShepherdViewModel {
     /// know opens the page as it is.
     func openSignIn(_ provider: String? = nil, start: Bool = true, origin: PiSignInSession.Origin = .settings, agentID: AgentID? = nil) {
         let agent = agentID.flatMap { id in latestState.agents.first { $0.id == id } } ?? selectedAgent
-        if (origin == .slash || origin == .agentCard), let engine = agent?.engine, engine == .kestrel || engine == .muse {
+        if (origin == .slash || origin == .agentCard), let engine = agent?.engine,
+           [.kestrel, .muse, .claude, .codex, .antigravity].contains(engine) {
             openHarnessSettings(engine)
             return
         }

@@ -11,6 +11,8 @@ public enum SidebarActivitySection: String, CaseIterable, Hashable, Sendable {
     case automations
     /// The new Projects (ProjectLead boards). Its rows are `SidebarLogicalProject`s, not thread rows.
     case projects
+    /// Orchestrators (`Agent.orchestrator`), each with the threads it dispatched under it. One that asks you is in Needs you.
+    case orchestrators
     /// Thread groups (Settings ▸ Experiments ▸ Thread groups): a row per group, its threads under it.
     case groups
 
@@ -24,6 +26,7 @@ public enum SidebarActivitySection: String, CaseIterable, Hashable, Sendable {
         case .designs: "Designs"
         case .automations: "Loops"
         case .projects: "Projects"
+        case .orchestrators: "Orchestrators"
         case .groups: "Groups"
         }
     }
@@ -70,22 +73,44 @@ public enum SidebarActivityItem: Identifiable, Equatable {
     }
 }
 
+extension [SidebarActivityItem] {
+    /// What to scroll to for a thread: the list's identity of its first row, which for a nested or grouped row isn't the
+    /// thread's own id.
+    public func scrollID(of row: SidebarRowID) -> AnyHashable {
+        first { item in
+            if case .row(let listed) = item { listed.id == row } else { false }
+        }?.id ?? AnyHashable(row)
+    }
+}
+
 extension SidebarLists {
-    /// The user's order: Designs, Projects, Automations, Needs you, Working, Done, Pinned, Recents.
+    /// The user's order: Designs, Projects, Orchestrators, Automations, Needs you, Working, Done, Pinned, Recents.
     /// Pinned is opt-in and follows Done. Projects are not thread rows; `items` places them right after
     /// Designs, so thread status, attention and pins never move them. Automations' rows are its run threads, which
     /// `items` folds under `automationRows`.
     public var sections: [(section: SidebarActivitySection, rows: [SidebarListRow])] {
         // Groups is listed only while there are any (Thread groups on), so the order is the one it always was without them.
-        [(.designs, designs), (.automations, automations), (.needsYou, needsYou)] + (groups.isEmpty ? [] : [(.groups, groups.flatMap(\.rows))])
+        [(.designs, designs), (.orchestrators, orchestrators), (.automations, automations), (.needsYou, needsYou)] + (groups.isEmpty ? [] : [(.groups, groups.flatMap(\.rows))])
             + [(.working, working), (.done, done), (.pinned, pinned + pinnedGroups.flatMap(\.rows)), (.recents, recents)]
     }
 
+    /// The phone's Home: the same sections with the threads first, in the Mac's order among themselves, then Designs, Projects and
+    /// Automations, which are its tabs, then Recents, which has no end.
+    private var threadsFirstSections: [(section: SidebarActivitySection, rows: [SidebarListRow])] {
+        let places: Set<SidebarActivitySection> = [.designs, .automations]
+        return sections.filter { !places.contains($0.section) && $0.section != .recents } + sections.filter { places.contains($0.section) }
+            + sections.filter { $0.section == .recents }
+    }
+
     /// `openRunGroups` holds the open automations' keys (`runGroupKey`); a closed one's runs aren't visible.
+    /// A thread drawn twice (in Needs you, and under its starter or group) is walked once, at its first row.
     public func visibleRows(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = []) -> [SidebarListRow] {
-        sections.flatMap { collapsed.contains($0.section) ? [] : $0.rows.foldingSent(open: openRunGroups) }
+        var seen = Set<SidebarRowID>()
+        // Deduped last: with Needs you folded, the second row is still reached.
+        return sections.flatMap { collapsed.contains($0.section) ? [] : $0.rows.foldingSent(open: openRunGroups) }
             .filter { row in row.foldedUnder.map { openRunGroups.contains(Self.runGroupKey($0)) } ?? true }
             .filter { row in !row.groupMember || !openRunGroups.contains("group.closed:" + (row.group?.id ?? "")) }
+            .filter { seen.insert($0.id).inserted }
     }
 
     /// An Activity automation's open key, remembered beside the space tree's (`SidebarRunGroupRow.key`).
@@ -95,10 +120,11 @@ extension SidebarLists {
 
     /// `selectedAutomation`: the automation the Automations page shows, marked on its row. `showsProjects` false (Projects off, or no
     /// paired Mac serves them) leaves out that section. The Mac's sidebar and the touch sidebars (iPhone, iPhone Duo, iPad) both list these
-    /// items, so the two have the same sections in the same order.
+    /// items, so the two have the same sections in the same order; `threadsFirst` (the phone's Home) moves only the places below them.
     public func items(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = [], projects: [SidebarLogicalProject] = [],
-               showsProjects: Bool = true, archivedProjectsShown: Bool? = nil,
-               selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [], forgePinsProblem: String? = nil) -> [SidebarActivityItem] {
+               showsProjects: Bool = true, showsOrchestrators: Bool = false, archivedProjectsShown: Bool? = nil,
+               selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [], forgePinsProblem: String? = nil,
+               threadsFirst: Bool = false) -> [SidebarActivityItem] {
         func block(_ section: SidebarActivitySection, _ rows: [SidebarListRow]) -> [SidebarActivityItem] {
             guard !rows.isEmpty else { return [] }
             let folded = collapsed.contains(section)
@@ -106,9 +132,14 @@ extension SidebarLists {
             return [.header(section, count: rows.count { !$0.fleetNested }, collapsed: folded)] + (folded ? [] : rows.map(SidebarActivityItem.row))
         }
         var items: [SidebarActivityItem] = []
-        for (section, rows) in sections {
+        for (section, rows) in threadsFirst ? threadsFirstSections : sections {
             if section == .automations {
                 items += automationBlock(collapsed: collapsed, openRunGroups: openRunGroups, selected: selectedAutomation)
+                continue
+            }
+            // Its header is where the first one is made, so it shows without any where the host offers them.
+            if section == .orchestrators, rows.isEmpty, showsOrchestrators {
+                items.append(.header(.orchestrators, count: 0, collapsed: collapsed.contains(.orchestrators)))
                 continue
             }
             if section == .groups {

@@ -129,8 +129,6 @@ final class ProjectCoordinatorController {
         return try await hosting.executors.place(host, request)
     }
 
-    func conversationStore(agentID: AgentID) -> NativeThreadStore? { hosting.threadStore(agentID) }
-
     func launch(_ request: ProjectRuntimeLaunch) async throws -> AgentID {
         guard hosting.settings.projectsEnabled else { throw LogicalProjectsError("unsupported", "Enable Projects in Settings > Experiments.") }
         let server = hosting.server
@@ -216,7 +214,7 @@ extension ProjectCoordinatorController {
                     guard let automation = state.automations.first(where: { $0.id == automationID }),
                           let project = state.projects.first(where: { $0.id == projectID }),
                           let space = state.projectRunSpace(project, cwd: automation.cwd) else {
-                        throw LogicalProjectsError("no_such_space", "Link the automation's folder to the Project first.")
+                        throw LogicalProjectsError("no_such_space", "Link the loop's folder to the Project first.")
                     }
                     let operation = UUID()
                     let updated = try await self.perform(

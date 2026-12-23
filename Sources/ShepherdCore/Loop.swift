@@ -679,9 +679,13 @@ public struct LoopStepRecord: Codable, Hashable, Sendable {
     public var failure: String?
     /// The Mac its thread runs on when that isn't the loop's own (placed across the Fleet): "Solutions on Mac mini".
     public var host: String?
+    /// Since when its thread has waited on a person's answer; that wait doesn't count against its time budget.
+    public var askedAt: Double?
 
     public init(step: LoopStep, agentID: AgentID? = nil, suggestionID: String? = nil, state: State = .running,
-                startedAt: Double, endedAt: Double? = nil, tokens: Int = 0, failure: String? = nil, host: String? = nil) {
+                startedAt: Double, endedAt: Double? = nil, tokens: Int = 0, failure: String? = nil, host: String? = nil,
+                askedAt: Double? = nil) {
+        self.askedAt = askedAt
         self.host = host
         self.step = step
         self.agentID = agentID
@@ -693,7 +697,7 @@ public struct LoopStepRecord: Codable, Hashable, Sendable {
         self.failure = failure
     }
 
-    private enum CodingKeys: String, CodingKey { case step, agentID, suggestionID, state, startedAt, endedAt, tokens, failure, host }
+    private enum CodingKeys: String, CodingKey { case step, agentID, suggestionID, state, startedAt, endedAt, tokens, failure, host, askedAt }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -706,6 +710,7 @@ public struct LoopStepRecord: Codable, Hashable, Sendable {
         tokens = try c.decodeIfPresent(Int.self, forKey: .tokens) ?? 0
         failure = try c.decodeIfPresent(String.self, forKey: .failure)
         host = try c.decodeIfPresent(String.self, forKey: .host)
+        askedAt = try c.decodeIfPresent(Double.self, forKey: .askedAt)
     }
 }
 

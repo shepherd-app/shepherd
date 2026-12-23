@@ -31,8 +31,7 @@ struct RemoteImageRequestTests {
             case "create": .createAgent(id: Int.max, spaceID: space, cwd: nil, model: nil, thinking: nil, initialPrompt: text, initialImages: images)
             case "thread": .nativeThread(id: Int.max, agentID: agent, request: native(images))
             case "orchestrator":
-                .orchestrators(id: Int.max, request: .compose(OrchestratorID(rawValue: operation.uuidString), operationID: operation,
-                                                             expectedRevision: .max, text: text, images: images, model: "sample/vision", thinking: "low"))
+                .orchestrators(id: Int.max, request: .start(OrchestratorStart(spaceID: space, prompt: text, images: images, model: "sample/vision", thinking: .low, agentID: agent)))
             default: .logicalProjectRuntime(id: Int.max, request: transport(images))
             }
         }
@@ -60,6 +59,20 @@ struct RemoteImageRequestTests {
         #expect(prepared.allSatisfy { CGImageSourceCreateWithData($0.data as CFData, nil) != nil })
         #expect(images.allSatisfy { $0.data == screenshot && $0.mimeType == "image/png" }, "the source attachments stay untouched")
         #expect(try await RemoteHostClient.preparingImages(images, request: request) == prepared, "explicit retries encode the same images")
+    }
+
+    /// Each image is within its own limit; together they are over one send's.
+    @Test func imagesOverTheSendTotalAreCompressedToFitOneFrame() async throws {
+        let screenshot = try Self.screenshot(height: 600)
+        let images = Array(repeating: NativeImage(mimeType: "image/png", data: screenshot), count: NativeImage.maxPerSend)
+        #expect(screenshot.count <= NativeImage.maxBytes && !NativeImage.fitOneSend(images))
+        let request: @Sendable ([NativeImage]) -> RemoteRequest = {
+            .createAgent(id: Int.max, spaceID: SpaceID(rawValue: "s"), cwd: nil, model: nil, thinking: nil, initialPrompt: "look", initialImages: $0)
+        }
+        let prepared = try await RemoteHostClient.preparingImages(images, request: request)
+        #expect(prepared.count == images.count)
+        #expect(NativeImage.fitOneSend(prepared))
+        #expect(!RemoteHostClient.overFrame(request(prepared)))
     }
 
     @Test func fittingPNGsStayByteForByteUnchanged() async throws {
@@ -99,8 +112,8 @@ struct RemoteImageRequestTests {
 
     /// Deterministic high-detail raster: unlike a solid-color image, its PNG exceeds one remote
     /// frame after base64 but remains a valid local attachment. No files or user photos.
-    private static func screenshot() throws -> Data {
-        let width = 800, height = 400
+    private static func screenshot(height: Int = 400) throws -> Data {
+        let width = 800
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         var random: UInt32 = 0x12345678
         for index in stride(from: 0, to: pixels.count, by: 4) {

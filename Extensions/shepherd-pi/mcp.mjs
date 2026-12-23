@@ -1,8 +1,10 @@
 // Pi SDK boundary only. The host selects and watches sources, owns transports,
 // credentials and process groups, and publishes the tools allowed for this thread.
 import { spawn } from 'node:child_process';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { isAbsolute } from 'node:path';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 function connectHost(receive, stopped, ctx) {
@@ -28,14 +30,27 @@ function connectHost(receive, stopped, ctx) {
   };
 }
 
-function resultForPi(result, server, tool, resource, nested) {
-  const content = [];
-  for (const block of result.content ?? []) {
-    if (block.type === 'text' || block.type === 'image') content.push(block);
-    else if (block.type === 'resource_link') content.push({ type: 'text', text: JSON.stringify({ ...block, server, tool: 'read_mcp_resource' }) });
-    else content.push({ type: 'text', text: JSON.stringify(block) });
-  }
+// mkdtemp makes the folder private to this user.
+async function saveOutput(data, extension) {
+  const path = join(await mkdtemp(join(tmpdir(), 'shepherd-mcp-')), 'output' + extension);
+  await writeFile(path, data, { mode: 0o600, flag: 'wx' });
+  return path;
+}
+
+function wholeBlock(block, server) {
+  if (block.type === 'text' || block.type === 'image') return block;
+  if (block.type === 'resource_link') return { type: 'text', text: JSON.stringify({ ...block, server, tool: 'read_mcp_resource' }) };
+  return { type: 'text', text: JSON.stringify(block) };
+}
+
+async function resultForPi(result, server, tool, resource, nested, sdk) {
+  // A script reads a nested result whole. One the model reads gets Pi's size limit and saved binary files.
+  const limited = !nested && sdk;
+  let content = limited
+    ? await sdk.toMcpModelContent(server, { ...result, content: result.content ?? [] }, { saveOutput, readResourceTool: 'read_mcp_resource' })
+    : (result.content ?? []).map(block => wholeBlock(block, server));
   if (!content.length) content.push({ type: 'text', text: JSON.stringify(result.structuredContent ?? result) });
+  if (limited) ({ content } = await sdk.limitMcpContent(content, saveOutput));
   if (result.isError && !nested) throw new Error(content.map(b => b.text).filter(Boolean).join('\n') || 'MCP tool failed.');
   const details = { server, tool };
   // Scripts consume the complete MCP CallToolResult, unlike resource operations
@@ -43,9 +58,10 @@ function resultForPi(result, server, tool, resource, nested) {
   return { content, details, structuredContent: resource ? result.structuredContent : result };
 }
 
-export function mcpExtension({ connect = connectHost } = {}) {
+export function mcpExtension({ connect = connectHost, directWait = 10_000, sdk } = {}) {
   return pi => {
-    let channel, generation = 0, serial = 0, ready;
+    // `direct` is open while Direct servers may still declare tools the first prompt should have.
+    let channel, generation = 0, serial = 0, ready, direct;
     const pending = new Map(), servers = new Map(), definitions = new Map(), connecting = new Map();
     const fail = 'The Shepherd MCP service stopped.';
     const nested = new Set();
@@ -83,13 +99,15 @@ export function mcpExtension({ connect = connectHost } = {}) {
           // must not invalidate a pending SDK call if its schema and revision are unchanged.
           const key = [server.revision, tool];
           if (isDeepStrictEqual(definitions.get(name)?.key, key)) continue;
+          // Scripts get the whole CallToolResult, so the server's schema describes only its structuredContent.
+          const outputSchema = sdk && tool.outputSchema ? sdk.createMcpResultSchema(tool.outputSchema) : tool.outputSchema;
           const definition = {
             name, label: tool.label, description: tool.description, parameters: tool.inputSchema,
-            exposure: tool.exposure, namespace: server.namespace, annotations: tool.annotations, outputSchema: tool.outputSchema,
+            exposure: tool.exposure, namespace: server.namespace, annotations: tool.annotations, outputSchema,
             async execute(_id, args, signal) {
               if (definitions.get(name)?.key !== key) throw new Error('This MCP tool has changed. Search again.');
               const result = await request({ name, revision: server.revision, arguments: args }, signal);
-              return resultForPi(result, server === resources ? args.server : server.name, tool.original, server === resources, nested.has(_id));
+              return resultForPi(result, server === resources ? args.server : server.name, tool.original, server === resources, nested.has(_id), sdk);
             },
           };
           definitions.set(name, { key, definition });
@@ -127,11 +145,15 @@ export function mcpExtension({ connect = connectHost } = {}) {
       pending.clear(); nested.clear();
       update([]);
       ready?.(); ready = undefined;
+      direct?.resolve(); direct = undefined;
     }
     pi.on('session_start', async (_event, ctx) => {
       if (channel) shutdown();
       const current = ++generation;
+      // Only the first snapshot, which the host sends before connecting: the RPC adapter holds
+      // every command until this handler returns.
       const started = new Promise(resolve => { ready = resolve; });
+      direct = Promise.withResolvers();
       try {
         channel = connect(message => {
           if (current !== generation) return;
@@ -142,7 +164,8 @@ export function mcpExtension({ connect = connectHost } = {}) {
               });
           } else if (message.servers) {
             update(message.servers, message.resources);
-            if (!message.servers.some(row => row.connecting && row.direct)) { ready?.(); ready = undefined; }
+            ready?.(); ready = undefined;
+            if (!message.servers.some(row => row.connecting && row.direct)) { direct?.resolve(); direct = undefined; }
           } else {
             pending.get(message.id)?.(message); pending.delete(message.id);
           }
@@ -162,7 +185,14 @@ export function mcpExtension({ connect = connectHost } = {}) {
       if (event.toolName === 'tool_search') await Promise.allSettled([...connecting.values()].map(wait => wait.promise));
     });
     pi.on('tool_result', event => { nested.delete(event.toolCallId); });
-    pi.on('before_agent_start', event => {
+    pi.on('before_agent_start', async event => {
+      if (direct) {
+        const waiting = direct;
+        let timer;
+        await Promise.race([waiting.promise, new Promise(resolve => { timer = setTimeout(resolve, directWait); })]);
+        clearTimeout(timer);
+        if (direct === waiting) direct = undefined; // Once: a hung server doesn't delay every prompt.
+      }
       const sections = event.systemPromptOptions?.sections;
       const lines = [...servers.values()].flatMap(server => server.prompt ? [server.prompt] : []);
       if (sections && lines.length) {

@@ -95,6 +95,42 @@ struct FleetSettingsFlowTests {
         #expect(app.port == port, "the switch is the person's own reason to listen")
     }
 
+    /// The host's refusal of a code is followed by a push, so the page reads the fleet again while the sheet is still open.
+    @Test func aCodeThatFailedStaysSaidInItsSheetThroughALaterReadOfTheFleet() async throws {
+        let app = try await FleetApp("MacBook Pro")
+        defer { app.stop() }
+        app.model.host = { throw RemoteHostClientError.disconnected }
+        await app.model.startJoin()
+        await app.model.startDeviceCode()
+        let join = try #require(app.model.joinProblem), device = try #require(app.model.deviceProblem)
+
+        app.model.host = { [client = app.client] in client }
+        await app.model.refresh()
+        #expect(app.model.devicesReady, "the read answered")
+        #expect(app.model.joinProblem == join && app.model.deviceProblem == device)
+
+        await app.model.stopJoin()
+        #expect(app.model.joinProblem == nil, "closing the sheet forgets it")
+        await app.model.startDeviceCode()
+        #expect(app.model.deviceProblem == nil && app.model.deviceCode != nil, "a new try forgets it")
+        await app.model.stopDeviceCode()
+    }
+
+    /// The host pushes the fleet as often as it changes, and each push reads it again.
+    @Test func aRefusedActionStaysSaidThroughALaterReadOfTheFleetUntilOneSucceeds() async throws {
+        let app = try await FleetApp("MacBook Pro")
+        defer { app.stop() }
+        await app.model.cancelDispatch(UUID())
+        #expect(app.model.problem == "This Mac has no such thread.")
+
+        await app.model.refresh()
+        #expect(app.model.loaded, "the read answered")
+        #expect(app.model.shownProblem == "This Mac has no such thread.")
+
+        #expect(await app.model.checkNow())
+        #expect(app.model.shownProblem == nil)
+    }
+
     @Test func twoAppsPairThroughTheirModelsAndEachListsTheOther() async throws {
         let a = try await FleetApp("MacBook Pro"), b = try await FleetApp("Mac mini")
         defer { a.stop(); b.stop() }
@@ -260,7 +296,7 @@ struct FleetSettingsFlowTests {
         #expect(here.statusText == "This Mac" && here.isThisMac && mini.id == b.model.snapshot.hostID)
         // Real readings of a machine that may be busy: any room word is right, a blank one is not.
         #expect(["Most room", "Some room", "Little room", "Room to spare", "No room"].contains(here.room.text), "\(here.room.text)")
-        #expect(page.page.footer.dots == [.thisMac, .connected] && page.page.footer.detail == "All awake")
+        #expect(page.page.cards.map(\.status) == [.thisMac, .connected] && page.page.asleepCount == 0)
 
         // Send work here writes the setting the host settings and Fleet's own keys share.
         let miniID = try #require(b.model.snapshot.hostID)
@@ -293,7 +329,7 @@ struct FleetSettingsFlowTests {
         }
         let asleep = page.page.cards[1]
         #expect(asleep.canRetry && asleep.room.text == "Not counted" && asleep.cpu == nil && asleep.ready.text == "Catches up when it wakes")
-        #expect(asleep.power.text.hasPrefix("Last seen ") && page.page.footer.detail == "1 asleep")
+        #expect(asleep.power.text.hasPrefix("Last seen ") && page.page.paletteDetail == "1 asleep")
         #expect(page.page.nextGoesTo != "Mac mini", "an asleep Mac is never picked")
         #expect(page.page.summary.hasPrefix("2 Macs · 1 asleep"))
     }

@@ -3,6 +3,7 @@ import UIKit
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // A screen capture sent from the Mac (MobileCapture), as the person sees it: a video card, its
 // poster with ▶ and "Capture 0:33", the note under it. The contact sheet and frames the message

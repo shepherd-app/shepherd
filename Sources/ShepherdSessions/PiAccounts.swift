@@ -228,26 +228,38 @@ public struct PiAccounts: Sendable {
         try file.update { root in root[provider] = nil; return [] }
     }
 
+    /// What a limit did to the active account. `at` is `switchedAt`, which names the switch.
+    public enum Rotation: Equatable, Sendable {
+        case switched(from: String, to: String, at: TimeInterval)
+        /// A switch moments ago took this limit's account away already; `to` is the active one, not sitting out.
+        case alreadySwitched(at: TimeInterval, to: String)
+        /// Rotation is off, or there is no account to carry on with.
+        case unchanged
+    }
+
     /// The active account hit a limit: when rotation is on, it sits out `cooldown` and the next
-    /// account not sitting out takes over. Returns the names switched between, or nil when nothing
-    /// switched (rotation off, a switch moments ago, or every account limited). Bounded: each
-    /// account switches away at most once per cooldown, so a burst of limits stops once all have.
-    public func rotate(_ provider: String, now: Date = Date()) throws -> (from: String, to: String)? {
-        var result: (String, String)?
+    /// account not sitting out takes over. A limit within `grace` of a switch changes nothing.
+    /// Bounded: each account switches away at most once per cooldown, so a burst of limits stops once all have.
+    public func rotate(_ provider: String, now: Date = Date()) throws -> Rotation {
+        var result = Rotation.unchanged
         try edit(provider) { entry, auth in
             guard entry["rotate"] as? Bool == true, let index = Self.activeIndex(entry) else { return }
-            if let switched = entry["switchedAt"] as? Double, now.timeIntervalSince1970 - switched < Self.grace { return }
             let accounts = entry["accounts"] as? [[String: Any]] ?? []
+            let name = { (index: Int) in accounts[index]["name"] as? String ?? "Account" }
+            let free = { (index: Int) in (accounts[index]["limitedUntil"] as? Double ?? 0) <= now.timeIntervalSince1970 }
+            if let switched = entry["switchedAt"] as? Double, now.timeIntervalSince1970 - switched < Self.grace {
+                if free(index) { result = .alreadySwitched(at: switched, to: name(index)) }
+                return
+            }
             Self.setAccount(&entry, index, "limitedUntil", now.addingTimeInterval(Self.cooldown).timeIntervalSince1970)
             // The next in order after the active one, wrapping, that isn't sitting out.
             let order = accounts.indices.map { (index + 1 + $0) % accounts.count }.filter { $0 != index }
-            guard let next = order.first(where: { (accounts[$0]["limitedUntil"] as? Double ?? 0) <= now.timeIntervalSince1970 }),
-                  let nextID = accounts[next]["id"] as? String else { return }
+            guard let next = order.first(where: free), let nextID = accounts[next]["id"] as? String else { return }
             Self.switchTo(nextID, provider: provider, entry: &entry, auth: &auth)
             entry["switchedAt"] = now.timeIntervalSince1970
-            result = (accounts[index]["name"] as? String ?? "Account", accounts[next]["name"] as? String ?? "Account")
+            result = .switched(from: name(index), to: name(next), at: now.timeIntervalSince1970)
         }
-        return result.map { (from: $0.0, to: $0.1) }
+        return result
     }
 
     // MARK: Plumbing

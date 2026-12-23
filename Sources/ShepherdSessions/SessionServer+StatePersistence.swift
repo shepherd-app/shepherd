@@ -5,7 +5,8 @@ import ShepherdProtocol
 import ShepherdRemote
 
 extension SessionServer {
-    static let maximumStateWrites = 8
+    /// Far past what starting every thread of a large dispatch at once queues: there is no limit on threads for this to become one.
+    static let maximumStateWrites = 1024
     static let maximumStateWriteAttempts = 8
     enum MetadataKind: Equatable { case failure, session, name }
     struct MetadataMutation {
@@ -33,7 +34,8 @@ extension SessionServer {
         pendingMetadata.removeAll { !live.contains($0.agent) || $0.epoch != logicalProjectEpoch }
         obsolete.forEach { $0.completed() }
         failureIntents = failureIntents.filter { live.contains($0.key) }
-        while stateWritesInFlight < Self.maximumStateWrites, !pendingMetadata.isEmpty {
+        // Half the slots at most: a burst of background records must not refuse a person's save.
+        while stateWritesInFlight < Self.maximumStateWrites / 2, !pendingMetadata.isEmpty {
             let pending = pendingMetadata.removeFirst()
             scheduleStateMutation(pending.mutate) { result in
                 if case .failure(let error) = result {

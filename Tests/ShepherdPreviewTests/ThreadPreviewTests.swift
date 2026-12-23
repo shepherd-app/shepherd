@@ -9,6 +9,7 @@ import SwiftUI
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
+import ShepherdViews
 
 /// The thread and composer surfaces of the SHThread, "Activity line states", Running, Main and
 /// SHComposer boards, in light and dark:
@@ -21,8 +22,8 @@ struct ThreadPreviewTests {
     /// done at its anchor (240ms at most) and settles by about 1.7× it.
     static let motionAtRest: TimeInterval = 0.45
 
-    private func render(_ surface: String, _ snapshot: NativeThreadSnapshot, size: CGSize = CGSize(width: 1180, height: 900),
-                        ready: @escaping @MainActor () -> Bool = { true }) async throws {
+    func render(_ surface: String, _ snapshot: NativeThreadSnapshot, size: CGSize = CGSize(width: 1180, height: 900),
+                ready: @escaping @MainActor () -> Bool = { true }) async throws {
         let fixture = ThreadFixture(snapshot)
         defer { fixture.store.stop() }
         try await Preview.render(surface, size: size, ready: { fixture.store.ready && !fixture.store.rows.isEmpty && ready() }) {
@@ -1003,16 +1004,8 @@ struct ThreadPreviewTests {
                 .frame(width: 600)
                 VStack(alignment: .leading, spacing: 24) {
                     SHSlashMenu(commands: Self.slashCommands, total: 23, query: "re", selection: .constant(0)) { _ in }
-                    HStack(alignment: .top, spacing: 24) {
-                        SHModelPicker(query: .constant(""), sections: Self.boardModels, selection: .constant(0), shortcut: "⇧⌘M",
-                                      onChoose: { _ in }, onClose: {})
-                        VStack(alignment: .leading, spacing: 24) {
-                            Self.modelSettings(speed: "fast")
-                            Self.modelSettings(speed: "standard")
-                        }
-                    }
                 }
-                .frame(width: SHComposerMetrics.modelPickerWidth + 24 + SHComposerMetrics.modelSettingsWidth)
+                .frame(width: 712)
                 Spacer(minLength: 0)
             }
             .padding(32)

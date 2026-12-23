@@ -45,9 +45,12 @@ previews in both appearances. Name a test as a sentence of the behavior
 | Changed | Checks |
 | --- | --- |
 | docs | the link guard |
-| `Sources/<Module>` | that module's unit tests, and up to six integration and six preview suites that mention the types it declares |
+| `Sources/<Module>` | that module's unit tests, and up to six integration and six preview suites that mention the types it declares. For `Type+Part.swift`: suites named for `Part` first, then those, then suites that mention `Type` |
 | `App/iOS/<Area>` | the iOS logic checks, one build, the area's fixture screens in light and dark on iPhone, iPad and Duo (closed and open), and the area's motion flow if it has one |
 | `Packages/ShepherdUI`, `Sources/ShepherdSidebar` | the unit and preview suites, and the core screens on every platform |
+| `ShepherdCore`, `ShepherdProtocol`, `ShepherdRemote`, `ShepherdSpeech`, `DesignSurfaceKit`, `ComposerMentions.swift` | also an iOS app build (the first three add the iOS logic checks) |
+| the launcher and other files directly in `App/`, `App/AppIconNightly.icon` | an unsigned build of the Mac app (`Shepherd (Dev)`) |
+| `Shepherd.xcodeproj`, `App/AppIcon.icon` | the Mac and iOS app builds |
 | `Extensions`, `scripts` | the Node or Python tests |
 
 It prints what it left out. `--full` adds every Duo pose, iPad landscape and the default motion flows in both appearances; `--platforms`,
@@ -112,11 +115,20 @@ or `scripts/regenerate_golden.py c-state`. It runs the golden's test with
 ## Harness tests
 
 `HarnessSwitchTests` covers thread handoff and failed starts; `HarnessPeerTests` covers messaging
-between harnesses. For conversation transfer and mid-run switches with real Pi:
+between harnesses. Codex suites run against `ShepherdTestSupport`'s `stub-codex.py`, a scripted
+`codex app-server` with no account or model; `CodexEndToEndTests` runs a whole thread through the
+real adapter, built as `shepherd-codex-adapter`. `CodexReleaseServer` is OpenAI's npm package on loopback; no test
+asks npm. No test runs a real turn. For conversation transfer and mid-run switches with real Pi:
 
 ```bash
 SHEPHERD_ENGINE_SMOKE=.build/pi-engine scripts/check.py ShepherdSessionsIntegrationTests HarnessSwitchEngineTests
 ```
+
+Antigravity tests never run the real `agy`: `StubAgy` (`Resources/stub-agy.py`, which lists its
+scenarios) puts a scripted one in a scratch folder or a scratch install. It answers `--version`,
+`login`, `login --status` and `acp`. It is unsigned, so a test passes `AntigravityDiscovery` or the adapter a verifier that accepts
+it. `AntigravityReleaseServer` is Google's release bucket on loopback; no test asks Google. The stub follows
+Google's docs and the ACP schema; passing tests don't prove what a real `agy` sends.
 
 `HarnessCatalogTests` and `HarnessInstallerTests` cover catalog validation and runtime installation
 without a managed app. `ManagedKestrelTests` compiles only with `SHEPHERD_MANAGED_ENGINES=1`.
@@ -164,7 +176,9 @@ use `Tests/ShepherdTestSupport`, which re-exports it.
 - `StubPi.command`: a scripted `pi --mode rpc` driven by prompt keywords (`Resources/stub-pi.py`
   lists them and its `STUB_PI_*` variables). `StubPi.installAsEngine()` installs it as
   `SHEPHERD_PI_ENGINE`.
-- `makeScratchDirectory()`: a short path, because `sun_path` caps socket paths at 104 bytes.
+- `makeScratchDirectory()`: a short path, because `sun_path` caps socket paths at 104 bytes. It is on
+  `TMPDIR`'s disk, a second one on the CI Mac. A test about a folder's other spellings (`/private/var`,
+  `/System/Volumes/Data`) passes `on: .system`, because only the system disk has them.
 - `LoopbackServer`, `DevServerFixture`: stand-ins for a host's dev server. Never use the network.
 - `eventually("what", …)` and `eventuallyOnMain`: named polls. Never sleep a fixed amount.
 - `AppHarness`: the Mac app as the client of a scratch server over a real `host.sock`.
@@ -206,7 +220,7 @@ short wait; give it a condition to wait on.
 **Opt-in runs.** `SHEPHERD_LIVE_MODEL` runs the use-case suite against a real model.
 `SHEPHERD_ENGINE_SMOKE` runs `EngineSmokeTests` and `EngineThreadTests` against the shipped engine (run
 both and the extension tests on every pin bump). `SHEPHERD_PERF_REPORT=1` enables timing reports such as
-`IdleCostReport`. `python3 scripts/test-browser-persistence.py` checks the Browser's disk persistence
+`InteractionCostReport`. `python3 scripts/test-browser-persistence.py` checks the Browser's disk persistence
 (macOS 27+).
 
 ## Pressing a control

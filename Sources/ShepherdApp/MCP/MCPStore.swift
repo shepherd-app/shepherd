@@ -102,7 +102,7 @@ final class MCPStore {
     @ObservationIgnored private var authData: Data?
     @ObservationIgnored private var fileStamp: Data?
     @ObservationIgnored private var derivedConfig: (document: MCPConfigDocument, derived: MCPPiConfig.Derived)?
-    @ObservationIgnored private var secretCache: [String: String] = [:]
+    @ObservationIgnored private var writeTask: Task<Void, Never>?
 
     /// A list older than this is asked for again when the page opens.
     static let staleAfter: TimeInterval = 5 * 60
@@ -156,20 +156,15 @@ final class MCPStore {
         var environment: [String: String] = [:]
         let secrets = piConfig.secrets
         for secret in secrets {
-            if let value = secretValue(secret.account) { environment[secret.variable] = value }
+            // Read at each launch: the app and the host are two processes, and a token replaced in one
+            // leaves the file's text as it was.
+            if let value = dependencies.secrets.value(for: secret.account) { environment[secret.variable] = value }
         }
         if !secrets.isEmpty { environment[PiHome.mcpSecretNamesKey] = secrets.map(\.variable).joined(separator: " ") }
         return environment
     }
 
     private static let writeProblem = "Couldn’t write pi’s MCP config:"
-
-    private func secretValue(_ account: String) -> String? {
-        if let cached = secretCache[account] { return cached }
-        let value = dependencies.secrets.value(for: account)
-        if let value { secretCache[account] = value }
-        return value
-    }
 
     // MARK: Reading
 
@@ -178,7 +173,6 @@ final class MCPStore {
         let data = try? Data(contentsOf: dependencies.file.url)
         guard data != fileStamp || rows.isEmpty && document.root.isEmpty else { return }
         fileStamp = data
-        secretCache.removeAll()
         switch MCPConfigFile.parse(data ?? Data()) {
         case .document(let parsed):
             invalidLine = nil
@@ -427,17 +421,57 @@ final class MCPStore {
     /// env or header keys: they go to Keychain and the file gets references.
     func save(_ entry: MCPServerEntry, secrets: [String: String] = [:], replacing: String? = nil) throws {
         var entry = entry
-        secretCache.removeAll()
+        let previous = document.server(replacing ?? entry.name)
         for (key, value) in secrets {
-            try dependencies.secrets.set(value, for: MCPSecretReference.account(server: entry.name, name: key))
+            let name = secretName(key, for: entry, previous: previous)
+            try dependencies.secrets.set(value, for: MCPSecretReference.account(server: entry.name, name: name))
+            if name != key {
+                let old = MCPSecretReference.reference(server: entry.name, name: key)
+                let new = MCPSecretReference.reference(server: entry.name, name: name)
+                entry.json = entry.json.mapValues { Self.rewriting(old, with: new, in: $0) }
+            }
         }
-        try MCPImport.moveSecrets(&entry, to: dependencies.secrets)
+        let typed = entry
+        try MCPImport.moveSecrets(&entry, to: dependencies.secrets) { secretName($0, for: typed, previous: previous) }
+        let oldName = replacing.flatMap { $0 == entry.name ? nil : $0 }
         try edit { document in
-            if let replacing, replacing != entry.name { document.remove(replacing) }
+            if let oldName { document.remove(oldName) }
             document.upsert(entry)
         }
-        if let replacing, replacing != entry.name { forget(replacing) }
+        if let oldName { forget(oldName) }
         refresh()
+    }
+
+    /// The Keychain name a value for `key` is kept under. A renamed server keeps its references, which
+    /// other fleet Macs hold the items for, so a server given the old name takes a numbered name instead
+    /// of overwriting one it didn't already refer to.
+    private func secretName(_ key: String, for entry: MCPServerEntry, previous: MCPServerEntry?) -> String {
+        func names(_ entries: [MCPServerEntry]) -> Set<String> {
+            Set(entries.flatMap(Self.secretReferences).filter { $0.server == entry.name }.map(\.name))
+        }
+        let own = names(previous.map { [$0] } ?? [])
+        let others = names(document.servers.filter { $0.name != entry.name && $0.name != previous?.name })
+        let used = names([entry])
+        var name = key
+        var number = 1
+        while !own.contains(name), others.contains(name) || (name != key && used.contains(name)) {
+            number += 1
+            name = "\(key)_\(number)"
+        }
+        return name
+    }
+
+    private static func rewriting(_ old: String, with new: String, in value: JSONValue) -> JSONValue {
+        switch value {
+        case .string(let text): .string(text.replacingOccurrences(of: old, with: new))
+        case .array(let values): .array(values.map { rewriting(old, with: new, in: $0) })
+        case .object(let values): .object(values.mapValues { rewriting(old, with: new, in: $0) })
+        default: value
+        }
+    }
+
+    private static func secretAccounts(_ entry: MCPServerEntry) -> [String] {
+        secretReferences(entry).map { MCPSecretReference.account(server: $0.server, name: $0.name) }
     }
 
     func setEnabled(_ name: String, _ enabled: Bool) {
@@ -454,21 +488,29 @@ final class MCPStore {
     }
 
     private func update(_ name: String, _ change: (inout MCPShepherdSettings) -> Void) {
-        perform { document in
+        let edited = perform { document in
             guard var entry = document.server(name) else { return }
             var settings = entry.settings
             change(&settings)
             entry.settings = settings
             document.upsert(entry)
         }
+        if edited { writePiConfigSoon() }
     }
 
-    /// Deletes the entry, its Keychain items and pi's sign-in.
+    /// Readies pi's home and writes its `mcp.json` without asking pi about the servers: running
+    /// threads watch that file, so a server switched off or a tool taken away reaches them.
+    func writePiConfigSoon() {
+        writeTask = Task { [weak self] in _ = await self?.prepareEnvironment() }
+    }
+
+    /// Deletes the entry, its Keychain items no other server refers to, and pi's sign-in.
     func remove(_ name: String) {
         let url = entry(name).flatMap { signsInWithOAuth($0) ? $0.url : nil }
+        let referred = entry(name).map(Self.secretAccounts) ?? []
         guard perform({ $0.remove(name) }) else { return }
-        dependencies.secrets.removeAll(forServer: name)
-        secretCache.removeAll()
+        dependencies.secrets.removeAll(forServer: name, referred: referred,
+                                       keeping: Set(document.servers.flatMap(Self.secretAccounts)))
         forget(name)
         Task { [weak self] in
             guard let self, let environment = await self.prepareEnvironment() else { return }
@@ -508,11 +550,11 @@ final class MCPStore {
         let existing = Set(document.servers.map(\.name))
         var added: [MCPServerEntry] = []
         for var entry in entries where replace || !existing.contains(entry.name) {
-            try MCPImport.moveSecrets(&entry, to: dependencies.secrets)
+            let imported = entry, previous = document.server(entry.name)
+            try MCPImport.moveSecrets(&entry, to: dependencies.secrets) { secretName($0, for: imported, previous: previous) }
             added.append(entry)
         }
         guard !added.isEmpty else { return 0 }
-        secretCache.removeAll()
         try edit { document in
             for entry in added { document.upsert(entry) }
         }
@@ -547,6 +589,7 @@ final class MCPStore {
             refreshedAt = dependencies.now()
             listing = .done(dependencies.now())
             rebuild()
+            writePiConfigSoon()
             return
         }
         listing = .running
@@ -562,8 +605,9 @@ final class MCPStore {
         }
     }
 
-    /// Waits until no `pi mcp list` is running or queued.
+    /// Waits until no `pi mcp list` is running or queued and pi's file is written.
     func settle() async {
+        await writeTask?.value
         while let task = refreshTask { await task.value }
     }
 

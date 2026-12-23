@@ -19,7 +19,6 @@ struct AgentApprovalTests {
         let worker: Agent
         let leadClient: ExtensionClient
         let workerClient: ExtensionClient
-        let prompts = Locked<[AgentApprovalPrompt]>([])
         let done = Locked<[AgentPeerRequest]>([])
 
         init(_ h: ScratchServer, lead: Agent, worker: Agent, leadClient: ExtensionClient, workerClient: ExtensionClient) {
@@ -28,7 +27,6 @@ struct AgentApprovalTests {
             self.worker = worker
             self.leadClient = leadClient
             self.workerClient = workerClient
-            h.server.onAgentApprovalRequest = { [prompts] prompt in prompts.withValue { $0.append(prompt) } }
             h.server.onAgentPeerRequest = { [done] request, respond in
                 done.withValue { $0.append(request) }
                 respond(.ok)
@@ -96,17 +94,6 @@ struct AgentApprovalTests {
             try s.leadClient.send(s.message(call, id: id))
             try await s.complete(call, id: id)
         }
-        #expect(s.prompts.current.isEmpty)
-        #expect(await !s.h.server.resolveAgentApproval("stale-token", .allowOnce))
-    }
-
-    @Test(arguments: Call.allCases)
-    func noApprovalHandlerIsNeeded(call: Call) async throws {
-        let s = try await scene()
-        defer { s.h.stop() }
-        s.h.server.onAgentApprovalRequest = nil
-        try s.leadClient.send(s.message(call, id: 1))
-        try await s.complete(call, id: 1)
     }
 
     @Test(arguments: Call.allCases)
@@ -121,7 +108,7 @@ struct AgentApprovalTests {
         default:
             #expect(reply == .agentResult(id: 1, result: .init(text: AgentMessageGate.offMessage, code: "not_allowed")))
         }
-        #expect(s.prompts.current.isEmpty && s.done.current.isEmpty)
+        #expect(s.done.current.isEmpty)
     }
 
     @Test(arguments: Call.allCases)
@@ -136,7 +123,7 @@ struct AgentApprovalTests {
         default:
             #expect(reply == .agentResult(id: 1, result: .init(text: AgentMessageGate.unattendedMessage, code: "not_allowed")))
         }
-        #expect(s.prompts.current.isEmpty && s.done.current.isEmpty)
+        #expect(s.done.current.isEmpty)
         s.h.server.setAgentMessagePolicy(.always)
         try s.leadClient.send(s.message(call, id: 2))
         try await s.complete(call, id: 2)
@@ -153,7 +140,7 @@ struct AgentApprovalTests {
         guard case .error(3, "self_control", _) = try await s.leadClient.reply() else { Issue.record("self deletion accepted"); return }
         try s.leadClient.send(.coordinateAgent(id: 4, agentID: s.lead.id, targetAgentID: s.worker.id, request: .init(operation: .steer, text: " ")))
         guard case .error(4, "invalid", _) = try await s.leadClient.reply() else { Issue.record("empty steer accepted"); return }
-        #expect(s.prompts.current.isEmpty && s.done.current.isEmpty)
+        #expect(s.done.current.isEmpty)
     }
 
     @Test func cancellingAnUnclaimedDeletionStillRevokesItsToken() async throws {

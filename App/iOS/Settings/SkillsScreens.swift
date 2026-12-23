@@ -31,17 +31,17 @@ struct SkillsScreen: View {
         SettingsPageScaffold("Skills", lead: "Installed skills sync across Macs.", store: store) {
             PadBarPrimary(title: "Add from repo", systemImage: "plus") { navigator.open(.settings(.skillsRepo(nil))) }
         } content: {
-                SettingsSearchCapsule(placeholder: "Search skills.sh", text: $query, focus: $searchFocused)
+                SHTouchSearchField("Search skills.sh", text: $query, focus: $searchFocused)
                 if let problem = model.recordsProblem(in: skillsHosts) {
                     SHBanner(.failed, title: problem)
                 } else if let problem = model.problem {
                     SHBanner(.failed, title: problem) {
-                        Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
+                        Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
                     }
                 }
                 if let removal = model.removal {
                     SHBanner(.idle, title: SkillsPresentation.removed(removal), systemImage: "trash") {
-                        Button("Undo") { model.undoRemoval(in: skillsHosts) }.buttonStyle(.settingsPill)
+                        Button("Undo") { model.undoRemoval(in: skillsHosts) }.buttonStyle(.shTouchPill)
                     }
                 }
                 if term.isEmpty {
@@ -208,12 +208,13 @@ private struct SkillListRow: View, Equatable {
                         Text(skill.name)
                             .font(.shMono(MobileLayout.skillNameSize, .medium))
                             .foregroundStyle(skill.isOn ? sh.textPrimary : sh.textSecondary)
-                            .lineLimit(1)
+                            // The name is what tells rows apart: it wraps beside Update before it loses its middle.
+                            .lineLimit(2)
                             .truncationMode(.middle)
                         Text(SkillsPresentation.mobileSummary(skill))
                             .font(.shSans(MobileLayout.skillSummarySize))
                             .foregroundStyle(sh.textSecondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     if row.isUpdating {
@@ -245,7 +246,7 @@ private struct SkillListRow: View, Equatable {
                              + MobileLayout.skillSwitchSlot + Self.gap)
             }
             Toggle(skill.name, isOn: Binding(get: { skill.isOn }, set: toggle))
-                .toggleStyle(.settingsSwitch)
+                .toggleStyle(.shTouchSwitch)
                 .labelsHidden()
                 .padding(.trailing, MobileLayout.settingsRowInset + MobileLayout.skillChevronSlot + SH.Space.l)
         }
@@ -254,7 +255,7 @@ private struct SkillListRow: View, Equatable {
 
     private var updateButton: some View {
         Button("Update", action: update)
-            .buttonStyle(.settingsPill)
+            .buttonStyle(.shTouchPill)
             .accessibilityLabel("Update \(row.skill.name)")
     }
 }
@@ -436,7 +437,7 @@ private struct SkillResultLine: View, Equatable {
         switch state {
         case .install:
             Button("Install", action: install)
-                .buttonStyle(.settingsPill)
+                .buttonStyle(.shTouchPill)
                 .accessibilityLabel("Install \(skill.name)")
         case .installing:
             Text("Installing")
@@ -546,7 +547,7 @@ struct SkillResultScreen: View {
         VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
             switch state {
             case .install, .installing:
-                SettingsCard {
+                SHListCard {
                     SettingsControlRow("Use it", note: invocation == .automatic
                                        ? "The agent reads it when a task calls for it."
                                        : "Only when you type /skill:\(skill.slug).") {
@@ -561,7 +562,7 @@ struct SkillResultScreen: View {
                     Label("Install", systemImage: "arrow.down.to.line")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.settingsPrimary)
+                .buttonStyle(.shTouchPrimary)
                 .disabled(state != .install || model.edited(in: hosts) == nil)
             case .installed:
                 HStack(spacing: SH.Space.m) {
@@ -571,7 +572,7 @@ struct SkillResultScreen: View {
                     Spacer(minLength: SH.Space.m)
                     // The installed skill this entry is, which may be named apart from its slug.
                     Button("Open") { navigator.open(.settings(.skill(model.row(for: skill, in: hosts)?.name ?? skill.slug))) }
-                        .buttonStyle(.settingsPill)
+                        .buttonStyle(.shTouchPill)
                 }
                 .padding(.horizontal, SH.Space.xs)
             case .update:
@@ -583,7 +584,7 @@ struct SkillResultScreen: View {
                     Label("Update", systemImage: "arrow.down.to.line")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.settingsPrimary)
+                .buttonStyle(.shTouchPrimary)
                 .disabled(installed?.isUpdating != false)
             case .nameTaken:
                 if let taken = model.row(skill.slug, in: hosts) {
@@ -668,10 +669,10 @@ struct SkillDetailScreen: View {
             SHBanner(.failed, title: problem)
         } else if let problem = model.problem {
             SHBanner(.failed, title: problem) {
-                Button("OK") { model.dismissProblem() }.buttonStyle(.settingsPill)
+                Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
             }
         }
-        SettingsCard {
+        SHListCard {
             SettingsSwitchRow("On", note: skill.isOn ? "Agents can use it." : "No agent sees it until it's back on.",
                               isOn: skill.isOn) { on in
                 model.setOn(skill.name, on, in: hosts)
@@ -748,7 +749,7 @@ private struct SkillVersionCard: View {
                         Button(action: update) {
                             Label(row.isUpdating ? "Updating…" : "Update", systemImage: "arrow.down.to.line")
                         }
-                        .buttonStyle(.settingsPill(.dark))
+                        .buttonStyle(.shTouchPill(.primary))
                         .disabled(row.isUpdating)
                         if let compare = SkillsText.compareURL(repo: source.repo, from: source.commit, to: newer.commit) {
                             Button("What changed") { openURL(compare) }
@@ -818,7 +819,7 @@ struct AddSkillsScreen: View {
                             .shBorder(Color.sh.lineStrong, radius: SH.Radius.l)
                             .accessibilityLabel("Repository")
                         Button("Look up") { Task { await lookUp(model: model, hosts: skillsHosts) } }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                             .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty || lookingUp)
                     }
                     if let problem {
@@ -886,7 +887,7 @@ struct AddSkillsScreen: View {
     private func footer(_ found: RepoSkills, model: ClientSkills, hosts: [SkillsHost]) -> some View {
         let install = installKey.flatMap { model.installs[$0] }
         VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
-            SettingsCard {
+            SHListCard {
                 SettingsControlRow("Use them") {
                     SettingsPicker("Use them", selection: invocation, options: [SkillInvocation.automatic, .slashOnly],
                                    title: SkillsPresentation.invocationTitle) { invocation = $0 }
@@ -902,7 +903,7 @@ struct AddSkillsScreen: View {
                 Text(SkillsPresentation.installTitle(max(picked.count, 1)))
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.settingsPrimary)
+            .buttonStyle(.shTouchPrimary)
             .disabled(picked.isEmpty || install?.isRunning == true)
         }
     }
@@ -926,7 +927,7 @@ struct AddSkillsScreen: View {
             }
             found = result
         } catch {
-            problem = SkillsScreenText.problem(error)
+            problem = settingsProblem(error)
         }
         lookingUp = false
     }
@@ -1123,13 +1124,5 @@ struct SkillFileLine: Identifiable, Equatable {
             }
             return SkillFileLine(number: index + 1, text: styled)
         }
-    }
-}
-
-private enum SkillsScreenText {
-    /// A failure in words: the host's own reason, else what went wrong.
-    static func problem(_ error: Error) -> String {
-        if case RemoteHostClientError.rejected(_, let message) = error { return message }
-        return "The host didn't answer. Try again once it's connected."
     }
 }

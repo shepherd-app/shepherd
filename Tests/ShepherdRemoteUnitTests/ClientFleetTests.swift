@@ -67,6 +67,19 @@ struct ClientFleetTests {
         #expect(client.fleetCalls == ["read"])
     }
 
+    /// Serving the view isn't being in a fleet: only another Mac in it makes a change reach every Mac.
+    @Test func aMacSharesItsSettingsOnlyWithAnotherMacInItsFleet() async {
+        let alone = FakeFleetClient(FleetSnapshot(enabled: true, hostID: UUID(), name: "Studio"))
+        let studio = Self.host("Studio", alone), paired = Self.host("MacBook Pro", FakeFleetClient(Page.snapshot()))
+        let old = Self.host("Mac mini", FakeSettingsClient(), view: false), offline = Self.host("Away", nil)
+        let fleet = Self.fleet()
+        for host in [studio, paired, old, offline] { await fleet.readSharing(host) }
+        #expect(fleet.sharing == [studio.id: false, paired.id: true, old.id: false])
+        alone.answers(.failure(.disconnected))
+        await fleet.readSharing(studio)
+        #expect(fleet.sharing[studio.id] == false, "a failed read keeps what it said")
+    }
+
     @Test func nothingShowsWhileNoConnectedMacServesTheView() async {
         let offline = Self.host("MacBook Pro", nil)
         let old = Self.host("Mac mini", FakeSettingsClient(), view: false)

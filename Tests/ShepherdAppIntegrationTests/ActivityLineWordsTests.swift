@@ -14,6 +14,11 @@ import Testing
 struct ActivityLineWordsTests {
     /// The pixels the line draws that are not the window's background.
     static func ink(label: String, meta: String, width: CGFloat, headline: SHActivityLine.Headline? = nil) throws -> Int {
+        try drawn(label: label, meta: meta, width: width, headline: headline).count
+    }
+
+    /// Those pixels, and the first column that has any: the line's left edge.
+    static func drawn(label: String, meta: String, width: CGFloat, headline: SHActivityLine.Headline?) throws -> (count: Int, left: Int) {
         let window = OffscreenWindow(size: CGSize(width: width, height: 60), dark: false)
         defer { window.close() }
         window.show(SHActivityLine(kind: .run, label: label, meta: meta, action: {}, headline: headline)
@@ -25,20 +30,35 @@ struct ActivityLineWordsTests {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let background = try #require(bitmap.colorAt(x: bitmap.pixelsWide - 1, y: bitmap.pixelsHigh - 1)?.usingColorSpace(.sRGB))
         var count = 0
+        var left = bitmap.pixelsWide
         for x in 0..<bitmap.pixelsWide {
             for y in 0..<bitmap.pixelsHigh {
                 guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                 if abs(color.redComponent - background.redComponent) > 0.05 || abs(color.greenComponent - background.greenComponent) > 0.05
-                    || abs(color.blueComponent - background.blueComponent) > 0.05 { count += 1 }
+                    || abs(color.blueComponent - background.blueComponent) > 0.05 {
+                    count += 1
+                    left = min(left, x)
+                }
             }
         }
-        return count
+        return (count, left)
     }
 
     @Test func aShortMetaIsDrawnWheneverItsLabelLeavesRoomForIt() throws {
         let without = try Self.ink(label: "Ran 3 commands", meta: "", width: 400)
         let with = try Self.ink(label: "Ran 3 commands", meta: "13s", width: 400)
         #expect(with > without + 40, "13s is drawn beside the label: \(with) against \(without)")
+    }
+
+    /// A short headline keeps every part of its meta and starts where a long one does.
+    @Test(arguments: [("Explored 1 file", nil), ("Edited outbox.go", SHCallDiff(added: 2, removed: 1))] as [(String, SHCallDiff?)])
+    func aHeadlineKeepsItsDurationAndItsLeftEdge(label: String, diff: SHCallDiff?) throws {
+        let meta = diff == nil ? "read 1" : ""
+        let without = try Self.drawn(label: label, meta: "", width: 400, headline: .init(diff: diff, meta: meta))
+        let with = try Self.drawn(label: label, meta: "", width: 400, headline: .init(diff: diff, meta: meta.isEmpty ? "2s" : meta + " · 2s"))
+        let long = try Self.drawn(label: "Edited ToolPreview.swift", meta: "", width: 400, headline: .init(meta: "2 files · 2s"))
+        #expect(with.count > without.count + 20, "2s is drawn: \(with.count) against \(without.count)")
+        #expect(with.left == long.left && without.left == long.left, "one left edge: \(without.left), \(with.left), \(long.left)")
     }
 
     @Test func aMetaTooLongForTheLineIsCutAndStillDrawn() throws {

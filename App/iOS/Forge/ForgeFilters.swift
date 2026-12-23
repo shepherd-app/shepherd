@@ -7,20 +7,8 @@ import ShepherdRemote
 /// browse's filters (state, author, assignee, label, sort) on a host that browses, and Refresh.
 struct ForgeFilterMenu: View {
     @Bindable var store: ForgeStore
-    @State private var asking: Ask?
+    @State private var asking: ForgeFilterAsk?
     @State private var draft = ""
-
-    private enum Ask: String, Identifiable {
-        case author, assignee, label
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .author: "Filter by author"
-            case .assignee: "Filter by assignee"
-            case .label: "Filter by label"
-            }
-        }
-    }
 
     var body: some View {
         Menu {
@@ -106,7 +94,7 @@ struct ForgeFilterMenu: View {
         Toggle("Only involving me", isOn: edit(\.mine))
     }
 
-    @ViewBuilder private func people(_ path: WritableKeyPath<ForgeFilter, String?>, ask kind: Ask) -> some View {
+    @ViewBuilder private func people(_ path: WritableKeyPath<ForgeFilter, String?>, ask kind: ForgeFilterAsk) -> some View {
         Picker(kind == .author ? "Author" : "Assignee", selection: edit(path)) {
             Text("Anyone").tag(String?.none)
             Text("Me").tag(String?.some("@me"))
@@ -123,7 +111,7 @@ struct ForgeFilterMenu: View {
         })
     }
 
-    private func ask(_ kind: Ask) {
+    private func ask(_ kind: ForgeFilterAsk) {
         draft = ""
         asking = kind
     }
@@ -146,7 +134,7 @@ struct ForgeFilterChips: View {
                         }
                         .foregroundStyle(Color.sh.textPrimary)
                         .padding(.horizontal, SH.Space.l)
-                        .frame(minHeight: MobileLayout.touchPillHeight - SH.Space.s)
+                        .frame(minHeight: SHTouchControlMetrics.pillHeight - SH.Space.s)
                         .shBorder(Color.sh.lineStrong, in: Capsule())
                         .contentShape(Capsule())
                     }
@@ -157,7 +145,7 @@ struct ForgeFilterChips: View {
                 Button("Clear") { store.clearFilters() }
                     .font(.shSans(MobileLayout.touchBodyFont))
                     .foregroundStyle(Color.sh.textSecondary)
-                    .frame(minHeight: MobileLayout.touchPillHeight - SH.Space.s)
+                    .frame(minHeight: SHTouchControlMetrics.pillHeight - SH.Space.s)
                     .padding(.horizontal, SH.Space.s)
                     .contentShape(Rectangle().inset(by: -SH.Space.s))
                     .accessibilityHint("Back to what's waiting on you")
@@ -166,21 +154,9 @@ struct ForgeFilterChips: View {
     }
 
     private var chips: [(title: String, remove: () -> Void)] {
-        let filter = store.filter
-        func person(_ login: String) -> String { login == "@me" ? "me" : login }
-        var chips: [(String, () -> Void)] = []
-        if filter.state != .open { chips.append((filter.state.rawValue.capitalized, { store.filter.state = .open })) }
-        if let author = filter.author { chips.append(("Author: \(person(author))", { store.filter.author = nil })) }
-        if let assignee = filter.assignee { chips.append(("Assignee: \(person(assignee))", { store.filter.assignee = nil })) }
-        if let label = filter.label { chips.append(("Label: \(label)", { store.filter.label = nil })) }
-        if filter.mine { chips.append(("Involving me", { store.filter.mine = false })) }
-        switch filter.sort {
-        case .created: chips.append(("Newest", { store.filter.sort = .updated }))
-        case .comments: chips.append(("Most commented", { store.filter.sort = .updated }))
-        case .updated: break
+        ForgePresentation.filterChips(store.filter).map { chip in
+            (chip.title, { if let remove = chip.remove { remove(&store.filter) } else { store.clearFilters() } })
         }
-        if chips.isEmpty { chips.append(("Everything", { store.clearFilters() })) }
-        return chips
     }
 }
 
@@ -188,10 +164,8 @@ struct ForgeFilterChips: View {
 struct ForgeNewIssueSheet: View {
     let store: ForgeStore
     let opened: (ForgeItemKey) -> Void
+    @Environment(MobileNavigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
-    @State private var choice: String
-    @State private var title = ""
-    @State private var text = ""
     @State private var sending = false
     @State private var problem: String?
     @FocusState private var focused: Bool
@@ -199,13 +173,14 @@ struct ForgeNewIssueSheet: View {
     init(store: ForgeStore, opened: @escaping (ForgeItemKey) -> Void) {
         self.store = store
         self.opened = opened
-        _choice = State(initialValue: store.repo?.id ?? store.repos.first { $0.host == store.browseHost?.id }?.id ?? "")
     }
 
     var body: some View {
+        let choice = store.issueDraft.repoID ?? store.repo?.id ?? store.repos.first { $0.host == store.browseHost?.id }?.id
+        let title = store.issueDraft.title, text = store.issueDraft.text
         let picked = store.repos.first { $0.id == choice }
-        let ready = !sending && picked != nil && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        ForgeSheetFrame(title: "New issue", action: "Open issue", ready: ready, problem: problem, fraction: MobileLayout.forgeSheetFraction) {
+        let ready = !sending && !store.openingIssue && picked != nil && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ForgeSheetFrame(title: "New issue", action: "Open issue", ready: ready, problem: problem) {
             guard let picked, store.hostBrowses(picked.host) else {
                 problem = "Update Shepherd on \(picked.map { store.hostName($0.host) } ?? "the Mac") to open issues from here."
                 return
@@ -214,6 +189,9 @@ struct ForgeNewIssueSheet: View {
             Task {
                 defer { sending = false }
                 if let key = await store.createIssue(host: picked.host, repo: picked.repo.nameWithOwner, title: title, body: text) {
+                    store.issueDraft = ForgeIssueDraft()
+                    // A sheet built again while this one sent closes too.
+                    navigator.forgeWindow.composingIssue = false
                     dismiss()
                     opened(key)
                 } else if let failure = store.failure {
@@ -225,7 +203,7 @@ struct ForgeNewIssueSheet: View {
             }
         } content: {
             Menu {
-                ForEach(store.repos) { repo in Button(repo.repo.nameWithOwner) { choice = repo.id } }
+                ForEach(store.repos) { repo in Button(repo.repo.nameWithOwner) { store.issueDraft.repoID = repo.id } }
             } label: {
                 HStack {
                     Text(picked?.repo.nameWithOwner ?? "Pick a repository").font(.sh(.mono)).foregroundStyle(Color.sh.textPrimary)
@@ -237,16 +215,22 @@ struct ForgeNewIssueSheet: View {
                 .shCard(radius: MobileLayout.touchCardRadius, lift: true)
             }
             .accessibilityLabel("Repository")
-            TextField("Title", text: $title, prompt: Text("Title").foregroundStyle(Color.sh.textTertiary))
+            TextField("Title", text: Binding(get: { store.issueDraft.title }, set: { store.issueDraft.title = $0 }), prompt: Text("Title").foregroundStyle(Color.sh.textTertiary))
                 .font(.shSans(MobileLayout.touchBodyFont))
                 .tint(Color.sh.textPrimary)
                 .padding(.horizontal, MobileLayout.gutter)
                 .frame(minHeight: SH.Height.touch)
                 .shCard(radius: MobileLayout.touchCardRadius, lift: true)
                 .focused($focused)
-            ForgeTextBox(text: $text, prompt: "Describe it", focused: $focused)
+            ForgeTextBox(text: Binding(get: { store.issueDraft.text }, set: { store.issueDraft.text = $0 }),
+                         prompt: "Describe it", focused: $focused)
         }
+        .onCancel { store.issueDraft = ForgeIssueDraft() }
         .onAppear { focused = true }
+        // As the sheet shows, or once the repositories have been read.
+        .onChange(of: choice, initial: true) { _, choice in
+            if store.issueDraft.repoID == nil { store.issueDraft.repoID = choice }
+        }
     }
 }
 

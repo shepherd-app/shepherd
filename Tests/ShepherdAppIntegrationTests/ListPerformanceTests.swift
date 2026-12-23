@@ -14,8 +14,7 @@ import Testing
 /// Budgets for the long lists, over realistic large fixtures in
 /// off-screen windows. The budgets count row bodies (`SHRenderProbe`), which a slower machine
 /// doesn't change: a list that builds rows off screen, or redraws every row for a highlight, a
-/// selection, or one row's change, fails whatever the hardware. `ListPerformanceReport` prints the
-/// timings behind them.
+/// selection, or one row's change, fails whatever the hardware.
 @Suite("List performance", .mainActorExclusive)
 @MainActor
 struct ListPerformanceTests {
@@ -976,7 +975,7 @@ struct ListPerformanceTests {
         }
     }
 
-    @Test func clientGoalClockTicksRedrawOnlyPills() async throws {
+    @Test func clientGoalClockTicksRedrawOnlyTheChip() async throws {
         var snapshot = ThreadFixture.snapshot(ThreadFixture.history(120), running: false)
         snapshot.goal = NativeGoal(id: "00000000-0000-0000-0000-0000000000AA", text: "Tests pass", state: .working,
                                    elapsedSeconds: 400, tokensUsed: 71_000, runningSince: Date().timeIntervalSince1970 * 1000)
@@ -985,14 +984,16 @@ struct ListPerformanceTests {
         let thread = FakeThread(snapshot, header: true)
         defer { thread.close() }
         try await thread.waitUntilReady()
+        // What loading sets off lands before counting: after a slow load the composer clears its
+        // "Starting…" state in a task that runs once the thread is ready.
+        try await atRest(thread.window)
         ListPerf.settle(thread.window)
         SHRenderProbe.start()
         let rows: [String: Int]
         do {
-            try await eventuallyOnMain("two local chip and header clock ticks", timeout: .seconds(10)) {
+            try await eventuallyOnMain("two local chip clock ticks", timeout: .seconds(10)) {
                 ListPerf.settle(thread.window)
-                let counts = SHRenderProbe.counts
-                return counts["goal.clock", default: 0] >= 2 && counts["goal.headerClock", default: 0] >= 2
+                return SHRenderProbe.counts["goal.clock", default: 0] >= 2
             }
             rows = SHRenderProbe.stop()
         } catch {
@@ -2167,7 +2168,7 @@ struct ListPerformanceTests {
     /// layout is laid out or runs a body, the deck itself takes no update, and AppKit walks the
     /// same views, layers and tracking areas (a hidden layout is an `isHidden` view). In one
     /// view graph, each hidden agent added about 0.4 M instructions to a scroll step and 1.2 M
-    /// to a status report (`HiddenAgentsReport` prints them).
+    /// to a status report.
     @Test func anUpdateInTheVisibleLayoutCostsTheSameBesideThirtyHiddenAgents() async throws {
         let alone = try await Self.visibleUpdates(hidden: 0)
         let crowded = try await Self.visibleUpdates(hidden: 30)

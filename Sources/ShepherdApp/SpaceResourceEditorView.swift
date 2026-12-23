@@ -106,7 +106,7 @@ struct SpaceResourceEditorView: View {
         two {
             field("Model") {
                 HarnessModelField(title: "Subagent model", selection: binding(\.model), resetTitle: "Use the parent model",
-                                  hostID: project.host.endpointID)
+                                  hostID: project.host.endpointID, forHelpers: true)
             }
         } _: {
             field("Thinking") { SpaceResourceDropdown(label: "Subagent thinking level", value: binding(\.thinking), options: Self.thinking) }
@@ -172,18 +172,6 @@ struct SpaceResourceEditorView: View {
         model.editor?.file = "extensions/" + url.lastPathComponent
         model.editor?.fileText = text
         model.editor?.error = nil
-    }
-}
-
-struct SpaceResourceCloseButton: View {
-    let label: String
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark").font(.shSans(SHSettingsControlMetrics.popupChevronSize, .semibold)).foregroundStyle(Color.sh.textSecondary)
-                .frame(width: AppLayout.spaceSheetClose, height: AppLayout.spaceSheetClose)
-                .background(Color.sh.bgHover, in: Circle()).contentShape(Circle())
-        }.buttonStyle(.plain).shFocusRing(radius: AppLayout.spaceSheetClose / 2, color: .sh.running).accessibilityLabel(label)
     }
 }
 

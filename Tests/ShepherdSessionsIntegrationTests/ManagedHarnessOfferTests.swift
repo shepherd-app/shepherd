@@ -78,6 +78,23 @@ struct ManagedHarnessOfferTests {
         try await eventually("managed Kestrel command started") {
             (try? String(contentsOf: dir.appendingPathComponent("started"), encoding: .utf8)) == "anthropic/signed-in\n"
         }
+
+        // Turning Antigravity on beside Kestrel moves no unpinned thread to it; alone, it is the default.
+        let agy = dir.appendingPathComponent("agy")
+        _ = try StubAgy(installedIn: agy)
+        let discovery = AntigravityDiscovery(runtimes: HarnessRuntimeStore(root: agy), loginPath: { ProcessInfo.processInfo.environment["PATH"] },
+                                             verify: { _ in })
+        discovery.refresh()
+        server.harnesses[.antigravity] = AntigravityHarness(home: dir.appendingPathComponent("antigravity"), discovery: discovery,
+                                                            catalog: AntigravityModelCache())
+        server.harnessOffer.antigravity = discovery
+        server.setHarnesses(["kestrel": true, "antigravity": true])
+        #expect(server.enabledHarnesses == [.kestrel, .antigravity])
+        #expect(try await server.spawnModel(nil).get() == "kestrel:anthropic/signed-in")
+        #expect(server.offeredModels().forNewThreads.defaultModel == "kestrel:anthropic/signed-in")
+        server.setHarnesses(["kestrel": false, "antigravity": true])
+        #expect(try await server.spawnModel(nil).get() == "antigravity:google/gemini-pro")
+        #expect(server.offeredModels().forNewThreads.defaultModel == "antigravity:google/gemini-pro")
     }
 }
 #endif

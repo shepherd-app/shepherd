@@ -73,14 +73,27 @@ final class InstructionsModel {
     /// taken back, a save another Mac in the fleet made): the page shows them at once, and a draft
     /// keeps a line added at the end.
     func localChanged(_ snapshot: InstructionsSnapshot) {
+        show(snapshot)
+    }
+
+    /// `written`: the file this page has just saved or restored, whose draft `save` and `restore` settle.
+    private func show(_ snapshot: InstructionsSnapshot, written: InstructionFile? = nil) {
         let old = local
-        local = snapshot
-        guard let old else { return }
-        for file in InstructionFile.allCases where old[file] != snapshot[file] {
-            guard let draft = drafts[file] else { continue }
-            let rebased = InstructionsText.rebased(draft, from: old[file], to: snapshot[file])
-            drafts[file] = rebased == snapshot[file] ? nil : rebased
+        var new = snapshot
+        if let old {
+            for file in InstructionFile.allCases where file != written && old[file] != new[file] {
+                guard let draft = drafts[file] else { continue }
+                // An unreadable file arrives as empty text: keep what the draft was made from, so
+                // the repaired file is compared with that and not added to the draft a second time.
+                if new.historyProblem != nil, new[file].isEmpty {
+                    new[file] = old[file]
+                    continue
+                }
+                let rebased = InstructionsText.rebased(draft, from: old[file], to: new[file])
+                drafts[file] = rebased == new[file] ? nil : rebased
+            }
         }
+        local = new
     }
 
     /// This Mac's files changed where they are kept (the background host's, as its client).
@@ -121,10 +134,19 @@ final class InstructionsModel {
     /// Saves the open file; the host's sync carries it to every other Mac.
     func save() async {
         let file = file
-        guard let text = drafts[file], !busy else { return }
-        let revision = editRevisions[file, default: 0]
+        guard drafts[file] != nil, !busy else { return }
         await run {
-            self.local = try await self.request(.save(file: file, content: text, origin: "", sync: false))
+            // The host couldn't read a file: if it has been repaired, the draft takes its text first.
+            if self.local?.historyProblem != nil { self.localChanged(try await self.request(.fetch)) }
+            guard let text = self.drafts[file] else { return }
+            let revision = self.editRevisions[file, default: 0]
+            do {
+                self.show(try await self.request(.save(file: file, content: text, origin: "", sync: false)), written: file)
+            } catch {
+                // A refusal can mean a file broke since the page read it; the next save then reads first.
+                await self.localFilesChanged()
+                throw error
+            }
             if self.editRevisions[file, default: 0] == revision { self.drafts[file] = nil }
         }
     }
@@ -139,7 +161,7 @@ final class InstructionsModel {
     func restore(_ entry: InstructionHistoryEntry) async {
         let revision = editRevisions[entry.file, default: 0]
         await run {
-            self.local = try await self.request(.restore(revisionID: entry.id, origin: ""))
+            self.show(try await self.request(.restore(revisionID: entry.id, origin: "")), written: entry.file)
             if self.editRevisions[entry.file, default: 0] == revision { self.drafts[entry.file] = nil }
         }
     }
@@ -163,7 +185,7 @@ final class InstructionsModel {
     }
 
     private func reloadLocal() async {
-        local = try? await request(.fetch)
+        await localFilesChanged()
         if let piHome {
             imported = await Task.detached(priority: .userInitiated) { Self.imported(in: piHome) }.value
         }

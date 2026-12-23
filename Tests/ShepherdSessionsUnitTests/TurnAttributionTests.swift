@@ -38,12 +38,11 @@ struct TurnAttributionTests {
 
     @Test func aTurnIsSharedOnlyWhileAnotherAgentsTurnOverlapsItsWindow() {
         let window = Interval(start: 1_000, end: 2_000)
-        func shared(_ other: Interval) -> Bool { TurnAttribution.isShared(window: window, writers: [other], now: 9_000) }
+        func shared(_ other: Interval) -> Bool { other.overlaps(window, now: 9_000) }
         #expect(!shared(Interval(start: 100, end: 900)), "ended before")
         #expect(!shared(Interval(start: 2_000, end: 3_000)), "began as this one ended")
         #expect(shared(Interval(start: 1_500, end: nil)), "still running")
         #expect(shared(Interval(start: 500, end: 1_500)))
-        #expect(!TurnAttribution.isShared(window: window, writers: [], now: 9_000))
 
         // A turn the person prompted just after this one ended starts at the prompt, not before it.
         let prompted = TurnAttribution.windowStart(promptedAt: 2_100, receivedAt: 2_150)
@@ -233,7 +232,7 @@ struct TurnAttributionTests {
             _ = log.startCall(id: "\(i)", agent: Self.b, cwd: Self.root, path: "f\(i).txt", receivedAt: 1_100_000 + Double(i))
         }
         #expect(log.calls.count == WriterLog.callCap, "over the cap, the oldest went")
-        #expect(!log.lost.isEmpty, "every call overlapped the open turn: they were lost, not kept")
+        #expect(log.lostIn?.isEmpty == false, "every call overlapped the open turn: they were lost, not kept")
         log.closeWindow(turn: turn, at: 2_000_000)
         let evidence = Self.evidence(turn, log)
         #expect(evidence.lossy)
@@ -244,7 +243,105 @@ struct TurnAttributionTests {
         for i in 0..<(WriterLog.callCap + 10) {
             _ = quiet.startCall(id: "\(i)", agent: Self.b, cwd: Self.root, path: "f\(i).txt", receivedAt: 1_000 + Double(i) * 10)
         }
-        #expect(quiet.calls.count == WriterLog.callCap && quiet.lost.isEmpty)
+        #expect(quiet.calls.count == WriterLog.callCap && quiet.lostIn == nil)
+    }
+
+    @Test func aLongOpenTurnKeepsItsWindowAndOtherFoldersStayCertain() {
+        var log = WriterLog()
+        let long = UUID()
+        _ = log.openWindow(agent: Self.a, turn: long, cwd: Self.root, receivedAt: 1_000_000)
+        func turns(_ count: Int, by agent: () -> AgentID, from start: Double) {
+            for i in 0..<count {
+                let turn = UUID()
+                _ = log.openWindow(agent: agent(), turn: turn, cwd: "/work/other-\(i % 7)", receivedAt: start + Double(i) * 10)
+                log.closeWindow(turn: turn, at: start + Double(i) * 10 + 5)
+            }
+        }
+        // Each agent's latest turn stays and takes no room; one busy agent's older turns go once
+        // they alone pass the cap.
+        turns(WriterLog.windowCap + 44, by: { AgentID() }, from: 1_100_000)
+        turns(100, by: { Self.b }, from: 1_200_000)
+        #expect(log.lostIn == nil)
+        turns(WriterLog.windowCap + 44, by: { Self.b }, from: 1_300_000)
+        #expect(log.windows.first { $0.turn == long }.map { $0.interval.end == nil } == true)
+        #expect(log.lostIn?.count == 7, "one entry for each folder, however many turns went")
+
+        let next = UUID()
+        _ = log.openWindow(agent: AgentID(), turn: next, cwd: "/work/app2", receivedAt: 1_100_000)
+        #expect(!Self.evidence(next, log, tree: { $0 == "/work/app2" }).lossy)
+        #expect(!Self.evidence(long, log).lossy)
+    }
+
+    /// A log in which more agents than the window cap each ran one turn, long ago.
+    static func idleHost() -> WriterLog {
+        var log = WriterLog()
+        for i in 0..<(WriterLog.windowCap + 44) {
+            let turn = UUID()
+            _ = log.openWindow(agent: AgentID(), turn: turn, cwd: "/work/idle-\(i)", receivedAt: 10_000 + Double(i) * 10)
+            log.closeWindow(turn: turn, at: 10_005 + Double(i) * 10)
+        }
+        return log
+    }
+
+    @Test func manyIdleAgentsCostASharedFolderNoEvidence() {
+        var log = Self.idleHost()
+        let turn = UUID()
+        _ = log.openWindow(agent: Self.a, turn: turn, cwd: Self.root, receivedAt: 1_000_000)
+        _ = log.startCall(id: "mine", agent: Self.a, cwd: Self.root, path: "a.txt", receivedAt: 1_050_000)
+        log.endCall(id: "mine", agent: Self.a, ok: true, at: 1_050_100)
+        for i in 0..<3 {
+            let other = UUID()
+            _ = log.openWindow(agent: Self.b, turn: other, cwd: Self.root, receivedAt: 1_100_000 + Double(i) * 10_000)
+            log.closeWindow(turn: other, at: 1_105_000 + Double(i) * 10_000)
+        }
+        log.closeWindow(turn: turn, at: 2_000_000)
+        #expect(log.lostIn == nil)
+        #expect(log.windows.count(where: { $0.agent == Self.b }) == 3)
+        let evidence = Self.evidence(turn, log)
+        #expect(evidence.shared && !evidence.lossy)
+        let result = TurnAttribution.classify(changed: [Self.change("a.txt"), Self.change("b.txt")], evidence: evidence)
+        #expect(result.own == ["a.txt"] && result.other == ["b.txt"])
+    }
+
+    @Test func anAgentAloneIsNotMadeUncertainByItsOwnPreviousTurn() {
+        var log = Self.idleHost()
+        let first = UUID(), second = UUID()
+        _ = log.openWindow(agent: Self.a, turn: first, cwd: Self.root, receivedAt: 1_000_000)
+        // The next turn begins before the first one's end capture is done.
+        log.promptSent(Self.a, at: 1_099_999)
+        _ = log.openWindow(agent: Self.a, turn: second, cwd: Self.root, receivedAt: 1_099_999)
+        log.closeWindow(turn: first, at: 1_100_000)
+        _ = log.startCall(id: "next", agent: Self.a, cwd: Self.root, path: "a.txt", receivedAt: 1_150_000)
+        log.closeWindow(turn: second, at: 1_200_000)
+        #expect(log.lostIn == nil)
+        let evidence = Self.evidence(second, log)
+        #expect(!evidence.lossy && !evidence.shared)
+    }
+
+    @Test func whatWasDroppedInAnotherFolderLeavesATurnCertain() {
+        func crowded(first: String) -> TurnAttribution.Evidence {
+            var log = WriterLog()
+            let turn = UUID()
+            _ = log.openWindow(agent: Self.a, turn: turn, cwd: Self.root, receivedAt: 1_000_000)
+            _ = log.startCall(id: "first", agent: Self.b, cwd: "/work/other", path: first, receivedAt: 1_100_000)
+            log.endCall(id: "first", agent: Self.b, ok: true, at: 1_100_001)
+            for i in 0..<(WriterLog.callCap + 10) {
+                _ = log.startCall(id: "\(i)", agent: Self.b, cwd: "/work/other", path: "f\(i).txt", receivedAt: 1_200_000 + Double(i))
+                log.endCall(id: "\(i)", agent: Self.b, ok: true, at: 1_200_001 + Double(i))
+            }
+            #expect(log.calls.first?.id != "first" && log.lostIn?.count == 1)
+            log.closeWindow(turn: turn, at: 2_000_000)
+            return Self.evidence(turn, log)
+        }
+        #expect(!crowded(first: "a.txt").lossy)
+        #expect(crowded(first: "/work/app/a.txt").lossy, "it named a file of this tree")
+        #expect(crowded(first: "../app/a.txt").lossy)
+    }
+
+    @Test func aLogFromABuildThatKeptNoLossFoldersStillDecodes() throws {
+        let data = try JSONEncoder().encode(WriterLog())
+        #expect(!String(decoding: data, as: UTF8.self).contains("lostIn"))
+        #expect(try JSONDecoder().decode(WriterLog.self, from: data).lostIn == nil)
     }
 
     @Test func pruningKeepsWhatAnUndoableTurnCouldStillNeed() {
@@ -385,13 +482,21 @@ struct TurnAttributionTests {
         var crowded = WriterLog()
         let turn = UUID()
         _ = crowded.openWindow(agent: Self.a, turn: turn, cwd: Self.root, receivedAt: 1_000_000)
-        crowded.noteRuns(Self.b, rows: (0..<(WriterLog.runCap + 10)).map { Self.run("r\($0)", from: 1_100_000 + Double($0)) }, parent: nil, at: 1_900_000)
-        #expect(crowded.runs.count == WriterLog.runCap && !crowded.lost.isEmpty, "all overlapped the open turn: lost, not kept")
+        let open = (0..<(WriterLog.runCap + 10)).map { Self.run("r\($0)", from: 1_100_000 + Double($0)) }
+        crowded.noteRuns(Self.b, rows: open, parent: nil, at: 1_900_000)
+        #expect(crowded.runs.count == WriterLog.runCap + 10 && crowded.lostIn == nil, "a live run is never dropped")
+        crowded.noteRuns(AgentID(), rows: [Self.run("done", state: "complete", from: 1_200_000, to: 1_300_000)], parent: nil, at: 1_900_000)
+        #expect(crowded.runs.count == WriterLog.runCap + 11 && crowded.lostIn == nil, "and takes no room from a finished one")
+        crowded.noteRuns(Self.b, rows: open.enumerated().map { Self.run("r\($0.offset)", state: "complete", from: 1_100_000 + Double($0.offset), to: 1_900_000) },
+                         parent: nil, at: 1_900_000)
+        #expect(crowded.runs.count == WriterLog.runCap && crowded.lostIn?.isEmpty == false, "all overlapped the open turn: lost, not kept")
         crowded.closeWindow(turn: turn, at: 2_000_000)
         #expect(Self.evidence(turn, crowded).lossy)
 
-        crowded.prune(now: 2_000_000 + WriterLog.keep + 1)
-        #expect(crowded.runs.allSatisfy { $0.interval.end == nil }, "an open run is never pruned")
+        var live = WriterLog()
+        live.noteRuns(Self.b, rows: [Self.run("r")], parent: nil, at: 1_900_000)
+        live.prune(now: 2_000_000 + WriterLog.keep + 1)
+        #expect(live.runs.count == 1, "an open run is never pruned")
     }
 
     @Test func aRunThatArrivesLateNamesTheSettledTurnsItOverlaps() {

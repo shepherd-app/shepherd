@@ -3,7 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 
 /// Command spec for an app-spawned session.
-public struct SessionCommand {
+public struct SessionCommand: Sendable {
     public var argv: [String]
     public var env: [String: String]
 
@@ -97,14 +97,8 @@ public enum StatusExtension {
     /// return its filesystem path.
     public static func installedPath() throws -> String {
         let dir = ShepherdPaths.supportDirectory()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try EmbeddedExtensions.install("shepherd-lines.mjs", at: dir.appendingPathComponent("shepherd-lines.mjs"))
-        let url = dir.appendingPathComponent("shepherd-status.ts")
-        let source = Data(extensionSource.utf8)
-        if (try? Data(contentsOf: url)) != source {
-            try source.write(to: url, options: .atomic)
-        }
-        return url.path
+        return try EmbeddedExtensions.install("shepherd-status.ts", at: dir.appendingPathComponent("shepherd-status.ts")).path
     }
 
     /// argv + env for an agent: Shepherd's pi (`pi --mode rpc` through the launcher in its pi
@@ -147,6 +141,7 @@ public enum StatusExtension {
         computerUse: (extensionPath: String, driver: String, home: String)? = nil,
         contextExtensionPath: String? = nil,
         projectContext: (path: String, json: String, coordinator: Bool)? = nil,
+        orchestratorExtensionPath: String? = nil,
         deferTools: Bool = false,
         threadsStartThreads: Bool = false,
         userHome: String = NSHomeDirectory(),
@@ -167,7 +162,7 @@ public enum StatusExtension {
         let askExtensionPath = isAutomation ? nil : AskExtension.path(in: home)
         var extensions = [extensionPath, ServiceTierExtension.path(in: home), instructions?.extensionPath, panesExtensionPath, reviewExtensionPath, subagentsExtensionPath,
                           childrenExtensionPath, GoalExtension.path(in: home), askExtensionPath, HooksExtension.path(in: home), namerExtensionPath, design?.extensionPath ?? designTools?.extensionPath, designReferences?.extensionPath,
-                          browserExtensionPath, computerUse?.extensionPath, visionExtensionPath].compactMap { $0 } + (mcp?.extensions ?? toolSearch) + [contextExtensionPath].compactMap { $0 }
+                          browserExtensionPath, computerUse?.extensionPath, visionExtensionPath].compactMap { $0 } + (mcp?.extensions ?? toolSearch) + [contextExtensionPath, orchestratorExtensionPath].compactMap { $0 }
         if let projectContext {
             if projectContext.coordinator { extensions = [extensionPath, ServiceTierExtension.path(in: home)] }
             extensions.append(projectContext.path)
@@ -217,6 +212,7 @@ public enum StatusExtension {
             if !visionModel.isEmpty { env["SHEPHERD_VISION_MODELS"] = visionModel }
         }
         if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
+        if orchestratorExtensionPath != nil { env[OrchestratorExtension.environmentKey] = "1" }
         // A loop's step thread gets its own step's tools (`<automation>:<cycle>:<step>`), which only that step may use.
         if let loopStep { env["SHEPHERD_LOOP_STEP"] = loopStep }
         if askExtensionPath != nil { env[AskExtension.environmentKey] = "1" }

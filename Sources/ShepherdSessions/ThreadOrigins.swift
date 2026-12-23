@@ -49,22 +49,26 @@ final class ThreadOriginStore: @unchecked Sendable {
     }
 
     /// Where the thread moved to another harness (or another of Kestrel's providers): the quiet line its conversation
-    /// shows there, "Switched to Kestrel · anthropic/claude-sonnet". `at` (ms) places it.
+    /// shows there, "Switched to Kestrel · Claude Sonnet 4.5", or the model's id where its harness names none
+    /// ("anthropic/claude-sonnet"). `at` (ms) places it.
     struct HarnessSwitch: Codable, Hashable, Sendable {
         var id: UUID
         var at: Double
         /// The harness as the person reads it, and the model as its picker names it ("provider/id").
         var harness: String
         var model: String?
+        /// What the harness called the model when the thread moved (`ModelListing.names`); absent from an older file.
+        var modelName: String?
 
-        init(id: UUID = UUID(), at: Double, harness: String, model: String?) {
+        init(id: UUID = UUID(), at: Double, harness: String, model: String?, modelName: String? = nil) {
             self.id = id
             self.at = at
             self.harness = harness
             self.model = model
+            self.modelName = modelName
         }
 
-        var text: String { "Switched to \(harness)" + (model.map { " · \($0)" } ?? "") }
+        var text: String { "Switched to \(harness)" + ((modelName ?? model).map { " · \($0)" } ?? "") }
     }
 
     /// The most switches a conversation keeps.
@@ -261,10 +265,6 @@ final class ThreadOriginStore: @unchecked Sendable {
     init(directory: URL) {
         self.directory = directory
     }
-
-    func load(sessionID: String) -> [(id: String, record: Record)] { loadSession(sessionID: sessionID).entries }
-
-    func loadQuestions(sessionID: String) -> [Question] { loadSession(sessionID: sessionID).questions }
 
     /// Standalone preview and tests. Live threads use the asynchronous read.
     func loadSession(sessionID: String) -> Snapshot {

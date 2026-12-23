@@ -31,12 +31,11 @@ extension ShepherdViewModel {
 
     /// Once a commit sheet closes on a finished commit, the review shows what is left.
     func reviewCommitClosed(_ session: ReviewSession) {
-        guard let store = reviewCommitStores[session.id], store.outcome != .running else { return }
+        guard let store = reviewCommitStores[session.id], store.outcome != .running || store.operationLost else { return }
         let succeeded = if case .succeeded = store.outcome { true } else { false }
         reviewCommitStores.removeValue(forKey: session.id)
-        if succeeded {
-            reloadReview(session, reference: session.reference)
-            advanceQueuedReview(for: owner(of: session))
-        }
+        // A commit the host no longer holds may have landed.
+        if succeeded || store.operationLost { reloadReview(session, reference: session.reference) }
+        if succeeded { advanceQueuedReview(for: owner(of: session)) }
     }
 }

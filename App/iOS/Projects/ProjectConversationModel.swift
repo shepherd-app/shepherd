@@ -47,13 +47,19 @@ struct ProjectConversationModel {
         lead == nil && store.ready && store.supportedActions.contains("setModel")
     }
 
+    /// When paused the owner’s saved selection, not the previous coordinator, drives the chip.
+    func shownHarness(_ store: NativeThreadStore, engine: AgentEngine) -> AgentEngine {
+        if !serving(store), let saved = NativeModelChoices.selectedHarness(current) { return saved }
+        return engine
+    }
+
     func modelID(_ store: NativeThreadStore, engine: AgentEngine) -> String? {
         let live = Self.liveModel(store, engine: engine)
         return serving(store) ? live ?? current : current ?? live
     }
 
     func shownThinking(_ store: NativeThreadStore) -> String? {
-        serving(store) ? store.thinking : thinking ?? store.thinking
+        store.savingThinking ?? (serving(store) ? store.thinking : thinking ?? store.thinking)
     }
 
     func levels(_ store: NativeThreadStore, engine: AgentEngine, listing: ModelListing?, allLevels: Bool) -> [NativeThinkingLevel] {
@@ -90,7 +96,10 @@ struct ProjectConversationModel {
     }
 
     func pickThinking(_ level: String, store: NativeThreadStore) async {
-        if let chooseThinking, !(await chooseThinking(level)) { return }
-        if lead == nil { await store.setThinking(level) }
+        guard let chooseThinking else {
+            if lead == nil { await store.setThinking(level) }
+            return
+        }
+        await store.setThinking(level, live: lead == nil, savingFirst: { await chooseThinking($0) })
     }
 }

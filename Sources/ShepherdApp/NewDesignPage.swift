@@ -136,16 +136,13 @@ struct NewDesignPage: View {
             .frame(minHeight: AppLayout.newDesignFieldMinHeight, alignment: .topLeading)
             .accessibilityLabel("What do you want to design?")
         } controls: {
-            Button { picking = true } label: { Image(systemName: "plus").font(.system(size: SHComposerMetrics.sendGlyph + 2)) }
-                .buttonStyle(.shIcon(size: SHComposerMetrics.actionSize, round: true))
+            SHComposerAttachButton(help: "Attach a screenshot or file", label: "Attach a screenshot or file") { picking = true }
                 .disabled(draft.attachments.isFull)
-                .help("Attach a screenshot or file")
-                .accessibilityLabel("Attach a screenshot or file")
             Spacer(minLength: SH.Space.m)
             if draft.host == nil {
                 Button { openModels() } label: {
                     // The harness leads the chip on its own ("Kestrel gpt-6"), as on New thread: the name is the model as its harness knows it.
-                    SHModelSettingsLabel(model: NewThreadRules.shortModel(AgentEngine.parse(draft.model).model),
+                    SHModelSettingsLabel(model: ModelNames.shared.name(of: draft.model) ?? NewThreadRules.shortModel(AgentEngine.parse(draft.model).model),
                                          thinking: draft.thinkingLevels().isEmpty ? nil : draft.thinking.clamped(to: draft.thinkingLevels()).title,
                                          harness: draft.harnessName)
                 }
@@ -153,11 +150,7 @@ struct NewDesignPage: View {
                 .background { ComposerMenuRegion(dismissal: dismissal) }
                 .help(draft.model.isEmpty ? "Model settings: the default" : "Model settings: \(draft.model)")
             }
-            if draft.starting {
-                SHBusyLabel("Starting…")
-                    .frame(height: SHComposerMetrics.actionSize)
-                    .accessibilityLabel("Starting")
-            } else {
+            SHComposerActionSlot(busy: draft.starting ? "Starting…" : nil, busyAccessibility: "Starting") {
                 SHComposerActionButton(.send, enabled: blocker == nil) { draft.send(vm) }
                     .help(blocker ?? "Send (\(KeybindingsStore.shared.sendDisplay))")
             }
@@ -197,7 +190,11 @@ struct NewDesignPage: View {
                               }, chooseSpeed: { _ in }, openSettings: { engine in
                                   menu = nil
                                   vm.openHarnessSettings(engine)
-                              }, close: { menu = nil; composing = true })
+                              }, close: { menu = nil; composing = true }, retry: {
+                                  await vm.retryFailedModels(hostID: nil)
+                                  await draft.refreshModels(vm)
+                                  picker.update(draft.harnessPicker, current: draft.model)
+                              })
                     .equatable()
                     .shTransition(.overlay, anchor: pickerRoom.opensAbove ? .bottomTrailing : .topTrailing)
             }

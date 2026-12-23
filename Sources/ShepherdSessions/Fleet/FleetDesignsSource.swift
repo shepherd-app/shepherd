@@ -14,7 +14,8 @@ import ShepherdRemote
 /// - `designSystem:<namespace>/<path>`: a file of a design system under `design-systems/<namespace>/`.
 ///
 /// Each unit's newest write wins (the fleet's clock), and the value it replaced is kept in the fleet's history; a board
-/// another Mac replaced is also kept as that board's next version here. Each Mac keeps its own revision counter, board
+/// another Mac replaced is also kept as that board's next version here. A `comments.json` that arrives is merged with the
+/// one here rather than replacing it. Each Mac keeps its own revision counter, board
 /// versions, pins (by its own revisions), checkpoints and exports, and its own design agent and Recents. A system build
 /// (`Design.buildsSystem`) works on one Mac's project and stays there; the system it writes is shared.
 ///
@@ -72,6 +73,7 @@ final class FleetDesignsSource: FleetUnitSource {
     private var fleetValue: (String) -> Data? = { _ in nil }
     private var fleetWinners: (String) -> [String: String] = { _ in [:] }
     private var oversized: Set<String> = []
+    private var withheld = FleetWithheld()
     /// Files from the fleet not handed to their store yet: the pass's, handed over together once it ends.
     private var designBatches: [DesignID: [String: Data?]] = [:]
     private var systemBatches: [String: [String: Data?]] = [:]
@@ -146,10 +148,8 @@ final class FleetDesignsSource: FleetUnitSource {
             for file in files where !file.relative.isEmpty { found[sub + "/" + file.relative] = file }
         }
         for name in Self.designFiles {
-            if let file = FleetFileTree.files(under: folder.appendingPathComponent(name).path, limits: FleetFileTree.designLimits)?.first,
-               file.relative.isEmpty {
-                found[name] = file
-            }
+            guard let files = FleetFileTree.files(under: folder.appendingPathComponent(name).path, limits: FleetFileTree.designLimits) else { return nil }
+            if let file = files.first, file.relative.isEmpty { found[name] = file }
         }
         return found
     }
@@ -164,19 +164,27 @@ final class FleetDesignsSource: FleetUnitSource {
 
     private func add(_ files: [String: FleetFileTree.File]?, owner: String, unit: (String) -> String, into result: inout [String: String]) {
         guard let files else {
+            withheld.prefixes.append(unit(""))
             if oversized.insert(owner).inserted { ShepherdLog.info("fleet: \(owner) is too big to sync, so it stays on this Mac") }
             return
         }
         oversized.remove(owner)
         for (path, file) in files {
             let name = unit(path)
-            guard FleetUnit.isValid(name), file.size <= FleetSyncProtocol.maxBlobBytes, let hash = hasher.hash(file) else { continue }
+            guard FleetUnit.isValid(name) else { continue }
+            guard file.size <= FleetSyncProtocol.maxBlobBytes, let hash = hasher.hash(file) else {
+                withheld.units.insert(name)
+                continue
+            }
             result[name] = hash
         }
     }
 
+    func withholds(_ unit: String) -> Bool { withheld.contains(unit) }
+
     func fingerprints() -> [String: String] {
         var result: [String: String] = [:]
+        withheld = FleetWithheld()
         let (records, ids) = syncedDesigns()
         for design in records { result[Self.metaUnit(design.id)] = FleetSyncProtocol.hash(Meta(design).json) }
         for id in ids { add(files(of: id), owner: "design \(id.rawValue)", unit: { Self.fileUnit(id, $0) }, into: &result) }

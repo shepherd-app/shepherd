@@ -96,18 +96,15 @@ public struct FleetDispatchCard: Identifiable, Equatable, Sendable {
 /// What the cards are derived with: the fleet as the sending Mac's snapshot says it, and this Mac's settings.
 public struct FleetCardContext: Sendable {
     public var snapshot: FleetSnapshot
-    /// The most dispatches one thread may have going (`HostSettings.fleetThreadCap`).
-    public var cap: Int
     public var locale: Locale
     public var calendar: Calendar
     /// How long this device has held `snapshot`, so a limit's countdown goes on between snapshots.
     public var snapshotAge: TimeInterval
 
-    public init(snapshot: FleetSnapshot, cap: Int = HostSettings.fleetThreadCapDefault, locale: Locale = .current, calendar: Calendar = .current,
+    public init(snapshot: FleetSnapshot, locale: Locale = .current, calendar: Calendar = .current,
                 snapshotAge: TimeInterval = 0) {
         self.snapshotAge = snapshotAge
         self.snapshot = snapshot
-        self.cap = cap
         self.locale = locale
         self.calendar = calendar
     }
@@ -389,7 +386,7 @@ public enum FleetDispatchPresentation {
 
     /// The parent's other dispatches that count against its limit.
     static func liveSiblings(of record: FleetDispatchRecord, among records: [FleetDispatchRecord]) -> [FleetDispatchRecord] {
-        records.filter { $0.parentAgentID == record.parentAgentID && $0.id != record.id && $0.state.countsAgainstCap }
+        records.filter { $0.parentAgentID == record.parentAgentID && $0.id != record.id && $0.state.isInFlight }
     }
 
     /// Why dispatch failed, in a sentence, from the code.
@@ -421,6 +418,8 @@ public enum FleetDispatchPresentation {
             return "The changes to send are too large to send. Run it here, or commit and push them first."
         case FleetDispatchCode.snapshotMismatch, FleetDispatchCode.snapshotFailed:
             return "\(host) couldn't make a worktree that matches this checkout, so nothing started." + (record.failureDetail.map { " (\($0))" } ?? "")
+        case FleetDispatchCode.restarted:
+            return "\(host) restarted before the thread started."
         case FleetDispatchCode.refused:
             return "\(host) refused it" + (record.failureDetail.map { " (\($0))" } ?? "") + "."
         default:
@@ -522,6 +521,9 @@ public struct FleetOfflineBanner: Equatable, Sendable {
         self.host = host
         self.lastSeen = lastSeen
     }
+
+    /// While a try is under way.
+    public var reconnecting: String { "Reconnecting to \(host)…" }
 
     public func message(now: Date = Date()) -> String {
         let seconds = max(0, now.timeIntervalSince1970 - lastSeen / 1000)

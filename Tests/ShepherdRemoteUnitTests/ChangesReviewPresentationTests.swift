@@ -159,29 +159,10 @@ struct ChangesReviewPresentationTests {
     @Test func aListedFileIsARowBeforeItsHunksArrive() {
         let (rows, totals) = reviewSummaries(listed: [Self.file("a/b.go", added: 3, removed: 1), Self.file("c.go", .added, added: 5)],
                                              comments: [ReviewComment(fileID: "c.go", lineID: 1, filePath: "c.go", lineNumber: 1, text: "x")],
-                                             viewed: ["a/b.go"])
+                                             viewed: ["a/b.go", "gone.go"])
         #expect(rows.map(\.name) == ["b.go", "c.go"] && rows.map(\.directory) == ["a/", ""])
         #expect(rows.map(\.status) == [.modified, .added] && rows.map(\.comments) == [0, 1] && rows.map(\.viewed) == [true, false])
         #expect(totals == ReviewTotals(files: 2, added: 8, removed: 1, viewed: 1))
-    }
-
-    /// iPadReview's "95 unmodified lines": the lines before each hunk, none past a file's start.
-    @Test func eachHunkCountsTheUnchangedLinesBeforeIt() {
-        let file = DiffFile.parse("""
-        diff --git a/x.go b/x.go
-        --- a/x.go
-        +++ b/x.go
-        @@ -96,2 +96,2 @@
-         a
-        -b
-        +c
-        @@ -120,1 +120,2 @@
-         d
-        +e
-        """)[0]
-        #expect(reviewHunkGaps(file).values.sorted() == [22, 95])
-        let top = DiffFile.parse("diff --git a/n.go b/n.go\n--- /dev/null\n+++ b/n.go\n@@ -0,0 +1,1 @@\n+x")[0]
-        #expect(reviewHunkGaps(top).values.sorted() == [0])
     }
 
     @Test func theCompareRowNamesTheMergeBaseOrTheTurnsMessage() {

@@ -19,9 +19,9 @@ struct ThreadOriginTests {
         store.save(sessionID: "s1", records: [("user:1", queue), ("user:2", steered)],
                    generation: store.loadSession(sessionID: "s1").generation)
         store.flush()
-        let loaded = store.load(sessionID: "s1")
+        let loaded = store.loadSession(sessionID: "s1").entries
         #expect(loaded.map(\.id) == ["user:1", "user:2"] && loaded.map(\.record) == [queue, steered])
-        #expect(store.load(sessionID: "s2").isEmpty)
+        #expect(store.loadSession(sessionID: "s2").entries.isEmpty)
     }
 
     /// A part is kept as its length: the text is pi's own message, split where it was joined.
@@ -54,7 +54,7 @@ struct ThreadOriginTests {
         store.save(sessionID: "s", records: [("user:1", queued), ("user:2", alone)],
                    generation: store.loadSession(sessionID: "s").generation)
         store.flush()
-        let loaded = store.load(sessionID: "s")
+        let loaded = store.loadSession(sessionID: "s").entries
         #expect(loaded.map(\.record) == [queued, alone])
         #expect(alone.origin(text: "anything") == nil, "references alone say nothing of where it came from")
         let older = try JSONDecoder().decode(Record.self, from: Data(#"{"steered":true}"#.utf8))
@@ -109,7 +109,7 @@ struct ThreadOriginTests {
         store.save(sessionID: "s", records: (0..<(ThreadOriginStore.limit + 3)).map { ("user:\($0)", steered) },
                    generation: store.loadSession(sessionID: "s").generation)
         store.flush()
-        let loaded = store.load(sessionID: "s")
+        let loaded = store.loadSession(sessionID: "s").entries
         #expect(loaded.count == ThreadOriginStore.limit)
         #expect(loaded.first?.id == "user:3" && loaded.last?.id == "user:\(ThreadOriginStore.limit + 2)")
     }
@@ -124,7 +124,7 @@ struct ThreadOriginTests {
         store.flush()
         let files = try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("origins").path)
         #expect(files.count == 1 && !files[0].contains("/"))
-        #expect(store.load(sessionID: sessionID).map(\.id) == ["user:1"])
+        #expect(store.loadSession(sessionID: sessionID).entries.map(\.id) == ["user:1"])
     }
 
     static let good = #"{"version":1,"entries":[{"id":"old","record":{"command":"/old"}}]}"#
@@ -156,7 +156,7 @@ struct ThreadOriginTests {
         let url = dir.appendingPathComponent("s.json")
         try Data(Self.good.utf8).write(to: url)
         let store = ThreadOriginStore(directory: dir)
-        #expect(store.load(sessionID: "s").map(\.id) == ["old"])
+        #expect(store.loadSession(sessionID: "s").entries.map(\.id) == ["old"])
         let damaged = Data(input.utf8)
         try damaged.write(to: url, options: .atomic)
         let blocked = store.loadSession(sessionID: "s")
@@ -182,7 +182,7 @@ struct ThreadOriginTests {
         let target = dir.appendingPathComponent("absent")
         let store = ThreadOriginStore(directory: dir)
         try Data(Self.good.utf8).write(to: url)
-        #expect(store.load(sessionID: "s").map(\.id) == ["old"])
+        #expect(store.loadSession(sessionID: "s").entries.map(\.id) == ["old"])
         try FileManager.default.removeItem(at: url)
         if danglingLink {
             try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
@@ -203,7 +203,7 @@ struct ThreadOriginTests {
         #expect(repaired.entries.map(\.id) == ["old"] && repaired.problem == nil)
         store.save(sessionID: "s", records: [("new", Record(command: "/new"))], generation: repaired.generation)
         store.flush()
-        #expect(store.load(sessionID: "s").map(\.id) == ["new"])
+        #expect(store.loadSession(sessionID: "s").entries.map(\.id) == ["new"])
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -213,15 +213,15 @@ struct ThreadOriginTests {
         let url = dir.appendingPathComponent("s.json")
         let store = ThreadOriginStore(directory: dir)
         try Data(Self.good.utf8).write(to: url)
-        #expect(store.load(sessionID: "s").map(\.id) == ["old"])
+        #expect(store.loadSession(sessionID: "s").entries.map(\.id) == ["old"])
         try Data("{".utf8).write(to: url, options: .atomic)
-        #expect(store.load(sessionID: "s").map(\.id) == ["old"])
+        #expect(store.loadSession(sessionID: "s").entries.map(\.id) == ["old"])
         try FileManager.default.removeItem(at: url)
         let repaired = store.loadSession(sessionID: "s")
         #expect(repaired.entries.map(\.id) == ["old"] && repaired.problem == nil)
         store.save(sessionID: "s", records: repaired.entries + [("new", Record(command: "/new"))], generation: repaired.generation)
         store.flush()
-        #expect(ThreadOriginStore(directory: dir).load(sessionID: "s").map(\.id) == ["old", "new"])
+        #expect(ThreadOriginStore(directory: dir).loadSession(sessionID: "s").entries.map(\.id) == ["old", "new"])
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -250,7 +250,7 @@ struct ThreadOriginTests {
         #expect(recovered.entries.map(\.id) == ["restored"])
         store.save(sessionID: "s", records: recovered.entries + [("new", Record(command: "/new"))], generation: recovered.generation)
         store.flush()
-        #expect(ThreadOriginStore(directory: dir).load(sessionID: "s").map(\.id) == ["restored", "new"])
+        #expect(ThreadOriginStore(directory: dir).loadSession(sessionID: "s").entries.map(\.id) == ["restored", "new"])
     }
 
     @Test func aLongDeliveryKeepsEveryPartsText() throws {

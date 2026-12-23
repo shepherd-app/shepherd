@@ -33,9 +33,7 @@ public enum LoopMetrics {
                   let value = object["value"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
             return finite(value.doubleValue)
         }
-        let numbers = line.matches(of: #/-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?/#)
-        guard let last = numbers.last else { return nil }
-        return finite(Double(last.output.replacingOccurrences(of: ",", with: "")))
+        return LoopMCP.lastNumber(line)
     }
 
     /// One finished workflow run, as `gh run list --json conclusion,startedAt,updatedAt` gives it.

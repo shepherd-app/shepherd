@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 import ShepherdSessions
 import ShepherdTestSupport
 import Testing
@@ -156,5 +157,102 @@ struct SpaceTests {
         let parsed = try #require(try JSONSerialization.jsonObject(with: Data(first.utf8)) as? [String: Any])
         #expect(parsed["cwd"] as? String == PiSessionFile.realPath(moved.path) && text.contains("hi"))
         #expect(PiSessionFile.file(sessionID: sessionID, cwd: space.path, sessionsRoot: root) == nil)
+    }
+
+    /// A worktree lives outside its space, so its missing folder is this thread's to locate: moving
+    /// the space would repoint every other thread and leave this one broken.
+    @Test func aThreadWhoseWorktreeIsGoneLocatesItselfAndLeavesItsSpace() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let sandbox = try WorktreeSandbox()
+        defer { sandbox.remove() }
+        let repo = canonical(sandbox.repo)
+        let gone = canonical(sandbox.root) + "/gone"
+        let space = Fixture.space("proj", path: repo)
+        var thread = Fixture.agent("payout", in: space, cwd: gone, auxiliary: 1)
+        thread.agent.worktreePath = gone
+        thread.agent.worktreeBranch = "agent/payout"
+        PiSessionFile.seedIfMissing(sessionID: thread.agent.effectivePiSessionID, cwd: gone, sessionsRoot: app.server.pi.sessionsRoot)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [thread]))
+        let id = thread.agent.id
+
+        vm.retryAgentStart(id)
+        #expect(vm.spacePickerTarget == .relocateThread(id))
+        vm.spacePickerTarget = nil
+
+        await vm.relocateThread(id, to: repo)
+
+        #expect(vm.actionError == nil)
+        #expect(app.server.state.spaces.map(\.path) == [repo])
+        #expect(app.server.state.tabs.first?.layout.leaf(withID: thread.piPane.id)?.cwd == PiSessionFolder.realPath(repo))
+        #expect(app.server.state.tabs.first?.layout.leaf(withID: thread.auxiliary[0].id)?.cwd == PiSessionFolder.realPath(repo))
+        let moved = try #require(app.server.state.agents.first)
+        #expect(moved.worktreePath == nil && moved.worktreeBranch == nil)
+    }
+
+    /// Moved in Finder, a worktree is still the repository's: the refusal says what git needs.
+    @Test func aWorktreeMovedOutsideGitIsRefusedWithTheRepairItNeeds() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let sandbox = try WorktreeSandbox()
+        defer { sandbox.remove() }
+        let old = try GitWorktree.add(repo: sandbox.repo.path, branch: "agent/payout")
+        let moved = canonical(sandbox.root) + "/moved"
+        try FileManager.default.moveItem(atPath: old, toPath: moved)
+        let space = Fixture.space("proj", path: canonical(sandbox.repo))
+        let thread = Fixture.agent("payout", in: space, cwd: old)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [thread]))
+
+        await vm.relocateThread(thread.agent.id, to: moved)
+
+        #expect(vm.actionError?.message
+            == "Git still has this worktree at its old folder. Run `git worktree repair` in \(PiSessionFolder.realPath(moved)), then choose it again.")
+        #expect(app.server.state.tabs.first?.layout.leaf(withID: thread.piPane.id)?.cwd == old)
+    }
+
+    @Test func aThreadWhoseSpaceFolderIsGoneLocatesTheSpace() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let gone = canonical(app.dir) + "/gone"
+        let space = Fixture.space("monitor", path: gone)
+        let thread = Fixture.agent("old", in: space)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [thread]))
+
+        vm.retryAgentStart(thread.agent.id)
+
+        #expect(vm.spacePickerTarget == .relocate(space.id))
+    }
+
+    /// A thread whose folder is gone still finds its conversation, and says so rather than forking
+    /// or opening the home folder.
+    @Test func aThreadWhoseFolderIsGoneKeepsItsConversationAndSaysTheFolderIsMissing() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let gone = canonical(app.dir) + "/gone"
+        let space = Fixture.space("monitor", path: canonical(app.dir))
+        let thread = Fixture.agent("old", in: space, cwd: gone)
+        let sessionID = thread.agent.effectivePiSessionID
+        let root = app.server.pi.sessionsRoot
+        let directory = PiSessionFile.projectDirectory(forCwd: gone, sessionsRoot: root)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let header = #"{"cwd":"\#(gone)","id":"\#(sessionID)","type":"session","version":3}"#
+        let message = #"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"hi"}}"#
+        try Data((header + "\n" + message + "\n").utf8).write(to: directory.appendingPathComponent("2026_\(sessionID).jsonl"))
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [thread]))
+        let id = thread.agent.id
+
+        #expect(vm.sessionSource(id)?.cwd == gone)
+        let result = try await app.server.nativeThread(agentID: id, request: .transcriptSnapshot())
+        guard case .snapshot(let copied) = result else { Issue.record("no transcript: \(result)"); return }
+        #expect(copied.messages.map { $0.blocks.first?.text } == ["hi"])
+
+        vm.forkAgent(id)
+        #expect(vm.actionError?.message == "This thread's folder is missing: \(gone)")
+        #expect(vm.state.agents.map(\.id) == [id])
+        vm.actionError = nil
+        vm.openAgentInFinder(id)
+        #expect(vm.actionError?.message == "This thread's folder is missing: \(gone)")
     }
 }

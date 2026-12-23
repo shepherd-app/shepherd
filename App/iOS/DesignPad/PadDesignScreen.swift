@@ -92,7 +92,7 @@ struct PadDesignScreen: View {
             }
         }
         .sheet(item: Binding(get: { exporting.map(PadDesignExport.init) }, set: { if $0 == nil { exporting = nil } })) { export in
-            PadDesignShareSheet(items: export.urls)
+            DesignShareSheet(items: export.urls)
         }
         .sheet(item: Binding(get: { canvas.implementing }, set: { canvas.implementing = $0 })) { implementing in
             DesignImplementSheet(model: implementing) { target, opens in
@@ -106,15 +106,20 @@ struct PadDesignScreen: View {
         }
         .onAppear {
             designs.setVisible(ref, true)
-            // The chat's messages carry what the canvas shows as they leave.
-            if let agent {
-                let store = threads.store(for: agent)
-                store.designContext = Self.viewRecord(of: canvas)
-                canvas.ask = { [weak store] text, record in
-                    guard let store else { return false }
-                    await store.send(text: text, designContext: record)
-                    return true
-                }
+        }
+        // The agent may be started while the screen is up. The chat's messages carry what the
+        // canvas shows as they leave.
+        .onChange(of: agent, initial: true) {
+            guard let agent else {
+                canvas.ask = nil
+                return
+            }
+            let store = threads.store(for: agent)
+            store.designContext = Self.viewRecord(of: canvas)
+            canvas.ask = { [weak store] text, record in
+                guard let store else { return false }
+                await store.send(text: text, designContext: record)
+                return true
             }
         }
         .onDisappear {
@@ -520,14 +525,4 @@ private struct PadDesignReply {
 private struct PadDesignExport: Identifiable {
     let urls: [URL]
     var id: String { urls.map(\.path).joined(separator: "|") }
-}
-
-private struct PadDesignShareSheet: UIViewControllerRepresentable {
-    let items: [URL]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

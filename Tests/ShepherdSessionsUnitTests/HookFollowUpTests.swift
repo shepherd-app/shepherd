@@ -75,7 +75,10 @@ struct HookFollowUpTests {
         switch how {
         case "add": try writer.add(Self.draft, to: path)
         case "settings save": try writer.save([Self.draft], to: path, replacing: nil, kept: nil)
-        case "fleet": try FleetHooksSource(catalog: { catalog }).write(FleetHooksSource.kind + Self.id, Self.value(on: true), origin: "B")
+        case "fleet":
+            #expect(throws: FleetUnitRefused.self) {
+                try FleetHooksSource(catalog: { catalog }).write(FleetHooksSource.kind + Self.id, Self.value(on: true), origin: "B")
+            }
         default:
             let other = HookDraft(event: Self.event, matcher: "Bash", handler: .command("./other.sh"))
             try writer.add(other, to: path)
@@ -132,7 +135,7 @@ struct HookFollowUpTests {
 
         // The next pass fingerprints again (the unit is gone), and then the write applies.
         _ = source.fingerprints()
-        try source.write(unit, Self.value(on: true), origin: "B")
+        #expect(throws: FleetUnitRefused.self) { try source.write(unit, Self.value(on: true), origin: "B") }
         let entry = try #require(catalog.load().entries.first)
         #expect(!entry.on, "bytes that are off land off")
     }
@@ -155,7 +158,10 @@ struct HookFollowUpTests {
         let f = try HookCatalogTests.Fixture(); defer { f.remove() }
         let catalog = f.catalog
         let hash = try HookFileWriter(settings: catalog.settingsStore).add(Self.draft, to: f.home + "/.shepherd/hooks.json", on: false)
-        try FleetHooksSource(catalog: { catalog }).write(FleetHooksSource.kind + Self.id, Self.value(on: true), origin: "B")
+        let refused = #expect(throws: FleetUnitRefused.self) {
+            try FleetHooksSource(catalog: { catalog }).write(FleetHooksSource.kind + Self.id, Self.value(on: true), origin: "B")
+        }
+        #expect(refused?.quiet == true && refused?.held == FleetSyncProtocol.hash(Self.value(on: false)), "it says what it still holds")
         #expect(try catalog.settingsStore.read().off == [hash])
         #expect(try #require(catalog.load().entries.first).on == false)
     }

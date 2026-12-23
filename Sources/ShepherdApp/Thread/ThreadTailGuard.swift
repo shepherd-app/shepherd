@@ -195,13 +195,14 @@ final class ThreadTailGuard {
     }
 
     /// No content in view, the tail missing from it while the thread follows it from afar, or a
-    /// thread that was just repaired resting short of its end.
+    /// thread resting short of an end it was just repaired to, or reads as being on.
     private var strayed: Bool { !rowsInView || (following && !tailInView && (distance > Self.band || endOutOfView)) || shortOfTheTail }
 
-    /// A repaired, following thread whose marker is in view and that rests short of the end of its
-    /// document (`shortfall`).
+    /// A following thread whose marker is in view and that rests short of the end of its document (`shortfall`): one that was just
+    /// repaired, or one SwiftUI reads as on its end, which no reading will ever correct (a history stack that starts again can leave
+    /// it there). A reader resting a little above the end reads as that far from it, and is left alone.
     private var shortOfTheTail: Bool {
-        guard unsettled, following, tailInView, let scroll = scrollView() else { return false }
+        guard unsettled || distance <= Self.slack, following, tailInView, let scroll = scrollView() else { return false }
         return shortfall(of: scroll) != nil
     }
 
@@ -364,7 +365,12 @@ final class ThreadTailGuard {
     private(set) var readerPlace: ThreadBookmark.Place?
 
     func rememberPlace() {
-        guard let scroll = scrollView() else { return }
+        if let first = placeOnScreen() { readerPlace = first }
+    }
+
+    /// The first row on screen and where its top is, from the top of the visible area.
+    func placeOnScreen() -> ThreadBookmark.Place? {
+        guard let scroll = scrollView() else { return nil }
         var first: ThreadBookmark.Place?
         for id in visible where rowIDs.contains(id) {
             guard let top = rowTop(id, in: scroll), top < first?.top ?? .infinity,
@@ -372,7 +378,7 @@ final class ThreadTailGuard {
                   top < scroll.contentView.bounds.height else { continue }
             first = .init(rowID: id, top: top)
         }
-        if let first { readerPlace = first }
+        return first
     }
 
     func rowTop(_ id: String, in scroll: NSScrollView) -> CGFloat? {
@@ -511,7 +517,11 @@ struct ThreadScrollViewFinder: NSViewRepresentable {
         /// holds the tail itself, so it is left to.
         @objc private func documentResized() {
             guard let scroll = enclosingScrollView, let document = scroll.documentView, let now = endGap() else { return }
-            defer { gap = endGap() ?? now }
+            defer {
+                gap = endGap() ?? now
+                // The document can grow with the clip view left where it was, and nothing else then says the end has moved on.
+                if gap > ThreadTailGuard.slack { guardian?.suspect() }
+            }
             guard #unavailable(macOS 27), gap <= 1, now > 1,
                   let guardian, guardian.following, !guardian.userScrolling, guardian.active else { return }
             let clip = scroll.contentView

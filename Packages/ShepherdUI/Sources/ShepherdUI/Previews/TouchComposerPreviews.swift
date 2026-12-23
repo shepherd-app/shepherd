@@ -31,6 +31,24 @@ import SwiftUI
     }
 }
 
+/// The shared + and model chip: a thread's pill (42pt, 4 inset), and New thread's row (44pt, 8 inset, the harness's mark).
+#Preview("Attach and model chip") {
+    SHPreviewBoth {
+        VStack(alignment: .leading, spacing: SH.Space.l) {
+            HStack(spacing: SH.Space.s) {
+                SHTouchAttachLabel()
+                SHTouchModelChipLabel(model: "claude-opus", thinking: "Medium")
+                SHTouchModelChipLabel(model: "claude-opus", changeable: false)
+            }
+            HStack(spacing: SH.Space.s) {
+                SHTouchAttachLabel(side: SH.Height.touch)
+                SHTouchModelChipLabel(model: "gpt-6", harness: "kestrel", padding: SH.Space.m, minHeight: SH.Height.touch)
+            }
+        }
+        .padding(SH.Space.l)
+    }
+}
+
 #Preview("Capsule composer") {
     SHPreviewBoth {
         VStack(spacing: SH.Space.xl) {
@@ -115,7 +133,7 @@ import SwiftUI
                 .padding(.horizontal, -SH.Space.m)
                 HStack {
                     Button("Skip") {}.buttonStyle(.sh(.ghost, size: .l))
-                    Button("Answer") {}.buttonStyle(.shReviewBar(.primary))
+                    Button("Answer") {}.buttonStyle(.sh(.primary, size: .l))
                 }
             }
             SHQuestionCardHiddenLine(question: "How should I handle Orbit's uncommitted edits?") {}

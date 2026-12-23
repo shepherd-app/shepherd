@@ -16,9 +16,8 @@ public enum SHDesignsHomeMetrics {
     /// Between cards, across and down.
     public static let gap: CGFloat = SH.Space.xl
     public static let sectionLinkGap: CGFloat = 5
-    /// The toast: up to 620pt wide, 30pt over the window's bottom edge.
+    /// The toast: up to 620pt wide.
     public static let toastWidth: CGFloat = 620
-    public static let toastBottom: CGFloat = 30
     /// The drop target's veil over the page: `bgWindow` at 70%.
     public static let dropVeil: Double = 0.7
 
@@ -58,7 +57,6 @@ public enum SHDesignsHomeMetrics {
     public static let systemSpacing: CGFloat = SH.Space.l
     public static let swatch: CGFloat = 14
     public static let swatchSpacing: CGFloat = SH.Space.xxs
-    public static let systemTextSize: CGFloat = 12
 
     // New design's starting points (DZStart)
     public static let startPaddingTop: CGFloat = SH.Space.l
@@ -176,39 +174,55 @@ public struct SHDesignsFilterField: View {
 /// A text button in the bar's capsule (the boards' `.pgb2`): 28pt, 12.5 in `textPrimary`, a glyph
 /// 6pt before its words, the hover fill under it.
 public struct SHBarButtonStyle: ButtonStyle {
-    public init() {}
+    let leading: CGFloat
+    let trailing: CGFloat
+
+    public init(leading: CGFloat = SHDesignsHomeMetrics.barButtonPadding, trailing: CGFloat = SHDesignsHomeMetrics.barButtonPadding) {
+        self.leading = leading
+        self.trailing = trailing
+    }
 
     public func makeBody(configuration: Configuration) -> some View {
-        SHBarButton(configuration: configuration)
+        SHBarButton(configuration: configuration, style: self)
     }
 }
 
 extension ButtonStyle where Self == SHBarButtonStyle {
     /// `.buttonStyle(.shBar)`.
     public static var shBar: SHBarButtonStyle { SHBarButtonStyle() }
+
+    /// With its own padding: the halves of a split button, each lit alone.
+    public static func shBar(leading: CGFloat, trailing: CGFloat) -> SHBarButtonStyle {
+        SHBarButtonStyle(leading: leading, trailing: trailing)
+    }
 }
 
 private struct SHBarButton: View {
     let configuration: ButtonStyleConfiguration
+    let style: SHBarButtonStyle
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.shIconButtonsRound) private var round
     @State private var hovering = false
 
     var body: some View {
         let sh = Color.sh
-        let shape = RoundedRectangle(cornerRadius: SH.Radius.s)
+        // In the toolbar's capsule the fill follows its round ends, as the icon buttons' does.
+        let radius = round ? SH.Height.controlM / 2 : SH.Radius.s
+        let shape = RoundedRectangle(cornerRadius: radius)
         configuration.label
             .font(.shSans(SHDesignsHomeMetrics.barButtonSize))
             .labelStyle(SHBarLabelStyle())
             .foregroundStyle(sh.textPrimary)
             .lineLimit(1)
-            .padding(.horizontal, SHDesignsHomeMetrics.barButtonPadding)
+            .padding(.leading, style.leading)
+            .padding(.trailing, style.trailing)
             .frame(height: SH.Height.controlM)
             .background(configuration.isPressed && enabled ? sh.bgSelected : hovering && enabled ? sh.bgHover : .clear, in: shape)
             .shEnabledOpacity(enabled)
             .contentShape(shape)
             .onHover { hovering = $0 }
             .shAnimation(.hover, value: hovering)
-            .shFocusRing(radius: SH.Radius.s)
+            .shFocusRing(radius: radius)
     }
 }
 

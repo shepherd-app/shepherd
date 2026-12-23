@@ -14,12 +14,27 @@ final class HarnessSwitchPending {
     var model: String
     /// A direct native pick, not the Project replaying its already-saved choice.
     var projectPick: ProjectModelPick?
+    /// The same harness starting again for a replaced API key: no move, so the thread says nothing of one.
+    var restart = false
     /// The move began: the old engine is stopping or stopped. Before that, it waits for the run's next boundary.
     var started = false
     /// The pi held at its boundary for the move (`parkForUpdate`), answered if the move is called off.
     var park: (fd: Int32, id: Int)?
     /// Who waits for the outcome: the pick of an idle thread, answered once the new harness serves it.
-    var waiters: [(NativeThreadResult) -> Void] = []
+    /// In the order they asked. A Project's delivery needs the outcome itself, never an early answer.
+    var waiters: [(project: Bool, reply: (NativeThreadResult) -> Void)] = []
+    /// Clients were told it was taken before it was over, as the conversation is compacted first.
+    var answered = false
+    /// The harness it leaves was stopped, and is starting only to compact.
+    var startsToCompact = false
+    /// The person picked the thread's own harness again before its engine stopped.
+    var calledOff = false
+    /// The new harness is given the whole conversation, for a new session of its own.
+    var whole = false
+
+    func wait(project: Bool, _ reply: @escaping (NativeThreadResult) -> Void) {
+        waiters.append((project, reply))
+    }
 
     init(operationID: UUID, target: AgentEngine, model: String, source: RPCThreadState?) {
         self.operationID = operationID
@@ -38,7 +53,13 @@ final class HarnessSwitchPending {
 /// - A running thread is first asked to hold at its next boundary: after the tool call in flight, before its next model
 ///   request (pi's status extension parks there, as for an update; Kestrel holds on `hold_at_boundary`). A run that
 ///   ends first moves as an idle one. The move then saves an active checkpoint, so the other harness continues the
-///   same turn without a new message (restart recovery: `get_restart_recovery`, `resume_session`).
+///   same turn without a new message (restart recovery: `get_restart_recovery`, `resume_session`). A harness that can't
+///   continue a turn (`AgentHarness.continuesInterruptedTurns` is false) takes the thread only once the run has
+///   ended, as does any move from an engine that holds at no boundary (every harness but Pi and Kestrel). A working goal,
+///   which would keep the run going, lets it end and goes on after the move.
+/// - A harness that takes the conversation as text (`AgentHarness.takesHistoryAsText`) has to fit it in its model. One too
+///   long is compacted by the harness it is on before the move. Nothing is ever cut: if it can't be compacted, the thread
+///   stays where it is and says why.
 /// - If the other harness can't start, the thread goes back to the one it was on, the turn and queue continuing there,
 ///   and says why in the thread.
 ///
@@ -66,7 +87,9 @@ extension SessionServer {
                     || (expected == live?.piSessionID && generation == live?.generation) else {
                 reply(Self.staleHandOff); return nil
             }
-            pending.waiters.append { [weak self, original = pending.operationID] result in
+            pending.calledOff = false
+            if pending.answered, !projectReplay { answer(operationID, .accepted(operationID: operationID), reply); return nil }
+            pending.wait(project: projectReplay) { [weak self, original = pending.operationID] result in
                 let own: NativeThreadResult = if case .accepted = result { .accepted(operationID: operationID) } else { result }
                 if operationID == original { reply(own) }
                 else { self?.answer(operationID, own, reply) }
@@ -77,7 +100,16 @@ extension SessionServer {
             && harnesses[target]?.relaunches(from: live?.model ?? agent.model, to: model) == true
         if target == current, !relaunch {
             // A pick on the harness the thread is on calls off a move that has not begun.
-            if let pending = harnessSwitches[agent.id], !pending.started { cancelHarnessSwitch(agent.id) }
+            if let pending = harnessSwitches[agent.id] {
+                if !pending.started { cancelHarnessSwitch(agent.id) }
+                else if !projectReplay, pending.target != target {
+                    // Nor one still compacting. Past that the engine this pick is for has stopped.
+                    guard live != nil, !handingOff.contains(agent.id) else {
+                        reply(.failure(code: "busy", message: "The thread is moving to \(harnessName(pending.target)). Try again when it has.")); return nil
+                    }
+                    pending.calledOff = true
+                }
+            }
             return model == picked ? request : .setModel(expectedSessionID: expected, generation: generation, operationID: operationID, model: model)
         }
         if let done = harnessSwitchResults.first(where: { $0.id == operationID }) { reply(done.result); return nil }
@@ -95,21 +127,27 @@ extension SessionServer {
         guard model.contains("/") else { return { refuse("Model must be provider/id."); return nil }() }
         if let harness = harnesses[target] {
             do { try harness.check(model: model) } catch { return { refuse(String(describing: error)); return nil }() }
-            guard harness.runs(Self.config(of: agent)) else {
+            guard harness.runs(Self.config(of: agent)), harness.keepsGoals || live?.goal?.isActive != true else {
                 return { refuse("\(name) can't run this kind of thread yet."); return nil }()
             }
         }
         if let pending = harnessSwitches[agent.id] {
             if pending.operationID == operationID {
-                if pending.started || live?.running != true { pending.waiters.append(reply) } else { reply(.accepted(operationID: operationID)) }
+                // A move that still waits (for a boundary, or a helper) was accepted: waiting on it could outlast the client.
+                if pending.started, !pending.answered { pending.wait(project: projectReplay, reply) } else { reply(.accepted(operationID: operationID)) }
                 return nil
             }
             guard !pending.started else {
                 return { reply(.failure(code: "busy", message: "The thread is moving to \(harnessName(pending.target)). Try again when it has.")); return nil }()
             }
-            // The newer pick wins; the run still moves at its next boundary.
+            // The newer pick wins; the run still moves at its next boundary, unless the pick before it had to wait for the end.
+            if !canContinueTurn(pending.target), canContinueTurn(target), let live,
+               live.running || helpersHoldMove(agent.id, live) {
+                askForBoundaryHold(agent.id, thread: live, engine: current)
+            }
             pending.target = target
             pending.model = model
+            if !canContinueTurn(target), let live { letGoalMove(pending, live) }
             pending.projectPick = projectReplay ? nil : projectModelPick(agent.id, model: target.qualified(model))
             answer(operationID, .accepted(operationID: operationID), reply)
             return nil
@@ -117,25 +155,100 @@ extension SessionServer {
         let pending = HarnessSwitchPending(operationID: operationID, target: target, model: model, source: live)
         pending.projectPick = projectReplay ? nil : projectModelPick(agent.id, model: target.qualified(model))
         harnessSwitches[agent.id] = pending
-        guard let live, live.running else {
-            pending.waiters.append(reply)
+        // An idle thread's helpers would end with its engine: the move waits for them, as a running thread's does.
+        let waitsForHelpers = live.map { !$0.running && helpersHoldMove(agent.id, $0) } ?? false
+        guard let live, live.running || waitsForHelpers else {
+            pending.wait(project: projectReplay, reply)
             beginHarnessSwitch(agent.id, midTurn: false)
             return nil
         }
-        // Mid-turn: the pick is taken now, and the run moves at its next boundary. The queue waits for the new harness.
+        // Mid-turn, or behind a helper: the pick is taken now, and the run moves at its next boundary (for a thread at
+        // rest, in the turn a helper's result starts). The queue waits for the new harness.
         live.heldForHandOff = true
         answer(operationID, .accepted(operationID: operationID), reply)
-        ShepherdLog.info("agent \(agent.id) moves to \(name) at its next boundary")
-        if current == .pi {
-            // With no status connection there is no boundary to hold at: the move waits for the run to end.
-            if !askPiToHoldAtBoundary(agent.id) { ShepherdLog.info("agent \(agent.id)'s pi holds at no boundary: it moves when its run ends") }
+        if canContinueTurn(target) {
+            ShepherdLog.info("agent \(agent.id) moves to \(name) at its next boundary")
+            askForBoundaryHold(agent.id, thread: live, engine: current)
         } else {
-            live.session.request(.holdAtBoundary(enabled: true)) { result in
+            ShepherdLog.info("agent \(agent.id) moves to \(name) when its run ends")
+            letGoalMove(pending, live)
+        }
+        if waitsForHelpers { recheckHeldMove(agent.id) }
+        return nil
+    }
+
+    /// Whether the thread has to stay on its engine, which its helpers end with (`HostChildren` is the session's, pi's runs
+    /// are its process's): one is at work, or its result has not reached the thread. A run takes results only as it settles,
+    /// so one that came in during the run is still lost at a boundary. The host's runtime is asked too: its rows aren't
+    /// published with Subagent display off.
+    private func helpersHoldMove(_ agentID: AgentID, _ thread: RPCThreadState) -> Bool {
+        if thread.childResultPending || thread.subagents.contains(where: { !$0.isTerminal && $0.paused != true }) { return true }
+        guard let runtime = HostChildren.runtime(for: agentID.rawValue) else { return false }
+        return runtime.hasHelperAtWork || runtime.hasPendingResult
+    }
+
+    /// Server queue: a Stop, a failed run or a queued message keeps a helper's result from waking an idle thread, until its
+    /// next turn; and that turn waits for the move, or would run on the harness the person is leaving. So with no helper at
+    /// work, such a result goes into the conversation as context and moves with it. One that can wake the thread still does.
+    private func deliverHeldResults(_ agentID: AgentID, _ thread: RPCThreadState) {
+        guard !thread.piBusy else { return }
+        if let runtime = HostChildren.runtime(for: agentID.rawValue), !runtime.hasHelperAtWork, runtime.hasPendingResult {
+            runtime.deliverForMove()
+        }
+        if thread.childResultPending, !thread.subagents.contains(where: { !$0.isTerminal && $0.paused != true }) {
+            askPiForHeldResults(agentID, inputWaiting: thread.parentInputWaiting == true)
+        }
+    }
+
+    /// Server queue: asks again, a second from now, about a move an idle thread's helpers hold. Never at once: a finished
+    /// helper's row goes out before its result reaches the thread. A running thread's move is its boundaries' to make.
+    func recheckHeldMove(_ agentID: AgentID) {
+        guard let pending = harnessSwitches[agentID], !pending.started else { return }
+        if let thread = rpcThread(forAgent: agentID) { deliverHeldResults(agentID, thread) }
+        let operationID = pending.operationID, check = UUID()
+        heldMoveChecks[agentID] = check
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.heldMoveChecks[agentID] == check else { return }
+            self.heldMoveChecks[agentID] = nil
+            guard let pending = self.harnessSwitches[agentID], pending.operationID == operationID, !pending.started,
+                  let thread = self.rpcThread(forAgent: agentID), !thread.running else { return }
+            // An engine just taken over from the build before has yet to say how it runs, which the move takes along.
+            let starting = !thread.isServable && thread.bootstrapFailure == nil
+            if starting || thread.piBusy || self.helpersHoldMove(agentID, thread) { self.recheckHeldMove(agentID) }
+            else if self.goalHoldsMove(pending, thread) { return }
+            else { self.beginHarnessSwitch(agentID, midTurn: false) }
+        }
+    }
+
+    /// A working goal stays where goals work: the move waits for a run that ends with the goal done or at rest.
+    private func goalHoldsMove(_ pending: HarnessSwitchPending, _ thread: RPCThreadState) -> Bool {
+        harnesses[pending.target]?.keepsGoals == false && thread.goal?.isActive == true
+    }
+
+    /// Server queue: the move waits for the run to end, so a goal that moves along must not keep it going.
+    private func letGoalMove(_ pending: HarnessSwitchPending, _ thread: RPCThreadState) {
+        if pending.target == .pi || harnesses[pending.target]?.keepsGoals == true { thread.yieldGoalToMove() }
+        else { thread.endGoalYieldToMove() }
+    }
+
+    private func canContinueTurn(_ target: AgentEngine) -> Bool { harnesses[target]?.continuesInterruptedTurns ?? true }
+
+    /// Server queue: asks the run on `engine` to hold at its next boundary.
+    private func askForBoundaryHold(_ agentID: AgentID, thread: RPCThreadState, engine: AgentEngine) {
+        func waitForEnd() {
+            ShepherdLog.info("agent \(agentID)'s \(harnessName(engine)) holds at no boundary: it moves when its run ends")
+            guard let pending = harnessSwitches[agentID], !pending.started, rpcThread(forAgent: agentID) === thread else { return }
+            letGoalMove(pending, thread)
+        }
+        if engine == .pi {
+            // With no status connection there is no boundary to hold at.
+            if !askPiToHoldAtBoundary(agentID) { waitForEnd() }
+        } else {
+            thread.session.request(.holdAtBoundary(enabled: true)) { result in
                 if case .success(let response) = result, response.success { return }
-                ShepherdLog.info("agent \(agent.id)'s harness holds at no boundary: it moves when its run ends")
+                waitForEnd()
             }
         }
-        return nil
     }
 
     /// The person's name for a harness.
@@ -168,18 +281,19 @@ extension SessionServer {
                 thread.session.request(.holdAtBoundary(enabled: false)) { _ in }
             }
             thread.heldForHandOff = false
+            thread.endGoalYieldToMove()
             thread.drainIfReady()
         }
-        for waiter in pending.waiters { waiter(.failure(code: "cancelled", message: "The thread stays where it is.")) }
+        for waiter in pending.waiters { waiter.reply(.failure(code: "cancelled", message: "The thread stays where it is.")) }
     }
 
     /// Server queue: pi reached a boundary its status extension offers (`parkForUpdate`). True when a move holds it there.
     func holdForHarnessSwitch(_ agentID: AgentID, piSessionID: String, park: (fd: Int32, id: Int)) -> Bool {
-        guard let pending = harnessSwitches[agentID], !pending.started,
+        guard let pending = harnessSwitches[agentID], !pending.started, canContinueTurn(pending.target),
               let thread = rpcThread(forAgent: agentID), thread.piSessionID == piSessionID,
               projectAllowsHandOff(agentID),
-              // Helpers end with their parent's pi: the move waits for a boundary without them.
-              !thread.subagents.contains(where: { !$0.isTerminal && $0.paused != true }) else { return false }
+              // The move waits for a boundary with no helper at work and no result due, or for the run to end.
+              !helpersHoldMove(agentID, thread) else { return false }
         pending.park = park
         beginHarnessSwitch(agentID, midTurn: true)
         return true
@@ -187,14 +301,14 @@ extension SessionServer {
 
     /// Server queue: a harness holds the run at the boundary the move asked for (`RPCEvent.boundaryHeld`).
     func harnessBoundaryHeld(agentID: AgentID, thread: RPCThreadState) {
-        guard let pending = harnessSwitches[agentID], !pending.started, rpcThread(forAgent: agentID) === thread else {
-            // Nothing moves any more: let the run go on.
+        guard let pending = harnessSwitches[agentID], !pending.started, canContinueTurn(pending.target),
+              rpcThread(forAgent: agentID) === thread else {
+            // Nothing moves here: let the run go on.
             thread.session.request(.holdAtBoundary(enabled: false)) { _ in }
             return
         }
-        if !projectAllowsHandOff(agentID) || thread.subagents.contains(where: { !$0.isTerminal && $0.paused != true }) {
-            // Helpers end with their parent's engine (`HostChildren` is the session's): the run goes on, and the move waits
-            // for a boundary without them, or for the run to end.
+        if !projectAllowsHandOff(agentID) || helpersHoldMove(agentID, thread) {
+            // The run goes on, and the move waits for a boundary with no helper at work and no result due, or for the run to end.
             thread.session.request(.holdAtBoundary(enabled: false)) { _ in }
             thread.session.request(.holdAtBoundary(enabled: true)) { _ in }
             return
@@ -202,24 +316,92 @@ extension SessionServer {
         beginHarnessSwitch(agentID, midTurn: true)
     }
 
-    /// Server queue: the run ended before a boundary held it: the thread moves as an idle one.
-    func harnessTurnSettled(agentID: AgentID, thread: RPCThreadState) {
-        guard let pending = harnessSwitches[agentID], !pending.started, rpcThread(forAgent: agentID) === thread,
-              !thread.subagents.contains(where: { !$0.isTerminal && $0.paused != true }) else { return }
+    /// A Kestrel engine reads its API keys once, as it starts. After `provider`'s key was saved or removed, each thread on
+    /// that provider starts its engine again: at once when idle, else when its run, question or helpers are over.
+    /// `provider` is Kestrel's id (`KestrelLaunch.kestrelProvider`).
+    @MainActor
+    public func kestrelKeyChanged(provider: String) {
+        let affected = state.agents.filter { agent in
+            guard agent.engine == .kestrel, let model = agent.model, let slash = model.firstIndex(of: "/") else { return false }
+            return KestrelLaunch.kestrelProvider(String(model[..<slash])) == provider
+        }.map(\.id)
+        replacedKeyAgents.formUnion(affected)
+        queue.async { [self] in
+            for agentID in affected {
+                guard let sessionID = boundSession(of: agentID), rpcSession(sessionID)?.0.isAlive == true else { continue }
+                staleKeyEngines[agentID] = sessionID
+                restartForReplacedKey(agentID)
+            }
+        }
+    }
+
+    /// Main actor: the thread's engine still holds a key that was since replaced, so a refusal it reports says nothing about
+    /// the saved one.
+    @MainActor
+    public func holdsReplacedKey(_ agentID: AgentID) -> Bool { replacedKeyAgents.contains(agentID) }
+
+    private func boundSession(of agentID: AgentID) -> SessionID? {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID else { return nil }
+        return store.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: paneID)?.sessionID
+    }
+
+    /// Server queue: restarts a thread marked by `kestrelKeyChanged` once that loses nothing, through the same stop and
+    /// start as a move to another harness.
+    private func restartForReplacedKey(_ agentID: AgentID) {
+        guard let stale = staleKeyEngines[agentID] else { return }
+        guard boundSession(of: agentID) == stale, let (session, thread) = rpcSession(stale), session.isAlive,
+              let agent = store.state.agents.first(where: { $0.id == agentID }), agent.engine == .kestrel,
+              let model = agent.model else {
+            staleKeyEngines[agentID] = nil // its engine is gone: the next one reads the key afresh
+            return
+        }
+        guard !drainingForUpdate, harnesses[.kestrel] != nil, harnessSwitches[agentID] == nil,
+              projectAllowsHandOff(agentID), thread.canRestartEngine,
+              HostChildren.runtime(for: agentID.rawValue)?.canEndWithParent != false else {
+            retryReplacedKeyRestartsLater()
+            return
+        }
+        staleKeyEngines[agentID] = nil
+        let pending = HarnessSwitchPending(operationID: UUID(), target: .kestrel, model: model, source: thread)
+        pending.restart = true
+        harnessSwitches[agentID] = pending
+        thread.heldForHandOff = true // before the queue goes on: it belongs to the new engine
         beginHarnessSwitch(agentID, midTurn: false)
     }
 
-    /// Server queue: the thread's helpers finished: a move that waited for them goes now if the run is over.
+    /// Server queue: much of what holds a restart back ends with no run settling and no row changing (a goal paused or
+    /// cleared, a report-only helper's result delivered, subagent display off), so a waiting one is asked again.
+    private func retryReplacedKeyRestartsLater() {
+        guard !retryingReplacedKeyRestarts else { return }
+        retryingReplacedKeyRestarts = true
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.retryingReplacedKeyRestarts = false
+            for agentID in Array(self.staleKeyEngines.keys) { self.restartForReplacedKey(agentID) }
+        }
+    }
+
+    /// Server queue: the run ended before a boundary held it: the thread moves as an idle one.
+    func harnessTurnSettled(agentID: AgentID, thread: RPCThreadState) {
+        if rpcThread(forAgent: agentID) === thread { restartForReplacedKey(agentID) }
+        guard let pending = harnessSwitches[agentID], !pending.started, rpcThread(forAgent: agentID) === thread,
+              !goalHoldsMove(pending, thread) else { return }
+        if helpersHoldMove(agentID, thread) { recheckHeldMove(agentID) }
+        else { beginHarnessSwitch(agentID, midTurn: false) }
+    }
+
+    /// Server queue: the thread's helpers finished: a move that waited for them goes once their results are in and the
+    /// run is over.
     func harnessChildrenSettled(_ agentID: AgentID) {
-        guard let pending = harnessSwitches[agentID], !pending.started, let thread = rpcThread(forAgent: agentID),
-              !thread.running else { return }
-        beginHarnessSwitch(agentID, midTurn: false)
+        restartForReplacedKey(agentID)
+        recheckHeldMove(agentID)
     }
 
     private func beginHarnessSwitch(_ agentID: AgentID, midTurn: Bool) {
         guard let pending = harnessSwitches[agentID], !pending.started, projectAllowsHandOff(agentID) else { return }
         pending.started = true
-        Task { @MainActor in await self.performHarnessSwitch(agentID, midTurn: midTurn) }
+        let operationID = pending.operationID
+        Task { @MainActor in await self.performHarnessSwitch(agentID, operationID: operationID, midTurn: midTurn) }
     }
 
     /// What a move starts from, read on the server queue as the old engine stops.
@@ -232,8 +414,14 @@ extension SessionServer {
         var target: AgentEngine
         var model: String
         var previousModel: String?
+        /// The level the thread runs at as it moves: a pi thread's lives only in pi's session until now.
+        var thinking: ThinkingLevel?
         var projectPick: ProjectModelPick?
+        var restart = false
+        var whole = false
         var checkpoint: AgentRecoveryStore.Checkpoint?
+        /// The goal that was working as the engine stopped, to be resumed on the next one.
+        var goal: NativeGoal?
         var at: Double
     }
 
@@ -243,28 +431,45 @@ extension SessionServer {
     }
 
     @MainActor
-    private func performHarnessSwitch(_ agentID: AgentID, midTurn: Bool) async {
-        switchingHarness.insert(agentID)
-        defer { switchingHarness.remove(agentID) }
-        guard let plan = await enqueueValue({ self.stopEngineForHandOff(agentID, midTurn: midTurn) }) else {
-            await enqueueValue { self.finishHarnessSwitch(agentID, .failure(code: "unavailable", message: "The thread is gone.")) }
+    private func performHarnessSwitch(_ agentID: AgentID, operationID: UUID, midTurn: Bool) async {
+        switchingHarness[agentID] = operationID
+        defer { if switchingHarness[agentID] == operationID { switchingHarness[agentID] = nil } }
+        if let problem = await compactForHandOff(agentID) {
+            await enqueueValue { self.stayOnHarness(agentID, operationID: operationID, problem: problem) }
+            return
+        }
+        guard let plan = await enqueueValue({ () -> HandOffPlan? in
+            if self.harnessSwitches[agentID]?.calledOff == true {
+                self.stayOnHarness(agentID, operationID: operationID, problem: nil)
+                return nil
+            }
+            return self.stopEngineForHandOff(agentID, midTurn: midTurn)
+        }) else {
+            await enqueueValue {
+                // A restart that was put off is over already, and the person may have picked another harness since.
+                guard self.harnessSwitches[agentID]?.operationID == operationID else { return }
+                self.finishHarnessSwitch(agentID, .failure(code: "unavailable", message: "The thread is gone."))
+            }
             return
         }
         if let sessionID = plan.sessionID { await waitForExit(sessionID) }
         let name = await enqueueValue { self.harnessName(plan.target) }
         do {
-            let seed = try await carryConversation(plan)
+            let level = await handOffThinking(plan)
+            let seed = try await carryConversation(plan, thinking: level)
             try await enqueue {
                 guard let index = self.store.state.agents.firstIndex(where: { $0.id == agentID }) else { throw HarnessHistory.Failure(description: "The thread is gone.") }
                 try self.mutateState {
                     $0.agents[index].engine = plan.target == .pi ? nil : plan.target
                     $0.agents[index].model = plan.model
+                    $0.agents[index].thinkingLevel = level
                 }
             }
             if let seed { pendingSeeds[agentID] = seed }
             let outcome = await startForHandOff(plan.agent.id, model: plan.model)
             pendingSeeds[agentID] = nil
             if case .failed(let reason) = outcome { throw HarnessHistory.Failure(description: reason) }
+            if let goal = plan.goal { await resumeCarriedGoal(agentID, goal) }
             // Once served, a continued turn may already have made tool calls. Never replay the original
             // checkpoint just because saving the Project preference failed.
             let saveFailure: String?
@@ -272,14 +477,17 @@ extension SessionServer {
                 if let pick = plan.projectPick { try await saveProjectModelPick(pick) }
                 saveFailure = nil
             } catch { saveFailure = "The thread moved to \(name), but its Project model couldn't be saved: \(error)" }
-            let mark = ThreadOriginStore.HarnessSwitch(at: plan.at, harness: name, model: plan.model)
+            let mark = ThreadOriginStore.HarnessSwitch(at: plan.at, harness: name, model: plan.model,
+                                                       modelName: harnessOffer.name(of: plan.target.qualified(plan.model)))
             await enqueueValue {
-                if let thread = self.rpcThread(forAgent: agentID) {
+                if plan.restart {
+                } else if let thread = self.rpcThread(forAgent: agentID) {
                     thread.recordHarnessSwitch(mark)
                 } else {
                     self.originStore.update(sessionID: plan.agent.effectivePiSessionID, change: .harnessSwitch(mark), generation: 0) { _ in }
                 }
-                ShepherdLog.info("agent \(agentID) moved to \(name) (\(plan.model))\(midTurn ? " mid-turn" : "")")
+                ShepherdLog.info(plan.restart ? "agent \(agentID) restarted its \(name) engine for a replaced key"
+                                 : "agent \(agentID) moved to \(name) (\(plan.model))\(midTurn ? " mid-turn" : "")")
                 if let saveFailure {
                     self.rpcThread(forAgent: agentID)?.recordHostNotice(saveFailure)
                     self.finishHarnessSwitch(agentID, .failure(code: "project_model", message: saveFailure))
@@ -290,24 +498,149 @@ extension SessionServer {
         } catch {
             let reason = String(describing: error)
             ShepherdLog.warning("agent \(agentID) could not move to \(name): \(reason)")
-            await restoreAfterFailedSwitch(plan, reason: "Couldn't switch this thread to \(name): \(reason)")
+            await restoreAfterFailedSwitch(plan, reason: plan.restart ? "Couldn't restart this thread after the key changed: \(reason)"
+                                           : "Couldn't switch this thread to \(name): \(reason)")
         }
     }
 
+    /// Server queue: ends a move before its engine stopped, called off or for `problem`: the thread goes on where it is.
+    private func stayOnHarness(_ agentID: AgentID, operationID: UUID, problem: String?) {
+        guard let pending = harnessSwitches[agentID], pending.operationID == operationID else { return }
+        let reason = pending.calledOff ? nil : problem.map { "Couldn't switch this thread to \(harnessName(pending.target)): \($0)" }
+        ShepherdLog.info("agent \(agentID) stays on its harness: \(problem ?? "called off")")
+        finishHarnessSwitch(agentID, reason.map { .failure(code: "too_long", message: $0) }
+            ?? .failure(code: "cancelled", message: "The thread stays where it is."))
+        releaseHandOffPark(pending.park)
+        guard let thread = rpcThread(forAgent: agentID) else { return }
+        if store.state.agents.first(where: { $0.id == agentID })?.runsOnPi == false {
+            thread.session.request(.holdAtBoundary(enabled: false)) { _ in }
+        }
+        thread.heldForHandOff = false
+        thread.endGoalYieldToMove()
+        if let reason { thread.recordHostNotice(reason) }
+        thread.drainIfReady()
+    }
+
+    /// Compacts a conversation too long for the harness it moves to, on the one it is on. Nil when it fits, by then or
+    /// already, else why the thread can't move.
+    @MainActor
+    private func compactForHandOff(_ agentID: AgentID) async -> String? {
+        struct Move {
+            var from: AgentEngine, target: any AgentHarness, model: String, agent: Agent, cwd: String, runs: Bool
+        }
+        guard let move = await enqueueValue({ () -> Move? in
+            guard let pending = self.harnessSwitches[agentID], !pending.restart, let target = self.harnesses[pending.target], target.takesHistoryAsText,
+                  let agent = self.store.state.agents.first(where: { $0.id == agentID }), agent.engine ?? .pi != pending.target,
+                  let leaf = agent.paneID.flatMap({ pane in self.store.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: pane) })
+            else { return nil }
+            let thread = self.rpcThread(forAgent: agentID).flatMap { $0.session.isAlive ? $0 : nil }
+            // What is sent from here on runs on the new harness.
+            thread?.heldForHandOff = true
+            thread?.handOffBegan = true
+            return Move(from: agent.engine ?? .pi, target: target, model: pending.model, agent: agent, cwd: AgentLaunch.resolvedCwd(leaf.cwd), runs: thread != nil)
+        }) else { return nil }
+        let sessionID = move.agent.effectivePiSessionID, root = pi.sessionsRoot, offer = harnessOffer, limits = handoverLimit
+        let source = move.from == .pi ? nil : harnesses[move.from]
+        /// Whether it fits as it stands, and whether only all of it anew does.
+        func fits() async -> (fits: Bool, whole: Bool) {
+            await Task.detached(priority: .userInitiated) {
+                let seed = source != nil ? source?.transcript(sessionID: sessionID, cwd: move.cwd).flatMap(HarnessHistory.seed(transcript:))
+                    : PiSessionFile.file(sessionID: sessionID, cwd: move.cwd, sessionsRoot: root)
+                        .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.seed(piSession:))
+                guard let seed else { return (true, false) }
+                let held = move.target.transcript(sessionID: sessionID, cwd: move.cwd).flatMap { try? Data(contentsOf: $0) }
+                let sizes = HarnessHistory.handoverSizes(seed: seed, held: held)
+                let waiting = move.target.pendingHandover(sessionID: sessionID)
+                // Smaller than any window: no need to ask what this one is.
+                if !waiting.refused, !waiting.startsOver, sizes.new + waiting.bytes <= limits(nil) / 4 { return (true, false) }
+                let listed = offer.models(of: move.target).contexts?[move.model].flatMap(KestrelLaunch.window)
+                // A model that refused its last turn has less room than its window says.
+                let limit = limits(move.model.hasSuffix("[1m]") ? 1_000_000 : listed) / (waiting.refused ? 2 : 1)
+                if !waiting.refused, !waiting.startsOver, sizes.new + waiting.bytes <= limit { return (true, false) }
+                return (sizes.whole <= limit, true)
+            }.value
+        }
+        func settle(_ found: (fits: Bool, whole: Bool)) async -> Bool {
+            await enqueueValue { self.harnessSwitches[agentID]?.whole = found.whole }
+            return found.fits
+        }
+        // Compacting takes a model call, longer than a client waits. The thread shows it, and says if the move fails.
+        func answerClients() async {
+            await enqueueValue {
+                guard let pending = self.harnessSwitches[agentID] else { return }
+                let waiters = pending.waiters.filter { !$0.project }
+                pending.waiters.removeAll { !$0.project }
+                pending.answered = true
+                for waiter in waiters { waiter.reply(.accepted(operationID: pending.operationID)) }
+            }
+        }
+        // One already under way may be all it needs.
+        let deadline = ContinuousClock.now + .seconds(600)
+        while await enqueueValue({ self.rpcThread(forAgent: agentID).map { $0.session.isAlive && $0.compactingRun != nil } ?? false }),
+              ContinuousClock.now < deadline {
+            await answerClients()
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        if await settle(fits()) { return nil }
+        let name = move.target.name, from = harnessName(move.from)
+        guard move.from == .pi || move.from == .kestrel else {
+            return "the conversation is too long for \(name), and \(from) can't compact it for another harness. Switch to Pi or Kestrel first, then to \(name)."
+        }
+        await answerClients()
+        if !move.runs {
+            // Starting it here would run what it was stopped with, on the harness the person is leaving.
+            if let saved = await enqueueValue({ self.handOffCheckpoint(for: agentID) }), saved.active || (!saved.paused && !saved.items.isEmpty) {
+                return "the conversation is too long for \(name), and this thread has unfinished work. Let it finish, then switch again."
+            }
+            await enqueueValue { self.harnessSwitches[agentID]?.startsToCompact = true }
+            let started = await startForHandOff(agentID, model: move.from == .pi ? nil : move.agent.model)
+            await enqueueValue { self.harnessSwitches[agentID]?.startsToCompact = false }
+            guard case .served = started else {
+                return "the conversation is too long for \(name), and \(from) couldn't start to compact it."
+            }
+        }
+        ShepherdLog.info("agent \(agentID) compacts on \(from) before it moves to \(name)")
+        let problem = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+            queue.async {
+                guard let thread = self.rpcThread(forAgent: agentID), thread.session.isAlive else { return done.resume(returning: "\(from) stopped.") }
+                thread.heldForHandOff = true
+                thread.handOffBegan = true
+                thread.compact(instructions: nil, operationID: UUID(), finished: { done.resume(returning: $0) }) { result in
+                    if case .failure(_, let message) = result { done.resume(returning: message) }
+                }
+            }
+        }
+        if let problem { return "the conversation is too long for \(name), and compacting it failed. \(problem)" }
+        return await settle(fits()) ? nil : "the conversation is still too long for \(name) after compacting it."
+    }
+
     /// Server queue: saves what the move takes along (the turn, if it was running, and the queue) and stops the old engine,
-    /// as a stop Shepherd asked for. Nil when the thread is gone.
+    /// as a stop Shepherd asked for. Nil when the thread is gone, or when a restart for a replaced key has to wait again.
     private func stopEngineForHandOff(_ agentID: AgentID, midTurn: Bool) -> HandOffPlan? {
         guard let pending = harnessSwitches[agentID], let agent = store.state.agents.first(where: { $0.id == agentID }),
               let tab = store.state.tabs.first(where: { $0.id == agent.tabID }), let paneID = agent.paneID,
               let leaf = tab.layout.leaf(withID: paneID) else { return nil }
+        if pending.restart, let sessionID = leaf.sessionID, let (session, thread) = rpcSession(sessionID), session.isAlive,
+           !thread.canRestartEngine || HostChildren.runtime(for: agentID.rawValue)?.canEndWithParent == false {
+            // A message came in since the restart began: this engine runs it, and restarts after it.
+            thread.heldForHandOff = false
+            staleKeyEngines[agentID] = sessionID
+            finishHarnessSwitch(agentID, .accepted(operationID: pending.operationID))
+            thread.drainIfReady()
+            retryReplacedKeyRestartsLater()
+            return nil
+        }
         handingOff.insert(agentID)
         var plan = HandOffPlan(agent: agent, cwd: AgentLaunch.resolvedCwd(leaf.cwd), sessionID: leaf.sessionID, wasRunning: false,
                                from: agent.engine ?? .pi, target: pending.target, model: pending.model,
-                               previousModel: agent.model, projectPick: pending.projectPick, checkpoint: handOffCheckpoint(for: agentID),
+                               previousModel: agent.model, thinking: agent.thinkingLevel, projectPick: pending.projectPick, restart: pending.restart, whole: pending.whole,
+                               checkpoint: handOffCheckpoint(for: agentID),
                                at: Self.nowMilliseconds())
         if let sessionID = leaf.sessionID, let (session, thread) = rpcSession(sessionID), session.isAlive {
             plan.wasRunning = true
+            plan.goal = thread.goal?.isActive == true ? thread.goal : nil
             plan.previousModel = thread.model ?? agent.model
+            plan.thinking = thread.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? agent.thinkingLevel
             var checkpoint = thread.recoveryCheckpoint(sessionID: agent.effectivePiSessionID)
             checkpoint?.attempts = 0
             if !midTurn { checkpoint?.active = false }
@@ -332,10 +665,42 @@ extension SessionServer {
         }
     }
 
-    /// Gives the target harness the conversation the thread had: pi's session as a seed for another harness, another's
-    /// transcript appended to pi's session, or one harness's transcript as another's seed. Returns the seed to start with.
+    /// Carries on a goal the move's stop paused, once the engine now serving the thread shows it.
     @MainActor
-    private func carryConversation(_ plan: HandOffPlan) async throws -> URL? {
+    private func resumeCarriedGoal(_ agentID: AgentID, _ goal: NativeGoal) async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            let done = await enqueueValue { () -> Bool in
+                guard let thread = self.rpcThread(forAgent: agentID), thread.session.isAlive else { return true }
+                return thread.resumeCarriedGoal(id: goal.id, deadline: goal.deadline)
+            }
+            if done { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        ShepherdLog.warning("agent \(agentID)'s goal stays paused after its move")
+    }
+
+    /// The thread's level on its new model. The listing can ask a provider, so it is read off the main actor.
+    @MainActor
+    private func handOffThinking(_ plan: HandOffPlan) async -> ThinkingLevel? {
+        guard let level = plan.thinking else { return nil }
+        let catalog = modelCatalog, offer = harnessOffer, model = plan.model
+        let harness = plan.target == .pi ? nil : harnesses[plan.target]
+        return await Task.detached {
+            SessionServer.handOffLevel(level, model: model, listing: harness.map { offer.models(of: $0) } ?? catalog())
+        }.value
+    }
+
+    /// `level` as it is, unless `listing` names the levels `model` takes and it isn't one of them.
+    static func handOffLevel(_ level: ThinkingLevel, model: String, listing: ModelListing) -> ThinkingLevel {
+        level.clamped(to: listing.thinkingLevels?[model]?.compactMap(ThinkingLevel.init(rawValue:)) ?? [])
+    }
+
+    /// Gives the target harness the conversation the thread had: pi's session as a seed for another harness, another's
+    /// transcript appended to pi's session, or one harness's transcript as another's seed; and the goal, or that there is
+    /// none, from the one store to the other. Returns the seed to start with.
+    @MainActor
+    private func carryConversation(_ plan: HandOffPlan, thinking: ThinkingLevel?) async throws -> URL? {
         guard plan.from != plan.target else { return nil }
         let sessionID = plan.agent.effectivePiSessionID, cwd = plan.cwd, root = pi.sessionsRoot
         let source = plan.from == .pi ? nil : harnesses[plan.from]?.transcript(sessionID: sessionID, cwd: cwd)
@@ -344,19 +709,40 @@ extension SessionServer {
         // Kestrel's model, taking pi's conversation, is told Kestrel's tool names (pi's are told theirs by its status
         // extension, which sees Kestrel's turns in the session).
         let note = plan.from == .pi && target == .kestrel ? HarnessHistory.kestrelNote(readOnly: plan.agent.sideChatOf != nil) : nil
+        let from = plan.from, whole = plan.whole
+        let goalFile = KestrelGoal.file(stateDirectory: kestrelStateDirectory, sessionID: sessionID)
+        // A harness without goals has none to give, and keeps none.
+        let givesGoal = from == .pi || harnesses[from]?.keepsGoals == true
+        let takesGoal = target == .pi || harnesses[target]?.keepsGoals == true
         return try await Task.detached(priority: .userInitiated) { () throws -> URL? in
+            func carryGoal() throws {
+                guard givesGoal, takesGoal else { return }
+                let stored = from != .pi ? KestrelGoal.read(goalFile)
+                    : PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+                        .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.goal(piSession:))
+                let goal = HarnessHistory.carried(stored)
+                if target == .pi {
+                    try HarnessHistory.appendGoal(goal, sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+                } else if goal != nil || FileManager.default.fileExists(atPath: goalFile.path) {
+                    try KestrelGoal.write(goal, to: goalFile)
+                }
+            }
             if target == .pi {
-                guard let source else { return nil }
-                try HarnessHistory.appendToPi(transcript: source, sessionID: sessionID, cwd: cwd, sessionsRoot: root, model: model)
+                if let source {
+                    try HarnessHistory.appendToPi(transcript: source, sessionID: sessionID, cwd: cwd, sessionsRoot: root, model: model, thinking: thinking)
+                }
+                try carryGoal()
                 return nil
             }
-            let seed: Data?
+            var seed: Data?
             if let source {
                 seed = HarnessHistory.seed(transcript: source)
             } else {
                 seed = PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
                     .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.seed(piSession:))
             }
+            if whole { seed = seed.map(HarnessHistory.whole) }
+            try carryGoal()
             return try seed.map { seed in
                 try HarnessHistory.writeSeed(note.map { HarnessHistory.withNote(seed, text: $0) } ?? seed, directory: seeds, sessionID: sessionID)
             }
@@ -427,6 +813,7 @@ extension SessionServer {
                 try? self.mutateState {
                     $0.agents[index].engine = plan.agent.engine
                     $0.agents[index].model = plan.previousModel ?? plan.agent.model
+                    $0.agents[index].thinkingLevel = plan.agent.thinkingLevel
                 }
             }
             let agent = self.store.state.agents.first { $0.id == agentID }
@@ -441,6 +828,7 @@ extension SessionServer {
             // pi's own session names its model; another harness is started on the one it ran.
             if case .served = await startForHandOff(agentID, model: plan.from == .pi ? nil : plan.previousModel) { restored = true }
         }
+        if restored, let goal = plan.goal { await resumeCarriedGoal(agentID, goal) }
         await enqueueValue {
             if restored, let thread = self.rpcThread(forAgent: agentID) { thread.recordHostNotice(reason) }
             self.finishHarnessSwitch(agentID, .failure(code: "harness_failed", message: reason))
@@ -455,7 +843,7 @@ extension SessionServer {
         harnessSwitchResults.removeAll { $0.id == pending.operationID }
         harnessSwitchResults.append((pending.operationID, answer))
         if harnessSwitchResults.count > 32 { harnessSwitchResults.removeFirst() }
-        for waiter in pending.waiters { waiter(answer) }
+        for waiter in pending.waiters { waiter.reply(answer) }
         if rpcThread(forAgent: agentID)?.session.isAlive == true { projectRuntimeReady(agentID: agentID) }
         else { projectRuntimeExited(agentID: agentID) }
     }

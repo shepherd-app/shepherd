@@ -43,14 +43,14 @@ struct ForgeListScreen: View {
                 // Down the side (DuoClosedIPList) the bar holds Back and •••: the repository, New issue and Refresh are in it.
                 ToolbarOverflowMenu {
                     ForgeRepoMenuItems(store: store)
-                    ForgeNewIssueButton(store: store, inMenu: true)
+                    ForgeNewIssueButton(store: store, window: navigator.forgeWindow, inMenu: true)
                     Button("Refresh", systemImage: "arrow.clockwise") {
                         Task { await store.loadRepos(); await store.loadLists() }
                     }
                 }
             } else if !pad, store.kind == .issue {
                 // New issue in the bar (IssueSidebarA3 · phone); the repository is in Filter.
-                ToolbarItem(placement: .topBarTrailing) { ForgeNewIssueButton(store: store) }
+                ToolbarItem(placement: .topBarTrailing) { ForgeNewIssueButton(store: store, window: navigator.forgeWindow) }
             }
         }
     }
@@ -64,9 +64,10 @@ struct ForgeListColumn: View {
     /// The repository and New issue are the screen's bar's; otherwise the column's head draws them.
     var controlsInBar = false
     let open: (ForgeItemKey) -> Void
-    /// Back, where the column stands alone under a hidden bar (an iPad window too narrow for the
-    /// item beside the list).
+    /// Back, under a hidden bar with no other way out: the column alone (an iPad window too narrow for
+    /// the item beside the list), or beside its item while the sidebar overlays or is hidden.
     var back: (() -> Void)? = nil
+    @Environment(MobileNavigator.self) private var navigator
     @State private var query = ""
     @FocusState private var searching: Bool
 
@@ -76,7 +77,7 @@ struct ForgeListColumn: View {
             store.clearSearch()
             query = ""
         })
-        @Bindable var store = store
+        @Bindable var window = navigator.forgeWindow
         ScrollView {
             LazyVStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
                 head(kind)
@@ -99,32 +100,24 @@ struct ForgeListColumn: View {
             await store.loadLists()
             await store.loadBrowse()
         }
-        .sheet(isPresented: $store.composingIssue) { ForgeNewIssueSheet(store: store, opened: open) }
+        .sheet(isPresented: $window.composingIssue) { ForgeNewIssueSheet(store: store, opened: open) }
     }
 
     /// Issues | Pull requests as the title (IssueSidebarA3 · phone), with their counts; on iPad,
-    /// with Back and New issue. Too narrow for both words, "Pull requests" reads "PRs".
+    /// with Back and New issue. Too narrow for both words, "Pull requests" reads "PRs"; still too narrow,
+    /// the iPad head drops the counts (spoken either way).
     private func head(_ kind: Binding<ForgeKind>) -> some View {
         HStack(spacing: SH.Space.m) {
-            if let back {
-                Button(action: back) {
-                    Image(systemName: "chevron.left")
-                        .font(.sh(.headline))
-                        .foregroundStyle(Color.sh.textPrimary)
-                        .frame(width: SH.Height.touch, height: SH.Height.touch)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Back")
-            }
+            if let back { ForgeBackButton(action: back) }
             ViewThatFits(in: .horizontal) {
                 tabs(kind, pullRequests: "Pull requests")
                 tabs(kind, pullRequests: "PRs")
+                tabs(kind, pullRequests: "PRs", counts: controlsInBar)
             }
             Spacer(minLength: 0)
             if !controlsInBar {
                 // Pull requests open from a thread or on GitHub; their tab keeps the room so the tabs don't shift.
-                ForgeNewIssueButton(store: store)
+                ForgeNewIssueButton(store: store, window: navigator.forgeWindow)
                     .font(.sh(.headline))
                     .frame(width: SH.Height.touch, height: SH.Height.touch)
                     .opacity(store.kind == .issue ? 1 : 0)
@@ -135,23 +128,23 @@ struct ForgeListColumn: View {
         .padding(.horizontal, SH.Space.xs)
     }
 
-    private func tabs(_ kind: Binding<ForgeKind>, pullRequests: String) -> some View {
+    private func tabs(_ kind: Binding<ForgeKind>, pullRequests: String, counts: Bool = true) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: SH.Space.xl) {
-            tab(kind, .issue, "Issues", spoken: "Issues")
-            tab(kind, .pullRequest, pullRequests, spoken: "Pull requests")
+            tab(kind, .issue, "Issues", spoken: "Issues", showsCount: counts)
+            tab(kind, .pullRequest, pullRequests, spoken: "Pull requests", showsCount: counts)
         }
         .fixedSize()
     }
 
-    private func tab(_ kind: Binding<ForgeKind>, _ value: ForgeKind, _ title: String, spoken: String) -> some View {
+    private func tab(_ kind: Binding<ForgeKind>, _ value: ForgeKind, _ title: String, spoken: String, showsCount: Bool) -> some View {
         let selected = kind.wrappedValue == value
         let count = store.list(value)?.value?.count
         return Button { kind.wrappedValue = value } label: {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.xs) {
-                Text(title).font(.shSans(MobileLayout.touchTitleFont, .bold))
+                Text(title).font(tabFont(MobileLayout.touchTitleFont, .bold))
                     .foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textTertiary)
-                if let count {
-                    Text("\(count)").font(.shSans(MobileLayout.touchBodyFont)).foregroundStyle(Color.sh.textTertiary)
+                if showsCount, let count {
+                    Text("\(count)").font(tabFont(MobileLayout.touchBodyFont)).foregroundStyle(Color.sh.textTertiary)
                 }
             }
             .frame(minHeight: SH.Height.touch)
@@ -161,17 +154,40 @@ struct ForgeListColumn: View {
         .accessibilityLabel(count.map { "\(spoken), \($0)" } ?? spoken)
         .accessibilityAddTraits(selected ? [.isSelected, .isHeader] : [])
     }
+
+    /// The iPad's head shares a 340pt column with Back and New issue, so its tabs stop growing where bar text does.
+    private func tabFont(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        controlsInBar ? .shSans(size, weight) : .shBarSans(size, weight)
+    }
+}
+
+/// Back, in a head drawn under a hidden bar.
+private struct ForgeBackButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.left")
+                .font(.sh(.headline))
+                .foregroundStyle(Color.sh.textPrimary)
+                .frame(width: SH.Height.touch, height: SH.Height.touch)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Back")
+    }
 }
 
 /// New issue, in the bar or the iPad column's head.
 struct ForgeNewIssueButton: View {
     let store: ForgeStore
+    let window: ForgeWindow
     /// In a menu it is a titled item; in the bar, its glyph.
     var inMenu = false
 
     var body: some View {
         if store.browseHost != nil {
-            let button = Button("New issue", systemImage: "square.and.pencil") { store.composingIssue = true }
+            let button = Button("New issue", systemImage: "square.and.pencil") { window.composeIssue(in: store) }
                 .tint(Color.sh.textPrimary)
                 .disabled(store.repos.isEmpty)
             if inMenu { button } else { button.labelStyle(.iconOnly) }
@@ -278,10 +294,14 @@ private struct ForgeListBody: View {
                         if section.rows.isEmpty {
                             Text("Nothing here").shText(.caption).foregroundStyle(Color.sh.textTertiary).padding(.horizontal, SH.Space.xs)
                         } else if plain {
+                            // No rule on either side of the chosen row's fill; its room stays, so no row moves.
+                            let underChosen = section.rows.firstIndex { $0.key == chosen }.flatMap { section.rows.dropFirst($0 + 1).first?.id }
                             LazyVStack(spacing: 0) {
                                 ForEach(section.rows) { row in
                                     VStack(spacing: 0) {
-                                        if row.id != section.rows.first?.id { ReviewRowRule() }
+                                        if row.id != section.rows.first?.id {
+                                            ReviewRowRule().opacity(row.key == chosen || row.id == underChosen ? 0 : 1)
+                                        }
                                         Button { open(row.key) } label: {
                                             ForgeRowView(row: row, selected: row.key == chosen, chevron: false).equatable()
                                         }
@@ -290,9 +310,9 @@ private struct ForgeListBody: View {
                                 }
                             }
                         } else {
-                            ReviewLazyCard(section.rows) { row in
+                            SHLazyListCard(section.rows) { row in
                                 Button { open(row.key) } label: {
-                                    ForgeRowView(row: row, selected: false).equatable()
+                                    ForgeRowView(row: row, selected: row.key == chosen).equatable()
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -311,10 +331,12 @@ private struct ForgeListBody: View {
     }
 
     private func header(_ section: ForgeSectionRows, symbol: String?) -> some View {
-        HStack(spacing: SH.Space.s) {
+        // On the title's baseline: the head's top padding would leave a centred chevron above it.
+        HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
             ReviewSectionHead(title: section.title, count: section.loaded && section.error == nil ? "\(section.rows.count)" : nil)
             if let symbol {
                 Image(systemName: symbol).font(.shSans(MobileLayout.touchDetailFont, .medium)).foregroundStyle(Color.sh.textTertiary)
+                    .padding(.trailing, MobileLayout.gutter)
                     .accessibilityHidden(true)
             }
         }
@@ -372,30 +394,53 @@ private struct ForgeNothingWaiting: View {
 }
 
 /// iPad: the list beside the chosen item; with a pull request's file open, the pull request beside
-/// its diff (iPadPRChanges). Too narrow for both: the list alone, its rows pushing the item.
+/// its diff (iPadPRChanges). Too narrow for both: the list alone, its rows pushing the item, or the
+/// diff alone.
 private struct ForgeSplit: View {
     let store: ForgeStore
     let verticalBars: Bool
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
-        let current = Self.current(store)
-        let file = store.padFile
+        let window = navigator.forgeWindow
+        let current = Self.current(store, window)
+        let file = window.padFile
+        // With the sidebar over the screen or hidden there is no way out, so the split draws its own Back.
+        let sidebarAway = navigator.padSidebarOverlays || navigator.padColumns == .detailOnly
+        let back: (() -> Void)? = !verticalBars && sidebarAway ? { navigator.close(.forge(.list)) } : nil
         Group {
             if let current, let file, current.ref.kind == .pullRequest {
-                HStack(spacing: 0) {
-                    ForgePullRequestContent(key: current, layout: .pad(verticalBars: verticalBars), openFile: { store.padFile = $0 })
-                        .frame(width: MobileLayout.forgeDetailBesideDiffWidth)
-                    SHHairline(.vertical)
-                    ForgeDiffPane(key: current, path: file, choose: { store.padFile = $0 }) { store.padFile = nil }
+                GeometryReader { proxy in
+                    // Half open (iPhone Duo) the two meet at the fold (DuoBookPR). Flat and too narrow to read the diff
+                    // beside the pull request, the diff takes the width and its Close brings the page back.
+                    let fold = proxy.verticalFold
+                    let width = fold?.lowerBound ?? MobileLayout.forgeDetailBesideDiffWidth
+                    let gap = fold.map { $0.upperBound - $0.lowerBound } ?? 0
+                    // Its open sheet is drawn inside the page, so the page stays until the sheet closes.
+                    let alone = fold == nil && proxy.size.width - width < PadSplitLayout.paneMinWidth && window.sheet?.key != current
+                    // Both stay mounted, so neither loses its place as the window or the fold changes.
+                    ZStack(alignment: .topLeading) {
+                        ForgePullRequestContent(key: current, layout: .pad(verticalBars: verticalBars), openFile: { window.padFile = $0 },
+                                                back: back == nil ? nil : { window.padFile = nil })
+                            .frame(width: alone ? proxy.size.width : width)
+                            .opacity(alone ? 0 : 1)
+                            .disabled(alone)
+                            .accessibilityHidden(alone)
+                        HStack(spacing: 0) {
+                            if !alone { SHHairline(.vertical) }
+                            ForgeDiffPane(key: current, path: file, choose: { window.padFile = $0 }) { window.padFile = nil }
+                        }
+                        .padding(.leading, alone ? 0 : width + gap)
+                    }
                 }
+                .onAppear { navigator.listDrawn(.forge(.list), beside: true) }
             } else {
                 PadListDetail(listWidth: MobileLayout.forgeListWidth) {
-                    ForgeListColumn(store: store, chosen: current, controlsInBar: verticalBars) { store.choose($0) }
+                    ForgeListColumn(store: store, chosen: current, controlsInBar: verticalBars, open: { window.choose($0, in: store) }, back: back)
                 } detail: {
                     if let current {
-                        ForgeItemContent(key: current, layout: .pad(verticalBars: verticalBars), openFile: { store.padFile = $0 })
-                            .onAppear { store.reveal = nil }
+                        ForgeItemContent(key: current, layout: .pad(verticalBars: verticalBars), openFile: { window.padFile = $0 })
+                            .onAppear { window.reveal = nil }
                     } else {
                         ForgePadHead(title: "Issues & PRs", subtitle: nil, verticalBars: verticalBars) { EmptyView() }
                             .frame(maxHeight: .infinity, alignment: .top)
@@ -403,11 +448,13 @@ private struct ForgeSplit: View {
                 } single: {
                     ForgeListColumn(store: store, chosen: nil, controlsInBar: verticalBars, open: { push($0) },
                                     back: verticalBars ? nil : { navigator.close(.forge(.list)) })
-                        .task(id: store.reveal) {
-                            guard let key = store.reveal else { return }
-                            store.reveal = nil
+                        .task(id: window.reveal) {
+                            guard let key = window.reveal else { return }
+                            window.reveal = nil
                             push(key)
                         }
+                } drawn: {
+                    navigator.listDrawn(.forge(.list), beside: $0)
                 }
             }
         }
@@ -422,8 +469,8 @@ private struct ForgeSplit: View {
     }
 
     /// The chosen item, else the first row of the list on show.
-    static func current(_ store: ForgeStore) -> ForgeItemKey? {
-        if let chosen = store.chosen { return chosen }
+    static func current(_ store: ForgeStore, _ window: ForgeWindow) -> ForgeItemKey? {
+        if let chosen = window.chosen { return chosen }
         let model = store.browsing ? store.results?.value : store.list(store.kind)?.value
         return model?.sections.lazy.flatMap(\.rows).first?.key
     }
@@ -459,18 +506,21 @@ enum ForgeDetailLayout: Equatable {
 }
 
 /// The iPad detail's head (iPadIPReview): "#31" over "payments · Open" at the page's 32pt inset, and the item's menu
-/// in a glass circle (no Back: the list stands beside it). Where the bars run down the side (iPhone Duo) Back and ••• are the bar's, and
-/// the head is only the title (DuoBookPR).
+/// in a glass circle. It has a Back only beside a diff while the sidebar overlays or is hidden (iPadPRChanges);
+/// else the list stands beside it. Where the bars run down the side (iPhone Duo) Back and ••• are the
+/// bar's, and the head is only the title, centred over its column (DuoBookPR).
 struct ForgePadHead<Items: View>: View {
     let title: String
     let subtitle: String?
     let verticalBars: Bool
+    var back: (() -> Void)? = nil
     @ViewBuilder let menu: () -> Items
 
     var body: some View {
         HStack(spacing: SH.Space.m) {
-            ForgeTitle(title: title, subtitle: subtitle, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if let back { ForgeBackButton(action: back) }
+            ForgeTitle(title: title, subtitle: subtitle, alignment: verticalBars ? .center : .leading)
+                .frame(maxWidth: .infinity, alignment: verticalBars ? .center : .leading)
             if !verticalBars {
                 Menu { menu() } label: {
                     Image(systemName: "ellipsis")
@@ -483,7 +533,8 @@ struct ForgePadHead<Items: View>: View {
                 .accessibilityLabel("More")
             }
         }
-        .padding(.leading, verticalBars ? SH.Space.s : MobileLayout.forgePadInset).padding(.trailing, SH.Space.s)
+        .padding(.leading, verticalBars ? SH.Space.s : back == nil ? MobileLayout.forgePadInset : SH.Space.l)
+        .padding(.trailing, verticalBars ? SH.Space.s : MobileLayout.forgePadInset)
         .frame(minHeight: SH.Height.touch + SH.Space.m)
         .background(Color.sh.bgWindow)
     }

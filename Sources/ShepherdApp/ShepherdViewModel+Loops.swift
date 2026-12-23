@@ -9,22 +9,6 @@ import ShepherdSidebar
 // (`loops.v1`), and the controls a person has over a cycle. Every control names the cycle revision
 // it acts on; a host that moved past it refuses with `stale_revision`, and the loop is read again.
 
-/// A Goal loop as the Mac last read it from its host.
-struct LoopRecord: Equatable {
-    /// Its newest cycles, oldest first.
-    var cycles: [LoopCycle] = []
-    /// Its metric's readings, oldest first.
-    var readings: [LoopReading] = []
-    /// Its journal's newest entries, newest first: a page, and the older pages read since.
-    var journal: [LoopJournalEntry] = []
-    /// Older entries are on the host than `journal` holds (Show older entries).
-    var journalHasMore = false
-    /// Why part of it couldn't be read: the host's damaged-file message, or skipped journal lines.
-    var problem: String?
-
-    var latest: LoopCycle? { cycles.last }
-}
-
 /// The loop page's tabs.
 enum LoopPageTab: String, CaseIterable, Hashable {
     case cycle, journal, runs

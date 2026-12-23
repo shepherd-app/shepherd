@@ -37,24 +37,13 @@ public enum SessionHost {
     /// `configure` runs first, on the main actor, once the server is up: the caller's settings
     /// and listeners. `supervised`: the app's child, stopped by its stdin's end of file (the app
     /// quit or crashed) as by SIGTERM, with no drain or bundle watch.
-    public static func run(_ server: SessionServer = .shared, supervised: Bool = false, respawn: @escaping @MainActor (Agent) -> AgentSpawn,
+    public static func run(_ server: SessionServer = .shared, bundle: URL = Bundle.main.bundleURL, supervised: Bool = false, respawn: @escaping @MainActor (Agent) -> AgentSpawn,
                            configure: (@MainActor (SessionServer) -> Void)? = nil,
                            threads: (@MainActor (SessionServer) -> ThreadHosting)? = nil,
                            automations: (@MainActor (SessionServer) -> AutomationHosting)? = nil,
                            pullRequests: (@MainActor (SessionServer) -> PullRequestLinkHosting)? = nil,
                            banners: (@MainActor (SessionServer) -> ThreadBanners.Sink)? = nil,
                            ready: () -> Void = {}) -> Never {
-        run(server, bundle: Bundle.main.bundleURL, supervised: supervised, respawn: respawn, configure: configure,
-            threads: threads, automations: automations, pullRequests: pullRequests, banners: banners, ready: ready)
-    }
-
-    static func run(_ server: SessionServer, bundle: URL, supervised: Bool = false, respawn: @escaping @MainActor (Agent) -> AgentSpawn,
-                    configure: (@MainActor (SessionServer) -> Void)? = nil,
-                    threads: (@MainActor (SessionServer) -> ThreadHosting)? = nil,
-                    automations: (@MainActor (SessionServer) -> AutomationHosting)? = nil,
-                    pullRequests: (@MainActor (SessionServer) -> PullRequestLinkHosting)? = nil,
-                    banners: (@MainActor (SessionServer) -> ThreadBanners.Sink)? = nil,
-                    ready: () -> Void = {}) -> Never {
         StartTimeline.mark("host.run")
         do {
             try EmbeddedExtensions.preload()
@@ -186,7 +175,8 @@ public enum SessionHost {
         StartTimeline.mark("host.configured")
         // Agents, terminals and apps from before an update, ahead of anything that could launch one again.
         await server.adoptHandoff()
-        if let threads { server.serveThreads(threads(server)) }
+        let hosting = threads?(server)
+        if let hosting { server.serveThreads(hosting) }
         // The app's way in (`host.sock`), once its threads are served.
         do {
             try await server.listenLocal(path: socket)
@@ -213,6 +203,8 @@ public enum SessionHost {
         StartTimeline.mark("host.recovered")
         if HostHandoff.received != nil { Task { await server.refreshAdoptedEngines(respawn) } }
         if let pullRequests { server.servePullRequestLinks(pullRequests(server)).startPolling() }
+        // After the respawn, so work a restart cut short is judged by the threads as they are now.
+        if let hosting, recovering { server.serveOrchestrators(hosting, tookOver: HostHandoff.received != nil) }
         if automations != nil { await server.autoStartAutomations() }
         return observer
     }

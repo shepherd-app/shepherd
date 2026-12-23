@@ -25,6 +25,9 @@ public enum SHTouchComposerMetrics {
     public static let stackedTrailingPadding: CGFloat = SH.Space.m
     /// The model chip's text (the boards' 13).
     public static let chipSize: CGFloat = 13
+    /// Use, beside a suggested prompt (SuggestBPhone): its pill.
+    public static let useHeight: CGFloat = 30
+    public static let usePadding: CGFloat = 13
     /// A command row's minimum height.
     public static let commandRowHeight: CGFloat = SH.Height.touch
     /// Command rows the list shows before it scrolls.
@@ -32,9 +35,65 @@ public enum SHTouchComposerMetrics {
     /// The command name's column on a wide composer (iPad); a phone stacks name over description.
     public static let commandNameWidth: CGFloat = 190
     public static let commandNameSize: CGFloat = 14
-    public static let commandRuleInset: CGFloat = 44
+    public static let commandRuleInset: CGFloat = SH.Space.xl
     /// The menu's header (iPadPortrait's `.gt-qh`).
     public static let commandHeaderHeight: CGFloat = 42
+}
+
+/// The touch composer's + (the boards' `.gt-att`): a light plus in `textSecondary`, centred in a `side`-point square. A thread's
+/// composer and New thread draw this one label, each inside its own menu or photo picker.
+public struct SHTouchAttachLabel: View {
+    let side: CGFloat
+
+    /// Nonisolated: a photo picker builds its label off the main actor.
+    nonisolated public init(side: CGFloat = SHTouchComposerMetrics.attachSize) {
+        self.side = side
+    }
+
+    public var body: some View {
+        Image(systemName: "plus")
+            .font(.system(size: SHTouchComposerMetrics.plusGlyph, weight: .light))
+            .foregroundStyle(Color.sh.textSecondary)
+            .frame(width: side, height: side)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The touch composer's model chip (the boards' `.md`): the harness's mark before the model where one is named
+/// (`SHComposerHarnessMark`), the model, its thinking level dimmed after it, and the chevron where it can change, in 13pt
+/// `textSecondary`. A thread's composer and New thread draw this one label inside their own buttons.
+public struct SHTouchModelChipLabel: View {
+    let model: String
+    /// The harness's id ("pi", "kestrel"), whose mark leads the chip.
+    let harness: String?
+    let thinking: String?
+    let changeable: Bool
+    let padding: CGFloat
+    let minHeight: CGFloat
+
+    public init(model: String, harness: String? = nil, thinking: String? = nil, changeable: Bool = true,
+                padding: CGFloat = SH.Space.xs, minHeight: CGFloat = SHTouchComposerMetrics.attachSize) {
+        self.model = model
+        self.harness = harness
+        self.thinking = thinking
+        self.changeable = changeable
+        self.padding = padding
+        self.minHeight = minHeight
+    }
+
+    public var body: some View {
+        HStack(spacing: SH.Space.xs) {
+            if let harness { SHComposerHarnessMark(id: harness) }
+            Text(model).lineLimit(1).truncationMode(.middle)
+            if let thinking { Text(thinking).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
+            if changeable { SHChipChevron() }
+        }
+        .font(.shSans(SHTouchComposerMetrics.chipSize))
+        .foregroundStyle(Color.sh.textSecondary)
+        .padding(.horizontal, padding)
+        .frame(minHeight: minHeight)
+        .contentShape(Rectangle())
+    }
 }
 
 /// The thread's field on every touch screen (MobileThread, MobileQueue, iPadThread, DuoClosedThread boards): one pill, the
@@ -185,6 +244,48 @@ extension SHCapsuleComposer where Leading == EmptyView {
         self.field = field()
         self.trailing = trailing()
         self.action = action()
+    }
+}
+
+/// A suggested prompt in the empty field (SuggestBPhone, SuggestBPad boards): the words in the placeholder's color, then Use, which
+/// puts them in the field. A tap on the words is the field's own. The pill is taller than the line it sits on and takes no room
+/// from it, so the composer keeps the height the first typed word gives it.
+public struct SHTouchSuggestion: View {
+    let words: String
+    let fills: Bool
+    let use: () -> Void
+
+    public init(_ words: String, fills: Bool, use: @escaping () -> Void) {
+        self.words = words
+        self.fills = fills
+        self.use = use
+    }
+
+    public var body: some View {
+        let M = SHTouchComposerMetrics.self
+        HStack(spacing: SH.Space.m) {
+            Text(words)
+                .font(.sh(.body))
+                .foregroundStyle(Color.sh.textTertiary)
+                .lineLimit(1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            if fills { Spacer(minLength: 0) }
+            Button(action: use) {
+                Text("Use")
+                    .font(.shSans(M.chipSize, .medium))
+                    .foregroundStyle(Color.sh.textPrimary)
+                    .padding(.horizontal, M.usePadding)
+                    .frame(height: M.useHeight)
+                    .background(Color.sh.bgSelected, in: Capsule())
+                    .frame(height: SH.Height.touch)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .padding(.vertical, (SHTextStyle.body.size * SHTextStyle.body.lineHeight - SH.Height.touch) / 2)
+            .accessibilityLabel("Use suggestion: \(words)")
+        }
     }
 }
 

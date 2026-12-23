@@ -50,6 +50,8 @@ public enum NativeThreadRequest: Codable, Hashable, Sendable {
     /// v5: one 256 KiB piece of an image pi saved in this thread (`NativeThreadBlock.imageID`), from byte
     /// `offset`. Gated by `images` in `supportedActions` and, remotely, `native.images.v1`. The host reads
     /// the image from pi's own history for this agent and session, never from a path a client names.
+    /// Also serves a local image one of the thread's replies shows (`NativeReplyImage.imageID`; `replyImages` in
+    /// `supportedActions`, `native.replyImages.v1`): the host reads the path from its own copy of that reply.
     case image(expectedSessionID: String, imageID: String, offset: Int)
     /// Goal controls execute even during work or evaluation; fenced by the displayed goal revision.
     case goal(expectedSessionID: String, generation: String, operationID: UUID, action: NativeGoalAction,
@@ -657,6 +659,10 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     /// The host holds the running turn before its next model request until Shepherd restarts into an update
     /// (`HostDrain`); the next build continues it. nil when it doesn't, and from older hosts.
     public var parkedForUpdate: Bool?
+    /// What the person might send next, written by the host once a turn finished well and dropped when another starts
+    /// (`HostSettings.promptSuggestions`). Only ever offered in an empty composer, never sent for them. nil when there is none,
+    /// and from older hosts.
+    public var suggestedPrompt: String?
     /// Read-only warning from the host for damaged thread origins and saved questions.
     public var originsProblem: String?
 
@@ -670,7 +676,6 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     /// (false) on pi's own snapshots and from older hosts.
     public var preview: Bool?
 
-    public var isRPC: Bool { runtime == "rpc" }
     public var isPreview: Bool { preview == true }
 
     public init(
@@ -985,9 +990,13 @@ public struct NativeThreadBlock: Codable, Hashable, Sendable {
     public var width: Int?
     public var height: Int?
     public var byteCount: Int?
+    /// The local images this text shows that the host can serve. Nil from an older host, and when there are none: an
+    /// image the text names and this does not is a chip.
+    public var replyImages: [NativeReplyImage]?
 
     public init(kind: Kind, text: String, imageID: String? = nil, mimeType: String? = nil, width: Int? = nil, height: Int? = nil,
-                byteCount: Int? = nil) {
+                byteCount: Int? = nil, replyImages: [NativeReplyImage]? = nil) {
+        self.replyImages = replyImages
         self.kind = kind
         self.text = text
         self.imageID = imageID
@@ -1002,6 +1011,28 @@ public struct NativeThreadBlock: Codable, Hashable, Sendable {
         guard kind == .unsupportedImage, let imageID, let mimeType else { return nil }
         return NativeImageRef(id: imageID, mimeType: mimeType, width: width, height: height, byteCount: byteCount)
     }
+}
+
+/// A file on the host that an agent's reply shows as an image, as its snapshot names it. `source` is the image's address as the
+/// reply wrote it, which is how a client finds the image it is drawing; a client asks for `imageID`, never for a path.
+public struct NativeReplyImage: Codable, Hashable, Sendable {
+    public var source: String
+    public var imageID: String
+    public var mimeType: String
+    public var width: Int
+    public var height: Int
+    public var byteCount: Int
+
+    public init(source: String, imageID: String, mimeType: String, width: Int, height: Int, byteCount: Int) {
+        self.source = source
+        self.imageID = imageID
+        self.mimeType = mimeType
+        self.width = width
+        self.height = height
+        self.byteCount = byteCount
+    }
+
+    public var ref: NativeImageRef { NativeImageRef(id: imageID, mimeType: mimeType, width: width, height: height, byteCount: byteCount) }
 }
 
 /// An image in a thread, as a snapshot names it: enough to lay out its place before any byte arrives.

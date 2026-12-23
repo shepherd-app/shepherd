@@ -425,12 +425,14 @@ struct DesignTests {
     @Test func renamingADesignRenamesItsCanvas() async throws {
         let (h, design, _) = try await serverWithDesign()
         defer { h.stop() }
-        try await h.server.renameDesign(design.id, to: " Onboarding ")
+        _ = try await h.server.updateDesignIndex(design.id, patch: .object(["title": .string("Onboarding")]))
         let state = try await committed(h)
         #expect(state.designs.first?.name == "Onboarding")
         let snapshot = try await h.server.designSnapshot(design.id)
         #expect(snapshot.index.title == "Onboarding" && snapshot.revision == 1)
-        await #expect(throws: SessionServerError.self) { try await h.server.renameDesign(DesignID(), to: "x") }
+        await #expect(throws: SessionServerError.self) {
+            _ = try await h.server.updateDesignIndex(DesignID(), patch: .object(["title": .string("x")]))
+        }
     }
 
     @Test func settingADesignsAgentRecordsIt() async throws {

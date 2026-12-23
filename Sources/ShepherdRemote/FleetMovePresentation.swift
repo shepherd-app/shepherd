@@ -169,7 +169,7 @@ public struct FleetMoveCard: Equatable, Sendable {
         case FleetDispatchCode.modelMissing: "\(host) has no model \(record.failureDetail ?? "for it"). The thread is still here."
         case FleetDispatchCode.snapshotTooLarge: "The worktree is too large to send. The thread is still here."
         case FleetDispatchCode.cloneFailed: "\(host) couldn’t clone the repository. The thread is still here."
-        case FleetDispatchCode.refused, FleetDispatchCode.moveRefused: record.failureDetail ?? "\(host) refused the move. The thread is still here."
+        case FleetDispatchCode.refused, FleetDispatchCode.moveRefused, FleetDispatchCode.hasDispatches: record.failureDetail ?? "\(host) refused the move. The thread is still here."
         default: "The move didn’t finish. The thread is still here, as it was."
         }
     }

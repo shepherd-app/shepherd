@@ -93,7 +93,7 @@ final class PadDesignCanvas {
         let source = library.source(ref.design)
         self.source = source
         host = PadDesignRendering.shared.host(for: ref, source: source)
-        tweak = DesignTweakModel(designID: ref.design, io: Self.tweakIO(library, source: source, design: ref.design), host: host)
+        tweak = DesignTweakModel(designID: ref.design, io: Self.tweakIO(library, design: ref.design), host: host)
         host.source = { path in try await source.source(path) }
         host.latestRevision = { source.index?.snapshot.revision }
         host.redrawn = { [weak self] path in self?.relocate(on: path) }
@@ -102,44 +102,9 @@ final class PadDesignCanvas {
         tweak.previewed = { [weak self] path in self?.relocate(on: path) }
     }
 
-    /// Tweak's reads and writes through `designs.v1`: the same server mutations and checks as the
-    /// host's own canvas; a tweak snaps to the board's tokens and the project's synced
-    /// stylesheets (its systems' `tokens.css` among them). The iPhone's board screen shares it.
-    static func tweakIO(_ library: RemoteDesignLibrary, source: RemoteDesignSource, design: DesignID) -> DesignTweakIO {
-        DesignTweakIO(
-            snapshot: { try await source.sync().snapshot },
-            board: { path in
-                let text = try await source.source(path)
-                let index = source.index
-                return DesignBoardSource(path: path, source: text, sha256: index?.snapshot.boards[path] ?? "",
-                                         revision: index?.snapshot.revision ?? 0)
-            },
-            writeBoards: { sources, base in
-                let raw = Dictionary(uniqueKeysWithValues: sources.map { ($0.key.rawValue, $0.value) })
-                guard case .boardsWritten(let write) = try await library.request(.writeBoards(designID: design, sources: raw,
-                                                                                               baseRevision: base)) else {
-                    throw PadDesignCanvas.unexpected
-                }
-                return write.write
-            },
-            updateIndex: { patch, base in
-                guard case .written(let result) = try await library.request(.updateIndex(designID: design, patch: patch,
-                                                                                          baseRevision: base)) else {
-                    throw PadDesignCanvas.unexpected
-                }
-                return result
-            },
-            restore: { versions, current in
-                let raw = Dictionary(uniqueKeysWithValues: versions.map { ($0.key.rawValue, $0.value) })
-                let ifCurrent = current.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value) }) }
-                guard case .boardsWritten(let write) = try await library.request(.restoreVersions(designID: design, versions: raw,
-                                                                                                   ifCurrent: ifCurrent)) else {
-                    throw PadDesignCanvas.unexpected
-                }
-                return write.write
-            },
-            projectTokens: { await source.projectTokens() },
-            isStale: { PadDesignCanvas.isStale($0) })
+    /// Tweak's reads and writes through the host. The iPhone's board screen shares it.
+    static func tweakIO(_ library: RemoteDesignLibrary, design: DesignID) -> DesignTweakIO {
+        library.tweakIO(design, request: { try await library.request($0) }, isStale: { PadDesignCanvas.isStale($0) })
     }
 
     // MARK: Boards
@@ -721,13 +686,18 @@ final class PadDesignCanvas {
     /// Variations: asks the design agent for variations of `path`, the record naming it selected.
     @discardableResult
     func askForVariations(of path: DesignPath) -> Task<Void, Never>? {
-        guard let ask, var record = viewRecord, record.mode == .canvas else { return nil }
+        guard var record = viewRecord, record.mode == .canvas else { return nil }
+        let noAgent = "This design has no agent to ask. Start one in Chat, or open the design on its host."
+        guard let ask else {
+            problem = noAgent
+            return nil
+        }
         record.selectedBoards = [path.viewName]
         record.selected = []
         record.selection = []
         return Task {
             if !(await ask(Self.variationsMessage, record)) {
-                problem = "The design has no agent to ask. Open it on its host to start one."
+                problem = noAgent
             }
         }
     }

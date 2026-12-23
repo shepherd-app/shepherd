@@ -74,8 +74,35 @@ extension SHBanner where Actions == EmptyView {
     }
 }
 
-/// A transient note about a background agent event ("worker finished · 5 files").
-/// Shown bottom-trailing by `.shToast(item:)`, one at a time, for 4 seconds.
+/// Use only the space the notices need. A burst or a long host error can scroll
+/// independently, without taking over the entire pane.
+public struct SHToastStack<Content: View>: View {
+    let content: Content
+
+    public init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    public var body: some View {
+        GeometryReader { geometry in
+            ViewThatFits(in: .vertical) {
+                notices
+                ScrollView { notices }
+                    .frame(maxWidth: SHDesignsHomeMetrics.toastWidth + 2 * SH.Space.xl)
+            }
+            .frame(maxWidth: .infinity, maxHeight: geometry.size.height / 2, alignment: .top)
+        }
+    }
+
+    private var notices: some View {
+        VStack(spacing: SH.Space.m) { content }
+            .padding(.horizontal, SH.Space.xl)
+            .padding(.vertical, SH.Space.l)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Shown below the pane header by `.shToast(item:)`, one at a time, for 4 seconds (`lifetime`).
 public struct SHToast: Identifiable, Equatable {
     public struct Action {
         public let title: String
@@ -103,30 +130,59 @@ public struct SHToast: Identifiable, Equatable {
     }
 
     public static func == (a: SHToast, b: SHToast) -> Bool { a.id == b.id }
+
+    /// What VoiceOver is told when the toast appears: its words, then its action's title.
+    var announcement: String {
+        let words = [subject, message].compactMap(\.self).joined(separator: " ")
+        return action.map { "\(words), \($0.title)" } ?? words
+    }
+
+    /// How long the toast stays; nil is until it is used, replaced or its page goes. An action
+    /// waits while VoiceOver or Switch Control is on, or the pointer is over the toast.
+    static func lifetime(hasAction: Bool, voiceOver: Bool, switchControl: Bool, pointerOver: Bool) -> Duration? {
+        hasAction && (voiceOver || switchControl || pointerOver) ? nil : .seconds(4)
+    }
 }
 
 extension View {
-    /// Shows `item` bottom-trailing for 4 seconds, then clears it. A new item replaces the
-    /// current one.
-    public func shToast(item: Binding<SHToast?>) -> some View {
-        modifier(SHToastModifier(item: item))
+    /// Shows `item` at the pane’s top for its `SHToast.lifetime`, then clears it. A new item replaces
+    /// the current one.
+    public func shToast(item: Binding<SHToast?>, headerHeight: CGFloat = 0) -> some View {
+        modifier(SHToastModifier(item: item, headerHeight: headerHeight))
     }
 }
 
 private struct SHToastModifier: ViewModifier {
     @Binding var item: SHToast?
+    let headerHeight: CGFloat
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    /// The toast under the pointer, by id: one that replaces it starts unheld.
+    @State private var held: UUID?
+
+    /// What restarts a toast's clock.
+    private struct Clock: Hashable {
+        let id: UUID
+        let lifetime: Duration?
+    }
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .bottomTrailing) {
+        content.overlay(alignment: .top) {
             ZStack {
                 if let toast = item {
-                    SHToastView(toast: toast) { item = nil }
-                        .padding(SH.Space.xl)
-                        // Keyed by id: a toast that replaces another rises in as the old one leaves.
+                    let clock = Clock(id: toast.id, lifetime: SHToast.lifetime(
+                        hasAction: toast.action != nil, voiceOver: voiceOver, switchControl: switchControl,
+                        pointerOver: held == toast.id))
+                    SHToastView(toast: toast) { if item?.id == toast.id { item = nil } }
+                        .onHover { held = $0 ? toast.id : nil }
+                        .padding(.horizontal, SH.Space.xl)
+                        .padding(.top, headerHeight + SH.Space.l)
                         .id(toast.id)
-                        .shTransition(.sheet, edge: .bottom)
-                        .task(id: toast.id) {
-                            try? await Task.sleep(for: .seconds(4))
+                        .shTransition(.sheet, edge: .top)
+                        .task(id: toast.id) { AccessibilityNotification.Announcement(toast.announcement).post() }
+                        .task(id: clock) {
+                            guard let lifetime = clock.lifetime else { return }
+                            do { try await Task.sleep(for: lifetime) } catch { return }
                             if item?.id == toast.id { item = nil }
                         }
                 }
@@ -159,14 +215,17 @@ struct SHToastView: View {
                     action.perform()
                     dismiss()
                 }
-                .buttonStyle(.sh(.ghost, size: .s))
+                .buttonStyle(.shLink(color: sh.lanternText, font: .sh(.ui)))
             }
+            Button(action: dismiss) { Image(systemName: "xmark") }
+                .buttonStyle(.shIcon(size: SH.Height.controlM))
+                .accessibilityLabel("Dismiss")
         }
         .padding(.leading, SH.Space.l)
         .padding(.trailing, SH.Space.m)
-        .frame(minHeight: 36)
-        .shPopover(radius: SH.Radius.m)
-        .accessibilityElement(children: .combine)
+        .padding(.vertical, SH.Space.s)
+        .shPopover(radius: SH.Radius.l)
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.updatesFrequently)
     }
 }

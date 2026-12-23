@@ -102,6 +102,20 @@ struct RemoteDesignFlowTests {
         #expect(vm.visibleRemoteDesigns.isEmpty)
     }
 
+    /// Deleted on the host or by another device while open here: back to Designs, as for a design of this Mac's.
+    @Test func aHostsOpenDesignDeletedElsewhereGoesBackToDesigns() async throws {
+        let local = try AppHarness(), remote = try RemoteHostHarness()
+        defer { local.stop(); remote.stop() }
+        let (vm, connection, design, agentID) = try await host(local, remote)
+        vm.openRemoteDesign(RemoteDesignRef(hostID: connection.id, designID: design.id))
+        #expect(vm.selectedRemoteAgent == RemoteAgentRef(hostID: connection.id, agentID: agentID))
+
+        _ = try await remote.host.server.deleteDesign(design.id)
+
+        try await eventuallyOnMain("the window back on Designs") { vm.destination == .designs }
+        #expect(vm.selectedRemoteAgent == nil)
+    }
+
     /// A host that doesn't serve designs (its Design tool off) shows none, and turning it on
     /// there brings them without reconnecting.
     @Test func aHostsDesignsFollowItsExperiment() async throws {
@@ -290,7 +304,7 @@ struct RemoteDesignFlowTests {
         #expect(request.words.confirm == "Stop and delete")
         vm.confirmDesignSystemDelete(request)
         try await eventuallyOnMain("the build gone on the host") { !hostServer.state.designs.contains(where: \.buildsSystem) }
-        #expect(vm.designToast == nil)
+        #expect(vm.designToasts.isEmpty)
     }
 
     /// A PNG of random pixels: it barely compresses, so it outgrows one reply.

@@ -14,7 +14,7 @@ struct FleetResultCardTests {
                                 targetHostName: "Build Mac", state: .done, title: "Different dispatch \(index)",
                                 task: "Check the build", repoKey: "github.com/acme/web", branch: branch, createdAt: Double(index))
         }
-        let context = FleetCardContext(snapshot: FleetSnapshot(enabled: true, hostID: host, name: "Studio Mac"), cap: 3)
+        let context = FleetCardContext(snapshot: FleetSnapshot(enabled: true, hostID: host, name: "Studio Mac"))
         let surface = FleetThreadSurface(cards: FleetDispatchPresentation.cards(records, in: context), parent: parent)
         let text = "[from: Payment test on Build Mac, an agent, not the user.] Result from Payment test on Build Mac:\nPassed\n\nBranch \(branch): branch work unavailable."
         let result = try #require(FleetResultMessage.parse(text))

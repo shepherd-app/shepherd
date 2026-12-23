@@ -5,6 +5,7 @@ import SwiftUI
 extension HarnessInstallState {
     func detail(for id: String) -> String {
         if id == "muse", version == nil, !busy { return "Download directly from Meta" }
+        if let maker = HarnessManager.makers[id]?.maker, version == nil, !busy { return "Download the latest release directly from \(maker)" }
         return downloadDetail
     }
 
@@ -78,9 +79,11 @@ struct HarnessInstallationCard: View {
                             Button("Cancel", role: .cancel) {}
                         } message: { Text("Uninstalling keeps your accounts and threads.") }
                     }
-                    let automatic = "Install compatible updates automatically"
-                    SettingsRow(title: automatic) {
-                        SettingsSwitch(label: automatic, isOn: Binding(get: { state.automatic }, set: { manager.setAutomatic($0, for: id) }))
+                    if !HarnessManager.updatesByClick(id) {
+                        let automatic = "Install compatible updates automatically"
+                        SettingsRow(title: automatic) {
+                            SettingsSwitch(label: automatic, isOn: Binding(get: { state.automatic }, set: { manager.setAutomatic($0, for: id) }))
+                        }
                     }
                 }
             }

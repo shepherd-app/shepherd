@@ -8,7 +8,8 @@ import ShepherdRemote
 /// automations, derived once per change (`FleetModel`) from each host's pushed state and one
 /// thread snapshot per agent that matters. Views read `model` and never derive rows.
 ///
-/// Snapshots are asked for only while a Home surface is on screen (`watch()`), and only for
+/// Snapshots are asked for only while a Home surface or the glance surfaces want them (`watch()`,
+/// less often for the glance alone; a thread a push makes ask is read at once), and only for
 /// agents that run, wait on the user, or have subagents still running (`FleetDigest.watches`;
 /// an unchanged thread costs one small answer). A thread open on this device is read from its
 /// own store (`openSnapshot`) instead. The rest are read once per connection, a few per poll,
@@ -16,14 +17,17 @@ import ShepherdRemote
 /// (`nativeThreadPreviewCapability`); on an older host a snapshot request starts the agent's pi,
 /// and a paired phone must not wake every idle agent (L23), so there their rows come from the
 /// host's pushed state alone (`Agent.lastActiveAt`, `waitingOn`). Hosts are swept
-/// concurrently, and a changed digest is published at the sweep's next wait (with whatever else
-/// changed by then), so neither a slow host nor a slow thread later in a host's sweep holds back
-/// what was already read. After a reconnect, a thread already digested is asked with its revision:
-/// the host's `unchanged` (same pi session, generation and revision, which together name the
-/// thread's content) keeps the digest without a page. A preview (pi not running) has no such
-/// revision and is read again. A host with `native.fleetDigest.v1` answers with the digest alone,
-/// never a conversation page; a digest too large to send, a Project's thread and an older host
-/// read snapshots as before. A revision hint (`invalidate`) only marks a thread to read again.
+/// concurrently, and a changed digest is published at once when none was in the last
+/// `publishInterval`, else together with the others when that has passed (and at the end of its
+/// host's sweep), so neither a slow host nor a slow thread later in a host's sweep holds back
+/// what was already read, and many changing threads do not redraw Home one by one. After a
+/// reconnect, a thread already digested is asked with its revision: the host's `unchanged` (same
+/// pi session, generation and revision, which together name the thread's content) keeps the
+/// digest without a page. A preview (pi not running) has no such revision: it is kept while the
+/// pushed state shows no turn or message since it was read (`PushedStamp`), and pull to refresh
+/// reads it again. A host with `native.fleetDigest.v1` answers with the digest alone, never a
+/// conversation page; a digest too large to send, a Project's thread and an older host read
+/// snapshots as before. A revision hint (`invalidate`) only marks a thread to read again.
 @MainActor
 @Observable
 final class HomeFeed {
@@ -46,21 +50,37 @@ final class HomeFeed {
     @ObservationIgnored private var digests: [FleetRef: FleetDigest] = [:]
     /// The host connection each digest was read in: a new connection reads every thread again.
     @ObservationIgnored private var readIn: [FleetRef: UUID] = [:]
+    /// For a preview's digest, what the pushed state said of its thread before it was asked for.
+    @ObservationIgnored private var previewed: [FleetRef: PushedStamp] = [:]
     /// Threads whose digest's revision no longer names their content (another pi session or
     /// generation answered, or an answer was just sent): read whole next time.
     @ObservationIgnored private var readWhole: Set<FleetRef> = []
     /// Threads whose digest the host refused as too large: read by snapshot until one lands.
     @ObservationIgnored private var snapshotOnly: Set<FleetRef> = []
-    /// A changed digest waits for `publish()`, at the sweep's next wait or its end.
+    /// A changed digest waits for `publish()`: its turn (`publishInterval`) or the sweep's end.
     @ObservationIgnored private var pending = false
     @ObservationIgnored private var publishScheduled = false
+    @ObservationIgnored private var lastPublish: ContinuousClock.Instant?
+    /// The least time between two publications of changed digests mid-sweep (tests lengthen it).
+    @ObservationIgnored var publishInterval: Duration = .milliseconds(250)
     @ObservationIgnored private var watchers = 0
+    /// The watchers that draw a list (`Watcher.list`).
+    @ObservationIgnored private var lists = 0
     @ObservationIgnored private var loop: Task<Void, Never>?
+    /// The loop's wait between sweeps, which a list appearing cuts short.
+    @ObservationIgnored private var nap: Task<Void, Never>?
+    /// Threads a push made ask, to be read outside the sweep, one at a time per host.
+    @ObservationIgnored private var asked: [UUID: [AgentID]] = [:]
+    @ObservationIgnored private var readingAsked: Set<UUID> = []
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private var again = false
 
-    /// Between polls of the threads that run or wait.
-    static let interval: Duration = .seconds(3)
+    /// Who keeps the digests fresh (`watch`): a list on screen, or only the widgets and activities.
+    enum Watcher { case list, glance }
+
+    /// Between polls of the threads that run or wait: while a list shows them, and while only the
+    /// glance surfaces do.
+    static func interval(lists: Int) -> Duration { lists > 0 ? .seconds(3) : .seconds(15) }
     /// Threads read once per connection as previews, at most this many per poll, so a host with
     /// many agents is read a few at a time.
     static let quietReadsPerPoll = 6
@@ -108,19 +128,35 @@ final class HomeFeed {
         let reconnected = connections != sessions
         sessions = connections
         if next != inputs {
+            let asking = watchers > 0 ? Self.newlyBlocked(from: inputs, to: next) : []
             inputs = next
             prune()
             derive()
+            for ref in asking { readNow(ref) }
         } else if sidebarState != queueSidebarState {
             derive()
         }
         if reconnected, watchers > 0 { Task { await refresh() } }
     }
 
+    /// The threads a connected host's push made blocked, or asking something else.
+    private static func newlyBlocked(from old: [FleetHost], to new: [FleetHost]) -> [FleetRef] {
+        new.flatMap { host -> [FleetRef] in
+            guard host.phase.isConnected, let before = old.first(where: { $0.id == host.id }), before.phase.isConnected else { return [] }
+            let were = Dictionary(before.state.agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return host.state.agents.compactMap { agent -> FleetRef? in
+                guard agent.status == .blocked, let was = were[agent.id], was.status != .blocked || was.waitingOn != agent.waitingOn,
+                      !host.state.isDesignAgent(agent), agent.sideChatOf == nil else { return nil }
+                return FleetRef(host: host.id, agent: agent.id)
+            }
+        }
+    }
+
     private func prune() {
         let live = Set(inputs.flatMap { host in host.state.agents.map { FleetRef(host: host.id, agent: $0.id) } })
         for ref in digests.keys where !live.contains(ref) { digests[ref] = nil }
         for ref in readIn.keys where !live.contains(ref) { readIn[ref] = nil }
+        for ref in previewed.keys where !live.contains(ref) { previewed[ref] = nil }
         readWhole.formIntersection(live)
         snapshotOnly.formIntersection(live)
     }
@@ -137,13 +173,15 @@ final class HomeFeed {
         if queues != supervisionQueues { supervisionQueues = queues }
     }
 
-    /// A digest changed: Home shows it once the sweep next waits, in one derive with every other
-    /// change made before then.
+    /// A digest changed: Home shows it in one derive with every other change made before its
+    /// turn, which is at once after a quiet `publishInterval`.
     private func publishSoon() {
         pending = true
         guard !publishScheduled else { return }
         publishScheduled = true
+        let wait = lastPublish.map { publishInterval - (ContinuousClock.now - $0) } ?? .zero
         Task { @MainActor [weak self] in
+            if wait > .zero { try? await Task.sleep(for: wait) }
             guard let self else { return }
             publishScheduled = false
             publish()
@@ -151,20 +189,28 @@ final class HomeFeed {
     }
 
     private func publish() {
-        if pending { derive() }
+        guard pending else { return }
+        lastPublish = .now
+        derive()
     }
 
     // MARK: Polling
 
-    /// Keeps the threads' digests fresh while the calling view is on screen: run it from the
-    /// view's `.task`. Several surfaces share one poll.
-    func watch() async {
+    /// Keeps the threads' digests fresh while the caller is on screen: run it from the view's
+    /// `.task`. Every caller shares one poll, at the list's pace while any list watches.
+    func watch(_ watcher: Watcher = .list) async {
         watchers += 1
+        if watcher == .list {
+            lists += 1
+            // A list appearing over the glance's long wait sweeps now.
+            if lists == 1 { nap?.cancel() }
+        }
         if loop == nil {
             loop = Task { [weak self] in
                 while !Task.isCancelled {
                     await self?.refresh()
-                    try? await Task.sleep(for: Self.interval)
+                    guard let nap = self?.startNap() else { return }
+                    await withTaskCancellationHandler { await nap.value } onCancel: { nap.cancel() }
                 }
             }
         }
@@ -172,14 +218,67 @@ final class HomeFeed {
             try? await Task.sleep(for: .seconds(3600))
         }
         watchers -= 1
+        if watcher == .list { lists -= 1 }
         if watchers == 0 {
             loop?.cancel()
             loop = nil
         }
     }
 
-    /// Reads what changed on every connected host now (pull to refresh, a new connection).
-    func refresh() async {
+    private func startNap() -> Task<Void, Never> {
+        let wait = Self.interval(lists: lists)
+        let task: Task<Void, Never> = Task { _ = try? await Task.sleep(for: wait) }
+        nap = task
+        return task
+    }
+
+    /// A thread that just asked is read now: in the sweep it would wait behind every one ahead of it.
+    private func readNow(_ ref: FleetRef) {
+        if asked[ref.host]?.contains(ref.agent) != true { asked[ref.host, default: []].append(ref.agent) }
+        guard readingAsked.insert(ref.host).inserted else { return }
+        Task { await readAsked(ref.host) }
+    }
+
+    /// One read at a time beside the host's sweep. A failed one is left to the next sweep.
+    private func readAsked(_ hostID: UUID) async {
+        defer { readingAsked.remove(hostID) }
+        while watchers > 0, let agentID = asked[hostID]?.first {
+            asked[hostID]?.removeFirst()
+            let ref = FleetRef(host: hostID, agent: agentID)
+            guard let host = hosts.host(hostID), let client = host.connectedClient, let session = host.session,
+                  host.supports(RemoteProtocol.nativeFleetDigestCapability),
+                  let agent = host.state.agents.first(where: { $0.id == agentID }),
+                  openSnapshot?(ref.agentRef) == nil, !snapshotOnly.contains(ref),
+                  agent.coordinatorFor == nil, agent.projectWorkerFor == nil else { continue }
+            let digest = digests[ref]
+            let asking = revisionToAsk(ref, digest)
+            let stamp = PushedStamp(agent)
+            guard let reply = try? await client.fleetDigest(agentID: agentID, session: asking?.session, revision: asking?.revision),
+                  hosts.host(hostID)?.session == session else { continue }
+            switch reply {
+            case .digest(let next): adopt(next, for: ref, session: session, stamp: stamp)
+            case .unchanged(let piSessionID, let generation, let revision):
+                unchanged(ref, digest: digest, piSessionID: piSessionID, generation: generation, revision: revision,
+                          asked: asking != nil, session: session)
+            }
+        }
+        asked[hostID] = nil
+    }
+
+    /// The digest a read asks about: none for a thread to be read whole, nor for revision 0 (a
+    /// preview, a start problem, a pi not yet answered), which names no content.
+    private func revisionToAsk(_ ref: FleetRef, _ digest: FleetDigest?) -> FleetDigest? {
+        readWhole.contains(ref) ? nil : digest.flatMap { $0.revision == 0 ? nil : $0 }
+    }
+
+    /// Reads what changed on every connected host now (a new connection; pull to refresh, which
+    /// also reads again the idle threads kept while they have not moved).
+    func refresh(rereadQuiet: Bool = false) async {
+        if rereadQuiet {
+            // Both: a thread read on this connection would otherwise lose its stamp without a new read.
+            for ref in previewed.keys { readIn[ref] = nil }
+            previewed.removeAll()
+        }
         guard !refreshing else {
             again = true
             return
@@ -212,7 +311,7 @@ final class HomeFeed {
         // A design's agent has no thread row to read for (its design is the row).
         let state = host.threadState
         // Nor has a side chat (`/btw`): its thread's side pane reads it.
-        threads: for agent in state.agents where !state.isDesignAgent(agent) && agent.sideChatOf == nil {
+        threads: for agent in sweepOrder(state.agents, of: host.id) where !state.isDesignAgent(agent) && agent.sideChatOf == nil {
             let ref = FleetRef(host: host.id, agent: agent.id)
             let digest = digests[ref]
             // A thread open on this device was read by its own store: Home takes that.
@@ -220,7 +319,9 @@ final class HomeFeed {
                 adopt(FleetDigest(value), for: ref, session: session)
                 continue
             }
-            let current = readIn[ref] == session
+            // Read on this connection, or a preview whose thread has had no turn since.
+            let stamp = PushedStamp(agent)
+            let current = readIn[ref] == session || (!readWhole.contains(ref) && stamp != nil && previewed[ref] == stamp)
             if !FleetDigest.watches(status: agent.status, digest: digest) {
                 // A digest host reads an idle thread from its session file and never starts pi.
                 guard previews || digestReads, !current, quietReads < Self.quietReadsPerPoll else { continue }
@@ -229,8 +330,7 @@ final class HomeFeed {
             // Its digest's pi session, generation and revision even on a new connection: the host
             // says `unchanged` only when all three still name the thread's content (never for a
             // preview), and the answer is checked against them again here.
-            // Revision 0 (a preview, a start problem, a pi not yet answered) names no content.
-            let asking = readWhole.contains(ref) ? nil : digest.flatMap { $0.revision == 0 ? nil : $0 }
+            let asking = revisionToAsk(ref, digest)
             if digestReads, !snapshotOnly.contains(ref), !isProjectAgent(agent) {
                 while true {
                     do {
@@ -238,7 +338,7 @@ final class HomeFeed {
                         // A Home that went away, or a reply from a connection that has ended, is not kept.
                         guard !Task.isCancelled, hosts.host(host.id)?.session == session else { break threads }
                         switch reply {
-                        case .digest(let next): adopt(next, for: ref, session: session)
+                        case .digest(let next): adopt(next, for: ref, session: session, stamp: stamp)
                         case .unchanged(let piSessionID, let generation, let revision):
                             unchanged(ref, digest: digest, piSessionID: piSessionID, generation: generation, revision: revision,
                                       asked: asking != nil, session: session)
@@ -287,7 +387,7 @@ final class HomeFeed {
             guard !Task.isCancelled, hosts.host(host.id)?.session == session else { break }
             switch result {
             case .snapshot(let value):
-                adopt(FleetDigest(value), for: ref, session: session)
+                adopt(FleetDigest(value), for: ref, session: session, stamp: stamp)
                 // Its next read tries a digest again: the question that was too big may be gone.
                 snapshotOnly.remove(ref)
             case .unchanged(let piSessionID, let generation, let revision):
@@ -300,7 +400,25 @@ final class HomeFeed {
         }
     }
 
-    private func adopt(_ next: FleetDigest, for ref: FleetRef, session: UUID) {
+    /// Blocked threads whose question is not known yet, the other blocked ones, the other watched
+    /// ones (each in the host's order), then the quiet ones, last active first: they are read a few
+    /// per poll.
+    private func sweepOrder(_ agents: [Agent], of host: UUID) -> [Agent] {
+        let ranked: [(rank: Int, age: Double, index: Int, agent: Agent)] = agents.enumerated().map { index, agent in
+            let digest = digests[FleetRef(host: host, agent: agent.id)]
+            let quiet = !FleetDigest.watches(status: agent.status, digest: digest)
+            let rank = agent.status == .blocked ? (digest?.question == nil ? 0 : 1) : quiet ? 3 : 2
+            return (rank, quiet ? -(agent.lastActiveAt ?? -.infinity) : 0, index, agent)
+        }
+        return ranked.sorted { ($0.rank, $0.age, $0.index) < ($1.rank, $1.age, $1.index) }.map { $0.agent }
+    }
+
+    /// `stamp`: the pushed state's word on the thread before `next` was asked for.
+    private func adopt(_ next: FleetDigest, for ref: FleetRef, session: UUID, stamp: PushedStamp? = nil) {
+        // A sweep and a read of a thread that just asked can cross: the older answer of the same pi is dropped.
+        if next.revision != 0, let kept = digests[ref], kept.session == next.session, next.revision < kept.revision { return }
+        // Revision 0 names no content, so only the pushed state can say the thread has not moved.
+        previewed[ref] = next.revision == 0 ? stamp : nil
         if next != digests[ref] {
             digests[ref] = next
             publishSoon()
@@ -331,6 +449,7 @@ final class HomeFeed {
     /// poll, with its session and revision, so an unmoved thread still costs one `unchanged`.
     func invalidate(_ ref: FleetRef) {
         readIn[ref] = nil
+        previewed[ref] = nil
     }
 
     // MARK: Answering
@@ -375,5 +494,20 @@ final class HomeFeed {
         readIn[item.ref] = nil
         readWhole.insert(item.ref)
         await refresh()
+    }
+}
+
+/// What a pushed `Agent` says that moves on every send and every turn's start and end.
+private struct PushedStamp: Equatable {
+    var lastActiveAt: Double
+    var completedAt: Double?
+    var piSessionID: String
+
+    /// nil when the host gives no `lastActiveAt`: nothing then says the thread has not moved.
+    init?(_ agent: Agent) {
+        guard let lastActiveAt = agent.lastActiveAt else { return nil }
+        self.lastActiveAt = lastActiveAt
+        completedAt = agent.completedAt
+        piSessionID = agent.effectivePiSessionID
     }
 }

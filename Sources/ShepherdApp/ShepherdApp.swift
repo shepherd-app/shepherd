@@ -105,9 +105,12 @@ public struct ShepherdMacApp: App {
                 let service = status.map { _ in BackgroundService.app(bundleIdentifier: Bundle.main.bundleIdentifier ?? "") }
                 // App-side diagnostics only; the host's server metrics aren't reported to the app (#561 Q5).
                 ShepherdDiagnostics.shared.start(settings: .shared)
-                let vm = ShepherdViewModel(firstLaunchWelcome: true, browserData: .persistent)
+                let vm = ShepherdViewModel(firstLaunchWelcome: true, browserData: .persistent,
+                                           longDraftsFile: ShepherdPaths.supportDirectory().appendingPathComponent("long-drafts.json"))
+                vm.keepUnsavedFiles(in: UnsavedFiles.defaultFile)
                 vm.connectLocalHost(socket: BackgroundHostClient.socketPath())
                 HarnessManager.shared?.start()
+                Task { if await vm.settings.lookAtHarnesses() { vm.harnessAccountsRevision &+= 1 } }
                 vm.backgroundService = service
                 vm.backgroundServiceStatus = status
                 // Screen capture: watches its shortcut only while the experiment is on.
@@ -145,13 +148,9 @@ public struct ShepherdMacApp: App {
             Group {
                 if let vm = launch.model {
                     RootView(vm: vm)
-                    // Host role: bind the remote listener if this Mac serves its
-                    // sessions (the toggle persists; a host stays a host). Workspace ownership
-                    // was acquired before the view model was constructed.
                     .task {
                         AppSignposts.launch.emitEvent("root view task")
                         if let held = FleetLinkInbox.take() { vm.openFleetLink(held) }
-                        vm.applyRemoteListenerSetting()
                     }
                 } else {
                     LaunchSurface()
@@ -279,6 +278,12 @@ extension ShepherdHost {
         server.setHarnesses(settings.harnesses)
         settings.onHarnessesChange = { [weak server] in server?.setHarnesses($0) }
         server.setDefaultQueueMode(settings.queueDelivery)
+        let suggest = { [weak server, weak settings] in
+            guard let settings else { return }
+            server?.setPromptSuggestions(settings.promptSuggestions, model: settings.textGenerationModel)
+        }
+        suggest()
+        settings.onPromptSuggestionsChange = suggest
         settings.onQueueDeliveryChange = { [weak server] in server?.setDefaultQueueMode($0) }
         server.setGoalsEnabled(settings.goalsEnabled)
         settings.onGoalsChange = { [weak server] in server?.setGoalsEnabled($0) }
@@ -413,7 +418,7 @@ public enum ShepherdHost {
         /// Serve this Mac's listener as it started, for Settings ▸ Remote.
         private(set) var listener: (port: UInt16?, failure: RemoteListenerFailure?) = (nil, nil)
         /// Stands in for `gh` in looking up a thread's pull request (tests).
-        var pullRequestLookup: (@MainActor (String) async -> ThreadPullRequest?)?
+        var pullRequestLookup: (@MainActor (String) async throws -> ThreadPullRequest?)?
 
         init(settings: AppSettings, mcpStore: MCPStore, notifications: AgentNotifications, keepsAgentsRunning: @escaping @MainActor () -> Bool?) {
             self.settings = settings
@@ -422,6 +427,23 @@ public enum ShepherdHost {
             self.keepsAgentsRunning = keepsAgentsRunning
             mcp = MCPLaunch.spawnMCP(settings: settings, store: mcpStore)
             shell = { ShellIntegration.command(shell: settings.shellCommand) }
+        }
+
+        /// A client's sign-in lands in the host's own store: the threads waiting on it start again here, as the app's
+        /// own sign-ins do for the app.
+        func restartOnSignIn(_ piAuth: PiAuthStore, on server: SessionServer) {
+            let settings = settings, threads = threads
+            piAuth.onSignedIn = { [weak server] provider in
+                Task { @MainActor in
+                    guard let server else { return }
+                    await server.restartThreadsAwaitingSignIn(hosting: threads(server)) { agent, lines in
+                        let waiting = PiAuthText.missingProvider(lines: lines, model: agent.model,
+                                                                 defaultModel: settings.defaultModel(piHome: server.pi.home))
+                        return waiting == nil || waiting == provider
+                    }
+                }
+                return 0
+            }
         }
 
         /// `SessionHost.serve` with these services, for a host the test process runs.
@@ -453,10 +475,13 @@ public enum ShepherdHost {
                 let subagents = SubagentDefinitionsModel(pi: server.pi)
                 let piAuth = PiAuthStore(pi: server.pi)
                 piAuth.bundledUsage = { [settings] in settings.piUsageExtension }
+                restartOnSignIn(piAuth, on: server)
                 let stores = HostStores(mcp: mcpStore, subagents: { subagents }, piAuth: piAuth, yourPi: YourPiModel(pi: server.pi),
                                         remoteSignIns: RemoteSignIns())
                 stores.serve(on: server)
                 stores.serveTurnErrors(on: server)
+                // A server a fleet sync switched off or changed reaches the threads already running.
+                server.onMCPServersSynced = { [mcpStore] in mcpStore.writePiConfigSoon() }
                 let settings = settings
                 let worktrees = server.serveAgentQueries(WorktreeHosting(defaults: { settings.worktreeHostingDefaults },
                                                                          deleteAgent: { id, _ in try await server.deleteAgent(id) }))
@@ -482,7 +507,7 @@ public enum ShepherdHost {
                     ThreadHosting.Defaults(model: settings.defaultModel(piHome: server.pi.home), thinking: settings.defaultThinking,
                                            serviceTier: settings.defaultServiceTier, worktreeBaseMode: settings.worktreeBaseMode,
                                            worktreeFetchBeforeCreate: settings.worktreeFetchBeforeCreate, subThreadPlace: settings.subThreadPlace,
-                                           threadsStartThreads: settings.threadsStartThreads, threadCap: settings.fleetThreadCap)
+                                           threadsStartThreads: settings.threadsStartThreads)
                 }, launch: { settings.agentLaunch }, mcp: mcp, shell: shell)
             }
         }
@@ -507,11 +532,12 @@ public enum ShepherdHost {
                 var hosting = server.headlessPullRequestHosting(closeOnMerge: { settings.worktreeCloseOnMerge })
                 let lookup = hosting.lookup
                 hosting.lookup = { [weak self] cwd in
-                    if let stand = self?.pullRequestLookup { return await stand(cwd) }
-                    return await lookup(cwd)
+                    if let stand = self?.pullRequestLookup { return try await stand(cwd) }
+                    return try await lookup(cwd)
                 }
-                hosting.closed = { agent, link, branch, remote in
-                    notifications.post(AgentBanners.pullRequestClosed(agent, number: link.ref.number, branch: branch, remote: remote))
+                hosting.closed = { agent, link, branch, remote, kept in
+                    notifications.post(AgentBanners.pullRequestClosed(agent, number: link.ref.number, branch: branch, remote: remote,
+                                                                      keptBranch: kept))
                 }
                 hosting.keptOpen = { agent, link, reason in
                     notifications.post(AgentBanners.pullRequestKept(agent, number: link.ref.number, reason: reason))

@@ -31,10 +31,7 @@ struct FleetIndexDescriptorTests {
         let index = FleetIndexService(queue: server.queue, directory: scratch.dir.appendingPathComponent("index"))
         let before = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count
         let roots = await server.queue.testHop {
-            index.classifier = FleetGitClassifier { root, _ in
-                guard FileManager.default.fileExists(atPath: root) else { return nil }
-                return .init(tracked: ["README.md"], untracked: [])
-            }
+            index.isCheckout = { FileManager.default.fileExists(atPath: $0) }
             index.host = .init(spaces: { spaces })
             index.setActive(true)
             return index.indexes()

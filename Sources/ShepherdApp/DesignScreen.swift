@@ -18,13 +18,11 @@ struct DesignLayoutView: View {
     var body: some View {
         let _ = SHRenderProbe.tick("layout.design")
         HStack(spacing: 0) {
-            DesignCanvasPane(screen: vm.designScreen(designID), vm: vm, designName: vm.design(designID)?.name ?? "",
+            DesignCanvasPane(screen: vm.designScreen(designID), vm: vm, showsGitNotices: true, designName: vm.design(designID)?.name ?? "",
                              anotherDirection: { [vm, designID, agent = thread.agentID, pane = thread.paneID] in
                                  vm.designScreen(designID).draftAnotherDirection(store: vm.threadStores.store(for: agent),
                                                                                   input: vm.threadStores.input(for: agent)) { vm.focusedPaneID = pane }
                              })
-                // The canvas's Git notices (Opened from Git, Pull paused) at its top center.
-                .overlay { DesignGitCanvasLayer(vm: vm, designID: designID, part: .notices) }
             DesignChatPane(vm: vm, screen: vm.designScreen(designID), model: model, thread: thread)
                 .designChatCard()
         }
@@ -50,10 +48,16 @@ struct DesignCanvasPane: View {
     @Bindable var screen: DesignScreenModel
     /// This Mac's view model, for the references' toast; nil for another host's design.
     var vm: ShepherdViewModel? = nil
+    var showsGitNotices = false
     var designName = ""
     /// "Ask for another direction" (the dashed tile after the last board): puts the words in the
     /// design chat's composer. nil where the canvas has no chat beside it.
     var anotherDirection: (() -> Void)?
+
+    /// The notices over the canvas that come and go: one arriving slides the others along.
+    private var noticeIDs: [UUID] {
+        (vm?.designToasts.map(\.id) ?? []) + [vm?.referenceToast?.id, screen.jumpBack?.id].compactMap { $0 }
+    }
 
     var body: some View {
         let host = screen.host
@@ -75,10 +79,19 @@ struct DesignCanvasPane: View {
         } popover: {
             DesignCommentPopover(screen: screen)
         }
-        .overlay {
-            if let vm { DesignReferenceToastLayer(vm: vm, designID: screen.designID) }
+        .overlay(alignment: .top) {
+            SHToastStack {
+                if let vm {
+                    DesignToastRows(vm: vm)
+                    DesignReferenceToastLayer(vm: vm, designID: screen.designID)
+                }
+                DesignJumpBackLayer(screen: screen)
+                if showsGitNotices, let vm {
+                    DesignGitCanvasLayer(vm: vm, designID: screen.designID, part: .notices)
+                }
+            }
+            .shAnimation(.sheet, value: noticeIDs)
         }
-        .overlay { DesignJumpBackLayer(screen: screen) }
         .safeAreaInset(edge: .top) {
             if let warning = screen.snapshot?.threadNotesWarning {
                 SHBanner(.failed, title: "Thread notes unavailable", message: warning) {
@@ -203,56 +216,86 @@ struct DesignChatPane: View {
     }
 
     var body: some View {
-        let open = screen.commentsTabCount
-        let tab = screen.paneTab == .tweak && screen.tweak == nil ? .chat : screen.paneTab
-        let chat = tab == .chat
-        VStack(spacing: 0) {
-            SHDesignPaneTabs(Self.tabs(open: open, tweak: screen.tweak != nil), selection: tab.rawValue) { id in
-                screen.paneTab = DesignPaneTab(rawValue: id) ?? .chat
+        DesignChatColumn(screen: screen, refresh: { [vm, agentID = thread.agentID] in
+            Task { await vm.threadStores.store(for: agentID).refresh(fresh: true) }
+        }, focusChat: { [vm, paneID = thread.paneID] in vm.focusedPaneID = paneID }) {
+            if let pane = model.tab.layout.leaf(withID: thread.paneID) {
+                let agentID = thread.agentID
+                AgentThreadPane(
+                    store: vm.threadStores.store(for: agentID),
+                    input: vm.threadStores.input(for: agentID),
+                    active: model.isVisible,
+                    isFocused: screen.shownPaneTab == .chat && model.focusedPaneID == thread.paneID,
+                    request: { [vm] in try await vm.nativeThread(agentID, request: $0) },
+                    preview: PiSessionFile.previewLoader(sessionID: thread.piSessionID, cwd: pane.cwd, sessionsRoot: vm.pi.sessionsRoot),
+                    commandKey: ThreadCommandCenter.key(local: agentID),
+                    agentName: thread.agentName,
+                    workingDirectory: pane.cwd,
+                    restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
+                    designChat: true)
+                .announcesUnsentMessages(of: vm.threadStores.store(for: agentID)) { [vm] in vm.isWatching(.agent(agentID)) }
+                .environment(\.threadHarness, thread.engine ?? .pi)
+                .environment(\.designCommentCards, screen.commentCards)
+                // The Git merge's card after the last turn (GitDesignMerge); the agent's own
+                // words and activity are the thread's rows.
+                .modifier(DesignGitChatEnvironment(vm: vm, designID: screen.designID))
             }
-            .designChatOptions(refresh: { [vm, agentID = thread.agentID] in
-                Task { await vm.threadStores.store(for: agentID).refresh(fresh: true) }
-            })
+        }
+    }
+}
+
+/// A design's chat column (DZCanvas): the pane's tabs over the agent's thread, whose composer is the standard one at its compact
+/// size. A local design, a host's design and a design system's build all draw this one column, so the tabs, the options menu,
+/// the composer and how the chat takes the keyboard are the same in each. With a design's screen it has Comments (with the open
+/// count) and Tweak where the canvas can write; without one (a system's build) it has Chat alone. The thread stays mounted under
+/// the other tabs.
+struct DesignChatColumn<Thread: View>: View {
+    /// The design's canvas, for Comments and Tweak; nil for a design system's build.
+    let screen: DesignScreenModel?
+    /// The options menu's Refresh Thread.
+    let refresh: () -> Void
+    /// Gives the chat's composer the keyboard (a tap on the chat, Tweak's "Ask the agent instead…").
+    let focusChat: () -> Void
+    @ViewBuilder let thread: () -> Thread
+
+    var body: some View {
+        let open = screen?.commentsTabCount ?? 0
+        let tab = screen?.shownPaneTab ?? .chat
+        let chat = tab == .chat
+        let tabs = screen.map { DesignChatPane.tabs(open: open, tweak: $0.tweak != nil) }
+            ?? [SHDesignPaneTabs.Tab(id: DesignPaneTab.chat.rawValue, title: "Chat")]
+        VStack(spacing: 0) {
+            SHDesignPaneTabs(tabs, selection: tab.rawValue) { id in
+                screen?.paneTab = DesignPaneTab(rawValue: id) ?? .chat
+            }
+            .designChatOptions(refresh: refresh)
             ZStack {
-                if let pane = model.tab.layout.leaf(withID: thread.paneID) {
-                    let agentID = thread.agentID
-                    AgentThreadPane(
-                        store: vm.threadStores.store(for: agentID),
-                        input: vm.threadStores.input(for: agentID),
-                        active: model.isVisible,
-                        isFocused: chat && model.focusedPaneID == thread.paneID,
-                        request: { [vm] in try await vm.nativeThread(agentID, request: $0) },
-                        preview: PiSessionFile.previewLoader(sessionID: thread.piSessionID, cwd: pane.cwd, sessionsRoot: vm.pi.sessionsRoot),
-                        commandKey: ThreadCommandCenter.key(local: agentID),
-                        agentName: thread.agentName,
-                        workingDirectory: pane.cwd,
-                        restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
-                        designChat: true)
-                    .environment(\.designCommentCards, screen.commentCards)
+                thread()
                     .shComposerSize(.compact)
-                    // The Git merge's card after the last turn (GitDesignMerge); the agent's own
-                    // words and activity are the thread's rows.
-                    .modifier(DesignGitChatEnvironment(vm: vm, designID: screen.designID))
                     .opacity(chat ? 1 : 0)
                     .allowsHitTesting(chat)
                     .accessibilityHidden(!chat)
-                }
-                if tab == .comments {
+                if let screen, tab == .comments {
                     DesignCommentsList(cards: screen.openCards, resolve: { screen.resolve($0) }, open: { screen.revealComment($0) })
                 }
-                if let tweak = screen.tweak, tab == .tweak {
-                    DesignTweakPane(model: tweak, target: screen.tweakTarget, piece: screen.pieceNote) { [vm] in
+                if let screen, let tweak = screen.tweak, tab == .tweak {
+                    DesignTweakPane(model: tweak, target: screen.tweakTarget, piece: screen.pieceNote) {
                         // "Ask the agent instead…": the chat, its composer taking the keyboard; the
                         // message it sends carries the selection as data.
                         screen.paneTab = .chat
-                        vm.focusedPaneID = thread.paneID
+                        focusChat()
                     }
                 }
             }
         }
         .frame(maxHeight: .infinity)
-        .simultaneousGesture(TapGesture().onEnded { [vm] in if screen.paneTab == .chat { vm.focusedPaneID = thread.paneID } })
+        .simultaneousGesture(TapGesture().onEnded { if (screen?.paneTab ?? .chat) == .chat { focusChat() } })
     }
+}
+
+extension DesignScreenModel {
+    /// The chat pane's tab on screen: Tweak falls back to Chat while the canvas has nothing to tweak.
+    var shownPaneTab: DesignPaneTab { paneTab == .tweak && tweak == nil ? .chat : paneTab }
 }
 
 /// The Comments tab: the open comments' cards, oldest first, one lazy row each. A card reveals

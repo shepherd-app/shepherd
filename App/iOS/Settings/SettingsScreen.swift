@@ -38,8 +38,7 @@ extension SettingsStore {
         case .experiments: experimentsValue
         case .fleet: if case .value(let text) = fleetValue { text } else { nil }
         case .pi: harnessValue("pi")
-        case .kestrel: harnessValue("kestrel")
-        case .muse: harnessValue("muse")
+        case .kestrel, .muse, .claude, .codex, .antigravity: harnessValue(page.rawValue)
         case .general, .agents, .spaces, .git, .apps, .advanced: nil
         }
     }
@@ -50,7 +49,10 @@ extension SettingsStore {
             switch page {
             case .hooks: showsHooks
             case .pi: showsPi
+            case .claude: showsHarnesses && harness("claude") != nil
             case .muse: showsMuse
+            case .codex: showsCodex
+            case .antigravity: showsAntigravity
             case .kestrel: showsHarnesses && (settings.map { $0.harnesses.isEmpty || $0.harnesses.contains { $0.id == "kestrel" } } ?? true)
             default: true
             }
@@ -75,13 +77,14 @@ private struct SettingsList: View {
         @Bindable var selection = navigator.settingsSelection
         let query = selection.searchQuery
         let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks, showsHarnesses: store.showsHarnesses, harnessLayout: store.harnessLayout,
-                                       showsPi: store.showsPi, showsMuse: store.showsMuse)
+                                       showsPi: store.showsPi, showsMuse: store.showsMuse, showsCodex: store.showsCodex, showsAntigravity: store.showsAntigravity,
+                                       shown: store.catalogShown).filter { $0.page != .claude || store.harness("claude") != nil }
         VStack(spacing: 0) {
         if pad { PadColumnBar("Settings", inset: MobileLayout.settingsPadBarInset) }
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
                 if !pad { SettingsHeading("Settings") }
-                SettingsSearchCapsule(placeholder: "Search settings", text: $selection.searchQuery, focus: $searching)
+                SHTouchSearchField("Search settings", text: $selection.searchQuery, focus: $searching)
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     SettingsSearchResults(hits: hits, harnesses: store.settings?.harnesses ?? [], pad: pad, selection: selection) { page, row in
                         if pad { selection.select(page, row: row) } else { navigator.open(.settings(page.route)) }
@@ -90,7 +93,7 @@ private struct SettingsList: View {
                     ForEach(Array(SettingsPage.groups.enumerated()), id: \.offset) { _, group in
                         if !store.listPages(group.pages).isEmpty {
                             SettingsSection(group.title) {
-                                SettingsCard {
+                                SHListCard {
                                     ForEach(store.listPages(group.pages), id: \.self) { page in
                                         Button { if pad { selection.page = page } else { navigator.open(.settings(page.route)) } } label: {
                                             SettingsRow(page.title, trailing: store.listValue(page, appearance: appearance).map { .value($0) } ?? .none,
@@ -115,7 +118,7 @@ private struct SettingsList: View {
                             .padding(.horizontal, SH.Space.xs)
                     } else {
                         SettingsSection("About") {
-                            SettingsCard { AboutRow(agent: store.agentVersion) }
+                            SHListCard { AboutRow(agent: store.agentVersion) }
                         }
                     }
                 }
@@ -162,21 +165,16 @@ private struct SettingsSplit: View {
         PadListDetail(listWidth: MobileLayout.settingsListWidth) {
             SettingsList(store: store, pad: true)
         } detail: {
-            SettingsPageView(page: selection.page)
+            SettingsDestination(route: selection.page.route)
                 .environment(\.settingsColumn, true)
                 .id(selection.page)
         } single: {
             SettingsList(store: store)
+        } drawn: {
+            navigator.listDrawn(.settings(.root), beside: $0)
         }
         .background(Color.sh.bgWindow)
     }
-}
-
-/// A Settings page by itself, as the iPad shows it beside the list.
-struct SettingsPageView: View {
-    let page: SettingsPage
-
-    var body: some View { SettingsDestination(route: page.route) }
 }
 
 extension SettingsStore {
@@ -236,8 +234,9 @@ struct AppearanceScreen: View {
     @Environment(MobileAppearance.self) private var appearance
 
     var body: some View {
+        @Bindable var appearance = appearance
         SettingsPageScaffold("Appearance") {
-            SettingsCard {
+            SHListCard {
                 ForEach(MobileAppearance.Mode.allCases) { mode in
                     Button { appearance.mode = mode } label: {
                         HStack(spacing: SH.Space.l) {
@@ -258,6 +257,13 @@ struct AppearanceScreen: View {
                 }
             }
             SettingsFootnote("System follows this device's appearance. Shepherd on a Mac keeps its own.")
+            SHListCard {
+                SettingsControlRow("Edited files", note: "Show the files a reply edited, with Review, at the end of it.") {
+                    Toggle("Edited files", isOn: $appearance.showsEditedFiles)
+                        .toggleStyle(.shTouchSwitch)
+                        .labelsHidden()
+                }
+            }
         }
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import TerminalSurfaceKit
 @testable import ShepherdSessions
 import ShepherdTestSupport
 import ShepherdUI
@@ -288,13 +289,11 @@ struct RemoteHostTests {
         let connection = try await remote.connect(local.remoteHosts)
         vm.selectAgent(agent.agent.id)
         vm.focusedPaneID = agent.auxiliary[0].id
+        // A thread the host doesn't list yet. One it listed and dropped is left (`aRemoteThreadDeletedElsewhere…`).
+        if remoteState == "agentGone" { connection.state.agents = [] }
         vm.selectRemoteAgent(hostID: connection.id, agentID: agent.agent.id)
         let selected = vm.selectedRemoteAgent
-        switch remoteState {
-        case "hostRemoved": local.remoteHosts.removeHost(id: connection.id)
-        case "agentGone": connection.state.agents = []
-        default: break
-        }
+        if remoteState == "hostRemoved" { local.remoteHosts.removeHost(id: connection.id) }
 
         vm.renameSelectedAgent()
         vm.focusSelectedAgent()
@@ -305,6 +304,68 @@ struct RemoteHostTests {
         #expect(vm.remoteFocusedPaneID == (remoteState == "available" ? agent.piPane.id : nil))
         #expect(local.server.state == original && remote.host.server.state == original)
         #expect(vm.selectedAgentID == agent.agent.id && vm.focusedPaneID == agent.auxiliary[0].id)
+    }
+
+    @Test func aRemoteThreadDeletedElsewhereGoesBackToTheLastThreadRead() async throws {
+        let local = try AppHarness(), remote = try RemoteHostHarness()
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space(path: remote.host.dir.path)
+        let agents = (0..<3).map { Fixture.agent("agent\($0)", in: space, order: $0) }
+        let vm = try await local.start()
+        try await remote.host.start(with: Fixture.state(spaces: [space], agents: agents))
+        let connection = try await remote.connect(local.remoteHosts)
+        let refs = agents.map { RemoteAgentRef(hostID: connection.id, agentID: $0.agent.id) }
+        vm.selectRemoteAgent(hostID: connection.id, agentID: agents[2].agent.id)
+        vm.selectRemoteAgent(hostID: connection.id, agentID: agents[0].agent.id)
+
+        try await remote.host.server.deleteAgent(agents[0].agent.id)
+
+        try await eventuallyOnMain("the thread read before to open") { vm.selectedRemoteAgent == refs[2] }
+    }
+
+    /// Nothing the person did opened another thread, so the row j/k left the cursor on keeps the plain keys.
+    @Test func aRemoteThreadGoingLeavesTheListCursorOnAnotherRow() async throws {
+        let local = try AppHarness(), remote = try RemoteHostHarness()
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space(path: remote.host.dir.path)
+        let agents = (0..<3).map { Fixture.agent("agent\($0)", in: space, order: $0) }
+        let vm = try await local.start()
+        try await remote.host.start(with: Fixture.state(spaces: [space], agents: agents))
+        let connection = try await remote.connect(local.remoteHosts)
+        let refs = agents.map { RemoteAgentRef(hostID: connection.id, agentID: $0.agent.id) }
+        vm.selectRemoteAgent(hostID: connection.id, agentID: agents[2].agent.id)
+        vm.selectRemoteAgent(hostID: connection.id, agentID: agents[0].agent.id)
+        vm.focusList(on: .remote(refs[1]))
+
+        try await remote.host.server.deleteAgent(agents[0].agent.id)
+
+        try await eventuallyOnMain("the thread read before to open") { vm.selectedRemoteAgent == refs[2] }
+        #expect(vm.listFocused && vm.listCursorRow == .remote(refs[1]))
+    }
+
+    /// The old Mac drops a moved thread before the new one is heard from: the selection waits for it.
+    @Test func aFollowedMoveOfARemoteThreadOpensItWhereItLands() async throws {
+        let local = try AppHarness(), remote = try RemoteHostHarness()
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space(path: local.dir.path)
+        let agents = (0..<2).map { Fixture.agent("agent\($0)", in: space, order: $0) }
+        let vm = try await local.start(with: Fixture.state(spaces: [space], agents: []))
+        try await remote.host.start(with: Fixture.state(spaces: [space], agents: agents))
+        let connection = try await remote.connect(local.remoteHosts)
+        let moved = agents[0].agent.id
+        let ref = RemoteAgentRef(hostID: connection.id, agentID: moved)
+        vm.selectRemoteAgent(hostID: connection.id, agentID: agents[1].agent.id)
+        vm.selectRemoteAgent(hostID: connection.id, agentID: moved)
+
+        vm.followMove(from: .remote(ref))
+        try await remote.host.server.deleteAgent(moved)
+        try await eventuallyOnMain("the old Mac to drop it") { !connection.state.agents.contains { $0.id == moved } }
+        #expect(vm.selectedRemoteAgent == ref)
+
+        try await local.server.putState(Fixture.state(spaces: [space], agents: [agents[0]]))
+        try await eventuallyOnMain("the thread to open on This Mac") {
+            vm.selectedRemoteAgent == nil && vm.selectedAgentID == moved
+        }
     }
 
     @Test func aRemoteAgentsReviewShowsTheHostsDiff() async throws {
@@ -329,6 +390,13 @@ struct RemoteHostTests {
         #expect(review.files.map(\.displayPath) == ["host.txt"])
         #expect(vm.reviewSessions.isEmpty)
         #expect(vm.rightPaneContent == .review, "Review Changes shows the side pane on Changes")
+        review.comments = [ReviewComment(fileID: "f", lineID: 0, filePath: "f", lineNumber: 1, text: "not sent yet")]
+        vm.toggleRightPane()
+        #expect(vm.remoteReviews[target] === review && vm.rightPaneContent == nil, "unsent comments outlive a hidden pane")
+        vm.openRemoteReview(target, pullRequest: false)
+        #expect(vm.remoteReviews[target] === review && review.comments.map(\.text) == ["not sent yet"])
+        vm.toggleRightPane()
+        review.comments = []
         vm.toggleRightPane()
         #expect(vm.remoteReviews[target] == nil && vm.rightPaneContent == nil, "the header button hides the pane and its review")
     }
@@ -356,6 +424,70 @@ struct RemoteHostTests {
         local.remoteHosts.removeHost(id: connection.id)
         #expect(connection.children.isEmpty)
         #expect(vm.blockedCount == 0)
+    }
+
+    @Test func aHostThatPushesSubagentsIsNeverAskedForThemAndItsSweepReachesTheClient() async throws {
+        let local = try AppHarness(), remote = try RemoteHostHarness()
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space(path: remote.host.dir.path)
+        let parent = Fixture.agent("parent", in: space)
+        let quiet = Fixture.agent("quiet", in: space, order: 1)
+        _ = try await remote.host.start(with: Fixture.state(spaces: [space], agents: [parent, quiet]))
+        _ = try await local.start()
+        let server = remote.host.server
+        let asked = Locked(0)
+        let answer = try #require(server.onRemoteAgentQuery)
+        server.onRemoteAgentQuery = { agentID, query, local, completion in
+            if case .children = query { asked.withValue { $0 += 1 } }
+            answer(agentID, query, local, completion)
+        }
+        let child = ChildRun(runID: "run", label: "worker", state: "running")
+        remote.host.publishChildren(parent.agent.id, [child])
+        let connection = try await remote.connect(local.remoteHosts)
+        try await eventuallyOnMain("the rows published before it connected") { connection.children == [parent.agent.id: [child]] }
+
+        let done = ChildRun(runID: "run", label: "worker", state: "complete")
+        remote.host.publishChildren(parent.agent.id, [done])
+        try await eventuallyOnMain("a change to be pushed") { connection.children == [parent.agent.id: [done]] }
+
+        remote.host.publishChildren(parent.agent.id, [child])
+        try await eventuallyOnMain("the child running again") { connection.children == [parent.agent.id: [child]] }
+        server.queue.async { server.sweepChildRows(now: Date().addingTimeInterval(600)) }
+        try await eventuallyOnMain("a quiet publisher's live row to be swept") { connection.children.isEmpty }
+        #expect(asked.current == 0)
+    }
+
+    @Test func anOlderHostsThreadsWithoutSubagentsHaveNoRows() async throws {
+        let local = try AppHarness(), remote = try RemoteHostHarness()
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space(path: remote.host.dir.path)
+        let parent = Fixture.agent("parent", in: space)
+        let quiet = Fixture.agent("quiet", in: space, order: 1)
+        _ = try await remote.host.start(with: Fixture.state(spaces: [space], agents: [parent, quiet]))
+        _ = try await local.start()
+        let server = remote.host.server
+        server.advertisedCapabilities.removeAll { $0 == RemoteProtocol.agentChildrenCapability }
+        let asked = Locked(0)
+        let failing = Locked(true)
+        let answer = try #require(server.onRemoteAgentQuery)
+        let quietID = quiet.agent.id
+        server.onRemoteAgentQuery = { agentID, query, local, completion in
+            if case .children = query {
+                if agentID == quietID { asked.withValue { $0 += 1 } }
+                if failing.current { return completion(.failure(RemoteCreateAgentError("timed out"))) }
+            }
+            answer(agentID, query, local, completion)
+        }
+        let child = ChildRun(runID: "run", label: "worker", state: "running")
+        remote.host.publishChildren(parent.agent.id, [child])
+        let connection = try await remote.connect(local.remoteHosts)
+
+        // The second request follows the first answer's handling.
+        try await eventuallyOnMain("the quiet thread to be asked again") { asked.current >= 2 }
+        #expect(connection.children.isEmpty, "such a host pushes no rows: only an answered query brings them")
+        failing.withValue { $0 = false }
+        try await eventuallyOnMain("the parent's rows") { connection.children[parent.agent.id] == [child] }
+        #expect(connection.children == [parent.agent.id: [child]])
     }
 
     /// A subagent asks its parent, never the user. A live child keeps its idle parent working
@@ -395,9 +527,9 @@ struct RemoteHostTests {
         let agent = Fixture.agent("remote worker", in: space)
         try await remote.host.server.putState(Fixture.state(spaces: [space], agents: [agent]))
         let minted = AgentID()
-        let requests = RecordedCreates()
+        let requests = Locked<[RemoteCreateAgentRequest]>([])
         remote.host.server.onRemoteCreateAgent = { request, completion in
-            requests.append(request)
+            requests.withValue { $0.append(request) }
             completion(.success(minted))
         }
         let vm = try await local.start()
@@ -416,8 +548,8 @@ struct RemoteHostTests {
         try await eventuallyOnMain("the new remote agent to be selected") {
             vm.selectedRemoteAgent == RemoteAgentRef(hostID: connection.id, agentID: minted)
         }
-        #expect(requests.all.map(\.spaceID) == [space.id] && requests.all.map(\.cwd) == [space.path])
-        #expect(requests.all.map(\.initialPrompt) == ["Fix the flaky upload test"])
+        #expect(requests.current.map(\.spaceID) == [space.id] && requests.current.map(\.cwd) == [space.path])
+        #expect(requests.current.map(\.initialPrompt) == ["Fix the flaky upload test"])
         #expect(vm.shownDestination == nil && vm.newThread.prompt.isEmpty)
         #expect(local.server.state.agents.isEmpty)
     }
@@ -666,6 +798,7 @@ struct RemotePaneStreamTests {
         let connection = try await remote.connect(local.remoteHosts)
         let pane = try #require(local.remoteHosts.paneSession(connection: connection, sessionID: info.id))
 
+        #expect(pane.terminal.maximumDropBytes == RemoteProtocol.uploadMaxBytes, "a paired host's drop is uploaded")
         pane.noteGrid(cols: 97, rows: 34)
         pane.noteGrid(cols: 139, rows: 34)
 
@@ -698,11 +831,4 @@ struct RemotePaneStreamTests {
         }
         #expect(await server.sessionInfo(sessionID: info.id)?.isAlive == true)
     }
-}
-
-final class RecordedCreates: @unchecked Sendable {
-    private let lock = NSLock()
-    private var requests: [RemoteCreateAgentRequest] = []
-    func append(_ request: RemoteCreateAgentRequest) { lock.withLock { requests.append(request) } }
-    var all: [RemoteCreateAgentRequest] { lock.withLock { requests } }
 }

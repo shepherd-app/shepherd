@@ -88,6 +88,7 @@ struct NewThreadComposerTests {
         let draft = vm.newThread
         try await eventuallyOnMain("both harnesses to load") { !draft.loadingDefaults && draft.listing?.models.contains("kestrel:acme/large") == true }
         draft.setModel("kestrel:acme/large")
+        #expect(draft.selectedHarness == .kestrel)
         draft.prompt = "Plan a checkout"
         draft.send(vm)
         try await eventuallyOnMain("Kestrel creation to finish") { vm.selectedAgentID != nil && !draft.starting }
@@ -98,6 +99,7 @@ struct NewThreadComposerTests {
         try await eventuallyOnMain("Pi defaults to load") { !draft.loadingDefaults }
         draft.prompt = "New task"
         #expect(draft.model == "openai/gpt-5")
+        #expect(draft.selectedHarness == .pi)
         #expect(draft.blocker(vm) == nil)
     }
 
@@ -211,18 +213,18 @@ struct NewThreadComposerTests {
     }
 
     /// A repo whose `git worktree add` waits for `gate` in the new checkout's parent folder (its post-checkout hook), or fails
-    /// when `fails`: a checkout as slow, or as broken, as the test needs.
-    private func heldCheckoutRepo(gate: String, fails: Bool = false) throws -> URL {
+    /// when `fails` (at once with no `gate`, else once it opens): a checkout as slow, or as broken, as the test needs.
+    private func heldCheckoutRepo(gate: String?, fails: Bool = false) throws -> URL {
         let repo = try makeScratchRepo()
         let hook = repo.appendingPathComponent(".git/hooks/post-checkout")
-        let script = fails ? "#!/bin/sh\nexit 1\n" : """
+        let script = gate.map { gate in """
             #!/bin/sh
             # Only the new worktree's checkout waits; the repo's own checkouts don't.
             [ "$(git rev-parse --show-toplevel)" = "\(repo.path)" ] && exit 0
             i=0; while [ ! -e "\(repo.path)/../\(gate)" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
-            exit 0
+            exit \(fails ? 1 : 0)
 
-            """
+            """ } ?? "#!/bin/sh\nexit 1\n"
         try script.write(to: hook, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
         return repo
@@ -275,7 +277,7 @@ struct NewThreadComposerTests {
     /// The checkout fails after the thread showed: the host removes it, and the draft and the page come back with the reason.
     @Test func aRemoteThreadWhoseCheckoutFailsBringsTheDraftBack() async throws {
         try StubPi.installAsEngine()
-        let repo = try heldCheckoutRepo(gate: "unused", fails: true)
+        let repo = try heldCheckoutRepo(gate: nil, fails: true)
         defer { try? FileManager.default.removeItem(at: repo) }
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
         defer { local.stop(); remote.stop() }
@@ -293,6 +295,70 @@ struct NewThreadComposerTests {
             draft.error != nil && draft.prompt == "tools:0 Doomed task" && vm.destination != nil && !draft.starting
         }
         #expect(remote.host.server.state.agents.isEmpty)
+    }
+
+    /// The connection drops while the host still makes the checkout. The host goes on, so this is no failure: nothing comes
+    /// back to send a second time. A checkout that fails after that still brings the draft back.
+    @Test(arguments: [false, true])
+    func aDroppedConnectionWhileAThreadStartsIsDecidedByTheHost(checkoutFails: Bool) async throws {
+        try StubPi.installAsEngine()
+        let gate = "release-checkout-\(UUID().uuidString)"
+        let repo = try heldCheckoutRepo(gate: gate, fails: checkoutFails)
+        let gateFile = repo.deletingLastPathComponent().appendingPathComponent(gate)
+        defer { try? FileManager.default.removeItem(at: repo); try? FileManager.default.removeItem(at: gateFile) }
+        let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space("remote", path: repo.path)
+        try await remote.host.start(with: ShepherdState(spaces: [space]))
+        let vm = try await local.start()
+        let connection = try await remote.connect(local.remoteHosts)
+        vm.openNewThread(in: space.id, hostID: connection.id)
+        let draft = vm.newThread
+        try await eventuallyOnMain("host defaults to load") { !draft.loadingDefaults }
+        draft.worktree = true
+        draft.prompt = "tools:0 Task across a drop"
+        draft.send(vm)
+        try await eventuallyOnMain("the thread to show while its checkout waits") { vm.selectedRemoteAgent != nil && draft.prompt.isEmpty }
+        let ref = try #require(vm.selectedRemoteAgent)
+        local.remoteHosts.reconnect(id: connection.id)
+        try await eventuallyOnMain("the host to be connected again", timeout: .seconds(30)) { connection.phase == .connected }
+        #expect(vm.heldRemoteSelections.contains(ref.agentID) && draft.prompt.isEmpty && draft.error == nil)
+
+        FileManager.default.createFile(atPath: gateFile.path, contents: nil)
+        try await eventuallyOnMain("the send to end", timeout: .seconds(60)) { vm.heldRemoteSelections.isEmpty }
+        if checkoutFails {
+            #expect(draft.error != nil && draft.prompt == "tools:0 Task across a drop" && vm.destination != nil)
+            #expect(remote.host.server.state.agents.isEmpty)
+        } else {
+            #expect(draft.error == nil && draft.prompt.isEmpty && vm.selectedRemoteAgent == ref && vm.destination == nil)
+            #expect(remote.host.server.state.agents.map(\.id) == [ref.agentID])
+        }
+    }
+
+    /// The connection drops before the host's push of the new thread arrives: it opens from the state the next one brings.
+    @Test func aThreadWhosePushWasLostOpensAfterReconnecting() async throws {
+        try StubPi.installAsEngine()
+        let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space("remote", path: remote.host.dir.path)
+        try await remote.host.start(with: ShepherdState(spaces: [space]))
+        let vm = try await local.start()
+        let connection = try await remote.connect(local.remoteHosts)
+        vm.openNewThread(in: space.id, hostID: connection.id)
+        let draft = vm.newThread
+        try await eventuallyOnMain("host defaults to load") { !draft.loadingDefaults }
+        let start = try #require(remote.host.server.onRemoteCreateAgent)
+        let store = local.remoteHosts, hostID = connection.id
+        remote.host.server.onRemoteCreateAgent = { request, completion in
+            start(request, completion)
+            // In the same main-actor turn, before the host has added the thread: no push of it reaches this connection.
+            MainActor.assumeIsolated { store.reconnect(id: hostID) }
+        }
+        draft.prompt = "tools:0 Unheard task"
+        draft.send(vm)
+        try await eventuallyOnMain("the thread to open", timeout: .seconds(30)) { vm.selectedRemoteAgent != nil && !draft.starting }
+        #expect(draft.error == nil && draft.prompt.isEmpty)
+        #expect(remote.host.server.state.agents.map(\.id) == [vm.selectedRemoteAgent?.agentID])
     }
 
     /// An older host, which picks a new thread's id itself: the thread shows once it answers, as before.

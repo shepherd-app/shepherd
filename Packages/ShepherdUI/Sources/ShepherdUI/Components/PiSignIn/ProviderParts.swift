@@ -3,29 +3,10 @@ import SwiftUI
 /// The measures the sign-in surfaces draw (PiAuthStates, SettingsPiSignIn, the SignIn* and
 /// PiImport* boards).
 public enum SHPiSignInMetrics {
-    public static let badge: CGFloat = 30
-    public static let badgeRadius: CGFloat = 8
-    public static let badgeTextSize: CGFloat = 11
-    public static let rowVertical: CGFloat = 12
-    public static let rowSides: CGFloat = 16
-    public static let rowGap: CGFloat = 12
-    public static let nameSize: CGFloat = 13.5
-    public static let statusSize: CGFloat = 12.5
-    public static let statusMonoSize: CGFloat = 12
-    public static let statusSmallMonoSize: CGFloat = 11.5
-    public static let noteSize: CGFloat = 11.5
-    public static let lineGap: CGFloat = 3
-    /// A usage window's bar.
-    public static let usageBar: CGFloat = 56
-    public static let dot: CGFloat = 7
-    public static let dotStroke: CGFloat = 1.5
     public static let menuButton: CGFloat = 26
     public static let menuGlyph: CGFloat = 13
-    public static let cardRadius: CGFloat = 10
     /// The sheets.
     public static let sheetWidth: CGFloat = 500
-    public static let sheetTile: CGFloat = 38
-    public static let sheetTileRadius: CGFloat = 10
     public static let sheetTitleSize: CGFloat = 15
     public static let sheetTitleLine: CGFloat = 20
     public static let sheetSubtitleSize: CGFloat = 13
@@ -73,31 +54,7 @@ public enum SHPiSignInMetrics {
     public static let noticeActionsTop: CGFloat = 10
 }
 
-/// A provider's monogram tile: "An", "Cx", "Gh" in Geist 11/600 `textSecondary`, on `bgRaised` in
-/// a `lineStrong` line at radius 8.
-public struct SHProviderBadge: View {
-    let letters: String
-    let size: CGFloat
-
-    public init(_ letters: String, size: CGFloat = SHPiSignInMetrics.badge) {
-        self.letters = letters
-        self.size = size
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        Text(letters)
-            .font(.shSans(SHPiSignInMetrics.badgeTextSize, .semibold))
-            .tracking(-0.1)
-            .foregroundStyle(sh.textSecondary)
-            .frame(width: size, height: size)
-            .background(sh.bgRaised, in: RoundedRectangle(cornerRadius: SHPiSignInMetrics.badgeRadius))
-            .shBorder(sh.lineStrong, radius: SHPiSignInMetrics.badgeRadius)
-            .accessibilityHidden(true)
-    }
-}
-
-/// What a provider row's status line says: a dot, a word, then details after "·".
+/// What a provider's sign-in reads: a dot, a word, then details.
 public struct SHProviderStatus: Equatable, Sendable {
     public enum Dot: Sendable {
         /// `done`, filled: signed in, a key, a variable.
@@ -149,18 +106,7 @@ public struct SHProviderStatus: Equatable, Sendable {
     }
 }
 
-extension SHProviderStatus.Tone {
-    @MainActor var color: Color {
-        switch self {
-        case .primary: .sh.textPrimary
-        case .secondary: .sh.textSecondary
-        case .tertiary: .sh.textTertiary
-        case .attention: .sh.lanternText
-        }
-    }
-}
-
-/// Where a key comes from, after its mask (`SHKeySourceLabel`).
+/// Where a key comes from, after its mask.
 public enum SHKeySource: Equatable, Sendable {
     /// The key the import copied from the user's pi.
     case copiedFromYourPi
@@ -176,187 +122,6 @@ public enum SHKeySource: Equatable, Sendable {
         case .variable(let name): [.init("reads", tone: .tertiary, separated: false),
                                    .init("$" + name, mono: true, small: true, separated: false)]
         case .command: [.init("command not supported", tone: .tertiary, separated: false)]
-        }
-    }
-}
-
-/// The dot at the head of a provider's status line.
-public struct SHProviderDot: View {
-    let dot: SHProviderStatus.Dot
-
-    public init(_ dot: SHProviderStatus.Dot) {
-        self.dot = dot
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        let M = SHPiSignInMetrics.self
-        ZStack {
-            switch dot {
-            case .on: Circle().fill(sh.done)
-            case .attention: Circle().fill(sh.lantern)
-            case .off: Circle().strokeBorder(sh.textTertiary, lineWidth: M.dotStroke)
-            case .live:
-                Circle().strokeBorder(sh.running, lineWidth: M.dotStroke)
-                Circle().fill(sh.running).padding(M.dotStroke + 0.5)
-            }
-        }
-        .frame(width: M.dot, height: M.dot)
-        .accessibilityHidden(true)
-    }
-}
-
-/// A provider's one status line: the dot, the word, and its details, each group after "·".
-public struct SHProviderStatusLine: View {
-    let status: SHProviderStatus
-
-    public init(_ status: SHProviderStatus) {
-        self.status = status
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        let M = SHPiSignInMetrics.self
-        HStack(spacing: SH.Space.s) {
-            SHProviderDot(status.dot)
-            Text(status.word)
-                .font(.shSans(M.statusSize))
-                .shShimmer(active: status.live)
-                .foregroundStyle(status.wordTone.color)
-                .lineLimit(1)
-                .fixedSize()
-            ForEach(Array(status.parts.enumerated()), id: \.offset) { _, part in
-                if part.separated { Text("·").font(.shSans(M.statusSize)).foregroundStyle(sh.textTertiary) }
-                Text(part.text)
-                    .font(part.mono ? .shMono(part.small ? M.statusSmallMonoSize : M.statusMonoSize) : .shSans(M.statusSize))
-                    .foregroundStyle(part.tone.color)
-                    .lineLimit(1)
-                    .truncationMode(part.middle ? .middle : .tail)
-                    .help(part.middle ? part.text : "")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// A key's source after its mask: "copied from your pi", "reads `$NAME`", "command not supported".
-public struct SHKeySourceLabel: View {
-    let source: SHKeySource
-
-    public init(_ source: SHKeySource) {
-        self.source = source
-    }
-
-    public var body: some View {
-        let M = SHPiSignInMetrics.self
-        HStack(spacing: SH.Space.s) {
-            ForEach(Array(source.parts.enumerated()), id: \.offset) { _, part in
-                Text(part.text)
-                    .font(part.mono ? .shMono(M.statusSmallMonoSize) : .shSans(M.statusSize))
-                    .foregroundStyle(part.tone.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// "Signing in here and in your terminal pi can sign one of them out." Quiet: 11.5 `textTertiary`,
-/// under Anthropic, OpenAI Codex, Kimi and Radius.
-public struct SHSharedLoginNote: View {
-    public init() {}
-
-    public var body: some View {
-        HStack(spacing: SH.Space.s) {
-            SHGlyph.resync.image
-                .font(.shSans(SHPiSignInMetrics.noteSize - 1))
-                .accessibilityHidden(true)
-            Text("Signing in here and in your terminal pi can sign one of them out.")
-                .font(.shSans(SHPiSignInMetrics.noteSize))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .foregroundStyle(Color.sh.textTertiary)
-    }
-}
-
-/// One window of a subscription's usage, as the provider reports it.
-public struct SHUsageWindow: Equatable, Identifiable, Sendable {
-    public var name: String
-    /// 0–1.
-    public var fraction: Double
-    /// "resets Thu 3:40 PM", or nil.
-    public var resets: String?
-    public var id: String { name }
-
-    public init(name: String, fraction: Double, resets: String?) {
-        self.name = name
-        self.fraction = fraction
-        self.resets = resets
-    }
-}
-
-/// A subscription's usage on one quiet line: "5-hour ▬▬── 23% resets 3:40 PM   Week ▬▬▬─ 84% …".
-/// When the windows don't fit side by side they
-/// stack, their names in one column. The bar turns lantern from 80% and failed at the limit.
-public struct SHUsageStrip: View {
-    let windows: [SHUsageWindow]
-
-    public init(_ windows: [SHUsageWindow]) {
-        self.windows = windows
-    }
-
-    public var body: some View {
-        let sh = Color.sh
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: SH.Space.xl) {
-                ForEach(windows) { window in
-                    HStack(spacing: SH.Space.s) {
-                        Text(window.name).foregroundStyle(sh.textSecondary).lineLimit(1).fixedSize()
-                        SHUsageMeter(window)
-                    }
-                    .fixedSize()
-                    .accessibilityElement(children: .combine)
-                }
-            }
-            Grid(alignment: .leading, horizontalSpacing: SH.Space.s, verticalSpacing: SH.Space.xxs) {
-                ForEach(windows) { window in
-                    GridRow {
-                        Text(window.name).foregroundStyle(sh.textSecondary).lineLimit(1)
-                        SHUsageMeter(window)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
-        }
-        .font(.shSans(SHPiSignInMetrics.noteSize))
-    }
-}
-
-/// A window's bar, its percent in a column as wide as "100%", and when it resets.
-struct SHUsageMeter: View {
-    let window: SHUsageWindow
-
-    init(_ window: SHUsageWindow) { self.window = window }
-
-    var body: some View {
-        let M = SHPiSignInMetrics.self
-        let sh = Color.sh
-        let tint = window.fraction >= 1 ? sh.failed : window.fraction >= 0.8 ? sh.lantern : sh.running
-        HStack(spacing: SH.Space.s) {
-            ProgressView(value: min(1, max(0, window.fraction)))
-                .progressViewStyle(.shBar(tint: tint))
-                .frame(width: M.usageBar)
-            ZStack(alignment: .trailing) {
-                Text("100%").hidden()
-                Text("\(Int((window.fraction * 100).rounded()))%").foregroundStyle(sh.textPrimary)
-            }
-            .font(.shMono(M.statusSmallMonoSize))
-            .accessibilityHidden(true) // the bar reads its percent
-            if let resets = window.resets {
-                Text(resets).foregroundStyle(sh.textTertiary).lineLimit(1).fixedSize()
-            }
         }
     }
 }
@@ -392,59 +157,5 @@ public struct SHProviderMenuButton<Items: View>: View {
         .onHover { hovering = $0 }
         .shAnimation(.hover, value: hovering)
         .accessibilityLabel("More for \(name)")
-    }
-}
-
-/// One provider in Settings ▸ Pi ▸ Sign-in (`ProviderRow(provider, auth)`): its badge, its name
-/// over its status line (and the shared-login note), its trailing action and ⋯ menu.
-public struct SHProviderRow<Trailing: View>: View {
-    let name: String
-    let badge: String
-    let mono: Bool
-    let status: SHProviderStatus
-    let sharedLoginNote: Bool
-    let problem: String?
-    let usage: [SHUsageWindow]
-    let trailing: Trailing
-
-    /// `mono` sets a custom provider's id as its title.
-    public init(_ name: String, badge: String, mono: Bool = false, status: SHProviderStatus, sharedLoginNote: Bool = false,
-                problem: String? = nil, usage: [SHUsageWindow] = [], @ViewBuilder trailing: () -> Trailing) {
-        self.usage = usage
-        self.name = name
-        self.badge = badge
-        self.mono = mono
-        self.status = status
-        self.sharedLoginNote = sharedLoginNote
-        self.problem = problem
-        self.trailing = trailing()
-    }
-
-    public var body: some View {
-        let M = SHPiSignInMetrics.self
-        HStack(alignment: .center, spacing: M.rowGap) {
-            SHProviderBadge(badge)
-            VStack(alignment: .leading, spacing: M.lineGap) {
-                Text(name)
-                    .font(mono ? .shMono(M.nameSize - 0.5, .semibold) : .shSans(M.nameSize, .medium))
-                    .foregroundStyle(Color.sh.textPrimary)
-                    .lineLimit(1)
-                SHProviderStatusLine(status)
-                if !usage.isEmpty { SHUsageStrip(usage) }
-                if sharedLoginNote { SHSharedLoginNote() }
-                if let problem {
-                    SHInlineProblem(problem).shTransition(.disclosure)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: SH.Space.xs) { trailing }
-                .shControlScale(.standard)
-                .fixedSize()
-        }
-        .padding(.vertical, M.rowVertical)
-        .padding(.horizontal, M.rowSides)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .shAnimation(.content, value: status)
-        .shAnimation(.disclosure, value: problem)
     }
 }

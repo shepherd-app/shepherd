@@ -65,7 +65,6 @@ enum ComputerUse {
     static let listTimeout: TimeInterval = 15
     static let serviceStart: TimeInterval = 10
     static let callTimeout: TimeInterval = 180
-    static let noImages = "The current model can't view images, so the screenshot is not attached. Read the accessibility tree instead."
 
     // MARK: What the model reads
 

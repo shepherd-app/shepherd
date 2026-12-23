@@ -9,13 +9,6 @@ import XCTest
 final class KeyboardFlows: FlowCase {
     let otherTitle = "Plan shepherd extensions"
 
-    /// A button in a scroll view (the sidebar) whose label starts with `title`.
-    func row(_ title: String) -> FlowElement {
-        FlowElement(name: "row-\(title)") { app in
-            app.scrollViews.descendants(matching: .button).matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
-        }
-    }
-
     // Both names also exist as static text inside the two-line sidebar buttons.
     // Only a heading in the detail pane proves which thread Return opened.
     func showsDetailHeading(_ title: String, timeout: TimeInterval) -> Bool {
@@ -84,6 +77,87 @@ final class KeyboardFlows: FlowCase {
             add(attachment)
         }
         step("close-palette", watching: [title]) { tap(FlowElement.label("close-palette", "Close")) }
+    }
+
+    /// The list scrolls with the cursor: more threads than the sidebar holds, walked past its last visible row.
+    func testPadListKeysScrollToTheCursor() throws {
+        try XCTSkipUnless(environment["FLOW_DEVICE"] == "ipad", "the list keys are the iPad sidebar's")
+        let rows = app.scrollViews.descendants(matching: .button).matching(NSPredicate(format: "label BEGINSWITH %@", "Pinned thread"))
+        let first = FlowElement(name: "first-pinned") { _ in rows.firstMatch }
+        launch("sidebar-many", settle: 6, watching: [first])
+        // The first tap opens the thread and its composer takes the keyboard; the second engages the list on the row.
+        step("tap-first", watching: [first]) { tap(first) }
+        let opened = rows.firstMatch.label
+        step("tap-first-again", watching: [first]) { tap(first) }
+        // A "scroll" name tells the analyzer the list is meant to move.
+        step("scroll-cursor", watching: []) {
+            for _ in 0..<35 { app.typeKey("j", modifierFlags: []) }
+        }
+        XCTAssertTrue(selectedThreadRows().contains { $0.label != opened && $0.isHittable }, "the cursor's row is on screen")
+    }
+
+    /// The thread walked away from stays mounted behind the next one: it gives up the keyboard, so what is typed and ↩
+    /// pressed after the walk never reach its agent.
+    func testPadHiddenThreadSendsNothing() {
+        launch("flow-send", settle: 6)
+        let watched = [title, composer]
+        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "first line")).firstMatch
+        let leaked = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "qz")).firstMatch
+        step("focus-composer", watching: watched) { tap(composer) }
+        // The first hardware key only sends the simulator's on-screen keyboard away (testFindInThread).
+        step("hardware-keyboard", watching: watched) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("send", settle: 6, watching: watched) {
+            composer.find(app).typeText("first line")
+            app.typeKey("\n", modifierFlags: [])
+        }
+        XCTAssertTrue(sent.waitForExistence(timeout: 5), "↩ sends from the thread shown")
+        step("next-thread", settle: 3, watching: watched) {
+            app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [.command, .control])
+        }
+        XCTAssertFalse(showsDetailHeading(threadTitle, timeout: 2), "the walk left the thread")
+        step("type-return", settle: 3, watching: watched) {
+            for key in ["q", "z", "\n"] { app.typeKey(key, modifierFlags: []) }
+        }
+        step("previous-thread", settle: 3, watching: watched) {
+            app.typeKey(XCUIKeyboardKey.upArrow, modifierFlags: [.command, .control])
+        }
+        XCTAssertTrue(showsDetailHeading(threadTitle, timeout: 5), "back on the first thread")
+        XCTAssertFalse(leaked.exists, "nothing was sent or queued to the hidden thread")
+        let draft = composer.find(app).value as? String ?? ""
+        XCTAssertFalse(draft.localizedCaseInsensitiveContains("q"), "nothing was typed into it (draft: \(draft))")
+    }
+
+    /// In a window too narrow for both, the side pane covers the thread: the composer under it gives up the keyboard, so
+    /// nothing typed for the terminal reaches it, and ⌘/, ↩ and ⌘↩ send nothing.
+    func testPadCoveredComposerSendsNothing() throws {
+        try XCTSkipUnless(environment["FLOW_DEVICE"] == "ipad", "a framed window is the iPad's")
+        app.launchEnvironment["FIXTURE_FRAME_WIDTH"] = "700"
+        launch("flow-send", settle: 6)
+        let watched = [composer]
+        let leaked = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "qz")).firstMatch
+        step("focus-composer", watching: watched) { tap(composer) }
+        // The first hardware key only sends the simulator's on-screen keyboard away (testFindInThread).
+        step("hardware-keyboard", watching: watched) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("draft", watching: watched) { composer.find(app).typeText("qz") }
+        let draft = composer.find(app).value as? String ?? ""
+        XCTAssertTrue(draft.contains("qz"), "the draft is in the composer (\(draft))")
+
+        step("open-terminal", settle: 3, watching: [pane]) { app.typeKey("j", modifierFlags: .command) }
+        XCTAssertTrue(pane.find(app).waitForExistence(timeout: 5), "⌘J opened the terminal")
+        XCTAssertGreaterThan(pane.find(app).frame.width, 600, "the pane covers the thread")
+        step("type-return", settle: 3, watching: [pane]) {
+            for key in ["x", "\n"] { app.typeKey(key, modifierFlags: []) }
+            app.typeKey("\n", modifierFlags: .command)
+        }
+        step("focus-composer-command", settle: 3, watching: [pane]) {
+            app.typeKey("/", modifierFlags: .command)
+            for key in ["x", "\n"] { app.typeKey(key, modifierFlags: []) }
+        }
+
+        step("close-terminal", settle: 3, watching: watched) { app.typeKey("j", modifierFlags: .command) }
+        XCTAssertTrue(composer.find(app).waitForExistence(timeout: 5), "the thread is back")
+        XCTAssertFalse(leaked.exists, "nothing was sent or queued from the covered composer")
+        XCTAssertEqual(composer.find(app).value as? String, draft, "nothing was typed into it")
     }
 
     /// The Project task list (`ProjectTaskList`, the `project-tasks` fixture screen): a row tap

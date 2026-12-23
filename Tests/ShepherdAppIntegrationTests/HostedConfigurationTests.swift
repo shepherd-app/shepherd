@@ -69,6 +69,9 @@ struct HostedConfigurationTests {
         HostStores(mcp: MCPStore(dependencies: .app(pi: pi, openURL: { _ in }, copy: { _ in })),
                    subagents: { SubagentDefinitionsModel(pi: pi) }, piAuth: PiAuthStore(pi: pi), yourPi: YourPiModel(pi: pi),
                    remoteSignIns: RemoteSignIns(), kestrel: account).serve(on: host.server)
+        var keyChanges: [String] = []
+        let restartThreads = account.keyChanged
+        account.keyChanged = { keyChanges.append($0); restartThreads($0) }
         let socket = host.dir.appendingPathComponent("h.sock").path
         let tokenURL = host.dir.appendingPathComponent("remote-token")
         try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
@@ -82,6 +85,10 @@ struct HostedConfigurationTests {
             Issue.record("Missing accounts"); return
         }
         #expect(rows.first { $0.id == "openai-api" }?.auth == .apiKey)
+        #expect(rows.first { $0.id == "opencode-go" }?.name == "OpenCode Go")
+        try secrets.set("go-fixture", for: "opencode-go")
+        #expect(KestrelAccountStore.engineKeys(arguments: ["--provider", "opencode-go"], store: secrets) == ["opencode-go": "go-fixture"])
+        #expect(KestrelAccountStore.engineKeys(arguments: ["--provider", "opencode-go", "--base-url", "https://example.org"], store: secrets).isEmpty)
         for harness in ["kestrel", "pi", "unknown"] {
             do {
                 _ = try await client.hostConfig(.harnessAccount(harness: harness, provider: "openai-api", action: .saveKey("fixture-secret")))
@@ -93,6 +100,7 @@ struct HostedConfigurationTests {
         #expect(secrets.value(for: "openai-api") == "fixture-good")
         _ = try await client.hostConfig(.harnessAccount(harness: "kestrel", provider: "openai-api", action: .signOut))
         #expect(secrets.value(for: "openai-api") == nil)
+        #expect(keyChanges == ["openai-api", "openai-api"], "a saved and a removed key, never a refused one")
     }
 
     @Test func aClientEditsTheHostsMCPServersAndSubagentProfiles() async throws {

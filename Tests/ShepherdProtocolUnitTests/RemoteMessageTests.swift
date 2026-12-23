@@ -403,7 +403,7 @@ enum RemoteSamples {
 
     static let hostSettings = HostSettings(
         shepherdVersion: "0.4.2", piVersion: "0.87.1", defaultModel: "anthropic/claude-opus", defaultThinking: .high,
-        defaultServiceTier: .fast, textGenerationModel: "anthropic/claude-haiku", visionModel: "google/gemini-flash", compactAtPercent: 80,
+        defaultServiceTier: .fast, textGenerationModel: "anthropic/claude-haiku", promptSuggestions: false, visionModel: "google/gemini-flash", compactAtPercent: 80,
         queueDelivery: .oneAtATime, goalCrossProviderEvaluation: true, goalsEnabled: true, projectsEnabled: true,
         worktreeBase: .head, fetchBeforeCreating: false, mergePRAutomatically: true, mergeMethod: .rebase, closeOnMerge: true,
         backgroundService: true, designToolEnabled: true, computerUseEnabled: true, threadGroupsEnabled: true,
@@ -462,7 +462,7 @@ enum RemoteSamples {
         .threadGroupsEnabled(true),
         .harness(id: "kestrel", on: true),
         .loopsEnabled(true),
-        .threadsStartThreads(true), .subThreadPlace(.worktree),
+        .threadsStartThreads(true), .subThreadPlace(.worktree), .promptSuggestions(false),
         .subagentDefaults(HostSettings.SubagentDefaults(concurrency: 2, model: nil, thinking: nil, context: .fresh)),
         .worktreeDeleteAction(.keepWorktree), .skillsInSlashMenu(false), .mcpProjectConfig(true), .slashCommand(name: "review", on: false),
         .closeOnMerge(true), .closeOnMerge(false),
@@ -598,6 +598,14 @@ enum RemoteSamples {
 
 @Suite("Remote requests")
 struct RemoteRequestTests {
+    /// Codex's browser sign-in is a new case: the earlier three keep their encodings.
+    @Test(arguments: [(HarnessAccountAction.signIn, #"{"signIn":{}}"#), (.signOut, #"{"signOut":{}}"#),
+                      (.saveKey("k"), #"{"saveKey":{"_0":"k"}}"#), (.signInInBrowser, #"{"signInInBrowser":{}}"#)])
+    func harnessAccountActionsKeepTheirEncodings(action: HarnessAccountAction, json: String) throws {
+        #expect(String(decoding: try JSONEncoder().encode(action), as: UTF8.self) == json)
+        #expect(try JSONDecoder().decode(HarnessAccountAction.self, from: Data(json.utf8)) == action)
+    }
+
     @Test func legacyFleetBranchFactsDecodeWithoutCheckoutStatus() throws {
         let json = #"{"branch":"fleet/checkout-notes","head":"abc","ahead":1,"pushed":true,"filesChanged":2,"insertions":3,"deletions":4}"#
         let facts = try JSONDecoder().decode(FleetBranchFacts.self, from: Data(json.utf8))
@@ -606,23 +614,6 @@ struct RemoteRequestTests {
     }
 
     typealias S = RemoteSamples
-
-    /// Exhaustive on purpose: a new case fails to compile here until it is named, then
-    /// `samplesCoverEveryCase` fails until it has a sample.
-    static func caseName(_ request: RemoteRequest) -> String {
-        switch request {
-        case .nativeThreadSubscribe, .fleetDigest, .pushRegistration, .pushUnregister, .nativeThread, .hello, .stateFetch, .attach, .detach, .terminalFlow, .input, .resize, .paste, .openPane,
-             .closePane, .resizePaneSplit, .listDir, .listModels, .drain, .hostUpdateGate, .addSpace, .spaceAction, .spaceLifecycle, .projectRequest, .startThread, .focusThread, .projectExecutors, .createAgent, .upload,
-             .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .dictation, .usage, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
-             .logicalProjectRuntime, .orchestrators, .tunnel, .browserClaim, .browserRelease, .browserAnswer, .designRelayAnswer, .appRelayAnswer, .hostConfig, .apps,
-             .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetRead, .fleetAction, .fleetSync,
-             .fleetPressure, .fleetReadiness, .fleetPressureNow, .fleetCheck, .fleetCheckNow, .fleetRepoManifest, .fleetSnapshotPart, .fleetBlobPush,
-             .fleetDispatchCreate, .fleetDispatchControl, .fleetDispatchChanged, .fleetDispatchResult, .fleetRoutes, .fleetPeerAnswer,
-             .fleetPairDevice, .fleetSyncDevices:
-            return Wire.caseName(request)
-        }
-    }
-    static let caseCount = 81
 
     static let samples: [RemoteRequest] = [
         .nativeThreadSubscribe(id: 95, agentIDs: [S.agent]),
@@ -748,13 +739,11 @@ struct RemoteRequestTests {
         .fleetAction(id: 134, action: .update(hostID: RemoteSamples.dispatchID, .start(when: .now))),
         .fleetAction(id: 135, action: .update(hostID: RemoteSamples.dispatchID, .cancel)),
         .logicalProjectRuntime(id: 81, request: .action(projectID: ProjectID(rawValue: "project"), expectedRevision: 1, request: .read)),
-        .orchestrators(id: 83, request: .list),
-        .orchestrators(id: 86, request: .schedule(OrchestratorID(rawValue: "lead"), operationID: S.op, expectedRevision: 5,
-                                                 action: .pause(assignmentID: AssignmentID(rawValue: "work")))),
-        .orchestrators(id: 84, request: .message(OrchestratorID(rawValue: "lead"), operationID: S.op, expectedRevision: 3, text: "Ship it")),
-        .orchestrators(id: 85, request: .compose(OrchestratorID(rawValue: "lead"), operationID: S.op, expectedRevision: 4,
-                                               text: "Review", images: [.init(mimeType: "image/png", data: Data([1, 2, 3]))],
-                                               model: "sample/vision", thinking: "high", serviceTier: .fast)),
+        .orchestrators(id: 83, request: .start(OrchestratorStart(spaceID: SpaceID(rawValue: "s1"), prompt: "Ship it",
+                                                                 images: [NativeImage(mimeType: "image/png", data: Data([1, 2, 3]))],
+                                                                 model: "sample/vision", thinking: .low, agentID: AgentID(rawValue: "a9")))),
+        .orchestrators(id: 84, request: .stop(AgentID(rawValue: "a9"))),
+        .orchestrators(id: 85, request: .resume(AgentID(rawValue: "a9"))),
         .nativeThread(id: 80, agentID: S.agent, request: .snapshot(expectedSessionID: "s", beforeEntryID: "m:3", afterRevision: 9)),
         .nativeThread(id: 136, agentID: S.agent, request: .transcriptSnapshot()),
         .nativeThread(id: 137, agentID: S.agent, request: .transcriptSnapshot(expectedSessionID: "s", beforeEntryID: "50")),
@@ -773,6 +762,7 @@ struct RemoteRequestTests {
         .resizePaneSplit(id: 16, agentID: S.agent, split: S.split, ratio: 0.7),
         .listDir(id: 8, path: ""),
         .listModels(id: 10),
+        .listModels(id: 13, retryFailed: true),
         .drain(id: 10),
         .hostUpdateGate(id: 11, step: .reserve),
         .hostUpdateGate(id: 12, step: .canTerminate),
@@ -875,7 +865,7 @@ struct RemoteRequestTests {
     ]
 
     @Test func samplesCoverEveryCase() {
-        #expect(Set(Self.samples.map(Self.caseName)).count == Self.caseCount)
+        #expect(Set(Self.samples.map(\.kind)) == Set(RemoteRequest.Kind.allCases))
     }
 
     /// What the host writes to a relay's job file.
@@ -916,7 +906,7 @@ struct RemoteRequestTests {
 
     @Test(arguments: samples)
     func typeDiscriminatorIsTheCaseName(_ request: RemoteRequest) throws {
-        #expect(try Wire.object(request)["type"] as? String == Self.caseName(request))
+        #expect(try Wire.object(request)["type"] as? String == Wire.caseName(request))
     }
 
     static let agentActions: [RemoteAgentAction] = [
@@ -997,6 +987,13 @@ struct RemoteRequestTests {
         #expect(object["type"] as? String == "automation")
     }
 
+    /// Try again is a key an older host skips: it answers as it would any `listModels`.
+    @Test func aModelListingAsksForARetryOnlyWhenToldTo() throws {
+        #expect(!String(decoding: try NDJSON.encode(RemoteRequest.listModels(id: 1)), as: UTF8.self).contains("retryFailed"))
+        #expect(String(decoding: try NDJSON.encode(RemoteRequest.listModels(id: 1, retryFailed: true)), as: UTF8.self).contains(#""retryFailed":true"#))
+        #expect(try JSONDecoder().decode(RemoteRequest.self, from: Data(#"{"type":"listModels","id":1}"#.utf8)) == .listModels(id: 1))
+    }
+
     /// An older host decodes a createAgent with images as one without them, so a client asks
     /// for `createAgentImagesCapability` first; the images travel as base64 under their own key.
     @Test func aCreateAgentsImagesTravelUnderTheirOwnKey() throws {
@@ -1053,11 +1050,11 @@ struct RemoteReplyTests {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .usage, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
-             .logicalProjectRuntime, .orchestrators, .orchestratorsChanged, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
+             .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks, .agentChildrenChanged:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 73
+    static let caseCount = 72
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
@@ -1069,12 +1066,6 @@ struct RemoteReplyTests {
         .hostUpdate(id: 91, status: HostUpdateStatus(version: "1", build: "2", channel: "nightly", phase: .available,
                                                   offerID: S.op, offeredVersion: "2", busyThreads: 2, waitingForIdle: true)),
         .logicalProjectRuntime(id: 81, result: .project(Wire.project(named: "Owner"))),
-        .orchestrators(id: 83, result: OrchestratorResult()),
-        .orchestratorsChanged(stream: nil),
-        .orchestratorsChanged(stream: .init(lead: .init(rawValue: "lead"),
-                                            entry: .init(id: S.op, kind: .engineer, text: "Checking", assignmentID: .init(rawValue: "work"),
-                                                         attemptID: .init(rawValue: "attempt"), date: Date(timeIntervalSince1970: 100)), sequence: 3)),
-        .orchestrators(id: 84, result: OrchestratorResult(engineers: [OrchestratorEngineer(id: EngineerID(rawValue: "eng"), name: "Rowan", expertise: "Swift")])),
         .nativeThread(id: 80, result: .accepted(operationID: S.op)),
         .nativeThread(id: 136, result: .snapshot(value: NativeThreadSnapshot(
             piSessionID: "s", generation: "g", revision: 0, running: false, supportedActions: [],
@@ -1131,11 +1122,16 @@ struct RemoteReplyTests {
         .models(id: 10, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: "anthropic/claude-4",
                 withoutThinking: ["openai/gpt-5"]),
         .models(id: 13, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4",
-                newThreadModels: ["anthropic/claude-4", "kestrel:anthropic/claude-4"], enabledHarnesses: ["pi", "kestrel"]),
+                newThreadModels: ["anthropic/claude-4", "kestrel:anthropic/claude-4"], enabledHarnesses: ["pi", "kestrel"],
+                names: ["kestrel:anthropic/claude-4": "Claude 4"]),
+        .models(id: 14, models: ["anthropic/claude-4"], defaultModel: "anthropic/claude-4", newThreadModels: ["anthropic/claude-4"],
+                enabledHarnesses: ["pi", "antigravity"], failedHarnesses: ["antigravity"]),
         .models(id: 12, models: ["anthropic/claude-4", "openai/gpt-5"], defaultModel: nil, withoutThinking: [],
                 thinkingLevels: ["anthropic/claude-4": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]],
                 serviceTiers: ["openai/gpt-5": ["standard", "fast"]], contexts: ["openai/gpt-5": "400K"],
                 withoutImages: ["openai/gpt-5"]),
+        .models(id: 15, models: ["anthropic/claude-4"], defaultModel: nil, newThreadModels: ["anthropic/claude-4", "kestrel:openai/gpt-5"],
+                names: ["anthropic/claude-4": "Claude 4", "kestrel:openai/gpt-5": "GPT-5"]),
         .spaceAdded(id: 6, spaceID: S.space),
         .agentCreated(id: 7, agentID: S.agent),
         .automationResult(id: 22, result: .runs(S.runs)),
@@ -1174,6 +1170,7 @@ struct RemoteReplyTests {
                              run: RemoteAppRun(status: .running, port: 3000, command: "npm run dev", directory: "/tmp/acme-web", revision: 7)),
         ], lines: ["ready on localhost:3000"])),
         .appsChanged(processes: [RemoteAppProcess(spaceID: nil, name: "Postgres", run: RemoteAppRun(status: .starting))]),
+        .agentChildrenChanged(agentID: S.agent, children: []),
         .pullRequestLinks(links: [S.agent: ThreadPullRequest(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 31), state: .open)],
                           notes: [S.agent: "2 uncommitted changes"]),
         .pullRequestLinks(links: [:], notes: [:]),
@@ -1257,8 +1254,26 @@ struct RemoteReplyTests {
 
     static let wireSamples = samples + additionalWireSamples
 
+    private static let iconState: ShepherdState = {
+        var state = ShepherdState(spaces: [Space(id: SpaceID(rawValue: "ridge"), name: "Ridge", path: "/ridge")])
+        state.sidebarIcons = ["ridge": Data([0, 254, 255])]
+        return state
+    }()
+    private static let iconReplies: [RemoteReply] = [.state(id: 1, state: iconState), .stateChanged(state: iconState)]
+
     // Exact NDJSON cannot pin the order of this multi-member Set.
     static let roundTripOnly = [suggestionsWithMultipleFiles]
+
+    @Test func sidebarIconsTravelInFetchAndPushButNotSavedState() throws {
+        let state = Self.iconState
+        var legacy = state
+        legacy.sidebarIcons = nil
+        for reply in Self.iconReplies {
+            #expect(try Wire.roundTrip(reply) == reply)
+        }
+        #expect(state.persisted == legacy)
+        #expect(try JSONDecoder().decode(ShepherdState.self, from: JSONEncoder().encode(legacy)).sidebarIcons == nil)
+    }
 
     @Test(arguments: wireSamples + roundTripOnly)
     func roundTripsThroughNDJSON(_ reply: RemoteReply) throws {
@@ -1280,6 +1295,7 @@ struct RemoteReplyTests {
         samples += S.configResults.map { .hostConfig(id: 1, result: $0) }
         samples += ForgeSamples.wireReplies + RemoteDesignSamples.wireReplies + RemoteDesignSamples.pushes
         samples += ProjectsSamples.wireReplies + LogicalProjectsSamples.wireReplies
+        samples += iconReplies
         samples += BrowserTunnelTests.frames.map(RemoteReply.tunnel)
         samples += BrowserDriveTests.pushes.map(RemoteReply.browserDrive)
         samples += NativeProjectActionWireTests.wireReplies
@@ -1318,6 +1334,14 @@ struct RemoteReplyTests {
         #expect(String(decoding: try NDJSON.encode(RemoteReply.automationsChanged()), as: UTF8.self) == #"{"type":"automationsChanged"}"# + "\n")
         #expect(String(decoding: try NDJSON.encode(RemoteReply.automationNotify(title: "Watch CI", body: "b")), as: UTF8.self)
             == #"{"body":"b","title":"Watch CI","type":"automationNotify"}"# + "\n")
+    }
+
+    /// A host that doesn't say which lists failed, and one with none, read the same: nothing failed.
+    @Test func anOlderHostsModelsNameNoFailedHarness() throws {
+        let old = Data(#"{"type":"models","id":1,"models":["a/b"],"newThreadModels":["a/b"],"enabledHarnesses":["pi","antigravity"]}"#.utf8)
+        let reply = RemoteReply.models(id: 1, models: ["a/b"], defaultModel: nil, newThreadModels: ["a/b"], enabledHarnesses: ["pi", "antigravity"])
+        #expect(try JSONDecoder().decode(RemoteReply.self, from: old) == reply)
+        #expect(!String(decoding: try NDJSON.encode(reply), as: UTF8.self).contains("failedHarnesses"))
     }
 
     /// A banner kind a newer host sends reads as an ordinary banner, not a dropped message.
@@ -1438,6 +1462,7 @@ struct RemoteReplyTests {
         #expect(try JSONDecoder().decode(HostSettings.self, from: JSONSerialization.data(withJSONObject: json)) == expected)
         #expect(HostSettingChange.defaultServiceTier(.fast).capability == RemoteProtocol.hostSettingsAgentDefaultsCapability)
         #expect(HostSettingChange.textGenerationModel(nil).capability == RemoteProtocol.hostSettingsTextGenerationModelCapability)
+        #expect(HostSettingChange.promptSuggestions(false).capability == RemoteProtocol.hostSettingsPromptSuggestionsCapability)
         #expect(HostSettingChange.visionModel(nil).capability == RemoteProtocol.hostSettingsVisionModelCapability)
         #expect(HostSettingChange.defaultModel(nil).capability == nil)
         var applied = HostSettings()
@@ -1594,7 +1619,7 @@ struct RemoteReplyTests {
     /// A host from before `withoutThinking` does not say which models take no thinking level.
     @Test func aModelListingFromAnOlderHostSaysNothingAboutThinking() throws {
         #expect(try Wire.decode(RemoteReply.self, #"{"type":"models","id":4,"models":["a/b"],"defaultModel":"a/b"}"#)
-            == .models(id: 4, models: ["a/b"], defaultModel: "a/b", withoutThinking: nil))
+            == .models(id: 4, models: ["a/b"], defaultModel: "a/b", withoutThinking: nil, names: nil))
     }
 
     /// The thinking control goes only with a model that takes a level; a blank model is the
@@ -1693,7 +1718,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.nativeThreadRevisionsCapability, RemoteProtocol.nativeFleetDigestCapability,
             RemoteProtocol.nativeThreadStartingCapability, RemoteProtocol.nativeThreadStalledCapability, RemoteProtocol.nativeQueueCapability, RemoteProtocol.nativeStartupDialogsCapability,
             RemoteProtocol.pasteCapability, RemoteProtocol.paneControlCapability,
-            RemoteProtocol.agentActionsCapability, RemoteProtocol.agentInspectionCapability,
+            RemoteProtocol.agentActionsCapability, RemoteProtocol.agentInspectionCapability, RemoteProtocol.agentChildrenCapability,
             RemoteProtocol.worktreeActionsCapability, RemoteProtocol.worktreeRecordCapability, RemoteProtocol.worktreeMoveCapability,
             RemoteProtocol.uploadCapability, RemoteProtocol.creationOptionsCapability, RemoteProtocol.creationBranchesCapability,
             RemoteProtocol.automationsCapability,
@@ -1704,7 +1729,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.nativeContextCapability,
             RemoteProtocol.createAgentImagesCapability, RemoteProtocol.createAgentNoSpaceCapability,
             RemoteProtocol.instructionsCapability, RemoteProtocol.suggestionsCapability, RemoteProtocol.dictationVocabularyCapability, RemoteProtocol.usageDashboardCapability,
-            RemoteProtocol.hostUpdateCapability, RemoteProtocol.hostSettingsCapability, RemoteProtocol.hostSettingsAgentDefaultsCapability, RemoteProtocol.hostSettingsTextGenerationModelCapability, RemoteProtocol.hostSettingsVisionModelCapability,
+            RemoteProtocol.hostUpdateCapability, RemoteProtocol.hostSettingsCapability, RemoteProtocol.hostSettingsAgentDefaultsCapability, RemoteProtocol.hostSettingsTextGenerationModelCapability, RemoteProtocol.hostSettingsVisionModelCapability, RemoteProtocol.hostSettingsPromptSuggestionsCapability,
             RemoteProtocol.hostInventoryCapability, RemoteProtocol.changesRevertCapability, RemoteProtocol.changesCwdCapability,
             RemoteProtocol.skillsCapability, RemoteProtocol.projectsV2Capability, RemoteProtocol.projectDetailsCapability,
             RemoteProtocol.projectMCPCapability, RemoteProtocol.projectResourcesCapability, RemoteProtocol.projectInheritanceCapability, RemoteProtocol.projectInheritedResourcesCapability, RemoteProtocol.projectParentCapability, RemoteProtocol.spaceLifecycleCapability, RemoteProtocol.piSkillsCapability,
@@ -1715,7 +1740,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.checkpointRecoveryCapability,
             RemoteProtocol.nativeQueueSubagentCapability, RemoteProtocol.nativeInterruptCapability, RemoteProtocol.browserTunnelCapability, RemoteProtocol.browserDriveCapability,
             RemoteProtocol.browserTabsCapability,
-            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability,
+            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability, RemoteProtocol.nativeReplyImagesCapability,
             RemoteProtocol.createAgentServiceTierCapability, RemoteProtocol.createAgentIDCapability,
             RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
@@ -1732,7 +1757,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetMoveHarnessCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
             RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability,
-            RemoteProtocol.orchestratorsCapability, RemoteProtocol.orchestratorComposerCapability, RemoteProtocol.orchestratorThreadsCapability, RemoteProtocol.orchestratorSchedulerCapability,
+            RemoteProtocol.orchestratorsCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).
@@ -1769,10 +1794,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.fleetMoveHarnessCapability == "fleet.move.harness.v1")
         #expect(RemoteProtocol.fleetMoveViewCapability == "fleet.move.view.v1")
         #expect(RemoteProtocol.logicalProjectsCapability == "logicalProjects.v1")
-        #expect(RemoteProtocol.orchestratorsCapability == "orchestrators.v1")
-        #expect(RemoteProtocol.orchestratorComposerCapability == "orchestrators.composer.v1")
-        #expect(RemoteProtocol.orchestratorThreadsCapability == "orchestrators.threads.v1")
-        #expect(RemoteProtocol.orchestratorSchedulerCapability == "orchestrators.scheduler.v1")
+        #expect(RemoteProtocol.orchestratorsCapability == "orchestrators.v2")
         #expect(RemoteProtocol.projectSummariesCapability == "logicalProjects.summaries.v1")
         #expect(RemoteProtocol.projectMessageImagesCapability == "logicalProjectRuntime.images.v1")
         #expect(RemoteProtocol.projectConversationThinkingCapability == "logicalProjects.conversationThinking.v1")
@@ -1841,6 +1863,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.nativeInterruptCapability == "native.interrupt.v1")
         #expect(RemoteProtocol.nativeServiceTierCapability == "native.serviceTier.v1")
         #expect(RemoteProtocol.nativeImagesCapability == "native.images.v1")
+        #expect(RemoteProtocol.nativeReplyImagesCapability == "native.replyImages.v1")
         #expect(RemoteProtocol.designsCapability == "designs.v1")
         #expect(RemoteProtocol.designMarkupCapability == "design.markup.v1")
         #expect(RemoteProtocol.designDeleteCapability == "design.delete.v1")

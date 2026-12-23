@@ -148,29 +148,14 @@ struct AutomationEditorSheet: View {
                     }
                 }
                 SheetRow("Prompt", alignment: .firstTextBaseline) {
-                    TextEditor(text: $prompt)
-                        .writingToolsBehavior(.disabled)
-                        .focused($promptFocused)
-                        .shText(.body)
-                        .foregroundStyle(Color.sh.textPrimary)
-                        .scrollContentBackground(.hidden)
-                        .frame(height: AppLayout.promptEditorHeight)
-                        .padding(SH.Space.m)
-                        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.s))
-                        .shBorder(Color.sh.lineStrong, radius: SH.Radius.s)
-                        .overlay {
-                            Color.clear
-                                .shFocusRing(promptFocused, radius: SH.Radius.s)
-                                .allowsHitTesting(false)
-                        }
-                        .accessibilityLabel("Prompt")
+                    editor($prompt, focus: $promptFocused, height: AppLayout.promptEditorHeight, label: "Prompt")
                 }
                 if triggers {
                     triggerSection
                     if form.kind == .manual, local {
                         // A run starts on the same default every thread does (Settings ▸ Agents, else Shepherd's pi's own).
                         SheetRow("Model") {
-                            Text(AutomationEditorSheet.modelLine(vm.settings.defaultModel(piHome: vm.pi.home)))
+                            Text(AutomationEditorSheet.modelLine(vm.settings.defaultModel(piHome: vm.pi.home), names: ModelNames.shared.lookup))
                                 .font(.sh(.caption))
                                 .foregroundStyle(Color.sh.textSecondary)
                                 .accessibilityLabel("Model")
@@ -491,9 +476,9 @@ struct AutomationEditorSheet: View {
     static let maximumMinutes = 1440
 
     /// "Runs on gpt-5 (the default in Settings ▸ Agents)"; with no default anywhere, pi's own pick, named as such.
-    static func modelLine(_ model: String?) -> String {
+    static func modelLine(_ model: String?, names: ModelNameLookup = .none) -> String {
         guard let model else { return "Runs on whatever model Shepherd’s pi picks. Set a default in Settings ▸ Agents." }
-        return "Runs on \(model) (the default in Settings ▸ Agents)"
+        return "Runs on \(names.name(of: model) ?? model) (the default in Settings ▸ Agents)"
     }
 
     private func load(threadsOnly: Bool = false) {
@@ -885,7 +870,7 @@ extension AutomationEditorSheet {
             }
         }
         SheetRow("Step models") {
-            LoopPageButton(title: loop.stepModelsRow.detail ?? "", label: "Step models") {
+            LoopPageButton(title: loop.stepModelsRow(names: ModelNames.shared.lookup).detail ?? "", label: "Step models") {
                 LoopStepModelsPage(loop: $loop, hostID: host)
             }
         }
@@ -977,15 +962,8 @@ extension AutomationEditorSheet {
         Binding(get: {
             loop.signals.contains { if case .github(let github) = $0 { github[keyPath: path] } else { false } }
         }, set: { on in
-            if let index = loop.signals.firstIndex(where: { if case .github = $0 { true } else { false } }),
-               case .github(var github) = loop.signals[index] {
-                github[keyPath: path] = on
-                loop.signals[index] = .github(github)
-            } else if on {
-                var github = LoopGitHubSignals(issues: false, pullRequests: false, ciFailures: false, alerts: false)
-                github[keyPath: path] = true
-                loop.signals.append(.github(github))
-            }
+            // Turning a kind off adds no signal.
+            if on || loop.githubSignals != nil { loop.updateGitHub { $0[keyPath: path] = on } }
         })
     }
 
@@ -1048,10 +1026,8 @@ extension AutomationEditorSheet {
         case .command: loop.signals.append(.command(text))
         case .mcp: loop.useServer(text)
         case .githubFilter:
-            if let index = loop.signals.firstIndex(where: { if case .github = $0 { true } else { false } }),
-               case .github(var github) = loop.signals[index] {
-                github.filter = text
-                loop.signals[index] = .github(github)
+            if loop.githubSignals != nil {
+                loop.updateGitHub { $0.filter = text }
             } else {
                 loop.signals.append(.github(LoopGitHubSignals(filter: text)))
             }

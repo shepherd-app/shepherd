@@ -27,13 +27,17 @@ extension RemoteHostClient {
             }
         default: break
         }
-        // Saving or refreshing a server connects it on the host; a key is checked with the provider.
-        let timeout: TimeInterval = switch request {
-        // Adding from Git clones the repository on the host.
-        case .worktreeStorage, .mcpSave, .mcpImport, .mcpRefresh, .mcpSetEnabled, .providerKey, .harnessAccount, .extensionAddGit: 120
-        default: RemoteHostClient.requestTimeout
+        let make: (Int) -> RemoteRequest = { .hostConfig(id: $0, request: request) }
+        // Saving or refreshing a server connects it on the host, and every other MCP change waits for a listing already
+        // under way. A key is checked with the provider, sign-ins and extensions are read back by helpers, and adding
+        // from Git clones the repository.
+        let reply = switch request {
+        case .worktreeStorage, .mcpSave, .mcpImport, .mcpRefresh, .mcpSetEnabled, .mcpSetExposure, .mcpSetTools, .mcpRemove,
+             .mcpSignOut, .providerKey, .providerSignIn, .providerSignOut, .providerAccount, .harnessAccount,
+             .extensionSetEnabled, .extensionRemove, .extensionAddGit:
+            try await slowRequest(timeout: 120, make)
+        default: try await self.request(make)
         }
-        let reply = try await self.request(timeout: timeout) { .hostConfig(id: $0, request: request) }
         switch reply {
         case .hostConfig(_, let result): return result
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)

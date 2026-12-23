@@ -58,6 +58,12 @@ struct AgentCreationTests {
     /// stay short and single-line.
     @Test(arguments: [
         ("fix the sidebar", "fix the sidebar"),
+        ("/goal  Fix the\nsidebar", "Fix the sidebar"),
+        ("/goal", "New agent"),
+        ("/goal resume", "New agent"),
+        ("/goal off", "New agent"),
+        ("/goal resume downloads", "resume downloads"),
+        ("/goals overview", "/goals overview"),
         ("  fix   the\nsidebar\t ", "fix the sidebar"),
         (nil, "New agent"),
         ("", "New agent"),
@@ -73,18 +79,6 @@ struct AgentCreationTests {
         #expect(name.count <= 49)
     }
 
-
-
-    // MARK: Quick create (⌘N)
-
-    @Test func quickCreateRunsInTheSpacesOwnCheckoutWithPiDefaults() {
-        let space = Fixture.space("Shepherd")
-        let config = ShepherdViewModel.quickAgentConfig(for: space)
-        #expect(config.spaceID == space.id)
-        #expect(config.workingDirectory == space.path)
-        #expect(config.model == nil && config.thinking == .medium)
-        #expect(config.initialPrompt == nil && config.initialName == nil && config.worktreeBranch == nil)
-    }
 
 
     // MARK: Directory completion
@@ -164,7 +158,7 @@ struct AgentLaunchCommandTests {
             agentID: AgentID(rawValue: "agent-id"), piSessionID: "current-session",
             socketPath: "/tmp/shepherd.sock", extensionPath: "/tmp/status.ts",
             panesExtensionPath: path(0), reviewExtensionPath: path(1), subagentsExtensionPath: path(2),
-            childrenExtensionPath: path(4), childEnvironment: ["SHEPHERD_CHILD_CONCURRENCY": "7"],
+            childrenExtensionPath: path(4), childEnvironment: ["SHEPHERD_CHILD_THINKING": "high"],
             goalsEnabled: goalsEnabled,
             namerExtensionPath: path(3), needsName: needsName, textGenerationModel: textGenerationModel,
             visionExtensionPath: vision ? "/tmp/vision.ts" : nil, visionModel: visionModel, isAutomation: isAutomation,
@@ -310,11 +304,11 @@ struct AgentLaunchCommandTests {
     }
 
     @Test func childrenBringTheirEnvironmentOnlyWhenEnabled() {
-        #expect(command().env["SHEPHERD_CHILD_CONCURRENCY"] == nil)
+        #expect(command().env["SHEPHERD_CHILD_THINKING"] == nil)
         let children = command(enabled: [4]).env
         #expect(children["SHEPHERD_NATIVE_CHILDREN"] == "1")
         #expect(children["SHEPHERD_EXT_CHILDREN"] == "/tmp/children.ts")
-        #expect(children["SHEPHERD_CHILD_CONCURRENCY"] == "7")
+        #expect(children["SHEPHERD_CHILD_THINKING"] == "high")
     }
 
     /// A final name still loads the enabled namer (a manual `/name`), but never asks for an
@@ -397,13 +391,13 @@ struct AgentLaunchCommandTests {
             agentID: AgentID(rawValue: "agent-id"), piSessionID: "current-session",
             socketPath: "/tmp/shepherd.sock", extensionPath: "/tmp/status.ts",
             panesExtensionPath: nil, reviewExtensionPath: nil, subagentsExtensionPath: "/tmp/subagents.ts",
-            childrenExtensionPath: "/tmp/children.ts", nativeChildren: nativeChildren, childEnvironment: ["SHEPHERD_CHILD_CONCURRENCY": "3"],
+            childrenExtensionPath: "/tmp/children.ts", nativeChildren: nativeChildren, childEnvironment: ["SHEPHERD_CHILD_THINKING": "low"],
             design: ("/tmp/design.ts", DesignID(rawValue: "d1"), "/tmp/support/design-skill"),
             model: nil, thinking: nil
         )
         #expect(launch.argv[3].contains(" -e '/tmp/children.ts'") && launch.argv[3].contains(" -e '/tmp/design.ts'"))
         #expect(launch.env["SHEPHERD_NATIVE_CHILDREN"] == (nativeChildren ? "1" : "0") && launch.env["SHEPHERD_EXT_CHILDREN"] == "/tmp/children.ts")
-        #expect(launch.env["SHEPHERD_DESIGN_ID"] == "d1" && launch.env["SHEPHERD_CHILD_CONCURRENCY"] == "3")
+        #expect(launch.env["SHEPHERD_DESIGN_ID"] == "d1" && launch.env["SHEPHERD_CHILD_THINKING"] == "low")
     }
 
     /// design_get's extension loads for a thread with the setting on, saying whether the thread

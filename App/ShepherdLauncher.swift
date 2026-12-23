@@ -13,8 +13,11 @@ struct ShepherdLauncher {
     static func main() {
         if ShepherdHost.checkRequested { exit(EXIT_SUCCESS) }
         if ShepherdCaptureCommand.requested { ShepherdCaptureCommand.main() }
+        if ShepherdClaude.requested { ShepherdClaude.main() }
         if ShepherdKestrel.requested { ShepherdKestrel.main() }
         if CommandLine.arguments.dropFirst() == ["--muse-rpc"] { ShepherdMuse.main() }
+        if CommandLine.arguments.dropFirst() == ["--codex-rpc"] { ShepherdCodex.main() }
+        if CommandLine.arguments.dropFirst() == ["--antigravity-rpc"] { ShepherdAntigravity.main() }
         if ShepherdToolServer.requested { ShepherdToolServer.main() }
         if ThreadMCP.requested { ThreadMCP.main() }
         #if DEBUG

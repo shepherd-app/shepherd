@@ -64,9 +64,10 @@ final class ThreadInteractionFlows: FlowCase {
     // MARK: Find
 
     /// ⌘F on an iPad's hardware keyboard, from the composer: the thread's find bar takes the keyboard (not the field's own Find),
-    /// ↩ goes to the newest of the two turns that say "speaker" and reads "1 of 2", ⇧↩ wraps to the older, and closing the bar gives
-    /// the composer the keyboard back. Unlike the motion flows, this one asserts what it sees. Esc is not pressed: XCUITest delivers
-    /// no Esc to the simulator's app (neither a focused text view's presses nor a key command sees one).
+    /// ⇧↩ goes to the oldest of the two turns that say "speaker" and reads "2 of 2" (a plain ↩ would read "1 of 2"), ↩ goes on from there
+    /// and keeps the keyboard for the next, and closing the bar gives the composer the keyboard back. Unlike the motion flows, this one
+    /// asserts what it sees. Esc is not pressed: XCUITest delivers no Esc to the simulator's app (neither a focused text view's presses
+    /// nor a key command sees one).
     func testFindInThread() {
         launch("flow-send", settle: 6)
         let field = FlowElement(name: "find-field") { $0.textFields["Find in thread"].firstMatch }
@@ -78,14 +79,58 @@ final class ThreadInteractionFlows: FlowCase {
         guard field.find(app).waitForExistence(timeout: 5) else { dump("find-field"); return XCTFail("⌘F did not open the find bar") }
         step("type", watching: [title, field]) { app.typeText("speaker") }
         XCTAssertEqual(field.find(app).value as? String, "speaker", "the find field has the keyboard")
+        // Once text is typed, the Duo's simulator hands the app only modifier keys (logged in UIApplication.sendEvent): the bar's button
+        // stands in for ⇧↩ there, and ↩ comes as typed text.
+        let duo = environment["FLOW_DEVICE"] == "duo"
+        step("shift-return", settle: 2, watching: [title, field]) {
+            if duo { press(button("previous-match", "Previous match")) } else { app.typeKey("\n", modifierFlags: .shift) }
+        }
+        XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "⇧↩ goes to the oldest match")
         step("return", settle: 2, watching: [title, field]) { app.typeText("\n") }
-        XCTAssertTrue(anyElement("count", beginning: "1 of 2").find(app).waitForExistence(timeout: 5), "↩ goes to the first of two matches")
-        step("shift-return", settle: 2, watching: [title, field]) { app.typeKey("\n", modifierFlags: .shift) }
-        XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "⇧↩ wraps to the oldest match")
+        XCTAssertTrue(anyElement("count", beginning: "1 of 2").find(app).waitForExistence(timeout: 5), "↩ goes on to the next match, the newest")
+        step("return-again", settle: 2, watching: [title, field]) {
+            if duo { app.typeText("\n") } else { app.typeKey("\n", modifierFlags: []) }
+        }
+        XCTAssertTrue(anyElement("count", beginning: "2 of 2").find(app).waitForExistence(timeout: 5), "the field kept the keyboard after ↩")
         step("close", watching: [title, composer, field]) { press(button("close-find", "Close find")) }
         XCTAssertFalse(field.find(app).waitForExistence(timeout: 2), "the bar closes")
         step("type-in-composer", watching: [title, composer]) { app.typeText("ok") }
         XCTAssertEqual(composer.find(app).value as? String, "ok", "the composer has the keyboard back")
+    }
+
+    /// The same bar over a page in the Browser, which says "working" three times: ⇧↩ goes one match back, ↩ on again, and another ↩ one
+    /// further. Which match the search starts on depends on how fast the letters came. Keys as in `testFindInThread`.
+    func testFindInPage() {
+        // On iPhone the browser covers the thread, whose snapshot the fixture waits for and else quits over.
+        app.launchEnvironment["FIXTURE_FLOWS"] = "1"
+        launch("browser-page", settle: 8)
+        let duo = environment["FLOW_DEVICE"] == "duo"
+        let field = FlowElement(name: "find-field") { $0.textFields["Find in Page"].firstMatch }
+        func expect(_ count: String, _ why: String) {
+            XCTAssertTrue(anyElement("count", beginning: count).find(app).waitForExistence(timeout: 5), why)
+        }
+        // ⌘F is the page's once the reader is in it; beside a thread on iPad it is the thread's until then.
+        step("tap-page", watching: []) { app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap() }
+        step("hardware-keyboard", watching: []) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("command-f", watching: [field]) { app.typeKey("f", modifierFlags: .command) }
+        guard field.find(app).waitForExistence(timeout: 5) else { dump("find-field"); return XCTFail("⌘F did not open the page's find bar") }
+        step("type", watching: [field]) { app.typeText("working") }
+        guard let start = (1...3).first(where: { anyElement("count", beginning: "\($0) of 3").find(app).waitForExistence(timeout: 3) }) else {
+            dump("count")
+            return XCTFail("the search found no match")
+        }
+        step("shift-return", settle: 2, watching: [field]) {
+            if duo { press(button("previous-match", "Previous match")) } else { app.typeKey("\n", modifierFlags: .shift) }
+        }
+        expect("\((start + 1) % 3 + 1) of 3", "⇧↩ goes to the match before")
+        step("return", settle: 2, watching: [field]) { app.typeText("\n") }
+        expect("\(start) of 3", "↩ goes on to the next match")
+        step("return-again", settle: 2, watching: [field]) {
+            if duo { app.typeText("\n") } else { app.typeKey("\n", modifierFlags: []) }
+        }
+        expect("\(start % 3 + 1) of 3", "the field kept the keyboard after ↩")
+        step("close", watching: [field]) { press(button("close-find", "Close find")) }
+        XCTAssertFalse(field.find(app).waitForExistence(timeout: 2), "the bar closes")
     }
 
     // MARK: Sending
@@ -101,7 +146,25 @@ final class ThreadInteractionFlows: FlowCase {
         step("reply-streams", settle: 9, watching: [title, composer, sent]) {}
     }
 
-    /// Return on the hardware keyboard sends as the Send button does; the composer shrinks back as the field empties.
+    /// ⇧↩ on a hardware keyboard adds a line and sends nothing; ↩ sends as the Send button does.
+    func testHardwareReturnSends() {
+        launch("flow-send", settle: 6)
+        let sent = anyElement("sent-message", beginning: "first line")
+        step("focus", watching: [title, composer, send]) { focusComposer() }
+        // The first hardware key only sends the simulator's on-screen keyboard away (testFindInThread).
+        step("hardware-keyboard", watching: [title, composer]) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("type", settle: 1.5, watching: [title, composer]) { type("first line") }
+        step("shift-return", settle: 1.5, watching: [title, composer]) {
+            app.typeKey("\n", modifierFlags: .shift)
+            app.typeText("second")
+        }
+        XCTAssertEqual(composer.find(app).value as? String, "first line\nsecond", "⇧↩ adds a line")
+        step("return", settle: 3, watching: [title, composer, send, sent]) { app.typeKey("\n", modifierFlags: []) }
+        XCTAssertTrue(sent.find(app).waitForExistence(timeout: 5), "↩ sends")
+        XCTAssertNotEqual(composer.find(app).value as? String, "first line\nsecond", "the draft went")
+    }
+
+    /// The composer grows with a long message and shrinks back as the field empties.
     func testComposerGrowAndShrink() {
         launch("flow-send", settle: 6)
         step("focus", watching: [title, composer, send]) { focusComposer() }
@@ -149,11 +212,11 @@ final class ThreadInteractionFlows: FlowCase {
         let noMatch = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'No match' OR label BEGINSWITH 'No model'")).firstMatch
         XCTAssertTrue(noMatch.waitForExistence(timeout: 5))
         pi.tap()
-        let sonnet = anyElement("model-row", beginning: "anthropic/claude-sonnet").find(app)
+        let sonnet = anyElement("model-row", beginning: "Claude Sonnet").find(app)
         XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
         sonnet.tap()
         XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
-        let updated = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model,' AND label CONTAINS 'claude-sonnet'")).firstMatch
+        let updated = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model,' AND label CONTAINS 'Claude Sonnet'")).firstMatch
         XCTAssertTrue(updated.waitForExistence(timeout: 10))
     }
 
@@ -192,7 +255,7 @@ final class ThreadInteractionFlows: FlowCase {
         step("model-scroll", settle: 1.5, watching: watched) {
             app.collectionViews.firstMatch.swipeUp()
         }
-        let sonnet = anyElement("model-row", beginning: "anthropic/claude-sonnet")
+        let sonnet = anyElement("model-row", beginning: "Claude Sonnet")
         step("model-pick", settle: 2.5, watching: watched) { press(sonnet) }
         if has(model) {
             // A picker that stays up closes with its own button.
@@ -212,6 +275,22 @@ final class ThreadInteractionFlows: FlowCase {
         step("commands-clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3)) }
         step("skills-open", settle: 1.5, watching: watched) { type("$de") }
         step("skills-clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3)) }
+    }
+
+    /// ↩ and Tab on a hardware keyboard pick the open list's first match and send nothing. (Esc can't be delivered here:
+    /// see testFindInThread; `SHComposerKey`'s unit tests cover it.)
+    func testKeyboardPicksFromList() {
+        launch("flow-send", settle: 6)
+        let watched = [title, composer, send]
+        step("focus", watching: watched) { focusComposer() }
+        step("hardware-keyboard", watching: watched) { app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: []) }
+        step("type-command", settle: 1.5, watching: watched) { type("/re") }
+        step("return-picks", settle: 1.5, watching: watched) { app.typeKey("\n", modifierFlags: []) }
+        XCTAssertEqual(composer.find(app).value as? String, "/review ", "↩ picks the first command")
+        step("clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8)) }
+        step("type-again", settle: 1.5, watching: watched) { type("/comp") }
+        step("tab-picks", settle: 1.5, watching: watched) { app.typeKey(XCUIKeyboardKey.tab, modifierFlags: []) }
+        XCTAssertEqual(composer.find(app).value as? String, "/compact ", "Tab picks the first command")
     }
 
     // MARK: Images

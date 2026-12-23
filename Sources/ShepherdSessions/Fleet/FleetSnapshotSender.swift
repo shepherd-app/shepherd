@@ -25,6 +25,12 @@ struct FleetSnapshotSender {
         var phases: [String] = []
         /// The git commands the build ran (the first word of each): the listing of the commit's tree unless this Mac had it, the bundle.
         var git: [String] = []
+        /// The Mac it was made for: it leaves out what that one holds.
+        var madeFor: UUID?
+        /// The checkout it was made from, as the index had it.
+        var checkout: FleetHash?
+        /// That Mac was full: the checkout can have changed by the next try, so it is looked at before this one goes again.
+        var waited = false
     }
 
     enum Failure: Error, Equatable {
@@ -123,7 +129,8 @@ struct FleetSnapshotSender {
             directories: plan.manifest.directories.count, deletions: plan.manifest.deletions.count, parts: parts.count,
             fileCount: plan.fileCount, bytes: total, bundle: bundle?.0, repoBundle: wholeRepository)
         mark("parts")
-        return Built(id: id, plan: plan, header: header, parts: parts, root: root, bundle: bundle, warning: verdict == .warn, phases: phases, git: git)
+        return Built(id: id, plan: plan, header: header, parts: parts, root: root, bundle: bundle, warning: verdict == .warn, phases: phases, git: git,
+                     checkout: view.tree.root)
     }
 
     /// `git ls-tree -r -z`: `<mode> <type> <id>\t<path>\0`.

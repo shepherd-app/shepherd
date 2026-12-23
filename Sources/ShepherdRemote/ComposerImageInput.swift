@@ -53,6 +53,14 @@ public enum ComposerImageInput {
         item.typeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
     }
 
+    /// Whether a dropped item is words to add to the draft: plain text offering no image and no file. A file, even a text
+    /// one, suggests a name or offers its URL; a dragged selection does neither.
+    public static func isText(_ item: Item) -> Bool {
+        let types = item.typeIdentifiers.compactMap { UTType($0) }
+        return (item.name ?? "").isEmpty && imageType(of: item) == nil
+            && !types.contains { $0.conforms(to: .fileURL) } && types.contains { $0.conforms(to: .plainText) }
+    }
+
     /// Which of `items` a message holding room for `room` more images takes. Non-images are refused
     /// by name; images past the room are refused together.
     public static func plan(_ items: [Item], room: Int) -> Plan {

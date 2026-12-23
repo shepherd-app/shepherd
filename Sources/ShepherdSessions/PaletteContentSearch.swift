@@ -31,12 +31,14 @@ public enum PaletteContentSearch {
     }
 
     /// Case-insensitive substring search across the given agents' sessions, under pi's
-    /// `sessionsRoot`, and for the agents `kestrel` names, their Kestrel transcripts in its home. Owns the off-main scan so cancellation reaches it from either caller.
+    /// `sessionsRoot`, and for the agents `kestrel`, `adapters` and `claude` name, their transcripts in that harness's home. Owns the off-main scan so cancellation reaches it from either caller.
     public static func search(
         query: String,
         agents: [(id: AgentID, piSessionID: String, cwd: String)],
         sessionsRoot: URL,
         kestrel: (home: URL, agents: Set<AgentID>)? = nil,
+        adapters: [(home: URL, agents: Set<AgentID>)] = [],
+        claude: (harness: ClaudeHarness, agents: Set<AgentID>)? = nil,
         enumerate: @escaping @Sendable (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) },
         readSnippet: @escaping @Sendable (String, URL) -> String? = { snippet(for: $0, inSessionAt: $1) }
     ) async -> [Match] {
@@ -45,8 +47,23 @@ public enum PaletteContentSearch {
         let work = Task.detached(executorPreference: BlockingTaskExecutor.shared, priority: .userInitiated) { () -> [Match] in
             // A Kestrel thread's conversation is its transcript (`KestrelSessionFile`).
             let onKestrel = kestrel?.agents ?? []
-            let agents = everyone.filter { !onKestrel.contains($0.id) }
+            // So is a Muse, Codex, Antigravity or Claude Code thread's, once its harness has one; until then it is pi's session.
+            var transcripts: [AgentID: URL] = [:]
+            for agent in everyone {
+                if let claude, claude.agents.contains(agent.id) {
+                    transcripts[agent.id] = claude.harness.transcript(sessionID: agent.piSessionID, cwd: agent.cwd)
+                } else if let harness = adapters.first(where: { $0.agents.contains(agent.id) }) {
+                    transcripts[agent.id] = AdapterSession.transcript(sessionID: agent.piSessionID, home: harness.home)
+                }
+            }
+            let agents = everyone.filter { !onKestrel.contains($0.id) && transcripts[$0.id] == nil }
             var matches: [Match] = []
+            for agent in everyone {
+                guard !Task.isCancelled else { return [] }
+                if let file = transcripts[agent.id], let snippet = KestrelSessionFile.snippet(for: query, transcript: file) {
+                    matches.append(Match(agentID: agent.id, snippet: snippet))
+                }
+            }
             if let kestrel {
                 for agent in everyone where onKestrel.contains(agent.id) {
                     guard !Task.isCancelled else { return [] }
@@ -98,6 +115,17 @@ public enum PaletteContentSearch {
         for query: String, inSessionAt url: URL, tailBudget: Int = tailBudget,
         read: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
     ) -> String? {
+        snippet(for: query, inSessionAt: url, tailBudget: tailBudget, reading: sessionEntry, read: read)
+    }
+
+    /// What one transcript line says: its role and texts, or nil when it is no message.
+    typealias LineReader = (String) -> (role: String?, texts: [String])?
+
+    /// `snippet(for:inSessionAt:)` of any transcript of one JSON object a line.
+    static func snippet(
+        for query: String, inSessionAt url: URL, tailBudget: Int, reading line: LineReader,
+        read: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) }
+    ) -> String? {
         guard tailBudget > 0, !Task.isCancelled,
               let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
@@ -112,19 +140,24 @@ public enum PaletteContentSearch {
             guard let newline = data.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
             data = data[data.index(after: newline)...]
         }
-        return snippet(for: query, inSessionLines: data)
+        return snippet(for: query, inSessionLines: data, reading: line)
     }
 
     /// A snippet of the newest user or assistant text in `lines` (pi session JSONL) that
     /// contains `query`.
     public static func snippet(for query: String, inSessionLines lines: Data) -> String? {
+        snippet(for: query, inSessionLines: lines, reading: sessionEntry)
+    }
+
+    static func snippet(for query: String, inSessionLines lines: Data, reading read: LineReader) -> String? {
         guard !query.isEmpty, !Task.isCancelled else { return nil }
         // One scan over the whole tail finds the lines holding the query, newest first; only
-        // those are decoded. pi writes JSON with only quotes, backslashes and control characters
-        // escaped, so a query without them appears verbatim in any line whose text holds it. A
-        // query with them decodes every line.
+        // those are decoded. Every line escapes quotes, backslashes and control characters, and one imported into a
+        // harness transcript may also escape `/` as `\/`. A query without any of these appears verbatim in any line
+        // whose text holds it; otherwise every line is decoded.
         let text = NSString(data: lines, encoding: NSUTF8StringEncoding) ?? String(decoding: lines, as: UTF8.self) as NSString
-        let verbatim = !query.unicodeScalars.contains { $0 == "\"" || $0 == "\\" || $0.value < 0x20 }
+        let slashes = query.contains("/") && text.range(of: "\\/", options: .literal).location != NSNotFound
+        let verbatim = !slashes && !query.unicodeScalars.contains { $0 == "\"" || $0 == "\\" || $0.value < 0x20 }
         var upper = text.length
         while upper > 0 {
             guard !Task.isCancelled else { return nil }
@@ -139,17 +172,16 @@ public enum PaletteContentSearch {
             let after = text.range(of: "\n", range: NSRange(location: location, length: text.length - location))
             let lineEnd = after.location == NSNotFound ? text.length : after.location
             let line = text.substring(with: NSRange(location: lineStart, length: lineEnd - lineStart))
-            if let snippet = snippet(for: query, inSessionLine: line) { return snippet }
+            if let snippet = snippet(for: query, in: read(line)) { return snippet }
             upper = lineStart
         }
         return nil
     }
 
-    /// A snippet of the match in one session line's user or assistant text.
-    private static func snippet(for query: String, inSessionLine line: String) -> String? {
-        guard let entry = try? decoder.decode(Entry.self, from: Data(line.utf8)), entry.type == "message",
-              let message = entry.message else { return nil }
-        for text in TranscriptSearch.said(role: message.role, texts: message.content?.texts ?? []) {
+    /// A snippet of the match in one line's user or assistant text.
+    private static func snippet(for query: String, in message: (role: String?, texts: [String])?) -> String? {
+        guard let message else { return nil }
+        for text in TranscriptSearch.said(role: message.role, texts: message.texts) {
             if let range = TranscriptSearch.range(of: query, in: text) {
                 return snippet(around: range, in: text)
             }
@@ -174,6 +206,20 @@ public enum PaletteContentSearch {
     // MARK: - Reading
 
     private static let decoder = JSONDecoder()
+
+    /// A line of pi's session: a `message` entry's message.
+    private static func sessionEntry(_ line: String) -> (role: String?, texts: [String])? {
+        guard let entry = try? decoder.decode(Entry.self, from: Data(line.utf8)), entry.type == "message",
+              let message = entry.message else { return nil }
+        return (message.role, message.content?.texts ?? [])
+    }
+
+    /// A line of a harness transcript (`KestrelSessionFile`): the message itself, its text blocks read as one.
+    static func bareMessage(_ line: String) -> (role: String?, texts: [String])? {
+        guard let message = try? decoder.decode(Message.self, from: Data(line.utf8)) else { return nil }
+        let text = (message.content?.texts ?? []).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (message.role, text.isEmpty ? [] : [text])
+    }
 
     /// One session entry: only a message's role and its text.
     private struct Entry: Decodable {

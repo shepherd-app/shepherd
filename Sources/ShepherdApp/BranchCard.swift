@@ -190,8 +190,7 @@ extension ShepherdViewModel {
         case .showChanges: openRemoteReview(ref, path: nil)
         case .copyBranch:
             guard let branch = remoteBranchCard(ref)?.branch else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(branch, forType: .string)
+            ShepherdViewModel.copyToPasteboard(branch)
         case .select(let other): selectSidebarRow(.remote(RemoteAgentRef(hostID: ref.hostID, agentID: other)))
         default: break
         }
@@ -237,8 +236,7 @@ extension ShepherdViewModel {
         case .commit: branchSheet = .commit(id)
         case .copyBranch:
             guard let branch = branchCard(id)?.branch else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(branch, forType: .string)
+            ShepherdViewModel.copyToPasteboard(branch)
         case .showInFinder:
             guard let directory = checkoutDirectory(of: id) else { return }
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: (directory as NSString).expandingTildeInPath)])

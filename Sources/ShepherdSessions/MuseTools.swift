@@ -4,7 +4,8 @@ import ShepherdCore
 /// MSP v1 config.mcpServers is a map, not a list. Only the adapter sees this JSON;
 /// it goes to `muse serve` over stdin, not in argv, a settings file, or the shell's environment.
 enum MuseTools {
-    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> String {
+    /// `key` is the model provider's variable that no server may inherit; nil for a harness that passes none.
+    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch, withholding key: String? = "META_API_KEY") throws -> String {
         guard agent.sideChatOf == nil, agent.coordinatorFor == nil else { return "{}" }
         var servers = [String: MuseFrame]()
         var values = launch.mcp.environment
@@ -23,14 +24,15 @@ enum MuseTools {
                                     relativeTo: URL(fileURLWithPath: cwd, isDirectory: true)).standardizedFileURL.path
                 var env = (source["env"] as? [String: String] ?? [:]).filter { !$0.key.hasPrefix("SHEPHERD_") }.mapValues(expand)
                 // Never let an external server inherit the model-provider key, even before the shell starts.
-                env["META_API_KEY"] = ""
+                if let key { env[key] = "" }
                 // Settings' shell wrapper references its own variables by name, then unsets them before exec.
                 let script = words.joined(separator: " ")
-                for (key, value) in values where key.hasPrefix(MCPPiConfig.secretPrefix) && script.contains("${\(key)}") {
-                    env[key] = value
+                for (name, value) in values where name.hasPrefix(MCPPiConfig.secretPrefix) && script.contains("${\(name)}") {
+                    env[name] = value
                 }
                 // MSP has no cwd. Keep the folder and command as positional arguments, never shell source.
-                let args = ["-c", "unset META_API_KEY; cd -- \"$1\" || exit 1; shift; exec \"$@\"", "mcp", directory] + words
+                let unset = key.map { "unset \($0); " } ?? ""
+                let args = ["-c", unset + "cd -- \"$1\" || exit 1; shift; exec \"$@\"", "mcp", directory] + words
                 servers[name] = ["transport": "stdio", "mode": "optional", "command": "/bin/sh", "args": args, "env": env]
             }
         }
@@ -43,6 +45,8 @@ enum MuseTools {
 final class MuseToolRelay {
     typealias Sink = MuseBridge.Sink
     private var tools = [MuseFrame]()
+    /// Each tool's MCP `_meta`, for a harness that reads one.
+    var toolMeta: MuseFrame?
     private var calls = [String: Any]()
     private let host: Sink
     var reply: Sink?
@@ -52,7 +56,9 @@ final class MuseToolRelay {
     func register(_ list: [MuseFrame]) {
         tools = list.compactMap { tool in
             guard let name = tool["name"] as? String, let schema = tool["parameters"] as? MuseFrame else { return nil }
-            return ["name": name, "description": tool["description"] as? String ?? "", "inputSchema": schema]
+            var listed: MuseFrame = ["name": name, "description": tool["description"] as? String ?? "", "inputSchema": schema]
+            listed["_meta"] = toolMeta
+            return listed
         }
     }
 

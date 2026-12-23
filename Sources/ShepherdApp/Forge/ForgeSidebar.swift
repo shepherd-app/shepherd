@@ -299,25 +299,6 @@ private struct ForgeListRowView: View {
     }
 }
 
-/// A row's trailing mark: the tone's dot, "⇡ #31" for the pull request an issue waits on, or a word.
-private struct ForgeRowMarkView: View {
-    let mark: ForgeRowMark
-
-    var body: some View {
-        switch mark {
-        case .none: EmptyView()
-        case .dot(let tone): ForgeDot(tone: tone)
-        case .pullRequest(let number):
-            HStack(spacing: SH.Space.xxs) {
-                Image(systemName: ForgeSymbol.pullRequest).accessibilityHidden(true)
-                Text("#\(number)")
-            }
-            .fixedSize()
-        case .word(let word): Text(word).lineLimit(1).fixedSize()
-        }
-    }
-}
-
 // MARK: Pinned (PRSidebarPinned)
 
 /// A pin's row: opens the item in Issues & PRs; its menu unpins it; resting the pointer on it
@@ -361,7 +342,7 @@ struct SidebarForgePinPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: SH.Space.m) {
-                if let badge = pin.badge { ForgeStateTag(label: badge.label, tone: badge.tone, plain: true) }
+                if let badge = pin.badge { ForgeStateTag(label: badge.label) }
                 Text(pin.place).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
             }
             Text(pin.title).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)

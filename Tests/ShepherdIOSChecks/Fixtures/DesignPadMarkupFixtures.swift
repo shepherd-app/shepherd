@@ -104,7 +104,7 @@ enum DesignPadMarkupFixtures {
         let drawing = markupDrawing()
         canvas.markup.setDraft(drawing)
         guard read else {
-            canvas.markup.finishReading(sent: true)
+            canvas.markup.finishReading(sent: drawing)
             await FixtureWindows.wait("markup comments", seconds: 15) { !canvas.comments.isEmpty }
             // The proposals are comments 2 and 3 already, still to apply, and the pins of those on
             // boards on screen, kept with no place drawn, find their elements.
@@ -115,11 +115,13 @@ enum DesignPadMarkupFixtures {
             }
             let card = canvas.markupCard(NativeMarkupProposals(proposals: proposed))
             let through = touchesReachTheCanvas()
-            let ok = card.cards.map(\.number) == [2, 3] && card.state == .open && canvas.openComments.count == 3
+            let kept = inkDrawnWhileReadingStaysNew()
+            let ok = kept && card.cards.map(\.number) == [2, 3] && card.state == .open && canvas.openComments.count == 3
                 && canvas.isDrawn && Set(shown()) == [2, 3] && shown().allSatisfy(placed) && canvas.markup.showsPalette && through
             FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED:") design-pad-markup-reply: cards \(card.cards.map(\.number)) \(card.state), "
                   + "\(canvas.openComments.count) comments, pins on screen \(shown()) placed \(shown().map(placed)), "
-                  + "palette \(canvas.markup.showsPalette), a touch the ink doesn't take reaches the canvas \(through)")
+                  + "palette \(canvas.markup.showsPalette), a touch the ink doesn't take reaches the canvas \(through), "
+                  + "ink drawn while reading stays new \(kept)")
             return
         }
         let boards = canvas.boards.compactMap { board in DesignPath(board.id).map { (path: $0, frame: board.frame) } }
@@ -148,6 +150,18 @@ enum DesignPadMarkupFixtures {
             && underline?.board == "A.dc.html" && underline?.element?.tid == kpis.tid
         FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED:") design-pad-markup read \(DesignMarkup.countsText(strokes: record.strokes.count, notes: record.noteCount)): "
               + marks.joined(separator: "; "))
+    }
+
+    /// A stroke drawn while Done reads is not filed with what was sent: it waits for the next Done.
+    @MainActor static func inkDrawnWhileReadingStaysNew() -> Bool {
+        let markup = PadDesignMarkup()
+        let read = stroke(line(.zero, CGPoint(x: 100, y: 0), bend: 0), width: 4)
+        let later = stroke(line(CGPoint(x: 0, y: 50), CGPoint(x: 100, y: 50), bend: 0), width: 4)
+        markup.setDraft(PKDrawing(strokes: [read]))
+        markup.beginReading()
+        markup.viewerDrew(PKDrawing(strokes: [read, later]).transformed(using: CGAffineTransform(translationX: 3, y: 7)))
+        markup.finishReading(sent: PKDrawing(strokes: [read]))
+        return markup.sent.strokes.count == 1 && markup.draft.strokes.map(\.path.creationDate) == [later.path.creationDate]
     }
 
     /// A touch the markup layer leaves (a finger's, or one UIKit names no kind for while no new

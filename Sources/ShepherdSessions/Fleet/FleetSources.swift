@@ -22,11 +22,11 @@ final class FleetInstructionsSource: FleetUnitSource {
     }
 
     func storesBlob(_ unit: String) -> Bool { true }
-    var isReady: Bool { store.historyIsReadable }
+    var isReady: Bool { store.historyIsReadable && store.filesAreReadable }
     var watchedFiles: [URL] { [store.historyURL] + InstructionFile.allCases.map { store.directory.appendingPathComponent($0.fileName) } }
 
-    func read() -> [String: Data] {
-        Dictionary(uniqueKeysWithValues: InstructionFile.allCases.map { (FleetUnit.instruction($0), Data(store.content($0).utf8)) })
+    func read() throws -> [String: Data] {
+        Dictionary(uniqueKeysWithValues: try store.contents().map { (FleetUnit.instruction($0.key), Data($0.value.utf8)) })
     }
 
     func isSeedable(_ unit: String, _ value: Data) -> Bool {
@@ -71,8 +71,39 @@ final class FleetPiSettingsSource: FleetUnitSource {
     func storesBlob(_ unit: String) -> Bool { false }
     var watchedFiles: [URL] { [file.url] }
 
-    func read() -> [String: Data] {
-        guard let data = try? Data(contentsOf: file.url), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+    /// The file as it is: empty when there is none. Nil when it exists and can't be read as a JSON object, which is not a
+    /// file with nothing chosen in it.
+    private func object() -> [String: Any]? {
+        do {
+            return try JSONSerialization.jsonObject(with: Data(contentsOf: file.url)) as? [String: Any]
+        } catch CocoaError.fileReadNoSuchFile {
+            return [:]
+        } catch {
+            return nil
+        }
+    }
+
+    private struct Unreadable: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    private var wasReady = true
+    var isReady: Bool {
+        let ready = object() != nil
+        if ready != wasReady {
+            wasReady = ready
+            if ready {
+                ShepherdLog.info("fleet: pi settings sync resumed. \(file.url.path) reads again or is absent.")
+            } else {
+                ShepherdLog.warning("fleet: pi settings sync paused. \(file.url.path) isn't a JSON object.")
+            }
+        }
+        return ready
+    }
+
+    func read() throws -> [String: Data] {
+        // It may have been damaged since `isReady` looked: the pass is discarded.
+        guard let object = object() else { throw Unreadable(description: "\(file.url.path) isn't a JSON object") }
         var values: [String: Data] = [:]
         for key in Self.keys {
             guard let value = object[key], let json = Self.canonical(value) else { continue }
@@ -86,10 +117,12 @@ final class FleetPiSettingsSource: FleetUnitSource {
     func write(_ unit: String, _ value: Data?, origin: String) throws {
         guard let key = key(unit) else { return }
         let parsed = try value.map { try JSONSerialization.jsonObject(with: $0, options: .fragmentsAllowed) }
-        _ = try file.update { settings in
+        // A note means the file was left as it is: the write is tried again, never recorded as applied.
+        let notes = try file.update { settings in
             if let parsed { settings[key] = parsed } else { settings.removeValue(forKey: key) }
             return []
         }
+        guard notes.isEmpty else { throw Unreadable(description: notes.joined(separator: " ")) }
     }
 
     /// One JSON text for a value, the same on every Mac (sorted keys).
@@ -181,6 +214,7 @@ enum FleetTreeDigest {
 /// digest. The state sorts after the files, so it reaches a Mac after them. A skill that is already
 /// there is updated in place, file by file; its files are read when it is used, not when pi starts.
 final class FleetSkillsSource: FleetUnitSource {
+    let describesTrees = true
     private let store: SkillsStore
     private let hasher = FleetFileHasher()
     private var fleetValue: (String) -> Data? = { _ in nil }
@@ -189,6 +223,7 @@ final class FleetSkillsSource: FleetUnitSource {
     private let written: () -> Void
     /// Skills too big to sync, named once in the log.
     private var oversized: Set<String> = []
+    private var withheld = FleetWithheld()
 
     static let autoUpdate = FleetUnit.setting("skills.autoUpdate")
     let units = [FleetSkillsSource.autoUpdate]
@@ -229,16 +264,25 @@ final class FleetSkillsSource: FleetUnitSource {
         var hashes: [String: String] = [:]
         for file in files {
             let unit = FleetUnit.skillFile(skill.name, file.relative)
-            guard FleetUnit.isValid(unit), file.size <= FleetSyncProtocol.maxBlobBytes, let hash = hasher.hash(file) else { continue }
+            guard FleetUnit.isValid(unit) else { continue }
+            guard file.size <= FleetSyncProtocol.maxBlobBytes, let hash = hasher.hash(file) else {
+                withheld.units.insert(unit)
+                continue
+            }
             hashes[file.relative] = hash
         }
         return hashes
     }
 
+    func withholds(_ unit: String) -> Bool { withheld.contains(unit) }
+
     func fingerprints() throws -> [String: String] {
         var result: [String: String] = [:]
+        withheld = FleetWithheld()
         for skill in try store.syncedSkills() {
             guard let hashes = files(of: skill) else {
+                withheld.units.insert(FleetUnit.skill(skill.name))
+                withheld.prefixes.append(FleetUnit.skillFile(skill.name, ""))
                 if oversized.insert(skill.name).inserted {
                     ShepherdLog.info("fleet: the skill \(skill.name) is too big to sync, so it stays on this Mac")
                 }
@@ -356,6 +400,7 @@ final class FleetSkillsSource: FleetUnitSource {
 /// copy. Credentials an extension needs belong in pi's `auth.json`, which slice 2c syncs; nothing
 /// here reads a Keychain.
 final class FleetExtensionsSource: FleetUnitSource {
+    let describesTrees = true
     private let imports: YourPiImport
     private let root: URL
     private let hasher = FleetFileHasher()
@@ -365,6 +410,7 @@ final class FleetExtensionsSource: FleetUnitSource {
     /// A copy's signature (its files' paths, sizes and times) as last mirrored from its folder.
     private var mirrored: [String: String] = [:]
     private var oversized: Set<String> = []
+    private var withheld = FleetWithheld()
     let units: [String] = []
 
     init(_ imports: YourPiImport, written: @escaping () -> Void = {}) {
@@ -473,8 +519,12 @@ final class FleetExtensionsSource: FleetUnitSource {
         guard let files = FleetFileTree.files(under: root.appendingPathComponent(group).path, limits: FleetFileTree.extensionLimits) else { return nil }
         var hashes: [String: String] = [:]
         for file in files {
-            guard FleetUnit.isValid(Self.unit(group, file.relative)), file.size <= FleetSyncProtocol.maxBlobBytes,
-                  let hash = hasher.hash(file) else { continue }
+            let unit = Self.unit(group, file.relative)
+            guard FleetUnit.isValid(unit) else { continue }
+            guard file.size <= FleetSyncProtocol.maxBlobBytes, let hash = hasher.hash(file) else {
+                withheld.units.insert(unit)
+                continue
+            }
             hashes[file.relative] = hash
         }
         return hashes
@@ -487,8 +537,11 @@ final class FleetExtensionsSource: FleetUnitSource {
         return result
     }
 
+    func withholds(_ unit: String) -> Bool { withheld.contains(unit) }
+
     func fingerprints() -> [String: String] {
         var result: [String: String] = [:]
+        withheld = FleetWithheld()
         var paths: Set<String> = []
         let copies = imports.syncedExtensions().compactMap { entry in Self.id(of: entry.copy).map { ($0, entry) } }
         var groups = copies.map(\.0)
@@ -498,11 +551,16 @@ final class FleetExtensionsSource: FleetUnitSource {
         var digests: [String: String] = [:]
         var midSync: Set<String> = []
         for group in Set(groups).sorted() {
-            guard let hashes = files(ofGroup: group) else {
+            // A file the fleet holds that can't be sent from here holds back the whole extension: a digest without it
+            // would match nowhere, and the other Macs would leave the extension off.
+            guard let hashes = files(ofGroup: group),
+                  !winners(ofGroup: group).contains(where: { $0.value != "-" && withheld.units.contains($0.key) }) else {
                 if oversized.insert(group).inserted {
                     ShepherdLog.info("fleet: the extension \(group) is too big to sync, so it stays on this Mac")
                 }
                 skipped.insert(group)
+                withheld.units.formUnion([FleetUnit.extensionFile(group), FleetUnit.extensionMeta(group)])
+                withheld.prefixes.append(FleetUnit.extensionFile(group + "/"))
                 continue
             }
             oversized.remove(group)

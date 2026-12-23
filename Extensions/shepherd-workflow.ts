@@ -39,11 +39,9 @@ function workflowWorker() {
     let sequence = 0, outcome;
     const encode = JSON.stringify.bind(JSON);
     function request(method, args) {
-      if (sequence >= 512) return Promise.reject(new Error("Workflow call limit exceeded"));
-      if (pending.size >= 64) return Promise.reject(new Error("Workflow request queue is full"));
       const id = ++sequence;
       const text = encode({ id, method, args });
-      if (text.length > 65536) return Promise.reject(new Error("Workflow request exceeds 64 KiB"));
+      if (text.length > 1048576) return Promise.reject(new Error("Workflow request exceeds 1 MiB"));
       outbox.push(text);
       return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
     }
@@ -54,7 +52,7 @@ function workflowWorker() {
       status: (key) => request("status", { key }),
       cancel: (key) => request("cancel", { key })
     });
-    const state = ${workerData.stateEnabled ? 'Object.freeze({ get: (key) => request("state.get", { key }), set: (key, value) => request("state.set", { key, value }) })' : 'undefined'};
+    const state = undefined;
     function receive() {
       const message = JSON.parse(incoming);
       const entry = pending.get(message.id);
@@ -82,7 +80,7 @@ function workflowWorker() {
     const flush = () => {
       try {
         const text = drainScript.runInContext(context, { timeout: SYNC_LIMIT_MS });
-        if (typeof text !== "string" || text.length > 1024 * 1024) throw Error("Invalid workflow output");
+        if (typeof text !== "string" || text.length > 16 * 1024 * 1024) throw Error("Invalid workflow output");
         const { messages, outcome } = JSON.parse(text);
         for (const message of messages) parentPort.postMessage({ type: "call", text: message });
         if (outcome) { clearInterval(timer); parentPort.postMessage({ type: "done", text: JSON.stringify(outcome) }); }
@@ -101,11 +99,11 @@ function workflowWorker() {
   } catch (error) { parentPort.postMessage({ type: "done", text: failure(error) }); }
 }
 
-export async function executeWorkflow(script, call, { signal, timeoutMs = 30 * 60 * 1000, stateEnabled = false } = {}) {
+export async function executeWorkflow(script, call, { signal, timeoutMs = 30 * 60 * 1000 } = {}) {
   signal?.throwIfAborted();
-  const worker = new Worker(`(${workflowWorker.toString()})()`, { eval: true, workerData: { script, stateEnabled }, env: {},
-    resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 } });
-  let timer, abort, ended = false, count = 0;
+  const worker = new Worker(`(${workflowWorker.toString()})()`, { eval: true, workerData: { script }, env: {},
+    resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 16, stackSizeMb: 4 } });
+  let timer, abort, ended = false;
   try {
     return await new Promise((resolve, reject) => {
       const fail = (error) => { ended = true; reject(error); };
@@ -118,15 +116,15 @@ export async function executeWorkflow(script, call, { signal, timeoutMs = 30 * 6
       worker.on("message", async (message) => {
         if (ended) return;
         try {
-          if (typeof message.text !== "string" || Buffer.byteLength(message.text) > 128 * 1024) throw Error("Invalid workflow frame");
+          if (typeof message.text !== "string" || Buffer.byteLength(message.text) > 4 * 1024 * 1024) throw Error("Invalid workflow frame");
           const data = JSON.parse(message.text);
           if (message.type === "done") { ended = true; data.error === undefined ? resolve(data.value) : reject(Error(data.error)); return; }
-          if (message.type !== "call" || ++count > 512) throw Error("Workflow call limit exceeded");
+          if (message.type !== "call") throw Error("Invalid workflow frame");
           let reply;
           try { reply = { id: data.id, value: await call(data.method, data.args) }; }
           catch (error) { reply = { id: data.id, error: String(error.message).slice(0, 16384) }; }
           const text = JSON.stringify(reply);
-          if (Buffer.byteLength(text) > 512 * 1024) throw Error("Workflow response exceeds 512 KiB");
+          if (Buffer.byteLength(text) > 16 * 1024 * 1024) throw Error("Workflow response exceeds 16 MiB");
           if (!ended) worker.postMessage(text);
         } catch (error) { fail(error); }
       });

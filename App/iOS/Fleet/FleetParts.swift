@@ -3,59 +3,11 @@ import ShepherdCore
 import ShepherdRemote
 import ShepherdUI
 
-// The pieces the Fleet screens share: tone colors, a gauge, a Mac's dot, and the Dispatches card.
-
-extension FleetTone {
-    /// The color of words in this tone.
-    @MainActor var textColor: Color {
-        let sh = Color.sh
-        return switch self {
-        case .primary: sh.textPrimary
-        case .secondary: sh.textSecondary
-        case .tertiary: sh.textTertiary
-        case .good: sh.done
-        case .warn: sh.lanternText
-        case .bad: sh.failed
-        case .active: sh.running
-        }
-    }
-
-    /// The color of a gauge, a dot, or a room word in this tone.
-    @MainActor var fillColor: Color {
-        let sh = Color.sh
-        return switch self {
-        case .primary, .secondary, .tertiary: sh.textTertiary
-        case .good: sh.done
-        case .warn: sh.lantern
-        case .bad: sh.failed
-        case .active: sh.running
-        }
-    }
-}
+// The pieces the Fleet screens share: a gauge, a Mac's dot, and the Dispatches card.
 
 extension FleetMacCard {
     /// The room word's color: Asleep is quiet whatever the last reading said.
     @MainActor var roomColor: Color { status == .asleep ? Color.sh.textTertiary : Color.sh.textSecondary }
-}
-
-/// A rounded gauge (FleetA-phone's bar): `fraction` of the track in `color`.
-struct FleetGauge: View {
-    let fraction: Double
-    let color: Color
-    let height: CGFloat
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: SH.Radius.xs).fill(Color.sh.bgSelected)
-                RoundedRectangle(cornerRadius: SH.Radius.xs).fill(color)
-                    .frame(width: proxy.size.width * min(1, max(0, fraction)))
-            }
-        }
-        .frame(height: height)
-        .shComponentAnimation(.content, value: fraction)
-        .accessibilityHidden(true)
-    }
 }
 
 /// A Mac's dot: the color of its room.
@@ -85,4 +37,3 @@ struct FleetSubtitle: View {
         .padding(.horizontal, SH.Space.xs)
     }
 }
-

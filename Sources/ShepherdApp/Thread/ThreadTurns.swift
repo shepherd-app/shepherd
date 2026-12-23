@@ -1,8 +1,11 @@
+import Observation
 import SwiftUI
 import AppKit
 import ShepherdUI
+import ShepherdViews
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSidebar
 
 /// Whether the pointer is over one message (a turn). The turn owns it, and only what shows its
 /// quiet details reads it: an agent turn's footer, or a user turn (just its bubbles). The
@@ -62,7 +65,6 @@ struct UserTurn: View, Equatable {
     /// Follows the last time and always shows: "from parent" in a child's transcript.
     var note: String?
     @State private var hover: MessageHover
-    @Environment(\.orchestratorThread) private var orchestrator
 
     /// A thread's user turn: each bubble with its own time.
     init(turn: NativeTurn, hover: MessageHover? = nil) {
@@ -120,7 +122,10 @@ struct UserTurn: View, Equatable {
                         } else {
                         SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
                                      timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
-                            if let command = bubble.command { SentCommandLine(command: command) }
+                            if let command = bubble.command {
+                                SentCommandLine(command: command)
+                                ForEach(command.additionalSkills, id: \.name) { skill in SentCommandLine(command: skill) }
+                            }
                             if !bubble.references.isEmpty { SentReferenceChips(records: bubble.references) }
                             // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
                             if !bubble.imageRefs.isEmpty {
@@ -129,8 +134,6 @@ struct UserTurn: View, Equatable {
                         }
                         // On macOS, combining selectable text with a hidden timestamp
                         // can leave a plain bubble with no spoken text.
-                        .accessibilityLabel(Text(verbatim: bubble.text), isEnabled: orchestrator != nil)
-                        .accessibilityValue(Text(verbatim: bubble.caption ?? ""), isEnabled: orchestrator != nil)
                         }
                     }
                     .opacity(bubble.pending ? 0.7 : 1)
@@ -246,6 +249,31 @@ struct SentCommandLine: View {
     }
 }
 
+/// Whether the reader, or a jump to something inside it, opened a turn's "Worked for" fold. Never saved: a finished turn starts
+/// folded.
+@MainActor
+@Observable
+final class ThreadWorkFold {
+    var isOpen: Bool
+
+    init(isOpen: Bool = false) {
+        self.isOpen = isOpen
+    }
+}
+
+/// A thread's folds by row, so a row scrolled away and back stays open. One object per turn: opening one redraws only its turn.
+@MainActor
+final class ThreadWorkFolds {
+    private var folds: [String: ThreadWorkFold] = [:]
+
+    func fold(_ rowID: String) -> ThreadWorkFold {
+        if let fold = folds[rowID] { return fold }
+        let fold = ThreadWorkFold()
+        folds[rowID] = fold
+        return fold
+    }
+}
+
 /// One agent turn (SHThread board): thinking, prose, activity lines, the subagent record (where
 /// they started and where they finished), then, once it has finished, the changes card and the
 /// footer (shown while
@@ -283,15 +311,15 @@ struct AgentTurn: View, Equatable {
     /// What a Project conversation's typed references resolve to now. Part of equality: a task that resolves, finishes or goes redraws
     /// its card, though the turn's own messages did not change. Empty in every ordinary thread.
     var cards: [ProjectActionResolver.Card?] = []
-    var noteIDs: [String: String] = [:]
-    @Environment(\.orchestratorThread) private var orchestrator
     @Environment(\.projectActionCards) private var projectCards
     @Environment(\.projectWorkerThread) private var workerStyle
     /// The dispatches this thread sent, drawn where their `fleet_dispatch` calls are (FleetDispatch).
     @Environment(\.fleetThread) private var fleet
     @State private var openThinking: Set<String> = []
-    /// The reader opened the turn's "Worked for" fold. Never saved: a finished turn starts folded.
-    @State private var workOpen = false
+    /// The turn's fold as the thread holds it, so a jump into the turn can open it; nil where no thread does.
+    var threadFold: ThreadWorkFold? = nil
+    @State private var ownFold: ThreadWorkFold
+    private var workOpen: Bool { (threadFold ?? ownFold).isOpen }
     @State private var shown = TurnShown()
     @State private var hover: MessageHover
 
@@ -300,7 +328,7 @@ struct AgentTurn: View, Equatable {
          subagentActions: SubagentActions? = nil, startedAt: Double? = nil, retry: (() -> Void)? = nil, review: ((String) -> Void)? = nil,
          recordedTurn: ChangesTurn? = nil, turnActions: TurnChangesActions? = nil,
          thinking: Bool = false, wait: NativeLiveWait = NativeLiveWait(), arriving: Bool = false, settled: Bool = true, footer: Bool = true,
-         cards: [ProjectActionResolver.Card?] = [], noteIDs: [String: String] = [:], hover: MessageHover? = nil, openThinking: Set<String> = [], workOpen: Bool = false) {
+         cards: [ProjectActionResolver.Card?] = [], hover: MessageHover? = nil, openThinking: Set<String> = [], workOpen: Bool = false, threadFold: ThreadWorkFold? = nil) {
         self.presentation = presentation
         self.live = live
         self.subagents = subagents
@@ -316,10 +344,10 @@ struct AgentTurn: View, Equatable {
         self.settled = settled
         self.footer = footer
         self.cards = cards
-        self.noteIDs = noteIDs
         _hover = State(initialValue: hover ?? MessageHover())
         _openThinking = State(initialValue: openThinking)
-        _workOpen = State(initialValue: workOpen)
+        _ownFold = State(initialValue: ThreadWorkFold(isOpen: workOpen))
+        self.threadFold = threadFold
     }
 
     /// A transcript with no store behind it (the subagent inspector): the presentation is
@@ -332,7 +360,8 @@ struct AgentTurn: View, Equatable {
     static func == (lhs: AgentTurn, rhs: AgentTurn) -> Bool {
         lhs.presentation == rhs.presentation && lhs.live == rhs.live && lhs.subagents == rhs.subagents
             && lhs.startedAt == rhs.startedAt && lhs.thinking == rhs.thinking && lhs.wait == rhs.wait && lhs.recordedTurn == rhs.recordedTurn
-            && lhs.footer == rhs.footer && lhs.cards == rhs.cards && lhs.noteIDs == rhs.noteIDs
+            && lhs.footer == rhs.footer && lhs.cards == rhs.cards
+            && lhs.threadFold === rhs.threadFold
             && (lhs.turnActions == nil) == (rhs.turnActions == nil)
             && (lhs.retry == nil) == (rhs.retry == nil) && (lhs.review == nil) == (rhs.review == nil)
             && (lhs.subagentActions == nil) == (rhs.subagentActions == nil)
@@ -352,7 +381,7 @@ struct AgentTurn: View, Equatable {
             if fold != nil {
                 SHWorkedFor(nativeWorkedForText(startedAt: startedAt, endedAt: presentation.endedAt),
                             spokenTitle: nativeWorkedForSpokenText(startedAt: startedAt, endedAt: presentation.endedAt),
-                            isExpanded: $workOpen)
+                            isExpanded: Binding(get: { workOpen }, set: { (threadFold ?? ownFold).isOpen = $0 }))
             }
             ForEach(presentation.items) { item in
                 // Activity lines make their own entrances as they stream in. Live thinking
@@ -386,7 +415,7 @@ struct AgentTurn: View, Equatable {
             if thinking { liveLine }
             if !live, !presentation.items.isEmpty {
                 Group {
-                    if let changes = cardChanges { changesCard(changes) }
+                    if AppSettings.shared.showsEditedFiles, let changes = cardChanges { changesCard(changes) }
                     // The ProjectLead boards draw no footer under the coordinator's replies (a hidden one still reserves 40pt of the
                     // column); worker threads and every ordinary thread keep theirs.
                     if footer, projectCards == nil, !presentation.endsInError { turnFooter }
@@ -403,7 +432,7 @@ struct AgentTurn: View, Equatable {
     /// The finished turn's work as it folds under "Worked for" (WorkedFor boards). A Project's threads and an answer inside a
     /// design comment's card draw their own boards, which show every step.
     private var workFold: NativeWorkFold? {
-        guard footer, projectCards == nil, workerStyle == nil, orchestrator == nil else { return nil }
+        guard footer, projectCards == nil, workerStyle == nil else { return nil }
         return presentation.workFold(live: live)
     }
 
@@ -438,6 +467,7 @@ struct AgentTurn: View, Equatable {
             // The fence a streaming reply is writing is colored as it grows, not on every chunk.
             Prose(prose: prose, maxWidth: projectCards != nil || workerStyle != nil ? SHLeadMetrics.columnWidth : AppLayout.proseMaxWidth, writingFence: live && prose.endsInOpenFence).equatable()
                 .environment(\.shProseHTML, true)
+                .environment(\.shProsePictures, SHProsePictures(presentation.replyImages))
         case .activity(_, let bursts):
             let lines = ActivityLinesView(bursts: bursts, review: review, cards: projectCards, planCallID: planCallID)
             if !lines.drawsNothing { lines.equatable() }
@@ -458,7 +488,7 @@ struct AgentTurn: View, Equatable {
         case .goalRecord(_, let text):
             GoalRecordLine(text: text)
         case .hook(_, let row):
-            HookEventRow(row: row).equatable()
+            ThreadHookRow(row: row).equatable()
         case .images(_, let images):
             // What the agent made or a tool returned, where it happened (ThreadImagesReceived): the neutral count, then the pictures.
             VStack(alignment: .leading, spacing: SH.Space.m) {
@@ -466,17 +496,12 @@ struct AgentTurn: View, Equatable {
                 ReceivedImages(refs: images)
             }
             .frame(maxWidth: AppLayout.proseMaxWidth, alignment: .leading)
-        case .note(let id, let text):
-            if let orchestrator, !orchestrator.inspecting, let source = noteIDs[id], let entry = orchestrator.entry(source) {
-                OrchestratorEntryView(entry: entry, work: orchestrator.model.client.thread, open: orchestrator.model.inspect)
-            } else {
-                // The inspector is the full record, not the three-line preview of an ordinary thread note.
-                Text(text).font(Font.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                    .lineLimit(orchestrator == nil ? 3 : nil).truncationMode(.tail).help(text).textSelection(.enabled)
-                    .padding(.leading, AppLayout.noteIndent)
-                    .overlay(alignment: .leading) { Color.sh.lineStrong.frame(width: SHThreadMetrics.ruleWidth) }
-                    .frame(maxWidth: AppLayout.proseMaxWidth, alignment: .leading)
-            }
+        case .note(_, let text):
+            Text(text).font(Font.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                .lineLimit(3).truncationMode(.tail).help(text).textSelection(.enabled)
+                .padding(.leading, AppLayout.noteIndent)
+                .overlay(alignment: .leading) { Color.sh.lineStrong.frame(width: SHThreadMetrics.ruleWidth) }
+                .frame(maxWidth: AppLayout.proseMaxWidth, alignment: .leading)
         case .error(_, let error, let final, let folded):
             // Every column's width, not the prose measure (ThreadError).
             TurnErrorItem(error: error, folded: folded, retry: final ? retry : nil)
@@ -529,35 +554,6 @@ struct AgentTurn: View, Equatable {
             } : nil,
             onRetry: retry,
             timing: presentation.timing.map(SHResponseTimingModel.init))
-    }
-}
-
-/// The thread's live line while nothing moves (ResponseVisibility › A): what the host saw of the
-/// request in flight, its clock from the send.
-struct LiveWaitLine: View {
-    let wait: NativeLiveWait
-
-    var body: some View {
-        SHLiveLine(wait.title, since: wait.since.map { Date(timeIntervalSince1970: $0 / 1000) }, help: wait.help)
-    }
-}
-
-extension SHResponseTimingModel {
-    /// The popover's words from the reply's measured timing (`NativeResponseTimingReport`).
-    init(_ report: NativeResponseTimingReport) {
-        self.init(
-            source: report.source, total: report.total, totalSeconds: report.totalSeconds, axisEnd: report.axisEnd,
-            segments: report.segments.map { segment in
-                let tone: Tone = switch segment.phase {
-                case .waiting: .waiting
-                case .thinking: .thinking
-                case .writing: .writing
-                case .starting, .responding: .other
-                }
-                return Segment(label: segment.phase.label, value: segment.text, seconds: segment.seconds, tone: tone)
-            },
-            marks: report.marks.map { Mark(label: $0.label, value: $0.value, measured: $0.measured) },
-            usage: report.usage, note: report.note)
     }
 }
 

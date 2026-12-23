@@ -94,8 +94,8 @@ enum SubagentPresentation {
     // MARK: Inspector
 
     /// The shared secondary role and metadata, ending with a finished run's state-colored time.
-    static func inspectorMeta(_ run: ChildRun, timeZone: TimeZone = .current) -> (meta: String, accent: String?) {
-        nativeRunInspectorMeta(run, timeZone: timeZone)
+    static func inspectorMeta(_ run: ChildRun, timeZone: TimeZone = .current, names: ModelNameLookup = .none) -> (meta: String, accent: String?) {
+        nativeRunInspectorMeta(run, timeZone: timeZone, names: names)
     }
 
     /// The card's subtitle (GXSubagents' `.gsv-st`): "Worker, running for " and then the run's time, live from `since` or
@@ -147,43 +147,6 @@ enum SubagentPresentation {
     }
 
     // MARK: Helpers
-
-    /// The layout truncates; this only keeps a runaway first sentence short.
-    static let summaryLimit = 160
-
-    /// What a finished run did, as one plain line: the first sentence of its summary (else its
-    /// output) without inline Markdown markers ("**macOS**" reads "macOS").
-    static func summaryLine(_ run: ChildRun) -> String {
-        let sentence = nativeFirstSentence(run.summary ?? run.output ?? "", limit: summaryLimit)
-        guard let parsed = try? AttributedString(markdown: sentence, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
-            return sentence
-        }
-        return String(parsed.characters)
-    }
-
-    /// "claude-sonnet" from "anthropic/claude-sonnet".
-    static func modelTag(_ model: String) -> String {
-        model.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? model
-    }
-
-    /// A path's file name ("Sources/A/B.swift" → "B.swift"); anything else as is.
-    static func fileName(_ preview: String) -> String {
-        guard preview.contains("/"), !preview.contains(where: \.isWhitespace),
-              let name = preview.split(separator: "/").last, !name.isEmpty else { return preview }
-        return String(name)
-    }
-
-    /// A sentence as the head of a " · "-joined line ("2 spec deviations fixed · 26 tools");
-    /// an ellipsis, "!" or "?" stays.
-    static func lineWithoutFinalPeriod(_ sentence: String) -> String {
-        sentence.hasSuffix(".") && !sentence.hasSuffix("..") ? String(sentence.dropLast()) : sentence
-    }
-
-    /// A finished run's duration.
-    static func duration(_ run: ChildRun) -> TimeInterval? {
-        guard run.isTerminal, let started = run.startedAt, let ended = run.endedAt else { return nil }
-        return max(0, (ended - started) / 1000)
-    }
 
     static func plural(_ count: Int, _ noun: String) -> String {
         "\(count) \(noun)\(count == 1 ? "" : "s")"

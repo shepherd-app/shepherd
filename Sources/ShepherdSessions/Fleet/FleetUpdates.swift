@@ -144,9 +144,6 @@ final class FleetUpdates: @unchecked Sendable {
         var phaseSince = Date.distantFuture
     }
 
-    private func onQueue<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: body()) } }
-    }
 
     private func run(_ job: Job) async {
         var progress = Progress()
@@ -157,7 +154,7 @@ final class FleetUpdates: @unchecked Sendable {
                 return await end(job, .failed, "Gave up after \(Int(maxAge / 3600)) hours. Start it again to try once more.")
             }
             progress.look(at: clock())
-            let reached = await onQueue { self.reach?(hostID) ?? .notInFleet }
+            let reached = await queue.run { self.reach?(hostID) ?? .notInFleet }
             switch reached {
             case .notInFleet:
                 return await end(job, .failed, "That Mac left the fleet.")
@@ -167,7 +164,7 @@ final class FleetUpdates: @unchecked Sendable {
                 let wentAway = progress.wentAwayAt ?? clock()
                 progress.wentAwayAt = wentAway
                 if progress.leaving, clock().timeIntervalSince(wentAway) > relaunchPatience {
-                    let who = await onQueue { self.name?(hostID) ?? "That Mac" }
+                    let who = await queue.run { self.name?(hostID) ?? "That Mac" }
                     return await end(job, .failed, "\(who) didn't come back after it began to update.")
                 }
                 await set(job, progress.leaving ? .relaunching : .waitingToWake)
@@ -215,7 +212,7 @@ final class FleetUpdates: @unchecked Sendable {
         // Back on another build: done, whatever the updater says of itself just after it relaunched.
         if progress.installAsked, let from, !status.build.isEmpty, status.build != from {
             await end(job, .updated, nil)
-            await onQueue { self.onUpdated?(hostID) }
+            await queue.run { self.onUpdated?(hostID) }
             return true
         }
         let (threads, offered) = (status.busyThreads, status.offeredVersion)
@@ -225,7 +222,7 @@ final class FleetUpdates: @unchecked Sendable {
         let when = job.status.when
         // Read just now: a Mac that finished while this host slept is caught above, before it is called stuck.
         if await stalledOut(job, progress) { return true }
-        let who = await onQueue { self.name?(hostID) ?? "That Mac" }
+        let who = await queue.run { self.name?(hostID) ?? "That Mac" }
         switch status.phase {
         case .unsupported:
             let message = status.error == SessionServer.hostUpdateWindowClosed ? "Open Shepherd on \(who) to update it." : (status.error ?? "\(who) can't update itself.")
@@ -327,7 +324,7 @@ final class FleetUpdates: @unchecked Sendable {
     /// A Mac that began to install and, as last seen, says the same thing for `relaunchPatience` is stuck. Called after it was asked just now.
     private func stalledOut(_ job: Job, _ progress: Progress) async -> Bool {
         guard progress.leaving, clock().timeIntervalSince(progress.phaseSince) > relaunchPatience else { return false }
-        let who = await onQueue { self.name?(job.status.hostID) ?? "That Mac" }
+        let who = await queue.run { self.name?(job.status.hostID) ?? "That Mac" }
         await end(job, .failed, "\(who) didn't finish updating. Open Shepherd there and try again.")
         return true
     }
@@ -335,7 +332,7 @@ final class FleetUpdates: @unchecked Sendable {
     // MARK: Status changes
 
     private func mutate(_ job: Job, _ change: @escaping @Sendable (inout FleetUpdateStatus) -> Void) async {
-        await onQueue { [self] in
+        await queue.run { [self] in
             let before = job.status
             change(&job.status)
             if job.status != before {
@@ -346,7 +343,7 @@ final class FleetUpdates: @unchecked Sendable {
     }
 
     private func set(_ job: Job, _ stage: FleetUpdateStatus.Stage) async {
-        await onQueue { [self] in
+        await queue.run { [self] in
             guard job.finishedAt == nil, job.status.stage != stage else { return }
             job.status.stage = stage
             job.status.updatedAt = nowMilliseconds
@@ -355,7 +352,7 @@ final class FleetUpdates: @unchecked Sendable {
     }
 
     private func end(_ job: Job, _ stage: FleetUpdateStatus.Stage, _ message: String?) async {
-        await onQueue { [self] in
+        await queue.run { [self] in
             guard job.finishedAt == nil, !(job.task?.isCancelled ?? false) else { return }
             job.status.stage = stage
             job.status.message = message

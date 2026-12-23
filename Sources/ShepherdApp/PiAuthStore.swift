@@ -1,5 +1,7 @@
 import AppKit
+import CryptoKit
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
@@ -12,8 +14,15 @@ import ShepherdSessions
 final class PiAuthStore {
     /// The sheet, while one is up.
     var session: PiSignInSession?
-    /// Providers pi said failed to refresh (a turn's error); cleared when one signs in again.
-    private(set) var expired: Set<String> = []
+    /// Providers pi said failed to refresh (a turn's error); cleared when one signs in again, here or in the other
+    /// process on this Mac (`forgetReplacedCredentials`).
+    private(set) var expired: Set<String> = [] {
+        didSet { for provider in oldValue.subtracting(expired) { expiredCredentials[provider] = nil } }
+    }
+    /// A digest of each expired provider's auth.json entry as it stood when marked. Never saved or logged.
+    @ObservationIgnored private var expiredCredentials: [String: Data] = [:]
+    /// The last mark's credential, still being read.
+    @ObservationIgnored private(set) var marking: Task<Void, Never>?
     /// A failed sign-out, by provider.
     private(set) var problems: [String: String] = [:]
     /// Providers this Mac's agents wait on, not signed in (the view model keeps it).
@@ -238,30 +247,6 @@ final class PiAuthStore {
         onChanged?()
     }
 
-    /// Whether each provider's stored login works: the smallest request pi can make with it, which
-    /// refreshes a stale token on the way (a refresh token that rotated in the terminal's pi comes
-    /// back `invalid_grant`). Returns the providers that failed with the provider's reason, and
-    /// marks each one expired so Sign-in says so. A bridge that can't run checks nothing.
-    func checkLogins(_ providers: [String]) async -> [String: String] {
-        guard !providers.isEmpty, await readyHome() == nil, let bridge = try? bridge(false) else { return [:] }
-        defer { bridge.close() }
-        for provider in providers { bridge.send(.check(id: provider, provider: provider, key: nil)) }
-        var broken: [String: String] = [:]
-        var pending = Set(providers)
-        for await reply in bridge.replies {
-            switch reply {
-            case .checked(let id, let result):
-                pending.remove(id)
-                if case .rejected(let reason) = result { broken[id] = reason }
-            case .failed: pending.removeAll()
-            default: continue
-            }
-            if pending.isEmpty { break }
-        }
-        for provider in broken.keys { expired.insert(provider) }
-        return broken
-    }
-
     private static func outcome(of bridge: PiSignInBridge, provider: String) async -> String? {
         for await reply in bridge.replies {
             switch reply {
@@ -367,14 +352,31 @@ final class PiAuthStore {
     }
 
     /// An agent's request hit `provider`'s limit: the next saved account takes over when rotation
-    /// is on. Returns the names switched between, or nil. Reads the accounts file, not `accounts`,
+    /// is on, or did moments ago for another agent's. Reads the accounts file, not `accounts`,
     /// which only Settings ▸ Sign-in loads: a host (or an app) no one opened Sign-in on rotates too.
-    func limitHit(_ provider: String) async -> (from: String, to: String)? {
+    func limitHit(_ provider: String) async -> PiAccounts.Rotation {
         let store = accountStore
-        let switched = await Task.detached { try? store.rotate(provider) }.value ?? nil
+        let rotation = await Task.detached { (try? store.rotate(provider)) ?? PiAccounts.Rotation.unchanged }.value
+        if case .switched(let from, let to, let at) = rotation { lastSwitches[provider] = (at, from, to) }
         await refreshAccounts()
-        if switched != nil { expired.remove(provider); onChanged?() }
-        return switched
+        if case .switched = rotation { expired.remove(provider); onChanged?() }
+        return rotation
+    }
+
+    /// The last switch a limit made for each provider, so an agent that fails just after can name it too.
+    @ObservationIgnored private var lastSwitches: [String: (at: TimeInterval, from: String, to: String)] = [:]
+    /// The switch each agent's turn was last continued after.
+    @ObservationIgnored private var switchContinuations: [AgentID: (provider: String, at: TimeInterval)] = [:]
+
+    func switchNames(_ provider: String, at: TimeInterval) -> (from: String, to: String)? {
+        lastSwitches[provider].flatMap { $0.at == at ? ($0.from, $0.to) : nil }
+    }
+
+    /// True once for each agent and switch, so a turn that hits the new account's limit too is not continued forever.
+    func claimContinuation(_ agentID: AgentID, provider: String, switchedAt: TimeInterval) -> Bool {
+        if let last = switchContinuations[agentID], last == (provider, switchedAt) { return false }
+        switchContinuations[agentID] = (provider, switchedAt)
+        return true
     }
 
     /// Runs one change to the accounts off the main thread; a failure is the provider's problem.
@@ -396,9 +398,42 @@ final class PiAuthStore {
     /// provider itself ("OAuth refresh failed for anthropic"), or the token endpoint's words come
     /// through alone (`invalid_grant`) and `provider` is the agent's model's.
     func noteTurnError(_ message: String, provider: String? = nil) {
-        guard let provider = PiAuthText.expiredProvider(in: message) ?? (PiAuthText.isSignInFailure(message) ? provider : nil),
-              !expired.contains(provider) else { return }
-        expired.insert(provider)
+        guard let provider = SignInFailure.expiredProvider(in: message) ?? (SignInFailure.matches(message) ? provider : nil) else { return }
+        markExpired(provider)
+    }
+
+    private func markExpired(_ provider: String) {
+        if !expired.contains(provider) { expired.insert(provider) }
+        let home = pi.home, earlier = marking
+        marking = Task {
+            await earlier?.value
+            let digests = await Task.detached { Self.credentialDigests(in: home) }.value
+            if expired.contains(provider) { expiredCredentials[provider] = digests?[provider] }
+        }
+    }
+
+    /// The Mac's app and its host each keep their own marks over one pi home: a mark whose credential has since been
+    /// replaced or removed (a sign-in in either, or a refresh that went through) goes.
+    func forgetReplacedCredentials() async {
+        await marking?.value
+        let marked = expiredCredentials
+        guard !marked.isEmpty else { return }
+        let home = pi.home
+        guard let now = await Task.detached(operation: { Self.credentialDigests(in: home) }).value else { return }
+        for (provider, digest) in marked where now[provider] != digest && expiredCredentials[provider] == digest {
+            expired.remove(provider)
+        }
+    }
+
+    /// Each provider's entry in the home's auth.json, digested; nil while the file can't be read as that.
+    nonisolated private static func credentialDigests(in home: URL) -> [String: Data]? {
+        let file = home.appendingPathComponent("auth.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
+        guard let data = try? Data(contentsOf: file),
+              let entries = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return entries.compactMapValues { entry in
+            (try? JSONSerialization.data(withJSONObject: [entry], options: .sortedKeys)).map { Data(SHA256.hash(data: $0)) }
+        }
     }
 }
 

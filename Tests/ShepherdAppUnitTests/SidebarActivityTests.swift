@@ -27,7 +27,7 @@ struct SidebarActivityTests {
             let lists = SidebarDerivation.lists(SidebarSource(
                 local: ShepherdState(spaces: [space], agents: [pin, idle, asking, working, done], designs: [design]), designs: true),
                 pins: SidebarPins([.local(pin.id)]))
-            #expect(lists.sections.map(\.section) == [.designs, .automations, .needsYou, .working, .done, .pinned, .recents])
+            #expect(lists.sections.map(\.section) == [.designs, .orchestrators, .automations, .needsYou, .working, .done, .pinned, .recents])
             #expect(lists.all.map(\.title) == ["Dashboard", "asking", "working", "done", "pinned", "idle"], "Designs, Needs you, Working, Done, Pinned, Recents")
             #expect(lists.items(collapsed: []).first == .header(.designs, count: 1, collapsed: false))
             #expect(Set(lists.all.map(\.id)).count == 6)
@@ -64,6 +64,25 @@ struct SidebarActivityTests {
         #expect(order([asking, working, pinned], designs: [], pins: pins) == [.projects, .needsYou, .working, .pinned], "no Designs: Projects lead")
         #expect(order([], designs: []) == [.projects], "an empty sidebar still has the Projects group and its New project chip")
         #expect(order([asking, working], designs: [design], projects: false) == [.designs, .needsYou, .working], "Projects off draws no group")
+    }
+
+    /// The phone's Home: what needs you leads, the Mac's order holds among the threads, and nothing is lost or listed twice.
+    @Test func thePhonesHomeListsThreadsBeforeThePlacesItsTabsHold() {
+        let space = Fixture.space("workspace")
+        var asking = Fixture.agent("asking", in: space).agent
+        asking.status = .blocked
+        asking.waitingOn = "Approve?"
+        var working = Fixture.agent("working", in: space).agent
+        working.status = .working
+        let pinned = Fixture.agent("pinned", in: space).agent
+        let idle = Fixture.agent("idle", in: space).agent
+        let design = Design(name: "Dashboard", createdAt: 1, lastActiveAt: 2, boardCount: 4)
+        let lists = SidebarDerivation.lists(SidebarSource(local: ShepherdState(spaces: [space], agents: [asking, working, pinned, idle], designs: [design]), designs: true),
+                                            pins: SidebarPins([.local(pinned.id)]))
+        let phone = lists.items(collapsed: [], threadsFirst: true)
+        let headers = phone.compactMap { item -> SidebarActivitySection? in if case .header(let section, _, _) = item { section } else { nil } }
+        #expect(headers == [.needsYou, .working, .pinned, .designs, .projects, .recents])
+        #expect(Set(phone.map(\.id)) == Set(lists.items(collapsed: []).map(\.id)) && phone.count == lists.items(collapsed: []).count)
     }
 
     @Test func completionGenerationsIgnoreRepeatedDoneAndRefusedSendButCountAnotherTurn() throws {
@@ -145,7 +164,7 @@ struct SidebarActivityTests {
             parent.status = status
             let raw = ShepherdState(spaces: [space], agents: [parent])
             let child = ChildRun(runID: "child", label: "worker", state: state, paused: paused)
-            let source = SidebarSource(local: SidebarSource.presentationState(raw, children: [parent.id: [child]]))
+            let source = SidebarSource(local: SidebarSource.presentationState(raw, liveParents: SidebarSource.liveParents([parent.id: [child]])))
             let expected = working && (status == .done || status == .idle) ? AgentStatus.working : status
             let row = SidebarDerivation.lists(source).all.first
             #expect(raw.agents.first?.status == status, "the real parent status does not change")
@@ -167,14 +186,14 @@ struct SidebarActivityTests {
         let child = ChildRun(runID: "child", label: "worker", state: "running", needsAttention: true)
         let automation = Automation(name: "watch", prompt: "p", cwd: space.path, agentID: run.id)
         let raw = ShepherdState(spaces: [space], agents: [parent, blocked, run], automations: [automation])
-        let source = SidebarSource(local: SidebarSource.presentationState(raw, children: [parent.id: [child], blocked.id: [child], run.id: [child]]),
+        let source = SidebarSource(local: SidebarSource.presentationState(raw, liveParents: SidebarSource.liveParents([parent.id: [child], blocked.id: [child], run.id: [child]])),
             failedTurns: [parent.id], openRuns: [automation.id: AutomationRun(startedAt: 10, settledAt: 12, result: .finished, agentID: run.id)])
         let lists = SidebarDerivation.lists(source, pins: SidebarPins([.local(parent.id)]))
         #expect(lists.pinned.first?.leading == .dot(.running))
         #expect(lists.pinned.first?.completion == nil)
         #expect(lists.needsYou.map(\.id) == [.local(blocked.id)], "only the parent's own question needs the user")
         #expect(lists.automations.map(\.id) == [.local(run.id)], "a run is in Automations, not Working")
-        #expect(lists.automations.first?.accessibilityLabel == "automation, automation, running")
+        #expect(lists.automations.first?.accessibilityLabel == "automation, loop, running")
         #expect(lists.working.isEmpty && lists.done.isEmpty)
         let tree = SidebarDerivation.tree(source, options: SidebarTreeOptions())
         #expect(tree.projects.first?.rollup == .waiting)
@@ -191,7 +210,7 @@ struct SidebarActivityTests {
         var second = child
         second.runID = "second"
         func source(_ children: [ChildRun]) -> SidebarSource {
-            let state = SidebarSource.presentationState(raw, children: [parent.id: children])
+            let state = SidebarSource.presentationState(raw, liveParents: SidebarSource.liveParents([parent.id: children]))
             return SidebarSource(local: state, hosts: [.init(id: host, name: "orbit", state: state)])
         }
         var completions = SidebarCompletions()

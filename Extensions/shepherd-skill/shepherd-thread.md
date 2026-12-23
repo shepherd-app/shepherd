@@ -48,7 +48,7 @@ MCP servers on Search, and the rarer helper tools.
 `describeTool(name)` before its first call. Images the tools return (screenshots, board renders) come back with the
 script's result, at most 8 per script. Limits: 5 minutes, 128 tool calls, 8 KiB of text per call and 32 KiB in all; a
 wait inside a script is shortened to end before it, and a workflow started from one runs in the background. It can't
-call classifier or image-model APIs.
+call classifier or image-model APIs, or `ask_user`: ask with a direct call, outside the script.
 
 Where a space turns codemode off, `tool_search` loads them instead, and a search for one tool of a Shepherd family
 loads the whole family.

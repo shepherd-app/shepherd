@@ -37,10 +37,19 @@ struct FileCodeEditor: UIViewRepresentable {
         coordinator.parent = self
         view.isEditable = editable
         // Another file, or its text replaced from outside (a read, a revert, a draft set while the editor isn't
-        // typed in): never under the person's typing.
-        if coordinator.shown?.path != path || coordinator.shown?.revision != revision || (!view.isFirstResponder && view.text != text) {
+        // typed in, another window's typing in the same file): never under the person's typing here. Each window has its
+        // own first responder, so a focused editor still takes text it did not report itself.
+        if coordinator.shown?.path != path || coordinator.shown?.revision != revision || coordinator.known != text
+            || (!view.isFirstResponder && view.text != text) {
             coordinator.shown = (path, revision)
-            if view.text != text, view.markedTextRange == nil {
+            // An input method's uncommitted letters are already in the model the new text came from, so the composition ends
+            // here: held back, its commit would report the old text over that change. Ending it isn't typing.
+            if view.text != text, view.markedTextRange != nil {
+                coordinator.replacing = true
+                view.unmarkText()
+                coordinator.replacing = false
+            }
+            if view.text != text {
                 let samePath = coordinator.shownPath == path
                 let selection = view.selectedRange
                 view.text = text
@@ -48,6 +57,7 @@ struct FileCodeEditor: UIViewRepresentable {
                 if samePath, NSMaxRange(selection) <= (text as NSString).length { view.selectedRange = selection }
             }
             coordinator.shownPath = path
+            coordinator.known = text
             coordinator.styled = nil
         }
         coordinator.category = UIContentSizeCategory(dynamicTypeSize)
@@ -67,6 +77,10 @@ struct FileCodeEditor: UIViewRepresentable {
         var category: UIContentSizeCategory = .large
         var shown: (path: String, revision: UInt)?
         var shownPath: String?
+        /// The text this view last reported to `onEdit` or was given.
+        var known: String?
+        /// The view's text is being replaced from outside: what it reports meanwhile isn't the person's.
+        var replacing = false
         /// What the view was last styled for.
         var styled: (text: String, saved: String, before: String?, size: CGFloat)?
         /// Colors after a pause in typing: re-lexing every line on each key would lag a long file.
@@ -79,6 +93,8 @@ struct FileCodeEditor: UIViewRepresentable {
         init(_ parent: FileCodeEditor) { self.parent = parent }
 
         func textViewDidChange(_ textView: UITextView) {
+            guard !replacing else { return }
+            known = textView.text
             parent.onEdit(textView.text)
             guard let view = textView as? InstructionsTextView else { return }
             pending?.cancel()
@@ -141,13 +157,6 @@ struct FileCodeEditor: UIViewRepresentable {
             view.decorate(changed: unsaved, agent: agent, styles: styles)
         }
     }
-}
-
-/// The caret's line and column, from 1 (the status bar's "Ln 94, Col 48").
-struct FileCursor: Equatable {
-    var line = 1
-    var column = 1
-    var label: String { "Ln \(line), Col \(column)" }
 }
 
 /// Syntax colors by kind, as the Changes reader colors a diff.

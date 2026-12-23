@@ -45,12 +45,14 @@ struct ThreadBrowserScreen: View {
     let thread: AgentRef
 
     var body: some View {
-        ThreadBrowserPane(thread: thread)
-            .padding(.top, SH.Space.m)
-            .background(Color.sh.bgWindow)
-            .navigationTitle("Browser")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .tabBar)
+        VerticalBars { bars in
+            ThreadBrowserPane(thread: thread)
+                .padding(.top, SH.Space.m)
+                .background(Color.sh.bgWindow)
+                .navigationTitle("Browser")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(bars ? .automatic : .hidden, for: .tabBar)
+        }
     }
 }
 
@@ -129,6 +131,7 @@ private struct BrowserConsoleStrip: View {
             if page.consoleOpen {
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        if console.lines.isEmpty { SHConsoleEmpty() }
                         ForEach(console.lines) { SHConsoleRow($0).equatable() }
                     }
                     .padding(.vertical, SH.Space.s)
@@ -136,7 +139,8 @@ private struct BrowserConsoleStrip: View {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(idealHeight: SHBrowserMetrics.consoleListHeight, maxHeight: SHBrowserMetrics.consoleListHeight)
-                .background(Color.sh.bgSunken)
+                // Its fill ends at the column's edge, not under the bars' column at the side (iPhone Duo).
+                .background(Color.sh.bgSunken, ignoresSafeAreaEdges: .bottom)
                 .accessibilityLabel("Console output")
             }
         }
@@ -158,8 +162,14 @@ private struct BrowserPageView: View {
     let regular: Bool
     @Environment(ThreadStores.self) private var threads
     @FocusState private var editing: Bool
-    @FocusState private var findFocused: Bool
+    @State private var findFocused = false
     @State private var address = ""
+    /// The address capsule's width, and the width it needs to show the whole address beside "from <host>".
+    @State private var capsuleWidth: CGFloat = 0
+    @State private var notedWidth: CGFloat = 0
+
+    /// Too narrow for both (iPhone Duo's column), the address keeps its room and the note leaves only its chevrons.
+    private var showsHostNote: Bool { capsuleWidth == 0 || notedWidth <= capsuleWidth }
 
     private struct LoadKey: Equatable {
         var session: UUID?
@@ -282,12 +292,18 @@ private struct BrowserPageView: View {
                     .opacity(editing || shown == nil ? 1 : 0)
                 if !editing, let shown {
                     Button { editing = true } label: {
-                        (Text(shown.host).foregroundStyle(sh.textPrimary) + Text(shown.path).foregroundStyle(sh.textSecondary))
-                            .font(.sh(.code))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                        // The port tells two dev servers apart: the path gives way first, then the host's start.
+                        HStack(spacing: 0) {
+                            Text(shown.host).foregroundStyle(sh.textPrimary)
+                                .truncationMode(.head)
+                                .layoutPriority(1)
+                            Text(shown.path).foregroundStyle(sh.textSecondary)
+                                .truncationMode(.tail)
+                        }
+                        .font(.sh(.code))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!served)
@@ -302,6 +318,32 @@ private struct BrowserPageView: View {
         .padding(.trailing, SH.Space.xs)
         .frame(height: regular ? SH.Height.touch : MobileLayout.browserAddressHeight)
         .background(sh.bgSelected, in: Capsule())
+        .background { if let shown { notedProbe(shown.host + shown.path) } }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { capsuleWidth = $0 }
+    }
+
+    /// The capsule's contents at their full width, never drawn: only measured.
+    private func notedProbe(_ text: String) -> some View {
+        HStack(spacing: regular ? SH.Space.s : SH.Space.m) {
+            Image(systemName: "globe").font(.sh(.ui))
+            Text(text).font(.sh(.code))
+            hostNote(true)
+            if !regular { Color.clear.frame(width: MobileLayout.browserBarButton, height: 0) }
+        }
+        .padding(.leading, regular ? SH.Space.m : SH.Space.l)
+        .padding(.trailing, SH.Space.xs)
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { notedWidth = $0 }
+        .hidden()
+        .accessibilityHidden(true)
+    }
+
+    private func hostNote(_ named: Bool) -> some View {
+        HStack(spacing: SH.Space.xs) {
+            if named { Text("from \(page.hostName)").lineLimit(1) }
+            Image(systemName: SHGlyph.popupChevrons.symbolName)
+        }
+        .font(.sh(.caption))
     }
 
     private func reloadButton(served: Bool) -> some View {
@@ -352,14 +394,10 @@ private struct BrowserPageView: View {
                 Label("Open a port or URL", systemImage: "character.cursor.ibeam")
             }
         } label: {
-            HStack(spacing: SH.Space.xs) {
-                Text("from \(page.hostName)").lineLimit(1)
-                Image(systemName: SHGlyph.popupChevrons.symbolName)
-            }
-            .font(.sh(.caption))
-            .foregroundStyle(sh.textTertiary)
-            .frame(minHeight: SH.Height.touch)
-            .contentShape(Rectangle())
+            hostNote(showsHostNote)
+                .foregroundStyle(sh.textTertiary)
+                .frame(minWidth: MobileLayout.browserBarButton, minHeight: SH.Height.touch)
+                .contentShape(Rectangle())
         }
         .disabled(!served)
         .accessibilityLabel("From \(page.hostName). Dev servers")
@@ -404,12 +442,8 @@ extension BrowserPageView {
                 page.find.resetForNewQuery()
                 Task { await page.searchFind() }
             }
-            // A text field takes plain keys first: ⇧↩ and Esc come as the bar's key commands.
+            // Esc closes the bar when its field hasn't the keyboard too.
             .background {
-                Button("Previous Match") { step(forward: false) }
-                    .keyboardShortcut(.return, modifiers: .shift)
-                    .hidden()
-                    .accessibilityHidden(true)
                 Button("Close Find") { page.closeFind() }
                     .keyboardShortcut(.cancelAction)
                     .hidden()
@@ -418,7 +452,7 @@ extension BrowserPageView {
     }
 
     private func step(forward: Bool) {
-        // Return ends the field's editing; the bar keeps the keyboard for the next ↩.
+        // The chevrons give the field the keyboard, so ↩ goes on from there.
         findFocused = true
         Task { await page.stepFind(forward: forward) }
     }

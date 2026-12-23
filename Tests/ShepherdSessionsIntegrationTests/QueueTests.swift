@@ -823,6 +823,28 @@ struct QueueTests {
         #expect(prompts(pi).suffix(2) == ["tools:0 fresh", "tools:0 waiting"])
     }
 
+    /// Another agent's message runs on its own: the queue the person stopped stays theirs to resume.
+    @Test func anotherAgentsMessageLeavesAStoppedQueuePaused() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let running = try await startRun(pi)
+        let waiting = UUID()
+        _ = try await pi.send("tools:0 waiting", operationID: waiting, from: running)
+        _ = try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+        _ = try await pi.snapshot("the stop") { !$0.running && $0.queue?.paused == true }
+        try await h.server.enqueue {
+            h.server.answerHarnessCoordination(targetAgentID: pi.agent.id,
+                                               request: AgentCoordinationRequest(operation: .steer, text: "tools:0 from a peer")) { _ in }
+        }
+        let answered = try await pi.snapshot("the other agent's turn to end") { s in
+            !s.running && s.messages.contains { $0.role == "user" && $0.blocks.contains { $0.text == "tools:0 from a peer" } }
+        }
+        #expect(answered.queue?.paused == true)
+        #expect(answered.queue?.items.map(\.id) == [waiting])
+        #expect(prompts(pi) == ["tools:1 build", "tools:0 from a peer"])
+    }
+
     /// Agents follow the host's mode (Settings) until they choose their own.
     @Test func theHostDefaultModeAppliesUntilAnAgentChoosesItsOwn() async throws {
         let h = try ScratchServer.fresh()

@@ -17,16 +17,8 @@ struct ModelPickerTests {
         PiModelCatalog.Entry(id: "openrouter/openai/gpt-5-mini", context: "128K"),
     ])
 
-    @Test func settingsKeepsTheCurrentModelAndOnlyOneAvailableRecentChoice() {
-        let choices = ModelCatalog.settingsModels(catalog: Self.catalog, current: "retired/model",
-                                                  recent: ["gone/model", "retired/model", "openai/gpt-5", "openai/gpt-5", "anthropic/claude-haiku-4-5"])
-        #expect(choices.map(\.id) == ["retired/model", "openai/gpt-5"])
-        #expect(choices.filter(\.isCurrent).map(\.id) == ["retired/model"])
-        #expect(ModelCatalog.settingsModels(catalog: nil, current: "", recent: ["gone/model"]).isEmpty)
-    }
-
     /// L3: two providers offering one model name are told apart wherever no provider header says
-    /// which is which: Recent, the settings popover's two quick choices, and the composer's chip.
+    /// which is which: Recent and the composer's chip.
     @Test func aNameTwoProvidersOfferKeepsItsProviderWhereNoHeaderSaysIt() {
         let catalog = ModelCatalog([
             PiModelCatalog.Entry(id: "cpa/gpt-6-astra"), PiModelCatalog.Entry(id: "openai-codex/gpt-6-astra"),
@@ -37,8 +29,6 @@ struct ModelPickerTests {
         let list = catalog.list(query: "", recent: ["cpa/gpt-6-astra", "anthropic/claude-opus-4-5"], current: nil)
         #expect(list.options.prefix(2).map(\.title) == ["cpa/gpt-6-astra", "claude-opus-4-5"], "Recent spells the ambiguous one out")
         #expect(list.options.dropFirst(2).map(\.title) == ["gpt-6-astra"], "under its provider's header the short name is enough")
-        let quick = ModelCatalog.settingsModels(catalog: catalog, current: "openai-codex/gpt-6-astra", recent: ["cpa/gpt-6-astra"])
-        #expect(quick.map(\.title) == ["openai-codex/gpt-6-astra", "cpa/gpt-6-astra"])
         let chip = ModelSettingsSummary(model: "openai-codex/gpt-6-astra", thinking: "medium", thinkingOffered: true, speed: .standard,
                                         speedOffered: false, qualified: true)
         #expect(chip.name == "openai-codex/gpt-6-astra")
@@ -149,6 +139,47 @@ struct ModelPickerTests {
         #expect(!text.offersModels(.kestrel))
     }
 
+    /// A subagent's model: a thread's own pickers keep offering Antigravity.
+    @MainActor @Test func aFieldAntigravityCannotServeOffersEveryOtherHarness() {
+        let pi = "openai/gpt", kestrel = "kestrel:openai/gpt", antigravity = "antigravity:google/gemini-pro"
+        let listing = ModelListing(models: [pi], defaultModel: pi, newThreadModels: [pi, kestrel, antigravity],
+                                   enabledHarnesses: ["pi", "kestrel", "antigravity"])
+        let enabled = [pi, kestrel, antigravity].map { HarnessModelPicker.Harness(AgentEngine.parse($0).engine) }
+        for on in [nil, enabled] {
+            let thread = HarnessModelField.catalog(listing, imagesOnly: false, piOnly: false, enabled: on)
+            #expect(thread.offersModels(.antigravity))
+            let helper = HarnessModelField.catalog(listing, imagesOnly: false, piOnly: false, offersAntigravity: false, enabled: on)
+            #expect(helper.tabs == [.recent, .harness(.pi), .harness(.kestrel)])
+            // One saved before still opens the picker, on a harness that can run it.
+            let state = HarnessPickerState(helper, recent: [antigravity, kestrel], current: antigravity)
+            #expect(state.tab == .harness(.pi))
+            state.choose(tab: "recent")
+            #expect(state.sections.flatMap(\.rows).map(\.id) == [kestrel])
+        }
+    }
+
+    /// Settings ▸ Models ▸ Small jobs: Muse Code is on and has models, but can do neither job. A default model still offers it.
+    @MainActor @Test func smallJobsOfferOnlyTheHarnessesThatCanDoThem() {
+        let pi = "openai/gpt", kestrel = "kestrel:openai/gpt", muse = "muse:meta/spark"
+        let listing = ModelListing(models: [pi], defaultModel: pi, withoutImages: [pi], newThreadModels: [pi, kestrel, muse],
+                                   enabledHarnesses: ["pi", "kestrel", "muse"])
+        let on = [HarnessModelPicker.Harness(.pi), .init(.kestrel), .init(.muse)]
+        for enabled in [on, nil] {
+            let text = HarnessModelField.catalog(listing, imagesOnly: false, piOnly: false, job: .shortText, enabled: enabled)
+            #expect(text.tabs == [.recent, .harness(.pi), .harness(.kestrel)])
+            #expect(text.offersModels(.pi) && text.offersModels(.kestrel) && !text.offersModels(.muse))
+            let images = HarnessModelField.catalog(listing, imagesOnly: true, piOnly: false, job: .imageReading, enabled: enabled)
+            #expect(images.tabs == text.tabs)
+            #expect(!images.offersModels(.pi) && images.offersModels(.kestrel) && !images.offersModels(.muse))
+            let any = HarnessModelField.catalog(listing, imagesOnly: false, piOnly: false, enabled: enabled)
+            #expect(any.offersModels(.muse))
+            // A Muse Code model saved before opens the picker on what can do the job, with nothing chosen for it.
+            let state = HarnessPickerState(text, recent: [muse, kestrel], current: muse)
+            #expect(state.tab == .harness(.pi) && state.current == muse)
+            #expect(state.sections.flatMap(\.rows).allSatisfy { !$0.isCurrent })
+        }
+    }
+
     @MainActor @Test func projectModelsKeepHarnessSpecificCapabilitiesAndIdentity() async {
         let pi = "provider/shared", kestrel = "kestrel:" + pi
         let listing = ModelListing(models: [pi], defaultModel: pi, thinkingLevels: [pi: ["low", "high"], kestrel: ["low", "medium"]],
@@ -228,6 +259,34 @@ struct ModelPickerTests {
         #expect(state.empty?.title == "Nothing signed in for Kestrel")
         #expect(state.empty?.action == "Open Settings ▸ Kestrel")
         #expect(state.signIn == nil && state.settingsEngine == .kestrel)
+    }
+
+    @MainActor @Test func aHarnessWhoseListFailedOffersToTryAgainUntilItLoads() async {
+        let pi = "openai/gpt-5", gemini = "antigravity:google/gemini-pro"
+        let on = [HarnessModelPicker.Harness(.pi), .init(.antigravity)]
+        let state = HarnessPickerState(HarnessModelPicker(entries: [.init(id: pi)], on: on, failed: [.antigravity]), recent: [], current: pi)
+        state.choose(tab: "harness:antigravity")
+        #expect(state.empty == SHHarnessEmpty(title: "Antigravity", message: "Couldn't load models", action: "Try again", retries: true))
+        #expect(state.rail.last?.signIn == false && state.signIn == nil)
+
+        await state.retry {
+            #expect(state.empty?.busy == true)
+            await state.retry { Issue.record("one ask at a time") }
+        }
+        #expect(state.empty?.retries == true && state.empty?.busy == false, "it failed again")
+
+        await state.retry { state.update(HarnessModelPicker(entries: [.init(id: pi), .init(id: gemini)], on: on), current: pi) }
+        #expect(state.empty == nil && state.sections.flatMap(\.rows).map(\.id) == [gemini])
+    }
+
+    /// A thread on it keeps its own model's Thinking and Speed; signed out, the page is as it was.
+    @MainActor @Test func aFailedListKeepsTheSettingsOfAThreadOnThatHarness() {
+        let on = [HarnessModelPicker.Harness(.pi), .init(.antigravity)]
+        for (failed, keeps) in [([.antigravity], true), ([], false)] as [(Set<AgentEngine>, Bool)] {
+            let state = HarnessPickerState(HarnessModelPicker(entries: [.init(id: "openai/gpt-5")], on: on, failed: failed), recent: [],
+                                           current: "antigravity:google/gemini-pro")
+            #expect(state.tab == .harness(.antigravity) && state.empty?.keepsSettings == keeps)
+        }
     }
 
     /// The picker under a page's card takes the room down to the page's bottom; only where that is short of its least height and

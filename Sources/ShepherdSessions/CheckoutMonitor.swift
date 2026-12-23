@@ -9,6 +9,8 @@ public enum CheckoutStatus {
     public static func read(cwd: String, executable: String = "/usr/bin/git", timeout: TimeInterval = 10) -> AgentCheckout? {
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0"
+        // status runs the repository's filters (Git LFS), from the person's PATH, which the background host lacks.
+        if let path = LoginShell.path { environment["PATH"] = path }
         guard let result = try? BoundedCommand.run(
             [executable, "--no-optional-locks", "-C", (cwd as NSString).expandingTildeInPath,
              "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"],

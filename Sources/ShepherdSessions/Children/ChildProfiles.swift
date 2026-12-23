@@ -57,13 +57,12 @@ enum ChildProfiles {
     // MARK: - Defaults
 
     struct Defaults: Equatable {
-        var concurrency = 4
         var thinking: String?
         var context = "fresh"
         var model: String?
 
         var json: [String: Any] {
-            var value: [String: Any] = ["concurrency": concurrency, "context": context, "scope": "shepherd"]
+            var value: [String: Any] = ["context": context, "scope": "shepherd"]
             if let thinking { value["thinking"] = thinking }
             if let model { value["model"] = model }
             return value
@@ -77,13 +76,11 @@ enum ChildProfiles {
 
     /// Settings ▸ Agents ▸ Subagents' defaults, from a launch's environment (`AppSettings.childEnvironment`).
     static func defaults(_ env: [String: String]) throws -> Defaults {
-        let concurrency = env["SHEPHERD_CHILD_CONCURRENCY"].map { Int($0) ?? -1 } ?? 4
         let thinking = env["SHEPHERD_CHILD_THINKING"].flatMap { $0.isEmpty ? nil : $0 }
         let context = env["SHEPHERD_CHILD_CONTEXT"].flatMap { $0.isEmpty ? nil : $0 } ?? "fresh"
-        guard (1...16).contains(concurrency) else { throw Problem("Child concurrency must be 1..16") }
         if let thinking, !thinkingLevels.contains(thinking) { throw Problem("Invalid child thinking default") }
         guard ["fresh", "fork"].contains(context) else { throw Problem("Invalid child context default") }
-        return Defaults(concurrency: concurrency, thinking: thinking, context: context,
+        return Defaults(thinking: thinking, context: context,
                         model: env["SHEPHERD_CHILD_MODEL"].flatMap { $0.isEmpty ? nil : $0 })
     }
 
@@ -284,7 +281,6 @@ enum ChildProfiles {
     private static func scan(_ root: URL, source: String) throws -> (agents: [Profile], diagnostics: [[String: Any]]) {
         var agents: [Profile] = [], diagnostics: [[String: Any]] = [], folders = 0
         guard let canonical = realpath(root.path, nil) else { throw Problem("The subagent folder is missing") }
-        let rootPath = String(cString: canonical)
         free(canonical)
         func scan(_ directory: URL, depth: Int) throws {
             var info = stat()
@@ -318,7 +314,6 @@ enum ChildProfiles {
                 }
             }
         }
-        _ = rootPath
         try scan(root, depth: 0)
         var counts: [String: Int] = [:]
         for agent in agents { counts[agent.name, default: 0] += 1 }

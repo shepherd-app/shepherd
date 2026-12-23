@@ -1,7 +1,7 @@
 import AppKit
 import ShepherdCore
 import ShepherdProtocol
-import ShepherdSessions
+@testable import ShepherdSessions
 import ShepherdTestSupport
 import ShepherdUI
 import SwiftUI
@@ -165,6 +165,25 @@ struct SidebarActivityFlowTests {
         #expect(vm.sidebarLists.done.isEmpty)
     }
 
+    /// A mark made while the host was away never reached it: its next connection sends it.
+    @Test func aHostThatComesBackIsToldWhatWasSeenWhileItWasAway() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let space = Fixture.space("workspace", path: app.dir.path)
+        var finished = Fixture.agent("finished", in: space, status: .done)
+        finished.agent.completedAt = 1_700
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [finished]))
+        let host = try #require(vm.localHost)
+        // What marking it seen records here when the send fails.
+        vm.sidebarSeenCompletions[.local(finished.agent.id)] = 1_700
+
+        vm.remoteHosts.onHostConnected?(host.id)
+
+        try await eventuallyOnMain("the host to keep it seen") {
+            app.server.state.agents.first { $0.id == finished.agent.id }?.completionSeen == true
+        }
+    }
+
     @Test func publishedChildrenKeepADoneParentWorkingUntilTheLastChildSettlesWithoutChangingItsTurnStatus() async throws {
         let app = try AppHarness()
         defer { app.stop() }
@@ -245,6 +264,8 @@ struct SidebarActivityFlowTests {
         let parent = Fixture.agent("remote parent", in: space, status: .done)
         _ = try await remote.host.start(with: Fixture.state(spaces: [space], agents: [parent]))
         let vm = try await app.start()
+        // An older host, which is asked for its rows: one that pushes them is never polled.
+        remote.host.server.advertisedCapabilities.removeAll { $0 == RemoteProtocol.agentChildrenCapability }
         let connection = try await remote.connect(app.remoteHosts)
         let id = SidebarRowID.remote(.init(hostID: connection.id, agentID: parent.agent.id))
         let child = ChildRun(runID: "child", label: "worker", state: "running")
@@ -321,7 +342,7 @@ struct SidebarActivityFlowTests {
                 remote.host.publishChildren(parent.agent.id, [ChildRun(runID: "child", label: "worker", state: "complete")])
             }
             try await eventuallyOnMain("the fresh child's actual completion") { vm.sidebarLists.done.map(\.id) == [id] }
-            #expect(connection.children[parent.agent.id] == (childState == "removed" ? [] :
+            #expect(connection.children[parent.agent.id] == (childState == "removed" ? nil :
                 [ChildRun(runID: "child", label: "worker", state: "complete")]))
             #expect(connection.state.agents.first?.status == .done && hostVM.state.agents.first?.status == .done)
             #expect(vm.sidebarLists.done.first?.completion == before.generation + 1, "only the real child completion advances the generation")
@@ -341,7 +362,7 @@ struct SidebarActivityFlowTests {
         let vm = try await app.start()
         let id = AgentID()
         for index in 0..<20 { vm.recordSidebarActivity(id, at: Date(timeIntervalSince1970: Double(index * 2))) }
-        #expect(vm.sidebarActivitySamples[id] == Array(repeating: 0.5, count: 10))
+        #expect(vm.agentLives[id]?.samples == Array(repeating: 0.5, count: 10))
     }
 
     /// Event times in sixteenths of a second, which a Date holds exactly: 62.5 ms apart is 16 a second, and a quarter
@@ -465,10 +486,11 @@ struct SidebarActivityFlowTests {
         let app = try AppHarness()
         defer { app.stop() }
         let space = Fixture.space("workspace", path: app.dir.path)
-        let fixtures = [Fixture.agent("pinned", in: space), Fixture.agent("asking", in: space, order: 1, status: .blocked),
+        var fixtures = [Fixture.agent("pinned", in: space), Fixture.agent("asking", in: space, order: 1, status: .blocked),
                         Fixture.agent("working", in: space, order: 2),
                         Fixture.agent("finished", in: space, order: 3, status: .done), Fixture.agent("idle", in: space, order: 4),
-                        Fixture.agent("nightly", in: space, order: 5)]
+                        Fixture.agent("nightly", in: space, order: 5), Fixture.agent("lead", in: space, order: 6)]
+        fixtures[6].agent.orchestrator = OrchestratorLead()
         var state = Fixture.state(spaces: [space], agents: fixtures)
         state.automations = [Automation(name: "nightly", prompt: "p", cwd: app.dir.path, agentID: fixtures[5].agent.id)]
         state.designs = [Design(name: "Dashboard", createdAt: 1, lastActiveAt: 2, boardCount: 4)]

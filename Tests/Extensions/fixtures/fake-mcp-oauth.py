@@ -10,8 +10,6 @@ Prints its port on the first line of stdout, then serves until stdin closes:
   GET  /.well-known/oauth-authorization-server/auth RFC 8414
   POST /auth/register                           RFC 7591
   GET  /auth/authorize                          302 to the redirect with code and state
-                                                (FAKE_OAUTH_DENY=1: error=access_denied)
-  FAKE_OAUTH_SEED="<access> <refresh> <scope>"  a sign-in already done: both tokens valid
   POST /auth/token                              authorization_code with PKCE S256, and
                                                 refresh_token (rotating; a used one is
                                                 invalid_grant)
@@ -20,21 +18,14 @@ Prints its port on the first line of stdout, then serves until stdin closes:
   POST /test/revoke                             every access and refresh token stops working
   POST /test/grant  "<access> <refresh> <scope>"   a sign-in made elsewhere: both tokens valid
   FAKE_OAUTH_AUTH_BASE="http://host:%d"         where the metadata says the authorization server is (issuer and
-                                                endpoints; %d is the port), for a test whose pi reaches that host
-                                                through this server as its HTTP proxy; the MCP server stays here
-  CONNECT host:port                             as that proxy: a tunnel to this server, whatever the host
+                                                endpoints; %d is the port); the MCP server stays here
 No network beyond the loopback, stdlib only.
 """
-import base64, hashlib, json, os, select, socket, socketserver, sys, threading, urllib.parse
+import base64, hashlib, json, os, socketserver, sys, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STATE = {"clients": {}, "codes": {}, "access": {}, "refresh": {}, "log": [], "n": 0}
 LOCK = threading.Lock()
-DENY = os.environ.get("FAKE_OAUTH_DENY") == "1"
-if os.environ.get("FAKE_OAUTH_SEED"):
-    _access, _refresh, _scope = os.environ["FAKE_OAUTH_SEED"].split(" ", 2)
-    STATE["access"][_access] = _scope
-    STATE["refresh"][_refresh] = _scope
 
 
 def b64url(data):
@@ -93,43 +84,17 @@ class Handler(BaseHTTPRequestHandler):
             if q.get("code_challenge_method") != "S256" or not q.get("code_challenge") or not q.get("resource"):
                 return self.send(400, {"error": "invalid_request"})
             target = q["redirect_uri"] + "?"
-            if DENY:
-                target += urllib.parse.urlencode({"error": "access_denied", "error_description": "you chose Cancel",
-                                                  "state": q.get("state", "")})
-            else:
-                with LOCK:
-                    STATE["n"] += 1
-                    code = "code-%d" % STATE["n"]
-                    STATE["codes"][code] = {"challenge": q["code_challenge"], "redirect_uri": q["redirect_uri"],
-                                            "resource": q["resource"], "scope": q.get("scope", ""), "client_id": q["client_id"]}
-                target += urllib.parse.urlencode({"code": code, "state": q.get("state", "")})
+            with LOCK:
+                STATE["n"] += 1
+                code = "code-%d" % STATE["n"]
+                STATE["codes"][code] = {"challenge": q["code_challenge"], "redirect_uri": q["redirect_uri"],
+                                        "resource": q["resource"], "scope": q.get("scope", ""), "client_id": q["client_id"]}
+            target += urllib.parse.urlencode({"code": code, "state": q.get("state", "")})
             return self.send(302, headers={"Location": target})
         if url.path == "/log":
             with LOCK:
                 return self.send(200, STATE["log"])
         self.send(404, {"error": "not_found"})
-
-    def do_CONNECT(self):
-        self.record()
-        upstream = socket.create_connection(self.server.server_address[:2])
-        self.send_response(200, "Connection Established")
-        self.end_headers()
-        ends = [self.connection, upstream]
-        try:
-            while True:
-                ready, _, _ = select.select(ends, [], [], 30)
-                if not ready:
-                    break
-                for end in ready:
-                    data = end.recv(65536)
-                    if not data:
-                        return
-                    (upstream if end is self.connection else self.connection).sendall(data)
-        except OSError:
-            pass
-        finally:
-            upstream.close()
-            self.close_connection = True
 
     def do_POST(self):
         raw = self.body()

@@ -53,6 +53,10 @@ struct KestrelInteractionTests {
         _ = try await thread.send("ok make it pass", from: on)
         let met = try await thread.settled("the goal met") { $0.goal?.state == .met }
         #expect(met.goal?.text == "ok make it pass")
+        try await eventually("the ready goal's worked title") {
+            let agent = kestrel.host.server.state.agents.first { $0.id == thread.agent.id }
+            return agent?.nameIsFinal == true && agent?.name == "Worked fixture title"
+        }
         #expect(met.goal?.summary == "all done")
         #expect((met.goal?.tokensUsed ?? 0) > 0, "the run's tokens count toward the goal")
         // The continuation is the model's, never a row the person reads.
@@ -65,6 +69,70 @@ struct KestrelInteractionTests {
         let again = try await restarted.respawn(thread.agent)
         let back = try await again.snapshot("the goal back") { $0.goal != nil }
         #expect(back.goal?.id == met.goal?.id && back.goal?.state == .met && back.goal?.summary == "all done")
+    }
+
+    /// A stopping engine pauses an active goal for good, so a replaced key waits while one rests, and restarts the thread
+    /// once it is paused, which settles no run.
+    @Test func aReplacedKeyLeavesARestingGoalsThreadUntilTheGoalStops() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        server.setGoalsEnabled(true)
+        var launch = AgentLaunchSettings()
+        launch.goals = true
+        let thread = try await kestrel.startThread(launch: launch)
+        let agentID = thread.agent.id, tabID = thread.agent.tabID, paneID = try #require(thread.agent.paneID)
+        func engine() -> SessionID? { server.state.tabs.first { $0.id == tabID }?.layout.leaf(withID: paneID)?.sessionID }
+        let ready = try await thread.snapshot("goal commands") { $0.commands?.contains { $0.name == "goal" } == true }
+        _ = try await thread.send("/goal", from: ready)
+        let on = try await thread.snapshot("Goal on") { $0.goal?.state == .ready }
+        _ = try await thread.send(#"call goal_rest {"minutes":30,"waitingFor":"CI"}"#, from: on)
+        let resting = try await thread.settled("the resting goal") { $0.goal?.restingUntil != nil }
+
+        let first = engine()
+        await server.kestrelKeyChanged(provider: "fixture")
+        let waiting = try await server.enqueue { server.harnessSwitches[agentID] == nil && server.staleKeyEngines[agentID] != nil }
+        #expect(waiting && engine() == first)
+        let kept = try await thread.settled("the goal still resting") { $0.goal != nil }
+        #expect(kept.goal?.state == .working && kept.goal?.restingUntil == resting.goal?.restingUntil)
+
+        _ = try await thread.send("/goal pause", from: kept)
+        try await eventually("the engine to start again", timeout: .seconds(60)) { engine() != first }
+        try await eventually("the restart to finish", timeout: .seconds(60)) {
+            try await server.enqueue { server.harnessSwitches[agentID] == nil }
+        }
+    }
+
+    /// Exercise the peer socket as agent_spawn does, not just a call to the namer.
+    /// The fixture only returns this title for an exact objective in the task field.
+    @MainActor @Test func aSpawnedGoalIsTitledFromItsObjective() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        server.setGoalsEnabled(true)
+        server.serveThreads(ThreadHosting(defaults: {
+            ThreadHosting.Defaults(model: "kestrel:fixture/fixture", thinking: .off, serviceTier: .standard,
+                                   worktreeBaseMode: .head, worktreeFetchBeforeCreate: false, threadsStartThreads: true)
+        }, launch: {
+            var launch = AgentLaunchSettings()
+            launch.goals = true
+            return launch
+        }, shell: { fatalError("A goal needs no terminal") }))
+        let lead = try await kestrel.startThread()
+        let caller = try ExtensionClient(path: kestrel.host.socketPath)
+        try caller.send(.helloAgent(agentID: lead.agent.id))
+        try caller.send(.spawnAgent(id: 1, agentID: lead.agent.id, cwd: kestrel.project.path,
+                                    prompt: "/goal Verify sidebar totals", model: nil, thinking: nil))
+        guard case .agents(1, let peers, _) = try await caller.reply(), let child = peers.first else {
+            Issue.record("agent_spawn failed"); return
+        }
+        #expect(!child.name.hasPrefix("/goal"))
+        let thread = try kestrel.thread(child.id)
+        _ = try await thread.settled("the spawned goal") { @Sendable snapshot in snapshot.goal?.state == .met }
+        try await eventuallyOnMain("the final objective title") {
+            let agent = server.state.agents.first { $0.id == child.id }
+            return agent?.nameIsFinal == true && agent?.name == "Verify sidebar totals on CI"
+        }
     }
 
     /// Settings ▸ Hooks on a Kestrel thread: a PreToolUse hook denies Kestrel's own shell, a PostToolUse hook sends feedback
@@ -99,6 +167,192 @@ struct KestrelInteractionTests {
             $0.messages.last { $0.role == "assistant" }?.blocks.last?.text.contains("PostToolUse hook echo: checked by a hook") == true
         }
         #expect(settled.messages.contains { $0.hook?.kind == "sentBack" && $0.hook?.event == "PostToolUse" })
+    }
+
+    /// A hook's ask goes with its call: a Codemode script that runs out of time ends the write it asked about, so the card
+    /// goes and the message queued behind it is sent.
+    @Test func aHooksAskGoesWhenItsCallEnds() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let ask = #"echo '{"hookSpecificOutput":{"permissionDecision":"ask"}}'"#
+        let hooks: [String: Any] = ["hooks": ["PreToolUse": [["matcher": "Edit|Write", "hooks": [["type": "command", "command": ask]]]]]]
+        let folder = kestrel.project.appendingPathComponent(".shepherd", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: hooks).write(to: folder.appendingPathComponent("hooks.json"))
+        let thread = try await kestrel.startThread()
+
+        _ = try await thread.send(#"call codemode {"script":"return await tools.write({path: 'a.txt', content: 'x'})","timeout_ms":5000}"#,
+                                  from: try await thread.ready())
+        let asking = try await thread.snapshot("the hook's ask") { !$0.dialogs.isEmpty }
+        _ = try await thread.send("hello", from: asking)
+        let settled = try await thread.settled("the card gone and the queued message answered") {
+            $0.dialogs.isEmpty && $0.messages.last?.blocks.last?.text == "ok"
+        }
+        #expect(settled.messages.contains { $0.hook?.kind == "asked" && $0.hook?.event == "PreToolUse" })
+        #expect(!FileManager.default.fileExists(atPath: kestrel.project.appendingPathComponent("a.txt").path))
+    }
+
+    /// "When a subagent starts" and "When a subagent finishes" run for a Kestrel thread's helpers, matched on the profile.
+    @Test func hooksRunWhenAHelperStartsAndFinishes() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let started = [["matcher": "scout", "hooks": [["type": "command", "command": "cat >> started"]]]]
+        let finished = [["hooks": [["type": "command", "command": "cat >> finished; echo 'check its work' >&2; exit 2"]]]]
+        let hooks: [String: Any] = ["hooks": ["SubagentStart": started, "SubagentStop": finished]]
+        let folder = kestrel.project.appendingPathComponent(".shepherd", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: hooks).write(to: folder.appendingPathComponent("hooks.json"))
+        var launch = AgentLaunchSettings()
+        launch.nativeSubagents = true
+        let thread = try await kestrel.startThread(launch: launch)
+
+        _ = try await thread.send(#"call shepherd_child_start {"agent":"scout","delivery":"report","model":"kestrel:fixture/fixture","task":"slow work"}"#,
+                                  from: try await thread.ready())
+        let settled = try await thread.settled("the finished helper's hook") {
+            $0.messages.contains { $0.hook?.kind == "sentBack" && $0.hook?.event == "SubagentStop" }
+        }
+        let run = try #require(settled.subagents?.first)
+        for name in ["started", "finished"] {
+            let heard = try String(contentsOf: kestrel.project.appendingPathComponent(name), encoding: .utf8)
+            #expect(heard.contains(run.runID) && heard.contains("scout"), "\(name): \(heard)")
+        }
+    }
+
+    /// What a slow "When a thread starts" hook adds is in the first request, and the message is answered once.
+    @Test func theFirstMessageWaitsForTheThreadsStartHook() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let hooks: [String: Any] = ["hooks": ["SessionStart": [["matcher": "startup", "hooks": [["type": "command",
+            "command": "sleep 3; echo 'the fixture context'"]]]]]]
+        let folder = kestrel.project.appendingPathComponent(".shepherd", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: hooks).write(to: folder.appendingPathComponent("hooks.json"))
+        let thread = try await kestrel.startThread()
+
+        _ = try await thread.send("recall it", from: try await thread.ready())
+        let settled = try await thread.settled("the start hook and the reply") {
+            $0.messages.contains { $0.hook?.event == "SessionStart" } && $0.messages.last { $0.role == "assistant" } != nil
+        }
+        let replies = settled.messages.filter { $0.role == "assistant" }
+        #expect(replies.count == 1)
+        #expect(replies.first?.blocks.last?.text.contains("the fixture context") == true, "\(replies.first?.blocks.last?.text ?? "")")
+    }
+
+    /// Stop while the first message is held for the start hook: the message doesn't run, it waits in the paused queue, and
+    /// what the hook adds is still there when it is sent.
+    @Test func stopWhileTheStartHookRunsKeepsTheMessageAndTheContext() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let hooks: [String: Any] = ["hooks": ["SessionStart": [["matcher": "startup", "hooks": [["type": "command",
+            "command": "while [ ! -f go ]; do sleep 0.1; done; echo 'the fixture context'"]]]]]]
+        let folder = kestrel.project.appendingPathComponent(".shepherd", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: hooks).write(to: folder.appendingPathComponent("hooks.json"))
+        let thread = try await kestrel.startThread()
+        let ready = try await thread.ready()
+
+        async let sent = thread.send("recall it", from: ready)
+        try await eventually("the message held for the start hook") {
+            await kestrel.host.server.enqueueValue {
+                kestrel.host.server.rpcThread(forAgent: thread.agent.id)?.kestrelFeatures?.held.isEmpty == false
+            }
+        }
+        let stop = try await thread.request(.abort(expectedSessionID: ready.piSessionID, generation: ready.generation, operationID: UUID()))
+        #expect(stop.failureCode == nil)
+        let accepted = try await sent
+        #expect(accepted.failureCode == nil)
+        let stopped = try await thread.settled("the message back in the queue") { $0.queue?.items.map(\.text) == ["recall it"] }
+        #expect(stopped.queue?.paused == true)
+        #expect(!stopped.messages.contains { $0.role == "assistant" })
+
+        try Data().write(to: kestrel.project.appendingPathComponent("go"))
+        let heard = try await thread.settled("the start hook's row") { $0.messages.contains { $0.hook?.event == "SessionStart" } }
+        let queued = try #require(heard.queue?.items.first?.id)
+        _ = try await thread.request(.queue(expectedSessionID: heard.piSessionID, generation: heard.generation, operationID: UUID(),
+                                            action: .sendNow(ids: [queued])))
+        let settled = try await thread.settled("the reply") {
+            $0.messages.last { $0.role == "assistant" }?.blocks.last?.text.contains("the fixture context") == true
+        }
+        #expect(settled.messages.filter { $0.role == "assistant" }.count == 1)
+    }
+
+    /// A start hook that runs until the test removes its files, so the first message stays held.
+    private static func holdFirstMessage(in kestrel: KestrelHost) throws {
+        let hooks: [String: Any] = ["hooks": ["SessionStart": [["matcher": "startup", "hooks": [["type": "command",
+            "command": "while [ -f .shepherd/hooks.json ]; do sleep 0.1; done"]]]]]]
+        let folder = kestrel.project.appendingPathComponent(".shepherd", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: hooks).write(to: folder.appendingPathComponent("hooks.json"))
+    }
+
+    private static func messageHeld(_ thread: KestrelThread, on kestrel: KestrelHost) async throws {
+        let server = kestrel.host.server, agentID = thread.agent.id
+        try await eventually("the message held for the start hook", timeout: .seconds(30)) {
+            await server.enqueueValue { server.rpcThread(forAgent: agentID)?.kestrelFeatures?.held.isEmpty == false }
+        }
+    }
+
+    /// Two messages sent while the engine starts, and Stop while the first is held for a hook: neither runs, and both wait
+    /// in the paused queue in the order sent.
+    @Test func stopWhileTheFirstOfTwoOpeningMessagesIsHeldQueuesBothInOrder() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        try Self.holdFirstMessage(in: kestrel)
+        // The engine starts once `serve` exists, so both messages are sent before the thread serves.
+        let serve = kestrel.host.dir.appendingPathComponent("serve"), script = kestrel.host.dir.appendingPathComponent("held-engine")
+        try """
+            #!/bin/sh
+            case "$*" in *--list-models*) ;; *) while [ ! -f '\(serve.path)' ]; do sleep 0.1; done ;; esac
+            exec '\(kestrel.engine.command[0])' "$@"
+
+            """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var engine = kestrel.engine
+        engine.command = [script.path]
+        kestrel.host.server.harnesses[.kestrel] = KestrelHarness(engine)
+        let thread = try await kestrel.startThread()
+        for text in ["first", "second"] {
+            let operation = UUID()
+            let held = try await thread.request(.send(expectedSessionID: "", generation: "preview", operationID: operation, text: text, delivery: .followUp))
+            #expect(held == .accepted(operationID: operation))
+        }
+
+        try Data().write(to: serve)
+        let ready = try await thread.ready()
+        try await Self.messageHeld(thread, on: kestrel)
+        let stop = try await thread.request(.abort(expectedSessionID: ready.piSessionID, generation: ready.generation, operationID: UUID()))
+        #expect(stop.failureCode == nil)
+        let stopped = try await thread.settled("both messages in the queue") { $0.queue?.items.count == 2 }
+        #expect(stopped.queue?.items.map(\.text) == ["first", "second"])
+        #expect(stopped.queue?.paused == true)
+        #expect(!stopped.messages.contains { $0.role == "assistant" })
+    }
+
+    /// A message Stop takes back from a hook is the one that was sent: with its page elements, and never joined with the next.
+    @Test func aMessageStopTakesBackKeepsItsPageElementsAndStillGoesAlone() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        try Self.holdFirstMessage(in: kestrel)
+        let thread = try await kestrel.startThread()
+        let ready = try await thread.ready()
+        let element = BrowserElement(page: "http://localhost:5173/checkout", selector: "button.pay", label: "Pay", width: 240, height: 44,
+                                     html: "<button>Pay</button>")
+
+        async let sent = thread.request(.send(expectedSessionID: ready.piSessionID, generation: ready.generation, operationID: UUID(),
+                                              text: "wider", delivery: .followUp, browserElements: [element]))
+        try await Self.messageHeld(thread, on: kestrel)
+        let queued = try await thread.send("then the tests", from: ready)
+        #expect(queued.failureCode == nil)
+        let stop = try await thread.request(.abort(expectedSessionID: ready.piSessionID, generation: ready.generation, operationID: UUID()))
+        #expect(stop.failureCode == nil)
+        let accepted = try await sent
+        #expect(accepted.failureCode == nil)
+
+        let stopped = try await thread.settled("both messages in the queue") { $0.queue?.items.count == 2 }
+        #expect(stopped.queue?.items.map(\.text) == ["wider", "then the tests"])
+        #expect(stopped.queue?.items.first?.elements == [element.withoutHTML])
+        let together = try await thread.pi.thread { NativeQueueRules.batchCount($0.items, mode: .all) }
+        #expect(together == 1)
     }
 
     /// /btw on a Kestrel thread: a side chat on Kestrel and the same model, carrying the thread's conversation so far, that

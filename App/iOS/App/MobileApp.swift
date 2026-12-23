@@ -11,7 +11,6 @@ import ShepherdUI
 final class MobileApp {
     let hosts: MobileHosts
     let projects: MobileProjects
-    let orchestrators: MobileOrchestrators
     /// The navigator of a root made without its own (the fixture harness's single window).
     let navigator: MobileNavigator
     let threads: ThreadStores
@@ -19,6 +18,7 @@ final class MobileApp {
     let windows = MobileWindows()
     let push: PushManager
     let pushRouter = PushRouter()
+    let deliveredPushes = DeliveredPushes()
     /// The Live Activities, widgets and their buttons.
     let glance: GlanceBridge
     /// When the app first shows something usable, and each reconnect (signposts; diagnostics).
@@ -34,7 +34,6 @@ final class MobileApp {
         self.push = push ?? PushManager()
         let projects = MobileProjects(hosts: hosts)
         self.projects = projects
-        orchestrators = MobileOrchestrators(hosts: hosts, projects: projects)
         navigator = MobileNavigator()
         threads = ThreadStores()
         threads.hostName = { [weak hosts] ref in hosts?.host(ref.host)?.record.name }
@@ -48,9 +47,13 @@ final class MobileApp {
             guard let hosts, let push else { return }
             Task { for host in hosts.hosts { await push.renew(host: host) } }
         }
-        hosts.onHostConnected = { [weak push = self.push] host in
+        hosts.onHostConnected = { [weak push = self.push, delivered = self.deliveredPushes] host in
             MobileBrowsers.shared.connected(host)
             Task { await push?.renewOnReconnect(host: host) }
+            Task { await delivered.heard(host: host.id, agents: host.state.agents, newConnection: true) }
+        }
+        hosts.onHostStateChanged = { [delivered = self.deliveredPushes] host in
+            Task { await delivered.heard(host: host.id, agents: host.state.agents, newConnection: false) }
         }
         hosts.onHostDisconnected = { MobileBrowsers.shared.disconnected($0) }
         HomeFeed.of(hosts).projectNative = { [projects] ref, request in
@@ -106,7 +109,6 @@ final class MobileApp {
         windows.forget(host: host)
         threads.forget(host: host)
         projects.forget(host)
-        orchestrators.forget(host)
         SettingsStore.forget(host: host, in: hosts)
         AutomationsStore.forget(host: host, in: hosts)
         MobileTerminals.shared.forget(host: host)
@@ -132,7 +134,6 @@ extension View {
             .environment(navigator)
             .environment(app.threads)
             .environment(app.projects)
-            .environment(app.orchestrators)
             .environment(app.appearance)
             .environment(app.windows)
             .environment(app.push)

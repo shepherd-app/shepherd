@@ -46,6 +46,18 @@ struct ChangesTurnTests {
         return turn
     }
 
+    @Test func aTurnThatJustFinishedSurvivesANormalStop() async throws {
+        let t = try await Self.agentTurn()
+        let agent = t.agent
+        let dir = t.host.dir
+        t.host.stop(keepFiles: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let restarted = try ScratchServer(dir: dir)
+        defer { restarted.stop() }
+        let turn = try #require(restarted.server.changes.turns(agentID: agent).last)
+        #expect(turn.state == .ready && turn.canUndo)
+    }
+
     @Test func lastTurnIsWhatTheAgentChanged() async throws {
         let t = try await Self.agentTurn()
         defer { t.host.stop() }
@@ -357,11 +369,11 @@ struct ChangesTurnTests {
 
         _ = try await h.service.undoTurn(agentID: h.agent, turnID: turn.id)
         h.service.turnStore.flush()
-        #expect(writes.current == 2 * paths.count + 1, "one before/after each file, then one final checkpoint")
+        #expect(writes.current == paths.count + 1, "one checkpoint before each file, then one final one")
         for path in paths { #expect(repo.read(path) == "original \(path)\n") }
         _ = try await h.service.redoTurn(agentID: h.agent, turnID: turn.id)
         h.service.turnStore.flush()
-        #expect(writes.current == 2 * (2 * paths.count + 1))
+        #expect(writes.current == 2 * (paths.count + 1))
         try repo.expectUnchanged(since: before)
         let persisted = try JSONDecoder().decode([String: [TurnRecord]].self,
             from: Data(contentsOf: h.service.directory.appendingPathComponent("turns.json")))
@@ -381,6 +393,7 @@ struct ChangesTurnTests {
         let writes = Locked<[[String: [TurnRecord]]]>([])
         let (started, signal) = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
+        store.later = { queue, _, work in queue.async(execute: work) }
         store.beforeWrite = { snapshot in
             let first = writes.withValue { $0.append(snapshot); return $0.count == 1 }
             if first { signal.yield(()); release.wait() }
@@ -397,11 +410,12 @@ struct ChangesTurnTests {
         // This is a memory read while the older filesystem write is held, not a timing budget.
         try await eventually("checkpoint mutation visible before waiting for the pending save") { store.latest(second) == secondRecord }
         #expect(!completed.current && writes.current.count == 1)
+        store.later = { _, _, _ in }
         store.update(first) { $0[0].turn.prompt = "later asynchronous capture" }
         release.signal()
         try await checkpoint.value
         store.flush()
-        #expect(writes.current.count == 3, "the older save, the checkpoint, and the later ordinary save all remain")
+        #expect(writes.current.count == 2, "the older save and the checkpoint, which carries the later capture")
         #expect(writes.current.first == [first.rawValue: [firstRecord]])
         let persisted = try JSONDecoder().decode([String: [TurnRecord]].self, from: Data(contentsOf: url))
         #expect(persisted[first.rawValue] == store.all(first) && persisted[second.rawValue] == [secondRecord])
@@ -441,10 +455,11 @@ struct ChangesTurnTests {
         #expect(failures.current == 2, "the pre-write checkpoint and attempted failure journal both report the write failure")
         #expect(repo.read("a.txt") == "original a\n" && repo.read("b.txt") == "changed b\n")
         h.service.turnStore.flush()
+        // a.txt is restored, but the checkpoint that would say so is the one that failed.
         let persisted = try JSONDecoder().decode([String: [TurnRecord]].self,
             from: Data(contentsOf: h.service.directory.appendingPathComponent("turns.json")))
-        #expect(persisted[agent.rawValue]?.last?.recovery?.completed == ["a.txt"])
-        #expect(persisted[agent.rawValue]?.last?.recovery?.inFlight == nil)
+        #expect(persisted[agent.rawValue]?.last?.recovery?.completed == [])
+        #expect(persisted[agent.rawValue]?.last?.recovery?.inFlight == "a.txt")
 
         failing.withValue { $0 = false }
         let restarted = ChangesService(directory: h.service.directory, trash: h.service.trash)
@@ -519,14 +534,15 @@ struct ChangesTurnTests {
         let error = await #expect(throws: ChangesError.self) { _ = try await service.undoTurn(agentID: agent, turnID: turn.id) }
         #expect(error?.message.contains("Undo partially applied") == true)
         #expect(!publications.current.contains([]) && service.turns(agentID: agent).last?.id == turn.id)
-        #expect(repo.read("a.txt") == "original a\n" && repo.read("b.txt") == nil && repo.read("c.txt") == "new c\n")
+        // New files go to the Trash before any edited file is restored.
+        #expect(repo.read("a.txt") == "changed a\n" && repo.read("b.txt") == nil && repo.read("c.txt") == "new c\n")
         if !repairDuringUndo {
             #expect(try Data(contentsOf: url) == Data("{".utf8))
             try saved.write(to: url, options: .atomic)
         }
         backup.withValue { $0 = nil }
         let retried = try await service.undoTurn(agentID: agent, turnID: turn.id)
-        #expect(retried.state == .undone && repo.read("c.txt") == nil)
+        #expect(retried.state == .undone && repo.read("a.txt") == "original a\n" && repo.read("c.txt") == nil)
     }
 
     @Test func anUnreadableChangedFileCannotBeMistakenForTheTurnSnapshot() async throws {
@@ -579,16 +595,18 @@ struct ChangesTurnTests {
         let failure = await #expect(throws: ChangesError.self) { _ = try await service.undoTurn(agentID: agent, turnID: turn.id) }
 
         #expect(failure?.message.contains("partially applied") == true)
-        #expect(repo.read("a.txt") == "original\n" && repo.read("z1.txt") == nil && repo.read("z2.txt") == "new two\n")
+        // New files go to the Trash before any edited file is restored.
+        #expect(repo.read("a.txt") == "turn edit\n" && repo.read("z1.txt") == nil && repo.read("z2.txt") == "new two\n")
         service.turnStore.flush()
         let restarted = ChangesService(directory: directory, trash: move)
         #expect(restarted.turns(agentID: agent).last?.reason?.contains("partially applied") == true)
         fail.withValue { $0 = false }
         if changeAfterFailure {
             try repo.write("a.txt", "later user edit\n")
+            try repo.write("z1.txt", "later user file\n")
             let before = try repo.state()
             let error = await #expect(throws: ChangesError.self) { _ = try await restarted.undoTurn(agentID: agent, turnID: turn.id) }
-            #expect(error?.code == ChangesError.changedSince && error?.files == ["a.txt"])
+            #expect(error?.code == ChangesError.changedSince && error?.files == ["a.txt", "z1.txt"])
             try repo.expectUnchanged(since: before)
         } else {
             let result = try await restarted.undoTurn(agentID: agent, turnID: turn.id)
@@ -905,6 +923,16 @@ struct ChangesTurnTests {
             await ChangesTurnTests.drain(service, agent)
             return try #require(service.turns(agentID: agent).last)
         }
+    }
+
+    @Test func aTurnWhoseWindowTheLogLostClaimsNoFiles() async throws {
+        let p = try Pair(files: ["a.txt": "a\n"])
+        p.service.turnStarted(agentID: p.agent)
+        await Self.drain(p.service, p.agent)
+        try p.edit(p.agent, "a.txt", id: "mine", text: "a edited\n")
+        p.service.writers.withValue { $0 = WriterLog() }
+        let turn = try await p.settle()
+        #expect(turn.state == .ready && turn.fileCount == 0 && !turn.canUndo)
     }
 
     /// A writer whose event reaches the engine after the card showed re-cuts the card, and an

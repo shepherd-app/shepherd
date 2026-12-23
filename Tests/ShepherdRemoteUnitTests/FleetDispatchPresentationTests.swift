@@ -21,8 +21,8 @@ struct FleetDispatchPresentationTests {
                             createdAt: at)
     }
 
-    static func cards(_ records: [FleetDispatchRecord], cap: Int = 3) -> [FleetDispatchCard] {
-        FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot(), cap: cap, locale: P.en, calendar: P.utc))
+    static func cards(_ records: [FleetDispatchRecord]) -> [FleetDispatchCard] {
+        FleetDispatchPresentation.cards(records, in: FleetCardContext(snapshot: P.snapshot(), locale: P.en, calendar: P.utc))
     }
 
     // MARK: Cards
@@ -145,6 +145,7 @@ struct FleetDispatchPresentationTests {
         (FleetDispatchCode.repoMissing, "The mini doesn't have payments-api and couldn't clone it. Run this here, or try again once it can."),
         (FleetDispatchCode.noSuchHost, "No Mac named that is in the fleet."),
         (FleetDispatchCode.peerGone, "The mini stopped answering and doesn't know this thread. Run it again, or run it here."),
+        (FleetDispatchCode.restarted, "The mini restarted before the thread started."),
         ("a_newer_code", "It wasn't sent."),
     ])
     func aFailureReadsFromItsCodeAndOffersRunHereOrTryAgain(code: String, words: String) throws {

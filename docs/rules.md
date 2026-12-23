@@ -79,7 +79,8 @@ callbacks, extension handlers and remote connections exclude each other without 
 - Nothing slow runs on the queue. Records of 256 KiB or more decode on a concurrent queue, in order.
 - Attach is atomic: snapshot, registration and output watermark happen in one queue turn.
 - Callbacks hop to the main queue in FIFO order; never call them from the server queue.
-  `onThreadRevision` is paced (once per display frame) and carries no state.
+  `onThreadRevision` is paced (once per display frame) and carries no state. The Mac app hears
+  `nativeThreadChanged` over `host.sock` instead, held 33 ms (250 ms to a paired device).
 - As its host's client, the app never blocks the main thread on `host.sock`: every request is async,
   as to a paired Mac.
 
@@ -163,6 +164,33 @@ validates requests, and the tool descriptions require an explicit user request b
 on another thread. Agent deletion claims the server token first, needs no confirmation, and keeps
 worktree checkouts and branches. Shepherd does not nest agents: subagents are display state, never
 persisted, with no sidebar rows; a subagent's question goes to its parent, never to the user.
+
+## Codex is Shepherd's own copy of codex
+
+- Shepherd installs, updates, rolls back and removes `codex` under `<support>/harnesses/codex`, from OpenAI's
+  `@openai/codex` package on npm's registry and only on a click. Never look for or run a copy the person
+  installed, and never run npm, node or the package's scripts. GitHub's releases redirect to another host,
+  so they are not used.
+- Keep the package's folders as they are: codex finds its helpers from its own place.
+- Always set `check_for_update_on_startup=false` (`CodexConfiguration.arguments`): only Shepherd updates its copy.
+- Run it only after OpenAI's signature (team `2DC432GLL2`) and the minimum version pass.
+
+## Antigravity is Shepherd's own copy of agy
+
+- Shepherd installs, updates, rolls back and removes `agy` under `<support>/harnesses/antigravity`, from
+  Google's release bucket and only on a click. Never look for or run a copy the person installed.
+- `agy` owns its sign-in. Never read its token or Keychain item, never send ACP `authenticate` (it
+  opens a browser), and never write under `~/.gemini`, `~/.antigravity` or a repository's `.agents`.
+  Sign-in is agy's own `agy login`, run only when the person presses Sign in: on the host's Mac agy opens the browser,
+  elsewhere `--no-browser` gives a page and takes its code. Pass on only an `accounts.google.com` address.
+- Always set `AGY_CLI_DISABLE_AUTO_UPDATE=true`, or agy replaces the managed copy by itself.
+- Run it only after Google's signature (team `EQHXZ8M8AV`) and the minimum version pass. Never log its
+  stderr or show its error text: either can hold secrets.
+- Ordinary threads get agy's full-access flag on each launch, start and resume. Restricted threads
+  (`MuseHarness.fullAccess` is false) never do. Never answer a permission request with an
+  always-allow option, which agy could save.
+- Never offer Antigravity to another harness as a model provider, nor for titles, commit text, suggested prompts or image
+  description: Google's terms forbid using it as a raw model proxy.
 
 ## Switching is a visibility flip, never a remount
 
@@ -252,7 +280,9 @@ Only the paths below may write to a repository or its GitHub remote. Nothing els
   Shepherd wrote for the person. If, while it ran, another agent's turn ran in the same working
   tree, another agent's edit, write or subagent landed in it, or the person ran a branch action or a
   commit in it, they touch only the files its own edit and write calls (and its own subagents) named
-  and no other call or subagent named. They are refused when any of those files changed since.
+  and no other call or subagent named. They are refused when any of those files changed since. A
+  path the turn's start or end snapshot left out is never theirs, nor is a folder that holds one, nor
+  a folder that held files and became a repository of its own.
 
 **Files and folders**
 - Save in the Files tab (`FileTreeModel.save`: the person's Save, Save chord or Overwrite) writes one
@@ -277,7 +307,7 @@ Only the paths below may write to a repository or its GitHub remote. Nothing els
 | Commit | `commit --only` of the ticked files; new ones are intent-to-add first and taken back if the commit fails. Refused while a rebase or merge is stopped. |
 | Amend the last commit | `commit --amend`. Refused with no commit or while a rebase or merge is stopped. Once a remote-tracking ref has the commit, Commit & push is off and Push is refused, never forced, with how to replace it by hand. |
 | Push | `push -u origin` of the current branch, never forced. |
-| Update from the base | Fetch the base, then rebase or merge onto it. Refused on a dirty tree. A conflict stops; Abort runs `rebase --abort` or `merge --abort`. A paired device sends Update and Abort as `branchUpdate` and `branchAbort`, each on the person's tap. |
+| Update from the base | Fetch the base, then rebase or merge onto it. Refused on a dirty tree or during another rebase or merge, checked before and after the fetch. A conflict stops; Abort runs `rebase --abort` or `merge --abort`. A stop with nothing unmerged (a failed signature or hook) is aborted at once and reports git's reason. A paired device sends Update and Abort as `branchUpdate` and `branchAbort`, each on the person's tap. |
 | Switch branch | `switch`; a remote branch becomes a tracking local copy. |
 | New branch from here | `switch -c`. |
 | Rename branch | `branch -m`, local only. |
@@ -293,11 +323,12 @@ Only the paths below may write to a repository or its GitHub remote. Nothing els
   Remove the worktree is the confirmed Delete Worktree.
 - Close the thread when its PR merges (off by default; `ShepherdSessions/PullRequestLinks.swift`):
   once a thread's pull request is seen going from open to merged in this host's run, it deletes the
-  thread, removes its worktree and local branch through Delete Worktree's path, and deletes the head
+  thread, removes its worktree and local branch through Delete Worktree's path (which keeps, and
+  names, a branch the checkout has left unless another branch or remote holds its commits), and deletes the head
   branch on GitHub through the forge's merged-only, never-a-fork deletion. It does this only for a
   worktree in Shepherd's support folder whose branch is the pull request's head, never while the
-  thread runs or asks, or while its checkout has uncommitted changes or commits GitHub doesn't have
-  (it stays, with a note).
+  thread runs or asks, while another thread or fork uses its checkout, or while its checkout has
+  uncommitted changes or commits GitHub doesn't have (it stays, with a note).
 
 **Fleet, on the Mac that receives the work**
 - A dispatch's snapshot (`FleetSnapshotApply.swift`, `FleetSpare.swift`) writes only:
@@ -402,16 +433,13 @@ Fleet dispatch (a thread sending work to another Mac) is gated by the hosts, nev
 
 - The synced "Threads can send work to other Macs" setting is off by default.
 - No mission or project worker, coordinator, design agent or automation run may send (`fleet_scope`).
-- No thread `StartedBy.maxDepth` (3) below one the person started may start another, by dispatch or
-  `agent_spawn` (`too_deep`; the depth travels on the dispatch).
 - `agent_spawn` is refused in a turn a person didn't start unless Settings ▸ Agents ▸ Threads can
   start threads is on (`not_asked`, read from the thread's latest message).
-- Each thread has a cap (Settings ▸ Fleet ▸ At most per thread, default 3). A dispatch past it waits
-  (`heldLimit`); an `agent_spawn` past it is refused (`held_limit`). Each receiving Mac runs at most
-  eight dispatches.
+- Nothing limits how many threads or helpers run, or how deep one starts another. Don't add a cap.
 - One id is one thread: a repeated create never starts a second.
 - A restart never sends a waiting dispatch by itself (it comes back `heldRestart`) and never creates
-  a running one again.
+  a running one again. An update taken in place is not a restart: what waited goes on waiting and goes
+  by itself. A dispatch the other Mac already took, and still waits for the files of, is finished.
 - A dispatch's result, like any text from another agent, is data and reaches the parent framed as
   another agent's words.
 

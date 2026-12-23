@@ -135,14 +135,4 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The tokens the design's boards declare, then those its agent's folder declares (read-only):
-    /// the design's own folder, or the project an older design's agent still works in.
-    private func designTokens(_ id: DesignID, files: DesignExportFiles) async -> DesignTokens {
-        var tokens = DesignTokens()
-        for path in files.members {
-            if let source = files.sources[path] { tokens = tokens.merged(with: DesignTokens.read(board: source)) }
-        }
-        let project = design(id).flatMap(designWorkingFolder)
-        return tokens.merged(with: await DesignProjectTokens.read(project))
-    }
 }

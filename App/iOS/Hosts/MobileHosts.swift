@@ -12,9 +12,12 @@ final class MobileHost: Identifiable {
     let id: UUID
     fileprivate(set) var record: RemoteHostRecord
     fileprivate(set) var phase: RemoteHostPhase = .disconnected
-    /// Whether the host has answered since the app started, by connecting or by failing to. Until it has, what the lists show of it
-    /// is the state kept from the last launch (`HostStateCache`), not a connection that dropped: a thread of it is waiting, not offline.
+    /// Whether the host has answered since the app started, or since it last came back to the front, by connecting or by failing to. Until
+    /// it has, what the lists show of it is the state it last said (`HostStateCache`), not a connection that dropped: a thread of it is
+    /// waiting, not offline.
     fileprivate(set) var answered = false
+    /// `answered`, but never taken back: an open thread says its Mac is away when a try on the way back takes long (`HostLink`).
+    fileprivate(set) var answeredSinceLaunch = false
     /// Why the last attempt to connect failed, until one succeeds. Home's notice keeps these words while the next attempt is under way, so
     /// it does not shrink to "Connecting…" and grow back at every retry. From the last launch (`HostFacts.unreachable`) until the first
     /// attempt of this one ends, when a new launch is likely to meet the same failure: the notice is there from the first frame.
@@ -51,6 +54,8 @@ final class MobileHost: Identifiable {
     fileprivate(set) var fleetGroup: UUID?
     /// The index in `record.routes` of the route the live connection runs on.
     @ObservationIgnored fileprivate(set) var routeIndex: Int?
+    /// The route that last connected, tried first; kept across disconnects, not across launches.
+    @ObservationIgnored fileprivate var lastRoute: RemoteHostRoute?
     /// Reading the fleet is under way (and, when set, wanted again once it ends).
     @ObservationIgnored fileprivate var following = false
     @ObservationIgnored fileprivate var followAgain = false
@@ -124,9 +129,11 @@ final class MobileHost: Identifiable {
         switch phase {
         case .connected:
             if !answered { answered = true }
+            if !answeredSinceLaunch { answeredSinceLaunch = true }
             if lastFailure != nil { lastFailure = nil }
         case .failed(let failure):
             if !answered { answered = true }
+            if !answeredSinceLaunch { answeredSinceLaunch = true }
             if lastFailure != failure { lastFailure = failure }
         case .disconnected, .connecting: break
         }
@@ -173,6 +180,10 @@ extension MobileHost {
 @Observable
 final class MobileHosts {
     static let recordsKey = "shepherd.ios.hosts"
+    /// How long a route may take to open when another follows it (one a network drops silently gives no answer at all), and when
+    /// none does.
+    static let routeOpenTimeout: TimeInterval = 4
+    static let lastRouteOpenTimeout: TimeInterval = 10
     /// The first client's one host (`{name, host, port}`).
     static let legacyKey = "shepherd.ios.host"
     /// When each host's connection last ended, by id (seconds since 1970): "Last seen" for a host
@@ -215,7 +226,14 @@ final class MobileHosts {
     @ObservationIgnored private let tokens: HostTokens
     /// Each host's state as it last said it, read as the app starts and written as the host pushes (`HostStateCache`).
     @ObservationIgnored private let stateCache: HostStateCache
-    @ObservationIgnored private var stateSaves: [UUID: Task<Void, Never>] = [:]
+    /// Each host's save waiting its turn, and whether it is a short wait (`keep`).
+    @ObservationIgnored private var stateSaves: [UUID: (soon: Bool, task: Task<Void, Never>)] = [:]
+    /// What was last handed to `stateWriter` for each host: an equal state is not written again.
+    @ObservationIgnored private var written: [UUID: (state: ShepherdState, facts: HostFacts)] = [:]
+    /// One write after another, so an older one never lands last.
+    @ObservationIgnored private let stateWriter = DispatchQueue(label: "com.bailycase.shepherd.host-state", qos: .utility)
+    /// Writes handed to `stateWriter` (checks count them).
+    @ObservationIgnored private(set) var stateWrites = 0
     @ObservationIgnored private let clientName: String
     @ObservationIgnored private let device: DeviceDescription
     @ObservationIgnored private let makeClient: () -> RemoteHostClient
@@ -229,6 +247,8 @@ final class MobileHosts {
     @ObservationIgnored private(set) var foreground = false
     /// Called when a host transitions to `.connected`: PushManager renews, a Browser page takes its ports again.
     @ObservationIgnored var onHostConnected: ((MobileHost) -> Void)?
+    /// A connected host pushed a new state.
+    @ObservationIgnored var onHostStateChanged: ((MobileHost) -> Void)?
     /// A host's connection ended (it dropped, the app went to the background, Retry, Forget).
     @ObservationIgnored var onHostDisconnected: ((MobileHost) -> Void)?
     /// The fleet no longer has a Mac and it was dropped (its record and token are gone): the app clears what it kept for it.
@@ -261,8 +281,10 @@ final class MobileHosts {
         hosts = records.map(MobileHost.init)
         // The lists draw from the first frame with what each host last said; its answer replaces it.
         for host in hosts {
-            if let kept = stateCache.load(host.id) { host.adopt(kept) }
+            let kept = stateCache.load(host.id)
+            if let kept { host.adopt(kept) }
             let facts = stateCache.facts(host.id)
+            if let kept { written[host.id] = (kept, facts) }
             host.lastFailure = facts.unreachable
             host.takesImages = facts.takesImages
         }
@@ -303,13 +325,14 @@ final class MobileHosts {
 
     /// Pairs with the Mac at `address`:`port` using the code it shows (Add a device), then adds it and every
     /// other Mac of its fleet, each with this device's own token. `expecting` is the Mac's id hash when a QR
-    /// named it; `expectingID` is the Mac's id when a pairing link named it, checked before the code is sent. Returns the ids of the hosts
+    /// named it; `expectingID` is the Mac's id when a pairing link named it; both are checked before the code is sent. Returns the ids of the hosts
     /// added or updated. Nothing but the code is typed.
     @discardableResult
     func pair(address: String, port: UInt16, code: String, expecting: String? = nil, expectingID: UUID? = nil) async throws -> [UUID] {
         var identity = try deviceIdentity()
         func attempt() async throws -> (result: FleetDevicesResult, identity: RemoteHostClient.FleetPeerIdentity) {
-            try await RemoteHostClient.fleetPairDevice(host: address, port: port, code: code, device: introduction(identity), expecting: expectingID)
+            try await RemoteHostClient.fleetPairDevice(host: address, port: port, code: code, device: introduction(identity),
+                                                       expecting: expectingID, expectingIDHash: expecting)
         }
         var answered: (result: FleetDevicesResult, identity: RemoteHostClient.FleetPeerIdentity)
         do {
@@ -319,21 +342,19 @@ final class MobileHosts {
             identity = try deviceIdentity(renew: true)
             answered = try await attempt()
         }
-        if let expecting, FleetProtocol.advertisedIDHash(answered.identity.hostID) != expecting {
-            // The QR named another Mac than the one that answered. Its code was spent, so say so.
-            throw RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost, message: "Another Mac answered at that address.")
-        }
         var found = [(fleetID: answered.identity.hostID, name: answered.result.name, address: address, port: port)]
         for member in answered.result.members {
             guard let host = member.host else { continue }
             found.append((member.hostID, member.name, host, member.port))
         }
         var ids: [UUID] = []
-        for mac in found {
+        for (index, mac) in found.enumerated() {
             ignoredFleetIDs.remove(mac.fleetID)
             if let existing = hosts.first(where: { $0.fleetID == mac.fleetID }) ?? hosts.first(where: { $0.record.address == mac.address && $0.record.port == mac.port }) {
                 try tokens.save(identity.token, existing.id)
                 existing.fleetID = mac.fleetID
+                // The address that just answered goes first. A member's address is only what the answering Mac last used.
+                if index == 0 { prefer(address: mac.address, port: mac.port, on: existing) }
                 if foreground { retry(existing.id) }
                 ids.append(existing.id)
             } else if let entry = try? RemoteHostEntry(name: mac.name, address: mac.address, port: String(mac.port), token: identity.token) {
@@ -349,6 +370,17 @@ final class MobileHosts {
         persistFleetGroups()
         defaults.set(ignoredFleetIDs.map(\.uuidString).sorted(), forKey: Self.fleetIgnoredKey)
         return ids
+    }
+
+    private func prefer(address: String, port: UInt16, on host: MobileHost) {
+        var record = host.record
+        let held = record.routes.first { $0.host == address && $0.port == port }
+        record.routes.removeAll { $0.host == address && $0.port == port }
+        record.routes.insert(held ?? RemoteHostRoute(host: address, port: port), at: 0)
+        guard host.record != record else { return }
+        host.record = record
+        host.lastRoute = nil
+        persist()
     }
 
     // MARK: Editing
@@ -372,7 +404,11 @@ final class MobileHosts {
         guard let host = host(id) else { return }
         if let token = entry.token { try tokens.save(token, id) }
         var record = host.record
+        let renamed = record.name != entry.name
+        // An emptied name arrives as the address (`RemoteHostEntry`): the fleet names the Mac again.
+        if renamed { record.named = entry.name != entry.address }
         record.name = entry.name
+        let unnamed = host.record.named && !record.named
         let retargeted = record.address != entry.address || record.port != entry.port
         let moved = retargeted || entry.token != nil
         // An address the user typed is the one way to reach it; the fleet lists the others again when it next reads it.
@@ -391,6 +427,8 @@ final class MobileHosts {
             state.projectSummaries = nil
             host.adopt(state)
             retry(id)
+        } else if unnamed {
+            follow(host)
         }
     }
 
@@ -404,33 +442,71 @@ final class MobileHosts {
         try drop(id)
     }
 
-    /// Writes `host`'s state for the next launch once the pushes of the moment have landed: one write however many arrive, off the main
-    /// thread.
-    private func keep(_ host: MobileHost) {
-        guard stateCache.directory != nil, stateSaves[host.id] == nil else { return }
-        stateSaves[host.id] = Task { [weak self, weak host] in
-            try? await self?.pause(.seconds(2))
-            guard let self, let host else { return }
-            self.stateSaves[host.id] = nil
-            guard !Task.isCancelled else { return }
-            let state = host.state, facts = HostFacts(unreachable: host.lastFailure.flatMap { $0.persists ? $0 : nil }, takesImages: host.takesImages)
-            let cache = self.stateCache, id = host.id
-            Task.detached(priority: .utility) { cache.save(state, for: id, facts: facts) }
+    /// How long a save waits for the pushes of the moment to land, and the least time between two saves of pushes after that:
+    /// the file is read only at the next launch.
+    static let soonSave: Duration = .seconds(2)
+    static let pushSave: Duration = .seconds(30)
+
+    /// Writes `host`'s state for the next launch: one write however many pushes arrive before it, off the main thread, reading the
+    /// state as it fires. `soon` is for what should not wait out a long turn (a connection, a failure, what the composer needs); it
+    /// takes a long wait's place.
+    private func keep(_ host: MobileHost, soon: Bool) {
+        guard stateCache.directory != nil else { return }
+        if let waiting = stateSaves[host.id] {
+            guard soon, !waiting.soon else { return }
+            waiting.task.cancel()
         }
+        let delay = soon ? Self.soonSave : Self.pushSave
+        stateSaves[host.id] = (soon, Task { [weak self, weak host] in
+            try? await self?.pause(delay)
+            // A cancelled wait was replaced or dropped: the slot is no longer its own.
+            guard !Task.isCancelled, let self, let host else { return }
+            self.stateSaves[host.id] = nil
+            self.write(host)
+        })
+    }
+
+    private func write(_ host: MobileHost) {
+        let state = host.state, facts = HostFacts(unreachable: host.lastFailure.flatMap { $0.persists ? $0 : nil }, takesImages: host.takesImages)
+        if let last = written[host.id], last.state == state, last.facts == facts { return }
+        written[host.id] = (state, facts)
+        stateWrites += 1
+        let cache = stateCache, id = host.id
+        stateWriter.async { cache.save(state, for: id, facts: facts) }
+    }
+
+    /// Leaving the front: what was waiting is written now, and iOS is asked to let it land before it suspends the app.
+    private func flushSaves() {
+        let waiting = stateSaves
+        stateSaves = [:]
+        for (id, save) in waiting {
+            save.task.cancel()
+            if let host = host(id) { write(host) }
+        }
+        #if os(iOS)
+        let writer = stateWriter
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Saving hosts") { @Sendable expired in
+            // Held until the queued writes are done; told to stop, there is nothing to undo.
+            if !expired { writer.sync {} }
+        }
+        #endif
     }
 
     /// A thread of `id` said whether its agent takes images: kept for the next launch's first frame (`ComposerAttachPlan`).
     func noteTakesImages(_ takes: Bool, host id: UUID) {
         guard let host = host(id), host.takesImages != takes else { return }
         host.takesImages = takes
-        keep(host)
+        keep(host, soon: true)
     }
 
     private func drop(_ id: UUID) throws {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
         try tokens.remove(id)
-        stateSaves.removeValue(forKey: id)?.cancel()
-        stateCache.forget(id)
+        stateSaves.removeValue(forKey: id)?.task.cancel()
+        written[id] = nil
+        // Behind any write under way, which would otherwise bring the file back.
+        let cache = stateCache
+        stateWriter.sync { cache.forget(id) }
         let host = hosts.remove(at: index)
         disconnect(host)
         fleetViews[id] = nil
@@ -503,7 +579,7 @@ final class MobileHosts {
         guard let token = deviceToken() else { return }
         let saved = hosts.map {
             FleetFollowSaved(id: $0.id, fleetID: $0.fleetID, name: $0.record.name, routes: $0.record.routes, group: $0.fleetGroup,
-                             ownsToken: (try? tokens.read($0.id)) == token)
+                             ownsToken: (try? tokens.read($0.id)) == token, named: $0.record.named)
         }
         // A Mac that hasn't said yet what its fleet holds might hold the bigger half of a split: it is waited for, not removed.
         let awaiting = Set(hosts.filter { $0 !== source && ($0.phase == .connecting || ($0.phase == .connected && $0.supports(RemoteProtocol.fleetFollowCapability) && fleetViews[$0.id] == nil)) }.map(\.id))
@@ -557,22 +633,29 @@ final class MobileHosts {
         for host in hosts {
             switch host.phase {
             case .connected:
-                guard let carried = host.routeIndex, carried > 0, host.recheck == nil else { continue }
-                let attempt = host.attempt, expected = host.fleetID, earlier = host.record.routes[..<carried]
-                host.recheck = Task { [weak self, weak host] in
-                    for route in earlier {
-                        guard let answered = await self?.probe(route.host, route.port), expected == nil || answered == expected else { continue }
-                        guard let self, let host, !Task.isCancelled, host.attempt == attempt else { return }
-                        self.retry(host.id)
-                        return
-                    }
-                    host?.recheck = nil
-                }
+                recheckEarlierRoutes(host)
             case .failed(let failure) where failure.retries:
                 retry(host.id)
             case .failed, .disconnected, .connecting:
                 break
             }
+        }
+    }
+
+    /// A connected host carried by a later route than its first asks the earlier ones, and moves to the first that answers as the
+    /// Mac it should be.
+    private func recheckEarlierRoutes(_ host: MobileHost) {
+        guard let carried = host.routeIndex, carried > 0, host.recheck == nil else { return }
+        let attempt = host.attempt, expected = host.fleetID, earlier = host.record.routes[..<carried]
+        host.recheck = Task { [weak self, weak host] in
+            for route in earlier {
+                guard let answered = await self?.probe(route.host, route.port), expected == nil || answered == expected else { continue }
+                guard let self, let host, !Task.isCancelled, host.attempt == attempt else { return }
+                host.lastRoute = route
+                self.retry(host.id)
+                return
+            }
+            host?.recheck = nil
         }
     }
 
@@ -584,8 +667,16 @@ final class MobileHosts {
         guard active != foreground else { return }
         foreground = active
         for host in hosts {
-            if active { retry(host.id) } else { disconnect(host) }
+            if active {
+                retry(host.id)
+            } else {
+                // A socket the app drops itself is no outage: on the way back a connected host reads as it does at launch.
+                let connected = host.phase == .connected
+                disconnect(host)
+                if connected { host.answered = false }
+            }
         }
+        if !active { flushSaves() }
         onForegroundChanged?(active)
     }
 
@@ -630,15 +721,15 @@ final class MobileHosts {
         onHostDisconnected?(host)
     }
 
-    /// Connects to the first of the host's routes that answers (`RemoteHostRecord.routes`, in order). A refused token or another
-    /// protocol fails the same way on every route, so it ends the round; any other failure goes on to the next route.
+    /// Connects to the first of the host's routes that answers (`RemoteHostRecord.firstRoute`): the one that last did,
+    /// then the others in order. A route with others after it gets a shorter time to open.
     private func connect(_ host: MobileHost) {
         guard foreground, hosts.contains(where: { $0 === host }) else { return }
         let token: String
         do {
             guard let saved = try tokens.read(host.id), !saved.isEmpty else {
                 host.set(.failed(RemoteHostFailure(kind: .tokenMissing, detail: "no token saved")))
-                keep(host)
+                keep(host, soon: true)
                 return
             }
             token = saved
@@ -652,25 +743,37 @@ final class MobileHosts {
         let revision = host.stateRevision
         let record = host.record
         let expecting = expectedFleetID(host, token: token)
+        // The one that last connected goes first, when it isn't first already.
+        let remembered = host.lastRoute.flatMap { last in record.routes.firstIndex { $0.host == last.host && $0.port == last.port } }
+            .flatMap { $0 > 0 ? $0 : nil }
+        let order = remembered.map { first in [first] + record.routes.indices.filter { $0 != first } } ?? Array(record.routes.indices)
         host.connectTask = Task { [weak self, weak host] in
-            var failure: RemoteHostFailure?
-            for (index, route) in record.routes.enumerated() {
-                guard let self, let host, !Task.isCancelled, host.attempt == attempt else { return }
-                let client = self.makeClient(for: host, attempt: attempt)
-                host.client = client
-                do {
-                    let state = try await client.connect(host: route.host, port: route.port, token: token, clientName: self.clientName,
-                                                         capabilities: Self.clientCapabilities, expectingHostID: expecting)
+            do {
+                // A newer attempt always cancels this one's task (`disconnect`), which ends the round.
+                try await record.firstRoute(order: order) { index, route in
+                    guard let self, let host, host.attempt == attempt else { throw CancellationError() }
+                    let client = self.makeClient(for: host, attempt: attempt)
+                    host.client = client
+                    let state: ShepherdState
+                    do {
+                        state = try await client.connect(host: route.host, port: route.port, token: token, clientName: self.clientName,
+                                                         capabilities: Self.clientCapabilities, expectingHostID: expecting,
+                                                         connectTimeout: index == order.last ? Self.lastRouteOpenTimeout : Self.routeOpenTimeout)
+                    } catch {
+                        client.disconnect()
+                        throw error
+                    }
                     guard !Task.isCancelled, host.attempt == attempt else {
                         client.disconnect()
-                        return
+                        throw CancellationError()
                     }
                     // A push can land before the handshake's own fetch resumes here.
                     if host.stateRevision == revision { host.adopt(state) }
-                    self.keep(host)
+                    self.keep(host, soon: true)
                     if host.capabilities != client.capabilities { host.capabilities = client.capabilities }
                     host.session = UUID()
                     host.routeIndex = index
+                    host.lastRoute = route
                     if let fleetID = client.hostID, host.fleetID != fleetID {
                         host.fleetID = fleetID
                         self.persistFleetIDs()
@@ -680,16 +783,13 @@ final class MobileHosts {
                     host.tokenGrace = 0
                     self.onHostConnected?(host)
                     self.follow(host)
-                    return
-                } catch {
-                    client.disconnect()
-                    guard !Task.isCancelled, host.attempt == attempt else { return }
-                    failure = RemoteHostFailure(error)
-                    if failure?.retries == false { break }
+                    // Reached by memory, not by order: the routes before it may answer again (the phone came home).
+                    if index == remembered { self.recheckEarlierRoutes(host) }
                 }
+            } catch {
+                guard let self, let host, !Task.isCancelled else { return }
+                self.failed(host, RemoteHostFailure(error), attempt: attempt)
             }
-            guard let self, let host, !Task.isCancelled, let failure else { return }
-            self.failed(host, failure, attempt: attempt)
         }
     }
 
@@ -702,7 +802,8 @@ final class MobileHosts {
                 guard let self, let host, host.attempt == attempt else { return }
                 host.stateRevision &+= 1
                 host.adopt(state)
-                self.keep(host)
+                self.keep(host, soon: false)
+                if host.phase == .connected { self.onHostStateChanged?(host) }
             }
         }
         // A host turning an experiment on or off (the Design tool) says so without reconnecting.
@@ -756,7 +857,7 @@ final class MobileHosts {
         let firstFailure = host.backoff.upcoming == host.backoff.initial
         disconnect(host)
         host.set(.failed(failure))
-        keep(host)
+        keep(host, soon: true)
         // Macs that were waiting for this one to say what its fleet holds weigh it as gone.
         if firstFailure { refollow(except: host) }
         // A Mac the fleet just added may not have taken this device in yet: its first refusals are tried again.

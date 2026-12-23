@@ -62,7 +62,7 @@ private struct SidebarDestinations: View {
     var vm: ShepherdViewModel
 
     var body: some View {
-        let rows = SidebarDerivation.destinations(shown: vm.shownDestination, newThreadChord: vm.keybindings.display(.newAgent),
+        let rows = SidebarDerivation.destinations(shown: vm.shownDestination == .newThread && vm.newThread.orchestrator ? nil : vm.shownDestination, newThreadChord: vm.keybindings.display(.newAgent),
                                                   designs: vm.designToolEnabled,
                                                   automations: SidebarDerivation.automationsTrailing(
                                                     runs: vm.localAutomationRuns, statuses: vm.automationTriggerStatuses,
@@ -95,8 +95,6 @@ private struct SidebarListsView: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
-                    // Orchestrators lead the list where the host offers them; the old Projects rows are not drawn then.
-                    OrchestratorSidebarSection(vm: vm)
                     switch vm.sidebarStyle {
                     case .activity: SidebarActivityList(vm: vm)
                     case .projects:
@@ -115,7 +113,7 @@ private struct SidebarListsView: View {
                 vm.openProjectHoldingSelection()
                 vm.openActivitySectionHoldingSelection()
                 DispatchQueue.main.async {
-                    withSHAnimation(.scroll) { proxy.scrollTo(AnyHashable(target)) }
+                    withSHAnimation(.scroll) { proxy.scrollTo(scrollID(target)) }
                 }
             }
             // List-navigation moves (j/k) scroll their cursor row into view the same way.
@@ -124,10 +122,15 @@ private struct SidebarListsView: View {
                 vm.openProjectHoldingSelection()
                 vm.openActivitySectionHoldingSelection()
                 DispatchQueue.main.async {
-                    withSHAnimation(.scroll) { proxy.scrollTo(AnyHashable(target)) }
+                    withSHAnimation(.scroll) { proxy.scrollTo(scrollID(target)) }
                 }
             }
         }
+    }
+
+    /// Asked once the row's section or fold is open, so it is in the list.
+    private func scrollID(_ row: SidebarRowID) -> AnyHashable {
+        vm.sidebarStyle == .activity ? vm.sidebarActivityItems.scrollID(of: row) : AnyHashable(row)
     }
 }
 
@@ -166,7 +169,8 @@ private struct SidebarItemView: View, Equatable {
                                        attention: section == .needsYou, pulse: section == .working,
                                        toggle: { vm.toggleActivitySection(section) },
                                        markAllSeen: section == .done ? { vm.markAllSidebarDoneSeen() } : nil,
-                                       chip: section == .projects ? ("New project", { vm.showNewProject() }) : nil)
+                                       chip: section == .projects ? ("New project", { vm.showNewProject() })
+                                           : section == .orchestrators && vm.orchestratorsAvailable ? ("New Orchestrator", { vm.newOrchestrator() }) : nil)
             case .project(let project):
                 LogicalProjectSidebarRow(vm: vm, project: project)
             case .archivedProjects(let count, let shown):
@@ -191,28 +195,14 @@ private struct SidebarItemView: View, Equatable {
                              unseen: row.section == .done, context: row.context, continuesBranch: row.continuesBranch,
                              childHost: row.childHost, groupMember: row.groupMember, showsBranch: row.showsBranch)
                     .help(row.help)
-                    .sidebarTapRow { vm.focusList(on: row.id); vm.selectSidebarRow(row.id) }
+                    .sidebarTapRow { vm.clickSidebarRow(row.id) }
                     .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityValue(row.contextDescription)
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
-                    .modifier(SentFoldAction(vm: vm, fold: row.fold))
+                    .modifier(SentFoldAction(fold: row.fold) { vm.toggleRunGroup($0) })
                     .contextMenu { SidebarRowMenu(vm: vm, row: row) }
                     .threadDraggable(row.id)
             }
-        }
-    }
-}
-
-/// A sender's chevron as a named VoiceOver action: the row is one element, so its button isn't reachable on its own.
-struct SentFoldAction: ViewModifier {
-    var vm: ShepherdViewModel
-    let fold: SidebarFold?
-
-    func body(content: Content) -> some View {
-        if let fold {
-            content.accessibilityAction(named: fold.open ? "Hide threads it started" : "Show threads it started") { vm.toggleRunGroup(fold.key) }
-        } else {
-            content
         }
     }
 }
@@ -351,6 +341,7 @@ struct SidebarRowMenu: View {
                 // SHComposer's agent menu: Rename… with its keys, Fork and Copy with their glyphs.
                 Button("Rename…") { vm.agentRenameTarget = id }
                     .keyboardShortcut(KeybindingsStore.shared.shortcut(.renameAgent))
+                OrchestratorMenuItems(vm: vm, row: row.id)
                 PinMenuItem(vm: vm, row: row)
                 ThreadGroupMenuItems(vm: vm, row: row)
                 if !row.worktree { ThreadMoveMenu(vm: vm, row: row.id) }
@@ -444,6 +435,7 @@ private struct RemoteRowMenu: View {
 
     var body: some View {
         Button("Rename…") { vm.remoteRenameTarget = ref }
+        OrchestratorMenuItems(vm: vm, row: row.id)
         PinMenuItem(vm: vm, row: row)
         ThreadGroupMenuItems(vm: vm, row: row)
         if !row.worktree, vm.remoteHosts.allConnections.first(where: { $0.id == ref.hostID })?.supportsThreadMove == true {

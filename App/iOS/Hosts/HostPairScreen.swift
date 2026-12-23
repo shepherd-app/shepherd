@@ -53,14 +53,15 @@ struct PairForm: View {
     var body: some View {
         Form {
             Section {
-                if model.found.isEmpty && model.link == nil {
+                if model.awaitingScanned || (model.found.isEmpty && model.link == nil) {
                     HStack(spacing: SH.Space.s) {
-                        Text("Looking for Macs running Shepherd on this network…").shShimmer(active: true)
+                        Text(model.awaitingScanned ? "Looking for the Mac you scanned…" : "Looking for Macs running Shepherd on this network…")
+                            .shShimmer(active: true)
                     }
                     .font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
                 }
                 ForEach(model.found) { mac in
-                    PairMacRow(mac: mac, selected: model.mac?.id == mac.id) { model.picked = mac.id }
+                    PairMacRow(mac: mac, selected: model.mac?.id == mac.id) { model.pick(mac) }
                 }
             } header: {
                 Text("1 · Pick the Mac").shSectionLabel()
@@ -68,7 +69,7 @@ struct PairForm: View {
                 Text("Open Shepherd on the Mac. Both need to be on the same local network.")
                     .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
             }
-            if model.found.isEmpty || model.link != nil || !model.linkText.isEmpty {
+            if model.found.isEmpty || model.awaitingScanned || model.link != nil || !model.linkText.isEmpty {
                 Section {
                     PairLinkField(model: model)
                 } header: {
@@ -89,8 +90,8 @@ struct PairForm: View {
             } header: {
                 Text("2 · Enter the code it shows").shSectionLabel()
             } footer: {
-                Text("On \(model.mac?.name ?? "the Mac"): Settings ▸ Fleet ▸ Add a device. The code lasts 5 minutes.")
-                    .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                Text(model.scanProblem ?? "On \(model.mac?.name ?? "the Mac"): Settings ▸ Fleet ▸ Add a device. The code lasts 5 minutes.")
+                    .font(.sh(.caption)).foregroundStyle(model.scanProblem == nil ? Color.sh.textTertiary : Color.sh.failed)
             }
             Section {
                 gets
@@ -130,7 +131,8 @@ struct PairForm: View {
     private var gets: some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
             getsRow(true, "Your threads on every Mac in the fleet: read them, send, start new ones and answer questions")
-            getsRow(false, "No sign-ins and no settings. A device is a client, and can't pair or remove Macs.")
+            getsRow(true, "Each Mac's settings and sign-ins: change them from here. Accounts and keys stay on the Mac.")
+            getsRow(false, "It can't pair or remove Macs or other devices.")
         }
         .font(.sh(.ui))
         .foregroundStyle(Color.sh.textSecondary)

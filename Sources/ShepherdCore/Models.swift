@@ -163,8 +163,19 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     public static let pi = AgentEngine(rawValue: "pi")
     /// Kestrel, linked into Shepherd (Settings ▸ Harnesses).
     public static let kestrel = AgentEngine(rawValue: "kestrel")
+    public static let claude = AgentEngine(rawValue: "claude")
     /// Meta’s Muse Code, installed directly from Meta.
     public static let muse = AgentEngine(rawValue: "muse")
+    /// OpenAI's Codex, installed directly from OpenAI.
+    public static let codex = AgentEngine(rawValue: "codex")
+    /// Google's Antigravity, installed directly from Google.
+    public static let antigravity = AgentEngine(rawValue: "antigravity")
+
+    /// Harnesses in the order that gives a default, the first one: as they come, with Antigravity after the rest.
+    /// It is turned on beside the others, so it is the default only when no other harness is on.
+    public static func byDefault<Item>(_ items: [Item], engine: (Item) -> AgentEngine) -> [Item] {
+        items.filter { engine($0) != .antigravity } + items.filter { engine($0) == .antigravity }
+    }
 
     /// `model` ("provider/id") as the New thread picker lists it for this harness: pi's bare, as ever; another's led by its id
     /// ("kestrel:anthropic/claude-sonnet"). Picking a model so picks its harness.
@@ -299,6 +310,9 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// (the thread moves there, `SessionServer+HarnessSwitch`). nil is pi. Persisted, written only when set, and sent to every
     /// client with the rest of the state.
     public var engine: AgentEngine? = nil
+    /// This thread is an Orchestrator: it dispatches work to threads of its own, listed here. Persisted, written only when set, and
+    /// sent to every client with the rest of the state. Nil for every other thread.
+    public var orchestrator: OrchestratorLead? = nil
 
     /// Whether pi runs this thread: Shepherd's extensions report its status and name it. Any other harness has neither.
     public var runsOnPi: Bool { engine == nil || engine == .pi }
@@ -309,8 +323,8 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         completedAt.map { $0 <= (seenCompletedAt ?? -.infinity) }
     }
 
-    /// How many threads started one another above this one: 0 for a thread the person started. One at `StartedBy.maxDepth`
-    /// starts no more, here or on another Mac. A thread another Mac's thread sent with no depth (an older Mac) counts as 1.
+    /// How many threads started one another above this one: 0 for a thread the person started. Any may
+    /// start more. A thread another Mac's thread sent with no depth (an older Mac) counts as 1.
     public var threadDepth: Int {
         if let startedBy { return startedBy.depth }
         guard let from = dispatchedFrom, from.agentID != nil else { return 0 }
@@ -376,7 +390,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
         case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
-        case designGrants, serviceTier, goalState, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine
+        case designGrants, serviceTier, goalState, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
     }
 
     public init(from decoder: Decoder) throws {
@@ -433,6 +447,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         sideChatOf = try? c.decodeIfPresent(AgentID.self, forKey: .sideChatOf)
         group = try? c.decodeIfPresent(ThreadGroup.self, forKey: .group)
         engine = (try? c.decodeIfPresent(AgentEngine.self, forKey: .engine)) ?? nil
+        orchestrator = try? c.decodeIfPresent(OrchestratorLead.self, forKey: .orchestrator)
         // `runtime` is ignored: agents from the terminal era ("terminal") relaunch over RPC in
         // the same pi session, which is the whole migration.
     }
@@ -477,6 +492,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(sideChatOf, forKey: .sideChatOf)
         try c.encodeIfPresent(group, forKey: .group)
         try c.encodeIfPresent(engine, forKey: .engine)
+        try c.encodeIfPresent(orchestrator, forKey: .orchestrator)
         // Older remote clients default a missing runtime to terminal and would try to attach a
         // PTY that does not exist.
         try c.encode(SessionRuntime.rpc, forKey: .runtime)
@@ -790,6 +806,10 @@ public struct DesignImportOrigin: Codable, Hashable, Sendable {
 
 /// The server's authoritative snapshot.
 public struct ShepherdState: Codable, Hashable, Sendable {
+    /// Host-rendered sidebar thumbnails by space ID, only in client snapshots.
+    public var sidebarIcons: [String: Data]?
+    /// Only on state pushes. A repeated revision reuses the connection's last thumbnails.
+    public var sidebarIconRevision: UUID?
     public var spaces: [Space]
     public var tabs: [Tab]
     public var agents: [Agent]
@@ -816,11 +836,13 @@ public struct ShepherdState: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case spaces, tabs, agents, automations, designs, projects, projectSummaries, projectExecutions
+        case spaces, tabs, agents, automations, designs, projects, projectSummaries, projectExecutions, sidebarIcons, sidebarIconRevision
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        sidebarIconRevision = try c.decodeIfPresent(UUID.self, forKey: .sidebarIconRevision)
+        sidebarIcons = try c.decodeIfPresent([String: Data].self, forKey: .sidebarIcons)
         spaces = try c.decode([Space].self, forKey: .spaces)
         tabs = try c.decode([Tab].self, forKey: .tabs)
         agents = try c.decode([Agent].self, forKey: .agents)
@@ -851,9 +873,11 @@ extension ShepherdState {
     public var persisted: ShepherdState {
         let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil || $0.goalState != nil })
         let counted = designs.contains(where: { $0.boardCount != nil })
-        guard waiting || counted || projectSummaries != nil else { return self }
+        guard waiting || counted || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil else { return self }
         var state = self
         state.projectSummaries = nil
+        state.sidebarIcons = nil
+        state.sidebarIconRevision = nil
         for index in state.agents.indices {
             state.agents[index].waitingOn = nil
             state.agents[index].waitingReason = nil

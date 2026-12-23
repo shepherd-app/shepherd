@@ -9,45 +9,12 @@ import ShepherdSidebar
 // as its host saved it and its cycles, readings and journal as the host last sent them.
 
 struct LoopPageModel: Equatable {
-    struct Suggestion: Equatable, Identifiable {
-        enum Action: Equatable { case pick, explore }
-        var id: String
-        var number: Int
-        var title: String
-        var detail: String
-        var evidence: String?
-        var status: String
-        var tone: LoopPhraseTone
-        var note: String?
-        var dimmed: Bool
-        var action: Action?
-        var canDismiss: Bool
-    }
-
-    /// An ended cycle beside the current one: "Cycle 6 · PR #311 merged: precompute shipping zones".
-    struct CycleSummary: Equatable, Identifiable {
-        var id: Int
-        var title: String
-        var detail: String?
-    }
-
     struct Fact: Equatable, Identifiable {
         var label: String
         var value: String
         /// Drawn as a failure (an MCP source whose polls fail).
         var failing = false
         var id: String { label }
-    }
-
-    struct Entry: Equatable, Identifiable {
-        var id: UUID
-        var at: Double
-        var kind: LoopJournalEntry.Kind
-        var day: String
-        var time: String?
-        var title: String
-        var detail: String?
-        var pinned: Bool
     }
 
     struct Lesson: Equatable, Identifiable {
@@ -84,15 +51,15 @@ struct LoopPageModel: Equatable {
     var cycleStarted: String?
     var steps: [LoopStepCell] = []
     var canStop = false
-    var suggestions: [Suggestion] = []
+    var suggestions: [LoopSuggestionLine] = []
 
     var pinned: [Lesson] = []
-    var recentCycles: [CycleSummary] = []
+    var recentCycles: [LoopCycleSummary] = []
     var guardrails: [Fact] = []
     /// Each MCP source: when it last polled and polls next, what it has seen, why it fails.
     var sources: [Fact] = []
 
-    var entries: [Entry] = []
+    var entries: [LoopEntryLine] = []
     /// Older entries wait on the host: Show older entries reads the next page.
     var entriesHaveMore = false
     var lessons: [Lesson] = []
@@ -125,7 +92,7 @@ struct LoopPageModel: Equatable {
         return points.filter { $0.x >= now.timeIntervalSince1970 - seconds }
     }
 
-    func entries(_ filter: LoopJournalFilter) -> [Entry] {
+    func entries(_ filter: LoopJournalFilter) -> [LoopEntryLine] {
         guard let kinds = LoopWords.kinds(filter) else { return entries }
         return entries.filter { kinds.contains($0.kind) }
     }
@@ -169,86 +136,23 @@ struct LoopPageModel: Equatable {
                 + LoopWords.placement(spec.placement, hostName: hostName)
             model.steps = LoopWords.steps(cycle, now: now)
             model.canStop = !cycle.phase.isEnded && canEdit
-            model.suggestions = suggestions(cycle, canEdit: canEdit)
+            model.suggestions = LoopSuggestionLine.make(cycle, canEdit: canEdit)
         }
         let journal = record?.journal ?? []
         model.pinned = journal.filter { $0.pinned && $0.kind == .note }.map { Lesson(id: $0.id, caption: "Pinned by you", text: $0.text) }
-        model.recentCycles = cycles.dropLast().reversed().prefix(4).map { summary($0, unit: spec.metric?.unit ?? "") }
+        model.recentCycles = cycles.dropLast().reversed().prefix(4).map { LoopCycleSummary.make($0, unit: spec.metric?.unit ?? "") }
         model.guardrails = guardrails(spec, cycles: cycles, automation: automation, hostName: hostName, now: now, calendar: calendar)
         model.sources = sources.map { status in
             let words = LoopWords.sourceStatus(status, now: now)
             return Fact(label: words.label, value: words.value, failing: words.failing)
         }
-        model.entries = journal.map { entry in
-            let (day, time) = LoopWords.journalDay(entry.at, now: now, calendar: calendar)
-            let title: String = switch entry.kind {
-            case .lesson: "Lesson" + (entry.cycle.map { " · cycle \($0)" } ?? "")
-            default: (entry.cycle.map { "Cycle \($0) · " } ?? "") + entry.text
-            }
-            let detail = entry.kind == .lesson ? entry.text : entry.detail
-            return Entry(id: entry.id, at: entry.at, kind: entry.kind, day: day, time: time, title: title, detail: detail, pinned: entry.pinned)
-        }
+        model.entries = journal.map { LoopEntryLine.make($0, now: now, calendar: calendar) }
         model.entriesHaveMore = record?.journalHasMore ?? false
         model.lessons = journal.filter { $0.pinned || $0.kind == .lesson }
             .sorted { ($0.pinned ? 0 : 1, -$0.at) < ($1.pinned ? 0 : 1, -$1.at) }
             .map { Lesson(id: $0.id, caption: LoopWords.lessonCaption($0), text: $0.text) }
         model.record = loopRecord(cycles, unit: spec.metric?.unit ?? "")
         return model
-    }
-
-    static func suggestions(_ cycle: LoopCycle, canEdit: Bool) -> [Suggestion] {
-        cycle.suggestions.enumerated().map { index, suggestion in
-            let options = cycle.options.count { $0.suggestionID == suggestion.id }
-            var row = Suggestion(id: suggestion.id, number: index + 1, title: suggestion.title, detail: suggestion.impact,
-                                 evidence: suggestion.evidence.isEmpty ? nil : suggestion.evidence.joined(separator: "   "),
-                                 status: "", tone: .normal, note: nil, dimmed: false, action: nil,
-                                 canDismiss: canEdit && suggestion.state == .open && !cycle.phase.isEnded)
-            switch suggestion.state {
-            case .dismissed:
-                (row.status, row.tone, row.dimmed) = ("Dismissed", .quiet, true)
-                row.note = suggestion.dismissReason.map { "\u{201C}\($0)\u{201D}" }
-            case .exploring:
-                (row.status, row.tone, row.note) = ("Solving", .normal, "A Solutions thread works on it")
-            case .solved where options > 0:
-                (row.status, row.tone) = ("\(options) option\(options == 1 ? "" : "s")", cycle.phase == .picking ? .attention : .normal)
-                if cycle.phase == .picking {
-                    row.note = "Pick one"
-                    row.action = canEdit ? .pick : nil
-                }
-            case .solved, .open:
-                (row.status, row.tone, row.note) = ("Explore", .action, "Not solved yet")
-                row.action = canEdit && !cycle.phase.isEnded ? .explore : nil
-                if row.action == nil { row.tone = .quiet }
-            }
-            return row
-        }
-    }
-
-    /// An ended cycle in a line: what it built and what Reflect learned.
-    static func summary(_ cycle: LoopCycle, unit: String) -> CycleSummary {
-        let option = cycle.pick?.optionID.flatMap { id in cycle.options.first { $0.id == id } }
-        let what = option.map { ": " + $0.title.prefix(1).lowercased() + $0.title.dropFirst() } ?? ""
-        let pr = LoopWords.pullRequestNumber(cycle.pullRequestURL)
-        let title: String
-        switch (cycle.phase, cycle.prState) {
-        case (_, .merged?): title = "PR \(pr.map { "#\($0)" } ?? "") merged\(what)"
-        case (_, .closed?): title = "Rejected\(what)"
-        case (.nothingToDo, _): title = "Nothing to do"
-        case (.failed, _): title = "Failed"
-        case (.stopped, _): title = "Stopped"
-        case (.interrupted, _): title = "Interrupted"
-        default: title = option.map { "Built \($0.title)" } ?? "Done"
-        }
-        var detail: String?
-        if let reflection = cycle.reflection {
-            let change = reflection.before.flatMap { before in reflection.after.map { LoopWords.change($0 - before, unit: unit) } }
-            detail = "Reflect: " + [change, reflection.lesson].compactMap { $0 }.joined(separator: ". ")
-        } else if cycle.phase == .nothingToDo {
-            detail = cycle.trigger.map { "Started \($0)" }
-        } else if let reason = cycle.suggestions.first(where: { $0.dismissReason != nil })?.dismissReason {
-            detail = "You: \u{201C}\(reason)\u{201D}"
-        }
-        return CycleSummary(id: cycle.number, title: title, detail: detail)
     }
 
     static func guardrails(_ spec: LoopSpec, cycles: [LoopCycle], automation: Automation, hostName: String?, now: Date,

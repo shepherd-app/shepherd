@@ -92,7 +92,7 @@ enum ChangesBoard {
          added("migrations/0042_refund_events.sql", migration), goMod].joined(separator: "\n")
     }
 
-    static var files: [DiffFile] { GitDiff.parse(diff) }
+    static var files: [DiffFile] { DiffFile.parse(diff) }
 
     static func listed(_ files: [DiffFile], scope: ChangesScope, comparison: ChangesComparison, board: Bool = true) -> ChangesList {
         ChangesList(scope: scope, revision: ChangesRevision(old: "3f2a91c", new: "a1c9f2e"), comparison: comparison,
@@ -185,7 +185,7 @@ enum ChangesBoard {
 
     /// Just the agent's last turn (ChangesLastTurn): outbox.go's third hunk and refund.go's first lines.
     static func lastTurnSession() -> ReviewSession {
-        let files = GitDiff.parse(outbox)
+        let files = DiffFile.parse(outbox)
         let list = listed(files, scope: .lastTurn,
                           comparison: ChangesComparison(head: "End of turn", base: "Start of turn", turn: lastTurn), board: false)
         let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/Users/alex/payments", reference: nil)

@@ -27,6 +27,10 @@ struct RefusalCorpusTests {
     private static func checkingRefusals() async throws {
         try await ValidationGolden.check("c-auth.json", from: #filePath, completion: "refusal corpus matched the golden") { golden in
             let seed = try #require(golden.seed as? [String: String])
+            // The host looks for codex and agy in the background, and their rows say what was found: look first (a test finds
+            // neither), so no reply says it is still looking.
+            _ = await Task.detached { CodexDiscovery.shared.refresh() }.value
+            _ = await Task.detached { AntigravityDiscovery.shared.look() }.value
             let corpus = try await Corpus(seed: seed)
             defer { corpus.stop() }
             try await corpus.run()
@@ -247,11 +251,12 @@ private final class FileEvents: @unchecked Sendable {
     }
 
     private func wait(for path: String, flag: UInt32) async throws {
-        for _ in 0..<500 {
-            if seen.withValue({ ($0[path] ?? 0) & flag != 0 }) { return }
+        // The system's event daemon can fall seconds behind on a loaded Mac.
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !seen.withValue({ ($0[path] ?? 0) & flag != 0 }) {
+            guard ContinuousClock.now < deadline else { throw WireFailure("no file event for the barrier \(path)") }
             try await Task.sleep(for: .milliseconds(10))
         }
-        throw WireFailure("no file event for the barrier \(path)")
     }
 }
 
@@ -349,6 +354,9 @@ private final class Corpus {
         forks = try ForkWatch()
         // The corpus owns this ephemeral listener, even when Fleet opens or spends a join code.
         app.server.onFleetListenerNeed { _ in }
+        // Steps before `hello` wait for file events on an open connection: a slow one must not read as a refusal. The deadline
+        // has its own test (`RemoteListenerTests`).
+        app.server.remoteHelloDeadline = .seconds(120)
         port = try app.server.startRemoteListener(port: 0, tokenURL: app.dir.appendingPathComponent("remote-token"))
         app.scratch.useRealPeerCheck()
         for (id, label) in [(thread.agent.id.rawValue, "<thread>"), (coordinator.agent.id.rawValue, "<coordinator>"),
@@ -387,6 +395,8 @@ private final class Corpus {
 
     /// Generated IDs and temp roots become labels, numbered by first appearance, so a capture replays.
     private func normalize(_ text: String) -> String {
+        // The pinned Kestrel moves with each release; the settings reply names it.
+        if text == KestrelEngine.version { return "<kestrel version>" }
         var text = text
         text = text.replacingOccurrences(of: app.server.hooks.home, with: "<hooks home>")
         // The longest spelling first: `/var/...` is also the tail of `/private/var/...`, which would leave `/private<scratch>` on a Mac

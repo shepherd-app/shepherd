@@ -8,16 +8,21 @@ import ShepherdRemote
 // (a page of Agents) and Sign-in (at the top of Models), as the host reads them (`hostInventory.v1`).
 // A host with `hostConfig.v1` takes changes from here (`ClientHostConfig`): servers added,
 // edited, switched, signed in or removed; profiles edited, deleted or restored; keys saved and
-// accounts signed in. A secret typed here goes to the host in one request and is never kept.
+// accounts signed in. A secret typed here goes to the host in one request and is kept only while
+// its page shows.
 
 /// Settings ▸ Tools, first: the host's MCP servers, each with its last known status and sign-in column.
 struct MCPSections: View {
     let store: SettingsStore
+    /// The editor's secret, held here: the editor's view goes while its Mac is offline.
+    @State private var secretName = ""
+    @State private var secretValue = ""
 
     var body: some View {
         let config = store.hostConfig
         let editor = store.mcpEditor
-        HostConfigBody(store: store, configPage: .mcp, explanation: nil) { host in
+        let editorHost = editor?.host(in: store.hosts)
+        HostConfigBody(store: store, target: editorHost, configPage: .mcp, explanation: nil) { host in
             if let inventory = config.mcp[host.id] {
                 let editable = config.canEdit(host)
                 if let problem = inventory.problem {
@@ -26,27 +31,36 @@ struct MCPSections: View {
                 HostSignInPanel(config: config, host: host, page: .mcp,
                                 codePrompt: "After approving, paste the address your browser ended on (it starts http://127.0.0.1).")
                 if let editor {
-                    MCPServerEditor(editor: editor, busy: config.busy.contains(host.id)) { json, secrets in
+                    MCPServerEditor(editor: editor, busy: config.busy.contains(host.id),
+                                    json: Binding(get: { store.mcpEditor?.json ?? "" }, set: { store.mcpEditor?.json = $0 }),
+                                    secretName: $secretName, secretValue: $secretValue) { secrets in
+                        guard let draft = store.mcpEditor else { return }
                         Task {
-                            if await config.perform(.mcpSave(json: json, secrets: secrets, replacing: editor.replacing), on: host) != nil {
-                                store.mcpEditor = nil
+                            switch await config.save(draft, secrets: secrets, on: host) {
+                            case .saved: closeEditor()
+                            case .changed(let current): store.mcpEditor?.opened = current
+                            case .failed: break
                             }
                         }
-                    } cancel: { store.mcpEditor = nil }
+                    } cancel: { closeEditor() }
+                    // Another server's editor is another view: it starts from that server's JSON.
+                    .id(editor.replacing ?? "")
                 }
                 if inventory.servers.isEmpty {
                     SettingsSection("MCP servers") { SettingsFootnote("No MCP servers yet.") }
                 } else {
                     SettingsSection("MCP servers", count: inventory.servers.count) {
-                    SettingsCard {
+                    SHListCard {
                         ForEach(inventory.servers) { server in
                             HStack(spacing: SH.Space.s) {
                                 MCPServerLine(server: server)
                                 if editable {
-                                    MCPServerControls(server: server, config: config, host: host) {
+                                    MCPServerControls(server: server, config: config, host: host, editing: editor != nil) {
                                         Task {
-                                            if case .mcpEntry(let json)? = await config.perform(.mcpEntry(name: server.name), on: host) {
-                                                store.mcpEditor = MCPEditor(replacing: server.name, json: json)
+                                            // An editor opened while the host was answering keeps what's typed in it.
+                                            if case .mcpEntry(let json)? = await config.perform(.mcpEntry(name: server.name), on: host),
+                                               store.mcpEditor == nil {
+                                                openEditor(MCPEditor(hostID: host.id, replacing: server.name, json: json))
                                             }
                                         }
                                     }
@@ -59,7 +73,7 @@ struct MCPSections: View {
                 }
                 if editable {
                     HStack(spacing: SH.Space.xl) {
-                        Button("Add server") { store.mcpEditor = MCPEditor(replacing: nil, json: MCPEditor.template) }
+                        Button("Add server") { openEditor(MCPEditor(hostID: host.id, replacing: nil, json: MCPEditor.template)) }
                             .buttonStyle(.settingsLink)
                             .disabled(editor != nil)
                         Button("Check again") { Task { await config.perform(.mcpRefresh, on: host) } }
@@ -76,14 +90,23 @@ struct MCPSections: View {
                 }
             }
         }
+        // Its Mac being offline hides the editor: it can still be given up.
+        if editorHost?.isConnected == false {
+            Button("Cancel", action: closeEditor).buttonStyle(.shTouchPill)
+        }
     }
-}
 
-/// A server being added (`replacing` nil) or edited, as `{"mcpServers": …}` JSON.
-struct MCPEditor: Equatable {
-    var replacing: String?
-    var json: String
-    static let template = "{\n  \"mcpServers\": {\n    \"name\": { \"type\": \"http\", \"url\": \"https://\" }\n  }\n}"
+    private func openEditor(_ editor: MCPEditor) {
+        secretName = ""
+        secretValue = ""
+        store.mcpEditor = editor
+    }
+
+    private func closeEditor() {
+        secretName = ""
+        secretValue = ""
+        store.mcpEditor = nil
+    }
 }
 
 /// The server's JSON, and its secrets: each a variable or header name with the value the host
@@ -91,11 +114,11 @@ struct MCPEditor: Equatable {
 private struct MCPServerEditor: View {
     let editor: MCPEditor
     let busy: Bool
-    let save: (String, [String: String]) -> Void
+    @Binding var json: String
+    @Binding var secretName: String
+    @Binding var secretValue: String
+    let save: ([String: String]) -> Void
     let cancel: () -> Void
-    @State private var json = ""
-    @State private var secretName = ""
-    @State private var secretValue = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.m) {
@@ -122,17 +145,16 @@ private struct MCPServerEditor: View {
             HStack(spacing: SH.Space.l) {
                 Button("Save") {
                     let name = secretName.trimmingCharacters(in: .whitespaces)
-                    save(json, name.isEmpty || secretValue.isEmpty ? [:] : [name: secretValue])
+                    save(name.isEmpty || secretValue.isEmpty ? [:] : [name: secretValue])
                 }
-                .buttonStyle(.settingsPill(.dark))
+                .buttonStyle(.shTouchPill(.primary))
                 .disabled(busy || json.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Cancel", action: cancel).buttonStyle(.settingsPill)
+                Button("Cancel", action: cancel).buttonStyle(.shTouchPill)
             }
         }
         .padding(SH.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .shCard(radius: SHListMetrics.cardRadius)
-        .onAppear { json = editor.json }
     }
 }
 
@@ -141,6 +163,8 @@ private struct MCPServerControls: View {
     let server: HostMCPServer
     let config: ClientHostConfig
     let host: SettingsHost
+    /// An editor is open: no other starts until it closes.
+    let editing: Bool
     let edit: () -> Void
     @State private var removing = false
 
@@ -148,10 +172,11 @@ private struct MCPServerControls: View {
         let run: (RemoteHostConfigRequest) -> Void = { request in Task { await config.perform(request, on: host) } }
         HStack(spacing: SH.Space.s) {
             Toggle("\(server.name) on", isOn: Binding(get: { server.enabled }, set: { run(.mcpSetEnabled(name: server.name, on: $0)) }))
-                .toggleStyle(.settingsSwitch)
+                .toggleStyle(.shTouchSwitch)
                 .labelsHidden()
             Menu {
                 Button("Edit…", action: edit)
+                    .disabled(editing)
                 if server.oauth == true {
                     if server.signedIn == true {
                         Button("Sign out") { run(.mcpSignOut(name: server.name)) }
@@ -227,7 +252,7 @@ struct SubagentProfilesScreen: View {
                 if profiles.isEmpty {
                     SettingsFootnote("No profiles yet.")
                 } else {
-                    SettingsCard {
+                    SHListCard {
                         ForEach(profiles) { profile in
                             Button { navigator.open(.settings(.subagent(profile.file))) } label: {
                                 SettingsRow(profile.name, subtitle: HostInventoryPresentation.profileLine(profile), subtitleMono: false,
@@ -242,7 +267,7 @@ struct SubagentProfilesScreen: View {
                 if config.canEdit(host) {
                     HStack(spacing: SH.Space.l) {
                         Button("New profile") { navigator.open(.settings(.subagent(SubagentProfileScreen.newFile))) }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                         if profiles.contains(where: \.isDefault) || profiles.isEmpty {
                             Button("Restore defaults…") { restoring = true }
                                 .buttonStyle(.settingsLink)
@@ -273,14 +298,14 @@ struct ProfileModelRow: View {
     @State private var models = ModelListing(models: [], defaultModel: nil)
 
     var body: some View {
-        SettingsControlRow("Model") {
+        SettingsControlRow("Model", wrappingValue: true) {
             HarnessModelField(title: "Subagent model", selection: Binding(get: {
                 SubagentProfileText(text).scalar("model") ?? ""
             }, set: { value in
                 var profile = SubagentProfileText(text)
                 profile.set("model", scalar: value.isEmpty ? nil : value)
                 text = profile.text
-            }), resetTitle: resetTitle, listing: models)
+            }), resetTitle: resetTitle, listing: models, forHelpers: true)
         }
         .task(id: host?.modelCatalogID) {
             models = ModelListing(models: [], defaultModel: nil)
@@ -317,7 +342,7 @@ struct SubagentProfileScreen: View {
                     .textInputAutocapitalization(.never)
             }
             if editable {
-                SettingsCard {
+                SHListCard {
                     ProfileModelRow(host: store.mobileHost(host.id), text: $text, resetTitle: "Inherit from the thread")
                         .disabled(config.busy.contains(host.id) || (!isNew && loaded == nil))
                 }
@@ -340,11 +365,11 @@ struct SubagentProfileScreen: View {
                             }
                         }
                     }
-                    .buttonStyle(.settingsPill(.dark))
+                    .buttonStyle(.shTouchPill(.primary))
                     .disabled(config.busy.contains(host.id) || (!isNew && text == loaded?.text) || (isNew && name.isEmpty))
                     if !isNew, loaded != nil {
                         Button("Delete…", role: .destructive) { deleting = true }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                     }
                 }
                 .confirmationDialog("Delete \(file)?", isPresented: $deleting) {
@@ -372,8 +397,9 @@ struct SubagentProfileScreen: View {
                     if isNew {
                         if text.isEmpty { text = "---\nname: \ndescription: \ntools: [read, grep, find, ls]\n---\n" }
                     } else if let read = await config.profile(file, on: host) {
-                        loaded = read
-                        text = read.text
+                        let kept = ClientHostConfig.reread(read, loaded: loaded, draft: text)
+                        loaded = kept.loaded
+                        text = kept.draft
                     }
                 }
         }
@@ -417,9 +443,9 @@ struct ProviderSections: View {
                                     if await config.perform(request, on: host) != nil { keyFor = nil }
                                 }
                             }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                             .disabled(key.isEmpty || config.busy.contains(host.id))
-                            Button("Cancel") { key = ""; keyFor = nil }.buttonStyle(.settingsPill)
+                            Button("Cancel") { key = ""; keyFor = nil }.buttonStyle(.shTouchPill)
                         }
                         SettingsFootnote("The host checks the key with the provider before saving it.")
                     }
@@ -431,7 +457,7 @@ struct ProviderSections: View {
                 ForEach(["Subscription", "API key", "Custom"], id: \.self) { badge in
                     if let rows = page.groups[badge], !rows.isEmpty {
                         SettingsSection(badge == "Subscription" ? "Subscriptions" : badge == "API key" ? "API keys" : "Custom providers") {
-                            SettingsCard {
+                            SHListCard {
                                 ForEach(rows) { provider in
                                     HStack(spacing: SH.Space.s) {
                                         SettingsRow(provider.name, subtitle: provider.problem ?? HostInventoryPresentation.subscriptionUsage(provider) ?? HostInventoryPresentation.providerLine(provider),
@@ -472,7 +498,7 @@ struct ProviderSections: View {
                                     }
                                 }
                             }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                         }
                         if config.servesExtensions(host) {
                             // Providers come from extensions: Pi's, or Tools' on a host that predates harnesses.
@@ -613,11 +639,17 @@ struct HostSignInPanel: View {
                             .textSelection(.enabled)
                         SettingsFootnote("Enter this code on the page.")
                     }
-                    if let address = progress.authorizationURL.flatMap(URL.init(string:)) {
+                    if page == .codex, progress.deviceCode != nil { SettingsFootnote(CodexAccount.deviceHelp) }
+                    // A paired host names the address: Codex's opens only on OpenAI's own sites, Antigravity's on Google's.
+                    if let address = page == .codex ? CodexAccount.verificationURL(progress.authorizationURL)
+                        : page == .antigravity ? HostSignInProgress.antigravityAuthorizationURL(progress.authorizationURL)
+                        : progress.authorizationURL.flatMap(URL.init(string:)) {
                         Button(progress.deviceCode == nil ? "Open sign-in page" : "Open the page") { openURL(address) }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                     }
-                    if let prompt = progress.prompt {
+                    if [.claude, .antigravity].contains(page), let message = progress.message {
+                        SettingsFootnote(message)
+                    } else if let prompt = progress.prompt {
                         SettingsFootnote(prompt.message)
                         if prompt.kind == .select {
                             Menu("Choose…") {
@@ -625,9 +657,9 @@ struct HostSignInPanel: View {
                                     Button(option.label) { send(option.id, progress: progress) }
                                 }
                             }
-                            .buttonStyle(.settingsPill)
+                            .buttonStyle(.shTouchPill)
                         } else {
-                            if prompt.kind == .secret {
+                            if prompt.kind == .secret || ([.claude, .antigravity].contains(page) && prompt.kind == .manualCode) {
                                 SecureField(prompt.placeholder ?? "Answer", text: $code)
                                     .privacySensitive()
                                     .textFieldStyle(SHTextFieldStyle(mono: true))
@@ -639,26 +671,32 @@ struct HostSignInPanel: View {
                                     .textInputAutocapitalization(.never)
                                     .accessibilityLabel(prompt.message)
                             }
-                            Button("Continue") { send(code, progress: progress) }.buttonStyle(.settingsPill)
+                            Button("Continue") { send(code, progress: progress) }.buttonStyle(.shTouchPill)
                         }
                     } else if progress.wantsCode {
                         SettingsFootnote(codePrompt)
-                        TextField("Code or address", text: $code)
-                            .textFieldStyle(SHTextFieldStyle(mono: true))
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
+                        if page == .claude {
+                            SecureField("Claude sign-in code", text: $code)
+                                .privacySensitive()
+                                .textFieldStyle(SHTextFieldStyle(mono: true))
+                        } else {
+                            TextField("Code or address", text: $code)
+                                .textFieldStyle(SHTextFieldStyle(mono: true))
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                        }
                         Button("Send") { send(code, progress: progress) }
-                        .buttonStyle(.settingsPill)
+                        .buttonStyle(.shTouchPill)
                         .disabled(code.isEmpty)
                     }
                     Button("Cancel") { Task { await config.cancelSignIn(on: host) } }
                         .buttonStyle(.settingsLink)
                 case .done:
                     SettingsFootnote("Signed in on \(host.name).")
-                    Button("Done") { config.clearSignIn(on: host) }.buttonStyle(.settingsPill)
+                    Button("Done") { config.clearSignIn(on: host) }.buttonStyle(.shTouchPill)
                 case .failed:
                     SettingsFootnote(progress.message ?? "The sign-in didn't finish.", tone: .failed)
-                    Button("OK") { config.clearSignIn(on: host) }.buttonStyle(.settingsPill)
+                    Button("OK") { config.clearSignIn(on: host) }.buttonStyle(.shTouchPill)
                 }
             }
             .padding(SH.Space.l)
@@ -714,7 +752,7 @@ struct HostConfigBody<Content: View>: View {
             if let host {
                 if let problem = config.problems[host.id] {
                     SHBanner(.failed, title: problem) {
-                        Button("OK") { config.dismissProblem(on: host) }.buttonStyle(.settingsPill)
+                        Button("OK") { config.dismissProblem(on: host) }.buttonStyle(.shTouchPill)
                     }
                 }
                 if !host.isConnected {

@@ -10,7 +10,7 @@ import Testing
 @Suite("Git diff parsing")
 struct GitDiffParseTests {
     @Test func aModificationKeepsBothSidesLineNumbers() throws {
-        let file = try #require(GitDiff.parse("""
+        let file = try #require(DiffFile.parse("""
         diff --git a/file.txt b/file.txt
         index 1111111..2222222 100644
         --- a/file.txt
@@ -35,7 +35,7 @@ struct GitDiffParseTests {
     }
 
     @Test func aNewFileHasNoOldSide() throws {
-        let file = try #require(GitDiff.parse("""
+        let file = try #require(DiffFile.parse("""
         diff --git a/new.txt b/new.txt
         new file mode 100644
         index 0000000..abcdef0
@@ -53,7 +53,7 @@ struct GitDiffParseTests {
     }
 
     @Test func aDeletedFileIsShownByItsOldPath() throws {
-        let file = try #require(GitDiff.parse("""
+        let file = try #require(DiffFile.parse("""
         diff --git a/old.txt b/old.txt
         deleted file mode 100644
         --- a/old.txt
@@ -70,7 +70,7 @@ struct GitDiffParseTests {
     }
 
     @Test func aPureRenameHasNoHunks() throws {
-        let file = try #require(GitDiff.parse("""
+        let file = try #require(DiffFile.parse("""
         diff --git a/old-name.txt b/new-name.txt
         similarity index 100%
         rename from old-name.txt
@@ -82,14 +82,14 @@ struct GitDiffParseTests {
     }
 
     @Test func binaryFilesAreFlaggedFromEitherGitSpelling() throws {
-        let changed = try #require(GitDiff.parse("""
+        let changed = try #require(DiffFile.parse("""
         diff --git a/image.bin b/image.bin
         index 1111111..2222222 100644
         Binary files a/image.bin and b/image.bin differ
         """).first)
         #expect(changed.isBinary && changed.hunks.isEmpty && changed.displayPath == "image.bin")
 
-        let added = try #require(GitDiff.parse("""
+        let added = try #require(DiffFile.parse("""
         diff --git a/new.bin b/new.bin
         new file mode 100644
         GIT binary patch
@@ -99,7 +99,7 @@ struct GitDiffParseTests {
     }
 
     @Test func lineIDsAreUniqueAcrossTheFilesHunks() throws {
-        let file = try #require(GitDiff.parse("""
+        let file = try #require(DiffFile.parse("""
         diff --git a/file.txt b/file.txt
         --- a/file.txt
         +++ b/file.txt
@@ -119,7 +119,7 @@ struct GitDiffParseTests {
     }
 
     @Test func noNewlineMarkersAreNotLines() throws {
-        let file = try #require(GitDiff.parse("""
+        let file = try #require(DiffFile.parse("""
         diff --git a/file.txt b/file.txt
         --- a/file.txt
         +++ b/file.txt
@@ -133,7 +133,7 @@ struct GitDiffParseTests {
     }
 
     @Test func multipleFilesSplitOnTheirHeaders() {
-        let files = GitDiff.parse("""
+        let files = DiffFile.parse("""
         diff --git a/a.txt b/a.txt
         --- a/a.txt
         +++ b/a.txt
@@ -154,13 +154,13 @@ struct GitDiffParseTests {
     /// Output without a `diff --git` header still parses from its ---/+++ markers, and CRLF
     /// line endings never leak `\r` into line text.
     @Test func headerlessDiffsAndCRLFLinesParse() throws {
-        let file = try #require(GitDiff.parse("--- /dev/null\r\n+++ b/untracked.txt\r\n@@ -0,0 +1 @@\r\n+hello\r\n").first)
+        let file = try #require(DiffFile.parse("--- /dev/null\r\n+++ b/untracked.txt\r\n@@ -0,0 +1 @@\r\n+hello\r\n").first)
         #expect(file.displayPath == "untracked.txt" && file.isNew)
         #expect(file.hunks.first?.lines.map(\.text) == ["hello"])
     }
 
     @Test func quotedPathsLoseTheirQuotes() throws {
-        let file = try #require(GitDiff.parse("""
+        let file = try #require(DiffFile.parse("""
         diff --git "a/with space.txt" "b/with space.txt"
         --- "a/with space.txt"
         +++ "b/with space.txt"
@@ -171,75 +171,28 @@ struct GitDiffParseTests {
         #expect(file.displayPath == "with space.txt")
     }
 
+    /// git writes a name with a quote, backslash or (under `core.quotepath`) non-ASCII byte C-quoted.
+    @Test func quotedPathsAreUnescaped() {
+        let files = DiffFile.parse(#"""
+        diff --git "a/say \"hi\".txt" "b/say \"hi\".txt"
+        --- "a/say \"hi\".txt"\#t
+        +++ "b/say \"hi\".txt"\#t
+        @@ -1 +1 @@
+        -x
+        +y
+        diff --git "a/back\\slash" "b/back\\slash"
+        new file mode 100644
+        diff --git a/plain.txt "b/caf\303\251.txt"
+        similarity index 100%
+        rename from plain.txt
+        rename to "caf\303\251.txt"
+        """#)
+        #expect(files.map(\.displayPath) == [#"say "hi".txt"#, #"back\slash"#, "café.txt"])
+        #expect(files.map(\.oldPath) == [#"say "hi".txt"#, nil, "plain.txt"])
+    }
+
     @Test func emptyInputHasNoFiles() {
-        #expect(GitDiff.parse("").isEmpty)
-    }
-}
-
-@Suite("Review rows")
-struct ReviewRowsTests {
-    private func lines(_ kind: DiffLine.Kind, _ range: ClosedRange<Int>, idOffset: Int = 0) -> [DiffLine] {
-        range.map { n in
-            DiffLine(kind: kind, text: "line \(n)",
-                     oldLine: kind == .added ? nil : n, newLine: kind == .removed ? nil : n, id: idOffset + n)
-        }
-    }
-
-    private func folds(_ rows: [ReviewRow]) -> [(count: Int, kind: DiffLine.Kind, range: String)] {
-        rows.compactMap { row in
-            guard case .collapsed(_, let count, let kind, let range) = row.kind else { return nil }
-            return (count, kind, range)
-        }
-    }
-
-    /// More than eight changed lines in a row keep five at the head and one at the tail.
-    @Test func aLongChangedRunFoldsItsMiddle() throws {
-        let removed = lines(.removed, 20...32)
-        let added = lines(.added, 1...3, idOffset: 100)
-        let file = Fixture.diffFile("a.swift", hunks: [DiffHunk(header: "@@ -20,13 +1,3 @@", lines: removed + added)])
-
-        let rows = reviewRows(file, expandedRuns: [])
-
-        let fold = try #require(folds(rows).first)
-        #expect(folds(rows).count == 1)
-        #expect(fold.count == 7 && fold.kind == .removed && fold.range == "25–31")
-        #expect(rows.count == 1 + 5 + 1 + 1 + 3)
-        #expect(Set(rows.map(\.id)).count == rows.count, "row ids must be unique for ForEach")
-    }
-
-    /// Unchanged context folds more symmetrically: three lines each side.
-    @Test func aLongContextRunKeepsThreeLinesEachSide() throws {
-        let file = Fixture.diffFile("a.swift", hunks: [DiffHunk(header: "@@ -1,12 +1,12 @@", lines: lines(.context, 1...12))])
-        let fold = try #require(folds(reviewRows(file, expandedRuns: [])).first)
-        #expect(fold.count == 6 && fold.range == "4–9")
-    }
-
-    @Test func runsAtTheThresholdStayWhole() {
-        let file = Fixture.diffFile("a.swift", hunks: [DiffHunk(header: "@@ -1,8 +0,0 @@", lines: lines(.removed, 1...8))])
-        #expect(folds(reviewRows(file, expandedRuns: [])).isEmpty)
-    }
-
-    @Test func expandingAFoldShowsEveryLine() throws {
-        let file = Fixture.diffFile("a.swift", hunks: [DiffHunk(header: "@@ -1,13 +0,0 @@", lines: lines(.removed, 1...13))])
-        let key = try #require(reviewRows(file, expandedRuns: []).compactMap { row -> String? in
-            if case .collapsed(let key, _, _, _) = row.kind { return key }
-            return nil
-        }.first)
-
-        #expect(reviewRows(file, expandedRuns: [key]).count == 1 + 13)
-        #expect(reviewRows(file, expandedRuns: nil).count == 1 + 13, "nil expands everything")
-    }
-
-    @Test func everyHunkStartsWithItsHeaderRow() {
-        let file = Fixture.diffFile("a.swift", hunks: [
-            DiffHunk(header: "@@ -1 +1 @@", lines: lines(.added, 1...1)),
-            DiffHunk(header: "@@ -9 +9 @@", lines: lines(.added, 9...9)),
-        ])
-        let headers = reviewRows(file, expandedRuns: nil).compactMap { row -> String? in
-            if case .hunk(let header) = row.kind { return header }
-            return nil
-        }
-        #expect(headers == ["@@ -1 +1 @@", "@@ -9 +9 @@"])
+        #expect(DiffFile.parse("").isEmpty)
     }
 }
 

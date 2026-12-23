@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Observation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -14,6 +15,9 @@ struct MobileFreshnessCheck {
         retention()
         try await readiness()
         try await home()
+        try await homePacing()
+        try await homeAsking()
+        try await homeIntervals()
         try await homeDigests()
         try await hints()
         print("PASS: review cache cost plateaus and LRU-evicts; offscreen retention keeps viewers and the newest few")
@@ -131,8 +135,11 @@ struct MobileFreshnessCheck {
     static func home() async throws {
         let early = AgentID(rawValue: "early"), held = AgentID(rawValue: "held")
         let quiet = AgentID(rawValue: "quiet"), legacy = AgentID(rawValue: "legacy"), other = AgentID(rawValue: "other")
-        let studio = try FeedHost(agents: [agent("early", .working, lastActiveAt: 10), agent("held", .working, lastActiveAt: 10),
-                                           agent("quiet", .idle, lastActiveAt: 5), agent("legacy", .idle, lastActiveAt: nil)])
+        let touched = AgentID(rawValue: "touched"), moved = AgentID(rawValue: "moved")
+        let studioAgents = [agent("early", .working, lastActiveAt: 10), agent("held", .working, lastActiveAt: 10),
+                            agent("quiet", .idle, lastActiveAt: 5), agent("legacy", .idle, lastActiveAt: nil),
+                            agent("touched", .idle, lastActiveAt: 5), agent("moved", .idle, lastActiveAt: 5)]
+        let studio = try FeedHost(agents: studioAgents)
         let build = try FeedHost(agents: [agent("other", .working, lastActiveAt: 10), agent("other-held", .working, lastActiveAt: 10)])
         build.hold(AgentID(rawValue: "other-held"))
         studio.hold(held)
@@ -162,14 +169,33 @@ struct MobileFreshnessCheck {
         check(studio.asked(quiet) == 1 && studio.asked(legacy) == 1, "quiet threads are read once per connection")
 
         // A reconnect: a running thread whose pi session, generation and revision are unchanged
-        // answers `unchanged` and keeps its digest; an idle one (a preview, no revision) is read again.
+        // answers `unchanged` and keeps its digest. An idle one (a preview, no revision) is read
+        // again only when the pushed state says it may have moved.
+        var later = studioAgents
+        later[4].lastActiveAt = 6
+        later[5].piSessionID = "another"
+        studio.setState(later)
         hosts.disconnect(studioID)
         hosts.retry(studioID)
         try await waitUntil("Studio back") { hosts.host(studioID)?.phase == .connected }
         await feed.refresh()
         check(studio.asked(early) == 1 && studio.unchanged(early) >= 1, "an unchanged running thread is not paged again (\(studio.asked(early)))")
-        check(studio.asked(quiet) == 2 && studio.asked(legacy) == 2, "previews carry no revision: read again (\(studio.asked(quiet)))")
+        check(studio.asked(quiet) == 1, "an idle thread with no turn since is not read again (\(studio.asked(quiet)))")
+        check(studio.asked(legacy) == 2 && studio.asked(touched) == 2 && studio.asked(moved) == 2,
+              "one with no lastActiveAt, a newer one or another pi session is")
         check(doing(studioID, early) == "Thinking", "the kept digest still shows")
+
+        // A hint reads it, and so does a pull to refresh on a connection that would keep it.
+        feed.invalidate(FleetRef(host: studioID, agent: quiet))
+        await feed.refresh()
+        check(studio.asked(quiet) == 2, "a hinted thread is read (\(studio.asked(quiet)))")
+        hosts.disconnect(studioID)
+        hosts.retry(studioID)
+        try await waitUntil("Studio back to be pulled") { hosts.host(studioID)?.phase == .connected }
+        await feed.refresh()
+        check(studio.asked(quiet) == 2, "kept across this reconnect")
+        await feed.refresh(rereadQuiet: true)
+        check(studio.asked(quiet) == 3, "a pull reads it (\(studio.asked(quiet)))")
 
         // Its pi restarted while away (a new generation, the same revision number): never taken
         // as unchanged; read whole on the next sweep.
@@ -182,6 +208,142 @@ struct MobileFreshnessCheck {
         check(studio.asked(early) == 2, "another generation's equal revision is read whole (\(studio.asked(early)))")
         check(!studio.mutated && !build.mutated, "Home sent only reads")
         hosts.setForeground(false)
+    }
+
+    /// Many digests changing within one publish interval redraw Home at most twice, and the last
+    /// ones show while a later read is still held.
+    @MainActor
+    static func homePacing() async throws {
+        let names = (0..<6).map { "p\($0)" }
+        let held = AgentID(rawValue: "last")
+        let host = try FeedHost(agents: (names + ["last"]).map { agent($0, .working, lastActiveAt: 1) }, current: true)
+        host.hold(held)
+        let hosts = MobileHosts(defaults: scratchDefaults(), tokens: .memory(), pause: { _ in try await Task.sleep(for: .milliseconds(20)) })
+        let id = try hosts.add(RemoteHostEntry(name: "Paced", address: "127.0.0.1", port: String(host.port), token: FeedHost.token))
+        hosts.setForeground(true)
+        try await waitUntil("paced host connected") { hosts.host(id)?.phase == .connected && !hosts.host(id)!.state.agents.isEmpty }
+        let feed = HomeFeed.of(hosts)
+        // Long enough that every read lands inside it, however slow the machine.
+        feed.publishInterval = .seconds(2)
+        let changes = Changes()
+        changes.follow(feed)
+        let sweep = Task { await feed.refresh() }
+        try await waitUntil("every read before the held one shows") {
+            names.allSatisfy { name in feed.model.recents.contains { $0.ref.agent.rawValue == name && $0.doing == "Thinking" } }
+        }
+        check(changes.count <= 2, "six changed digests redraw Home at most twice (\(changes.count))")
+        // The host counts a held answer as it builds it, so what Home shows tells whether it was sent.
+        func lastShown() -> Bool { feed.model.recents.contains { $0.ref.agent == held && $0.doing == "Thinking" } }
+        try await waitUntil("the last read reaches the host") { host.digests(held).asked.count == 1 }
+        check(!lastShown(), "the last read is still held")
+        host.release(held)
+        await sweep.value
+        check(lastShown(), "the last read shows once released")
+        hosts.setForeground(false)
+    }
+
+    /// A thread a push makes ask is read past a held sweep, and the sweep's older answer of it,
+    /// arriving last, is dropped.
+    @MainActor
+    static func homeAsking() async throws {
+        let first = AgentID(rawValue: "w0"), ask = AgentID(rawValue: "ask")
+        let names = (0..<20).map { "w\($0)" } + ["ask"]
+        let working = names.map { agent($0, .working, lastActiveAt: 1) }
+        var blocked = working
+        blocked[20].status = .blocked
+        blocked[20].waitingOn = "Keep it?"
+        let host = try FeedHost(agents: working, current: true)
+        let hosts = MobileHosts(defaults: scratchDefaults(), tokens: .memory(), pause: { _ in try await Task.sleep(for: .milliseconds(20)) })
+        let id = try hosts.add(RemoteHostEntry(name: "Asking", address: "127.0.0.1", port: String(host.port), token: FeedHost.token))
+        hosts.setForeground(true)
+        try await waitUntil("asking host connected") { hosts.host(id)?.phase == .connected && !hosts.host(id)!.state.agents.isEmpty }
+        let feed = HomeFeed.of(hosts)
+        func offered() -> Bool { feed.model.needsYou.contains { $0.ref.agent == ask && $0.reply == .choose(["Keep", "Drop"]) } }
+        func shown(_ name: String) -> Bool { feed.model.recents.contains { $0.ref.agent.rawValue == name && $0.doing == "Thinking" } }
+        // The glance's watch: its next sweep is far enough off to leave this one to the check.
+        let watching = Task { await feed.watch(.glance) }
+        try await waitUntil("the first sweep ends") { shown("ask") }
+
+        // A sweep held on the first thread: the push still gets its question.
+        host.hold(first)
+        var reads = host.digests(first).asked.count
+        let held = Task { await feed.refresh() }
+        try await waitUntil("the sweep waits on the first thread") { host.digests(first).asked.count > reads }
+        let gate = host.takeHold(first)
+        host.setRevision(ask, 2)
+        host.setState(blocked)
+        host.push()
+        try await waitUntil("the question's options show while the sweep is held") { offered() }
+        gate?.signal()
+        await held.value
+
+        // Answered and asking again: the sweep's read, built before, lands after the newer one.
+        host.setRevision(ask, 3)
+        host.setState(working)
+        host.push()
+        try await waitUntil("back to work") { hosts.host(id)?.state.agents.last?.status == .working }
+        await feed.refresh()
+        check(!offered(), "the answered question is gone")
+        host.setRevision(ask, 4)
+        host.hold(ask)
+        reads = host.digests(ask).asked.count
+        let older = Task { await feed.refresh() }
+        try await waitUntil("the sweep's read of it is held") { host.digests(ask).asked.count > reads }
+        let late = host.takeHold(ask)
+        host.setRevision(ask, 5)
+        host.setState(blocked)
+        host.push()
+        try await waitUntil("the newer read shows") { offered() }
+        late?.signal()
+        await older.value
+        check(offered(), "an older revision answered last is not kept")
+        check(!host.mutated, "Home sent only reads")
+        watching.cancel()
+        await watching.value
+        hosts.setForeground(false)
+    }
+
+    /// The glance alone polls slowly; a list appearing sweeps at once.
+    @MainActor
+    static func homeIntervals() async throws {
+        check(HomeFeed.interval(lists: 0) == .seconds(15), "only the glance watching waits long")
+        check(HomeFeed.interval(lists: 1) == .seconds(3) && HomeFeed.interval(lists: 2) == .seconds(3), "any list polls every 3 s")
+        let run = AgentID(rawValue: "run")
+        let host = try FeedHost(agents: [agent("run", .working, lastActiveAt: 1)], current: true)
+        let hosts = MobileHosts(defaults: scratchDefaults(), tokens: .memory(), pause: { _ in try await Task.sleep(for: .milliseconds(20)) })
+        let id = try hosts.add(RemoteHostEntry(name: "Intervals", address: "127.0.0.1", port: String(host.port), token: FeedHost.token))
+        hosts.setForeground(true)
+        try await waitUntil("interval host connected") { hosts.host(id)?.phase == .connected && !hosts.host(id)!.state.agents.isEmpty }
+        let feed = HomeFeed.of(hosts)
+        let glance = Task { await feed.watch(.glance) }
+        try await waitUntil("the glance's sweep") { feed.model.recents.contains { $0.doing == "Thinking" } }
+        try await Task.sleep(for: .milliseconds(200))
+        let reads = host.digests(run).asked.count
+        // `waitUntil` gives up before the glance's wait is over, so only the list can bring this read.
+        let list = Task { await feed.watch() }
+        try await waitUntil("a list sweeps at once") { host.digests(run).asked.count > reads }
+        list.cancel()
+        glance.cancel()
+        await list.value
+        await glance.value
+        hosts.setForeground(false)
+    }
+
+    /// Counts the writes of Home's model.
+    @MainActor
+    final class Changes {
+        private(set) var count = 0
+
+        func follow(_ feed: HomeFeed) {
+            withObservationTracking { _ = feed.model } onChange: { [weak self, weak feed] in
+                // Called as the model is written, on the main actor: tracked again before the next write.
+                MainActor.assumeIsolated {
+                    guard let self, let feed else { return }
+                    self.count += 1
+                    Task { @MainActor in self.follow(feed) }
+                }
+            }
+        }
     }
 
     @MainActor
@@ -205,13 +367,23 @@ struct MobileFreshnessCheck {
         check(host.digests(run).asked.last == .some(1), "it asks with its own revision")
 
         // A reconnect: the running thread is unchanged (same session, generation, revision); the
-        // preview is read whole and was never asked with revision 0.
+        // preview is kept, and read whole (never asked with revision 0) by a pull to refresh.
         hosts.disconnect(id)
         hosts.retry(id)
         try await waitUntil("digest host back") { hosts.host(id)?.phase == .connected }
         await feed.refresh()
         check(host.digests(run).full == 1 && host.digests(run).unchanged == 2, "a reconnect keeps an unchanged running thread")
+        check(host.digests(idle).full == 1, "a reconnect does not read an idle thread again")
+        await feed.refresh(rereadQuiet: true)
         check(host.digests(idle).full == 2 && host.digests(idle).asked.allSatisfy { $0 == nil }, "a preview is never asked as unchanged")
+        // Another pull on the same connection reads it too, and leaves it kept across the next reconnect.
+        await feed.refresh(rereadQuiet: true)
+        check(host.digests(idle).full == 3, "a second pull on one connection reads an idle thread again (\(host.digests(idle).full))")
+        hosts.disconnect(id)
+        hosts.retry(id)
+        try await waitUntil("digest host back after the pulls") { hosts.host(id)?.phase == .connected }
+        await feed.refresh()
+        check(host.digests(idle).full == 3, "a reconnect after a pull does not read it again (\(host.digests(idle).full))")
 
         // Its pi restarted: another generation answers whole, never as unchanged.
         host.setGeneration("g2")
@@ -375,6 +547,7 @@ final class FeedHost: @unchecked Sendable {
     private var digestUnchanged: [AgentID: Int] = [:]
     private var digestAsked: [AgentID: [UInt64?]] = [:]
     private var tooLarge: Set<AgentID> = []
+    private var revisions: [AgentID: UInt64] = [:]
     private var busy = 0
     private var busyServed = 0
     private var watches: [[AgentID]] = []
@@ -398,21 +571,9 @@ final class FeedHost: @unchecked Sendable {
         self.agents = agents
         self.refuses = refuses
         self.current = current
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = in_addr_t(INADDR_LOOPBACK).bigEndian
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        precondition(fd >= 0 && bound == 0 && listen(fd, 8) == 0)
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
-        }
+        let (fd, port) = loopbackListen(backlog: 8)
         self.fd = fd
-        port = UInt16(bigEndian: address.sin_port)
+        self.port = port
         Thread.detachNewThread { [self] in
             while true {
                 let client = accept(fd, nil, nil)
@@ -449,6 +610,16 @@ final class FeedHost: @unchecked Sendable {
     func hold(_ agent: AgentID) { lock.withLock { held[agent] = DispatchSemaphore(value: 0) } }
     func release(_ agent: AgentID) { lock.withLock { held.removeValue(forKey: agent) }?.signal() }
     func setState(_ agents: [Agent]) { lock.withLock { self.agents = agents } }
+    func setRevision(_ agent: AgentID, _ revision: UInt64) { lock.withLock { revisions[agent] = revision } }
+    /// Ends the hold for later reads; the read already waiting goes on when the returned gate is signalled.
+    func takeHold(_ agent: AgentID) -> DispatchSemaphore? { lock.withLock { held.removeValue(forKey: agent) } }
+    /// The state, pushed to every connection.
+    func push() {
+        let (live, state) = lock.withLock {
+            (connections, ShepherdState(spaces: [Space(id: SpaceID(rawValue: "home"), name: "Home", path: "/src")], agents: agents))
+        }
+        for client in live { try? write(client, .stateChanged(state: state)) }
+    }
 
     private func serve(_ client: Int32) {
         let connection = lock.withLock { serial += 1; return serial }
@@ -463,7 +634,7 @@ final class FeedHost: @unchecked Sendable {
             }
         }
         do {
-            guard case .hello(let id, let token, _, _, _) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)) else { return }
+            guard case .hello(let id, let token, _, _, _) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client)) else { return }
             guard token == Self.token, !refuses else {
                 try write(client, .error(id: id, code: RemoteProtocol.unauthorizedCode, message: "bad token"))
                 return
@@ -473,7 +644,7 @@ final class FeedHost: @unchecked Sendable {
             ] + (current ? [RemoteProtocol.nativeFleetDigestCapability, RemoteProtocol.nativeThreadRevisionsCapability] : [])))
             lock.withLock { _ = connections.insert(client) }
             while true {
-                let request = try NDJSON.decode(RemoteRequest.self, from: readLine(client))
+                let request = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client))
                 switch request {
                 case .stateFetch(let id):
                     let state = lock.withLock { ShepherdState(spaces: [Space(id: SpaceID(rawValue: "home"), name: "Home", path: "/src")], agents: agents) }
@@ -499,15 +670,20 @@ final class FeedHost: @unchecked Sendable {
                             return .error(id: id, code: "busy", message: "Too many fleet reads.")
                         }
                         if tooLarge.contains(agentID) { return .error(id: id, code: "too_large", message: "Use a thread snapshot for this digest.") }
-                        let running = agents.first { $0.id == agentID }?.status == .working
+                        let status = agents.first { $0.id == agentID }?.status
+                        let running = status == .working || status == .blocked
                         let live = NativeThreadSession(piSessionID: agentID.rawValue, generation: generation)
-                        if running, session == live, revision == 1 {
+                        let now = revisions[agentID] ?? 1
+                        if running, session == live, revision == now {
                             digestUnchanged[agentID, default: 0] += 1
-                            return .fleetDigest(id: id, result: .unchanged(piSessionID: live.piSessionID, generation: live.generation, revision: 1))
+                            return .fleetDigest(id: id, result: .unchanged(piSessionID: live.piSessionID, generation: live.generation, revision: now))
                         }
                         digestFull[agentID, default: 0] += 1
+                        let question = status == .blocked
+                            ? NativeFleetDigest.Question(dialogID: "d", kind: .select, title: "Keep it?", options: ["Keep", "Drop"]) : nil
                         let digest = NativeFleetDigest(session: running ? live : NativeThreadSession(piSessionID: agentID.rawValue, generation: "preview"),
-                                                       revision: running ? 1 : 0, running: running, doing: running ? "Thinking" : nil)
+                                                       revision: running ? now : 0, running: running, question: question,
+                                                       doing: running ? "Thinking" : nil)
                         return .fleetDigest(id: id, result: .digest(digest))
                     }
                     // A held read answers later on its own thread, so the connection keeps serving.
@@ -536,7 +712,8 @@ final class FeedHost: @unchecked Sendable {
                     }
                     lock.withLock { counts[agentID, default: 0] += 1 }
                     let reply = { [self] in
-                        let snapshot = NativeThreadSnapshot(piSessionID: agentID.rawValue, generation: generation, revision: 1, running: running,
+                        // An idle one is a preview, which names no content.
+                        let snapshot = NativeThreadSnapshot(piSessionID: agentID.rawValue, generation: generation, revision: running ? 1 : 0, running: running,
                                                             supportedActions: [], dialogsSupported: false, dialogs: [], messages: [],
                                                             provisional: [], clipped: false, runtime: "rpc")
                         write(.nativeThread(id: id, result: .snapshot(value: snapshot)), to: client, ifStill: connection)
@@ -550,16 +727,6 @@ final class FeedHost: @unchecked Sendable {
         } catch {
             return
         }
-    }
-
-    private func readLine(_ fd: Int32) throws -> Data {
-        var line = Data()
-        var byte: UInt8 = 0
-        while Darwin.read(fd, &byte, 1) == 1 {
-            if byte == 10 { return line }
-            line.append(byte)
-        }
-        throw CocoaError(.fileReadUnknown)
     }
 
     private let writing = NSLock()
@@ -581,8 +748,6 @@ final class FeedHost: @unchecked Sendable {
     }
 
     private func write(_ fd: Int32, _ reply: RemoteReply) throws {
-        let data = try NDJSON.encode(reply)
-        let written = writing.withLock { data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, data.count) } }
-        guard written == data.count else { throw CocoaError(.fileWriteUnknown) }
+        try loopbackWrite(fd, reply, lock: writing)
     }
 }

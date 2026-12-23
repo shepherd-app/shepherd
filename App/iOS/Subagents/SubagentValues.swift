@@ -5,10 +5,6 @@ import ShepherdProtocol
 import ShepherdRemote
 
 extension MobileLayout {
-    /// The iPad inspector beside the thread (iPadSteer, iPadSubagents boards).
-    static let subagentInspectorMinWidth: CGFloat = 340
-    static let subagentInspectorIdealWidth: CGFloat = 400
-    static let subagentInspectorMaxWidth: CGFloat = 480
     /// Sibling runs shown as tabs over the inspector; more step with ‹ › instead.
     static let subagentTabsMax = 4
     /// Space between a section's head and its cards.
@@ -91,8 +87,11 @@ struct SubagentList: Equatable {
     struct Key: Equatable {
         var runs: [NativeSubagent]
         var placements: [String: NativeSubagentPlacement]
+        /// What the runs' models are called: a listing read later names them.
+        var names: ModelNameLookup
 
         @MainActor init(_ store: NativeThreadStore) {
+            names = ModelNames.shared.lookup
             runs = store.subagents
             placements = store.placements
         }
@@ -102,8 +101,9 @@ struct SubagentList: Equatable {
 
     @MainActor init(_ store: NativeThreadStore) {
         let sections = nativeRunSections(store.subagents, placements: store.placements, turnOrder: store.rows.map(\.id))
-        current = sections.current.map(nativeRunSummary)
-        earlier = sections.earlier.map(nativeRunSummary)
+        let names = ModelNames.shared.lookup
+        current = sections.current.map { nativeRunSummary($0, names: names) }
+        earlier = sections.earlier.map { nativeRunSummary($0, names: names) }
     }
 }
 

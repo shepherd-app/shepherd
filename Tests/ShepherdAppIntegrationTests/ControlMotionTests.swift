@@ -10,7 +10,7 @@ import Testing
 /// The shared controls' motion, read from off-screen frames: a segmented picker's pill slides
 /// (or cross-fades under Reduce Motion), a switch's knob slides, a disabled control fades while
 /// its label changes at once, a status pill fades to a new state but ticks at once, a toast
-/// rises, and a slider tracks its value without easing.
+/// drops from the header, and a slider tracks its value without easing.
 @Suite("Control motion", .mainActorExclusive, .timingSensitive)
 @MainActor
 struct ControlMotionTests {
@@ -188,30 +188,33 @@ struct ControlMotionTests {
     // MARK: Toast
 
     private struct ToastHost: View {
+        static let header: CGFloat = 60
         let model: Model
 
         var body: some View {
             Color.sh.bgWindow
                 .frame(width: 420, height: 140)
-                .shToast(item: Binding(get: { model.toast }, set: { model.toast = $0 }))
+                .shToast(item: Binding(get: { model.toast }, set: { model.toast = $0 }), headerHeight: Self.header)
         }
     }
 
-    /// A toast rises from the bottom edge as it fades in; under Reduce Motion it only fades,
+    /// A toast drops from the top edge as it fades in; under Reduce Motion it only fades,
     /// in place.
     @Test(arguments: [false, true])
-    func aToastRisesFromTheBottomUnlessReduceMotion(reduceMotion: Bool) async throws {
+    func aToastDropsFromTheTopUnlessReduceMotion(reduceMotion: Bool) async throws {
         let model = Model()
-        let window = OffscreenWindow(size: CGSize(width: 420, height: 140), dark: false,
+        // Dark: a raised card stands out from the window about twice as much as white on near-white does.
+        let window = OffscreenWindow(size: CGSize(width: 420, height: 140), dark: true,
                                      ToastHost(model: model).environment(\._accessibilityReduceMotion, reduceMotion))
         defer { window.close() }
-        // A column through the toast, left of its text.
-        let strip = CGRect(x: 420 - SH.Space.xl - 150, y: 0, width: 1, height: 140)
+        // A column through the centered toast, between the text and the close button.
+        let strip = CGRect(x: 420 / 2 + 80, y: 0, width: 1, height: 140)
         let recording = await MotionProbe.record(window, region: strip) {
             model.toast = SHToast(.done, subject: "worker", message: "finished · 5 files")
         }
 
         let rest = try #require(recording.settled.centroid(differingFrom: recording.before))
+        #expect(rest > ToastHost.header, "the toast rests below the header")
         let centroids = recording.inBetween.compactMap { $0.centroid(differingFrom: recording.before, minimumMass: 0.5) }
         #expect(!centroids.isEmpty, "caught arriving in \(recording.frames.count) frames")
         if reduceMotion {
@@ -222,9 +225,8 @@ struct ControlMotionTests {
             #expect(!centroids.isEmpty, "caught fading in \(recording.frames.count) frames")
             #expect(centroids.allSatisfy { abs($0 - rest) < 5 }, "it fades where it rests (\(rest)): \(centroids)")
         } else {
-            // Not a set distance up the rise: a throttled machine (about 30 Hz) first catches the toast some 80 ms in, already
-            // 12 points up. The fade's own drift stays within 3 points of rest.
-            #expect(centroids.contains { $0 > rest + 6 }, "it rises from below \(rest): \(centroids)")
+            // A throttled machine may miss the first frames. The fade alone drifts less than 3 points.
+            #expect(centroids.contains { $0 < rest - 6 }, "it drops from above \(rest): \(centroids)")
         }
     }
 
@@ -251,7 +253,7 @@ struct ControlMotionTests {
         let strip = CGRect(x: 0, y: size.height / 2, width: size.width, height: 1)
 
         let toTwo = await MotionProbe.record(window, region: strip, timeout: 1) { vm.selectAgent(two) }
-        #expect(vm.isReviewPaneShowing)
+        #expect(vm.rightPaneContent == .review)
         #expect(!toTwo.settled.matches(toTwo.before), "agent two's toolbar showed")
         #expect(toTwo.inBetween.isEmpty, "switching never animates the toolbar")
         let toOne = await MotionProbe.record(window, region: strip, timeout: 1) { vm.selectAgent(one) }
@@ -263,7 +265,7 @@ struct ControlMotionTests {
         vm.selectAgent(one)
 
         let opening = await MotionProbe.record(window, region: strip) { vm.openUserReview() }
-        #expect(vm.isReviewPaneShowing)
+        #expect(vm.rightPaneContent == .review)
         #expect(!opening.inBetween.isEmpty, "the review toggle lights up as a fade")
     }
 

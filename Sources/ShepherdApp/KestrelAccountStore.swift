@@ -21,7 +21,8 @@ final class KestrelAccountStore {
 
     nonisolated private static let keys = [
         ("anthropic", "Anthropic", "ANTHROPIC_API_KEY"), ("deepseek", "DeepSeek", "DEEPSEEK_API_KEY"),
-        ("kimi", "Kimi", "KIMI_API_KEY"), ("openai-api", "OpenAI", "OPENAI_API_KEY")
+        ("kimi", "Kimi", "KIMI_API_KEY"), ("openai-api", "OpenAI", "OPENAI_API_KEY"),
+        ("opencode-go", "OpenCode Go", "OPENCODE_API_KEY")
     ]
     private let secrets: any MCPSecretStore
     private let logins: [Login]
@@ -29,6 +30,8 @@ final class KestrelAccountStore {
     private let validate: @Sendable (String, String) async throws -> Void
     private(set) var pending: Set<String> = []
     var didChange: () -> Void = {}
+    /// An API key was saved or removed, by Kestrel's provider id: engines already running still hold the old one.
+    var keyChanged: (String) -> Void = { _ in }
     /// Kestrel's providers whose sign-in or key a Kestrel thread's turn was refused with (`noteTurnError`), until it is
     /// signed in or saved again: the page says so beside it, as Settings ▸ Pi ▸ Sign-in does for pi's.
     private(set) var refused: Set<String> = []
@@ -36,7 +39,7 @@ final class KestrelAccountStore {
     /// A Kestrel thread's turn failed: when the provider refused its sign-in or key, its row on Settings ▸ Kestrel says so.
     /// `provider` is Kestrel's id (`KestrelLaunch.kestrelProvider`).
     func noteTurnError(_ message: String, provider: String?) {
-        guard let provider, PiAuthText.isSignInFailure(message) || NativeTurnError(text: message).kind == .auth else { return }
+        guard let provider, SignInFailure.matches(message) || NativeTurnError(text: message).kind == .auth else { return }
         refused.insert(provider)
     }
 
@@ -201,7 +204,7 @@ final class KestrelAccountStore {
                     }
                     var request = URLRequest(url: address, timeoutInterval: 10)
                     request.httpShouldHandleCookies = false
-                    let session = URLSession(configuration: .ephemeral, delegate: LocalCallbackDelegate(), delegateQueue: nil)
+                    let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
                     defer { session.invalidateAndCancel() }
                     do { _ = try await session.data(for: request) }
                     catch { throw RemoteCreateAgentError("Couldn’t reach Google Cloud CLI on this Mac.") }
@@ -224,12 +227,14 @@ final class KestrelAccountStore {
             do { try await Task.detached { [secrets] in try secrets.set(value, for: provider) }.value }
             catch { throw RemoteCreateAgentError("Couldn’t save this key to the Mac’s Keychain.") }
             refused.remove(provider)
+            keyChanged(provider)
         case .signOut where knownKey:
             let removed = await Task.detached { [secrets] in
                 secrets.remove(provider)
                 return !secrets.accounts(withPrefix: provider).contains(provider)
             }.value
             guard removed else { throw RemoteCreateAgentError("Couldn’t remove this key from the Mac’s Keychain.") }
+            keyChanged(provider)
         default: throw RemoteCreateAgentError("Kestrel doesn’t support this account action.")
         }
         didChange()
@@ -237,7 +242,7 @@ final class KestrelAccountStore {
     }
 }
 
-private final class LocalCallbackDelegate: NSObject, URLSessionTaskDelegate {
+final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)

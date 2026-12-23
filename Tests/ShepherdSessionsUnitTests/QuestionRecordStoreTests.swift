@@ -63,9 +63,9 @@ struct QuestionRecordStoreTests {
         store.save(sessionID: "s", records: [("user:1", steered)], questions: questions,
                    generation: store.loadSession(sessionID: "s").generation)
         store.flush()
-        #expect(store.loadQuestions(sessionID: "s") == questions)
-        #expect(store.load(sessionID: "s").map(\.id) == ["user:1"])
-        #expect(store.loadQuestions(sessionID: "other").isEmpty)
+        #expect(store.loadSession(sessionID: "s").questions == questions)
+        #expect(store.loadSession(sessionID: "s").entries.map(\.id) == ["user:1"])
+        #expect(store.loadSession(sessionID: "other").questions.isEmpty)
     }
 
     @Test func onlyTheNewestQuestionsAreKept() throws {
@@ -76,7 +76,7 @@ struct QuestionRecordStoreTests {
             Self.question("\($0)", endedAt: Double($0))
         }, generation: store.loadSession(sessionID: "s").generation)
         store.flush()
-        let loaded = store.loadQuestions(sessionID: "s")
+        let loaded = store.loadSession(sessionID: "s").questions
         #expect(loaded.count == ThreadOriginStore.questionLimit && loaded.first?.id == "2")
     }
 
@@ -87,9 +87,9 @@ struct QuestionRecordStoreTests {
         try Data(#"{"version":1,"entries":[{"id":"user:1","record":{"steered":true}}]}"#.utf8)
             .write(to: dir.appendingPathComponent("s.json"))
         let store = ThreadOriginStore(directory: dir)
-        let origins = store.load(sessionID: "s")
+        let origins = store.loadSession(sessionID: "s").entries
         #expect(origins.map(\.id) == ["user:1"])
         #expect(origins.first?.record.origin(text: "steered message") == .steered)
-        #expect(store.loadQuestions(sessionID: "s").isEmpty)
+        #expect(store.loadSession(sessionID: "s").questions.isEmpty)
     }
 }

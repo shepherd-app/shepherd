@@ -35,27 +35,43 @@ struct AutomationDetailContent: View {
     let pad: Bool
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    /// The iPad's detail column is under `automationDetailWideWidth`.
+    @State private var narrow = false
+
+    /// One edge for the iPad's bar, the page and the action bar.
+    private var inset: CGFloat { pad && !narrow ? MobileLayout.settingsPadPageInset : MobileLayout.gutter }
 
     var body: some View {
         let store = AutomationsStore.of(hosts)
         if let detail = store.details[key] {
-            content(detail, store: store)
+            // Pushed beside the sidebar on iPhone Duo, where the screen starts at the top edge (`DuoTopEdge`), the name heads
+            // the page as a Goal loop's does; the bar's title would lie over it.
+            VerticalBars { bars in content(detail, store: store, headed: bars && !pad && sizeClass == .regular) }
         } else {
-            SHEmptyState(Text("Automation gone"), message: "This automation is no longer on its host.") { EmptyView() }
+            SHEmptyState(Text("Loop gone"), message: "This loop is no longer on its host.") { EmptyView() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    private func content(_ detail: AutomationDetail, store: AutomationsStore) -> some View {
+    private func content(_ detail: AutomationDetail, store: AutomationsStore, headed: Bool) -> some View {
         let row = detail.row
         let busy = store.busy.contains(key)
         return VStack(spacing: 0) {
-            if pad { header(row, store: store) }
+            if pad {
+                header(row, store: store)
+            } else if headed {
+                Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
+                    .padding(.horizontal, MobileLayout.gutter)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, SH.Space.s)
+                    .accessibilityAddTraits(.isHeader)
+            }
             ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
                 if let failure = store.failure, !pad {
                     SHBanner(.failed, title: failure.message) {
-                        Button("OK") { store.failure = nil }.buttonStyle(.settingsPill)
+                        Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                     }
                 }
                 if let trigger = detail.trigger {
@@ -88,13 +104,16 @@ struct AutomationDetailContent: View {
                     SettingsFootnote(reason)
                 }
             }
-            .padding(MobileLayout.gutter)
+            .padding(.horizontal, inset)
+            .padding(.vertical, MobileLayout.gutter)
             .frame(maxWidth: pad ? MobileLayout.automationDetailMaxWidth : .infinity, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: pad ? .leading : .center)
             }
             .refreshable { await store.refresh() }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { narrow = $0 < MobileLayout.automationDetailWideWidth }
         .safeAreaInset(edge: .bottom) { actions(row, trigger: detail.trigger, busy: busy, store: store) }
+        .toolbar(removing: headed ? .title : nil)
         .toolbar {
             if !pad {
                 ToolbarItem(placement: .primaryAction) { menu(row, store: store) }
@@ -104,36 +123,41 @@ struct AutomationDetailContent: View {
 
     /// Whether `kind` is being asked about here, for a confirmation dialog anchored on the
     /// control that asks (a popover's arrow points at it on iPad and wide iPhones).
-    private func confirming(_ kind: AutomationsStore.Confirmation.Kind, store: AutomationsStore) -> Binding<Bool> {
+    private func confirming(_ kind: AutomationsStore.Confirmation.Kind) -> Binding<Bool> {
         let asked = AutomationsStore.Confirmation(key: key, kind: kind)
-        return Binding(get: { store.confirming == asked },
-                       set: { if $0 { store.confirming = asked } else if store.confirming == asked { store.confirming = nil } })
+        let window = navigator.loopWindow
+        return Binding(get: { window.confirming == asked },
+                       set: { if $0 { window.confirming = asked } else if window.confirming == asked { window.confirming = nil } })
     }
 
     /// iPad: the name over when it runs and where, and the ••• menu (iPadAutomations' detail bar).
     private func header(_ row: AutomationListRow, store: AutomationsStore) -> some View {
         PadColumnBar(title: row.name, subtitle: [row.when, row.hostTag ?? row.place].joined(separator: " · "),
-                     inset: MobileLayout.settingsPadPageInset) {
-            menu(row, store: store).buttonStyle(.glass).tint(Color.sh.textPrimary)
+                     inset: inset) {
+            menu(row, store: store, inPadBar: true).glassEffect(.regular, in: Circle()).tint(Color.sh.textPrimary)
         }
     }
 
-    private func menu(_ row: AutomationListRow, store: AutomationsStore) -> some View {
+    private func menu(_ row: AutomationListRow, store: AutomationsStore, inPadBar: Bool = false) -> some View {
         Menu {
             if let run = row.run {
                 Button("Open Run", systemImage: "text.bubble") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }
             }
             Button("Edit", systemImage: "pencil") { edit() }.disabled(!row.abilities.edit)
-            Button("Delete Automation", systemImage: "trash", role: .destructive) { store.confirming = .init(key: key, kind: .delete) }
+            Button("Delete Loop", systemImage: "trash", role: .destructive) { navigator.loopWindow.confirming = .init(key: key, kind: .delete) }
                 .disabled(!row.abilities.edit)
         } label: {
-            Image(systemName: "ellipsis")
-                .shTouchTarget(height: SH.Height.controlS, width: SH.Height.controlS)
-                .tint(Color.sh.textPrimary)
+            if inPadBar {
+                AutomationBarGlyph(systemImage: "ellipsis")
+            } else {
+                Image(systemName: "ellipsis")
+                    .shTouchTarget(height: SH.Height.controlS, width: SH.Height.controlS)
+                    .tint(Color.sh.textPrimary)
+            }
         }
         .accessibilityLabel("More for \(row.name)")
-        .confirmationDialog("Delete \(row.name)?", isPresented: confirming(.delete, store: store), titleVisibility: .visible) {
-            Button("Delete Automation", role: .destructive) {
+        .confirmationDialog("Delete \(row.name)?", isPresented: confirming(.delete), titleVisibility: .visible) {
+            Button("Delete Loop", role: .destructive) {
                 // The iPhone's detail closes once the host has removed it; the list stays.
                 let detail = MobileRoute.automations(.detail(host: key.host, automation: key.automation))
                 store.delete(key) { navigator.close(detail) }
@@ -170,12 +194,12 @@ struct AutomationDetailContent: View {
             if !pad, let last = detail.lastRun {
                 VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                     SettingsCaption("Last run")
-                    SettingsCard { runRow(last) }
+                    SHListCard { runRow(last) }
                 }
             }
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                 SettingsCaption("Runs", count: detail.runs.count)
-                SettingsCard {
+                SHListCard {
                     if detail.trigger != nil {
                         ForEach(detail.runs) { run in
                             AutomationInboxRunRow(run: run, open: run.agent.map { agent in { open(run: run, agent: agent) } })
@@ -272,7 +296,8 @@ struct AutomationDetailContent: View {
                 }
             }
             AutomationFactRow("Limits", value: trigger.limits)
-            AutomationFactRow("Model", value: trigger.model, mono: trigger.model != "Default")
+            let model = AutomationTriggerText.model(row.settings, names: ModelNames.shared.lookup)
+            AutomationFactRow("Model", value: model, mono: model != "Default")
         }
     }
 
@@ -280,7 +305,7 @@ struct AutomationDetailContent: View {
     private func pending(_ trigger: AutomationTriggerDetail, row: AutomationListRow, busy: Bool, store: AutomationsStore) -> some View {
         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
             SettingsCaption("Waiting", count: trigger.pending.count)
-            SettingsCard {
+            SHListCard {
                 ForEach(trigger.pending) { event in
                     AutomationPendingRowView(event: event, enabled: row.abilities.triggers && !busy,
                                              run: { store.runEvent(key, eventID: event.id) },
@@ -307,12 +332,12 @@ struct AutomationDetailContent: View {
                 primary("Run now") { store.run(key) }
                     .disabled(!row.abilities.run || busy)
             } else if row.live, let run = row.run {
-                Button("Stop") { store.confirming = .init(key: key, kind: .stop) }
+                Button("Stop") { navigator.loopWindow.confirming = .init(key: key, kind: .stop) }
                     .disabled(!row.abilities.stop || busy)
-                    .confirmationDialog("Stop the run?", isPresented: confirming(.stop, store: store), titleVisibility: .visible) {
+                    .confirmationDialog("Stop the run?", isPresented: confirming(.stop), titleVisibility: .visible) {
                         Button("Stop Run", role: .destructive) { store.stop(key) }
                     } message: {
-                        Text("Its thread on \(row.hostName) is deleted. The automation stays.")
+                        Text("Its thread on \(row.hostName) is deleted. The loop stays.")
                     }
                 primary("Open run") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }
             } else {
@@ -323,10 +348,11 @@ struct AutomationDetailContent: View {
                     .disabled(!row.abilities.run || busy)
             }
         }
-        .frame(maxWidth: pad ? MobileLayout.automationDetailMaxWidth - 2 * MobileLayout.gutter : .infinity)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.horizontal, MobileLayout.gutter)
-        .padding(.vertical, SH.Space.m)
+        .frame(maxWidth: pad ? MobileLayout.automationDetailMaxWidth - 2 * inset : .infinity)
+        .frame(maxWidth: .infinity, alignment: pad ? .leading : .center)
+        .padding(.horizontal, inset)
+        .padding(.bottom, SH.Space.m)
+        .floatingBarFade()
     }
 
     /// The bar's main word, in 600.
@@ -435,10 +461,10 @@ struct AutomationPendingRowView: View, Equatable {
             HStack(spacing: SH.Space.m) {
                 // Secondary: the footer's Run now stays the screen's one primary action.
                 Button("Run now", systemImage: "play.fill", action: run)
-                    .buttonStyle(.settingsPill)
+                    .buttonStyle(.shTouchPill)
                     .accessibilityLabel("Run now: \(event.summary)")
                 Button("Dismiss", action: dismiss)
-                    .buttonStyle(.settingsPill)
+                    .buttonStyle(.shTouchPill)
                     .accessibilityLabel("Dismiss: \(event.summary)")
             }
             .disabled(!enabled)

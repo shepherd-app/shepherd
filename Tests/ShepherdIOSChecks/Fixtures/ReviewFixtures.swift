@@ -25,12 +25,12 @@ extension FixtureCatalog {
                           }),
             FixtureScreen(name: "review-full", hosts: ReviewFixture.hosts(), routes: [thread, changes], prepare: { app in
                 await ReviewFixture.annotate(app)
-                ReviewStores.shared.store(for: ref).padLayout = .full
+                app.navigator.reviewPresentation.state(for: ref).padLayout = .full
             }),
             FixtureScreen(name: "review-split", hosts: ReviewFixture.hosts(), routes: [thread, changes], prepare: { app in
                 await ReviewFixture.annotate(app)
                 let store = ReviewStores.shared.store(for: ref)
-                store.padLayout = .full
+                app.navigator.reviewPresentation.state(for: ref).padLayout = .full
                 store.diffStyle = .split
             }),
             FixtureScreen(name: "review-pr", hosts: ReviewFixture.hosts(), routes: [thread, changes], prepare: { app in
@@ -43,7 +43,7 @@ extension FixtureCatalog {
             FixtureScreen(name: "review-base", hosts: ReviewFixture.hosts(), routes: [thread, changes], prepare: { app in
                 let store = ReviewStores.shared.store(for: ref)
                 await ReviewFixture.loaded(store)
-                store.pickingBase = true
+                app.navigator.reviewPresentation.state(for: ref).pickingBase = true
                 await ReviewFixture.until { store.branches != nil }
             }),
             // A host without the Changes engine: today's working tree review, the same screens.
@@ -55,6 +55,9 @@ extension FixtureCatalog {
                               let store = ReviewStores.shared.store(for: ref)
                               await ReviewFixture.until { store.loadError != nil && !store.loading }
                           }),
+            // The review kept current: a turn settling while it is on screen, then a change made while it was away. Comments,
+            // the one being written and the reader's marks stay. Shot: a changed file opened from the thread.
+            FixtureScreen(name: "review-follow", hosts: ReviewFollowFixture.hosts(), routes: [thread, changes], prepare: ReviewFollowFixture.run),
             FixtureScreen(name: "review-worktree", hosts: ReviewFixture.hosts(worktree: true), routes: [thread, changes],
                           prepare: ReviewFixture.annotate),
         ]

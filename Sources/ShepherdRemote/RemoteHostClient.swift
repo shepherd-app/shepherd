@@ -13,9 +13,14 @@ public enum RemoteHostClientError: LocalizedError, CustomStringConvertible, Send
     case timeout
 
     public var errorDescription: String? {
-        // Notification settings display localizedDescription, not the debugging description.
-        guard case .rejected("push_registration", let message) = self else { return nil }
-        return message
+        // Screens show localizedDescription; without one the system says "The operation couldn’t be completed".
+        switch self {
+        case .rejected(_, let message), .outcomeUnknown(let message): message
+        case .resolveFailed(let host): "Couldn’t find \(host)."
+        case .system(_, let code): "Couldn’t reach the Mac: \(String(cString: strerror(code)))."
+        case .disconnected: "The connection to the Mac closed."
+        case .timeout: "The Mac took too long to answer."
+        }
     }
 
     public var description: String {
@@ -63,8 +68,6 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// PTY output (replay or live) for an attached session. Main queue.
     public var onNativeThreadChanged: ((AgentID) -> Void)?
     /// A connection can serve several surfaces. Observers must not keep a discarded surface alive.
-    @MainActor private lazy var orchestratorViewers = NSHashTable<OrchestratorClient>.weakObjects()
-    @MainActor func observeOrchestrators(_ viewer: OrchestratorClient) { orchestratorViewers.add(viewer) }
     public var onOutput: ((SessionID, Data) -> Void)?
     /// Completion must follow downstream parser consumption, including retirement on detach.
     public var onOutputConsumed: ((SessionID, Data, @escaping @Sendable () -> Void) -> Void)?
@@ -112,6 +115,8 @@ public final class RemoteHostClient: @unchecked Sendable {
     public var onThreadNotice: ((AgentID, String) -> Void)?
     /// Every app's run on the background host on this Mac (`appsChanged`). Main queue, in order.
     public var onAppsChanged: (([RemoteAppProcess]) -> Void)?
+    /// A thread's subagent rows as the host now holds them (`agentChildrenChanged`). Main queue.
+    public var onAgentChildren: ((AgentID, [ChildRun]) -> Void)?
     /// Why one of the background host on this Mac's agents waits, or nil once it starts again (`agentStartProblem`). Main queue.
     public var onAgentStartProblem: ((AgentID, NativeStartProblem?) -> Void)?
     /// The host's automations changed (`automationsChanged`): the background host on this Mac's, or
@@ -145,6 +150,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         set { capabilityLock.lock(); storedHostID = newValue; capabilityLock.unlock() }
     }
     private var storedHostID: UUID?
+    /// The host's name, from a `connect` that asked who answers first (`expectingHostID`); nil otherwise. Behind the same lock.
+    public private(set) var identifiedName: String? {
+        get { capabilityLock.lock(); defer { capabilityLock.unlock() }; return storedIdentifiedName }
+        set { capabilityLock.lock(); storedIdentifiedName = newValue; capabilityLock.unlock() }
+    }
+    private var storedIdentifiedName: String?
 
     /// A request the Mac at the other end of this connection sent over it (`RemoteReply.fleetPeerCall`, `fleetLinkCapability`): serve it and
     /// call `reply` with the answer, from any thread. Called on the client's own queue, never main. Set before `connect`.
@@ -208,7 +219,6 @@ public final class RemoteHostClient: @unchecked Sendable {
         case exited(SessionID, Int32?)
         case designChanged(DesignID, UInt64?, UInt64?)
         case designSystemsChanged
-        case orchestratorsChanged(OrchestratorStream?)
         case fleetViewChanged
         case projectExecutionChanged(ProjectExecutionKey, UInt64)
         case capabilities(Set<String>)
@@ -223,6 +233,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case designImportProgress(DesignImportProgress)
         case threadNotice(AgentID, String)
         case appsChanged([RemoteAppProcess])
+        case agentChildren(AgentID, [ChildRun])
         case agentStartProblem(AgentID, NativeStartProblem?)
         case automationsChanged(AutomationID?, UUID?)
         case automationNotify(String, String, AutomationNotifyKind?, AutomationID?)
@@ -270,6 +281,10 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     static let requestTimeout: TimeInterval = 10
     static let localHandshakeTimeout: TimeInterval = 60
+    /// How long a `slowRequest` waits before asking the host whether it is still there.
+    static let probeDelay: TimeInterval = 2
+    /// Tests only: scales the waits, so a test of a slow reply needn't take as long as one.
+    var timeScale: Double = 1
     private static let maxQueuedWriteBytes = 8 * 1024 * 1024
 
     /// This connection's Browser tunnels (`RemoteProtocol.browserTunnelCapability`): opened on
@@ -371,7 +386,8 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// the token is sent, and one that answers as another host never receives it
     /// (`RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost)`). It passes
     /// `fetchesState: false` too, having no use for the host's workspace. `shouldDrainLocalHost`
-    /// decides from `helloOk`, before a workspace fetch or normal app traffic can fail.
+    /// decides from `helloOk`, before a workspace fetch or normal app traffic can fail. An address that
+    /// doesn't open within `connectTimeout` seconds is given up on.
     public func connect(
         host: String,
         port: UInt16,
@@ -380,43 +396,14 @@ public final class RemoteHostClient: @unchecked Sendable {
         capabilities: [String] = RemoteProtocol.clientCapabilities,
         expectingHostID: UUID? = nil,
         fetchesState: Bool = true,
+        connectTimeout: TimeInterval = 10,
         shouldDrainLocalHost: (@Sendable (String?, Set<String>) -> Bool)? = nil
     ) async throws -> ShepherdState {
         let opening = RemoteSocketOpen()
-        let attempt = try queue.sync {
-            guard self.fd < 0 else {
-                throw RemoteHostClientError.system(call: "connect", errno: EISCONN)
-            }
-            pendingOpen?.cancel()
-            pendingOpen = opening
-            connectionGeneration = UUID()
-            return connectionGeneration
-        }
+        let attempt = try claimAttempt(opening)
         return try await withTaskCancellationHandler {
-            let fd: Int32
-            do {
-                fd = try await opening.open(host: host, port: port, override: socketOpen)
-            } catch {
-                queue.sync { if connectionGeneration == attempt { pendingOpen = nil } }
-                throw error
-            }
-
-            try queue.sync {
-                guard !Task.isCancelled, connectionGeneration == attempt else {
-                    close(fd)
-                    throw CancellationError()
-                }
-                pendingOpen = nil
-                self.fd = fd
-                disconnectNotified = false
-                established = false
-                lineBuffer = LineBuffer(maxPayloadBytes: isLocal ? NDJSON.localMaxPayloadBytes : NDJSON.maxPayloadBytes)
-                let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-                source.setEventHandler { [weak self] in self?.handleReadable() }
-                source.setCancelHandler { close(fd) }
-                self.readSource = source
-                source.activate()
-            }
+            try await openSocket(opening, attempt: attempt, host: host, port: port, timeout: connectTimeout,
+                                 maxPayloadBytes: isLocal ? NDJSON.localMaxPayloadBytes : NDJSON.maxPayloadBytes)
 
             do {
                 // A loaded Mac can take a while to answer even its own app; only a remote host that
@@ -424,23 +411,19 @@ public final class RemoteHostClient: @unchecked Sendable {
                 let handshake = isLocal ? Self.localHandshakeTimeout : Self.requestTimeout
                 if let expectingHostID {
                     let identity = try await request(timeout: handshake, connectionGeneration: attempt) { id in .fleetIdentify(id: id) }
-                    guard case .fleetIdentity(_, let answered, _, _, _) = identity else {
+                    guard case .fleetIdentity(_, let answered, let name, _, _) = identity else {
                         throw RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost, message: "The host did not say who it is.")
                     }
                     guard answered == expectingHostID else {
                         throw RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost, message: "Another Mac answers at this address.")
                     }
+                    identifiedName = name
                 }
                 let helloReply = try await request(timeout: handshake, connectionGeneration: attempt) { id in
                     .hello(id: id, token: token, clientName: clientName, protocolVersion: RemoteProtocol.version,
                            capabilities: capabilities)
                 }
-                guard case .helloOk(_, _, let capabilities, let build, let answeredHostID) = helloReply else {
-                    if case .error(_, let code, let message) = helloReply {
-                        throw RemoteHostClientError.rejected(code: code, message: message)
-                    }
-                    throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected hello reply")
-                }
+                guard case .helloOk(_, _, let capabilities, let build, let answeredHostID) = helloReply else { throw Self.unexpected(helloReply, "unexpected hello reply") }
                 if let expectingHostID, answeredHostID != expectingHostID {
                     throw RemoteHostClientError.rejected(code: FleetProtocol.Code.wrongHost, message: "Another Mac answers at this address.")
                 }
@@ -459,12 +442,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                 }
                 guard fetchesState else { return ShepherdState() }
                 let stateReply = try await request(timeout: handshake, connectionGeneration: attempt) { id in .stateFetch(id: id) }
-                guard case .state(_, let state) = stateReply else {
-                    if case .error(_, let code, let message) = stateReply {
-                        throw RemoteHostClientError.rejected(code: code, message: message)
-                    }
-                    throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected state reply")
-                }
+                guard case .state(_, let state) = stateReply else { throw Self.unexpected(stateReply, "unexpected state reply") }
                 try queue.sync {
                     guard !Task.isCancelled else { throw CancellationError() }
                     guard connectionGeneration == attempt else { throw RemoteHostClientError.disconnected }
@@ -491,7 +469,22 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// `disconnect()`.
     func openUnauthenticated(host: String, port: UInt16, timeout: TimeInterval = 10) async throws {
         let opening = RemoteSocketOpen()
-        let attempt = try queue.sync {
+        let attempt = try claimAttempt(opening)
+        try await withTaskCancellationHandler {
+            try await openSocket(opening, attempt: attempt, host: host, port: port, timeout: timeout,
+                                 maxPayloadBytes: NDJSON.maxPayloadBytes)
+        } onCancel: {
+            // Never `sync`: cancel holds the task's status lock, and the queue may be resuming this task's reply,
+            // which waits for that lock. A teardown that runs late is harmless (the generation check).
+            self.queue.async {
+                if self.connectionGeneration == attempt { self.teardown(reason: "cancelled") }
+            }
+        }
+    }
+
+    /// Starts a connection attempt, cancelling a socket still being opened for an earlier one.
+    private func claimAttempt(_ opening: RemoteSocketOpen) throws -> UUID {
+        try queue.sync {
             guard self.fd < 0 else {
                 throw RemoteHostClientError.system(call: "connect", errno: EISCONN)
             }
@@ -500,36 +493,33 @@ public final class RemoteHostClient: @unchecked Sendable {
             connectionGeneration = UUID()
             return connectionGeneration
         }
-        try await withTaskCancellationHandler {
-            let fd: Int32
-            do {
-                fd = try await opening.open(host: host, port: port, timeout: timeout, override: socketOpen)
-            } catch {
-                queue.sync { if connectionGeneration == attempt { pendingOpen = nil } }
-                throw error
+    }
+
+    /// Opens the attempt's socket and reads from it, unless the attempt was given up meanwhile.
+    private func openSocket(_ opening: RemoteSocketOpen, attempt: UUID, host: String, port: UInt16,
+                            timeout: TimeInterval, maxPayloadBytes: Int) async throws {
+        let fd: Int32
+        do {
+            fd = try await opening.open(host: host, port: port, timeout: timeout, override: socketOpen)
+        } catch {
+            queue.sync { if connectionGeneration == attempt { pendingOpen = nil } }
+            throw error
+        }
+        try queue.sync {
+            guard !Task.isCancelled, connectionGeneration == attempt else {
+                close(fd)
+                throw CancellationError()
             }
-            try queue.sync {
-                guard !Task.isCancelled, connectionGeneration == attempt else {
-                    close(fd)
-                    throw CancellationError()
-                }
-                pendingOpen = nil
-                self.fd = fd
-                disconnectNotified = false
-                established = false
-                lineBuffer = LineBuffer(maxPayloadBytes: NDJSON.maxPayloadBytes)
-                let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-                source.setEventHandler { [weak self] in self?.handleReadable() }
-                source.setCancelHandler { close(fd) }
-                self.readSource = source
-                source.activate()
-            }
-        } onCancel: {
-            // Never `sync`: cancel holds the task's status lock, and the queue may be resuming this task's reply,
-            // which waits for that lock. A teardown that runs late is harmless (the generation check).
-            self.queue.async {
-                if self.connectionGeneration == attempt { self.teardown(reason: "cancelled") }
-            }
+            pendingOpen = nil
+            self.fd = fd
+            disconnectNotified = false
+            established = false
+            lineBuffer = LineBuffer(maxPayloadBytes: maxPayloadBytes)
+            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            source.setEventHandler { [weak self] in self?.handleReadable() }
+            source.setCancelHandler { close(fd) }
+            self.readSource = source
+            source.activate()
         }
     }
 
@@ -551,12 +541,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                 viewportGeneration: viewportGeneration
             )
         }
-        guard case .attached(_, let attachment) = reply else {
-            if case .error(_, let code, let message) = reply {
-                throw RemoteHostClientError.rejected(code: code, message: message)
-            }
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected attach reply")
-        }
+        guard case .attached(_, let attachment) = reply else { throw Self.unexpected(reply, "unexpected attach reply") }
         return attachment
     }
 
@@ -577,27 +562,30 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// List a host directory's subdirectories. Empty path = the host's home.
     public func listDir(path: String) async throws -> DirListing {
         let reply = try await request { id in .listDir(id: id, path: path) }
-        guard case .dirListing(_, let path, let parent, let dirs) = reply else {
-            if case .error(_, let code, let message) = reply {
-                throw RemoteHostClientError.rejected(code: code, message: message)
-            }
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected listDir reply")
-        }
+        guard case .dirListing(_, let path, let parent, let dirs) = reply else { throw Self.unexpected(reply, "unexpected listDir reply") }
         return DirListing(path: path, parent: parent, dirs: dirs)
     }
 
     /// The host's pi models, its configured default, and which take no thinking level.
-    public func listModels() async throws -> ModelListing {
-        let reply = try await request { id in .listModels(id: id) }
-        guard case .models(_, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses) = reply else {
+    public func listModels() async throws -> ModelListing { try await listModels(retryFailed: false) }
+
+    /// `retryFailed` has the host ask the harnesses it couldn't read again (`ModelListing.failedHarnesses`).
+    public func listModels(retryFailed: Bool) async throws -> ModelListing {
+        // The host asks each harness, which starts a process and may reach a provider.
+        let reply = try await slowRequest(timeout: 50) { .listModels(id: $0, retryFailed: retryFailed ? true : nil) }
+        guard case .models(_, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let failedHarnesses, let names) = reply else {
             if case .error(_, let code, let message) = reply {
                 throw RemoteHostClientError.rejected(code: code, message: message)
             }
             throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected listModels reply")
         }
-        return ModelListing(models: models, defaultModel: defaultModel, withoutThinking: withoutThinking,
-                            thinkingLevels: thinkingLevels, serviceTiers: serviceTiers, contexts: contexts, withoutImages: withoutImages,
-                            newThreadModels: newThreadModels, enabledHarnesses: enabledHarnesses)
+        let listing = ModelListing(models: models, defaultModel: defaultModel, withoutThinking: withoutThinking,
+                                   thinkingLevels: thinkingLevels, serviceTiers: serviceTiers, contexts: contexts, withoutImages: withoutImages,
+                                   newThreadModels: newThreadModels, enabledHarnesses: enabledHarnesses, failedHarnesses: failedHarnesses,
+                                   names: names)
+        // Surfaces that hold only an id (a saved default, a run's model) name it from here.
+        if names != nil { await MainActor.run { ModelNames.shared.learn(listing) } }
+        return listing
     }
 
     /// Asks this Mac's background host to drain (`hostDrainCapability`): the app is newer.
@@ -605,12 +593,7 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     private func drain(connectionGeneration: UUID?) async throws {
         let reply = try await request(connectionGeneration: connectionGeneration) { id in .drain(id: id) }
-        guard case .ok = reply else {
-            if case .error(_, let code, let message) = reply {
-                throw RemoteHostClientError.rejected(code: code, message: message)
-            }
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected drain reply")
-        }
+        guard case .ok = reply else { throw Self.unexpected(reply, "unexpected drain reply") }
     }
 
     /// Asks the background host on this Mac about an update this app installs; nil is yes (or,
@@ -639,11 +622,21 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     /// Starts a thread on the background host as this Mac's own app does (`startThread`).
     public func startThread(_ thread: RemoteThreadStart) async throws -> AgentID {
-        let reply = try await request { id in .startThread(id: id, thread: thread) }
+        var prepared = thread
+        if let images = thread.initialImages {
+            prepared.initialImages = try await Self.preparingImages(images) { images in
+                var start = thread
+                start.initialImages = images
+                return .startThread(id: Int.max, thread: start)
+            }
+        }
+        let start = prepared
+        // The host answers once the worktree is made and the agent spawned: up to 40 s of git over the network and 600 s
+        // of checkout before the spawn. Failing sooner would report a thread that goes on to run.
+        let reply = try await slowRequest(timeout: 700) { .startThread(id: $0, thread: start) }
         switch reply {
         case .agentCreated(_, let agentID): return agentID
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected startThread reply")
+        default: throw Self.unexpected(reply, "unexpected startThread reply")
         }
     }
 
@@ -652,22 +645,18 @@ public final class RemoteHostClient: @unchecked Sendable {
         let reply = try await request { id in .spaceAction(id: id, spaceID: spaceID, action: action) }
         switch reply {
         case .ok: return
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected spaceAction reply")
+        default: throw Self.unexpected(reply, "unexpected spaceAction reply")
         }
     }
 
     /// Renames, hides, reorders or removes one of the host's spaces (`spaceLifecycle`; a paired device or this Mac's own app).
     /// A host that does not offer it is `update_required`, before anything is sent.
     public func spaceLifecycle(_ action: RemoteSpaceLifecycle, spaceID: SpaceID) async throws {
-        guard supports(.spaceLifecycle) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage its spaces from here.")
-        }
+        try require(.spaceLifecycle, "Update Shepherd on the host to manage its spaces from here.")
         let reply = try await request { id in .spaceLifecycle(id: id, spaceID: spaceID, action: action) }
         switch reply {
         case .ok: return
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected spaceLifecycle reply")
+        default: throw Self.unexpected(reply, "unexpected spaceLifecycle reply")
         }
     }
 
@@ -677,8 +666,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let reply = try await self.request { id in .projectRequest(id: id, request: request) }
         switch reply {
         case .spaceAdded(_, let spaceID): return spaceID
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected projectRequest reply")
+        default: throw Self.unexpected(reply, "unexpected projectRequest reply")
         }
     }
 
@@ -686,17 +674,12 @@ public final class RemoteHostClient: @unchecked Sendable {
     @discardableResult
     public func addSpace(path: String) async throws -> SpaceID {
         let reply = try await request { id in .addSpace(id: id, path: path) }
-        guard case .spaceAdded(_, let spaceID) = reply else {
-            if case .error(_, let code, let message) = reply {
-                throw RemoteHostClientError.rejected(code: code, message: message)
-            }
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected addSpace reply")
-        }
+        guard case .spaceAdded(_, let spaceID) = reply else { throw Self.unexpected(reply, "unexpected addSpace reply") }
         return spaceID
     }
 
     /// Create an agent on the host. The host spawns pi; the agent arrives in
-    /// pushed state. Uses a longer timeout — spawning waits on the host GUI.
+    /// pushed state. Waits as `startThread` does: the host answers once any checkout is made.
     @discardableResult
     public func createAgent(
         spaceID: SpaceID,
@@ -712,22 +695,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         agentID chosenID: AgentID? = nil
     ) async throws -> AgentID {
         // An older host would pick its own id: a client waiting for the one it chose would never see the thread.
-        if chosenID != nil, !supports(.createAgentID) {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to show a new thread as it starts.")
-        }
-        if serviceTier != nil, !supports(.createAgentServiceTier) {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to choose a new thread's speed.")
-        }
+        try require(.createAgentID, if: chosenID != nil, "Update Shepherd on the host to show a new thread as it starts.")
+        try require(.createAgentServiceTier, if: serviceTier != nil, "Update Shepherd on the host to choose a new thread's speed.")
         // An older host would drop the images and start the thread without them.
-        if !initialImages.isEmpty, !supports(.createAgentImages) {
-            throw RemoteHostClientError.rejected(code: "update_required", message: Self.createAgentImagesRefusal)
-        }
-        if worktreeBase != nil || worktreeFetchFirst != nil, !supports(.creationOptions) {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to choose worktree creation options.")
-        }
-        if worktreeBranch != nil, !supports(.worktreeActions) {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to create worktree agents.")
-        }
+        try require(.createAgentImages, if: !initialImages.isEmpty, Self.createAgentImagesRefusal)
+        try require(.creationOptions, if: worktreeBase != nil || worktreeFetchFirst != nil, "Update Shepherd on the host to choose worktree creation options.")
+        try require(.worktreeActions, if: worktreeBranch != nil, "Update Shepherd on the host to create worktree agents.")
         let prepared = try await Self.preparingImages(initialImages) { images in
             .createAgent(id: Int.max, spaceID: spaceID, cwd: cwd, model: model, thinking: thinking,
                          initialPrompt: initialPrompt, worktreeBranch: worktreeBranch,
@@ -735,7 +708,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                          initialImages: images, serviceTier: serviceTier)
         }
         let images = prepared.isEmpty ? nil : prepared
-        let reply = try await request(timeout: 120) { id in
+        let reply = try await slowRequest(timeout: 700) { id in
             .createAgent(
                 id: id,
                 spaceID: spaceID,
@@ -751,12 +724,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                 agentID: chosenID
             )
         }
-        guard case .agentCreated(_, let agentID) = reply else {
-            if case .error(_, let code, let message) = reply {
-                throw RemoteHostClientError.rejected(code: code, message: message)
-            }
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected createAgent reply")
-        }
+        guard case .agentCreated(_, let agentID) = reply else { throw Self.unexpected(reply, "unexpected createAgent reply") }
         return agentID
     }
 
@@ -770,25 +738,19 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let reply = try await request(timeout: 120) { .creationOptions(id: $0, spaceID: spaceID, cwd: cwd, fetchFirst: fetchFirst) }
         if case .creationOptions(_, let options) = reply { return options }
-        if case .error(_, let code, let message) = reply { throw RemoteHostClientError.rejected(code: code, message: message) }
-        throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected creation options reply")
+        throw Self.unexpected(reply, "Unexpected creation options reply")
     }
 
     /// A space's branches for a new worktree's base (`creationBranchesCapability`).
     public func creationBranches(spaceID: SpaceID) async throws -> ChangesBranches {
-        guard supports(.creationBranches) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to choose a base branch.")
-        }
+        try require(.creationBranches, "Update Shepherd on the host to choose a base branch.")
         let reply = try await request { .creationBranches(id: $0, spaceID: spaceID) }
         if case .agentResult(_, .changesBranches(let branches)) = reply { return branches }
-        if case .error(_, let code, let message) = reply { throw RemoteHostClientError.rejected(code: code, message: message) }
-        throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected branches reply")
+        throw Self.unexpected(reply, "Unexpected branches reply")
     }
 
     public func upload(file: URL, sessionID: SessionID) async throws -> String {
-        guard supports(.upload) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to drop files or images.")
-        }
+        try require(.upload, "Update Shepherd on the host to drop files or images.")
         try queue.sync {
             guard !uploading else {
                 throw RemoteHostClientError.rejected(code: "upload_busy", message: "A file drop is already uploading to this host")
@@ -815,8 +777,7 @@ public final class RemoteHostClient: @unchecked Sendable {
             }
             let reply = try await request { .upload(id: $0, action: .finish(uploadID: uploadID)) }
             if case .uploadResult(_, .complete(let path)) = reply { return path }
-            if case .error(_, let code, let message) = reply { throw RemoteHostClientError.rejected(code: code, message: message) }
-            throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected upload completion")
+            throw Self.unexpected(reply, "Unexpected upload completion")
         } catch {
             _ = try? await request { .upload(id: $0, action: .cancel(uploadID: uploadID)) }
             throw error
@@ -891,7 +852,8 @@ public final class RemoteHostClient: @unchecked Sendable {
         let before = value.supportedActions
         for (capability, action) in [(RemoteProtocol.checkpointRecoveryCapability, "checkpointRecovery"), (RemoteProtocol.nativeRetryCapability, "retry"), (RemoteProtocol.nativeInterruptCapability, "interrupt"),
                                      (RemoteProtocol.nativeServiceTierCapability, "setServiceTier"), (RemoteProtocol.nativeGoalCapability, "goal"),
-                                     (RemoteProtocol.nativeImagesCapability, "images"), (RemoteProtocol.nativeQueueSubagentCapability, "queueSubagent"),
+                                     (RemoteProtocol.nativeImagesCapability, "images"), (RemoteProtocol.nativeReplyImagesCapability, "replyImages"),
+                                     (RemoteProtocol.nativeQueueSubagentCapability, "queueSubagent"),
                                      (RemoteProtocol.designReferencesCapability, "designReferences")]
         where !capabilities.contains(capability) {
             value.supportedActions.removeAll { $0 == action }
@@ -906,8 +868,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let reply = try await request { .nativeThreadSubscribe(id: $0, agentIDs: agentIDs) }
         if case .ok = reply { return }
-        if case .error(_, let code, let message) = reply { throw RemoteHostClientError.rejected(code: code, message: message) }
-        throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected subscription reply")
+        throw Self.unexpected(reply, "Unexpected subscription reply")
     }
 
     public func fleetDigest(agentID: AgentID, session: NativeThreadSession? = nil, revision: UInt64? = nil) async throws -> NativeFleetDigestResult {
@@ -916,15 +877,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let reply = try await request(cancellable: true) { .fleetDigest(id: $0, agentID: agentID, session: session, revision: revision) }
         if case .fleetDigest(_, let result) = reply { return result }
-        if case .error(_, let code, let message) = reply { throw RemoteHostClientError.rejected(code: code, message: message) }
-        throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected digest reply")
+        throw Self.unexpected(reply, "Unexpected digest reply")
     }
 
     public func nativeThread(agentID: AgentID, request original: NativeThreadRequest) async throws -> NativeThreadResult {
         let outgoing = Self.outgoing(original, capabilities: capabilities)
-        guard supports(.nativeThread) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to view native threads.")
-        }
+        try require(.nativeThread, "Update Shepherd on the host to view native threads.")
         if let missing = Self.missingCapability(outgoing, capabilities: capabilities) {
             throw RemoteHostClientError.rejected(code: "update_required", message: missing)
         }
@@ -937,9 +895,14 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let reply: RemoteReply
         do {
-            let timeout: TimeInterval = if case .queue(_, _, _, .subagent) = command { 65 } else { 15 }
-            reply = try await request(timeout: timeout, cancellable: Self.isRead(command)) {
-                .nativeThread(id: $0, agentID: agentID, request: command)
+            let make: (Int) -> RemoteRequest = { .nativeThread(id: $0, agentID: agentID, request: command) }
+            if case .setModel = command {
+                // A move to another harness or provider answers once the new engine serves: up to 10 s for the old
+                // one to quit and 120 s for the new one.
+                reply = try await slowRequest(timeout: 150, make)
+            } else {
+                let timeout: TimeInterval = if case .queue(_, _, _, .subagent) = command { 65 } else { 15 }
+                reply = try await request(timeout: timeout, cancellable: Self.isRead(command), make)
             }
         } catch RemoteHostClientError.timeout {
             if case .transcriptSnapshot = command { throw RemoteHostClientError.timeout }
@@ -994,16 +957,20 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
+    /// How long `agentQuery` waits. A drafted commit message runs a model. The Changes reads, Undo,
+    /// Redo and Revert run git and the repository's filters (an LFS download) over the tree.
+    static func replyTimeout(for query: RemoteAgentQuery) -> TimeInterval {
+        switch query {
+        case .commitMessage, .changesOverview, .changesList, .branchUpdate,
+             .changesUndoTurn, .changesRedoTurn, .changesRevertFile: 150
+        default: 30
+        }
+    }
+
     public func agentQuery(agentID: AgentID, query: RemoteAgentQuery) async throws -> RemoteAgentResult {
         let capability = Self.capability(for: query)
         guard capabilities.contains(capability) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to inspect remote agents.")
-        }
-        // A drafted commit message and the Changes reads run a model or git over a large tree.
-        let slow: Bool
-        switch query {
-        case .commitMessage, .changesOverview, .changesList, .branchUpdate: slow = true
-        default: slow = false
         }
         let cancellable: Bool
         switch query {
@@ -1011,7 +978,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case .changesWriteBegan: cancellable = true // The app gives up waiting for it rather than hold a Save.
         default: cancellable = false // Undo, Redo and Revert must still await their outcome.
         }
-        let reply = try await request(timeout: slow ? 150 : 30, cancellable: cancellable) { .agentQuery(id: $0, agentID: agentID, query: query) }
+        let reply = try await request(timeout: Self.replyTimeout(for: query), cancellable: cancellable) { .agentQuery(id: $0, agentID: agentID, query: query) }
         if case .agentResult(_, let result) = reply { return result }
         if case .error(_, let code, let message) = reply {
             throw RemoteHostClientError.rejected(code: code, message: message)
@@ -1030,9 +997,7 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     /// The dev servers the agent's folder on the host offers (`browserTunnelCapability`).
     public func devServers(agentID: AgentID) async throws -> [DevServer] {
-        guard supports(.browserTunnel) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: Self.tunnelsRefusal)
-        }
+        try require(.browserTunnel, Self.tunnelsRefusal)
         guard case .devServers(let servers) = try await agentQuery(agentID: agentID, query: .devServers) else {
             throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected devServers reply")
         }
@@ -1058,9 +1023,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// Saves `text` over a file of the thread's folder on the host only while it still holds `expected`
     /// (`filesWriteCapability`): `.changed` with the host's text when it moved on.
     public func writeFile(agentID: AgentID, path: String, text: String, expected: String) async throws -> ThreadFileSaveResult {
-        guard supports(.filesWrite) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Saving files needs a newer Shepherd on the host.")
-        }
+        try require(.filesWrite, "Saving files needs a newer Shepherd on the host.")
         guard case .fileWrite(let result) = try await filesQuery(agentID: agentID, query: .fileWrite(path: path, text: text, expected: expected)) else {
             throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected save reply")
         }
@@ -1070,9 +1033,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// Creates a new file holding `text` in a folder of the thread's folder on the host, never over one that exists
     /// (`filesCreateCapability`).
     public func createFile(agentID: AgentID, path: String, text: String) async throws -> ThreadFileSaveResult {
-        guard supports(.filesCreate) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Creating files needs a newer Shepherd on the host.")
-        }
+        try require(.filesCreate, "Creating files needs a newer Shepherd on the host.")
         guard case .fileWrite(let result) = try await filesQuery(agentID: agentID, query: .fileCreate(path: path, text: text)) else {
             throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected create reply")
         }
@@ -1080,18 +1041,14 @@ public final class RemoteHostClient: @unchecked Sendable {
     }
 
     private func filesQuery(agentID: AgentID, query: RemoteAgentQuery) async throws -> RemoteAgentResult {
-        guard supports(.files) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Files needs a newer Shepherd on the host.")
-        }
+        try require(.files, "Files needs a newer Shepherd on the host.")
         return try await agentQuery(agentID: agentID, query: query)
     }
 
     /// Runs `command` in a new terminal pane of the agent's layout on the host, in `cwd`
     /// (`browserTunnelCapability`): the Browser's "Start on demo-mac".
     public func openTerminal(agentID: AgentID, cwd: String, command: String) async throws {
-        guard supports(.browserTunnel) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: Self.tunnelsRefusal)
-        }
+        try require(.browserTunnel, Self.tunnelsRefusal)
         try await agentAction(agentID: agentID, action: .openTerminal(cwd: cwd, command: command))
     }
 
@@ -1118,8 +1075,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let reply = try await request(timeout: 30) { .browserClaim(id: $0, agentID: agentID) }
         switch reply {
         case .browserClaimed(_, let url): return url
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected claim reply")
+        default: throw Self.unexpected(reply, "unexpected claim reply")
         }
     }
 
@@ -1162,12 +1118,12 @@ public final class RemoteHostClient: @unchecked Sendable {
     public func automation(_ automationID: AutomationID, request: RemoteAutomationRequest) async throws -> RemoteAutomationResult {
         guard supports(.automations) else {
             throw RemoteHostClientError.rejected(
-                code: "update_required", message: "Update Shepherd on the host to manage its automations from here."
+                code: "update_required", message: "Update Shepherd on the host to manage its loops from here."
             )
         }
         if request.needsTriggers, !supports(.automationTriggers) {
             throw RemoteHostClientError.rejected(
-                code: "update_required", message: "Update Shepherd on the host to use automation triggers from here."
+                code: "update_required", message: "Update Shepherd on the host to use loop triggers from here."
             )
         }
         if request.needsLoops, !supports(.loops) {
@@ -1185,14 +1141,14 @@ public final class RemoteHostClient: @unchecked Sendable {
         switch reply {
         case .automationResult(_, let result): return result
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected automation reply")
+        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected loop reply")
         }
     }
 
     /// A triggered automation's trigger state, pending events and schedule.
     public func automationStatus(_ automationID: AutomationID) async throws -> AutomationTriggerStatus {
         guard case .status(let status) = try await automation(automationID, request: .status) else {
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected automation reply")
+            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected loop reply")
         }
         return status
     }
@@ -1200,7 +1156,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// The runs the host kept for an automation, oldest first.
     public func automationRuns(_ automationID: AutomationID) async throws -> [AutomationRun] {
         guard case .runs(let runs) = try await automation(automationID, request: .runs) else {
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected automation reply")
+            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected loop reply")
         }
         return runs
     }
@@ -1210,16 +1166,11 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// `update_required` before sending anything.
     @discardableResult
     public func instructions(_ request: RemoteInstructionsRequest = .fetch) async throws -> InstructionsSnapshot {
-        guard supports(.instructions) else {
-            throw RemoteHostClientError.rejected(
-                code: "update_required", message: "Update Shepherd on the host to edit its instructions from here."
-            )
-        }
+        try require(.instructions, "Update Shepherd on the host to edit its instructions from here.")
         let reply = try await self.request { .instructions(id: $0, request: request) }
         switch reply {
         case .instructions(_, let snapshot): return snapshot
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected instructions reply")
+        default: throw Self.unexpected(reply, "unexpected instructions reply")
         }
     }
 
@@ -1228,16 +1179,11 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// experiments: this throws `update_required` before sending anything.
     @discardableResult
     public func suggestions(_ request: RemoteSuggestionsRequest = .fetch) async throws -> SuggestionsSnapshot {
-        guard supports(.suggestions) else {
-            throw RemoteHostClientError.rejected(
-                code: "update_required", message: "Update Shepherd on the host to use its experiments from here."
-            )
-        }
+        try require(.suggestions, "Update Shepherd on the host to use its experiments from here.")
         let reply = try await self.request { .suggestions(id: $0, request: request) }
         switch reply {
         case .suggestions(_, let snapshot): return snapshot
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected suggestions reply")
+        default: throw Self.unexpected(reply, "unexpected suggestions reply")
         }
     }
 
@@ -1245,14 +1191,11 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// afterwards. A host without the capability keeps none: this throws `update_required` before sending anything.
     @discardableResult
     public func dictationVocabulary(_ request: RemoteDictationRequest = .fetch) async throws -> DictationVocabulary {
-        guard supports(.dictationVocabulary) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to share dictation's vocabulary.")
-        }
+        try require(.dictationVocabulary, "Update Shepherd on the host to share dictation's vocabulary.")
         let reply = try await self.request { .dictation(id: $0, request: request) }
         switch reply {
         case .dictation(_, let vocabulary): return vocabulary
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected dictation reply")
+        default: throw Self.unexpected(reply, "unexpected dictation reply")
         }
     }
 
@@ -1277,8 +1220,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let reply = try await request { .pushRegistration(id: $0, registration: registration) }
         switch reply {
         case .ok: return
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected push registration reply")
+        default: throw Self.unexpected(reply, "Unexpected push registration reply")
         }
     }
 
@@ -1289,8 +1231,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let reply = try await request { .pushUnregister(id: $0, registrationID: registrationID) }
         switch reply {
         case .ok: return
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected push removal reply")
+        default: throw Self.unexpected(reply, "Unexpected push removal reply")
         }
     }
 
@@ -1332,8 +1273,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         switch reply {
         case .hostUpdate(_, let status): return status
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected update reply")
+        default: throw Self.unexpected(reply, "Unexpected update reply")
         }
     }
 
@@ -1342,11 +1282,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// shares none: this throws `update_required` before sending anything.
     @discardableResult
     public func hostSettings(_ request: RemoteHostSettingsRequest = .fetch) async throws -> HostSettings {
-        guard supports(.hostSettings) else {
-            throw RemoteHostClientError.rejected(
-                code: "update_required", message: "Update Shepherd on the host to see its settings from here."
-            )
-        }
+        try require(.hostSettings, "Update Shepherd on the host to see its settings from here.")
         if case .change(let change) = request, let needed = change.capability, !capabilities.contains(needed) {
             let what = switch change {
             case .goalsEnabled: "toggle the Goals experiment"
@@ -1370,8 +1306,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let reply = try await self.request { .hostSettings(id: $0, request: request) }
         switch reply {
         case .hostSettings(_, let settings): return settings
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected settings reply")
+        default: throw Self.unexpected(reply, "unexpected settings reply")
         }
     }
 
@@ -1381,20 +1316,16 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// `skillsCapability` has none: this throws `update_required` before sending anything.
     @discardableResult
     public func skills(_ request: RemoteSkillsRequest = .fetch) async throws -> RemoteSkillsResult {
-        guard supports(.skills) else {
-            throw RemoteHostClientError.rejected(
-                code: "update_required", message: "Update Shepherd on the host to manage its skills from here."
-            )
-        }
+        try require(.skills, "Update Shepherd on the host to manage its skills from here.")
         let timeout: TimeInterval = switch request {
         case .lookUp, .install, .checkUpdates: 180
-        default: RemoteHostClient.requestTimeout
+        default: 30
         }
-        let reply = try await self.request(timeout: timeout) { .skills(id: $0, request: request) }
+        // Every one waits on the host's disk, and a host from before the second skills queue on git too.
+        let reply = try await slowRequest(timeout: timeout) { .skills(id: $0, request: request) }
         switch reply {
         case .skills(_, let result): return result
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected skills reply")
+        default: throw Self.unexpected(reply, "unexpected skills reply")
         }
     }
 
@@ -1403,16 +1334,13 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// host without `hooksCapability` has none: this throws `update_required` before sending anything.
     @discardableResult
     public func hooks(_ request: RemoteHooksRequest = .fetch) async throws -> RemoteHooksResult {
-        guard supports(.hooks) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage its hooks from here.")
-        }
+        try require(.hooks, "Update Shepherd on the host to manage its hooks from here.")
         var timeout = RemoteHostClient.requestTimeout
         if case .test(_, let event, _, let limit, _) = request { timeout = max(timeout, min(limit ?? event.defaultTimeout, 600) + 30) }
         let reply = try await self.request(timeout: timeout) { .hooks(id: $0, request: request) }
         switch reply {
         case .hooks(_, let result): return result
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected hooks reply")
+        default: throw Self.unexpected(reply, "unexpected hooks reply")
         }
     }
 
@@ -1440,9 +1368,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard !request.requiresResults || supports(.projectResult) else {
             throw RemoteHostClientError.rejected(code: "unsupported_result", message: "This owner cannot serve durable Project history/results.")
         }
-        if case .worker = request, !supports(.projectWorker) {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update the Project owner before opening its worker threads.")
-        }
+        if case .worker = request { try require(.projectWorker, "Update the Project owner before opening its worker threads.") }
         if let native = request.nativeRequest {
             if let references = native.designReferences, !references.isEmpty {
                 throw RemoteHostClientError.rejected(code: "design_references_local", message: Self.designReferencesRefusal)
@@ -1455,16 +1381,10 @@ public final class RemoteHostClient: @unchecked Sendable {
            !supports(.projectPlacement) {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update the Project owner before selecting a remote executor.")
         }
-        if case .action(_, _, .usage) = request, !supports(.projectUsage) {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the Project owner to see its usage.")
-        }
-        guard supports(.logicalProjectRuntime) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the Project owner to coordinate work.")
-        }
+        if case .action(_, _, .usage) = request { try require(.projectUsage, "Update Shepherd on the Project owner to see its usage.") }
+        try require(.logicalProjectRuntime, "Update Shepherd on the Project owner to coordinate work.")
         if !request.messageImages.isEmpty {
-            guard supports(.projectMessageImages) else {
-                throw RemoteHostClientError.rejected(code: "update_required", message: "Update the Project owner before sending images.")
-            }
+            try require(.projectMessageImages, "Update the Project owner before sending images.")
         }
         let prepared = try await Self.preparingImages(request)
         let reply: RemoteReply
@@ -1477,8 +1397,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         switch reply {
         case .logicalProjectRuntime(_, let result): return result
         case .error(_, "outcome_unknown", let message): throw RemoteHostClientError.outcomeUnknown(message: message)
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected Project runtime reply.")
+        default: throw Self.unexpected(reply, "Unexpected Project runtime reply.")
         }
     }
 
@@ -1495,9 +1414,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard !command.requiresPlacement || supports(.projectPlacement) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update the executor before using Project question controls.")
         }
-        guard supports(.projectExecution) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "This host does not offer Project execution.")
-        }
+        try require(.projectExecution, "This host does not offer Project execution.")
         guard !Self.overFrame(.projectExecution(id: 0, request: command)) else {
             throw RemoteHostClientError.rejected(code: "invalid_execution", message: "Execution request exceeds the frame limit.")
         }
@@ -1521,7 +1438,7 @@ public final class RemoteHostClient: @unchecked Sendable {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage logical projects.")
         }
         guard !request.requiresProjectAutomations || supports(.logicalProjectAutomations) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage Project automations.")
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage Project loops.")
         }
         guard !request.requiresProjectArchive || supports(.logicalProjectArchive) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to archive Projects.")
@@ -1537,60 +1454,43 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
-    /// Reads or directs the host's Orchestrators. Refused before transmission by a host that doesn't offer them.
-    public func orchestrators(_ request: OrchestratorRequest) async throws -> OrchestratorResult {
-        guard supports(.orchestrators) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to use Orchestrators.")
-        }
-        if case .schedule = request, !supports(.orchestratorScheduler) {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to schedule assignments.")
-        }
-        let outbound: OrchestratorRequest
-        if case let .compose(lead, operation, revision, text, images, model, thinking, tier) = request {
-            guard supports(.orchestratorComposer) else {
-                throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to send attachments or choose a lead model.")
+    /// Starts, stops or resumes an Orchestrator; a start answers its thread's id.
+    @discardableResult
+    public func orchestrators(_ request: OrchestratorRequest) async throws -> AgentID? {
+        try require(.orchestrators, "Update Shepherd on the host to use Orchestrators.")
+        var outbound = request
+        if case .start(var start) = request, !start.images.isEmpty {
+            let asked = start
+            start.images = try await Self.preparingImages(asked.images) { images in
+                var sized = asked
+                sized.images = images
+                return .orchestrators(id: Int.max, request: .start(sized))
             }
-            let compose: @Sendable ([NativeImage]) -> OrchestratorRequest = {
-                .compose(lead, operationID: operation, expectedRevision: revision, text: text, images: $0, model: model, thinking: thinking, serviceTier: tier)
-            }
-            outbound = compose(try await Self.preparingImages(images) { .orchestrators(id: Int.max, request: compose($0)) })
-        } else {
-            outbound = request
+            outbound = .start(start)
         }
-        guard !Self.overFrame(.orchestrators(id: Int.max, request: outbound)) else {
-            throw RemoteHostClientError.rejected(code: "too_large", message: "The request is too large for the remote connection. Nothing was sent.")
+        let sent = outbound
+        guard !Self.overFrame(.orchestrators(id: Int.max, request: sent)) else {
+            throw RemoteHostClientError.rejected(code: "too_large", message: "That message is too long to send.")
         }
-        let reply = try await self.request { .orchestrators(id: $0, request: outbound) }
+        let reply = try await self.request { .orchestrators(id: $0, request: sent) }
         switch reply {
-        case .orchestrators(_, let result): return result
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected orchestrators reply.")
+        case .agentCreated(_, let agentID): return agentID
+        case .ok: return nil
+        default: throw Self.unexpected(reply, "Unexpected orchestrators reply.")
         }
     }
 
     /// Project-only configuration. Capability check happens before anything is sent to an old host.
     public func projects(_ request: RemoteProjectsRequest) async throws -> RemoteProjectsResult {
-        guard !request.requiresProjectTrust || supports(.projectTrust) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to approve space configuration.")
-        }
-        guard !request.requiresMCP || supports(.projectMCP) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to sign in to space MCP servers.")
-        }
+        try require(.projectTrust, if: request.requiresProjectTrust, "Update Shepherd on the host to approve space configuration.")
+        try require(.projectMCP, if: request.requiresMCP, "Update Shepherd on the host to sign in to space MCP servers.")
         guard supports(.projectsV2) || supports(.projects) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to edit its spaces from here.")
         }
-        guard !request.requiresDetails || supports(.projectDetails) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to read space context and open its editor.")
-        }
-        guard !request.requiresResources || supports(.projectResources) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage space resources.")
-        }
-        guard !request.requiresInheritance || supports(.projectInheritance) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to turn off inherited servers and skills.")
-        }
-        guard !request.requiresParent || supports(.projectParent) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to choose a parent space.")
-        }
+        try require(.projectDetails, if: request.requiresDetails, "Update Shepherd on the host to read space context and open its editor.")
+        try require(.projectResources, if: request.requiresResources, "Update Shepherd on the host to manage space resources.")
+        try require(.projectInheritance, if: request.requiresInheritance, "Update Shepherd on the host to turn off inherited servers and skills.")
+        try require(.projectParent, if: request.requiresParent, "Update Shepherd on the host to choose a parent space.")
         if case .inheritance(_, let excluded) = request, !(excluded.prompts.isEmpty && excluded.extensions.isEmpty),
            !supports(.projectInheritedResources) {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to turn off inherited slash commands and extensions.")
@@ -1598,8 +1498,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let reply = try await self.request { .projects(id: $0, request: request) }
         switch reply {
         case .projects(_, let result): return result
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected space settings reply.")
+        default: throw Self.unexpected(reply, "Unexpected space settings reply.")
         }
     }
 
@@ -1607,9 +1506,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// tool is on). A host without it throws `update_required` before anything is sent: an older
     /// Shepherd, or the experiment off there.
     public func design(_ request: RemoteDesignRequest) async throws -> RemoteDesignResult {
-        guard supports(.designs) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: Self.designsRefusal)
-        }
+        try require(.designs, Self.designsRefusal)
         if let needed = request.capability, !capabilities.contains(needed) {
             let what = needed == RemoteProtocol.designMarkupCapability ? "send it Pencil markup" : "do that from another device"
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to \(what).")
@@ -1623,8 +1520,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let reply = try await self.request(timeout: timeout) { .design(id: $0, request: request) }
         switch reply {
         case .design(_, let result): return result
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected design reply")
+        default: throw Self.unexpected(reply, "unexpected design reply")
         }
     }
 
@@ -1663,12 +1559,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         let reply = try await request { id in
             .openPane(id: id, agentID: agentID, axis: axis, relativeTo: paneID)
         }
-        guard case .paneOpened(_, let opened) = reply else {
-            if case .error(_, let code, let message) = reply {
-                throw RemoteHostClientError.rejected(code: code, message: message)
-            }
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected openPane reply")
-        }
+        guard case .paneOpened(_, let opened) = reply else { throw Self.unexpected(reply, "unexpected openPane reply") }
         return opened
     }
 
@@ -1711,12 +1602,18 @@ public final class RemoteHostClient: @unchecked Sendable {
     }
 
     private func expectOk(_ reply: RemoteReply) throws {
-        guard case .ok = reply else {
-            if case .error(_, let code, let message) = reply {
-                throw RemoteHostClientError.rejected(code: code, message: message)
-            }
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected reply")
-        }
+        guard case .ok = reply else { throw Self.unexpected(reply, "unexpected reply") }
+    }
+
+    /// Why `reply` is not the one asked for: the host's own refusal, else `message` as a protocol error.
+    private static func unexpected(_ reply: RemoteReply, _ message: String) -> RemoteHostClientError {
+        if case .error(_, let code, let refusal) = reply { return .rejected(code: code, message: refusal) }
+        return .rejected(code: "protocol", message: message)
+    }
+
+    /// `update_required`, before anything is sent, when `needed` and the host does not offer `capability`.
+    private func require(_ capability: Capability, if needed: Bool = true, _ message: String) throws {
+        guard !needed || supports(capability) else { throw RemoteHostClientError.rejected(code: "update_required", message: message) }
     }
 
     /// Ends the connection. The teardown runs on the client's queue; the caller (the main
@@ -1732,6 +1629,28 @@ public final class RemoteHostClient: @unchecked Sendable {
     private final class RequestTicket: @unchecked Sendable {
         var id: Int?
         var cancelled = false
+    }
+
+    /// The one rule for a request that waits on slow work on the host (a harness listing or start, git, a helper): it
+    /// gets as long as the host may take, and running out never costs the connection. So that a dead link is still
+    /// found as fast as by any other request, the host is asked for something quick while this one waits.
+    func slowRequest(timeout: TimeInterval, _ make: @escaping (Int) -> RemoteRequest) async throws -> RemoteReply {
+        // Only the socket closing ends the link to this Mac's own host.
+        let probe: Task<Void, any Error>? = isLocal ? nil : Task { [weak self] in
+            var wait = Self.probeDelay
+            while !Task.isCancelled {
+                try await Task.sleep(for: .seconds(wait * (self?.timeScale ?? 1)))
+                wait = Self.requestTimeout - Self.probeDelay
+                // A host that said its `hostID` answers `fleetIdentify`, a tiny reply; an older one only has its state.
+                let identifies = self?.hostID != nil
+                // Cancellable: once the slow request is answered, a late probe must not end the connection.
+                _ = try await self?.request(timeout: Self.requestTimeout - Self.probeDelay, cancellable: true) {
+                    identifies ? .fleetIdentify(id: $0) : .stateFetch(id: $0)
+                }
+            }
+        }
+        defer { probe?.cancel() }
+        return try await request(timeout: timeout, keepConnectionOnTimeout: true, make)
     }
 
     /// Issue an id-correlated request and await its reply. A `cancellable` request (a read: a
@@ -1767,7 +1686,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                             code: "not_sent", message: "The host isn't reading requests right now. Try again."))
                         return
                     }
-                    self.queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                    self.queue.asyncAfter(deadline: .now() + timeout * self.timeScale) { [weak self] in
                         guard let self else { return }
                         // Cancelled before it answered: nothing waits, and nothing is torn down.
                         if self.cancelledReplies.remove(id) != nil { return }
@@ -1967,6 +1886,9 @@ public final class RemoteHostClient: @unchecked Sendable {
         capabilities.contains(RemoteProtocol.designsCapability) ? state : state.withoutDesigns
     }
 
+    // Resolve references before pushed states are coalesced for the main queue.
+    private var sidebarIcons: (revision: UUID, data: [String: Data])?
+
     private func handleLine(_ line: Data) {
         let reply: RemoteReply
         do {
@@ -1980,9 +1902,9 @@ public final class RemoteHostClient: @unchecked Sendable {
         case .fleetDigest(let id, _), .nativeThread(let id, _), .uploadResult(let id, _), .creationOptions(let id, _), .agentResult(let id, _), .helloOk(let id, _, _, _, _),
              .fleetIdentity(let id, _, _, _, _), .fleetPaired(let id, _, _, _), .fleetResult(let id, _), .fleetSyncReply(let id, _), .fleetRepoManifestAck(let id, _), .fleetSnapshotAck(let id, _), .fleetDevices(let id, _), .fleetPressureSample(let id, _, _), .fleetCheckReport(let id, _), .fleetDispatchAccepted(let id, _), .fleetDispatchState(let id, _), .ok(let id), .paneOpened(let id, _),
              .state(let id, _), .attached(let id, _),
-             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _),
+             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
-             .suggestions(let id, _), .dictation(let id, _), .usage(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .orchestrators(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
+             .suggestions(let id, _), .dictation(let id, _), .usage(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),
              .hostConfig(let id, _), .apps(let id, _):
             resumePending(id: id, with: reply)
@@ -1992,7 +1914,17 @@ public final class RemoteHostClient: @unchecked Sendable {
             servePeerCall(id: id, request: request)
         case .nativeThreadChanged(let agentID):
             push(.nativeThreadChanged(agentID))
-        case .stateChanged(let state):
+        case .stateChanged(var state):
+            if let revision = state.sidebarIconRevision {
+                if let data = state.sidebarIcons {
+                    sidebarIcons = (revision, data)
+                } else if sidebarIcons?.revision == revision {
+                    state.sidebarIcons = sidebarIcons?.data
+                }
+                state.sidebarIconRevision = nil
+            } else {
+                sidebarIcons = nil
+            }
             push(.state(Self.shown(state, capabilities: capabilities)))
         case .output(let sessionID, let data):
             push(.output(sessionID, data))
@@ -2004,8 +1936,6 @@ public final class RemoteHostClient: @unchecked Sendable {
             push(.designChanged(designID, revision, commentsRevision))
         case .designSystemsChanged:
             push(.designSystemsChanged)
-        case .orchestratorsChanged(let stream):
-            push(.orchestratorsChanged(stream))
         case .fleetViewChanged:
             push(.fleetViewChanged)
         case .tunnel(let frame):
@@ -2045,6 +1975,8 @@ public final class RemoteHostClient: @unchecked Sendable {
             self.push(.threadNotice(agentID, message), bytes: line.count)
         case .appsChanged(let processes):
             self.push(.appsChanged(processes), bytes: line.count)
+        case .agentChildrenChanged(let agentID, let children):
+            self.push(.agentChildren(agentID, children), bytes: line.count)
         case .agentStartProblem(let agentID, let problem):
             self.push(.agentStartProblem(agentID, problem), bytes: line.count)
         case .automationsChanged(let automationID, let cycleID):
@@ -2076,7 +2008,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         func replaces(_ previous: PushedEvent) -> Bool {
             switch (previous, event) {
             case (.nativeThreadChanged(let a), .nativeThreadChanged(let b)): return a == b
-            case (.orchestratorsChanged(let a), .orchestratorsChanged(let b)): return a?.entry.id == b?.entry.id
+            case (.agentChildren(let a, _), .agentChildren(let b, _)): return a == b
             case (.state, .state), (.capabilities, .capabilities), (.designSystemsChanged, .designSystemsChanged), (.fleetViewChanged, .fleetViewChanged), (.appsChanged, .appsChanged): return true
             case (.designChanged(let a, _, _), .designChanged(let b, _, _)): return a == b
             case (.projectExecutionChanged(let a, _), .projectExecutionChanged(let b, _)): return a == b
@@ -2184,10 +2116,6 @@ public final class RemoteHostClient: @unchecked Sendable {
                 guard self.connectionGeneration == generation else { finish(); return }
                 switch queued.event {
                 case .nativeThreadChanged(let agentID): self.onNativeThreadChanged?(agentID)
-                case .orchestratorsChanged(let stream):
-                    MainActor.assumeIsolated {
-                        for viewer in self.orchestratorViewers.allObjects { viewer.changed(stream) }
-                    }
                 case .state(let state):
                     self.adjustQueuedStates(by: -1)
                     self.onStateChanged?(state)
@@ -2214,6 +2142,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                 case .designImportProgress(let step): self.onDesignImportProgress?(step)
                 case .threadNotice(let agentID, let message): self.onThreadNotice?(agentID, message)
                 case .appsChanged(let processes): self.onAppsChanged?(processes)
+                case .agentChildren(let agentID, let children): self.onAgentChildren?(agentID, children)
                 case .agentStartProblem(let agentID, let problem): self.onAgentStartProblem?(agentID, problem)
                 case .automationsChanged(let automationID, let cycleID): self.onAutomationsChanged?(automationID, cycleID)
                 case .automationNotify(let title, let body, let kind, let automationID): self.onAutomationNotify?(title, body, kind, automationID)
@@ -2274,6 +2203,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         flowEngaged = false
         flowWanted.removeAll()
         flowTold.removeAll()
+        sidebarIcons = nil
         resetQueuedStates()
         deliveryInFlight = false
         for continuation in pendingReplies.values {

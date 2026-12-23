@@ -59,7 +59,7 @@ struct ActivityPacing {
 extension ShepherdViewModel {
     var sidebarActivityItems: [SidebarActivityItem] {
         presentedSidebarLists.items(collapsed: collapsedActivitySections, openRunGroups: collapsedProjects,
-                                    projects: sidebarLogicalProjects, showsProjects: projectsEnabled,
+                                    projects: sidebarLogicalProjects, showsProjects: projectsEnabled, showsOrchestrators: orchestratorsAvailable,
                                     archivedProjectsShown: showsArchivedProjects,
                                     selectedAutomation: shownDestination == .automations ? automationsPageSelection : nil,
                                     forgePins: sidebarForgePins, forgePinsProblem: forgeStore.sidebar?.pinsProblem)
@@ -208,6 +208,18 @@ extension ShepherdViewModel {
         guard let agent, let stamp = agent.completedAt, Int(stamp) == completion, agent.completionSeen == false else { return }
         Task {
             if let ref { try? await remoteHosts.agentAction(ref, action: .markSeen(upTo: stamp)) }
+        }
+    }
+
+    /// A mark sent while the host was away was lost: tell it again, on a new connection only, for what it still says is unseen.
+    func resendSidebarSeen(to hostID: UUID) {
+        guard let connection = remoteHosts.allConnections.first(where: { $0.id == hostID }) else { return }
+        let isLocal = hostID == localHost?.id
+        for agent in connection.state.agents where agent.completionSeen == false {
+            let ref = RemoteAgentRef(hostID: hostID, agentID: agent.id)
+            guard let stamp = agent.completedAt,
+                  sidebarSeenCompletions[isLocal ? .local(agent.id) : .remote(ref)] == Int(stamp) else { continue }
+            Task { try? await remoteHosts.agentAction(ref, action: .markSeen(upTo: stamp)) }
         }
     }
 }

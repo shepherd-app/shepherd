@@ -125,6 +125,48 @@ struct RemoteSkillsTests {
         #expect(host.server.skills.snapshot().skill("pdf")?.update != nil)
     }
 
+    /// A look-up stuck in git holds up no request that needs no git.
+    @Test func skillsAreReadAndChangedWhileGitIsStuck() async throws {
+        let host = try RemoteHost()
+        defer { host.stop() }
+        // A git server that takes the request and never answers, until it is stopped.
+        let stuck = try LoopbackServer { fd in while LoopbackServer.readExactly(fd, 1) != nil {} }
+        defer { stuck.stop() }
+        let client = try await host.typed()
+        defer { client.disconnect() }
+        let lookUp = Task { try await client.skills(.lookUp(repo: "http://127.0.0.1:\(stuck.port)/skills.git")) }
+        try await eventually("git to reach the server") { stuck.connections.current > 0 }
+
+        guard case .skills = try await client.skills(.fetch) else { Issue.record("expected the host's skills"); return }
+        guard case .skills = try await client.skills(.configure(autoUpdate: true)) else { Issue.record("expected skills"); return }
+
+        stuck.stop()
+        await #expect(throws: (any Error).self) { _ = try await lookUp.value }
+    }
+
+    /// An update still waiting behind git when its skill is removed doesn't bring it back.
+    @Test func aSkillRemovedWhileItsUpdateWaitsForGitStaysRemoved() async throws {
+        let host = try RemoteHost()
+        defer { host.stop() }
+        let repo = try "file://" + Self.repository().path
+        try host.server.skills.install(repo: repo, paths: ["skills/pdf"], commit: nil, invocation: nil)
+        let stuck = try LoopbackServer { fd in while LoopbackServer.readExactly(fd, 1) != nil {} }
+        defer { stuck.stop() }
+        let raw = try await host.raw()
+        try raw.send(.skills(id: 1, request: .lookUp(repo: "http://127.0.0.1:\(stuck.port)/skills.git")))
+        try await eventually("git to reach the server") { stuck.connections.current > 0 }
+
+        try raw.send(.skills(id: 2, request: .install(repo: repo, paths: ["skills/pdf"], commit: nil, invocation: nil)))
+        try raw.send(.skills(id: 3, request: .remove(name: "pdf")))
+        _ = try await raw.frames { if case .skills(3, _) = $0 { true } else { false } }
+        stuck.stop()
+
+        let frames = try await raw.frames { if case .skills(2, _) = $0 { true } else { false } }
+        guard case .skills(_, .skills(let updated))? = frames.last else { Issue.record("expected the host's skills"); return }
+        #expect(updated.skills.isEmpty)
+        #expect(host.server.skills.snapshot().skills.isEmpty)
+    }
+
     @Test func aSkillTheHostDoesntHaveIsRefused() async throws {
         let host = try RemoteHost()
         defer { host.stop() }

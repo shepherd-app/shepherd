@@ -2,8 +2,8 @@ import Foundation
 import ShepherdProtocol
 
 // What a review makes of a diff, shared by the Mac's review pane and the iOS client: line
-// comments, the message Request changes and Commit send the agent, a file for a path a tool call
-// named, and a file's rows with long runs folded.
+// comments, the message Request changes and Commit send the agent, and a file for a path a tool
+// call named. A file's rows are `ChangesRows`.
 
 /// A reviewer's comment on one diff line.
 public struct ReviewComment: Identifiable, Hashable, Sendable {
@@ -17,8 +17,6 @@ public struct ReviewComment: Identifiable, Hashable, Sendable {
     public var createdAt = Date()
 
     public var id: String { "\(fileID):\(lineID)" }
-    public var path: String { filePath }
-    public var line: Int { lineNumber }
 
     public init(
         fileID: String,
@@ -133,64 +131,4 @@ extension DiffLine.Kind {
 public func reviewFile(matching path: String, in files: [DiffFile]) -> DiffFile? {
     files.first { $0.displayPath == path }
         ?? files.first { path.hasSuffix("/" + $0.displayPath) || $0.displayPath.hasSuffix("/" + path) }
-}
-
-// MARK: Rows
-
-/// Runs of more same-kind lines than this fold.
-public let reviewCollapseThreshold = 8
-
-/// One rendered row of a file's diff.
-public struct ReviewRow: Identifiable, Equatable, Sendable {
-    public enum Kind: Equatable, Sendable {
-        case hunk(String)
-        case line(DiffLine)
-        /// A folded run: its key, how many lines, their kind, and "20–32".
-        case collapsed(key: String, count: Int, kind: DiffLine.Kind, range: String)
-    }
-
-    public let id: String
-    public let kind: Kind
-
-    public init(id: String, kind: Kind) {
-        self.id = id
-        self.kind = kind
-    }
-}
-
-/// A file's rows with long runs folded: more than eight same-kind lines
-/// in a row keep a few at each end and fold the middle into one strip. `expandedRuns` nil
-/// expands everything.
-public func reviewRows(_ file: DiffFile, expandedRuns: Set<String>?, threshold: Int = reviewCollapseThreshold) -> [ReviewRow] {
-    var rows: [ReviewRow] = []
-    for hunk in file.hunks {
-        let hunkKey = "\(file.id)\u{0}\(hunk.id)"
-        rows.append(ReviewRow(id: hunkKey, kind: .hunk(hunk.header)))
-        var index = 0
-        let lines = hunk.lines
-        while index < lines.count {
-            var end = index
-            while end + 1 < lines.count, lines[end + 1].kind == lines[index].kind { end += 1 }
-            let run = index...end
-            let key = "\(hunkKey)\u{0}\(index)"
-            let head = lines[index].kind == .context ? 3 : 5
-            let tail = lines[index].kind == .context ? 3 : 1
-            if run.count > threshold, run.count > head + tail + 1, !(expandedRuns?.contains(key) ?? true) {
-                for i in index..<(index + head) { rows.append(line(hunkKey: hunkKey, lines[i])) }
-                let folded = (index + head)...(end - tail)
-                let numbers = folded.compactMap { lines[$0].newLine ?? lines[$0].oldLine }
-                let range = numbers.first.map { first in "\(first)–\(numbers.last ?? first)" } ?? ""
-                rows.append(ReviewRow(id: key, kind: .collapsed(key: key, count: folded.count, kind: lines[index].kind, range: range)))
-                for i in (end - tail + 1)...end { rows.append(line(hunkKey: hunkKey, lines[i])) }
-            } else {
-                for i in run { rows.append(line(hunkKey: hunkKey, lines[i])) }
-            }
-            index = end + 1
-        }
-    }
-    return rows
-
-    func line(hunkKey: String, _ line: DiffLine) -> ReviewRow {
-        ReviewRow(id: "\(hunkKey)\u{0}l\(line.id)", kind: .line(line))
-    }
 }

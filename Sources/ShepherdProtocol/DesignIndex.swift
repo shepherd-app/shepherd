@@ -358,6 +358,11 @@ extension DesignIndex: Codable {
 // MARK: - Rules
 
 extension DesignIndex {
+    /// The name of the page `id`, fit to show; nil where the canvas gives it none.
+    public func pageName(_ id: String) -> String? {
+        pages?.first { $0.id == id }?.name.flatMap(DesignViewRecord.label)
+    }
+
     /// `order` and `boards` in step: order entries without a board go, and boards missing from
     /// order join its end (by path, so the result doesn't depend on dictionary order).
     public func inSync() -> DesignIndex {

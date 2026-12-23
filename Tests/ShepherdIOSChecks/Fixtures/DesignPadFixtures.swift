@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import DesignSurfaceKit
 import ShepherdCore
@@ -19,6 +18,8 @@ extension FixtureCatalog {
         let design = DesignPadFixtures.ref
         let thread = FixtureData.ref(FixtureData.extensions)
         return [
+            // A draw missing an upload that nothing wants any more is not handed over as the board's picture.
+            FixtureScreen(name: "design-pad-incomplete-dropped", prepare: { _ in await DesignPadFixtures.checkIncompleteDropped() }),
             // The canvas beside its chat (iPadDesign), framed as the board frames it.
             FixtureScreen(name: "design-pad", hosts: DesignPadFixtures.hosts(),
                           routes: [.padDesign(.list), .padDesign(.design(design))],
@@ -509,7 +510,7 @@ struct FixtureDesigns: Sendable {
                 var budget = RemoteProtocol.designChunkBytes
                 for path in paths ?? item.files.keys.sorted() {
                     guard let data = item.files[path] else { missing.append(path); continue }
-                    let sha = Self.sha256(data)
+                    let sha = RemoteDesignCache.sha256(data)
                     if known[path] == sha { unchanged.append(path); continue }
                     let inline = data.count <= budget
                     if inline { budget -= data.count }
@@ -521,7 +522,7 @@ struct FixtureDesigns: Sendable {
             guard case .success(let item) = item(id), let data = item.files[path] else {
                 return .failure(Refusal(code: RemoteDesignCode.noSuchFile, message: "no file at \(path)"))
             }
-            guard Self.sha256(data) == sha else { return .failure(Refusal(code: RemoteDesignCode.staleFile, message: "\(path) changed")) }
+            guard RemoteDesignCache.sha256(data) == sha else { return .failure(Refusal(code: RemoteDesignCode.staleFile, message: "\(path) changed")) }
             guard offset >= 0, offset <= data.count else { return .failure(Refusal(code: "invalid_offset", message: "offset \(offset)")) }
             let end = min(data.count, offset + RemoteProtocol.designChunkBytes)
             return .success(.chunk(RemoteDesignChunk(sha256: sha, offset: offset, total: data.count, data: data.subdata(in: offset..<end))))
@@ -559,13 +560,8 @@ struct FixtureDesigns: Sendable {
             return .success(.referenceFreshness(.current))
         case .referenceLookedAt:
             return .success(.referenceLookedAt(nil))
-        case .addComment, .replyToComment, .resolveComment, .writeBoards, .updateIndex, .duplicateBoard, .restoreVersions,
-             .create, .sendMarkup, .settleProposals, .delete, .undoDelete, .ensureAgent, .duplicate, .removeFromRecents,
-             .renameSystem, .duplicateSystem, .deleteSystem, .resyncSystem, .buildSystem, .deleteSystemBuild,
-             .importBegin, .importChunk, .importFinish, .importCancel, .settleBoardProposal:
-            return .failure(Refusal(code: "fixture", message: "The fixture host changes nothing."))
         default:
-            // Requests added since (git, imports, notes): the fixture serves none of them.
+            // Everything else: the fixture changes nothing and serves no git, imports or notes.
             return .failure(Refusal(code: "fixture", message: "The fixture host changes nothing."))
         }
     }
@@ -579,25 +575,50 @@ struct FixtureDesigns: Sendable {
 
     private func snapshot(_ item: Item) -> DesignSnapshot {
         var boards: [DesignPath: String] = [:]
-        for path in item.index.boards.keys { if let data = item.files[path.rawValue] { boards[path] = Self.sha256(data) } }
+        for path in item.index.boards.keys { if let data = item.files[path.rawValue] { boards[path] = RemoteDesignCache.sha256(data) } }
         return DesignSnapshot(designID: item.design.id, revision: item.revision, index: item.index, boards: boards,
                               threadNotesWarning: item.threadNotesWarning)
     }
 
     private func infos(_ item: Item) -> [RemoteDesignFileInfo] {
-        item.files.keys.sorted().map { RemoteDesignFileInfo(path: $0, sha256: Self.sha256(item.files[$0]!), size: item.files[$0]!.count) }
+        item.files.keys.sorted().map { RemoteDesignFileInfo(path: $0, sha256: RemoteDesignCache.sha256(item.files[$0]!), size: item.files[$0]!.count) }
     }
 
     private func summary(_ item: Item) -> RemoteDesignSummary {
         let first = item.index.order.first.flatMap { path -> RemoteDesignFirstBoard? in
             guard let board = item.index.boards[path], let data = item.files[path.rawValue] else { return nil }
-            return RemoteDesignFirstBoard(path: path, sha256: Self.sha256(data), width: board.w, height: board.h)
+            return RemoteDesignFirstBoard(path: path, sha256: RemoteDesignCache.sha256(data), width: board.w, height: board.h)
         }
         return RemoteDesignSummary(design: item.design, revision: item.revision, boardCount: item.index.boards.count,
                                    openComments: item.comments.open.count, firstBoard: first)
     }
+}
 
-    static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+/// A board showing an upload that hasn't arrived and still may.
+private struct MissingUploadFiles: DesignFileSource {
+    func projectFile(_ path: String) async -> Data? {
+        guard path == "Main.dc.html" else { return nil }
+        return Data("""
+            <html><head><script src="./support.js"></script></head><body>
+            <x-dc><img src="/_blob/3f2a91c0" style="width: 40px; height: 40px"></x-dc></body></html>
+            """.utf8)
+    }
+
+    func blob(_ id: String) async -> (name: String, data: Data)? { nil }
+    func canRetryBlob(_ id: String) -> Bool { true }
+}
+
+extension DesignPadFixtures {
+    /// Wanted as it starts, not once drawn: a board scrolled away while it drew.
+    @MainActor static func checkIncompleteDropped() async {
+        var asked = 0
+        var handed = 0
+        let surface = DesignSurface(designID: DesignID(), source: MissingUploadFiles())
+        PadDesignRendering.shared.rasterizer.enqueue(PadDesignRasterizer.Job(
+            key: "fixture/incomplete", surface: surface, path: DesignPath("Main.dc.html")!, size: CGSize(width: 200, height: 100),
+            picture: nil, wanted: { asked += 1; return asked == 1 }) { _ in handed += 1 })
+        await FixtureWindows.wait("the board to draw without its upload", seconds: 30) { asked >= 2 }
+        guard handed == 0 else { FixtureCheck.fail("An unwanted draw missing its upload was handed over") }
+        print("FIXTURE CHECK ok: the incomplete draw was dropped")
     }
 }

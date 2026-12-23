@@ -5,10 +5,10 @@ import JavaScriptCore
 
 /// Runs one `shepherd_workflow` script in a disposable process (`Shepherd --kestrel-rpc --internal-workflow-worker`), in
 /// JavaScriptCore with the pi runtime's script API (`runs.run`, `runs.all`, `runs.steer`, `runs.status`, `runs.cancel`)
-/// and its limits: 512 calls, 64 in flight, 64 KiB per request and result, two seconds for one synchronous stretch.
+/// and its limits: 1 MiB per request, 64 KiB for the script's own result, two seconds for one synchronous stretch.
 /// The script reaches nothing but strings it sends the host; this is restricted execution, not an OS sandbox.
 ///
-/// The host writes the start (`{"script","stateEnabled"}`) and then each call's answer (`{"id","value"|"error"}`), one a
+/// The host writes the start (`{"script"}`) and then each call's answer (`{"id","value"|"error"}`), one a
 /// line; the worker writes `{"type":"call","text"}` for each call and `{"type":"done","text"}` once, then exits.
 public enum WorkflowWorker {
     public static let argument = "--internal-workflow-worker"
@@ -33,7 +33,6 @@ public enum WorkflowWorker {
     public static func run() -> Never {
         guard let line = readLine(), let start = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
               let script = start["script"] as? String else { fail("no script") }
-        let stateEnabled = start["stateEnabled"] as? Bool == true
         // One synchronous stretch past the limit, or a heap past 256 MB, ends the workflow.
         Thread.detachNewThread {
             while true {
@@ -60,7 +59,7 @@ public enum WorkflowWorker {
             if let exception { fail(exception) }
             return value
         }
-        _ = evaluate(bootstrap(stateEnabled: stateEnabled))
+        _ = evaluate(bootstrap)
         context.setObject(script, forKeyedSubscript: "__script" as NSString)
         _ = evaluate(#"""
             (async () => { "use strict"; return await (new (Object.getPrototypeOf(async function () {}).constructor)("runs", "state", __script))(runs, state); })()
@@ -73,7 +72,7 @@ public enum WorkflowWorker {
             delete globalThis.__script; void 0;
             """#)
         while true {
-            guard let drained = evaluate("drain()")?.toString(), drained.utf8.count <= 1024 * 1024,
+            guard let drained = evaluate("drain()")?.toString(), drained.utf8.count <= 16 * 1024 * 1024,
                   let frame = (try? JSONSerialization.jsonObject(with: Data(drained.utf8))) as? [String: Any] else { fail("Invalid workflow output") }
             for message in frame["messages"] as? [String] ?? [] { write("call", message) }
             if let outcome = frame["outcome"] as? [String: Any] {
@@ -88,19 +87,16 @@ public enum WorkflowWorker {
     }
 
     /// The script's API, as the pi runtime's worker defines it.
-    static func bootstrap(stateEnabled: Bool) -> String {
-        #"""
+    static let bootstrap = #"""
         "use strict";
         const pending = new Map();
         const outbox = [];
         let sequence = 0, outcome;
         const encode = JSON.stringify.bind(JSON);
         function request(method, args) {
-          if (sequence >= 512) return Promise.reject(new Error("Workflow call limit exceeded"));
-          if (pending.size >= 64) return Promise.reject(new Error("Workflow request queue is full"));
           const id = ++sequence;
           const text = encode({ id, method, args });
-          if (text.length > 65536) return Promise.reject(new Error("Workflow request exceeds 64 KiB"));
+          if (text.length > 1048576) return Promise.reject(new Error("Workflow request exceeds 1 MiB"));
           outbox.push(text);
           return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
         }
@@ -111,7 +107,7 @@ public enum WorkflowWorker {
           status: (key) => request("status", { key }),
           cancel: (key) => request("cancel", { key })
         });
-        """# + "\nconst state = " + (stateEnabled ? #"Object.freeze({ get: (key) => request("state.get", { key }), set: (key, value) => request("state.set", { key, value }) })"# : "undefined") + ";\n" + #"""
+        const state = undefined;
         function receive() {
           const message = JSON.parse(incoming);
           const entry = pending.get(message.id);
@@ -124,6 +120,5 @@ public enum WorkflowWorker {
           return encode({ messages, outcome });
         }
         """#
-    }
 }
 #endif

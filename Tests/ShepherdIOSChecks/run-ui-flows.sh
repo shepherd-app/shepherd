@@ -78,12 +78,15 @@ echo "Building the fixture app and the UI flows"
 # The fixture app is kept in the derived data folder and rebuilt only when the app's or the fixtures' sources are newer than it.
 fixture_app=${app:-$derived/ShepherdFixture.app}
 if [[ -z "$app" ]] && [[ ! -d "$fixture_app" || -n "$(find App/iOS Sources Packages/ShepherdUI Tests/ShepherdIOSChecks -name '*.swift' -not -path '*/UIFlows/*' -newer "$fixture_app/ShepherdFixture" 2>/dev/null | head -1)" ]]; then
-    python3 scripts/machine_queue.py run build -- bash Tests/ShepherdIOSChecks/build-fixture-app.sh "$products" "$work/ShepherdFixture.app" >"$work/fixture-build.log" 2>&1 \
+    python3 scripts/machine_queue.py run build -- bash -c 'log=$1; shift; exec "$@" >"$log" 2>&1' _ "$work/fixture-build.log" \
+        bash Tests/ShepherdIOSChecks/build-fixture-app.sh "$products" "$work/ShepherdFixture.app" \
         || { tail -30 "$work/fixture-build.log"; exit 1; }
     rm -rf "$fixture_app"; mkdir -p "$derived"; cp -R "$work/ShepherdFixture.app" "$fixture_app"
 fi
-python3 scripts/machine_queue.py run build -- xcodebuild build-for-testing -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" \
-    -destination 'generic/platform=iOS Simulator' -jobs 4 -derivedDataPath "$derived" -clonedSourcePackagesDirPath .build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO >"$work/flows-build.log" 2>&1 \
+# Only the build's output goes to its log: the queue's "Waiting for" line must reach verify.py, which holds its deadline while it shows.
+python3 scripts/machine_queue.py run build -- bash -c 'log=$1; shift; exec "$@" >"$log" 2>&1' _ "$work/flows-build.log" \
+    xcodebuild build-for-testing -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" \
+    -destination 'generic/platform=iOS Simulator' -jobs 4 -derivedDataPath "$derived" -clonedSourcePackagesDirPath .build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
     || { grep -E "error:" "$work/flows-build.log" | head -20; exit 1; }
 
 # The analyzer, compiled once per change.

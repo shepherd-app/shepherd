@@ -37,7 +37,6 @@ public enum SHGlanceMetrics {
     public static let cardPaddingHorizontal: CGFloat = 16
     /// What sits between a card's header, its lines and its buttons.
     public static let cardLineGap: CGFloat = 6
-    public static let cardButtonGap: CGFloat = 12
     /// The island's compact count or time, and the minimal dot.
     public static let compactText: CGFloat = 12.5
     public static let minimalDot: CGFloat = 9

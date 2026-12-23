@@ -44,6 +44,22 @@ struct SidebarPairedTests {
         #expect(rows.first { $0.title == "Standalone" }?.context?.accessibilityValue == "Pi")
     }
 
+    @Test func iconChangesFollowTheOwnerEvenWhenTwoHostsReuseASpaceID() {
+        let thread = agent("Release")
+        let space = Space(id: thread.spaceID, name: "Ridge", path: "/ridge")
+        var first = ShepherdState(spaces: [space], agents: [thread])
+        var second = first
+        first.sidebarIcons = [space.id.rawValue: Data([1])]
+        second.sidebarIcons = [space.id.rawValue: Data([2])]
+        func icons() -> [Data] {
+            lists([.init(id: studio, name: "Studio", state: first), .init(id: build, name: "Build", state: second)])
+                .recents.compactMap { $0.context?.icon }
+        }
+        #expect(Set(icons()) == Set([Data([1]), Data([2])]))
+        first.sidebarIcons = nil
+        #expect(icons() == [Data([2])])
+    }
+
     @Test func groupsFollowTheMacsOrderAndRules() {
         var asking = agent("asks", .blocked, at: 5)
         asking.waitingOn = "Which database?"
@@ -52,7 +68,7 @@ struct SidebarPairedTests {
             agent("idle", at: 1), asking, agent("running", .working, at: 4), agent("finished", .done, at: 3),
         ]))
         let result = lists([host])
-        #expect(result.sections.map(\.section) == [.designs, .automations, .needsYou, .working, .done, .pinned, .recents])
+        #expect(result.sections.map(\.section) == [.designs, .orchestrators, .automations, .needsYou, .working, .done, .pinned, .recents])
         #expect(result.needsYou.map(\.title) == ["asks"])
         #expect(result.working.map(\.title) == ["running"])
         #expect(result.done.map(\.title) == ["finished"])
@@ -182,6 +198,45 @@ struct SidebarPairedTests {
         #expect(result.working.map(\.fleetNested) == [false, true])
         let headers = result.presented(selected: nil, shortcuts: false).items(collapsed: [], showsProjects: false)
         #expect(headers.first == .header(.working, count: 1, collapsed: false), "a nested thread is counted with its sender")
+    }
+
+    /// The row shows "In review" where its own thread is only done, so VoiceOver must say it too.
+    @Test func anOrchestratorsThreadsNestUnderItAndSayHowTheirWorkStands() throws {
+        var lead = agent("lead", .done, at: 5), sent = agent("sent", .done, at: 6)
+        let now = Date(timeIntervalSince1970: 1)
+        var record = OrchestratorLead()
+        let id = try record.add(.init(title: "Fix", brief: "Do it", spaceID: SpaceID()), at: now)
+        let claimed = record.claim(id, thread: sent.id, branch: "fix", at: now)
+        #expect(claimed)
+        record.turnEnded(sent.id, text: "Opened it", pullRequest: .init(number: 4, url: "u", merged: false), at: now)
+        lead.orchestrator = record
+        sent.startedBy = StartedBy(agentID: lead.id, agentTitle: "lead", at: 10, depth: 1)
+        let result = lists([SidebarSource.Host(id: studio, name: "Studio", state: ShepherdState(agents: [lead, sent]))])
+        #expect(result.orchestrators.map(\.title) == ["lead", "sent"])
+        #expect(result.orchestrators.map { $0.subtitle?.text } == ["1 in review", "In review · #4"])
+        #expect(result.orchestrators.allSatisfy { $0.accessibilityLabel.contains($0.subtitle?.text ?? "nothing") })
+        #expect(result.done.isEmpty && result.recents.isEmpty, "listed once")
+        #expect(result.dispatchedByOrchestrators == [result.orchestrators[1].id])
+    }
+
+    @Test func anOrchestratorsWorkSaysWhatIsYoursAndNeverClaimsAReviewWithoutAPullRequest() throws {
+        let now = Date(timeIntervalSince1970: 1)
+        var record = OrchestratorLead()
+        let threads = (0..<3).map { _ in AgentID() }
+        for (index, thread) in threads.enumerated() {
+            try record.add(.init(title: "W", brief: "Do it", spaceID: SpaceID()), at: now)
+            let claimed = record.claim(index + 1, thread: thread, branch: "b", at: now)
+            #expect(claimed)
+        }
+        record.needsPerson(threads[0], "Which address?", tellLead: false, at: now)
+        record.turnEnded(threads[1], text: "Nothing to commit", pullRequest: nil, at: now)
+        #expect(SidebarDerivation.summary(record) == ["1 needs you", "1 working", "1 in review"])
+        #expect(SidebarDerivation.outcome(try #require(record[1]))?.text == "Needs you")
+        #expect(SidebarDerivation.outcome(try #require(record[1]))?.tone == .attention)
+        #expect(SidebarDerivation.outcome(try #require(record[2]))?.text == "No PR")
+        #expect(SidebarDerivation.outcome(try #require(record[3])) == nil)
+        _ = record.stop(at: now)
+        #expect(SidebarDerivation.summary(record) == ["Stopped", "1 needs you"], "a stop hides nothing that is yours")
     }
 
     @Test func completionsAreTheOnesFleetStateObserved() {
