@@ -104,8 +104,7 @@ The iPhone and iPad client is distributed through internal TestFlight builds.
 ## Choose a harness
 
 Pi is on by default. Enable Kestrel in **Settings ▸ Kestrel**, or install Muse Code, Claude Code,
-Codex or Antigravity on its own page in Settings, and sign in there. Antigravity signs in from a terminal, with a
-command its page copies. Shepherd keeps its own Codex sign-in: Codex threads don't use the sign-in, settings or
+Codex or Antigravity on its own page in Settings, and sign in there. Shepherd keeps its own Codex sign-in: Codex threads don't use the sign-in, settings or
 history in `~/.codex`, except its hooks while the `.codex` reader in Settings ▸ Hooks is on. Ordinary
 Muse Code, Codex and Antigravity threads run with full access and ask for no approval. Each harness has its own accounts: choosing the same
 model on another one doesn't carry your sign-in.

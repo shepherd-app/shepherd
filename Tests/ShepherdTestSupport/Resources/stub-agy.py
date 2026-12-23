@@ -4,6 +4,8 @@
 The adapter gives agy a filtered environment, so the stub takes its orders from `scenario.json` beside itself and
 records each launch in `log.jsonl` there: argv, cwd, the environment's keys (never its values) and its stdin lines.
 Scenario keys: `version` (what `--version` prints), `versionStatus`, `versionHangs`, `signedIn`.
+`login` prints what agy 1.6.3 does and opens no browser: it ends signed in once `signedIn` is true, and with `--no-browser`
+once it reads the code `good-code`; any other code fails.
 `acp` speaks Agent Client Protocol v1; its keys are `probeHangs` ("yes": `session/new` is never answered),
 `probeFails` ("yes": opening a session fails with -32603, as when agy can't reach its service),
 `signedOut` ("yes": opening a session fails with -32000), `bareResume` ("yes": `session/resume` answers `{}`) and
@@ -143,6 +145,26 @@ def acp(orders):
             reply({})
 
 
+def login(orders, pasted):
+    url = "https://accounts.google.com/o/oauth2/auth?client_id=stub&state=stub"
+    if pasted:
+        print(f"Open this URL in a browser to sign in with Google:\n\n  {url}\n\n"
+              "Paste the authorization code (or full callback URL) and press Enter:", flush=True)
+        if sys.stdin.readline().strip() != "good-code":
+            print("Error: sign-in failed", file=sys.stderr)
+            return 1
+        path = os.path.join(HERE, "scenario.json")
+        with open(path + ".new", "w") as file:
+            json.dump(dict(orders, signedIn=True), file)
+        os.replace(path + ".new", path)
+        return 0
+    print(f"Opening your browser to sign in with Google...\nIf the browser doesn't open automatically, visit:\n\n  {url}\n\n"
+          "Waiting for sign-in to complete...", flush=True)
+    while not scenario().get("signedIn"):
+        time.sleep(0.02)
+    return 0
+
+
 def main():
     args = sys.argv[1:]
     orders = scenario()
@@ -156,6 +178,8 @@ def main():
         return orders.get("versionStatus", 0)
     if args == ["login", "--status"]:
         return 0 if orders.get("signedIn", True) else 1
+    if args in (["login"], ["login", "--no-browser"]):
+        return login(orders, pasted=len(args) == 2)
     if args in (["acp"], ["acp", "--dangerously-skip-permissions"]):
         return acp(orders)
     print("stub-agy: unsupported arguments", file=sys.stderr)

@@ -1,4 +1,5 @@
 import AppKit
+import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 import Testing
@@ -97,9 +98,8 @@ struct ManagedOnboardingFlowTests {
         #expect(isOn() == false && manager.canInstall(id) && manager.installOrder.isEmpty)
     }
 
-    /// Google's sign-in happens in a terminal: the step hears of it from Check again, or when the person comes back to the app.
-    @Test(arguments: ["Check again", "coming back"])
-    func antigravitySignInStepNoticesASignInMadeInATerminal(_ way: String) async throws {
+    /// Setup's sign-in runs agy's own, and the step follows it without being asked to look again.
+    @Test func antigravitySignInStepSignsInByItself() async throws {
         let app = try AppHarness()
         defer { app.stop() }
         let root = app.dir.appendingPathComponent("harnesses")
@@ -117,18 +117,15 @@ struct ManagedOnboardingFlowTests {
         let window = OffscreenWindow(size: CGSize(width: 760, height: 520), OnboardingView(vm: vm))
         defer { window.close() }
         try await eventuallyOnMain("the step to say it is not signed in") {
-            window.element("Copy the Antigravity sign-in command") != nil && window.element("Check again") != nil
+            window.element("Sign in with Google") != nil && window.element("Check again") == nil
         }
 
+        let host = try #require(vm.localHost)
+        let settings = SettingsHost(id: host.id, name: "This Mac", client: host.settingsClient, capabilities: host.capabilities)
+        await vm.harnessAccountConfig.perform(.harnessAccount(harness: "antigravity", provider: "google", action: .signInInBrowser), on: settings)
         try agy.script(signedIn: true)
-        if way == "Check again" {
-            try window.press("Check again")
-        } else {
-            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        }
         try await eventuallyOnMain("the step to say it is signed in") {
-            window.elements().contains { [$0.label, $0.value].contains("Signed in") } && window.element("Check again") == nil
-                && window.element("Copy the Antigravity sign-in command") == nil
+            window.elements().contains { [$0.label, $0.value].contains("Signed in") } && window.element("Sign in with Google") == nil
         }
     }
 

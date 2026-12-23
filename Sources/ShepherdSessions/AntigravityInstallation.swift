@@ -38,11 +38,3 @@ public enum AntigravityInstallation: HarnessProgram {
 }
 
 public typealias AntigravityDiscovery = HarnessDiscovery<AntigravityInstallation>
-
-extension HarnessDiscovery<AntigravityInstallation> {
-    /// Signs in from a terminal: agy opens the browser itself. The variable stops agy from updating the managed copy.
-    public var signInCommand: String? {
-        guard case .ready(_, let binary)? = snapshot else { return nil }
-        return "\(AntigravityHarness.noUpdates.name)=\(AntigravityHarness.noUpdates.value) \(CaptureSummary.shellQuoted(binary.path)) login"
-    }
-}
