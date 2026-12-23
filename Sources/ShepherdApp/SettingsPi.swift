@@ -180,7 +180,7 @@ struct NativeSubagentSettings: View {
             case .subagentLimit:
                 SettingsRow(row) { SHStepper(row.label, value: $settings.childConcurrency, in: HostSettings.SubagentDefaults.concurrencyRange) }
             case .subagentModel:
-                SettingsRow(row) { HarnessModelField(title: row.label, selection: $settings.childModel, resetTitle: row.unsetTitle) }
+                SettingsRow(row) { HarnessModelField(title: row.label, selection: $settings.childModel, resetTitle: row.unsetTitle, forHelpers: true) }
             case .subagentThinking:
                 SettingsRow(row) {
                     SHPopupMenu(settings.childThinking.isEmpty ? row.unsetTitle : settings.childThinking.capitalized, minWidth: 0) {

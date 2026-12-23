@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import ShepherdSessions
+import ShepherdCore
 import ShepherdTestKit
 import ShepherdProtocol
 @testable import ShepherdApp
@@ -169,6 +170,22 @@ struct PaletteContentSearchTests {
         #expect(written.contains("docs/plan"))
         #expect(!written.contains(#"\/"#))
         #expect(KestrelSessionFile.snippet(for: "docs/plan", transcript: history.file) == "Start from docs/plan today")
+    }
+
+    @Test func aConversationMovedToAntigravityKeepsItsSlashesAndIsSearched() async throws {
+        let home = try makeScratchDirectory("palette-search")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let seed = home.appendingPathComponent("seed.json")
+        let message: [String: Any] = ["role": "user", "timestamp": 1.0, "content": [["type": "text", "text": "Start from docs/plan today"]]]
+        try JSONSerialization.data(withJSONObject: ["messages": [message]]).write(to: seed)
+        let history = try AntigravityHistory(home: home, session: "imported", cwd: "/work", seed: seed)
+        try history.bind("native")
+        let written = try String(contentsOf: history.file, encoding: .utf8)
+        #expect(!written.contains(#"\/"#))
+        let agent = AgentID()
+        let matches = await PaletteContentSearch.search(query: "docs/plan", agents: [(agent, "imported", "/work")],
+                                                        sessionsRoot: home.appendingPathComponent("pi"), antigravity: (home, [agent]))
+        #expect(matches.map(\.agentID) == [agent] && matches.first?.snippet == "Start from docs/plan today")
     }
 
     @Test func aHarnessMessagesBlocksAreReadAsOneWithoutItsFence() throws {

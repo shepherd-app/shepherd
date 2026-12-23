@@ -129,6 +129,11 @@ extension SessionServer {
                 throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.")
             }
         }
+        if agent.engine == .antigravity, let harness = harnesses[.antigravity] as? AntigravityHarness {
+            // agy may have been updated or removed since Shepherd last looked.
+            let discovery = harness.discovery
+            if let reason = await Task.detached(operation: { discovery.refresh() }).value.reason { throw AgentStartFailure(message: reason) }
+        }
         if let engine = agent.engine, !agent.runsOnPi { return try await spawnHarnessAgent(spawn, engine: engine) }
         if problem == nil {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.
@@ -246,7 +251,7 @@ extension SessionServer {
                 if model == nil {
                     let catalog = modelCatalog, offer = harnessOffer
                     model = await Task.detached {
-                        guard offer.runtimes != nil || engine == .claude else { return catalog().defaultModel }
+                        guard offer.runtimes != nil || offer.runtimeStore(for: engine) != nil else { return catalog().defaultModel }
                         let listing = offer.models(of: harness)
                         return listing.defaultModel ?? listing.models.first
                     }.value
@@ -339,8 +344,9 @@ extension SessionServer {
     }
 
     /// Settings ▸ Harnesses as a thread starts: agent_spawn offers these, and the host checks again when one is asked for.
+    /// The first is the default of a managed build.
     var enabledHarnesses: [AgentEngine] {
-        ([AgentEngine.pi] + harnesses.keys.sorted { $0.rawValue < $1.rawValue }).filter(harnessOffer.isOn)
+        AgentEngine.byDefault([AgentEngine.pi] + harnesses.keys.sorted { $0.rawValue < $1.rawValue }, engine: { $0 }).filter(harnessOffer.isOn)
     }
 
     var harnessEnvironment: [String: String] {

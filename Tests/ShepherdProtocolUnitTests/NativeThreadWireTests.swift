@@ -266,6 +266,15 @@ struct NativeThreadWireTests {
         #expect((try Wire.object(empty)["context"] as? [String: Any])?.isEmpty == true)
     }
 
+    /// An older host never says it, so its client still offers Compact; an older client skips the field.
+    @Test func manualCompactionIsOptionalInTheContext() throws {
+        let context = NativeThreadContext(tokens: 1, supportsManualCompaction: false)
+        #expect(try Wire.roundTrip(context) == context)
+        #expect(try Wire.object(context)["supportsManualCompaction"] as? Bool == false)
+        #expect(try Wire.decode(NativeThreadContext.self, #"{"tokens":1}"#).supportsManualCompaction == nil)
+        #expect(try Wire.object(NativeThreadContext(tokens: 1))["supportsManualCompaction"] == nil)
+    }
+
     /// The split's newer parts (the agent's written files, reasoning, images, what no part explains, and the
     /// prompt's and instruction files' own sizes) round trip, an older host's split decodes with none of them, and a
     /// split with none of them sends nothing more than an older client reads.

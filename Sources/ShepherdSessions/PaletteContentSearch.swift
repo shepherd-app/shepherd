@@ -31,7 +31,7 @@ public enum PaletteContentSearch {
     }
 
     /// Case-insensitive substring search across the given agents' sessions, under pi's
-    /// `sessionsRoot`, and for the agents `kestrel`, `muse` and `claude` name, their transcripts in that harness's home. Owns the off-main scan so cancellation reaches it from either caller.
+    /// `sessionsRoot`, and for the agents `kestrel`, `muse`, `claude` and `antigravity` name, their transcripts in that harness's home. Owns the off-main scan so cancellation reaches it from either caller.
     public static func search(
         query: String,
         agents: [(id: AgentID, piSessionID: String, cwd: String)],
@@ -39,6 +39,7 @@ public enum PaletteContentSearch {
         kestrel: (home: URL, agents: Set<AgentID>)? = nil,
         muse: (home: URL, agents: Set<AgentID>)? = nil,
         claude: (harness: ClaudeHarness, agents: Set<AgentID>)? = nil,
+        antigravity: (home: URL, agents: Set<AgentID>)? = nil,
         enumerate: @escaping @Sendable (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) },
         readSnippet: @escaping @Sendable (String, URL) -> String? = { snippet(for: $0, inSessionAt: $1) }
     ) async -> [Match] {
@@ -47,13 +48,15 @@ public enum PaletteContentSearch {
         let work = Task.detached(executorPreference: BlockingTaskExecutor.shared, priority: .userInitiated) { () -> [Match] in
             // A Kestrel thread's conversation is its transcript (`KestrelSessionFile`).
             let onKestrel = kestrel?.agents ?? []
-            // So is a Muse or Claude Code thread's, once that harness has one; until then it is pi's session.
+            // So is a Muse, Claude Code or Antigravity thread's, once that harness has one; until then it is pi's session.
             var transcripts: [AgentID: URL] = [:]
             for agent in everyone {
                 if let muse, muse.agents.contains(agent.id) {
                     transcripts[agent.id] = MuseSessionFile.transcript(sessionID: agent.piSessionID, cwd: agent.cwd, home: muse.home)
                 } else if let claude, claude.agents.contains(agent.id) {
                     transcripts[agent.id] = claude.harness.transcript(sessionID: agent.piSessionID, cwd: agent.cwd)
+                } else if let antigravity, antigravity.agents.contains(agent.id) {
+                    transcripts[agent.id] = AntigravitySessionFile.transcript(sessionID: agent.piSessionID, cwd: agent.cwd, home: antigravity.home)
                 }
             }
             let agents = everyone.filter { !onKestrel.contains($0.id) && transcripts[$0.id] == nil }

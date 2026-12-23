@@ -61,7 +61,7 @@ struct SubagentEditForm: View {
                     }
                 }
                 SettingsRow(title: "Model") {
-                    HarnessModelField(title: "Model", selection: stringBinding("model"), resetTitle: "Inherit from the thread")
+                    HarnessModelField(title: "Model", selection: stringBinding("model"), resetTitle: "Inherit from the thread", forHelpers: true)
                 }
                 SettingsRow(title: "Thinking") { thinkingMenu }
                 SettingsRow(title: "Tools") {

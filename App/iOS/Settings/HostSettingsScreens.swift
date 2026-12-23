@@ -40,6 +40,9 @@ private struct HostSettingsGroups: View {
                     SHListCard {
                         ForEach(rows) { HostSettingRow(store: store, row: $0, settings: settings, host: host, listing: listing) }
                     }
+                    .environment(\.retryModelListing, {
+                        if let again = await ModelCatalog.retry(on: store.mobileHost(host.id)) { listing = again }
+                    })
                     if let footnote = group.footnote { SettingsFootnote(footnote) }
                 }
             }
@@ -123,7 +126,7 @@ struct HostSettingRow: View {
         case .subagentLimit:
             choice(settings.subagentDefaults.concurrency, HostSettings.SubagentDefaults.concurrencyRange.map { ($0, String($0)) }) { subagents(\.concurrency, $0) }
         case .subagentModel:
-            model(settings.subagentDefaults.model) { subagents(\.model, $0) }
+            model(settings.subagentDefaults.model, forHelpers: true) { subagents(\.model, $0) }
         case .subagentThinking:
             choice(settings.subagentDefaults.thinking, SettingsCatalog.subagentThinkingChoices) { subagents(\.thinking, $0) }
         case .subagentContext:
@@ -148,11 +151,11 @@ struct HostSettingRow: View {
         }
     }
 
-    private func model(_ value: String?, imagesOnly: Bool = false, job: HarnessJob? = nil, explicitPi: Bool = false,
+    private func model(_ value: String?, imagesOnly: Bool = false, job: HarnessJob? = nil, forHelpers: Bool = false, explicitPi: Bool = false,
                        change: @escaping (String?) -> HostSettingChange) -> some View {
         SettingsControlRow(row.title, note: row.hint, wrappingValue: true) {
             HarnessModelField(title: row.label, selection: Binding(get: { value ?? "" }, set: { post(change($0.isEmpty ? nil : $0)) }),
-                              resetTitle: row.unsetTitle, listing: listing, imagesOnly: imagesOnly, job: job, explicitPi: explicitPi, hostID: host.id)
+                              resetTitle: row.unsetTitle, listing: listing, imagesOnly: imagesOnly, job: job, explicitPi: explicitPi, forHelpers: forHelpers, hostID: host.id)
         }
     }
 
@@ -190,6 +193,12 @@ enum ModelCatalog {
     static func listing(of host: MobileHost?) async -> ModelListing? {
         guard let host else { return nil }
         return await ComposerStates.shared.listing(for: host)
+    }
+
+    /// Try again: the host asks the harnesses it couldn't read again.
+    static func retry(on host: MobileHost?) async -> ModelListing? {
+        guard let host else { return nil }
+        return await ComposerStates.shared.retryListing(for: host)
     }
 
     /// The catalog, with the current model kept even when the catalog lacks it.

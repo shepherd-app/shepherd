@@ -879,8 +879,9 @@ extension RPCThreadState {
         guard prompt.hasPrefix("/") else { return nil }
         let name = prompt.dropFirst().prefix { !$0.isWhitespace }
         if name == "shepherd-goal" { return .failure(code: "invalid", message: "This is a host control command. Use /goal.") }
-        // `usesMuseContext` marks a Muse Code thread; without this, /goal would reach the model as ordinary words.
+        // Neither adapter can hold a run for a goal; without this, /goal would reach the model as ordinary words.
         if name == "goal", usesMuseContext { return .failure(code: "unsupported", message: "Goals don’t work on Muse Code yet. Send your message without /goal.") }
+        if name == "goal", usesAntigravityContext { return .failure(code: "unsupported", message: "Goals don’t work on Antigravity yet. Send your message without /goal.") }
         if name == "goal", !goalsEnabled { return .failure(code: "unsupported", message: "Enable Goals in Settings > Experiments.") }
         if hiddenCommands.contains(String(name)) {
             return .failure(code: "unsupported", message: "/\(name) is disabled. Turn it back on in Settings ▸ Slash commands.")

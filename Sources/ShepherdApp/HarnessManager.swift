@@ -50,26 +50,27 @@ struct HarnessInstallState: Equatable {
     private var states: [String: HarnessInstallState] = [:]
     private var releases: [String: HarnessRelease] = [:]
     private var claude: ClaudeRelease?
+    private var antigravity: AntigravityRelease?
     private var checking = false
     private let configured: Bool
     let directMuse: Bool
     private let changed: @MainActor (String, Bool?) -> Void
 
     init(root: URL, catalog: URL?, key: Data?, directMuse: Bool = false, bundled: Bool = false,
-         defaults: UserDefaults = .standard, claudeOnly: Bool = false,
+         defaults: UserDefaults = .standard, claudeOnly: Bool = false, installer: HarnessInstaller? = nil,
          changed: @escaping @MainActor (String, Bool?) -> Void = { id, enabled in
              if let enabled { AppSettings.shared.harnesses[id] = enabled }
              DistributedNotificationCenter.default().postNotificationName(.init("Shepherd.harnessInstallationChanged"),
                  object: ShepherdPaths.supportDirectory().path, userInfo: nil, deliverImmediately: true)
          }) {
-        runtimeIDs = claudeOnly ? ["claude"] : bundled ? ["muse", "claude"] : ["pi", "kestrel", "muse", "claude"]
+        runtimeIDs = claudeOnly ? ["claude"] : bundled ? ["muse", "claude", "antigravity"] : ["pi", "kestrel", "muse", "claude", "antigravity"]
         self.defaults = defaults
         self.directMuse = directMuse
         orderKey = "shepherd.harness.installOrder." + root.standardizedFileURL.path
         self.changed = changed
         configured = catalog != nil && key?.count == 32
         store = HarnessRuntimeStore(root: root)
-        installer = HarnessInstaller(root: root, catalog: catalog ?? root, key: key ?? Data())
+        self.installer = installer ?? HarnessInstaller(root: root, catalog: catalog ?? root, key: key ?? Data())
         for id in runtimeIDs { readInstallation(id) }
         let installed = runtimeIDs.filter { state($0).version != nil }
         installOrder = (defaults.stringArray(forKey: orderKey) ?? []).filter(installed.contains)
@@ -77,6 +78,9 @@ struct HarnessInstallState: Equatable {
     }
 
     func state(_ id: String) -> HarnessInstallState { states[id] ?? .init() }
+
+    /// Downloaded from its maker's latest channel, where an update stays a click.
+    static func updatesByClick(_ id: String) -> Bool { id == "claude" || id == "antigravity" }
 
     private func readInstallation(_ id: String) {
         var next = state(id)
@@ -86,10 +90,10 @@ struct HarnessInstallState: Equatable {
             guard let current = next.version, current.compare(candidate, options: .numeric) == .orderedDescending else { return nil }
             return candidate
         }
-        if id == "claude" {
-            // Filled by `check` from Anthropic's latest channel; an update stays a click.
-            next.available = claude?.version
-            next.bytes = claude?.bytes
+        if Self.updatesByClick(id) {
+            // Filled by `check`. Google's manifest gives no size.
+            next.available = id == "claude" ? claude?.version : antigravity?.version
+            next.bytes = id == "claude" ? claude?.bytes : nil
             next.automatic = false
         } else {
             next.automatic = defaults.object(forKey: "harness.automatic.\(id)") as? Bool ?? true
@@ -98,18 +102,18 @@ struct HarnessInstallState: Equatable {
     }
 
     func setAutomatic(_ enabled: Bool, for id: String) {
-        guard id != "claude" else { return }
+        guard !Self.updatesByClick(id) else { return }
         defaults.set(enabled, forKey: "harness.automatic.\(id)")
         states[id]?.automatic = enabled
     }
 
     func refresh() { check(automatic: false) }
 
-    /// Opening Settings or onboarding must not contact Meta before an explicit install.
+    /// Opening Settings or onboarding must not contact a maker before an explicit install.
     var checksMuseUpdates: Bool { directMuse && state("muse").version != nil }
 
     func canInstall(_ id: String) -> Bool {
-        (id == "muse" && directMuse) || (id == "claude" && runtimeIDs.contains(id)) || state(id).available != nil
+        (id == "muse" && directMuse) || (Self.updatesByClick(id) && runtimeIDs.contains(id)) || state(id).available != nil
     }
 
     func start() {
@@ -121,7 +125,7 @@ struct HarnessInstallState: Equatable {
 
     private func check(automatic: Bool) {
         guard !checking else { return }
-        readInstallation("claude")
+        for id in runtimeIDs where Self.updatesByClick(id) { readInstallation(id) }
         let catalogIDs = runtimeIDs.filter { $0 == "pi" || $0 == "kestrel" }
         if !configured {
             for id in catalogIDs { states[id]?.error = "Connect the private test catalog to install or update." }
@@ -136,6 +140,13 @@ struct HarnessInstallState: Equatable {
                     readInstallation("claude")
                     states["claude"]?.error = nil
                 } catch { states["claude"]?.error = "Couldn’t check Anthropic for Claude Code releases. \(error.localizedDescription)" }
+            }
+            if runtimeIDs.contains("antigravity"), state("antigravity").version != nil {
+                do {
+                    antigravity = try await installer.antigravityRelease()
+                    readInstallation("antigravity")
+                    states["antigravity"]?.error = nil
+                } catch { states["antigravity"]?.error = "Couldn’t check Google for Antigravity releases. \(error.localizedDescription)" }
             }
             if checksMuseUpdates {
                 do {
@@ -185,9 +196,9 @@ struct HarnessInstallState: Equatable {
             }
             return
         }
-        if id == "claude", state(id).version == nil {
+        if Self.updatesByClick(id), state(id).version == nil {
             if !installOrder.contains(id) { installOrder.append(id) }
-            perform(id) { try await self.installLatestClaude() }
+            perform(id) { try await self.installLatest(id) }
             return
         }
         guard let version = state(id).available else { refresh(); return }
@@ -197,15 +208,20 @@ struct HarnessInstallState: Equatable {
         }
         // Requests can finish in a different order from the clicks.
         if state(id).version == nil, !installOrder.contains(id) { installOrder.append(id) }
-        if id == "claude" {
-            perform(id) { try await self.installLatestClaude() }
+        if Self.updatesByClick(id) {
+            perform(id) { try await self.installLatest(id) }
         } else if let release = releases[id] {
             perform(id) { try await self.installer.install(release) }
         }
     }
 
-    /// Re-read the channel so a click installs what Anthropic publishes now.
-    private func installLatestClaude() async throws {
+    /// Re-read the channel so a click installs what the maker publishes now.
+    private func installLatest(_ id: String) async throws {
+        if id == "antigravity" {
+            let release = try await installer.antigravityRelease()
+            antigravity = release
+            return try await installer.installAntigravity(release)
+        }
         let release = try await ClaudeRelease.latest()
         claude = release
         try await installer.installClaude(release)

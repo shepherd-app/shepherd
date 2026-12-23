@@ -17,6 +17,8 @@ extension SettingsStore {
 
     var showsMuse: Bool { settingsHost?.supports(.harnesses) == true && harness("muse") != nil }
 
+    var showsAntigravity: Bool { settingsHost?.supports(.harnesses) == true && harness("antigravity") != nil }
+
     /// The host whose settings these pages change offers harnesses: Agents and Tools keep Shepherd's own settings and pi's are on
     /// Pi. A settings host that predates `harnesses.v1` keeps the old layout, pi's settings on Agents and Tools.
     var harnessLayout: Bool { settingsHost.map { $0.supports(.harnesses) } ?? showsHarnesses }

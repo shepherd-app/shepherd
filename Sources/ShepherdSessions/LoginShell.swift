@@ -137,6 +137,9 @@ extension LoginShell {
     /// Blocking the first time.
     static var path: String? { suppliedPath ?? loginEnvironment?["PATH"].flatMap { $0.isEmpty ? nil : $0 } }
 
+    /// The login shell's environment; nil when it can't be read. Blocking the first time.
+    static var exported: [String: String]? { suppliedEnvironment ?? loginEnvironment }
+
     /// The login shell's environment, for MCP servers started without a shell; this process's when it can't be
     /// read. The first read blocks, so it happens off the caller's thread.
     static func environment() async -> [String: String] {

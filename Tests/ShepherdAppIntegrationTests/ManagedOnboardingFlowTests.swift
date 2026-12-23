@@ -1,5 +1,5 @@
 import AppKit
-import ShepherdSessions
+@testable import ShepherdSessions
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
@@ -17,13 +17,13 @@ struct ManagedOnboardingFlowTests {
         let fresh = manager()
         app.settings.harnessManager = fresh
         #expect(!fresh.checksMuseUpdates)
-        #expect(fresh.canInstall("muse"))
+        #expect(fresh.canInstall("muse") && fresh.canInstall("antigravity"))
         #expect(!fresh.managesPi && !fresh.manages("kestrel"))
-        #expect(app.settings.harnessRows.map(\.id) == ["pi", "claude", "kestrel", "muse"])
-        #expect(app.settings.harnessRows.map(\.on) == [true, false, false, false])
+        #expect(app.settings.harnessRows.map(\.id) == ["pi", "antigravity", "claude", "kestrel", "muse"])
+        #expect(app.settings.harnessRows.map(\.on) == [true, false, false, false, false])
         #expect(fresh.preferred(in: ["pi"]) == "pi")
         app.settings.harnesses = ["pi": false, "kestrel": true, "muse": true]
-        #expect(app.settings.harnessRows.map(\.on) == [false, false, true, false])
+        #expect(app.settings.harnessRows.map(\.on) == [false, false, false, true, false])
 
         let installation = root.appendingPathComponent("muse")
         let helpers = installation.appendingPathComponent("versions/1.0.0-R100.1/Helpers")
@@ -35,12 +35,94 @@ struct ManagedOnboardingFlowTests {
         let installed = manager()
         app.settings.harnessManager = installed
         #expect(installed.checksMuseUpdates)
-        #expect(app.settings.harnessRows.map(\.on) == [false, false, true, true])
+        #expect(app.settings.harnessRows.map(\.on) == [false, false, false, true, true])
         #expect(installed.preferred(in: ["pi", "muse"]) == "muse")
         #expect(MuseAccounts.supportsApp("com.bailycase.shepherd.nightly"))
         #expect(MuseAccounts.supportsApp("com.bailycase.shepherd"))
         #expect(!MuseAccounts.supportsApp(nil))
         #expect(!MuseAccounts.supportsApp("com.bailycase.shepherd.tests"))
+    }
+
+    /// Setup's Install, then Settings' Update, Roll back and Uninstall, against Google's layout on loopback.
+    @Test func antigravityIsInstalledFromSetupThenUpdatedRolledBackAndRemoved() async throws {
+        let app = try AppHarness(), google = try AntigravityReleaseServer()
+        defer { app.stop(); google.stop() }
+        google.publish("1.6.2")
+        let vm = try await app.start()
+        let root = app.dir.appendingPathComponent("harnesses")
+        let installer = HarnessInstaller(root: root, catalog: root, key: Data(), antigravity: .init(base: google.base, verify: { _ in }))
+        let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: app.defaults,
+                                     installer: installer) { id, enabled in
+            if let enabled { app.settings.harnesses[id] = enabled }
+        }
+        app.settings.harnessManager = manager
+        func isOn() -> Bool? { app.settings.harnessRows.first { $0.id == "antigravity" }?.on }
+        AccessibilityNode.enable()
+        vm.onboarding.begin(managedPiInstalled: false)
+        let window = OffscreenWindow(size: CGSize(width: 760, height: 720), OnboardingView(vm: vm))
+        defer { window.close() }
+        try window.press("Get started")
+        try await eventuallyOnMain("install action") { window.element("Install Antigravity") != nil }
+        #expect(google.requests.isEmpty && isOn() == false, "nothing asks Google before the click")
+        try window.press("Install Antigravity")
+        try await eventuallyOnMain("Antigravity installed", timeout: .seconds(30)) {
+            window.layout()
+            return manager.state("antigravity").version == "1.6.2" && vm.onboarding.signInHarness == "antigravity"
+        }
+        #expect(isOn() == true && manager.installOrder == ["antigravity"])
+
+        google.publish("1.6.3")
+        manager.refresh()
+        try await eventuallyOnMain("the update offered") { manager.state("antigravity").available == "1.6.3" }
+        #expect(manager.state("antigravity").version == "1.6.2", "an update stays a click")
+        manager.install("antigravity")
+        try await eventuallyOnMain("updated") { manager.state("antigravity").version == "1.6.3" && !manager.state("antigravity").busy }
+        #expect(manager.state("antigravity").previous == "1.6.2")
+        manager.rollback("antigravity")
+        try await eventuallyOnMain("rolled back") { manager.state("antigravity").version == "1.6.2" && !manager.state("antigravity").busy }
+
+        google.publish("1.6.4", sha512: String(repeating: "0", count: 128))
+        manager.install("antigravity")
+        try await eventuallyOnMain("refused") { manager.state("antigravity").error != nil }
+        #expect(manager.state("antigravity").version == "1.6.2" && isOn() == true)
+        manager.uninstall("antigravity")
+        try await eventuallyOnMain("removed") { manager.state("antigravity").version == nil && !manager.state("antigravity").busy }
+        #expect(isOn() == false && manager.canInstall("antigravity") && manager.installOrder.isEmpty)
+    }
+
+    /// Google's sign-in happens in a terminal: the step hears of it from Check again, or when the person comes back to the app.
+    @Test(arguments: ["Check again", "coming back"])
+    func antigravitySignInStepNoticesASignInMadeInATerminal(_ way: String) async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let root = app.dir.appendingPathComponent("harnesses")
+        let agy = try StubAgy(installedIn: root, signedIn: false)
+        let vm = try await app.start(), pi = app.server.pi
+        let discovery = AntigravityDiscovery(runtimes: HarnessRuntimeStore(root: root),
+                                             loginPath: { ProcessInfo.processInfo.environment["PATH"] }, verify: { _ in })
+        let store = AntigravityAccountStore(account: AntigravityAccount(discovery: discovery, catalog: AntigravityModelCache()))
+        HostStores(mcp: vm.mcp, subagents: { SubagentDefinitionsModel(pi: pi) }, piAuth: vm.piAuth, yourPi: vm.yourPi,
+                   remoteSignIns: RemoteSignIns(), antigravity: store).serve(on: app.server)
+        AccessibilityNode.enable()
+        vm.onboarding.begin(managedPiInstalled: false)
+        vm.onboarding.selectHarness("antigravity")
+        while vm.onboarding.step < .signIn { vm.onboarding.next() }
+        let window = OffscreenWindow(size: CGSize(width: 760, height: 520), OnboardingView(vm: vm))
+        defer { window.close() }
+        try await eventuallyOnMain("the step to say it is not signed in") {
+            window.element("Copy the Antigravity sign-in command") != nil && window.element("Check again") != nil
+        }
+
+        try agy.script(signedIn: true)
+        if way == "Check again" {
+            try window.press("Check again")
+        } else {
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        }
+        try await eventuallyOnMain("the step to say it is signed in") {
+            window.elements().contains { [$0.label, $0.value].contains("Signed in") } && window.element("Check again") == nil
+                && window.element("Copy the Antigravity sign-in command") == nil
+        }
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SHEPHERD_TEST_CATALOG_KEY_FILE"] != nil))

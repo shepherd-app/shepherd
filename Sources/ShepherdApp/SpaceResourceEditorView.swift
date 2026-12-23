@@ -106,7 +106,7 @@ struct SpaceResourceEditorView: View {
         two {
             field("Model") {
                 HarnessModelField(title: "Subagent model", selection: binding(\.model), resetTitle: "Use the parent model",
-                                  hostID: project.host.endpointID)
+                                  hostID: project.host.endpointID, forHelpers: true)
             }
         } _: {
             field("Thinking") { SpaceResourceDropdown(label: "Subagent thinking level", value: binding(\.thinking), options: Self.thinking) }

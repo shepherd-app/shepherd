@@ -572,8 +572,8 @@ final class KestrelHooks {
     func notify(reason: String, message: String) {
         fire(.notification, ["reason": .string(reason), "message": .string(message), "notification_type": .string(reason)], name: reason) { [weak self] merged in
             guard let self else { return }
-            // Muse Code's turn stays open on its question, where a report would steer it: what a hook says waits for the next prompt.
-            self.features.post(merged.rows, deliverAs: self.features.onMuse ? "context" : nil)
+            // Muse Code's or Antigravity's turn stays open on its question, where a report would steer it: what a hook says waits for the next prompt.
+            self.features.post(merged.rows, deliverAs: self.features.ungated ? "context" : nil)
         }
     }
 
@@ -581,8 +581,8 @@ final class KestrelHooks {
         switch event {
         case .agentStart:
             ranThisRun = []
-        // Muse Code's own questions and approvals reach the thread without `openDialog`, which notifies for the rest.
-        case .extensionUIRequest(let request) where features.onMuse && OrchestratorTurn.isDialog(request):
+        // An ungated harness's own questions and approvals reach the thread without `openDialog`, which notifies for the rest.
+        case .extensionUIRequest(let request) where features.ungated && OrchestratorTurn.isDialog(request):
             notify(reason: "question", message: String((request.title ?? "").split(separator: "\n", maxSplits: 1).first ?? ""))
         case .agentEnd(let messages, _):
             guard let last = messages.last(where: { $0.role == "assistant" }), last.stopReason == "error" else { return }
@@ -620,7 +620,11 @@ final class KestrelHooks {
         guard let event, !command.isEmpty else { answer("hook_propose needs a known event and a command.", true); return }
         guard !features.unattended else { answer("No one can approve a hook here.", true); return }
         guard HarnessSupport.runs(event, harness: features.harness) else {
-            let name = features.harness == AgentEngine.claude.rawValue ? "Claude Code" : "Muse Code"
+            let name = switch AgentEngine(rawValue: features.harness) {
+            case .claude: "Claude Code"
+            case .antigravity: "Antigravity"
+            default: "Muse Code"
+            }
             answer("\(event.rawValue) hooks don’t run on \(name), so none was tested or added.", true)
             return
         }

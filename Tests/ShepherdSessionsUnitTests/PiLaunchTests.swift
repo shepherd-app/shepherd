@@ -138,6 +138,18 @@ struct PiLaunchTests {
         #expect(events.contains("Stop") == (harness == "kestrel"))
     }
 
+    @Test(arguments: [("muse", "Muse Code"), ("antigravity", "Antigravity")])
+    func aRefusedHookProposalNamesTheThreadsOwnHarness(_ harness: String, _ name: String) throws {
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
+            "SHEPHERD_HARNESS_ENGINE": harness, HooksExtension.environmentKey: "/fixture/hooks",
+        ], userHome: "/fixture", stateDirectory: URL(fileURLWithPath: "/fixture"), queue: DispatchQueue(label: "fixture"))
+        var answers = [String]()
+        try #require(features.hooks).propose(id: "call", arguments: .object(["event": .string("PreToolUse"), "command": .string("true")])) { text, _ in
+            answers.append(text)
+        }
+        #expect(answers == ["PreToolUse hooks don’t run on \(name), so none was tested or added."])
+    }
+
     /// Its card waits on the person, so a script's time limit must not apply to it.
     @Test func aHookProposalIsNeverDeferredToAScript() throws {
         let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [

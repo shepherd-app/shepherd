@@ -256,6 +256,15 @@ show it read-only. A file the host can't read is never treated as empty: replies
 - **`harnesses.v1`**, **`harnessAccounts.v1`**: use the host's model offer, not the client's installs.
   Pi models are bare, others qualified (`kestrel:…`). A bare `setModel` stays on the current harness.
   Mid-turn, acceptance means a handoff is scheduled, not done. `providers` requests are Pi only.
+  `antigravity` is the harness id of the host's installed `agy` (`antigravity:google/…` models). Its switch row
+  carries the optional `installed`: false for a missing, old or unsigned one, absent when the host
+  doesn't say. `harnessAccounts("antigravity")` answers one row (`google`) with the version in `detail`,
+  or why no thread can run in `problem`; the only account action it takes is `check` (look again), sent
+  only to hosts that list the harness. A thread's context may carry `supportsManualCompaction: false`;
+  hide Compact then. Moving an Antigravity thread to another Mac is refused.
+  A `models` reply's optional `failedHarnesses` names the harnesses whose list the host couldn't read, for now
+  only `antigravity`: say so and offer to try again, not to sign in. `listModels` with `retryFailed: true` asks
+  those again at once; an older host ignores it and names none.
 - **`instructions.v1`**, **`suggestions.v1`**, **`dictation.vocabulary.v1`**: the host is the one
   owner; clients keep a copy of dictation vocabulary for offline use.
 - **`skills.v1`**, **`hooks.v1`**: hook Save and Delete name the slot and the hash read

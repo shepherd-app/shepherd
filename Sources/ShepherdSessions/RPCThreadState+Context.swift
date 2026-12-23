@@ -109,6 +109,10 @@ extension RPCThreadState {
             completion(.failure(code: "unsupported", message: "Claude Code manages compaction automatically."))
             return
         }
+        if usesAntigravityContext {
+            completion(.failure(code: "unsupported", message: "Antigravity compacts on its own."))
+            return
+        }
         if usesMuseContext, text?.isEmpty == false {
             completion(.failure(code: "unsupported", message: "Muse Code doesn’t support custom compaction instructions."))
             return
@@ -139,7 +143,7 @@ extension RPCThreadState {
 
     // MARK: - The context
 
-    /// Muse reports pressure directly. Pi supplies a reserve and a keep-recent policy instead.
+    /// Muse Code and Antigravity report their own context. Pi supplies a reserve and a keep-recent policy instead.
     func updateContext() {
         let model = self.model
         if !nativeContextPolicy && (settingsFor == nil || settingsFor?.model != model) {
@@ -165,7 +169,7 @@ extension RPCThreadState {
             autoCompactAt: auto == true ? settings.flatMap { policy in window.map { max(0, $0 - policy.reserveTokens) } } : nil,
             autoCompact: auto, keepRecent: settings?.keepRecentTokens,
             pressure: contextPressure, supportsCompactInstructions: nativeContextPolicy ? false : nil,
-            supportsManualCompaction: usesClaudeContext ? false : nil, estimate: estimateAfter,
+            supportsManualCompaction: compactsItself ? false : nil, estimate: estimateAfter,
             before: estimate?.before, split: split, largest: largest, compacting: compactingRun,
             summaryEntryID: estimate?.summaryEntryID)
         if next != context { context = next }

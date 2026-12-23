@@ -1,8 +1,8 @@
 import Foundation
 import Darwin
 
-/// A fresh local endpoint per MSP session. Only the signed Shepherd helper spawned by this
-/// adapter's `muse serve` can join, and it must present this session's nonce before any MCP frame.
+/// A fresh local endpoint per harness session. Only the signed Shepherd helper spawned under this
+/// adapter's own engine can join, and it must present this session's nonce before any MCP frame.
 final class MuseToolChannel {
     static let pathKey = "SHEPHERD_MUSE_RELAY"
     private static let nonceKey = "SHEPHERD_MUSE_RELAY_NONCE"
@@ -37,19 +37,29 @@ final class MuseToolChannel {
     }
 
     /// Called on the adapter's poll thread only. A refused peer never displaces a live connection.
-    func acceptIfListening(parent: pid_t) -> Bool {
+    /// `depth` is how far below `parent` the helper may be: 1 is a direct child. A test passes its own `trusted`.
+    func acceptIfListening(parent: pid_t, depth: Int = 1, trusted: (Int32) -> Bool = { LocalPeer.isTrusted($0) }) -> Bool {
         guard peer == nil else { return false }
         let fd = accept(listener.fileDescriptor, nil, nil)
         guard fd >= 0 else { return true }
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout.size(ofValue: info))
-        guard LocalPeer.isTrusted(fd), let pid = SessionServer.peerProcessID(of: fd),
-              proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_ppid == UInt32(parent) else {
+        guard trusted(fd), let pid = SessionServer.peerProcessID(of: fd), Self.descends(pid, from: parent, within: depth) else {
             close(fd)
             return true
         }
         peer = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         return true
+    }
+
+    private static func descends(_ pid: pid_t, from ancestor: pid_t, within depth: Int) -> Bool {
+        var current = pid
+        for _ in 0..<depth {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout.size(ofValue: info))
+            guard proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_ppid > 1 else { return false }
+            if info.pbi_ppid == UInt32(ancestor) { return true }
+            current = pid_t(info.pbi_ppid)
+        }
+        return false
     }
 
     func receive(_ frame: MuseFrame, relay: MuseToolRelay) throws {

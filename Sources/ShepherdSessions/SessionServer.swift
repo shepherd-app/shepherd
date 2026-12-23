@@ -1634,6 +1634,8 @@ public final class SessionServer: @unchecked Sendable {
         // The reply closure holds the server weakly. Keep it alive through each queued reply.
         switch input.request {
         case .hostSettings(let id, let request):
+            // Another process may have installed or removed agy, so a read of the settings looks again.
+            refreshAntigravity()
             if case .change(let change) = request, let capability = change.capability,
                !input.offeredCapabilities().contains(capability) {
                 send(.error(id: id, code: "unsupported", message: "The host does not take this request."))
@@ -1750,24 +1752,30 @@ public final class SessionServer: @unchecked Sendable {
         }
         invalidateHarnessModels(.muse)
         invalidateHarnessModels(.claude)
+        invalidateHarnessModels(.antigravity)
         settingsChanged(.harnessAccounts)
+        // Says so again once the new one has been verified.
+        refreshAntigravity()
     }
 
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
-    /// `modelListing` is.
-    func offeredModels() -> ModelListing {
+    /// `modelListing` is. `retryFailed` asks the harnesses whose last ask failed again (`HarnessOffer.retryFailed`).
+    func offeredModels(retryFailed: Bool = false) -> ModelListing {
         var listing = modelCatalog()
         defer { harnessOffer.remember(names: listing.names) }
-        let others = harnesses.values.sorted(by: { $0.name < $1.name }).filter { harnessOffer.isOn($0.id) }
+        let others = AgentEngine.byDefault(harnesses.values.sorted { $0.name < $1.name }, engine: { $0.id }).filter { harnessOffer.isOn($0.id) }
         let piOn = harnessOffer.isOn(.pi)
         guard !others.isEmpty || !piOn else { return listing }
         listing.enabledHarnesses = (piOn ? [AgentEngine.pi.rawValue] : []) + others.map { $0.id.rawValue }
         listing.newThreadModels = piOn ? listing.models : []
+        if retryFailed { harnessOffer.retryFailed(others) }
         for harness in others {
-            let offered = harnessOffer.models(of: harness)
+            let (offered, failed) = harnessOffer.offer(of: harness)
             listing.add(offered, of: harness.id)
-            if harnessOffer.runtimes != nil, listing.defaultModel == nil {
+            if failed { listing.failedHarnesses = (listing.failedHarnesses ?? []) + [harness.id.rawValue] }
+            // One on beside another harness never stands in for it: that one may only be signed out.
+            if harnessOffer.runtimes != nil, listing.defaultModel == nil, harness.id != .antigravity || listing.enabledHarnesses?.count == 1 {
                 listing.defaultModel = (offered.defaultModel ?? offered.models.first).map(harness.id.qualified)
             }
         }
@@ -1776,18 +1784,18 @@ public final class SessionServer: @unchecked Sendable {
 
     private func remoteListModels(_ input: RouteInput) {
         switch input.request {
-        case .listModels(let id):
+        case .listModels(let id, let retryFailed):
             let send = input.send
             // Asking pi shells out (~0.5s cold); never block the server
             // queue. Reply from the queue once the catalog returns.
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let listing = self?.offeredModels() else { return }
+                guard let listing = self?.offeredModels(retryFailed: retryFailed == true) else { return }
                 self?.queue.async {
                     send(.models(id: id, models: listing.models, defaultModel: listing.defaultModel,
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
                                  serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
                                  newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses,
-                                 names: listing.names))
+                                 failedHarnesses: listing.failedHarnesses, names: listing.names))
                 }
             }
         default:
@@ -1833,6 +1841,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         #endif
         harnesses[.muse] = MuseHarness(home: MuseSessionFile.home(beside: pi.home))
+        harnesses[.antigravity] = AntigravityHarness(home: AntigravityHarness.home(beside: pi.home), discovery: offer.antigravity)
         let catalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
         self.modelCatalog = {
             if offer.runtimes != nil, !offer.isOn(.pi) { return ModelListing(models: [], defaultModel: nil, withoutImages: []) }
@@ -2062,8 +2071,22 @@ public final class SessionServer: @unchecked Sendable {
                                    repoKeys: Array(Set(spaces.filter { FleetDispatch.folderExists($0.path) }.compactMap(\.repoKey))
                                        .union(self.fleetRepoFinder.value?.knownKeys() ?? [])).sorted(),
                                    reserved: self.fleetReserved.value,
-                                   build: self.hostBuild, modelsKey: self.pi.catalog.changeKey)
+                                   build: self.hostBuild, modelsKey: self.fleetModelsKey)
         }
+    }
+
+    /// Changes when `fleetModels` may have. Read with every sample, so no harness is asked for its models here.
+    private var fleetModelsKey: String {
+        ([pi.catalog.changeKey, String(harnessOffer.invalidations)] + enabledHarnesses.map(\.rawValue)).joined(separator: "\u{5}")
+    }
+
+    /// The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer, another
+    /// harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
+    /// Blocking, as `offeredModels` is.
+    func fleetModels() -> [String] {
+        let listing = offeredModels()
+        var seen = Set<String>()
+        return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
     }
 
     /// Tests: a token a test's client can present to this host's listener, which takes only a device's or a Mac's own, treated as a
@@ -2096,15 +2119,9 @@ public final class SessionServer: @unchecked Sendable {
                 let clock = fleetClock ?? Date.init
                 let facts = fleetLocalFacts
                 let providers = FleetCheckProviders(pi: pi, support: supportDirectory)
-                // The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer, another
-                // harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
                 let pressure = fleetPressureMaker?(queue, facts)
                     ?? FleetPressure(queue: queue, clock: clock, localFacts: facts, check: .system(providers: { await providers.answers() }),
-                                     models: { [weak self] in
-                                         guard let listing = self?.offeredModels() else { return [] }
-                                         var seen = Set<String>()
-                                         return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
-                                     })
+                                     models: { [weak self] in self?.fleetModels() ?? [] })
                 // iCloud is where a Mac that Bonjour can't reach is found; a build without the entitlement gets a store that says
                 // unavailable, so everything else works as it does without it.
                 let advertises = fleetOptions.advertises && !loopbackNetworkingForTests
@@ -2622,7 +2639,21 @@ public final class SessionServer: @unchecked Sendable {
     /// The harness threads started from now on run on, from the app's settings. A thread keeps the engine it started on,
     /// so switching changes none that exist.
     public func setHarnesses(_ switched: [String: Bool]) {
-        if harnessOffer.set(switched) { settingsChanged(.harnessAccounts) }
+        if harnessOffer.set(switched) {
+            settingsChanged(.harnessAccounts)
+            refreshAntigravity()
+        }
+    }
+
+    /// Looks at the installed agy again, off every queue a client waits on, and says so when what it finds has changed.
+    public func refreshAntigravity() {
+        guard let harness = harnesses[.antigravity] as? AntigravityHarness else { return }
+        let discovery = harness.discovery
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard discovery.look() else { return }
+            self?.invalidateHarnessModels(.antigravity)
+            self?.settingsChanged(.harnessAccounts)
+        }
     }
 
     public func setThreadGroupsEnabled(_ enabled: Bool) {
@@ -2744,6 +2775,7 @@ public final class SessionServer: @unchecked Sendable {
             if !repair && refreshesModelCatalog { pi.catalog.refreshDaily() }
             // Read ahead: the first read waits on a login shell, and a turn's first prompt waits on its snapshot.
             DispatchQueue.global(qos: .utility).async { _ = LoginShell.path }
+            refreshAntigravity()
         } catch {
             queue.sync {
                 stopOnQueue()
@@ -10179,6 +10211,7 @@ public final class SessionServer: @unchecked Sendable {
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
         if let deleted, let home = deleted.engine == .muse ? (harnesses[.muse] as? MuseHarness)?.home
+            : deleted.engine == .antigravity ? (harnesses[.antigravity] as? AntigravityHarness)?.home
             : (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
             let sessionID = deleted.effectivePiSessionID
             await Task.detached { KestrelSessionFile.removeLaunchFiles(sessionID: sessionID, home: home) }.value
@@ -11672,9 +11705,10 @@ public final class SessionServer: @unchecked Sendable {
                 throw ProjectFileError("no_such_directory", missing)
             }
             let root = pi.sessionsRoot
-            // Claude's native session and portable transcript are keyed by thread,
-            // not checkout. Move an earlier Pi conversation only if one exists.
-            let allowMissing = agent.engine == .claude || (pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil)
+            // A Claude Code or Antigravity thread's own files are keyed by thread, not checkout: only an earlier pi
+            // conversation moves, when there is one.
+            let allowMissing = agent.engine == .claude || agent.engine == .antigravity
+                || (pane.sessionID == nil && agent.piSessionID == nil && agent.lastActiveAt == nil)
             // A Kestrel thread's conversation is Kestrel's to copy (`KestrelSessionFile`).
             let kestrel = agent.engine == .kestrel ? kestrelEngine : nil
             if agent.engine == .kestrel, kestrel == nil {
@@ -11906,6 +11940,7 @@ public final class SessionServer: @unchecked Sendable {
             let cwd = params.cwd
             thread.usesClaudeContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.claude.rawValue
             thread.usesMuseContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.muse.rawValue
+            thread.usesAntigravityContext = params.env?["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.antigravity.rawValue
             thread.compactionSettings = { model in PiConfig.compactionSettings(model: model, cwd: cwd, in: piDirectory) }
             // pi is idle and nothing continues (the run a done was held across has settled, or the
             // queue did not go after all): the agent is done even though its report was held.
@@ -12026,6 +12061,7 @@ public final class SessionServer: @unchecked Sendable {
                 })
                 // What pi's Shepherd extensions do (questions, goals, hooks, titles), the host does for it over its RPC.
                 let stateDirectory = (params.env?["SHEPHERD_MUSE_HOME"] == nil ? nil : (harnesses[.muse] as? MuseHarness)?.home)
+                    ?? (params.env?["SHEPHERD_ANTIGRAVITY_HOME"] == nil ? nil : (harnesses[.antigravity] as? AntigravityHarness)?.home)
                     ?? kestrelStateDirectory
                 let sessionID = store.state.agents.first { $0.id == agent }?.effectivePiSessionID ?? sid.rawValue
                 let features = KestrelFeatures(agentID: agent, sessionID: sessionID, cwd: params.cwd, environment: params.env ?? [:],

@@ -305,7 +305,7 @@ struct ProfileModelRow: View {
                 var profile = SubagentProfileText(text)
                 profile.set("model", scalar: value.isEmpty ? nil : value)
                 text = profile.text
-            }), resetTitle: resetTitle, listing: models)
+            }), resetTitle: resetTitle, listing: models, forHelpers: true)
         }
         .task(id: host?.modelCatalogID) {
             models = ModelListing(models: [], defaultModel: nil)

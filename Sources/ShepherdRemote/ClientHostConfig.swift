@@ -35,12 +35,13 @@ public struct MCPEditor: Equatable, Sendable {
 @Observable
 public final class ClientHostConfig {
     public enum Page: String, Hashable, Sendable {
-        case mcp, subagents, providers, extensions, kestrel, muse, claude
+        case mcp, subagents, providers, extensions, kestrel, muse, claude, antigravity
 
         public static func accounts(for engine: AgentEngine) -> Self {
             switch engine {
             case .muse: .muse
             case .claude: .claude
+            case .antigravity: .antigravity
             case .kestrel: .kestrel
             default: .providers
             }
@@ -51,6 +52,7 @@ public final class ClientHostConfig {
             case .kestrel: "kestrel"
             case .muse: "muse"
             case .claude: "claude"
+            case .antigravity: "antigravity"
             default: nil
             }
         }
@@ -67,6 +69,7 @@ public final class ClientHostConfig {
     public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? {
         page == .providers ? providers[host.id] : accounts[page]?[host.id]
     }
+    public var antigravity: [UUID: [HostProviderStatus]] { accounts[.antigravity] ?? [:] }
     public private(set) var extensions: [UUID: [HostExtension]] = [:]
     /// The sign-in a host runs for this client, while it shows.
     public private(set) var signIns: [UUID: HostSignInProgress] = [:]
@@ -100,7 +103,7 @@ public final class ClientHostConfig {
         mcp[host] = nil
         profiles[host] = nil
         providers[host] = nil
-        for page in [Page.kestrel, .muse, .claude] {
+        for page in [Page.kestrel, .muse, .claude, .antigravity] {
             accounts[page]?[host] = nil
             accountRead[page]?[host] = nil
         }
@@ -134,7 +137,7 @@ public final class ClientHostConfig {
             if accounts[page]?[host.id] == nil { problems[host.id] = nil }
         } else { readID = nil }
         let request: RemoteHostInventoryRequest = switch page {
-        case .kestrel, .muse, .claude: .harnessAccounts(harness: page.rawValue)
+        case .kestrel, .muse, .claude, .antigravity: .harnessAccounts(harness: page.rawValue)
         case .mcp: .mcp
         case .subagents: .subagents
         case .providers: .providers
@@ -220,7 +223,7 @@ public final class ClientHostConfig {
         var accountPage: Page?
         if case .harnessAccount(let harness, _, _) = request {
             guard host.serves(RemoteProtocol.harnessAccountsCapability),
-                  let page = [Page.kestrel, .muse, .claude].first(where: { $0.harness == harness }) else { return nil }
+                  let page = [Page.kestrel, .muse, .claude, .antigravity].first(where: { $0.harness == harness }) else { return nil }
             accountPage = page
         }
         let page: Page? = switch request {

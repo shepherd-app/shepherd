@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 import ShepherdTestKit
 import Testing
 @testable import ShepherdApp

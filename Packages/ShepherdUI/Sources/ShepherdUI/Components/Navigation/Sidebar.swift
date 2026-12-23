@@ -531,6 +531,7 @@ public struct SHSidebarRow: View, Equatable {
             switch engine {
             case "pi": "Pi"
             case "kestrel": "Kestrel"
+            case "antigravity": "Antigravity"
             default: engine
             }
         }

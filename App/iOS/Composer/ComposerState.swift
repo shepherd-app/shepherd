@@ -336,9 +336,16 @@ final class ComposerStates {
     /// The host's catalog for this connection, asked when not yet known; nil while the host is
     /// offline or when it cannot answer.
     func listing(for host: MobileHost) async -> ModelListing? {
+        if let cached = models(host: host.id, session: host.modelCatalogID) { return cached }
+        return await ask(host, retryFailed: false)
+    }
+
+    /// A picker's Try again: the catalog, with the harnesses the host couldn't read asked again; nil as `listing` is.
+    func retryListing(for host: MobileHost) async -> ModelListing? { await ask(host, retryFailed: true) }
+
+    private func ask(_ host: MobileHost, retryFailed: Bool) async -> ModelListing? {
         let session = host.modelCatalogID
-        if let cached = models(host: host.id, session: session) { return cached }
-        guard let client = host.connectedClient, let listing = try? await client.listModels() else { return nil }
+        guard let client = host.connectedClient, let listing = try? await client.listModels(retryFailed: retryFailed) else { return nil }
         guard host.modelCatalogID == session, host.connectedClient === client else { return nil }
         setModels(listing, host: host.id, session: session)
         return listing

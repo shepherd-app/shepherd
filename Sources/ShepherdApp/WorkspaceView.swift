@@ -611,7 +611,8 @@ struct PaneLeafView: View, Equatable {
                         },
                         providerKnown: { [vm] id in vm.piAuth.providers?.contains { $0.id == id } ?? ThreadAuthNotice.known(id) }),
                     slashLogin: vm.slashLoginActions,
-                    slashBtw: { [vm] in vm.startSideChat(from: .local(agentID), question: $0) }
+                    // Antigravity has no side chats.
+                    slashBtw: model.engine == .antigravity ? nil : { [vm] (question: String) in vm.startSideChat(from: .local(agentID), question: question) }
                 )
                 .announcesUnsentMessages(of: vm.threadStores.store(for: agentID)) { [vm] in vm.isWatching(.agent(agentID)) }
                 // Design references reach an ordinary thread only.
@@ -1191,7 +1192,8 @@ private struct RemotePaneLeafView: View {
                                       inspectingRunID: model.inspectingRunID, supportsChanges: model.supportsChanges,
                                       designReferences: model.designReferences, fleet: thread.fleet,
                                       branch: thread.branch, hostName: model.hostName,
-                                      slashBtw: { [vm, ref = model.ref] in vm.startSideChat(from: .remote(ref), question: $0) }, engine: thread.engine)
+                                      slashBtw: thread.engine == .antigravity ? nil : { [vm, ref = model.ref] (question: String) in vm.startSideChat(from: .remote(ref), question: question) },
+                                      engine: thread.engine)
             } else if let target = reviewTarget {
                 if let review {
                     ReviewPane(session: review, actions: vm.reviewActions(for: review, remote: true), chrome: .header)

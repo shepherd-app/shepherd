@@ -1968,6 +1968,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       claudeSetup(named, process.env);
       return { engine: "claude", model: { provider: "anthropic", id: named.slice(CLAUDE_PREFIX.length) }, thinkingLevel: THINKING_SUFFIX.exec(requestedModel)?.[1] };
     }
+    if (requestedModel.startsWith("antigravity:")) throw Error("Helpers can't run on Antigravity yet. Pass a Pi, Claude Code, Kestrel or Muse Code model.");
     if (requestedModel.startsWith(MUSE_PREFIX)) {
       const named = requestedModel.replace(THINKING_SUFFIX, "");
       museSetup(named, process.env);

@@ -40,6 +40,23 @@ struct HarnessModelTests {
         #expect(LastNewThreadModel.opening(alone, host: nil, current: "anthropic/claude-opus", defaults: defaults) == "kestrel:openai-codex/gpt-6")
     }
 
+    @Test func antigravityIsTheDefaultOnlyWhereItIsTheOneHarnessOn() throws {
+        let defaults = try #require(UserDefaults(suiteName: "harness-model-tests-\(UUID().uuidString)"))
+        let gemini = "antigravity:google/gemini-pro", kestrel = "kestrel:openai-codex/gpt-6"
+        // pi is off, so its default is offered nowhere.
+        func opening(_ models: [String], on: [String]) -> String? {
+            let listing = ModelListing(models: ["anthropic/claude-opus"], defaultModel: "anthropic/claude-opus", newThreadModels: models,
+                                       enabledHarnesses: on)
+            #expect(listing.forNewThreads.forNewThreads == listing.forNewThreads)
+            #expect(LastNewThreadModel.opening(listing, host: nil, current: "anthropic/claude-opus", defaults: defaults) == listing.forNewThreads.defaultModel)
+            return listing.forNewThreads.defaultModel
+        }
+        #expect(opening([gemini], on: ["antigravity"]) == gemini)
+        #expect(opening([gemini, kestrel], on: ["antigravity", "kestrel"]) == kestrel, "whatever the order")
+        #expect(opening([gemini], on: ["kestrel", "antigravity"]) == nil, "Kestrel is signed out: the person chooses")
+        #expect(AgentEngine.byDefault([AgentEngine.pi, .antigravity, .kestrel, .muse], engine: { $0 }) == [.pi, .kestrel, .muse, .antigravity])
+    }
+
     @Test func aSpacesStartupModelComesBeforeTheHostsDefaultAndTheLastUsed() throws {
         let defaults = try #require(UserDefaults(suiteName: "harness-model-tests-\(UUID().uuidString)"))
         let host = UUID()

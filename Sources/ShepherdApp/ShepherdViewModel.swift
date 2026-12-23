@@ -563,7 +563,7 @@ final class ShepherdViewModel {
         didSet {
             if showSettings { forgetReplacedSignIns() }
             if !showSettings {
-                if settingsSection == .muse, harnessSettingsHostID != nil { settingsSection = .general }
+                if settingsSection == .muse || settingsSection == .antigravity, harnessSettingsHostID != nil { settingsSection = .general }
                 harnessSettingsHostID = nil
             }
         }

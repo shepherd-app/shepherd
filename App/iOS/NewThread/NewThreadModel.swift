@@ -439,10 +439,16 @@ final class NewThreadModel {
                                                      spaceModelUnread: spaceModelUnread)
     }
 
+    /// The picker's Try again: the host asks the harnesses it couldn't read again.
+    func retryModels() async {
+        guard let hostID, let client = hosts.host(hostID)?.connectedClient else { return }
+        await loadCatalog(client, hostID: hostID, requestID: defaults.requestID, retryFailed: true)
+    }
+
     /// A catalog failure leaves the editable defaults usable. A late answer must not undo a newer sign-in.
-    private func loadCatalog(_ client: RemoteHostClient, hostID: UUID, requestID: UUID) async {
+    private func loadCatalog(_ client: RemoteHostClient, hostID: UUID, requestID: UUID, retryFailed: Bool = false) async {
         let catalog = hosts.host(hostID)?.modelCatalogID
-        guard let listing = try? await client.listModels().forNewThreads, defaults.requestID == requestID,
+        guard let listing = try? await client.listModels(retryFailed: retryFailed).forNewThreads, defaults.requestID == requestID,
               self.hostID == hostID, let host = hosts.host(hostID), host.connectedClient === client, host.modelCatalogID == catalog else { return }
         modelOptions = listing.models
         models = listing

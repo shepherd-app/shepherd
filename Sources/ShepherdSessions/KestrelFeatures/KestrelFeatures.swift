@@ -24,9 +24,10 @@ final class KestrelFeatures {
     let sessionID: String
     let cwd: String
     let environment: [String: String]
-    /// The harness these run for: Muse Code shares them, without Kestrel's gates.
+    /// The harness these run for: Muse Code and Antigravity share them, without Kestrel's gates.
     var harness: String { environment["SHEPHERD_HARNESS_ENGINE"] ?? AgentEngine.kestrel.rawValue }
-    var onMuse: Bool { harness == AgentEngine.muse.rawValue }
+    /// Its adapter can't hold a run, and reports the person's messages itself.
+    var ungated: Bool { harness == AgentEngine.muse.rawValue || harness == AgentEngine.antigravity.rawValue }
     let queue: DispatchQueue
     weak var session: RPCSession?
     weak var thread: RPCThreadState?
@@ -283,8 +284,8 @@ final class KestrelFeatures {
         }
         publishTools()
         publishInstructions()
-        // Muse Code's adapter has no gates (`HarnessSupport` says which hooks that leaves out).
-        if !onMuse {
+        // These adapters have no gates (`HarnessSupport` says which hooks that leaves out).
+        if !ungated {
             send("set_settle_gate", ["enabled": .bool(true)])
             send("set_input_gate", ["enabled": .bool(true)])
             if hooks != nil {

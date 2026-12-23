@@ -9,6 +9,8 @@ import Foundation
 /// One action in a harness's own credential store. The key is request-only.
 public enum HarnessAccountAction: Codable, Hashable, Sendable {
     case signIn, signOut, saveKey(String)
+    /// Looks at the harness's command and its sign-in again. Only Antigravity takes it.
+    case check
 }
 
 /// What a client changes on a host (`RemoteRequest.hostConfig`, `RemoteProtocol.hostConfigCapability`).

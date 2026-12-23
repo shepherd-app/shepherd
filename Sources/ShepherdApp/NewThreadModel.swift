@@ -555,7 +555,7 @@ final class NewThreadState {
                            let first = listing.models.first(where: { AgentEngine.parse($0).engine.rawValue == preferred }) {
                             model = first
                         }
-                        if !listing.models.contains(model) { model = listing.models.first ?? "" }
+                        if !listing.models.contains(model) { model = listing.firstDefault ?? "" }
                     }
                 }
                 loadingDefaults = false

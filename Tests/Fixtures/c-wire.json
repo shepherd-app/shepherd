@@ -862,6 +862,7 @@
       "models": [
         "{\"defaultModel\":\"anthropic/claude-4\",\"id\":10,\"models\":[\"anthropic/claude-4\",\"openai/gpt-5\"],\"type\":\"models\",\"withoutThinking\":[\"openai/gpt-5\"]}\n",
         "{\"defaultModel\":\"anthropic/claude-4\",\"enabledHarnesses\":[\"pi\",\"kestrel\"],\"id\":13,\"models\":[\"anthropic/claude-4\"],\"names\":{\"kestrel:anthropic/claude-4\":\"Claude 4\"},\"newThreadModels\":[\"anthropic/claude-4\",\"kestrel:anthropic/claude-4\"],\"type\":\"models\"}\n",
+        "{\"defaultModel\":\"anthropic/claude-4\",\"enabledHarnesses\":[\"pi\",\"antigravity\"],\"failedHarnesses\":[\"antigravity\"],\"id\":14,\"models\":[\"anthropic/claude-4\"],\"newThreadModels\":[\"anthropic/claude-4\"],\"type\":\"models\"}\n",
         "{\"contexts\":{\"openai/gpt-5\":\"400K\"},\"id\":12,\"models\":[\"anthropic/claude-4\",\"openai/gpt-5\"],\"serviceTiers\":{\"openai/gpt-5\":[\"standard\",\"fast\"]},\"thinkingLevels\":{\"anthropic/claude-4\":[\"off\",\"minimal\",\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]},\"type\":\"models\",\"withoutImages\":[\"openai/gpt-5\"],\"withoutThinking\":[]}\n",
         "{\"id\":15,\"models\":[\"anthropic/claude-4\"],\"names\":{\"anthropic/claude-4\":\"Claude 4\",\"kestrel:openai/gpt-5\":\"GPT-5\"},\"newThreadModels\":[\"anthropic/claude-4\",\"kestrel:openai/gpt-5\"],\"type\":\"models\"}\n",
         "{\"id\":11,\"models\":[],\"type\":\"models\"}\n"
@@ -1542,7 +1543,8 @@
         "{\"id\":8,\"path\":\"\",\"type\":\"listDir\"}\n"
       ],
       "listModels": [
-        "{\"id\":10,\"type\":\"listModels\"}\n"
+        "{\"id\":10,\"type\":\"listModels\"}\n",
+        "{\"id\":13,\"retryFailed\":true,\"type\":\"listModels\"}\n"
       ],
       "logicalProjectRuntime": [
         "{\"id\":81,\"request\":{\"action\":{\"expectedRevision\":1,\"projectID\":\"project\",\"request\":{\"read\":{}}}},\"type\":\"logicalProjectRuntime\"}\n",

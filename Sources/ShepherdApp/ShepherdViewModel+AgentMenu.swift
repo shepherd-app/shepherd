@@ -72,7 +72,7 @@ extension ShepherdViewModel {
     }
 
     /// Fork Thread: the whole conversation so far, copied into a new session of the thread's harness (pi's, or Kestrel's by
-    /// its own `--copy-session`; a Muse or Claude Code thread's goes into pi's), becomes a new agent beside this one on the same harness ("<name> (fork)", named again by the
+    /// its own `--copy-session`; a Muse, Claude Code or Antigravity thread's goes into pi's), becomes a new agent beside this one on the same harness ("<name> (fork)", named again by the
     /// namer from its next turn). A failure says why and creates nothing.
     func forkAgent(_ id: AgentID) {
         guard let source = sessionSource(id) else { return }
@@ -84,12 +84,16 @@ extension ShepherdViewModel {
                 let engine = source.agent.engine
                 let muse = engine == .muse ? MuseSessionFile.home(beside: pi.home) : nil
                 let claude = engine == .claude ? ClaudeHarness(support: pi.home.deletingLastPathComponent()) : nil
+                let antigravity = engine == .antigravity ? AntigravitySessionFile.home(beside: pi.home) : nil
                 let forked = try await Task.detached(priority: .userInitiated) {
-                    // A thread that moved to Muse or Claude Code and has not started there yet still has only pi's session.
+                    // A thread that moved to Muse, Claude Code or Antigravity and has not started there yet still has only pi's session.
                     if let muse, let forked = try MuseSessionFile.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root, home: muse) {
                         return forked
                     }
                     if let forked = try claude?.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root) { return forked }
+                    if let antigravity, let forked = try AntigravitySessionFile.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root, home: antigravity) {
+                        return forked
+                    }
                     if engine == .kestrel {
                         guard let forked = try KestrelSessionFile.fork(engine: .app, sessionID: sessionID, cwd: cwd) else {
                             throw PiSessionFile.ForkFailure(message: "This agent has nothing to fork yet.")
@@ -181,11 +185,15 @@ extension ShepherdViewModel {
             let engine = source.agent.engine
             let muse = engine == .muse ? MuseSessionFile.home(beside: pi.home) : nil
             let claude = engine == .claude ? ClaudeHarness(support: pi.home.deletingLastPathComponent()) : nil
+            let antigravity = engine == .antigravity ? AntigravitySessionFile.home(beside: pi.home) : nil
             let text = await Task.detached(priority: .userInitiated) { () -> String? in
                 if let muse, let said = KestrelSessionFile.transcriptText(file: MuseSessionFile.transcript(sessionID: sessionID, cwd: cwd, home: muse)) {
                     return said
                 }
                 if let said = KestrelSessionFile.transcriptText(file: claude?.transcript(sessionID: sessionID, cwd: cwd)) { return said }
+                if let antigravity, let said = KestrelSessionFile.transcriptText(file: AntigravitySessionFile.transcript(sessionID: sessionID, cwd: cwd, home: antigravity)) {
+                    return said
+                }
                 return engine == .kestrel ? KestrelSessionFile.transcriptText(sessionID: sessionID, cwd: cwd, home: KestrelEngine.appHome)
                     : PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root).flatMap(PiSessionFile.transcript(file:))
             }.value

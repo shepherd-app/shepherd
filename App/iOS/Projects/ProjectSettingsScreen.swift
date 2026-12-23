@@ -130,6 +130,9 @@ struct ProjectSettingsScreen: View {
             guard choice != current else { return }
             Task { _ = await model.saveSettings(ref) { change(&$0, choice) } }
         }), resetTitle: "Default", listing: models ?? ModelListing(models: [], defaultModel: nil))
+        .environment(\.retryModelListing, {
+            if let again = await ModelCatalog.retry(on: projects.host(ref)) { models = again }
+        })
         .disabled(!editable || models == nil)
     }
 

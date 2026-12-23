@@ -54,6 +54,9 @@ public final class OwnedProcessTree: @unchecked Sendable {
         }
     }
 
+    /// Whether a captured descendant is still running.
+    var hasLiveDescendants: Bool { lock.withLock { descendants.values.contains(where: \.isCurrent) } }
+
     /// Walk only children of identity-checked owned processes, not the system's process list.
     public func capture() {
         lock.withLock { captureLocked() }

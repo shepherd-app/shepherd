@@ -166,6 +166,14 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     public static let claude = AgentEngine(rawValue: "claude")
     /// Meta’s Muse Code, installed directly from Meta.
     public static let muse = AgentEngine(rawValue: "muse")
+    /// Google's Antigravity, installed directly from Google.
+    public static let antigravity = AgentEngine(rawValue: "antigravity")
+
+    /// Harnesses in the order that gives a default, the first one: as they come, with Antigravity after the rest.
+    /// It is turned on beside the others, so it is the default only when no other harness is on.
+    public static func byDefault<Item>(_ items: [Item], engine: (Item) -> AgentEngine) -> [Item] {
+        items.filter { engine($0) != .antigravity } + items.filter { engine($0) == .antigravity }
+    }
 
     /// `model` ("provider/id") as the New thread picker lists it for this harness: pi's bare, as ever; another's led by its id
     /// ("kestrel:anthropic/claude-sonnet"). Picking a model so picks its harness.

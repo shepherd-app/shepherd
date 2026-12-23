@@ -351,7 +351,7 @@ final class Listener: @unchecked Sendable {
                 try write(client, .state(id: fetch, state: ShepherdState()))
                 try write(client, .stateChanged(state: pushed))
                 if index == 0 {
-                    guard case .listModels(let request) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client)) else {
+                    guard case .listModels(let request, _) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client)) else {
                         fatalError("expected the initial catalog request")
                     }
                     try write(client, .models(id: request, models: [], defaultModel: nil))

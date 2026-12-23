@@ -298,7 +298,8 @@ extension SessionServer {
 
 extension SessionServer {
     /// A copy of `agent`'s whole conversation under a new session id in `cwd`, in its harness's own files: pi's session file, or
-    /// Kestrel's session and transcript (`KestrelSessionFile`). A Muse or Claude Code thread's goes into pi's session (their `fork`).
+    /// Kestrel's session and transcript (`KestrelSessionFile`). A Muse, Claude Code or Antigravity thread's goes into pi's
+    /// session (their `fork`).
     /// For a Fork Thread or a side chat. Nil when it has said nothing yet.
     func forkConversation(of agent: Agent, cwd: String) async throws -> String? {
         let sessionID = agent.effectivePiSessionID
@@ -325,6 +326,12 @@ extension SessionServer {
                 try claude.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
             }.value
             // Else pi's session, as for Muse.
+            if let forked { return forked }
+        }
+        if agent.engine == .antigravity, let antigravity = harnesses[.antigravity] as? AntigravityHarness {
+            let forked = try await Task.detached(priority: .userInitiated) {
+                try antigravity.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+            }.value
             if let forked { return forked }
         }
         return try await Task.detached(priority: .userInitiated) {

@@ -27,6 +27,9 @@ struct RefusalCorpusTests {
     private static func checkingRefusals() async throws {
         try await ValidationGolden.check("c-auth.json", from: #filePath, completion: "refusal corpus matched the golden") { golden in
             let seed = try #require(golden.seed as? [String: String])
+            // The host looks for agy in the background, and its row says what was found: look first (a test finds none), so no
+            // reply says it is still looking.
+            _ = await Task.detached { AntigravityDiscovery.shared.look() }.value
             let corpus = try await Corpus(seed: seed)
             defer { corpus.stop() }
             try await corpus.run()

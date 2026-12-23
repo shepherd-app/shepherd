@@ -1039,8 +1039,8 @@ final class RemoteHostStore {
     }
 
     /// The host's pi model ids and default (remote model picker).
-    func listModels(hostID: UUID) async throws -> ModelListing {
-        return try await client(hostID).listModels()
+    func listModels(hostID: UUID, retryFailed: Bool = false) async throws -> ModelListing {
+        return try await client(hostID).listModels(retryFailed: retryFailed)
     }
 
     /// The host's MCP servers as its Settings ▸ MCP lists them (`hostInventory.v1`).

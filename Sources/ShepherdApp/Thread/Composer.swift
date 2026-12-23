@@ -816,7 +816,10 @@ struct Composer: View, Equatable {
                               }, openSettings: { engine in
                                   menu = nil
                                   pickerContext?.openSettings(engine, modelHostID)
-                              }, close: { menu = nil; composing = true })
+                              }, close: { menu = nil; composing = true }, retry: {
+                                  await pickerContext?.retryFailed(modelHostID)
+                                  await loadModels()
+                              })
                     .equatable()
                     .modifier(OverModelChip())
             }
@@ -1257,7 +1260,9 @@ struct Composer: View, Equatable {
         // A Pi-only host omits both optional fields. Don't add a disabled harness back
         // just because the existing thread is still allowed to run on it.
         let canOfferCurrent = listing.map {
-            $0.enabledHarnesses?.contains(harness.rawValue) ?? ($0.newThreadModels != nil || harness == .pi)
+            // One whose list couldn't be read says so on its page, with Try again, rather than list this model alone.
+            !$0.failedEngines.contains(harness)
+                && $0.enabledHarnesses?.contains(harness.rawValue) ?? ($0.newThreadModels != nil || harness == .pi)
         } ?? true
         if let current = pickerCurrent, !current.isEmpty, canOfferCurrent {
             if let index = entries.firstIndex(where: { $0.id == current }) {
@@ -1269,7 +1274,7 @@ struct Composer: View, Equatable {
         // This Mac's harnesses that are on (one with nothing signed in still shows); another host's are those its listing names.
         let local = listing != nil && listModels == nil && modelHostID == nil
         let on = listing?.pickerHarnesses ?? (local ? pickerContext?.harnesses : nil)
-        return HarnessModelPicker(entries: entries, on: on)
+        return HarnessModelPicker(entries: entries, on: on, failed: listing?.failedEngines ?? [])
     }
 
     /// Where the thread's picker reads every harness's models: This Mac's for its own threads, the host's for another's; nil for a

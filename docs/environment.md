@@ -13,8 +13,8 @@
 
 No variable picks the host: every launch is a client of whoever owns `<support>/server.lock` (the
 background service), else of its own `Shepherd --host --supervised` child. No variable turns a standard
-build into the managed-engine trial, and no build looks for a harness on `PATH`. Pi starts enabled,
-Kestrel disabled.
+build into the managed-engine trial. No build looks for a harness on `PATH`. Pi starts enabled and Kestrel
+disabled; Muse Code, Claude Code and Antigravity turn on when they are installed.
 
 ## Set by the host or app for agents
 
@@ -31,6 +31,22 @@ The app sets these and never reads them from the user's environment.
 - Never put an MCP secret in an argument: `KestrelMCP` passes server values by environment reference.
   Never put an MCP OAuth token in an argument or in the environment: Kestrel asks the host for it on
   each request.
+
+**Antigravity threads** (`Shepherd --antigravity-rpc`, which starts from an empty environment)
+
+- `SHEPHERD_ANTIGRAVITY_BINARY`, `_HOME` (`<support>/antigravity`), `_SESSION`, `_MODEL`, `_THINKING`:
+  the verified `agy`, Shepherd's files and what the thread runs.
+- `SHEPHERD_ANTIGRAVITY_FULL_ACCESS=1`: ordinary threads only, decided on every launch and never
+  inherited. The adapter then starts `agy acp` with its full-access flag.
+- `SHEPHERD_ANTIGRAVITY_SEED` (another harness's conversation), `_MCP` (Settings' MCP servers, secrets
+  included), `_INSTRUCTIONS` (a file) and `_SKILLS` (folders).
+- `agy` itself gets only `PATH`, `HOME`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `SHELL`,
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true` and the login shell's `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and
+  `NO_PROXY` (and their lowercase forms), and `SSH_AUTH_SOCK` only in a thread with full access. A proxy's
+  address can hold a password, so never log one or put it in an argument. It gets no API key and no other
+  `SHEPHERD_*` value, except that `agy acp` gets the thread's `SHEPHERD_OWNED_THREAD` marker and
+  `SHEPHERD_OWNED_BASH=harness:<adapter pid>`, which its commands inherit. The MCP servers it starts get
+  an empty `SHEPHERD_OWNED_BASH`.
 
 **Every pi agent**
 
