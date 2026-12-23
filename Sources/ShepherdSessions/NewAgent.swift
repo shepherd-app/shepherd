@@ -96,7 +96,10 @@ public struct NewAgentConfig {
     /// opening prompt, collapsed to one line and truncated on a word boundary.
     /// ⌘N agents have no prompt, so they start as "New agent".
     public static func provisionalName(for prompt: String?) -> String {
-        let flattened = (prompt ?? "")
+        var text = prompt ?? ""
+        if let command = GoalExtension.command(text) { text = command["text"] ?? "" }
+        if text.hasPrefix("/shepherd-goal ") { return "New agent" }
+        let flattened = text
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")

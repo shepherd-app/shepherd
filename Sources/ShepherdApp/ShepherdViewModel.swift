@@ -132,8 +132,8 @@ final class ShepherdViewModel {
     /// DeleteSystemDialog).
     var designDeleteRequest: DesignDeleteRequest?
     var designSystemDeleteRequest: DesignSystemDeleteRequest?
-    /// The toast over the main column after a deletion (UndoToast, DeleteFailedToast).
-    var designToast: DesignToast?
+    /// Each host deletion has its own Undo deadline. A later result must not replace it.
+    var designToasts: [DesignToast] = []
     /// Implement in a thread's sheet over a design (RefImplementSheet), while it is up.
     var implementSheet: ImplementSheetModel?
     /// The toast on a design's canvas after a reference went (RefSentStay, RefCopied).

@@ -95,7 +95,7 @@ struct SHThinkingMeter: View {
         let selected = options.firstIndex { $0.id == current }
         let preview = options.firstIndex { $0.id == target } ?? highlighted
         let shown = (preview ?? selected).map { options[$0].id }
-        let name = ZStack(alignment: .leading) {
+        let name = ZStack(alignment: .trailing) {
             // Reserve the longest name so a changing preview cannot move the hit targets.
             ForEach(options) { option in
                 Text(option.title).opacity(option.id == shown ? 1 : 0)
@@ -103,7 +103,7 @@ struct SHThinkingMeter: View {
             if shown == nil { Text("—") }
         }
         .fixedSize().accessibilityHidden(true)
-        .foregroundStyle(preview == nil || preview == selected ? Color.sh.textPrimary : Color.sh.textSecondary)
+        .foregroundStyle(scrub.preview != nil || preview == nil || preview == selected ? Color.sh.textPrimary : Color.sh.textSecondary)
         let meter = track(selected: selected, preview: preview)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: SH.Space.m) {
@@ -117,14 +117,18 @@ struct SHThinkingMeter: View {
             }
         }
         .font(.shSans(Metrics.segmentSize))
+        // The value and its bars must change in the same frame, even inside an animated composer.
+        .transaction { $0.animation = nil }
         .shEnabledOpacity(enabled)
         .disabled(!enabled)
         .onChange(of: dragging) { _, active in
             if !active { scrub = SHMeterScrub() }
         }
+        // A stationary pointer must not mask a keyboard choice or a host correction.
+        .onChange(of: current) { _, _ in hover = nil }
         .onChange(of: options) { _, _ in resetPreview() }
         .onChange(of: enabled) { _, _ in resetPreview() }
-        .onDisappear { scrub = SHMeterScrub() }
+        .onDisappear { hover = nil; scrub = SHMeterScrub() }
     }
 
     private func resetPreview() {
@@ -139,7 +143,7 @@ struct SHThinkingMeter: View {
                 ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
                     let on = index <= (preview ?? selected ?? -1)
                     let wouldChange = preview != nil && on != (index <= (selected ?? -1))
-                    let fill = wouldChange && !dragging ? Color.sh.lanternTint : on ? Color.sh.lantern : Color.sh.bgSelected
+                    let fill = wouldChange && scrub.preview == nil ? Color.sh.lanternTint : on ? Color.sh.lantern : Color.sh.bgSelected
                     ZStack {
                         if option.id == "off" {
                             Circle().strokeBorder(index == (preview ?? selected) ? Color.sh.lantern : Color.sh.textTertiary, lineWidth: SH.Space.xxs)
@@ -149,7 +153,7 @@ struct SHThinkingMeter: View {
                                 .frame(height: Metrics.barHeight).padding(.horizontal, SH.Space.xxs / 2)
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                     .help(option.note ?? option.title)
                     .accessibilityElement(children: .ignore)
@@ -211,6 +215,7 @@ struct SHSpeedControl: View {
                 HStack(spacing: SH.Space.xs) {
                     HStack(spacing: SH.Space.xs) {
                         SHGlyph.fastBolt.image.font(.system(size: Metrics.boltSize, weight: .medium))
+                            .frame(width: SH.Space.m)
                         Text(fast.title).fixedSize()
                         Spacer(minLength: 0)
                         if let highlighted, options.indices.contains(highlighted) {

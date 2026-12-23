@@ -214,7 +214,7 @@ struct AgentLayoutModel: Equatable {
         /// The line or card at the end of an agent's thread.
         private func notice(_ agent: Agent) -> ThreadAuthNotice? {
             if let stopped = notSignedIn[agent.id] {
-                return .notSignedIn(provider: stopped.provider, model: (agent.model ?? defaultModel).map(NativeModelChoices.shortName),
+                return .notSignedIn(provider: stopped.provider, model: (agent.model ?? defaultModel).map { ModelNames.shared.title($0) },
                                     at: stopped.at)
             }
             return nil

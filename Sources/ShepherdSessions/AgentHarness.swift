@@ -158,6 +158,7 @@ public struct KestrelHarness: AgentHarness {
             struct Model: Decodable {
                 var provider: String
                 var id: String
+                var name: String?
                 var reasoning: Bool?
                 var thinkingLevels: [String]?
                 var images: Bool?
@@ -184,17 +185,19 @@ public struct KestrelHarness: AgentHarness {
         // Kestrel's provider, as the catalog names it.
         let names = ["openai": "openai-codex", "openai-api": "openai", "kimi": "kimi-coding", "gemini": "google"]
         var ids: [String] = [], plain: [String] = [], blind: [String] = [], levels: [String: [String]] = [:], contexts: [String: String] = [:]
-        var tiers: [String: [String]] = [:]
+        var tiers: [String: [String]] = [:], named: [(id: String, name: String?)] = []
         for model in listed.models {
             let id = (names[model.provider] ?? model.provider) + "/" + model.id
             ids.append(id)
+            named.append((id, model.name))
             if model.reasoning == false { plain.append(id) } else if let offered = model.thinkingLevels, !offered.isEmpty { levels[id] = ["off"] + offered }
             if model.images == false { blind.append(id) }
             if let offered = model.serviceTiers?.filter({ ServiceTier(rawValue: $0) != nil }), offered.count > 1 { tiers[id] = offered }
             if let window = model.contextWindow { contexts[id] = window >= 1_000_000 ? "\(window / 1_000_000)M" : "\(window / 1000)K" }
         }
         return ModelListing(models: ids, defaultModel: ids.first, withoutThinking: plain, thinkingLevels: levels.isEmpty ? nil : levels,
-                            serviceTiers: tiers.isEmpty ? nil : tiers, contexts: contexts.isEmpty ? nil : contexts, withoutImages: blind)
+                            serviceTiers: tiers.isEmpty ? nil : tiers, contexts: contexts.isEmpty ? nil : contexts, withoutImages: blind,
+                            names: ModelListing.names(named))
     }
     public func runs(_ config: NewAgentConfig) -> Bool { KestrelLaunch.runs(config) }
 
@@ -228,6 +231,8 @@ final class HarnessOffer: @unchecked Sendable {
     private let lock = NSLock()
     private var switched: [String: Bool] = [:]
     private var generation = 0
+    /// What the last listing sent to a picker called its models (`ModelListing.names`).
+    private var names: [String: String] = [:]
     private var cache: [AgentEngine: (runtime: URL?, at: Date, listing: ModelListing)] = [:]
     let runtimes: HarnessRuntimeStore?
     private let museRuntime: HarnessRuntimeStore
@@ -267,6 +272,12 @@ final class HarnessOffer: @unchecked Sendable {
         }
     }
 
+    func remember(names: [String: String]?) { lock.withLock { self.names = names ?? [:] } }
+
+    /// The name a picker was last given for `model` (`AgentEngine.qualified`). Never asks a harness, so a thread's move
+    /// doesn't wait on one; nil when no picker has read the models since the host started.
+    func name(of model: String) -> String? { lock.withLock { names[model] } }
+
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider.
     func models(of harness: any AgentHarness, now: Date = Date()) -> ModelListing {
         // An install can precede its notification. Never ask a missing executable or reuse a different version's reply.
@@ -298,6 +309,7 @@ extension ModelListing {
         thinkingLevels = merged(thinkingLevels, other.thinkingLevels)
         serviceTiers = merged(serviceTiers, other.serviceTiers)
         contexts = merged(contexts, other.contexts)
+        names = merged(names, other.names)
     }
 }
 

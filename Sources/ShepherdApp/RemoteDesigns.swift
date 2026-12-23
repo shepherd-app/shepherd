@@ -402,7 +402,8 @@ struct RemoteDesignChatPane: View {
                 RemoteAgentThreadPane(vm: vm, ref: agent, agentName: agentName,
                                       isFocused: chat && vm.remoteFocusedPaneID == threadPaneID, designChat: true,
                                       inspectingRunID: vm.subagentInspector.remoteRuns[agent],
-                                      supportsChanges: vm.remoteHosts.allConnections.first { $0.id == agent.hostID }?.supportsChanges == true)
+                                      supportsChanges: vm.remoteHosts.allConnections.first { $0.id == agent.hostID }?.supportsChanges == true,
+                                      engine: vm.remoteAgent(agent)?.engine)
                     .environment(\.designCommentCards, screen.commentCards)
                     .shComposerSize(.compact)
                     .opacity(chat ? 1 : 0)

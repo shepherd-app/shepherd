@@ -363,7 +363,9 @@ struct ThreadComposer: View {
             if offersModel(store) {
                 // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign), and on the
                 // stacked card's row of buttons (DuoComposerA).
-                ModelChip(model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model,
+                let engine = project?.engine ?? hosts.agent(ref).map { $0.engine ?? .pi }
+                ModelChip(harness: conversation?.model?.shownHarness(store, engine: engine ?? .pi) ?? engine,
+                          model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model,
                           thinking: (wide && !compact) || stacked ? (conversation?.model?.shownThinking(store) ?? store.thinking).map(NativeThinkingLevel.title) : nil,
                           canChange: live && (conversation != nil || store.supportedActions.contains("setModel"))) {
                     presentation.choosingModel = true

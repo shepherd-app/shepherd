@@ -1,5 +1,23 @@
 import SwiftUI
 
+/// A fixed slot: the name may truncate, but the running harness never does.
+public struct SHComposerHarnessMark: View {
+  let id: String
+  public init(id: String) { self.id = id }
+
+  public var body: some View {
+    Group {
+      if id == "pi" {
+        Text(verbatim: "π").font(.sh(.ui, weight: .medium))
+      } else {
+        SHHarnessLogo(id: id)
+      }
+    }
+    .frame(width: SH.Space.xl, height: SH.Space.xl)
+    .accessibilityHidden(true)
+  }
+}
+
 /// The single model · thinking button on SHComposer: the model's name in mono, a dot, the
 /// thinking level, and a bolt only while speed is Fast (`SHFastBolt`). Standard draws nothing, a
 /// model without thinking has no level, and a model without speed has no bolt.
@@ -11,7 +29,11 @@ public struct SHModelSettingsLabel: View {
   /// The harness, quiet before the model, where more than one is on (HarnessPicker boards: "Kestrel gpt-6 Medium").
   let harness: String?
 
-  public init(model: String, thinking: String? = nil, fast: Bool = false, changeable: Bool = true, harness: String? = nil) {
+  let harnessID: String?
+
+  public init(model: String, thinking: String? = nil, fast: Bool = false, changeable: Bool = true, harness: String? = nil,
+              harnessID: String? = nil) {
+    self.harnessID = harnessID
     self.harness = harness
     self.model = model
     self.thinking = thinking
@@ -22,7 +44,9 @@ public struct SHModelSettingsLabel: View {
   public var body: some View {
     // The boards' `.mdl`: the model in `ui`, its level dimmed after it ("claude-opus Medium").
     HStack(spacing: SH.Space.xs + 1) {
-      if let harness {
+      if let harnessID {
+        SHComposerHarnessMark(id: harnessID)
+      } else if let harness {
         Text(harness).font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary).fixedSize()
       }
       Text(model.isEmpty ? "Default" : model).font(.sh(.ui)).lineLimit(1).truncationMode(.middle)

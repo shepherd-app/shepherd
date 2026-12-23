@@ -88,6 +88,7 @@ struct NewThreadComposerTests {
         let draft = vm.newThread
         try await eventuallyOnMain("both harnesses to load") { !draft.loadingDefaults && draft.listing?.models.contains("kestrel:acme/large") == true }
         draft.setModel("kestrel:acme/large")
+        #expect(draft.selectedHarness == .kestrel)
         draft.prompt = "Plan a checkout"
         draft.send(vm)
         try await eventuallyOnMain("Kestrel creation to finish") { vm.selectedAgentID != nil && !draft.starting }
@@ -98,6 +99,7 @@ struct NewThreadComposerTests {
         try await eventuallyOnMain("Pi defaults to load") { !draft.loadingDefaults }
         draft.prompt = "New task"
         #expect(draft.model == "openai/gpt-5")
+        #expect(draft.selectedHarness == .pi)
         #expect(draft.blocker(vm) == nil)
     }
 

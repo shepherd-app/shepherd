@@ -186,7 +186,8 @@ final class ProjectsModel {
         formParent = context.parentName.map { ($0, (context.parentSettings ?? [:]) as [String: Any]) }
         formSettings = SpaceSettingsForm.parse(draft)
         let object = formSettings ?? [:]
-        let groups = formSettings == nil ? [] : SpaceSettingsForm.groups(object, inherited: formInherited, parent: formParent)
+        let groups = formSettings == nil ? [] : SpaceSettingsForm.groups(object, inherited: formInherited, parent: formParent,
+                                                                                   names: ModelNames.shared.lookup)
         if groups != formGroups { formGroups = groups }
         let tools = SpaceSettingsForm.selectedTools(object, inherited: formInherited)
         if tools != formTools { formTools = tools }

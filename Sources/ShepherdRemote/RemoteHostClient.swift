@@ -586,15 +586,18 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// The host's pi models, its configured default, and which take no thinking level.
     public func listModels() async throws -> ModelListing {
         let reply = try await request { id in .listModels(id: id) }
-        guard case .models(_, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses) = reply else {
+        guard case .models(_, let models, let defaultModel, let withoutThinking, let thinkingLevels, let serviceTiers, let contexts, let withoutImages, let newThreadModels, let enabledHarnesses, let names) = reply else {
             if case .error(_, let code, let message) = reply {
                 throw RemoteHostClientError.rejected(code: code, message: message)
             }
             throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected listModels reply")
         }
-        return ModelListing(models: models, defaultModel: defaultModel, withoutThinking: withoutThinking,
-                            thinkingLevels: thinkingLevels, serviceTiers: serviceTiers, contexts: contexts, withoutImages: withoutImages,
-                            newThreadModels: newThreadModels, enabledHarnesses: enabledHarnesses)
+        let listing = ModelListing(models: models, defaultModel: defaultModel, withoutThinking: withoutThinking,
+                                   thinkingLevels: thinkingLevels, serviceTiers: serviceTiers, contexts: contexts, withoutImages: withoutImages,
+                                   newThreadModels: newThreadModels, enabledHarnesses: enabledHarnesses, names: names)
+        // Surfaces that hold only an id (a saved default, a run's model) name it from here.
+        if names != nil { await MainActor.run { ModelNames.shared.learn(listing) } }
+        return listing
     }
 
     /// Asks this Mac's background host to drain (`hostDrainCapability`): the app is newer.
@@ -888,7 +891,8 @@ public final class RemoteHostClient: @unchecked Sendable {
         let before = value.supportedActions
         for (capability, action) in [(RemoteProtocol.checkpointRecoveryCapability, "checkpointRecovery"), (RemoteProtocol.nativeRetryCapability, "retry"), (RemoteProtocol.nativeInterruptCapability, "interrupt"),
                                      (RemoteProtocol.nativeServiceTierCapability, "setServiceTier"), (RemoteProtocol.nativeGoalCapability, "goal"),
-                                     (RemoteProtocol.nativeImagesCapability, "images"), (RemoteProtocol.nativeQueueSubagentCapability, "queueSubagent"),
+                                     (RemoteProtocol.nativeImagesCapability, "images"), (RemoteProtocol.nativeReplyImagesCapability, "replyImages"),
+                                     (RemoteProtocol.nativeQueueSubagentCapability, "queueSubagent"),
                                      (RemoteProtocol.designReferencesCapability, "designReferences")]
         where !capabilities.contains(capability) {
             value.supportedActions.removeAll { $0 == action }
@@ -1947,6 +1951,9 @@ public final class RemoteHostClient: @unchecked Sendable {
         capabilities.contains(RemoteProtocol.designsCapability) ? state : state.withoutDesigns
     }
 
+    // Resolve references before pushed states are coalesced for the main queue.
+    private var sidebarIcons: (revision: UUID, data: [String: Data])?
+
     private func handleLine(_ line: Data) {
         let reply: RemoteReply
         do {
@@ -1960,7 +1967,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case .fleetDigest(let id, _), .nativeThread(let id, _), .uploadResult(let id, _), .creationOptions(let id, _), .agentResult(let id, _), .helloOk(let id, _, _, _, _),
              .fleetIdentity(let id, _, _, _, _), .fleetPaired(let id, _, _, _), .fleetResult(let id, _), .fleetSyncReply(let id, _), .fleetRepoManifestAck(let id, _), .fleetSnapshotAck(let id, _), .fleetDevices(let id, _), .fleetPressureSample(let id, _, _), .fleetCheckReport(let id, _), .fleetDispatchAccepted(let id, _), .fleetDispatchState(let id, _), .ok(let id), .paneOpened(let id, _),
              .state(let id, _), .attached(let id, _),
-             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _),
+             .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
              .suggestions(let id, _), .dictation(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),
@@ -1972,7 +1979,17 @@ public final class RemoteHostClient: @unchecked Sendable {
             servePeerCall(id: id, request: request)
         case .nativeThreadChanged(let agentID):
             push(.nativeThreadChanged(agentID))
-        case .stateChanged(let state):
+        case .stateChanged(var state):
+            if let revision = state.sidebarIconRevision {
+                if let data = state.sidebarIcons {
+                    sidebarIcons = (revision, data)
+                } else if sidebarIcons?.revision == revision {
+                    state.sidebarIcons = sidebarIcons?.data
+                }
+                state.sidebarIconRevision = nil
+            } else {
+                sidebarIcons = nil
+            }
             push(.state(Self.shown(state, capabilities: capabilities)))
         case .output(let sessionID, let data):
             push(.output(sessionID, data))
@@ -2247,6 +2264,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         flowEngaged = false
         flowWanted.removeAll()
         flowTold.removeAll()
+        sidebarIcons = nil
         resetQueuedStates()
         deliveryInFlight = false
         for continuation in pendingReplies.values {

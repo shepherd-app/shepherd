@@ -329,6 +329,31 @@ public struct NativeModelSection: Equatable, Identifiable, Sendable {
 }
 
 public enum NativeModelChoices {
+    /// Only picker selections encode the harness (Pi uses a bare key). A running
+    /// thread's model is local to its engine and must never be used here.
+    public static func selectedHarness(_ selection: String?) -> AgentEngine? {
+        guard let selection, !selection.isEmpty else { return nil }
+        return AgentEngine.parse(selection).engine
+    }
+
+    /// A display-only spelling. Keep variants, release dates and nested model paths distinct.
+    public static func composerName(_ name: String) -> String {
+        guard name.hasPrefix("claude-") else { return name }
+        let parts = name.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count >= 4, ["opus", "sonnet", "haiku"].contains(parts[1]),
+              [parts[2], parts[3]].allSatisfy({ !$0.isEmpty && $0.count <= 2 && $0.allSatisfy { $0.isASCII && $0.isNumber } })
+        else { return name }
+        let suffix = parts.dropFirst(4).map { "-" + $0 }.joined()
+        return "\(parts[1].capitalized) \(parts[2]).\(parts[3])" + suffix
+    }
+
+    /// A composer chip's model, beside its harness's mark: the name its harness gives it without the "Claude" family
+    /// ("Claude Opus 5.6" → "Opus 5.6"), else the id spelled the same way (`composerName`).
+    public static func chipTitle(_ model: String, name: String?) -> String {
+        guard let name else { return composerName(shortName(AgentEngine.parse(model).model)) }
+        return name.hasPrefix("Claude ") ? String(name.dropFirst("Claude ".count)) : name
+    }
+
     /// "provider/model" → "model".
     public static func shortName(_ model: String) -> String {
         guard let slash = model.firstIndex(of: "/") else { return model }
@@ -348,6 +373,9 @@ public enum NativeModelChoices {
         if name.hasPrefix(family), name.count > family.count { name.removeFirst(family.count) }
         return name.isEmpty ? model : name
     }
+
+    /// A model as people read it: the name its harness gives it (`ModelListing.names`), else the id after its provider.
+    public static func title(_ model: String, name: String?) -> String { name ?? shortName(model) }
 
     /// "provider/model" → "provider" ("Other" without one).
     public static func provider(_ model: String) -> String {

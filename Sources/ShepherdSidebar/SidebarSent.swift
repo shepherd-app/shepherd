@@ -192,6 +192,8 @@ public enum SidebarSent {
     public static func arrange(_ lists: inout [[SidebarListRow]], by infos: [SidebarRowID: SidebarSentInfo]) {
         guard !infos.isEmpty else { return }
         let present = Set(lists.flatMap { $0.map(\.id) })
+        var spaces: [SidebarRowID: SidebarListRow.ThreadSpace] = [:]
+        for row in lists.joined() { spaces[row.id] = row.threadSpace }
         // The top of each chain of threads that started one another that this Mac can see.
         func root(of id: SidebarRowID) -> SidebarRowID? {
             var seen: Set<SidebarRowID> = [id]
@@ -260,6 +262,11 @@ public enum SidebarSent {
                     out.append(row)
                     for (index, child) in kids.enumerated() {
                         var nested = lined(child.row, nested: true)
+                        // Chains draw flat, but a child inherits its immediate starter's space, not the root's.
+                        if let sender = infos[nested.id]?.sender, let space = spaces[sender],
+                           nested.threadSpace?.isSameProject(as: space) == true, let context = nested.context {
+                            nested.context = .init(space: nil, engine: context.engine)
+                        }
                         nested.continuesBranch = index + 1 < kids.count
                         if let info = infos[nested.id], let host = info.hostName, let status = info.status {
                             nested.childHost = host

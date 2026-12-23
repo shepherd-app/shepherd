@@ -100,7 +100,7 @@ extension ShepherdViewModel {
             items += Self.pinPaletteItems(target: pinTarget, pinned: pinTarget.map(isPinned) ?? false)
             if visibleThread != nil {
                 items.append(PaletteItem(id: "action.model", kind: .action("model"), section: .thisThread,
-                                         title: "Choose model…", subtitle: visibleThread?.store.model.map(nativeModelShortName),
+                                         title: "Choose model…", subtitle: visibleThread?.store.model.map { ModelNames.shared.title($0) },
                                          shortcut: keys.display(.modelPicker), icon: "cpu"))
             }
             if let store = visibleThread?.store, let speed = Self.fastModePaletteItem(offered: store.offersServiceTier) {

@@ -28,7 +28,9 @@ struct HarnessModelField: View {
     private var label: String {
         guard !selection.isEmpty else { return resetTitle }
         let (engine, bare) = AgentEngine.parse(selection)
-        return piOnly ? bare : HarnessModelPicker.name(of: engine) + " · " + bare
+        // The listing loads only with the popover: the names the app's listings gave name the label before it opens.
+        let model = ModelNames.shared.name(of: selection) ?? bare
+        return piOnly ? model : HarnessModelPicker.name(of: engine) + " · " + model
     }
 
     var body: some View {

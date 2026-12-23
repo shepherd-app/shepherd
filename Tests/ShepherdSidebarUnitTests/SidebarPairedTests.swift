@@ -44,6 +44,22 @@ struct SidebarPairedTests {
         #expect(rows.first { $0.title == "Standalone" }?.context?.accessibilityValue == "Pi")
     }
 
+    @Test func iconChangesFollowTheOwnerEvenWhenTwoHostsReuseASpaceID() {
+        let thread = agent("Release")
+        let space = Space(id: thread.spaceID, name: "Ridge", path: "/ridge")
+        var first = ShepherdState(spaces: [space], agents: [thread])
+        var second = first
+        first.sidebarIcons = [space.id.rawValue: Data([1])]
+        second.sidebarIcons = [space.id.rawValue: Data([2])]
+        func icons() -> [Data] {
+            lists([.init(id: studio, name: "Studio", state: first), .init(id: build, name: "Build", state: second)])
+                .recents.compactMap { $0.context?.icon }
+        }
+        #expect(Set(icons()) == Set([Data([1]), Data([2])]))
+        first.sidebarIcons = nil
+        #expect(icons() == [Data([2])])
+    }
+
     @Test func groupsFollowTheMacsOrderAndRules() {
         var asking = agent("asks", .blocked, at: 5)
         asking.waitingOn = "Which database?"

@@ -8,6 +8,7 @@ extension ShepherdState {
     /// (`ShepherdViewModel.workspaceStructure`).
     var withoutLiveAgentFields: ShepherdState {
         var structure = self
+        structure.sidebarIcons = nil
         for index in structure.agents.indices {
             structure.agents[index].status = .idle
             structure.agents[index].lastActiveAt = nil

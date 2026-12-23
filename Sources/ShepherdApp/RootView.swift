@@ -76,6 +76,10 @@ struct RootView: View {
                     }
                     WorkspaceView(vm: vm)
                         .environment(\.workspaceTopInset, noticed ? 0 : toolbar)
+                        .overlay(alignment: .top) {
+                            DesignToastLayer(vm: vm, overPage: false)
+                                .padding(.top, noticed ? 0 : AppLayout.headerHeight + AppLayout.toolbarTop)
+                        }
                 }
                 if !wide {
                     WorkspaceHeaderView(
@@ -98,8 +102,10 @@ struct RootView: View {
                     leadingInset: docked || isFullScreen ? 0 : AppLayout.trafficLightInset,
                     showSidebar: docked ? nil : { vm.toggleSidebar() }))
             }
-            // A deletion's toast, over the bottom of the column (DesignDeleted).
-            .overlay { DesignToastLayer(vm: vm) }
+            .overlay(alignment: .top) {
+                DesignToastLayer(vm: vm, overPage: true)
+                    .padding(.top, AppLayout.headerHeight + AppLayout.toolbarTop)
+            }
             .frame(maxWidth: .infinity)
             .background(Color.sh.bgWindow)
             // Every mounted layout reflows when the column's width changes; relaid out on each

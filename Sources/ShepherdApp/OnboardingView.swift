@@ -502,7 +502,7 @@ struct OnboardingView: View {
                     Image(systemName: "plus").accessibilityHidden(true)
                     Text("\(space?.name ?? "space") on This Mac")
                     Spacer(minLength: 0)
-                    Text(vm.newThread.model.isEmpty ? "Default model" : NativeModelChoices.shortName(vm.newThread.model))
+                    Text(vm.newThread.model.isEmpty ? "Default model" : ModelNames.shared.title(vm.newThread.model))
                     Text("\(vm.newThread.thinkingLevel(vm).title) effort")
                 }.font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1)
             }

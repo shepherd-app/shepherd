@@ -358,10 +358,8 @@ private struct SHSheetButton: View {
 
 // MARK: - The toast
 
-/// The toast after a deletion (UndoToast, DeleteFailedToast; the boards' `.gdz-toast`): a glyph in
-/// `textSecondary` (`failed` when it failed), the words in `ui` with the name semibold, its action
-/// in plain words, and a 24pt close. On `bgRaised` at radius 12 with the popover's shadow, 8pt in
-/// (14 before the glyph), 12pt between parts. Nothing in it counts down.
+/// A deletion or failure sizes to its message. Move the action below long names and host
+/// errors rather than letting it push Dismiss outside the pane.
 public struct SHUndoToast: View {
     public enum Tone: Sendable { case done, failed }
 
@@ -379,38 +377,66 @@ public struct SHUndoToast: View {
         self.dismiss = dismiss
     }
 
+    private var target: CGFloat {
+        #if os(iOS)
+        SH.Height.touch
+        #else
+        SH.Height.controlM
+        #endif
+    }
+
     public var body: some View {
-        HStack(spacing: SH.Space.l) {
-            Image(systemName: tone == .done ? "arrow.uturn.backward" : "exclamationmark.triangle")
-                .font(.shSans(SHDesignSheetMetrics.toastGlyph))
-                .foregroundStyle(tone == .done ? Color.sh.textSecondary : Color.sh.failed)
-                .accessibilityHidden(true)
-            message
-                .font(.sh(.ui))
-                .foregroundStyle(Color.sh.textPrimary)
-                .lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(actionTitle, action: action)
-                .buttonStyle(.shSheet(.link))
-            Button(action: dismiss) {
-                Image(systemName: "xmark")
-                    .font(.shSans(SHDesignSheetMetrics.closeGlyph, .medium))
-                    .foregroundStyle(Color.sh.textTertiary)
-                    .frame(width: SH.Height.controlS, height: SH.Height.controlS)
-                    .contentShape(Rectangle())
+        SHWidthCap(width: SHDesignsHomeMetrics.toastWidth) {
+            HStack(alignment: .top, spacing: SH.Space.m) {
+                Image(systemName: tone == .done ? "arrow.uturn.backward" : "exclamationmark.triangle")
+                    .font(.shSans(SHDesignSheetMetrics.toastGlyph))
+                    .foregroundStyle(tone == .done ? Color.sh.textSecondary : Color.sh.failed)
+                    .frame(height: target)
+                    .accessibilityHidden(true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: SH.Space.l) {
+                        words.fixedSize()
+                        actionButton
+                    }
+                    VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                        words
+                        actionButton
+                    }
+                }
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(.shSans(SHDesignSheetMetrics.closeGlyph, .medium))
+                        .foregroundStyle(Color.sh.textSecondary)
+                        .frame(width: target, height: target)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss")
             }
-            .buttonStyle(.plain)
-            .help("Dismiss")
-            .accessibilityLabel("Dismiss")
+            .padding(.vertical, SH.Space.s)
+            .padding(.leading, SH.Space.l)
+            .padding(.trailing, SH.Space.m)
         }
-        .padding(.vertical, SH.Space.m)
-        .padding(.leading, SHDesignMetrics.toastPaddingLeading)
-        .padding(.trailing, SH.Space.m)
-        .frame(minHeight: SH.Height.controlL + SH.Space.m, alignment: .leading)
-        .frame(maxWidth: SHDesignsHomeMetrics.toastWidth)
         .shPopover(radius: SH.Radius.l)
         .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isStaticText)
+    }
+
+    private var words: some View {
+        message.font(.sh(.ui))
+            .foregroundStyle(Color.sh.textPrimary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: target)
+    }
+
+    private var actionButton: some View {
+        Button(action: action) {
+            Text(actionTitle).font(.sh(.ui)).fontWeight(.semibold)
+                .foregroundStyle(Color.sh.lanternText)
+                .frame(minWidth: target, minHeight: target)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

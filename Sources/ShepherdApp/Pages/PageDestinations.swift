@@ -90,7 +90,7 @@ struct AutomationsDestination: View {
     private func loopRuns(_ key: AutomationKey) -> AutomationsPageDetail? {
         AutomationsPageModel.make(hosts: vm.automationHosts, runs: vm.automationRunsByKey, selection: key, filter: "",
                                   triggers: vm.automationTriggersByKey, allPaused: vm.automationTriggersAllPaused,
-                                  runProblems: vm.automationRunProblems).detail
+                                  runProblems: vm.automationRunProblems, names: ModelNames.shared.lookup).detail
     }
 
     private func loopActions(_ key: AutomationKey) -> LoopPageActions {

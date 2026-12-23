@@ -110,6 +110,7 @@ final class AppSettings {
         static let editor = "shepherd.files.editor"
         static let editorsByType = "shepherd.files.editorsByType"
         static let filesWordWrap = "shepherd.files.wordWrap"
+        static let showsEditedFiles = "shepherd.thread.showsEditedFiles"
         static let filesMarkdownPreview = "shepherd.files.markdownPreview"
         static let uiDensity = "shepherd.ui.density"
         static let uiTextScale = "shepherd.ui.textScale"
@@ -161,7 +162,7 @@ final class AppSettings {
             worktreeGeneratePRDescription, worktreeDeleteAction, worktreeCloseOnMerge, skippedConfirmations, skillsInSlashMenu, hiddenSlashCommands,
             mcpProjectConfig,
             goalsEnabled, projectsEnabled, orchestratorsEnabled, designToolEnabled, computerUseEnabled, threadGroupsEnabled, harnesses, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
-            filesWordWrap, filesMarkdownPreview,
+            filesWordWrap, filesMarkdownPreview, showsEditedFiles,
         ]
 
         /// Keep the listener and host-owned experiment. A reset must not bypass
@@ -478,6 +479,11 @@ final class AppSettings {
     static func fileType(of url: URL) -> String {
         let ext = url.pathExtension.lowercased()
         return ext.isEmpty ? url.lastPathComponent : "." + ext
+    }
+
+    /// A reply that edited files ends with the "Edited N files" card. Off hides only the card: Changes still opens.
+    var showsEditedFiles: Bool {
+        didSet { store.set(showsEditedFiles, forKey: Key.showsEditedFiles) }
     }
 
     /// Files tab: wrap long lines instead of horizontal scrolling.
@@ -1007,6 +1013,7 @@ final class AppSettings {
         editor = store.string(forKey: Key.editor).flatMap { $0.isEmpty ? nil : $0 }
         editorsByType = (store.dictionary(forKey: Key.editorsByType) as? [String: String] ?? [:]).filter { !$0.value.isEmpty }
         filesWordWrap = store.bool(forKey: Key.filesWordWrap)
+        showsEditedFiles = store.object(forKey: Key.showsEditedFiles) as? Bool ?? true
         filesMarkdownPreview = store.bool(forKey: Key.filesMarkdownPreview)
         let density = store.double(forKey: Key.uiDensity)
         uiDensity = min(max(density == 0 ? 1 : density, Self.uiDensityRange.lowerBound), Self.uiDensityRange.upperBound)
@@ -1284,7 +1291,7 @@ final class AppSettings {
         take(\.sidebarKeepIdleDays), take(\.piPanesExtension), take(\.piReviewExtension), take(\.subagentDisplay),
         take(\.piNativeSubagents), take(\.piMCPExtension), take(\.piBrowserExtension), take(\.piUsageExtension), take(\.piDesignReferences),
         take(\.childConcurrency), take(\.childModel), take(\.childThinking), take(\.childContext), take(\.shellPath),
-        take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.worktreeBaseMode),
+        take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.showsEditedFiles), take(\.worktreeBaseMode),
         take(\.worktreeFetchBeforeCreate), take(\.worktreeGeneratePRDescription), take(\.worktreeCloseOnMerge),
         take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled), take(\.threadGroupsEnabled), take(\.harnesses),
         take(\.screenCaptureEnabled), take(\.captureSendTo), take(\.captureKeepVideo), take(\.captureMicrophone), take(\.captureLanguage),

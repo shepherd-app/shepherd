@@ -272,7 +272,8 @@ struct AutomationDetailContent: View {
                 }
             }
             AutomationFactRow("Limits", value: trigger.limits)
-            AutomationFactRow("Model", value: trigger.model, mono: trigger.model != "Default")
+            let model = AutomationTriggerText.model(row.settings, names: ModelNames.shared.lookup)
+            AutomationFactRow("Model", value: model, mono: model != "Default")
         }
     }
 
