@@ -369,11 +369,13 @@ struct OnboardingView: View {
             OnboardingRow(title: "Google", detail: state.signIn ?? (state.isMissing ? "Checking Antigravity…" : state.status)) {
                 OnboardingIcon(symbol: "person.badge.key", on: state.account?.auth == .signedIn)
             } trailing: {
-                if state.offersSignIn { AntigravitySignInButton().buttonStyle(SpaceLinkStyle(tone: .strong)) }
+                if state.offersSignIn {
+                    Button("Sign in with Google") { login = state.account }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                }
             }
             .padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)
-            if let host, let problem = vm.harnessAccountConfig.problems[host.id] { SHInlineProblem(problem).padding(.top, SH.Space.s) }
-            if state.account?.auth != .signedIn {
+            if login == nil, let host, let problem = vm.harnessAccountConfig.problems[host.id] { SHInlineProblem(problem).padding(.top, SH.Space.s) }
+            if state.offersCheck {
                 Group {
                     if let host, vm.harnessAccountConfig.busy.contains(host.id) {
                         SHBusyLabel("Checking…")
@@ -386,9 +388,10 @@ struct OnboardingView: View {
             }
         }
         .task(id: vm.harnessAccountsRevision) { await readAntigravity() }
-        // The sign-in happens in a terminal, and nothing tells the host about it.
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await readAntigravity() }
+        .sheet(item: $login) { provider in
+            if let host = antigravityHost {
+                HarnessLoginSheet(host: host, config: vm.harnessAccountConfig, provider: provider, engine: .antigravity)
+            }
         }
     }
 

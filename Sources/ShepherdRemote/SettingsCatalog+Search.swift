@@ -80,7 +80,7 @@ extension SettingsCatalog {
              .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add API key")]
         case .antigravity:
             [.row("Antigravity", ["engine", "agent", "harness", "Google", "Gemini", "agy", "install"]),
-             .row("Google", ["login", "sign in", "account", "full access"]), .row("Check again")]
+             .row("Google", ["login", "account", "full access"]), .row("Sign in with Google")]
         case .muse:
             [.row("Muse Code", ["engine", "agent", "harness", "Meta", "install"]), .row("Subscription", ["usage", "limits", "login"]),
              .row("Sign in with Meta"), .row("Sign out"), .row("API keys"), .row("Add API key")]
@@ -192,7 +192,7 @@ extension SettingsCatalog {
         case .codex:
             [.row("Codex"), .row("Subscription"), .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add an API key"), .row("Remove")]
         case .antigravity:
-            [.row("Antigravity", ["agy", "Gemini", "harness"]), .row("Google", ["sign in", "account", "full access"]), .row("Check again")]
+            [.row("Antigravity", ["agy", "Gemini", "harness"]), .row("Google", ["account", "full access"]), .row("Sign in with Google")]
         case .muse:
             [.row("Muse Code"), .row("Subscription"), .row("Sign in with Meta"), .row("Sign out"), .row("API keys"), .row("Add API key"), .row("Remove")]
         case .instructions:

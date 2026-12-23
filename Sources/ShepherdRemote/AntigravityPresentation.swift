@@ -60,16 +60,16 @@ public struct AntigravityPresentation: Equatable, Sendable {
         guard let account, account.detail != nil else { return nil }
         if account.auth == .signedIn { return "Signed in" }
         if account.problem != nil { return onHost(account.problem ?? "") }
-        // Google's own program signs in, from a terminal on its Mac: only that Mac's page has the command to copy.
-        return host == Self.thisMac ? "Not signed in. Copy the sign-in command and run it in a terminal."
-            : "Not signed in. Open Settings ▸ Antigravity on \(host) to sign in."
+        return "Not signed in"
     }
 
-    /// Whether this Mac's page offers the command that signs in.
     public var offersSignIn: Bool {
         guard let account else { return false }
-        return host == Self.thisMac && account.detail != nil && account.auth != .signedIn
+        return account.detail != nil && account.auth != .signedIn
     }
+
+    /// Whether something couldn't be read, so looking again may help. A sign-in looks by itself.
+    public var offersCheck: Bool { statusFailed || signInFailed }
 
     /// Whether `signIn` is a problem: agy didn't say whether it is signed in.
     public var signInFailed: Bool {
