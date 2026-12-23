@@ -7,6 +7,9 @@ import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
+/// Names this test bundle, whose folder holds the built adapter.
+private final class SwitchBundle {}
+
 /// A thread changing harness, run for real: a model on another harness picked for it (`setModel` with the harness's
 /// lead) moves its conversation there, idle or mid-turn, and back. Kestrel is the built test engine against the scripted
 /// provider (`KestrelHost`); these need no pi.
@@ -219,6 +222,51 @@ struct HarnessSwitchEngineTests {
         let next = try await thread.settled("Kestrel's reply") { $0.messages.filter { $0.role == "user" }.count == 2 && $0.messages.last?.role == "assistant" }
         #expect(HandOff.roles(next) == ["user", "assistant", "switch", "user", "assistant"], "\(HandOff.roles(next))")
         #expect(try HandOff.kestrelContext(host, thread).count == 4, "Kestrel's model is given the whole conversation")
+    }
+
+    /// A conversation too long for the harness it moves to is compacted by pi first. When pi can't, the thread stays, whole.
+    @Test(arguments: [true, false])
+    func aConversationTooLongForTheNextHarnessIsCompactedFirst(compacts: Bool) async throws {
+        let host = try await HandOff.hostWithPi()
+        defer { host.stop() }
+        let server = host.host.server, settings = server.pi.files.settings
+        var values = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as? [String: Any])
+        values["compaction"] = ["enabled": true, "keepRecentTokens": compacts ? 1 : 20_000, "reserveTokens": 10]
+        try JSONSerialization.data(withJSONObject: values).write(to: settings)
+        let codex = try StubCodex.install(in: try makeScratchDirectory("switch-codex"))
+        let discovery = CodexDiscovery(runtimes: HarnessRuntimeStore(root: codex.runtimes),
+                                       loginPath: { ProcessInfo.processInfo.environment["PATH"] }, verify: { _ in }, timeout: 20)
+        discovery.refresh()
+        server.harnesses[.codex] = CodexHarness(home: codex.home, discovery: discovery, executable: Bundle(for: SwitchBundle.self).bundleURL
+            .deletingLastPathComponent().appendingPathComponent("shepherd-codex-adapter"))
+        server.setHarnesses(["kestrel": true, "codex": true])
+        server.handoverLimit = { _ in 6_000 }
+
+        let thread = try await host.startThread(model: "fixture/fixture"), long = "remember " + String(repeating: "x", count: 8_000)
+        _ = try await thread.send(long, from: try await thread.ready())
+        var s = try await thread.settled("pi's reply") { $0.messages.last?.role == "assistant" }
+        _ = try await thread.send("and this", from: s)
+        s = try await thread.settled("pi's next reply") { $0.messages.filter { $0.role == "user" }.count == 2 && $0.messages.last?.role == "assistant" }
+
+        // The pick is taken at once: compacting outlasts a client's wait.
+        #expect(try await HandOff.pick("codex:openai/gpt-fixture", thread, s).failureCode == nil)
+        func engine() -> AgentEngine? { server.state.agents.first { $0.id == thread.agent.id }?.engine }
+        func given() -> String { codex.requests("thread/inject_items").map { String(describing: $0) }.joined() }
+        if compacts {
+            s = try await HandOff.snapshot(thread, "the thread on Codex") { $0.messages.contains(where: HandOff.isSwitch) && !$0.running }
+            #expect(engine() == .codex)
+            #expect(s.messages.contains { $0.blocks.first?.text == long }, "the thread still shows all of it")
+            _ = try await thread.send("go on", from: s)
+            _ = try await thread.settled("Codex's reply") { $0.messages.last?.blocks.last?.text == "Reply to go on" }
+            #expect(given().contains("compactionSummary") && !given().contains(long))
+        } else {
+            s = try await HandOff.snapshot(thread, "the thread to say why it stays") { s in
+                (s.messages + s.provisional).contains { $0.blocks.first?.text.contains("too long for Codex, and compacting it failed") == true }
+            }
+            #expect(engine() == nil && given().isEmpty)
+            _ = try await thread.send("still here", from: s)
+            _ = try await thread.settled("pi's reply") { $0.messages.filter { $0.role == "user" }.count == 3 && $0.messages.last?.role == "assistant" }
+        }
     }
 
     /// Kestrel to pi and back, idle: each harness keeps its own session, and gains only what was said on the other.

@@ -53,6 +53,10 @@ struct CodexHarness: AgentHarness {
     let name = "Codex"
     /// The adapter has no restart recovery.
     var continuesInterruptedTurns: Bool { false }
+    var takesHistoryAsText: Bool { true }
+    func pendingHandover(sessionID: String) -> Int {
+        HarnessHistory.savedText("pending", in: home.appendingPathComponent("sessions/\(sessionID).codex.json"))
+    }
     var keepsGoals: Bool { false }
 
     var note: String {

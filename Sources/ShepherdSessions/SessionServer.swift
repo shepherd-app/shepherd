@@ -1263,6 +1263,8 @@ public final class SessionServer: @unchecked Sendable {
     private var keptStarts: [SessionID: KeptStart] = [:]
     /// Server queue: the threads moving to another harness (`SessionServer+HarnessSwitch`), by agent.
     var harnessSwitches: [AgentID: HarnessSwitchPending] = [:]
+    /// The most conversation a move hands over as text, by the model's window.
+    var handoverLimit: @Sendable (Int?) -> Int = { HarnessHistory.handoverLimit(window: $0) }
     /// Server queue: the newest look due at a move an idle thread's helpers hold (`recheckHeldMove`).
     var heldMoveChecks: [AgentID: UUID] = [:]
     /// Server queue: a hand-off's answer by its operation, so the same request asked again answers the same.

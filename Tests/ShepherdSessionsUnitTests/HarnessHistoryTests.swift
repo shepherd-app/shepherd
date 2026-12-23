@@ -63,6 +63,39 @@ struct HarnessHistoryTests {
         #expect(context.map { $0["role"] as? String } == ["compactionSummary", "assistant", "toolResult", "user"])
     }
 
+    /// A harness that already has some of the conversation is handed the rest, or all it comes to once it was compacted
+    /// since. Nothing is ever cut to fit: the size only says when to compact first.
+    @Test func aHandoverIsWhatIsNewUntilACompactionStandsForAllOfIt() throws {
+        func text(_ role: String, _ words: String, _ at: Double) -> [String: Any] {
+            ["role": role, "content": [["type": "text", "text": words]], "timestamp": at]
+        }
+        func words(_ messages: [[String: Any]]) -> [String] {
+            messages.map { $0["summary"] as? String ?? (($0["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
+        }
+        let long = String(repeating: "x", count: 2_000_000)
+        let held = [text("user", "one", 1), text("assistant", "two", 2)], fresh = [text("user", long, 3)]
+        let later = HarnessHistory.handover(fresh, after: held, seeded: held + fresh)
+        #expect(words(later.context) == [long] && !later.whole)
+        let first = HarnessHistory.handover(held + fresh, seeded: nil)
+        #expect(words(first.context) == ["one", "two", long] && first.whole)
+
+        // Pi's session says what its model was last given; a transcript's summary says how many messages it kept.
+        let summary: [String: Any] = ["role": "compactionSummary", "summary": "so far", "timestamp": 4.0]
+        let pi = HarnessHistory.handover(fresh + [summary], after: held, seeded: [summary, text("user", "kept", 3)])
+        #expect(words(pi.context) == ["so far", "kept"] && pi.whole)
+        let counted = summary.merging(["keptMessages": 2]) { $1 }
+        let kestrel = HarnessHistory.handover([text("user", "three", 3), counted, text("user", "four", 5)], after: held, seeded: nil)
+        #expect(words(kestrel.context) == ["so far", "two", "three", "four"] && kestrel.whole)
+
+        func lines(_ messages: [[String: Any]]) throws -> Data {
+            try Data(messages.map { try JSONSerialization.data(withJSONObject: $0) }.joined(separator: [10]))
+        }
+        let seed = try JSONSerialization.data(withJSONObject: ["version": 1, "messages": held + fresh])
+        #expect(HarnessHistory.handoverSize(seed: seed, held: nil).bytes > 2_000_000)
+        #expect(HarnessHistory.handoverSize(seed: seed, held: try lines(held + fresh)).bytes == 0)
+        #expect(HarnessHistory.handoverLimit(window: nil) == 300_000 && HarnessHistory.handoverLimit(window: 1_000_000) == 900_000)
+    }
+
     @Test func aTranscriptAppendsToPisSessionOnlyWhatIsNewer() throws {
         let root = try makeScratchDirectory("harness-history")
         defer { try? FileManager.default.removeItem(at: root) }

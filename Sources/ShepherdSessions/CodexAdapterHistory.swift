@@ -56,7 +56,7 @@ final class CodexConversation {
             if let addition {
                 // The binding first: a crash between the two adds the messages again but not the text.
                 if binding.seeded != addition.newest {
-                    binding.pending = (binding.pending ?? "") + addition.quoted
+                    binding.pending = (addition.whole ? "" : binding.pending ?? "") + addition.quoted
                     binding.seeded = addition.newest
                     try save()
                 }

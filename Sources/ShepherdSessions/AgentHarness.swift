@@ -135,6 +135,11 @@ public protocol AgentHarness: Sendable {
     /// Whether it can take over a turn another harness held part way (`get_restart_recovery`, `resume_session`). A thread
     /// moving to one that can't moves when its run ends.
     var continuesInterruptedTurns: Bool { get }
+    /// Whether another harness's conversation reaches its model as text in one message, which has to fit: a longer one is
+    /// compacted before the thread moves here.
+    var takesHistoryAsText: Bool { get }
+    /// The bytes of a conversation it was handed for `sessionID` and hasn't got through to its model yet.
+    func pendingHandover(sessionID: String) -> Int
     /// Whether its threads can have a goal. A thread whose goal is working never moves to one that can't.
     var keepsGoals: Bool { get }
 }
@@ -153,6 +158,8 @@ extension AgentHarness {
     public func relaunches(from current: String?, to model: String) -> Bool { false }
     public func transcript(sessionID: String, cwd: String) -> URL? { nil }
     public var continuesInterruptedTurns: Bool { true }
+    public var takesHistoryAsText: Bool { false }
+    public func pendingHandover(sessionID: String) -> Int { 0 }
     public var keepsGoals: Bool { true }
 }
 

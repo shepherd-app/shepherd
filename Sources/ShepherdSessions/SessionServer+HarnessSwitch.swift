@@ -44,6 +44,9 @@ final class HarnessSwitchPending {
 ///   continue a turn (`AgentHarness.continuesInterruptedTurns` is false) takes the thread only once the run has
 ///   ended, as does any move from an engine that holds at no boundary (every harness but Pi and Kestrel). A working goal,
 ///   which would keep the run going, lets it end and goes on after the move.
+/// - A harness that takes the conversation as text (`AgentHarness.takesHistoryAsText`) has to fit it in its model. One too
+///   long is compacted by the harness it is on before the move. Nothing is ever cut: if it can't be compacted, the thread
+///   stays where it is and says why.
 /// - If the other harness can't start, the thread goes back to the one it was on, the turn and queue continuing there,
 ///   and says why in the thread.
 ///
@@ -406,6 +409,20 @@ extension SessionServer {
     private func performHarnessSwitch(_ agentID: AgentID, operationID: UUID, midTurn: Bool) async {
         switchingHarness[agentID] = operationID
         defer { if switchingHarness[agentID] == operationID { switchingHarness[agentID] = nil } }
+        if let problem = await compactForHandOff(agentID) {
+            await enqueueValue {
+                guard let pending = self.harnessSwitches[agentID], pending.operationID == operationID else { return }
+                let reason = "Couldn't switch this thread to \(self.harnessName(pending.target)): \(problem)"
+                ShepherdLog.warning("agent \(agentID) stays on its harness: \(problem)")
+                self.finishHarnessSwitch(agentID, .failure(code: "too_long", message: reason))
+                guard let thread = self.rpcThread(forAgent: agentID) else { return }
+                thread.heldForHandOff = false
+                thread.endGoalYieldToMove()
+                thread.recordHostNotice(reason)
+                thread.drainIfReady()
+            }
+            return
+        }
         guard let plan = await enqueueValue({ self.stopEngineForHandOff(agentID, midTurn: midTurn) }) else {
             await enqueueValue {
                 // A restart that was put off is over already, and the person may have picked another harness since.
@@ -463,6 +480,72 @@ extension SessionServer {
             await restoreAfterFailedSwitch(plan, reason: plan.restart ? "Couldn't restart this thread after the key changed: \(reason)"
                                            : "Couldn't switch this thread to \(name): \(reason)")
         }
+    }
+
+    /// Compacts a conversation too long for the harness it moves to, on the one it is on. Nil when it fits, by then or
+    /// already, else why the thread can't move.
+    @MainActor
+    private func compactForHandOff(_ agentID: AgentID) async -> String? {
+        struct Move {
+            var from: AgentEngine, target: any AgentHarness, model: String, agent: Agent, cwd: String, runs: Bool
+        }
+        guard let move = await enqueueValue({ () -> Move? in
+            guard let pending = self.harnessSwitches[agentID], !pending.restart, let target = self.harnesses[pending.target], target.takesHistoryAsText,
+                  let agent = self.store.state.agents.first(where: { $0.id == agentID }), agent.engine ?? .pi != pending.target,
+                  let leaf = agent.paneID.flatMap({ pane in self.store.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: pane) })
+            else { return nil }
+            let thread = self.rpcThread(forAgent: agentID).flatMap { $0.session.isAlive ? $0 : nil }
+            // What is sent from here on runs on the new harness.
+            thread?.heldForHandOff = true
+            return Move(from: agent.engine ?? .pi, target: target, model: pending.model, agent: agent, cwd: AgentLaunch.resolvedCwd(leaf.cwd), runs: thread != nil)
+        }) else { return nil }
+        let sessionID = move.agent.effectivePiSessionID, root = pi.sessionsRoot, offer = harnessOffer, limits = handoverLimit
+        let source = move.from == .pi ? nil : harnesses[move.from]
+        func fits() async -> Bool {
+            await Task.detached(priority: .userInitiated) {
+                let seed = source != nil ? source?.transcript(sessionID: sessionID, cwd: move.cwd).flatMap(HarnessHistory.seed(transcript:))
+                    : PiSessionFile.file(sessionID: sessionID, cwd: move.cwd, sessionsRoot: root)
+                        .flatMap { try? Data(contentsOf: $0) }.flatMap(HarnessHistory.seed(piSession:))
+                guard let seed else { return true }
+                let held = move.target.transcript(sessionID: sessionID, cwd: move.cwd).flatMap { try? Data(contentsOf: $0) }
+                let handover = HarnessHistory.handoverSize(seed: seed, held: held)
+                let waiting = handover.whole ? 0 : move.target.pendingHandover(sessionID: sessionID)
+                let size = handover.bytes + waiting
+                // Smaller than any window: no need to ask what this one is.
+                guard size > limits(nil) / 4 else { return true }
+                let listed = offer.models(of: move.target).contexts?[move.model].flatMap(KestrelLaunch.window)
+                return size <= limits(move.model.hasSuffix("[1m]") ? 1_000_000 : listed)
+            }.value
+        }
+        if await fits() { return nil }
+        let name = move.target.name, from = harnessName(move.from)
+        guard move.from == .pi || move.from == .kestrel else {
+            return "the conversation is too long for \(name), and \(from) can't compact it for another harness. Switch to Pi or Kestrel first, then to \(name)."
+        }
+        // Compacting takes a model call, longer than a client waits. The thread shows it, and says if the move fails.
+        await enqueueValue {
+            guard let pending = self.harnessSwitches[agentID] else { return }
+            let waiters = pending.waiters
+            pending.waiters = []
+            for waiter in waiters { waiter(.accepted(operationID: pending.operationID)) }
+        }
+        if !move.runs {
+            guard case .served = await startForHandOff(agentID, model: move.from == .pi ? nil : move.agent.model) else {
+                return "the conversation is too long for \(name), and \(from) couldn't start to compact it."
+            }
+        }
+        ShepherdLog.info("agent \(agentID) compacts on \(from) before it moves to \(name)")
+        let problem = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+            queue.async {
+                guard let thread = self.rpcThread(forAgent: agentID), thread.session.isAlive else { return done.resume(returning: "\(from) stopped.") }
+                thread.heldForHandOff = true
+                thread.compact(instructions: nil, operationID: UUID(), finished: { done.resume(returning: $0) }) { result in
+                    if case .failure(_, let message) = result { done.resume(returning: message) }
+                }
+            }
+        }
+        if let problem { return "the conversation is too long for \(name), and compacting it failed. \(problem)" }
+        return await fits() ? nil : "the conversation is still too long for \(name) after compacting it."
     }
 
     /// Server queue: saves what the move takes along (the turn, if it was running, and the queue) and stops the old engine,

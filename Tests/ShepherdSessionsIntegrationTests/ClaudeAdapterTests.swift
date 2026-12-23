@@ -522,6 +522,40 @@ struct ClaudeAdapterTests {
         #expect(saved.contains("before the summary") && saved.contains("iVBORw0KGgo"))
     }
 
+    /// A handover Claude Code refused as too long says what to do; the compacted one that comes next replaces it, in a new
+    /// Claude Code session.
+    @Test func aCompactedHandoverReplacesTheOneClaudeRefused() async throws {
+        let root = try scratch.make()
+        let cli = root.appendingPathComponent("fixture-cli"), file = root.appendingPathComponent("messages.jsonl")
+        let native = root.appendingPathComponent("native.json"), seed = root.appendingPathComponent("handoff.json")
+        try PiHome.write(Data(#"""
+        #!/bin/sh
+        IFS= read -r request
+        echo '{"type":"system","subtype":"init","session_id":"12345678-1234-4123-8123-123456789102"}'
+        echo '{"type":"result","is_error":true,"result":"Prompt is too long"}'
+        """#.utf8), to: cli, mode: 0o700)
+        func binding() throws -> [String: String] { try JSONDecoder().decode([String: String].self, from: Data(contentsOf: native)) }
+        let frames = Locked<[String]>([])
+        let arguments = ["--model", "sonnet", "--session", file.path, "--instructions", cli.path, "--executable", cli.path,
+                         "--workspace", root.path, "--tools", "Read", "--mcp-config", root.appendingPathComponent("mcp.json").path,
+                         "--seed-history", seed.path]
+        try #"{"version":1,"messages":[{"role":"user","content":[{"type":"text","text":"a very long talk"}],"timestamp":1}]}"#
+            .write(to: seed, atomically: true, encoding: .utf8)
+        let adapter = try ClaudeAdapter(arguments, relay: ClaudeToolRelay { data in frames.withValue { $0.append(String(decoding: data, as: UTF8.self)) } })
+        try adapter.receive(["type": "prompt", "message": "go on"])
+        try await eventually("the turn to fail") { frames.withValue { $0.contains { $0.contains("agent_settled") } } }
+        #expect(frames.withValue { $0.contains { $0.contains("Switch the thread to Pi or Kestrel, then back") } && !$0.contains { $0.contains("usage limits") } })
+        #expect(try binding()["context"]?.contains("a very long talk") == true && binding()["id"] != nil)
+
+        let later = Date().timeIntervalSince1970 * 1000 + 60_000
+        try #"{"version":1,"messages":[{"role":"compactionSummary","summary":"the short of it","timestamp":\#(later)}],"context":[{"role":"compactionSummary","summary":"the short of it"}]}"#
+            .write(to: seed, atomically: true, encoding: .utf8)
+        _ = try ClaudeAdapter(arguments, relay: ClaudeToolRelay { _ in })
+        let context = try #require(try binding()["context"])
+        #expect(context.contains("the short of it") && !context.contains("a very long talk"))
+        #expect(try binding()["id"] == nil)
+    }
+
     @Test func nativeResumeCarriesPriorTurnsOnceAndAccumulatesThreadStats() async throws {
         let root = try scratch.make()
         let cli = root.appendingPathComponent("fixture-cli")

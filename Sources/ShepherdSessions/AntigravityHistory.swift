@@ -38,12 +38,12 @@ final class AntigravityHistory {
                   let messages = document["messages"] as? [AntigravityFrame] else {
                 throw AntigravityFailure("Invalid Antigravity handoff.")
             }
-            let last = try lines.last.flatMap { try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame }
-            let cutoff = last?["timestamp"] as? Double ?? -1
+            let held = try lines.compactMap { try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame }
+            let cutoff = held.last?["timestamp"] as? Double ?? -1
             let additions = messages.filter { ($0["timestamp"] as? Double ?? 0) > cutoff }
             if !additions.isEmpty {
-                let context = HarnessHistory.promptContext(additions, seeded: document["context"] as? [AntigravityFrame], first: lines.isEmpty)
-                handoff = (handoff ?? "") + (try Self.quoted(context, from: "another harness"))
+                let handover = HarnessHistory.handover(additions, after: held, seeded: document["context"] as? [AntigravityFrame])
+                handoff = (handover.whole ? "" : handoff ?? "") + (try Self.quoted(handover.context, from: "another harness"))
                 lines += try additions.map { try JSONSerialization.data(withJSONObject: $0, options: .withoutEscapingSlashes) }
             }
         }
@@ -61,7 +61,7 @@ final class AntigravityHistory {
         nativeID = nil
         let messages = try lines.compactMap { try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame }
         guard messages.contains(where: { ["user", "assistant"].contains($0["role"] as? String ?? "") }) else { return false }
-        handoff = try Self.quoted(HarnessHistory.promptContext(messages, seeded: nil, first: true), from: "this thread")
+        handoff = try Self.quoted(HarnessHistory.handover(messages, seeded: nil).context, from: "this thread")
         return true
     }
 

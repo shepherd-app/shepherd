@@ -26,7 +26,7 @@ final class MuseHistory {
             do {
                 // Stable MSP has no import method: the history goes with the first message, and never starts a turn.
                 if let addition = try transcript.addition(from: seed) {
-                    handoff = (handoff ?? "") + addition.quoted
+                    handoff = (addition.whole ? "" : handoff ?? "") + addition.quoted
                     transcript.adopt(addition)
                 }
             } catch is AdapterTranscript.InvalidSeed {
