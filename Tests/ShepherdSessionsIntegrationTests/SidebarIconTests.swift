@@ -153,8 +153,11 @@ struct SidebarIconTests {
         let png = try read()
         let drawn = try middle(png)
         #expect(drawn == "green", "the layer in its default fill")
-        let corner = try #require(NSBitmapImageRep(data: png)?.colorAt(x: 2, y: 2)?.usingColorSpace(.deviceRGB))
-        #expect(corner.redComponent > 0.99 && corner.greenComponent > 0.99 && corner.blueComponent > 0.99, "on the icon's own background")
+        let image = try #require(NSBitmapImageRep(data: png))
+        let edge = try #require(image.colorAt(x: 2, y: image.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+        let white = edge.redComponent > 0.99 && edge.greenComponent > 0.99 && edge.blueComponent > 0.99
+        #expect(white, "on the icon's own background")
+        #expect(image.colorAt(x: 0, y: 0)?.alphaComponent == 0, "with an app icon's rounded corners")
         #expect(resolver.chosen.isEmpty)
     }
 
