@@ -52,7 +52,11 @@ public struct OrchestratorWorkRow: View {
                 }
             }
             Spacer(minLength: 0)
-            Text(row.updatedAt, style: .relative).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1)
+            // By the minute: a relative-style Text counts seconds, which redraws every row of an open list each second.
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                Text(ForgePresentation.age(row.updatedAt, now: context.date))
+            }
+            .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1)
             Image(systemName: "chevron.right").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
         }
         .padding(.vertical, SH.Space.m)
