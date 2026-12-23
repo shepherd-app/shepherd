@@ -10,6 +10,7 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 @testable import ShepherdUI
+import ShepherdViews
 
 /// Screen capture (CapturePermissions, CaptureStart, CaptureRecording, CaptureReview,
 /// CaptureDestination, CaptureSettings, CaptureThread), in both appearances. The frame is a page the

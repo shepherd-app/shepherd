@@ -53,6 +53,17 @@ extension FixtureCatalog {
                           prepare: settle),
             FixtureScreen(name: "thread-groups-new", hosts: HomeFixtureData.grouped(),
                           presented: .search(.nameGroup(threads: [FixtureData.ref(FixtureData.extensions)], group: nil)), prepare: settle),
+            // The phone's Home answers in place: a confirm says what it approves, once, though its thread is in a group too.
+            FixtureScreen(name: "home-answers", hosts: HomeFixtureData.groupedAsking(), prepare: { app in
+                await settle(app)
+                guard app.navigator.layout != .pad else { return }
+                SidebarAutomationsCheck.enableAccessibility()
+                await FixtureCheck.wait("the question", seconds: 10) { SidebarAutomationsCheck.labels().contains("Is this a regression from #231?") }
+                let labels = SidebarAutomationsCheck.labels()
+                FixtureCheck.report("FIXTURE CHECK \(labels.contains(HomeFixtureData.triageMessage) ? "ok" : "FAILED"): a confirm shows what it approves")
+                let asked = labels.count { $0 == "Is this a regression from #231?" }
+                FixtureCheck.report("FIXTURE CHECK \(asked == 1 ? "ok" : "FAILED"): the question is asked once (\(asked))")
+            }),
             FixtureScreen(name: "home-fleet", hosts: fleet, prepare: { app in
                 await settle(app)
                 await HostNoticeCheck.run(app, label: "Retry MacBook Air") { app in app.hosts.host(FixtureData.laptop)?.phase == .connecting }
@@ -445,7 +456,7 @@ enum HomeFixtureData {
                         FixtureData.assistant("t2", "NilPointer in PlaceOrder started 40 minutes after #231 merged.",
                                               at: started - FixtureData.start - 3_600_000),
                     ], running: true, dialogs: [NativeThreadDialog(id: "d-triage", kind: .confirm, title: "Is this a regression from #231?",
-                                                                   message: "NilPointer in PlaceOrder started 40 minutes after #231 merged.")]),
+                                                                   message: triageMessage)]),
                     migrations: finished(at: started - 43_200_000),
                 ]),
             FixtureHostData(id: FixtureData.laptop, name: "MacBook Air", state: ShepherdState(), online: false),
@@ -464,6 +475,15 @@ enum HomeFixtureData {
         if longName {
             hosts[0].state.agents[4].name = "Merge the release pull request after every required check on every platform has finished"
         }
+        return hosts
+    }
+
+    static let triageMessage = "NilPointer in PlaceOrder started 40 minutes after #231 merged."
+
+    /// `grouped()` with the thread that asks for a yes or no in a group too.
+    static func groupedAsking() -> [FixtureHostData] {
+        var hosts = grouped()
+        hosts[1].state.agents[2].group = hosts[1].state.agents[0].group
         return hosts
     }
 

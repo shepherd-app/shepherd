@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdViews
 
 // The Project conversation (ProjectLead-Started, -Question, -Paused, -Resolved): the shared thread over the
 // coordinator's own native store, never a copied transcript. The composer is the thread's own card; only its send

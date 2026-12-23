@@ -104,8 +104,6 @@ extension AppLayout {
     /// A sent thread as one line in the thread that sent it (FleetDispatch): 36pt tall, its arrow in a 14pt slot.
     static let fleetCompactRowHeight: CGFloat = 32
     static let fleetCompactRowGlyph: CGFloat = 14
-    /// A card's buttons are 26pt tall.
-    static let fleetCardButtonHeight: CGFloat = 26
     /// The thread behind an offline banner fades to this.
     static let fleetOfflineOpacity: Double = 0.6
 

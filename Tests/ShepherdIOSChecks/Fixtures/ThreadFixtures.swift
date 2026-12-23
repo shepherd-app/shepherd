@@ -79,7 +79,7 @@ extension FixtureCatalog {
             FixtureScreen(name: "thread-headlines-open", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.headlines()), routes: [.thread(preview)],
                           prepare: { _ in
                               SidebarAutomationsCheck.enableAccessibility()
-                              await TriggerFlowCheck.press("Rendering the iPhone Home screen", prefix: true)
+                              await TriggerFlowCheck.press("Rendered the iPhone Home screen", prefix: true)
                           }),
             // MobileApproval: a running command's live output, Stop, "Queue a follow-up…".
             FixtureScreen(name: "running", hosts: ThreadFixtures.refunds(ThreadFixtures.hosts()), routes: [.thread(running)]),

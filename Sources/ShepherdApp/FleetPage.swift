@@ -289,26 +289,6 @@ extension View {
     }
 }
 
-/// A rounded gauge: `fraction` of the track in `color`.
-struct FleetGauge: View {
-    let fraction: Double
-    let color: Color
-    let height: CGFloat
-
-    var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: SH.Radius.xs).fill(Color.sh.lineSubtle)
-                RoundedRectangle(cornerRadius: SH.Radius.xs).fill(color)
-                    .frame(width: proxy.size.width * min(1, max(0, fraction)))
-            }
-        }
-        .frame(height: height)
-        .shComponentAnimation(.content, value: fraction)
-        .accessibilityHidden(true)
-    }
-}
-
 // MARK: The list and the detail
 
 /// The Macs, one row each (the boards' `.gfl-list`), in groups once there are more than a few.

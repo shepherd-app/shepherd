@@ -86,7 +86,7 @@ struct HarnessSwitchSection: View {
         if let host = target ?? store.settingsHost, host.supports(.harnesses) {
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                 if let entry = store.hostSettings.settings(of: host)?.harnesses.first(where: { $0.id == harness }) {
-                    SettingsCard {
+                    SHListCard {
                         SettingsSwitchRow(entry.name, note: Self.note(entry, host: host, several: store.hosts.count > 1), isOn: entry.on) { on in
                             store.hostSettings.post(.harness(id: harness, on: on), on: host)
                         }
@@ -105,7 +105,7 @@ struct HarnessSwitchSection: View {
                 }
                 if let problem = store.hostSettings.problem {
                     SHBanner(.failed, title: problem) {
-                        Button("OK") { store.hostSettings.dismissProblem() }.buttonStyle(.settingsPill)
+                        Button("OK") { store.hostSettings.dismissProblem() }.buttonStyle(.shTouchPill)
                     }
                 }
             }
@@ -204,7 +204,7 @@ private struct HarnessAccountSections: View {
                         codePrompt: "After signing in, paste the code (or the whole address) the page shows.")
         if !subscriptions.isEmpty {
             SettingsSection("Subscriptions") {
-                SettingsCard {
+                SHListCard {
                     ForEach(subscriptions) { provider in
                         let signedIn = provider.auth == .signedIn
                         HStack(spacing: SH.Space.s) {
@@ -229,7 +229,7 @@ private struct HarnessAccountSections: View {
         }
         if !keys.isEmpty || (editable && !addable.isEmpty) {
             SettingsSection("API keys") {
-                SettingsCard {
+                SHListCard {
                     ForEach(keys) { provider in
                         HStack(spacing: SH.Space.s) {
                             SettingsRow(provider.name, subtitle: provider.problem ?? HarnessAccounts.keyLine(provider, harnessName: harnessName), subtitleMono: false,
@@ -291,9 +291,9 @@ private struct HarnessAccountSections: View {
                         }
                     }
                 }
-                .buttonStyle(.settingsPill(.dark))
+                .buttonStyle(.shTouchPill(.primary))
                 .disabled(key.isEmpty || config.busy.contains(host.id))
-                Button("Cancel") { key = ""; keyFor = nil }.buttonStyle(.settingsPill)
+                Button("Cancel") { key = ""; keyFor = nil }.buttonStyle(.shTouchPill)
             }
             SettingsFootnote("The host saves it for \(harnessName) only. Pi’s keys are separate.")
         }

@@ -947,6 +947,13 @@ public struct NativeTailRepin: Equatable, Sendable {
         probe.distance - min(gap, max(0, probe.content - probe.container))
     }
 
+    /// Whether the view sits past the end of its content, with a gap under the last row. UIKit moves the offset by what a top inset
+    /// loses (a bar over the thread leaving), which takes a view at its tail there. The very end, below the marker's padding, is a
+    /// place a reader scrolls to and is not past it; a thread that fits its viewport always reads so and is left alone.
+    public static func isPastEnd(_ probe: NativeScrollProbe) -> Bool {
+        probe.content > probe.container && probe.distance < -NativeScrollFollower.repinSlack
+    }
+
     /// Output reached the tail: this turn's landing is never a miss, the run starts over, and a
     /// stalled tail gets this turn's try.
     public mutating func outputArrived() {

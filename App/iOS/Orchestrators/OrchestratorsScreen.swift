@@ -24,7 +24,7 @@ struct OrchestratorsScreen: View {
                 SHEmptyState(Text("No Orchestrators"), message: Self.emptyMessage(store.owners)) {
                     if store.serving {
                         Button("New Orchestrator", systemImage: "plus") { startNew() }
-                            .buttonStyle(.settingsPill(.dark))
+                            .buttonStyle(.shTouchPill(.primary))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -36,7 +36,7 @@ struct OrchestratorsScreen: View {
                             if let session = store.session(owner.id) {
                                 VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                                     SettingsCaption(owner.name, count: session.client.leads.count + session.drafts.count)
-                                    SettingsCard {
+                                    SHListCard {
                                         ForEach(session.drafts) { draft in
                                             Button { open(owner.id, lead: draft.id) } label: {
                                                 SettingsRow("New Orchestrator", subtitle: draft.preview, subtitleMono: false,

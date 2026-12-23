@@ -276,6 +276,17 @@ final class MobileNavigator {
         }
     }
 
+    /// Whether iPad's detail shows the overview: nothing is selected or pushed over it.
+    var showsOverview: Bool { layout == .pad && padSelection == nil && padOrchestratorHost == nil && padPath.isEmpty }
+
+    /// Shows iPad's overview in place of the selected thread, which stays mounted behind it (`PadDetailRoot`).
+    func openOverview() {
+        padSelection = nil
+        padOrchestratorHost = nil
+        if !padPath.isEmpty { padPath = [] }
+        if padSidebarOverlays { padColumns = .detailOnly }
+    }
+
     /// Leaves an Orchestrator's conversation for the overview (its host stopped serving it).
     func closeOrchestrator() {
         guard padOrchestratorHost != nil else { return }

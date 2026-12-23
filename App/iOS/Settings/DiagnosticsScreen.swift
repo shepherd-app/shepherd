@@ -8,14 +8,14 @@ struct DiagnosticsScreen: View {
 
     var body: some View {
         SettingsPageScaffold("Advanced") {
-            SettingsCard {
+            SHListCard {
                 SettingsControlRow("Share diagnostics",
                                    note: "Sends crashes, hangs, slow screens and performance profiles to Shepherd's Sentry, with a replay of the moments before an error where every text and image is masked. Never your prompts, code or replies.") {
                     Toggle("Share diagnostics", isOn: Binding(get: { share }, set: { on in
                         share = on
                         if !on { MobileDiagnostics.stop() }
                     }))
-                    .toggleStyle(.settingsSwitch)
+                    .toggleStyle(.shTouchSwitch)
                     .labelsHidden()
                     .disabled(!MobileDiagnostics.configured)
                 }

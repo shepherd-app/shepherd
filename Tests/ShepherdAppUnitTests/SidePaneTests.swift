@@ -7,6 +7,13 @@ import Testing
 /// of sight.
 @Suite("Side pane")
 struct SidePaneTests {
+    /// iPhone and iPad name the tabs they share with the Mac: one missing there would be a blank tab here.
+    @Test func everyTabHasANameAndAGlyph() {
+        for tab in SidePaneTab.allCases {
+            #expect(!tab.title.isEmpty && !tab.systemImage.isEmpty, "\(tab.rawValue)")
+        }
+    }
+
     @Test func theStripShowsOnlyTheTabsShepherdHas() {
         #expect(SidePaneTab.allCases == [.changes, .browser, .pullRequest, .subagents, .files, .design, .sideChat])
         #expect(SidePaneTabs.items(news: [], changedFiles: nil).map(\.title) == ["Changes", "Browser", "Files"],

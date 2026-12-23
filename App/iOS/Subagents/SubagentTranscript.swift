@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Observation
 import ShepherdUI
+import ShepherdViews
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -195,7 +196,7 @@ struct SubagentTranscriptList: View {
             }
             // It continues the last turn: under its lines at their spacing (MobileSubagent).
             if let live {
-                SubagentActivityLine(burst: live)
+                ActivityLineView(burst: live).equatable()
                     .padding(.top, Self.endsInLines(turns.last) ? MobileLayout.activitySpacing - MobileLayout.turnItemSpacing : 0)
             }
         }
@@ -247,7 +248,7 @@ private struct SubagentTurnItem: View {
         case .activity(_, let bursts):
             VStack(alignment: .leading, spacing: MobileLayout.activitySpacing) {
                 ForEach(bursts) { burst in
-                    SubagentActivityLine(burst: burst)
+                    ActivityLineView(burst: burst).equatable()
                 }
             }
         case .subagents:
@@ -255,8 +256,7 @@ private struct SubagentTurnItem: View {
         case .goalRecord(_, let text):
             GoalRecordLine(text: text)
         case .hook(_, let row):
-            // The phone and the iPad draw a hook's row as its line (the Mac draws HookEventRow).
-            Text(row.spoken).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(2)
+            HookEventRow(row: row).equatable()
         case .images(_, let images):
             // The phone and the iPad do not draw a thread's images yet: how many, as the note it replaced said.
             Text(images.count == 1 ? "Image attached" : "\(images.count) images attached").font(.sh(.caption))
@@ -274,54 +274,6 @@ private struct SubagentTurnItem: View {
             CompactionItem(row: row)
         case .question(let row):
             QuestionRecordView(row: row)
-        }
-    }
-}
-
-/// One burst of the child's tool work; a finished burst expands to its calls.
-struct SubagentActivityLine: View {
-    let burst: NativeActivityBurst
-    @State private var expanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SHActivityLine(kind: kind, label: burst.label, meta: burst.meta, status: status, isExpanded: expanded,
-                           accessibilityLabel: burst.accessibilityLabel,
-                           action: burst.expandable ? { withAnimation(SH.Motion.disclosure.animation(reduceMotion: reduceMotion)) { expanded.toggle() } } : nil,
-                           received: burst.received, headline: ActivityLineView.headline(burst))
-            if expanded {
-                SHActivityCalls(steps: ActivityLineView.listing(burst) { call in
-                    SHActivityCallRow(id: call.id, label: call.rowVerb, detail: call.detail, isPath: call.isPath, stat: call.stat,
-                                      diff: call.kind == .edit && !call.failed ? SHCallDiff(added: call.added, removed: call.removed) : nil,
-                                      failed: call.failed, settled: call.failed && call.id != burst.calls.last?.id, output: [], moreLines: 0, truncated: call.truncated, isExpanded: false,
-                                      accessibilityLabel: [call.label, call.detail, call.stat].compactMap { $0 }.joined(separator: ", "))
-                }, onSelect: { _ in }, onShowAll: { _ in }) { _ in EmptyView() }
-                .padding(.vertical, SH.Space.xxs)
-            }
-        }
-    }
-
-    private var kind: SHActivityLine.Kind {
-        switch burst.kind {
-        case .explore: .explore
-        case .edit: .edit
-        case .run: .run
-        case .subagents: .subagents
-        case .drew: burst.isBoardUpdate ? .edit : .drew
-        case .checked: .checked
-        case .lookedAt: .lookedAtDesign
-        case .browser: .browser
-        case .computer: .computer
-        case .other: .other
-        }
-    }
-
-    private var status: SHActivityLine.Status {
-        switch burst.state {
-        case .done: .done
-        case .failed: .failed
-        case .running: .live(since: burst.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) }, tail: burst.tail)
         }
     }
 }

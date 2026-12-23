@@ -110,7 +110,7 @@ struct PadCommitPopover: View {
                 switch store.stage {
                 case .operation:
                     if store.operation?.finished == true {
-                        Button("Done", action: close).buttonStyle(.reviewCompactPill)
+                        Button("Done", action: close).buttonStyle(.shTouchPrimaryCompact)
                     } else {
                         Button("Close", action: close)
                             .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .shSans(MobileLayout.touchBodyFont)))
@@ -121,12 +121,12 @@ struct PadCommitPopover: View {
                         .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .shSans(MobileLayout.touchBodyFont)))
                     if store.stage == .form {
                         Button(store.actionTitle) { Task { await store.commit() } }
-                            .buttonStyle(.reviewCompactPill)
+                            .buttonStyle(.shTouchPrimaryCompact)
                             .disabled(!store.canCommit)
                     }
                 }
             }
-            .frame(minHeight: MobileLayout.touchCompactHeight)
+            .frame(minHeight: SHTouchControlMetrics.compactPrimaryHeight)
         }
     }
 

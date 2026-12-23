@@ -5,6 +5,7 @@ import ShepherdUI
 import SwiftUI
 import Testing
 @testable import ShepherdApp
+import ShepherdViews
 
 /// GXExpanded: a turn with its thinking and its work opened, and the changes card after Undo, drawn from the real producers
 /// (`nativeTurnPresentation` over pi's messages, the thread's own rows).
