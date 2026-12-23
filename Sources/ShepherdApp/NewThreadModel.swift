@@ -177,13 +177,16 @@ final class NewThreadState {
     private(set) var serviceTier: ServiceTier = .standard
     /// The target's catalog, for the model picker and the levels its model takes.
     private(set) var listing: ModelListing? {
-        didSet { if listing != oldValue { harnessPicker = listing.map { HarnessModelPicker(listing: $0, on: harnessesOn) } } }
+        didSet { if listing != oldValue { derivePicker() } }
     }
     /// The picker's harnesses and models, derived once per listing (`HarnessModelPicker`).
     private(set) var harnessPicker: HarnessModelPicker?
     /// This Mac's harnesses that are on, while the thread would start on This Mac's harnesses; nil for another host's (its
     /// listing says which it offers).
-    @ObservationIgnored private var harnessesOn: [HarnessModelPicker.Harness]?
+    @ObservationIgnored private var harnessesOn: [HarnessModelPicker.Harness]? {
+        didSet { if harnessesOn != oldValue { derivePicker() } }
+    }
+    private func derivePicker() { harnessPicker = listing.map { HarnessModelPicker(listing: $0, on: harnessesOn) } }
     private(set) var catalog: ModelCatalog?
     /// The target's defaults and model capabilities are loading.
     private(set) var loadingDefaults = false
@@ -504,7 +507,10 @@ final class NewThreadState {
         let request = UUID()
         defaultsRequest = request
         harnessesOn = host == nil && pickedMac(vm) == nil ? vm.harnessesOn : nil
-        listing = nil
+        // The picker opens on what the target last listed while it is asked again.
+        let picked = host == nil ? pickedMac(vm) : nil
+        let known = vm.remoteHosts.knownModels(hostID: host ?? picked?.id)
+        listing = picked == nil ? known?.forNewThreads : known
         catalog = nil
         loadingDefaults = true
         guard let host else {
@@ -514,18 +520,26 @@ final class NewThreadState {
             }
             if !edited.thinking { thinking = vm.settings.defaultThinking }
             if !edited.speed { serviceTier = vm.settings.defaultServiceTier }
-            let picked = pickedMac(vm)
             let space = place?.space
             let accountsRevision = vm.harnessAccountsRevision
+            let saved = model
             Task {
                 async let models = Self.listing(on: picked, vm)
                 var spaceModel: String?
                 if picked == nil, let space, let owner = vm.localHost, !edited.model {
                     spaceModel = try? await vm.remoteHosts.creationOptions(hostID: owner.id, spaceID: space, cwd: nil, fetchFirst: false).spaceModel
                 }
+                // Ready on the last list, unless setup is about to send: its harness may have signed in since.
+                if let known = self.listing, setupPrompt == nil {
+                    let catalog = await ModelCatalog.derive(known, hostTakesAllLevels: picked?.supportsAllThinkingLevels ?? true)
+                    guard defaultsRequest == request else { return }
+                    self.catalog = catalog
+                    applyDefaults(known, over: saved, spaceModel: spaceModel, picked: picked, setupHarness: setupHarness, vm)
+                    loadingDefaults = false
+                }
                 let (listing, all) = await models
                 let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
-                guard defaultsRequest == request else { return }
+                guard defaultsRequest == request, !starting else { return }
                 // A sign-in or install can finish while the host is enumerating models.
                 // Retry the same request, including any pending first message, before publishing.
                 if picked == nil, accountsRevision != vm.harnessAccountsRevision || harnessesOn != vm.harnessesOn {
@@ -534,30 +548,7 @@ final class NewThreadState {
                 }
                 self.listing = listing
                 self.catalog = catalog
-                // No default anywhere: the chip names the model pi would start on, never "Default".
-                if !edited.model, model.isEmpty, let own = listing.defaultModel { model = own }
-                // This Mac's default that the picked Mac's pi doesn't have: that Mac's own.
-                if picked != nil, !edited.model, !listing.models.isEmpty, !listing.models.contains(model), let own = listing.defaultModel { model = own }
-                // Where another harness is on: the model, and so the harness, the last new thread used.
-                if picked == nil, !edited.model {
-                    let available = spaceModel.flatMap { listing.models.contains($0) ? $0 : nil }
-                    if let setupHarness {
-                        model = listing.models.first { AgentEngine.parse($0).engine.rawValue == setupHarness } ?? ""
-                    } else if let choice = available ?? LastNewThreadModel.opening(listing, host: nil, current: model) {
-                        model = choice
-                    }
-                    if let manager = vm.settings.harnessManager, manager.managesPi, available == nil, setupHarness == nil {
-                        let enabled = vm.harnessesOn.map { $0.id.rawValue }
-                        let preferred = manager.preferred(in: enabled)
-                        let remembered = LastNewThreadModel.recent(host: nil).first
-                        if let preferred, vm.settings.agentDefaults.model == nil,
-                           remembered.map(listing.models.contains) != true,
-                           let first = listing.models.first(where: { AgentEngine.parse($0).engine.rawValue == preferred }) {
-                            model = first
-                        }
-                        if !listing.models.contains(model) { model = listing.firstDefault ?? "" }
-                    }
-                }
+                applyDefaults(listing, over: saved, spaceModel: spaceModel, picked: picked, setupHarness: setupHarness, vm)
                 loadingDefaults = false
                 if let setupPrompt, vm.destination == .newThread, prompt == setupPrompt, !edited.model {
                     if let setupHarness, model.isEmpty {
@@ -576,8 +567,8 @@ final class NewThreadState {
                 if !edited.model { model = options.spaceModel ?? options.model ?? "" }
                 if !edited.thinking { thinking = options.thinking }
                 if !edited.speed { serviceTier = options.serviceTier ?? .standard }
-                if let listing = try? await vm.remoteHosts.listModels(hostID: host).forNewThreads, defaultsRequest == request {
-                    let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
+                let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
+                @MainActor func adopt(_ listing: ModelListing) async {
                     self.listing = listing
                     if !edited.model, options.spaceModel.map(listing.models.contains) != true {
                         model = options.model ?? ""
@@ -586,6 +577,11 @@ final class NewThreadState {
                     let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
                     guard defaultsRequest == request else { return }
                     self.catalog = catalog
+                    loadingDefaults = false
+                }
+                if let known = self.listing { await adopt(known) }
+                if let listing = try? await vm.remoteHosts.listModels(hostID: host).forNewThreads, defaultsRequest == request, !starting {
+                    await adopt(listing)
                 }
                 guard defaultsRequest == request else { return }
                 loadingDefaults = false
@@ -593,6 +589,37 @@ final class NewThreadState {
                 guard defaultsRequest == request else { return }
                 loadingDefaults = false
                 self.error = "\(error)"
+            }
+        }
+    }
+
+    /// The model a draft nobody has picked one for starts on, from what This Mac or the picked Mac lists; `saved` is Settings'.
+    private func applyDefaults(_ listing: ModelListing, over saved: String, spaceModel: String?, picked: RemoteHostStore.Connection?,
+                               setupHarness: String?, _ vm: ShepherdViewModel) {
+        var model = edited.model ? model : saved
+        defer { if self.model != model { self.model = model } }
+        // No default anywhere: the chip names the model pi would start on, never "Default".
+        if !edited.model, model.isEmpty, let own = listing.defaultModel { model = own }
+        // This Mac's default that the picked Mac's pi doesn't have: that Mac's own.
+        if picked != nil, !edited.model, !listing.models.isEmpty, !listing.models.contains(model), let own = listing.defaultModel { model = own }
+        // Where another harness is on: the model, and so the harness, the last new thread used.
+        if picked == nil, !edited.model {
+            let available = spaceModel.flatMap { listing.models.contains($0) ? $0 : nil }
+            if let setupHarness {
+                model = listing.models.first { AgentEngine.parse($0).engine.rawValue == setupHarness } ?? ""
+            } else if let choice = available ?? LastNewThreadModel.opening(listing, host: nil, current: model) {
+                model = choice
+            }
+            if let manager = vm.settings.harnessManager, manager.managesPi, available == nil, setupHarness == nil {
+                let enabled = vm.harnessesOn.map { $0.id.rawValue }
+                let preferred = manager.preferred(in: enabled)
+                let remembered = LastNewThreadModel.recent(host: nil).first
+                if let preferred, vm.settings.agentDefaults.model == nil,
+                   remembered.map(listing.models.contains) != true,
+                   let first = listing.models.first(where: { AgentEngine.parse($0).engine.rawValue == preferred }) {
+                    model = first
+                }
+                if !listing.models.contains(model) { model = listing.firstDefault ?? "" }
             }
         }
     }

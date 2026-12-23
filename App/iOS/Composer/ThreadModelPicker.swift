@@ -118,14 +118,20 @@ struct ThreadModelPicker: View {
             adopt(cached)
             return
         }
-        guard let client = host.connectedClient else { failure = "\(host.name) is offline."; return }
+        // What the host last listed shows while it is asked again.
+        let known = ComposerStates.shared.known[host.id]
+        if let known { adopt(known) }
+        guard let client = host.connectedClient else {
+            if known == nil { failure = "\(host.name) is offline." }
+            return
+        }
         do {
             let listing = try await client.listModels()
             guard host.modelCatalogID == catalog, !Task.isCancelled else { return }
             ComposerStates.shared.setModels(listing, host: host.id, session: catalog)
             adopt(listing)
         } catch {
-            guard host.modelCatalogID == catalog, !Task.isCancelled else { return }
+            guard host.modelCatalogID == catalog, !Task.isCancelled, known == nil else { return }
             failure = String(describing: error)
         }
     }

@@ -1767,7 +1767,8 @@ public final class SessionServer: @unchecked Sendable {
 
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
-    /// `modelListing` is. `retryFailed` asks the harnesses whose last ask failed again (`HarnessOffer.retryFailed`).
+    /// `modelListing` is, until each has answered once; after that a picker gets the last answer while the harness is asked
+    /// again (`HarnessOffer.offer`). `retryFailed` asks the harnesses whose last ask failed again (`HarnessOffer.retryFailed`).
     func offeredModels(retryFailed: Bool = false) -> ModelListing {
         var listing = modelCatalog()
         defer { harnessOffer.remember(names: listing.names) }
@@ -1777,8 +1778,16 @@ public final class SessionServer: @unchecked Sendable {
         listing.enabledHarnesses = (piOn ? [AgentEngine.pi.rawValue] : []) + others.map { $0.id.rawValue }
         listing.newThreadModels = piOn ? listing.models : []
         if retryFailed { harnessOffer.retryFailed(others) }
+        // Each may start a process, so they are asked at once: the wait is the slowest one's, not all of theirs together.
+        let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (listing: ModelListing, failed: Bool)]())
+        let offer = harnessOffer
+        DispatchQueue.concurrentPerform(iterations: others.count) { index in
+            let answer = offer.offer(of: others[index], refreshing: true)
+            answers.withLock { $0[others[index].id] = answer }
+        }
+        let offers = answers.withLock { $0 }
         for harness in others {
-            let (offered, failed) = harnessOffer.offer(of: harness)
+            guard let (offered, failed) = offers[harness.id] else { continue }
             listing.add(offered, of: harness.id)
             if failed { listing.failedHarnesses = (listing.failedHarnesses ?? []) + [harness.id.rawValue] }
             // One on beside another harness never stands in for it: that one may only be signed out.
@@ -1907,6 +1916,7 @@ public final class SessionServer: @unchecked Sendable {
         installChanges()
         // A client that read the settings before the first look has a row that says nothing of codex yet.
         offer.codexChanged = { [weak self] in self?.settingsChanged(.harnessAccounts) }
+        offer.modelsChanged = { [weak self] in self?.settingsChanged(.harnessAccounts) }
         // This Mac's app follows every app's run (Settings › Apps, the header, the output tab).
         apps.onChange = { [weak self] states in
             let processes = AppTools.processes(states)

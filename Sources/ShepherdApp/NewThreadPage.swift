@@ -170,8 +170,8 @@ struct NewThreadPage: View {
         }
         .onChange(of: draft.focusRequest, initial: true) { composing = true }
         .onChange(of: vm.harnessAccountsRevision) { _, _ in
-            guard draft.place?.host == nil, !draft.loadingDefaults, !draft.starting else { return }
-            draft.prepare(for: vm)
+            guard !draft.loadingDefaults, !draft.starting else { return }
+            if draft.place?.host == nil { draft.prepare(for: vm) } else { Task { await draft.refreshModels(vm) } }
         }
         // Choose Space… (⌥⌘P) and Choose Model… (⇧⌘M): each opens its menu, whose search takes the
         // keyboard, or closes it when it is already open.

@@ -159,12 +159,12 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The models the workspace's pi offers: the host's. With no answer, Codex's and Antigravity's lists failed too:
-    /// nothing says they are signed out.
+    /// The models the workspace's pi offers: the host's, or what it last said while it can't answer. With neither, Codex's and
+    /// Antigravity's lists failed too: nothing says they are signed out.
     func modelListing() async -> ModelListing {
         let unanswered = ModelListing(models: [], defaultModel: nil, failedHarnesses: [AgentEngine.codex, .antigravity].map(\.rawValue))
-        guard let host = localHost else { return unanswered }
-        return (try? await remoteHosts.listModels(hostID: host.id)) ?? unanswered
+        if let host = localHost, let listing = try? await remoteHosts.listModels(hostID: host.id) { return listing }
+        return remoteHosts.knownModels(hostID: nil) ?? unanswered
     }
 
     /// A picker's Try again: has a host (nil: This Mac's) ask the harnesses it couldn't read again. Its listing, read next,

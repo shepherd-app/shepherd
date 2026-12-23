@@ -45,6 +45,61 @@ struct NewThreadComposerTests {
         #expect(draft.place == NewThreadPlace(host: nil, space: nil), "reopening keeps No space")
     }
 
+    /// Kestrel whose next answer waits until it is let go, as one that starts a process and asks a provider does.
+    private final class SlowKestrel: AgentHarness, @unchecked Sendable {
+        let id = AgentEngine.kestrel, name = "Kestrel", note = "Experimental"
+        private let held = NSCondition()
+        private var listed = ["acme/large"], holding = false
+
+        func hold() { held.withLock { holding = true } }
+        func letGo(listing models: [String]) {
+            held.withLock {
+                (listed, holding) = (models, false)
+                held.broadcast()
+            }
+        }
+
+        func models() -> ModelListing {
+            held.withLock {
+                while holding { held.wait() }
+                return ModelListing(models: listed, defaultModel: listed.first)
+            }
+        }
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            SessionCommand(argv: ["/bin/sh", "-c", "sleep 30"], env: [:])
+        }
+    }
+
+    /// The models are read as the app connects, and New thread opens on them however long the harness takes to answer again.
+    @Test func thePickerOpensOnTheLastModelsWhileAHarnessIsSlowAndThenTakesTheNewOnes() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness(modelCatalog: { Self.models })
+        defer { app.stop() }
+        app.settings.harnesses = ["pi": true, "kestrel": true]
+        let kestrel = SlowKestrel()
+        defer { kestrel.letGo(listing: []) }
+        app.server.harnesses[.kestrel] = kestrel
+        let vm = try await app.start(with: Fixture.state(spaces: [], agents: []))
+        app.server.setHarnesses(app.settings.harnesses)
+        try await eventuallyOnMain("the models, with no picker opened") {
+            vm.remoteHosts.knownModels(hostID: nil)?.newThreadModels?.contains("kestrel:acme/large") == true
+        }
+
+        kestrel.hold()
+        app.server.invalidateHarnessModels(.kestrel)
+        vm.openNewThread()
+        let draft = vm.newThread
+        #expect(draft.harnessPicker?.harnesses.map(\.id) == [.pi, .kestrel], "the picker's first frame has its models")
+        #expect(draft.listing?.models.contains("kestrel:acme/large") == true)
+        try await eventuallyOnMain("the thread can start without the slow harness") { !draft.loadingDefaults }
+        #expect(!draft.model.isEmpty)
+
+        kestrel.letGo(listing: ["acme/next"])
+        try await eventuallyOnMain("the new models, with nothing pressed") { draft.listing?.models.contains("kestrel:acme/next") == true }
+        #expect(draft.listing?.models.contains("kestrel:acme/large") == false)
+    }
+
     @Test func setupSendsOnlyAfterTheChosenHarnessIsReady() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness(modelCatalog: { Self.models })

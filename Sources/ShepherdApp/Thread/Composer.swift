@@ -1231,6 +1231,7 @@ struct Composer: View, Equatable {
     /// thread, opening on the thread's.
     private func openSettings() {
         guard menu != .settings else { menu = nil; return }
+        if harnessListingSource != nil, let known = pickerContext?.known(modelHostID), known != harnessListing { harnessListing = known }
         picker.open(pickerModels(catalog, harnessListing), recent: RecentModels.load(modelDefaults).map(\.id), current: pickerCurrent)
         dismissCommands()
         menu = .settings

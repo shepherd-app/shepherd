@@ -384,8 +384,9 @@ final class NewThreadModel {
         defaultsSession = sessions[hostID]
         // A new attempt replaces the last one's error; what still blocks Start says so itself.
         errorText = nil
-        modelOptions = []
-        models = nil
+        // The picker opens on what the host last listed while it is asked again.
+        models = ComposerStates.shared.known[hostID]?.forNewThreads
+        modelOptions = models?.models ?? []
         hostDefaultModel = nil
         spaceModel = nil
         spaceModelUnread = false
@@ -448,8 +449,11 @@ final class NewThreadModel {
     /// A catalog failure leaves the editable defaults usable. A late answer must not undo a newer sign-in.
     private func loadCatalog(_ client: RemoteHostClient, hostID: UUID, requestID: UUID, retryFailed: Bool = false) async {
         let catalog = hosts.host(hostID)?.modelCatalogID
-        guard let listing = try? await client.listModels(retryFailed: retryFailed).forNewThreads, defaults.requestID == requestID,
-              self.hostID == hostID, let host = hosts.host(hostID), host.connectedClient === client, host.modelCatalogID == catalog else { return }
+        guard let read = try? await client.listModels(retryFailed: retryFailed), let host = hosts.host(hostID),
+              host.connectedClient === client, host.modelCatalogID == catalog else { return }
+        ComposerStates.shared.setModels(read, host: hostID, session: catalog)
+        guard defaults.requestID == requestID, self.hostID == hostID else { return }
+        let listing = read.forNewThreads
         modelOptions = listing.models
         models = listing
         applyStartingModel(hostID: hostID)

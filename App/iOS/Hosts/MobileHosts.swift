@@ -247,6 +247,8 @@ final class MobileHosts {
     @ObservationIgnored private(set) var foreground = false
     /// Called when a host transitions to `.connected`: PushManager renews, a Browser page takes its ports again.
     @ObservationIgnored var onHostConnected: ((MobileHost) -> Void)?
+    /// A connected host said its models may have changed (a sign-in, a harness switched).
+    @ObservationIgnored var onModelsChanged: ((MobileHost) -> Void)?
     /// A connected host pushed a new state.
     @ObservationIgnored var onHostStateChanged: ((MobileHost) -> Void)?
     /// A host's connection ended (it dropped, the app went to the background, Retry, Forget).
@@ -813,10 +815,11 @@ final class MobileHosts {
                 host.capabilities = capabilities
             }
         }
-        client.onSettingsChanged = { [weak host] page in
+        client.onSettingsChanged = { [weak self, weak host] page in
             MainActor.assumeIsolated {
                 guard page == .harnessAccounts, let host, host.attempt == attempt, host.session != nil else { return }
                 host.modelCatalogID = UUID()
+                self?.onModelsChanged?(host)
             }
         }
         client.onNativeThreadChanged = { [weak self, weak host] agentID in

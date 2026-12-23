@@ -303,6 +303,11 @@ final class ComposerStates {
     /// Each host's model catalog, keyed by connection and invalidated by a harness change.
     private var models: [UUID: (session: UUID?, listing: ModelListing)] = [:]
     private var forgottenHosts: Set<UUID> = []
+    /// What each host last listed, in an earlier connection or launch too: a picker's first frame, while `listing` asks.
+    private(set) var known = KnownModels()
+
+    /// The shipped app keeps the listings on disk; a fixture keeps them in memory.
+    func keep(in cache: ModelListingCache) { known = KnownModels(cache: cache) }
 
     func state(for ref: AgentRef) -> ComposerState {
         if forgottenHosts.contains(ref.host) { return ComposerState() }
@@ -321,6 +326,7 @@ final class ComposerStates {
         for (ref, state) in states where ref.host == host { state.forget() }
         states = states.filter { $0.key.host != host }
         models[host] = nil
+        known.forget(host)
     }
 
     func models(host: UUID, session: UUID?) -> ModelListing? {
@@ -329,7 +335,9 @@ final class ComposerStates {
     }
 
     func setModels(_ listing: ModelListing, host: UUID, session: UUID?) {
-        guard !forgottenHosts.contains(host), !listing.isMissingAHarness else { return }
+        guard !forgottenHosts.contains(host) else { return }
+        known.learn(listing, of: host)
+        guard !listing.isMissingAHarness else { return }
         models[host] = (session, listing)
     }
 
