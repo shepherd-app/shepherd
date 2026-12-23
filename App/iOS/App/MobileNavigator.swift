@@ -262,6 +262,12 @@ final class MobileNavigator {
         }
     }
 
+    /// The stack an Orchestrator's conversation is on: over the detail's root on iPad, the tab's on iPhone.
+    var orchestratorPath: [MobileRoute] {
+        get { layout == .pad ? padPath : projectsPath }
+        set { if layout == .pad { padPath = newValue } else { projectsPath = newValue } }
+    }
+
     /// Shows an Orchestrator's conversation: on iPad the detail (no thread selected, nothing pushed over it); on iPhone the tab's
     /// root, whose list opens it (`OrchestratorsScreen`).
     func openOrchestrator(host: UUID) {
@@ -374,10 +380,14 @@ final class MobileNavigator {
             padSelection = nil
             if let selection = carry.selection { padSelection = selection }
             padPath = carry.path
+            if let orchestrator = NavigationCarry.takeOrchestrator(path: carry.path) {
+                padOrchestratorHost = orchestrator.host
+                padPath = orchestrator.path
+            }
             takePaneScreens()
             self.layout = layout
         case .phone:
-            let carry = NavigationCarry.narrow(selection: padSelection, path: padPath, presented: presented?.route)
+            let carry = NavigationCarry.narrow(selection: padSelection, orchestrator: padOrchestratorHost, path: padPath, presented: presented?.route)
             tab = carry.tab
             self[path: carry.tab] = carry.path
             self.layout = layout

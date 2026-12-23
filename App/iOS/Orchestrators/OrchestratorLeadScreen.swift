@@ -15,7 +15,6 @@ struct OrchestratorLeadScreen: View {
     @Environment(MobileOrchestrators.self) private var store
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var showsWork = false
 
     private static func selectedLead(_ session: MobileOrchestrators.Session) -> OrchestratorSummary? {
         session.client.leads.first { $0.id == session.client.selected }
@@ -32,7 +31,7 @@ struct OrchestratorLeadScreen: View {
             && navigator.padOrchestratorHost == host && navigator.padPath.isEmpty
         return Group {
             if let session {
-                OrchestratorLeadContent(host: host, client: session.client, connected: store.owner(host)?.connected == true, showsWork: $showsWork)
+                OrchestratorLeadContent(host: host, client: session.client, connected: store.owner(host)?.connected == true)
             } else {
                 SHEmptyState(Text("This Orchestrator is gone"), message: "Its host was forgotten, or it no longer serves Orchestrators.") {}
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -68,7 +67,14 @@ private struct OrchestratorLeadContent: View {
     let host: UUID
     let client: OrchestratorClient
     let connected: Bool
-    @Binding var showsWork: Bool
+    @Environment(MobileNavigator.self) private var navigator
+
+    /// What decides whether Work or a record is pushed over the chat.
+    private struct DrillIn: Equatable {
+        let wide: Bool
+        let inspecting: AssignmentID?
+        let measured: Bool
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -91,24 +97,23 @@ private struct OrchestratorLeadContent: View {
             .toolbar {
                 if !wide {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { showsWork = true } label: { Label("Work", systemImage: SHGlyph.reviewQueue.symbolName) }
+                        Button { navigator.open(.projects(.orchestratorWork(host: host))) } label: { Label("Work", systemImage: SHGlyph.reviewQueue.symbolName) }
                             .badge(working)
                             .accessibilityValue(working > 0 ? "\(working) working" : "")
                     }
                 }
             }
-            .navigationDestination(isPresented: $showsWork) {
-                OrchestratorWorkScreen(host: host, presented: $showsWork).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
+            // Work and a record are routes on the window's stack. Destinations of this view's own, nested in the pushed chat, sent
+            // SwiftUI around the covered screens for seconds as one opened.
+            .onChange(of: DrillIn(wide: wide, inspecting: client.inspecting, measured: proxy.size.width > 0), initial: true) { _, now in
+                guard now.measured else { return }
+                let path = NavigationCarry.drillIn(navigator.orchestratorPath, host: host, beside: now.wide, inspecting: now.inspecting != nil)
+                if path != navigator.orchestratorPath { navigator.orchestratorPath = path }
             }
-            // A piece of evidence opened from the chat drills in only where the inspector has no room beside it; widening shows it
-            // there instead. One opened from Work is pushed by Work itself, so Back returns to the screen that opened it.
-            .navigationDestination(isPresented: Binding(
-                get: { !wide && !showsWork && client.inspecting != nil },
-                set: { if !$0, !wide, !showsWork { client.inspect(nil) } }
-            )) {
-                OrchestratorEvidenceScreen(host: host).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
+            // Back from the record closes it.
+            .onChange(of: navigator.orchestratorPath.contains(.projects(.orchestratorRecord(host: host)))) { had, has in
+                if had, !has, !wide { client.inspect(nil) }
             }
-            .onChange(of: wide) { _, wide in if wide { showsWork = false } }
         }
     }
 }
