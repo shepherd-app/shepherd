@@ -111,6 +111,8 @@ struct MuseConfiguration {
     let readOnly: Bool
     /// Whether Shepherd's tools and the thread's MCP servers are given: a thread's, until `withholdTools`.
     private(set) var hostTools: Bool
+    /// Why `withholdTools` took them.
+    private(set) var withheld: String?
     private let shepherdSubagents: Bool
     let fullAccess: Bool
     let session: String
@@ -144,7 +146,7 @@ struct MuseConfiguration {
     mutating func withholdTools(_ why: String) {
         hostTools = false
         config["mcpServers"] = nil
-        instruct("You have no Shepherd tools in this thread. If the person asks for something that needs them, tell them why: " + why)
+        withheld = why
     }
 
     mutating func instruct(_ text: String) {

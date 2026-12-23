@@ -145,6 +145,7 @@ final class MuseBridge {
 
     private func open(_ destination: MuseHistory, replacing: MuseFrame? = nil) throws {
         let resume = destination.nativeID != nil
+        var withheld = configuration.withheld
         if !resume {
             destination.workspace = nil
             if wantsTools {
@@ -157,10 +158,18 @@ final class MuseBridge {
                     return try respond(replacing, error: why)
                 }
                 if made != nil { destination.workspace = name }
+                // What kept them from the launch needn't hold for a later session.
+                if withheld != nil {
+                    withheld = made == nil ? "Shepherd couldn’t make the folder Muse Code needs for them."
+                        : made?.problem ?? "They come back when this thread restarts."
+                }
             }
         }
         let folder = destination.workspace.map { MuseTools.folder($0, in: configuration.home) }
         var opening = configuration
+        if let withheld {
+            opening.instruct("You have no Shepherd tools in this thread. If the person asks for something that needs them, tell them why: " + withheld)
+        }
         if folder != nil {
             let memory = (configuration.cwd as NSString).appendingPathComponent(MuseTools.memoryPath)
             opening.instruct("Your working folder is \(configuration.cwd). Relative paths and shell commands start there. "

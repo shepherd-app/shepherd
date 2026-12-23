@@ -199,6 +199,8 @@ struct MuseToolsTests {
         #expect((config["developerPrompt"] as? String)?.contains("Start a new thread to use them.") == true)
         try bridge.receiveHost(["type": "new_session", "id": "new"])
         #expect(try started(fixture) == folder(fixture).path)
+        let next = try prompt(fixture, "session/start")
+        #expect(next.contains("They come back when this thread restarts.") && !next.contains("Start a new thread"))
     }
 
     /// With nowhere of Shepherd's to sit, the session uses the repo and trusts nothing.
