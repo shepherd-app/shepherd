@@ -10,7 +10,9 @@ import ShepherdProtocol
     nonisolated static var executablePath: String? {
         #if DEBUG
         // A test process is not a host. Use the companion built beside the test bundle.
-        if let tests = Bundle.allBundles.first(where: { $0.bundleURL.pathExtension == "xctest" }) {
+        // `Bundle.allBundles` lists that bundle only once something has asked for it.
+        let tests = Bundle(for: ThreadMCP.self)
+        if tests.bundleURL.pathExtension == "xctest" {
             let helper = tests.bundleURL.deletingLastPathComponent().appendingPathComponent("shepherd-kestrel-engine")
             return FileManager.default.isExecutableFile(atPath: helper.path) ? helper.path : nil
         }

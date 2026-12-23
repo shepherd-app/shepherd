@@ -55,7 +55,8 @@ test("a reset connection keeps its cause, the host and the elapsed time", { time
   const message = events.findLast((e) => e.type === "error").error.errorMessage;
   assert.match(message, /^Connection error\./);
   assert.match(message, /couldn't reach 127\.0\.0\.1:\d+ after \d+s/);
-  assert.match(message, /ECONNRESET/);
+  // undici names a server that hung up either way, by platform.
+  assert.match(message, /ECONNRESET|UND_ERR_SOCKET/);
   assert.match((await wrapped.result()).errorMessage, /couldn't reach/);
 });
 

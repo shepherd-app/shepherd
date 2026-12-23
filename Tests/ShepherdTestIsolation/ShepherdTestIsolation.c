@@ -45,6 +45,8 @@
 #include "ShepherdTestIsolation.h"
 
 #include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
 #include <removefile.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +63,48 @@ const char *shepherd_test_isolation_root(void) { return root; }
 
 static void remove_root(void) {
     if (root[0] != '\0') removefile(root, NULL, REMOVEFILE_RECURSIVE);
+}
+
+static char systemRoot[512];
+
+static void remove_system_root(void) {
+    if (systemRoot[0] != '\0') removefile(systemRoot, NULL, REMOVEFILE_RECURSIVE);
+}
+
+static int same_folder(const char *a, const char *b) {
+    struct stat one, other;
+    return stat(a, &one) == 0 && stat(b, &other) == 0 && one.st_dev == other.st_dev && one.st_ino == other.st_ino;
+}
+
+static void make_system_root(void) {
+    static const char private[] = "/private", data[] = "/System/Volumes/Data";
+    char real[PATH_MAX], onData[PATH_MAX + sizeof data];
+    if (realpath(root, real) != NULL && strncmp(real, "/private/", sizeof private) == 0) {
+        const char *spelled = real + sizeof private - 1;
+        snprintf(onData, sizeof onData, "%s%s", data, real);
+        if (strlen(spelled) < sizeof systemRoot && same_folder(real, spelled) && same_folder(real, onData)) {
+            strlcpy(systemRoot, spelled, sizeof systemRoot);
+            return;
+        }
+    }
+    // TMPDIR is on another disk (the CI Mac's is), where a folder has only one spelling.
+    char base[PATH_MAX];
+    size_t size = confstr(_CS_DARWIN_USER_TEMP_DIR, base, sizeof base);
+    if (size == 0 || size > sizeof base) return;
+    size_t length = strlen(base);
+    while (length > 1 && base[length - 1] == '/') base[--length] = '\0';
+    int written = snprintf(systemRoot, sizeof systemRoot, "%s/shepherd-tests-XXXXXX", base);
+    if (written < 0 || (size_t)written >= sizeof systemRoot || mkdtemp(systemRoot) == NULL) {
+        systemRoot[0] = '\0';
+        return;
+    }
+    atexit(remove_system_root);
+}
+
+const char *shepherd_test_isolation_system_root(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, make_system_root);
+    return systemRoot[0] != '\0' ? systemRoot : NULL;
 }
 
 static void fail(const char *what) {

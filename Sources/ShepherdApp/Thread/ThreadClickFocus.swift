@@ -101,6 +101,12 @@ struct ThreadTextClickReader: NSViewRepresentable {
             }
         }
 
+        /// SwiftUI's selectable `Text` is drawn under a view of its own, which macOS releases name differently.
+        static func isSelectableText(_ view: NSView) -> Bool {
+            let name = NSStringFromClass(type(of: view))
+            return name.contains("TextInteraction") || name.contains("TextSelection")
+        }
+
         private func isOnText(_ point: NSPoint) -> Bool {
             guard let scroll = enclosingScrollView, let content = window?.contentView else { return false }
             var view = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
@@ -108,9 +114,7 @@ struct ThreadTextClickReader: NSViewRepresentable {
             while let current = view, current !== scroll {
                 if let text = current as? NSText { return text.isSelectable && !text.isEditable }
                 if let field = current as? NSTextField { return field.isSelectable && !field.isEditable }
-                // SwiftUI's selectable `Text` is drawn under a view of its own.
-                let name = NSStringFromClass(type(of: current))
-                if name.contains("TextInteraction") || name.contains("TextSelection") { return true }
+                if Self.isSelectableText(current) { return true }
                 view = current.superview
             }
             return false

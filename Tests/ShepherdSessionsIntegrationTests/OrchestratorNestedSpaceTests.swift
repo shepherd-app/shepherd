@@ -77,6 +77,7 @@ struct OrchestratorNestedSpaceTests {
 
     /// The same folder through the Data volume's own spelling ("/System/Volumes/Data/Users/…" for "/Users/…").
     /// realpath keeps that spelling, so only the folder's identity shows the nesting.
+    /// Only a folder on the system disk has it (`ScratchDisk.system`).
     private func dataVolumeSpelling(of space: Space) throws -> Space {
         let path = "/System/Volumes/Data" + PiHome.canonical(space.path)
         var alias = stat(), original = stat()
@@ -87,7 +88,7 @@ struct OrchestratorNestedSpaceTests {
     }
 
     @Test func nestingIsFoundThroughTheDataVolumeSpellingInBothDirections() throws {
-        let f = try Fixture()
+        let f = try Fixture(on: .system)
         let inner = try space(f, "Sources")
         let outerAlias = try dataVolumeSpelling(of: f.space), innerAlias = try dataVolumeSpelling(of: inner)
         try assign(f, "Outer", in: outerAlias)
@@ -107,7 +108,7 @@ struct OrchestratorNestedSpaceTests {
     }
 
     @Test func aDataVolumeSpelledParentStillHoldsItsChildAfterRestart() throws {
-        let f = try Fixture()
+        let f = try Fixture(on: .system)
         let inner = try space(f, "Sources")
         try assign(f, "Outer", in: try dataVolumeSpelling(of: f.space))
         let next = Restarted(f)
@@ -139,7 +140,7 @@ struct OrchestratorNestedSpaceTests {
     @Test func directLeadEditsAndEngineerWritersExcludeEachOtherAcrossNesting() throws {
         let f = try Fixture()
         // Direct work refuses a Space inside the team's own storage, so this tree lives elsewhere.
-        let root = try scratch.make("direct")
+        let root = try scratch.make("direct", on: .system)
         let outer = Space(name: "Outer", path: root.path)
         let innerURL = root.appendingPathComponent("Sources")
         try FileManager.default.createDirectory(at: innerURL, withIntermediateDirectories: false)
@@ -181,7 +182,7 @@ struct OrchestratorNestedSpaceTests {
     }
 
     @Test func aLegacyChildReservationWithoutAncestryHoldsADataSpelledParentAfterRestart() throws {
-        let f = try Fixture()
+        let f = try Fixture(on: .system)
         let inner = try space(f, "Sources"), sibling = try space(f, "Docs")
         try assign(f, "Inner", in: inner)
         let work = try job(f, "Inner").id, marker = try #require(f.workers.first).marker
@@ -212,7 +213,7 @@ struct OrchestratorNestedSpaceTests {
     }
 
     @Test func aPlannedCheckoutMadeBeforePinHoldsItsDataSpellingAndFoldersInside() throws {
-        let f = try Fixture()
+        let f = try Fixture(on: .system)
         let repo = URL(fileURLWithPath: f.space.path)
         try Data("base".utf8).write(to: repo.appendingPathComponent("tracked"))
         for arguments in [["init", "-q", "-b", "main"], ["add", "tracked"],

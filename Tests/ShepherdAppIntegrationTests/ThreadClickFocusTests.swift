@@ -79,12 +79,17 @@ struct ThreadClickFocusTests {
         })
         defer { screen.close() }
         var found: (reader: ThreadTextClickReader.Reader, text: NSView)?
-        try await eventuallyOnMain("the reply's views") {
-            screen.layout()
-            let reader = Self.view(in: screen.host) { $0 is ThreadTextClickReader.Reader } as? ThreadTextClickReader.Reader
-            let text = Self.view(in: screen.host) { NSStringFromClass(type(of: $0)).contains("TextInteraction") }
-            if let reader, reader.input != nil, let text { found = (reader, text) }
-            return found != nil
+        do {
+            try await eventuallyOnMain("the reply's views") {
+                screen.layout()
+                let reader = Self.view(in: screen.host) { $0 is ThreadTextClickReader.Reader } as? ThreadTextClickReader.Reader
+                let text = Self.view(in: screen.host) { ThreadTextClickReader.Reader.isSelectableText($0) }
+                if let reader, reader.input != nil, let text { found = (reader, text) }
+                return found != nil
+            }
+        } catch {
+            Issue.record("views found: \(Self.names(in: screen.host))")
+            throw error
         }
         let (reader, text) = try #require(found)
         reader.buttonDown = { true }
@@ -102,6 +107,10 @@ struct ThreadClickFocusTests {
         reader.settle(at: point)
 
         #expect(input.focusRequest == 1)
+    }
+
+    private static func names(in root: NSView) -> [String] {
+        [NSStringFromClass(type(of: root))] + root.subviews.flatMap { names(in: $0) }
     }
 
     private static func view(in root: NSView, where matches: (NSView) -> Bool) -> NSView? {

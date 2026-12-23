@@ -167,7 +167,9 @@ use `Tests/ShepherdTestSupport`, which re-exports it.
 - `StubPi.command`: a scripted `pi --mode rpc` driven by prompt keywords (`Resources/stub-pi.py`
   lists them and its `STUB_PI_*` variables). `StubPi.installAsEngine()` installs it as
   `SHEPHERD_PI_ENGINE`.
-- `makeScratchDirectory()`: a short path, because `sun_path` caps socket paths at 104 bytes.
+- `makeScratchDirectory()`: a short path, because `sun_path` caps socket paths at 104 bytes. It is on
+  `TMPDIR`'s disk, a second one on the CI Mac. A test about a folder's other spellings (`/private/var`,
+  `/System/Volumes/Data`) passes `on: .system`, because only the system disk has them.
 - `LoopbackServer`, `DevServerFixture`: stand-ins for a host's dev server. Never use the network.
 - `eventually("what", …)` and `eventuallyOnMain`: named polls. Never sleep a fixed amount.
 - `AppHarness`: the Mac app as the client of a scratch server over a real `host.sock`.

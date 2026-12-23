@@ -18,8 +18,8 @@ struct OrchestratorOwnerTests {
         let space: Space
         let lead: AgentID
 
-        init() throws {
-            root = try makeScratchDirectory("team")
+        init(on disk: ScratchDisk = .process) throws {
+            root = try makeScratchDirectory("team", on: disk)
             let effects = effects
             owner = OrchestratorOwner(directory: root.appendingPathComponent("orchestrators")) { effect in
                 effects.withValue { $0.append(effect) }

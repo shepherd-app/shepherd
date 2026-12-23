@@ -184,7 +184,8 @@ extension FixtureCatalog {
 }
 
 /// "thread-suggestion-keyboard": under a focused, empty composer, the turn ends with a suggestion and the next one starts without
-/// it. Each moves the pill between one row and two, which builds a new field (`ThreadComposer.keepKeyboard`).
+/// it. Each moves the pill between one row and two, which builds a new field (`ThreadComposer.keepKeyboard`). A closed iPhone Duo's
+/// column is narrower than `MobileLayout.narrowPillWidth`, so its pill is two rows throughout (SuggestBDuo) and keeps its field.
 @MainActor enum SuggestionKeyboardFixture {
     static let words = "Start on slash commands"
 
@@ -255,6 +256,9 @@ extension FixtureCatalog {
         try? await Task.sleep(for: .seconds(1))
         guard let oneRow = FollowFixture.composerField() else { return check(false, "the composer has a field") }
         check(oneRow.isFirstResponder && oneRow.text.isEmpty && !offered(), "working, the empty composer has the keyboard and no suggestion")
+        if app.navigator.hingeClosed == true || window.bounds.width - 2 * MobileLayout.gutter < MobileLayout.narrowPillWidth {
+            return await runOnTwoRows(oneRow, turn: turn)
+        }
         let narrow = oneRow.bounds.width
 
         turn.change(running: false, suggestion: words)
@@ -277,6 +281,29 @@ extension FixtureCatalog {
         }
         try? await Task.sleep(for: .seconds(1))
         check(FollowFixture.composerField()?.isFirstResponder == true, "the suggestion goes, the composer keeps the keyboard")
+    }
+
+    /// A pill too narrow for one row: the suggestion comes and goes in the same field.
+    private static func runOnTwoRows(_ field: UITextView, turn: Turn) async {
+        func onTwoRows() -> Bool {
+            guard let attach = SidebarAutomationsCheck.all.first(where: {
+                ["Attach and commands", "Attach images"].contains($0.accessibilityLabel) && !$0.accessibilityFrame.isEmpty
+            }) else { return false }
+            return attach.accessibilityFrame.midY > UIAccessibility.convertToScreenCoordinates(field.bounds, in: field).maxY
+        }
+        check(onTwoRows(), "a narrow pill draws the words over its buttons before any suggestion")
+
+        turn.change(running: false, suggestion: words)
+        await FixtureCheck.wait("the suggestion in the narrow pill", seconds: 20) { offered() }
+        try? await Task.sleep(for: .seconds(1))
+        check(offered() && onTwoRows(), "the suggestion is offered on two rows")
+        check(FollowFixture.composerField() === field && field.isFirstResponder, "the turn ends with a suggestion, the same field keeps the keyboard")
+
+        turn.change(running: true, suggestion: nil)
+        await FixtureCheck.wait("the suggestion to go from the narrow pill", seconds: 20) { !offered() }
+        try? await Task.sleep(for: .seconds(1))
+        check(!offered() && onTwoRows(), "the suggestion goes, the narrow pill stays two rows")
+        check(FollowFixture.composerField() === field && field.isFirstResponder, "the suggestion goes, the same field keeps the keyboard")
     }
 }
 

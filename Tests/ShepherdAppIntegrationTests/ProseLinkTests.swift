@@ -81,20 +81,78 @@ struct ProseLinkTests {
             SHRenderProbe.stop()
         }
         ListPerf.settle(window)
-        var drawn = SHRenderProbe.count("prose.linkReader")
-        #expect(drawn >= 1, "the reader was drawn")
+        #expect(SHRenderProbe.count("prose.linkReader") >= 1, "the reader was drawn")
         // A new window draws a reader again for a while, until the run loop has caught up with it, and how long depends on how
         // busy the machine is; a reader of an action that is stable then draws nothing, one of a new action draws on every pull.
-        var quiet = 0
-        try await eventuallyOnMain("the reader to stop being drawn on every pull") {
-            ticks.count += 1
-            ListPerf.settle(window)
-            let now = SHRenderProbe.count("prose.linkReader")
-            quiet = now == drawn ? quiet + 1 : 0
-            drawn = now
-            return quiet == 5
+        let pulls = ReaderPulls()
+        do {
+            try await eventuallyOnMain("the reader to stop being drawn on every pull") { pulls.pull(window, ticks) == 5 }
+        } catch let timeout as WaitTimeout {
+            throw DiagnosedTimeout(what: timeout.what, report: try await redrawReport(window, ticks, pulls))
         }
     }
+
+    /// Why the reader kept being drawn, on a machine we cannot reach: what SwiftUI says changed, whether prose gave it more than one
+    /// action, and whether this macOS also redraws a reader of an action the test itself holds. If it does, the redraw is the
+    /// system's; if it does not, look in the prose views.
+    @MainActor private static func redrawReport(_ window: OffscreenWindow, _ ticks: OpenerTicks, _ pulls: ReaderPulls) async throws -> String {
+        let prose = pulls.summary
+        // SwiftUI prints what changed to stdout, which the failed check for the scenario's last line shows.
+        ReaderPulls.explains = true
+        for _ in 0..<3 { _ = pulls.pull(window, ticks) }
+        ReaderPulls.explains = false
+        fflush(nil)
+        window.close() // So nothing but the control counts from here.
+
+        let held = ReaderPulls()
+        let heldTicks = OpenerTicks()
+        let control = OffscreenWindow(size: CGSize(width: 400, height: 200), dark: false, HeldActionHost(ticks: heldTicks))
+        defer { control.close() }
+        var quiet = true
+        do {
+            try await eventuallyOnMain("the control to go quiet", timeout: .seconds(5)) { held.pull(control, heldTicks) == 5 }
+        } catch is WaitTimeout {
+            quiet = false
+        }
+        return """
+            DIAGNOSTIC (failure only) \(ProcessInfo.processInfo.operatingSystemVersionString)
+            under prose: \(prose)
+            under an action the test holds: \(quiet ? "went quiet" : "never went quiet"), \(held.summary)
+            """
+    }
+}
+
+/// Pulls a window under a changing opener, and what its `LinkReader` did meanwhile.
+@MainActor
+private final class ReaderPulls {
+    /// Has each `LinkReader` print what changed as it is drawn.
+    static var explains = false
+    /// The bytes of each different action a reader read since the last `init`.
+    static var actions: Set<Data> = []
+
+    private var drawn: Int
+    private var quiet = 0
+    private var count = 0
+    private var redrawn = 0
+
+    init() {
+        drawn = SHRenderProbe.count("prose.linkReader")
+        Self.actions = []
+    }
+
+    /// Changes the opener and draws; returns how many pulls in a row have drawn no reader.
+    func pull(_ window: OffscreenWindow, _ ticks: OpenerTicks) -> Int {
+        ticks.count += 1
+        ListPerf.settle(window)
+        let now = SHRenderProbe.count("prose.linkReader")
+        count += 1
+        redrawn += now == drawn ? 0 : 1
+        quiet = now == drawn ? quiet + 1 : 0
+        drawn = now
+        return quiet
+    }
+
+    var summary: String { "drawn on \(redrawn) of \(count) pulls, reading \(Self.actions.count) action(s) told apart by their bytes" }
 }
 
 /// A host that hands prose a new opener on every body, as a Project conversation does, and prose that draws
@@ -117,6 +175,22 @@ private struct OpenerHost: View {
     }
 }
 
+/// The same changing opener over a reader whose own action never changes, with no prose between them.
+private struct HeldActionHost: View {
+    let ticks: OpenerTicks
+    @State private var held = OpenURLAction { _ in .handled }
+
+    var body: some View {
+        let count = ticks.count
+        LinkReader(code: "", language: nil, writing: false).equatable()
+            .environment(\.openURL, held)
+            .environment(\.openURL, OpenURLAction { _ in
+                _ = count
+                return .handled
+            })
+    }
+}
+
 /// Reads the action prose gives its links, and counts how often it is drawn. Stands in for a fence.
 private struct LinkReader: SHProseCode {
     @Environment(\.openURL) private var openURL
@@ -127,7 +201,8 @@ private struct LinkReader: SHProseCode {
 
     var body: some View {
         let _ = SHRenderProbe.tick("prose.linkReader")
-        let _ = openURL
+        let _ = ReaderPulls.actions.insert(withUnsafeBytes(of: openURL) { Data($0) })
+        let _ = ReaderPulls.explains ? Self._printChanges() : ()
         Color.clear.frame(width: 4, height: 4)
     }
 }

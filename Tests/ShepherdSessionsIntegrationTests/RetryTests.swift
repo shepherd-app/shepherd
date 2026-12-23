@@ -16,6 +16,21 @@ private func failedCheckpoint(_ h: PiAgent) async throws -> NativeThreadSnapshot
     return try await h.snapshot()
 }
 
+/// Stops the idle failed turn, then returns the thread once Continue is offered again. The stub settles once more after it
+/// has answered an idle abort, and that settle withdraws the checkpoint until its capture and state read are back.
+private func stopFailedTurn(_ h: PiAgent, _ failed: NativeThreadSnapshot) async throws -> NativeThreadSnapshot {
+    let settled = Locked(false)
+    try await h.thread { thread in
+        let previous = thread.onActualTurnSettled
+        thread.onActualTurnSettled = { previous?(); settled.withValue { $0 = true } }
+    }
+    #expect(try await h.request(.abort(expectedSessionID: failed.piSessionID, generation: failed.generation,
+                                      operationID: UUID())).wasAccepted)
+    // Settle first: a snapshot served before it still offers the checkpoint it is about to withdraw.
+    try await eventually("the stop to settle") { settled.current }
+    return try await h.snapshot("the stopped turn's checkpoint") { $0.continuationCheckpoint != nil }
+}
+
 private func recoveryRequest(_ s: NativeThreadSnapshot, operation: UUID = UUID(), checkpoint: NativeRecoveryCheckpoint? = nil,
                              entry: String? = nil) throws -> NativeThreadRequest {
     .retry(expectedSessionID: s.piSessionID, generation: s.generation, operationID: operation,
@@ -130,10 +145,8 @@ struct RetryTests {
         defer { host.stop() }
         let h = try await PiAgent.launch(on: host)
         let failed = try await failedCheckpoint(h)
-        #expect(try await h.request(.abort(expectedSessionID: failed.piSessionID, generation: failed.generation,
-                                          operationID: UUID())).wasAccepted)
+        let current = try await stopFailedTurn(h, failed)
         #expect(try await h.server.enqueue { h.server.rpcThread(forAgent: h.agent.id)?.stopRequested == true })
-        let current = try await h.snapshot()
         #expect(try await h.request(recoveryRequest(current)).wasAccepted)
         _ = try await h.snapshot { !$0.running && $0.messages.last?.blocks.first?.text == "Recovered: flaky" }
         #expect(try await h.server.enqueue { h.server.rpcThread(forAgent: h.agent.id)?.stopRequested == false })
@@ -155,13 +168,8 @@ struct RetryTests {
         }
         try FileManager.default.removeItem(at: go)
         let failed = try await h.snapshot()
-        #expect(try await h.request(.abort(expectedSessionID: failed.piSessionID, generation: failed.generation,
-                                          operationID: UUID())).wasAccepted)
-        // The stub settles again after an idle abort: let that capture finish too.
-        try await eventually("the stop's capture to finish") {
-            try await h.server.enqueue { h.server.rpcThread(forAgent: h.agent.id)?.canRecoverCheckpoint(operationID: UUID()) == true }
-        }
-        #expect(try await h.request(recoveryRequest(try await h.snapshot())).wasAccepted)
+        let stopped = try await stopFailedTurn(h, failed)
+        #expect(try await h.request(recoveryRequest(stopped)).wasAccepted)
         let continuing = try await h.snapshot("the continued run") { $0.running }
         let after = UUID()
         #expect(try await h.send("tools:0 after", operationID: after, from: continuing).wasAccepted)
