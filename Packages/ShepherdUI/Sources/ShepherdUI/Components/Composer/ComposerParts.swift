@@ -28,6 +28,8 @@ public enum SHComposerMetrics {
     public static let splitFieldMinHeight: CGFloat = 50
     /// Send's arrow and Stop's square.
     public static let sendGlyph: CGFloat = 13
+    /// The attach button's plus (`SHComposerAttachButton`).
+    public static let attachGlyph: CGFloat = sendGlyph + 2
     public static let stopGlyph: CGFloat = 10
     public static let fieldMinHeight: CGFloat = 56
     public static let modelSettingsWidth: CGFloat = 328
@@ -365,6 +367,57 @@ private struct SHComposerChip: View {
             .onHover { hovering = $0 }
             .shFocusRing(radius: SH.Radius.s)
             .shTouchTarget(height: SHComposerMetrics.chipHeight)
+    }
+}
+
+/// The composer's attach button (the boards' `.plus`): a round 30pt button with a plus, before the words. Every Mac composer draws
+/// this one: a thread's (`Composer`), New thread's and New design's. Disable it with `.disabled(_:)` where the card is full.
+public struct SHComposerAttachButton: View {
+    let help: String
+    let label: String
+    let action: () -> Void
+
+    public init(help: String, label: String = "Attach file", action: @escaping () -> Void) {
+        self.help = help
+        self.label = label
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) { Image(systemName: "plus").font(.system(size: SHComposerMetrics.attachGlyph)) }
+            .buttonStyle(.shIcon(size: SHComposerMetrics.actionSize, round: true))
+            .help(help)
+            .accessibilityLabel(label)
+    }
+}
+
+/// The composer's action slot: its action (Send or Stop) or, while a message waits, the wait's words ("Starting…", "Sending…")
+/// shimmering at the action's height in its place, cross-faded. A thread's composer, New thread and New design draw it, so the
+/// wait reads and moves the same in each.
+public struct SHComposerActionSlot<Action: View>: View {
+    let busy: String?
+    let busyAccessibility: String?
+    let action: Action
+
+    /// `busy` is the wait's words, nil while the action shows; `busyAccessibility` what VoiceOver says for them (the words by default).
+    public init(busy: String?, busyAccessibility: String? = nil, @ViewBuilder action: () -> Action) {
+        self.busy = busy
+        self.busyAccessibility = busyAccessibility
+        self.action = action()
+    }
+
+    public var body: some View {
+        ZStack {
+            if let busy {
+                SHBusyLabel(busy)
+                    .frame(height: SHComposerMetrics.actionSize)
+                    .accessibilityLabel(busyAccessibility ?? busy)
+                    .shTransition(.content)
+            } else {
+                action.shTransition(.content)
+            }
+        }
+        .shAnimation(.content, value: busy != nil)
     }
 }
 

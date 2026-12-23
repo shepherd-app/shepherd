@@ -374,11 +374,8 @@ struct NewThreadPage: View {
         let host = withMac ? fleet.chip : chip.host
         // The boards' `.line`: the attach button's 30pt, 10pt, then the chip's own 8pt inset.
         return HStack(spacing: SH.Space.m) {
-            Button { picking = true } label: { Image(systemName: "plus").font(.system(size: SHComposerMetrics.sendGlyph + 2)) }
-                .buttonStyle(.shIcon(size: SHComposerMetrics.actionSize, round: true))
+            SHComposerAttachButton(help: "Attach images (drop or paste also works), up to \(NativeImage.maxPerSend)") { picking = true }
                 .disabled(draft.attachments.isFull)
-                .help("Attach images (drop or paste also works), up to \(NativeImage.maxPerSend)")
-                .accessibilityLabel("Attach file")
             Button { toggle(.place) } label: { SHPlaceChipLabel(project: chip.project, host: host) }
                 .buttonStyle(.shComposerChip(active: menu == .place || menu == .base || menu == .branch))
                 .background { ComposerMenuRegion(dismissal: dismissal) }
@@ -402,16 +399,11 @@ struct NewThreadPage: View {
                     SHDictationButton(listening: DictationController.shared.live(for: dictation) != nil) { DictationController.shared.toggle(dictation) }
                         .help(DictationController.shared.live(for: dictation) != nil ? "Stop and insert" : "Dictate (hold \(KeybindingsStore.shared.display(.dictate)))")
                 }
-                if draft.starting && startingShown {
-                    SHBusyLabel("Starting…")
-                        .frame(height: SHComposerMetrics.actionSize)
-                        .accessibilityLabel("Starting")
-                } else {
+                SHComposerActionSlot(busy: draft.starting && startingShown ? "Starting…" : nil, busyAccessibility: "Starting") {
                     SHComposerActionButton(.send, enabled: draft.blocker(vm) == nil) { draft.send(vm) }
                         .help(draft.blocker(vm) ?? "Send (\(KeybindingsStore.shared.sendDisplay))")
                 }
             }
-            .shAnimation(.content, value: draft.starting && startingShown)
             // The page goes as the thread shows, which is at once: only a slow start says so.
             .task(id: draft.starting) {
                 startingShown = false

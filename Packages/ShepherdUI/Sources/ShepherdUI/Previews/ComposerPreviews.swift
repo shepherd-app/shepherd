@@ -196,3 +196,16 @@ struct SHQuestionDockSample: View {
         .frame(width: 600)
     }
 }
+
+/// The shared attach button and action slot: at rest, full (disabled), and the wait's words in Send's place.
+#Preview("Attach and action slot") {
+    SHPreviewBoth {
+        HStack(spacing: SH.Space.l) {
+            SHComposerAttachButton(help: "Attach images") {}
+            SHComposerAttachButton(help: "Attach images") {}.disabled(true)
+            SHComposerActionSlot(busy: nil) { SHComposerActionButton(.send) {} }
+            SHComposerActionSlot(busy: "Starting…") { SHComposerActionButton(.send) {} }
+        }
+        .padding(SH.Space.l)
+    }
+}
