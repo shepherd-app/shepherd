@@ -109,6 +109,15 @@ struct MuseToolsTests {
         #expect(try link(URL(fileURLWithPath: first)) == "/fixture/.agents/memory")
     }
 
+    /// Foundation writes a link's target decomposed, which must still name the same folder.
+    @Test func anAccentedFolderKeepsItsTools() throws {
+        let fixture = MuseAdapterTests.Fixture(), cwd = "/fixture/caf\u{e9}"
+        for _ in 0..<2 {
+            #expect(try open(fixture, cwd: cwd).configuration.hostTools)
+        }
+        #expect(folder(fixture, cwd) == folder(fixture, "/fixture/cafe\u{301}"))
+    }
+
     @Test func aFolderAnEarlierStartLeftHalfMadeIsFinished() throws {
         let fixture = MuseAdapterTests.Fixture(), folder = folder(fixture)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent(".git/objects"), withIntermediateDirectories: true)

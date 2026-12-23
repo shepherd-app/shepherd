@@ -11,7 +11,8 @@ enum MuseTools {
     /// what's trusted, and each turn names the thread's (`workspaceRoots`). There is one for each folder threads work in,
     /// as Muse Code keys its private notes by the session's folder.
     static func workspaceName(_ cwd: String) -> String {
-        String(SHA256.hash(data: Data(cwd.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16))
+        // Composed, as a link's target reads back decomposed.
+        String(SHA256.hash(data: Data(cwd.precomposedStringWithCanonicalMapping.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16))
     }
 
     static func folder(_ name: String, in home: URL) -> URL {
