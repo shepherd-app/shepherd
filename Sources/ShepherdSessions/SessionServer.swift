@@ -1767,9 +1767,9 @@ public final class SessionServer: @unchecked Sendable {
 
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
-    /// `modelListing` is, until each has answered once; after that a picker gets the last answer while the harness is asked
-    /// again (`HarnessOffer.offer`). `retryFailed` asks the harnesses whose last ask failed again (`HarnessOffer.retryFailed`).
-    func offeredModels(retryFailed: Bool = false) -> ModelListing {
+    /// `modelListing` is. `refreshing` is a picker's read: once each has answered, it gets the last answer while the harness is
+    /// asked again (`HarnessOffer.offer`). `retryFailed` asks the harnesses whose last ask failed again (`HarnessOffer.retryFailed`).
+    func offeredModels(retryFailed: Bool = false, refreshing: Bool = false) -> ModelListing {
         var listing = modelCatalog()
         defer { harnessOffer.remember(names: listing.names) }
         let others = AgentEngine.byDefault(harnesses.values.sorted { $0.name < $1.name }, engine: { $0.id }).filter { harnessOffer.isOn($0.id) }
@@ -1782,7 +1782,7 @@ public final class SessionServer: @unchecked Sendable {
         let answers = OSAllocatedUnfairLock(initialState: [AgentEngine: (listing: ModelListing, failed: Bool)]())
         let offer = harnessOffer
         DispatchQueue.concurrentPerform(iterations: others.count) { index in
-            let answer = offer.offer(of: others[index], refreshing: true)
+            let answer = offer.offer(of: others[index], refreshing: refreshing)
             answers.withLock { $0[others[index].id] = answer }
         }
         let offers = answers.withLock { $0 }
@@ -1805,7 +1805,7 @@ public final class SessionServer: @unchecked Sendable {
             // Asking pi shells out (~0.5s cold); never block the server
             // queue. Reply from the queue once the catalog returns.
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let listing = self?.offeredModels(retryFailed: retryFailed == true) else { return }
+                guard let listing = self?.offeredModels(retryFailed: retryFailed == true, refreshing: true) else { return }
                 self?.queue.async {
                     send(.models(id: id, models: listing.models, defaultModel: listing.defaultModel,
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
@@ -2104,7 +2104,7 @@ public final class SessionServer: @unchecked Sendable {
     /// harness's led by its id (`kestrel:anthropic/…`), so a thread on any harness that is on here can be sent or moved here.
     /// Blocking, as `offeredModels` is.
     func fleetModels() -> [String] {
-        let listing = offeredModels()
+        let listing = offeredModels(refreshing: true)
         var seen = Set<String>()
         return (listing.models + (listing.newThreadModels ?? [])).filter { seen.insert($0).inserted }
     }

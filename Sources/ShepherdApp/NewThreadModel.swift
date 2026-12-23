@@ -529,6 +529,7 @@ final class NewThreadState {
                 if picked == nil, let space, let owner = vm.localHost, !edited.model {
                     spaceModel = try? await vm.remoteHosts.creationOptions(hostID: owner.id, spaceID: space, cwd: nil, fetchFirst: false).spaceModel
                 }
+                var readied = false
                 // Ready on the last list, unless setup is about to send: its harness may have signed in since.
                 if let known = self.listing, setupPrompt == nil {
                     let catalog = await ModelCatalog.derive(known, hostTakesAllLevels: picked?.supportsAllThinkingLevels ?? true)
@@ -536,6 +537,7 @@ final class NewThreadState {
                     self.catalog = catalog
                     applyDefaults(known, over: saved, spaceModel: spaceModel, picked: picked, setupHarness: setupHarness, vm)
                     loadingDefaults = false
+                    readied = true
                 }
                 let (listing, all) = await models
                 let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
@@ -548,7 +550,9 @@ final class NewThreadState {
                 }
                 self.listing = listing
                 self.catalog = catalog
-                applyDefaults(listing, over: saved, spaceModel: spaceModel, picked: picked, setupHarness: setupHarness, vm)
+                if !(readied && settled) {
+                    applyDefaults(listing, over: saved, spaceModel: spaceModel, picked: picked, setupHarness: setupHarness, vm)
+                }
                 loadingDefaults = false
                 if let setupPrompt, vm.destination == .newThread, prompt == setupPrompt, !edited.model {
                     if let setupHarness, model.isEmpty {
@@ -568,9 +572,9 @@ final class NewThreadState {
                 if !edited.thinking { thinking = options.thinking }
                 if !edited.speed { serviceTier = options.serviceTier ?? .standard }
                 let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
-                @MainActor func adopt(_ listing: ModelListing) async {
+                @MainActor func adopt(_ listing: ModelListing, choosing: Bool = true) async {
                     self.listing = listing
-                    if !edited.model, options.spaceModel.map(listing.models.contains) != true {
+                    if choosing, !edited.model, options.spaceModel.map(listing.models.contains) != true {
                         model = options.model ?? ""
                         if let last = LastNewThreadModel.opening(listing, host: host, current: model) { model = last }
                     }
@@ -579,9 +583,10 @@ final class NewThreadState {
                     self.catalog = catalog
                     loadingDefaults = false
                 }
-                if let known = self.listing { await adopt(known) }
+                let known = self.listing
+                if let known { await adopt(known) }
                 if let listing = try? await vm.remoteHosts.listModels(hostID: host).forNewThreads, defaultsRequest == request, !starting {
-                    await adopt(listing)
+                    await adopt(listing, choosing: known == nil || !settled)
                 }
                 guard defaultsRequest == request else { return }
                 loadingDefaults = false
@@ -590,6 +595,20 @@ final class NewThreadState {
                 loadingDefaults = false
                 self.error = "\(error)"
             }
+        }
+    }
+
+    /// Someone is writing with a model on the chip: a list that arrives now doesn't change it. One it no longer has says so (`blocker`).
+    private var settled: Bool { !model.isEmpty && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// The host's models may have changed while the page is up. The draft stays as it is, and sendable, while its model is still
+    /// offered; This Mac's harnesses switched, or its model gone from an empty draft, starts the defaults over.
+    func modelsChanged(_ vm: ShepherdViewModel) {
+        let local = place?.host == nil
+        guard !local || pickedMac(vm) != nil || harnessesOn == vm.harnessesOn, listing != nil else { return prepare(for: vm) }
+        Task {
+            await refreshModels(vm)
+            if local, !settled, !loadingDefaults, listing?.models.contains(model) != true { prepare(for: vm) }
         }
     }
 

@@ -351,11 +351,26 @@ final class ComposerStates {
     /// A picker's Try again: the catalog, with the harnesses the host couldn't read asked again; nil as `listing` is.
     func retryListing(for host: MobileHost) async -> ModelListing? { await ask(host, retryFailed: true) }
 
-    private func ask(_ host: MobileHost, retryFailed: Bool) async -> ModelListing? {
-        let session = host.modelCatalogID
-        guard let client = host.connectedClient, let listing = try? await client.listModels(retryFailed: retryFailed) else { return nil }
-        guard host.modelCatalogID == session, host.connectedClient === client else { return nil }
-        setModels(listing, host: host.id, session: session)
+    private func ask(_ host: MobileHost, retryFailed: Bool) async -> ModelListing? { try? await read(host, retryFailed: retryFailed) }
+
+    private var asking: [UUID: (session: UUID?, answer: Task<ModelListing, any Error>)] = [:]
+
+    /// Asks the host, once for everyone waiting on the same connection's catalog; throws where it can't answer, or the catalog
+    /// changed meanwhile.
+    func read(_ host: MobileHost, retryFailed: Bool = false) async throws -> ModelListing {
+        let session = host.modelCatalogID, id = host.id
+        guard let client = host.connectedClient else { throw RemoteHostClientError.disconnected }
+        let answer: Task<ModelListing, any Error>
+        if !retryFailed, let asked = asking[id], asked.session == session {
+            answer = asked.answer
+        } else {
+            answer = Task { try await client.listModels(retryFailed: retryFailed) }
+            asking[id] = (session, answer)
+        }
+        defer { if asking[id]?.answer == answer { asking[id] = nil } }
+        let listing = try await answer.value
+        guard host.modelCatalogID == session, host.connectedClient === client else { throw CancellationError() }
+        setModels(listing, host: id, session: session)
         return listing
     }
 }

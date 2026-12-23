@@ -28,6 +28,21 @@ struct ModelListingCacheTests {
         #expect(relaunched[host] == nil && KnownModels(cache: cache)[host] == nil)
     }
 
+    @Test func aHarnessThatCouldNotBeReadKeepsTheModelsItListedBefore() {
+        let known = KnownModels(), host = UUID()
+        known.learn(Self.listing, of: host)
+        var failed = Self.listing
+        failed.newThreadModels = ["acme/large"]
+        failed.failedHarnesses = ["kestrel"]
+        known.learn(failed, of: host)
+        #expect(known[host] == Self.listing)
+
+        var signedOut = failed
+        signedOut.failedHarnesses = nil
+        known.learn(signedOut, of: host)
+        #expect(known[host] == signedOut, "signed out is an answer")
+    }
+
     @Test func anUnreadableFileIsNothing() throws {
         let root = try makeScratchDirectory("mlc")
         defer { try? FileManager.default.removeItem(at: root) }

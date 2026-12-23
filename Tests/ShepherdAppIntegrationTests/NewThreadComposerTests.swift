@@ -93,11 +93,29 @@ struct NewThreadComposerTests {
         #expect(draft.harnessPicker?.harnesses.map(\.id) == [.pi, .kestrel], "the picker's first frame has its models")
         #expect(draft.listing?.models.contains("kestrel:acme/large") == true)
         try await eventuallyOnMain("the thread can start without the slow harness") { !draft.loadingDefaults }
-        #expect(!draft.model.isEmpty)
+        let chosen = draft.model
+        #expect(!chosen.isEmpty)
+        draft.prompt = "Plan a checkout"
 
         kestrel.letGo(listing: ["acme/next"])
         try await eventuallyOnMain("the new models, with nothing pressed") { draft.listing?.models.contains("kestrel:acme/next") == true }
         #expect(draft.listing?.models.contains("kestrel:acme/large") == false)
+        #expect(draft.model == chosen && draft.prompt == "Plan a checkout", "a draft being written keeps the model it shows")
+
+        // Later, with the page still up: a change the host tells of reaches it, and the draft can be sent throughout.
+        try await eventuallyOnMain("the page's own read to finish") { !draft.loadingDefaults }
+        let revision = vm.harnessAccountsRevision
+        kestrel.hold()
+        app.server.invalidateHarnessModels(.kestrel)
+        app.server.settingsChanged(.harnessAccounts)
+        try await eventuallyOnMain("the host's word") { vm.harnessAccountsRevision != revision }
+        draft.modelsChanged(vm)  // as NewThreadPage does
+        kestrel.letGo(listing: ["acme/later"])
+        try await eventuallyOnMain("the host's change") {
+            #expect(!draft.loadingDefaults)
+            return draft.listing?.models.contains("kestrel:acme/later") == true
+        }
+        #expect(draft.model == chosen)
     }
 
     @Test func setupSendsOnlyAfterTheChosenHarnessIsReady() async throws {

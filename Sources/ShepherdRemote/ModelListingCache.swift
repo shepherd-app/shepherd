@@ -58,6 +58,8 @@ public struct ModelListingCache: Sendable {
 @MainActor @Observable
 public final class KnownModels {
     private var listings: [UUID: ModelListing] = [:]
+    /// What the files held, apart from `listings` so a view that reads one isn't told it changed.
+    @ObservationIgnored private var kept: [UUID: ModelListing] = [:]
     @ObservationIgnored private var read: Set<UUID> = []
     @ObservationIgnored private let cache: ModelListingCache
 
@@ -66,26 +68,27 @@ public final class KnownModels {
     /// Reads the file the first time a Mac is asked about (`recall`), so nothing waits on it at launch.
     public subscript(host: UUID) -> ModelListing? {
         if !read.contains(host) { recall(host) }
-        return listings[host]
+        return listings[host] ?? kept[host]
     }
 
     public func learn(_ listing: ModelListing, of host: UUID) {
-        read.insert(host)
-        guard listings[host] != listing else { return }
+        let last = self[host]
+        guard last != listing else { return }
+        // A harness that couldn't be read just now doesn't cost the models it listed before.
+        if let last, listing.failedEngines.contains(where: { !last.models(of: $0).models.isEmpty }) { return }
         listings[host] = listing
         cache.save(listing, for: host)
     }
 
     public func forget(_ host: UUID) {
         read.insert(host)
+        kept[host] = nil
         if listings[host] != nil { listings[host] = nil }
         cache.forget(host)
     }
 
     private func recall(_ host: UUID) {
         read.insert(host)
-        guard let kept = cache.load(host) else { return }
-        listings[host] = kept
-        ModelNames.shared.learn(kept)
+        kept[host] = cache.load(host)
     }
 }

@@ -308,7 +308,7 @@ struct ProfileModelRow: View {
             }), resetTitle: resetTitle, listing: models, forHelpers: true)
         }
         .task(id: host?.modelCatalogID) {
-            models = ModelListing(models: [], defaultModel: nil)
+            models = host.flatMap { ComposerStates.shared.known[$0.id] } ?? ModelListing(models: [], defaultModel: nil)
             guard let host, let listing = await ComposerStates.shared.listing(for: host), !Task.isCancelled else { return }
             models = listing
         }

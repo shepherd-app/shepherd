@@ -401,7 +401,12 @@ final class NewThreadModel {
                 defaults.apply(requestID: requestID, model: options.spaceModel ?? options.model, thinking: options.thinking,
                                serviceTier: options.serviceTier)
                 hostDefaultModel = options.model
-                if self.spaceID == spaceID { spaceModel = options.spaceModel } else { loadSpaceModel() }
+                if self.spaceID == spaceID {
+                    spaceModel = options.spaceModel
+                    if models != nil { applyStartingModel(hostID: hostID) }
+                } else {
+                    loadSpaceModel()
+                }
                 await loadCatalog(client, hostID: hostID, requestID: requestID)
             } catch {
                 guard defaults.requestID == requestID else { return }
@@ -448,15 +453,14 @@ final class NewThreadModel {
 
     /// A catalog failure leaves the editable defaults usable. A late answer must not undo a newer sign-in.
     private func loadCatalog(_ client: RemoteHostClient, hostID: UUID, requestID: UUID, retryFailed: Bool = false) async {
-        let catalog = hosts.host(hostID)?.modelCatalogID
-        guard let read = try? await client.listModels(retryFailed: retryFailed), let host = hosts.host(hostID),
-              host.connectedClient === client, host.modelCatalogID == catalog else { return }
-        ComposerStates.shared.setModels(read, host: hostID, session: catalog)
-        guard defaults.requestID == requestID, self.hostID == hostID else { return }
-        let listing = read.forNewThreads
+        guard let host = hosts.host(hostID), host.connectedClient === client,
+              let listing = try? await ComposerStates.shared.read(host, retryFailed: retryFailed).forNewThreads,
+              defaults.requestID == requestID, self.hostID == hostID else { return }
+        // Someone is writing with a model on the chip: a list that arrives now doesn't change it.
+        let settled = models != nil && !defaults.model.isEmpty && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         modelOptions = listing.models
         models = listing
-        applyStartingModel(hostID: hostID)
+        if !settled { applyStartingModel(hostID: hostID) }
     }
 
     /// Resolves the worktree's base for the current target when it is not resolved for it yet.

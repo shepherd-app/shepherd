@@ -177,7 +177,7 @@ struct AutomationEditorScreen: View {
         .onChange(of: form, initial: true) { recheck(zone, hostName: target?.name ?? "The host") }
         .onChange(of: zone) { recheck(zone, hostName: target?.name ?? "The host") }
         .task(id: target?.modelCatalogID) {
-            models = ModelListing(models: [], defaultModel: nil)
+            models = target.flatMap { ComposerStates.shared.known[$0.id] } ?? ModelListing(models: [], defaultModel: nil)
             guard triggers || loops, let target, let listing = await ComposerStates.shared.listing(for: target),
                   !Task.isCancelled else { return }
             models = listing

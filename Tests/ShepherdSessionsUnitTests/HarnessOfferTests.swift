@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdSessions
@@ -116,6 +117,16 @@ struct HarnessOfferTests {
             #expect(ids() == ["acme/large"], "the old list, at once")
         }
         #expect(ids() == ["acme/small"] && harness.asks == 2)
+
+        // Whoever asks and finds a change says so: a thread's start waits for a current list, and the pickers hold the old one.
+        harness.listed = ModelListing(models: ["acme/huge"], defaultModel: "acme/huge")
+        now += 61
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        offer.modelsChanged = { told.withLock { $0 += 1 } }
+        let current = offer.models(of: harness, clock: { [now] in now }).models
+        #expect(current == ["acme/huge"])
+        let notices = told.withLock { $0 }
+        #expect(notices == 1)
 
         offer.invalidate(.kestrel)
         harness.listed = nil

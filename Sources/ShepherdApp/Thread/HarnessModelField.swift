@@ -64,6 +64,10 @@ struct HarnessModelField: View {
             })
             .frame(width: SHHarnessPickerMetrics.width)
             .task(id: owner) { await loadModels() }
+            // The first answer can be the host's last one, with the harnesses' new one behind it.
+            .onChange(of: context?.known(owner)) { _, known in
+                if let known { picker.update(catalog(known), current: catalogID) }
+            }
         }
     }
 

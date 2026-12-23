@@ -108,7 +108,11 @@ struct ThreadModelPicker: View {
         let catalog = host.modelCatalogID
         if let lead = conversation?.lead {
             var known = lead.catalog
-            if known == nil { known = await lead.load() }
+            if known == nil {
+                let last = ComposerStates.shared.known[host.id]
+                if let last { adopt(last) }
+                known = await lead.load() ?? last
+            }
             guard host.modelCatalogID == catalog, !Task.isCancelled else { return }
             guard let known else { failure = "\(host.name) lists no models."; return }
             adopt(known)
@@ -121,14 +125,13 @@ struct ThreadModelPicker: View {
         // What the host last listed shows while it is asked again.
         let known = ComposerStates.shared.known[host.id]
         if let known { adopt(known) }
-        guard let client = host.connectedClient else {
+        guard host.connectedClient != nil else {
             if known == nil { failure = "\(host.name) is offline." }
             return
         }
         do {
-            let listing = try await client.listModels()
+            let listing = try await ComposerStates.shared.read(host)
             guard host.modelCatalogID == catalog, !Task.isCancelled else { return }
-            ComposerStates.shared.setModels(listing, host: host.id, session: catalog)
             adopt(listing)
         } catch {
             guard host.modelCatalogID == catalog, !Task.isCancelled, known == nil else { return }
