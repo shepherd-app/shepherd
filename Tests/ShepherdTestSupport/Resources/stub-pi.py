@@ -58,6 +58,7 @@
   "widgets-clear" clears the status and widget from "widgets"
   "select" emits a select extension_ui_request (no timeout) and waits
   "ask-same" two selects in the same words at once ("same-1", "same-2"); answering the second ends the run
+  "ask-hook" a select that asks to add a hook, as shepherd-hooks.ts asks it
   "ask-choice" a select of three options, the first "(Recommended)" with a line under each
   "ask-input" / "ask-editor" an input (with a placeholder) or an editor (with a prefill)
   "ask-short" / "ask-long" an ask_user tool call (with a `short` reason, or without one) whose
@@ -2285,6 +2286,12 @@ for raw in sys.stdin.buffer:
             emit({"type": "agent_start"})
             for id in ("same-1", "same-2"):
                 emit({"type": "extension_ui_request", "id": id, "method": "select", "title": "Run it?", "options": ["Yes", "No"]})
+        elif message == "ask-hook":
+            pending_ui = "hook-1"
+            card = {"name": "Format", "event": "PostToolUse", "command": "npx prettier --write", "scopes": {"mac": "/h/hooks.json"}}
+            emit({"type": "agent_start"})
+            emit({"type": "extension_ui_request", "id": "hook-1", "method": "select",
+                  "title": "shepherd.hook.proposal\n" + json.dumps(card), "options": ["Add to this Mac", "Not now"]})
         elif message == "ask-choice":
             pending_ui = "uuid-7"
             emit({"type": "agent_start"})

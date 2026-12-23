@@ -1032,6 +1032,29 @@ struct PushNotificationsTests {
     }
 
     /// Two questions in the same words wait: answering the first asks the second, which is pushed under its own id.
+    /// A hook is agreed to in its thread, where the whole command shows: its push names it and offers no answer.
+    @Test func aHooksPushNamesItAndOffersNoAnswer() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let pushed = Locked<[[String: Any]]>([])
+        try host.server.queue.sync {
+            try host.server.pushNotifications.register(registration())
+            host.server.pushNotifications.transport = { request, finished in
+                let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]) ?? [:]
+                if body["kind"] as? String == "needsAnswer" { pushed.withValue { $0.append(body) } }
+                finished(202)
+                return {}
+            }
+        }
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.send("ask-hook", from: try await pi.ready())
+        try await eventually("the hook's question is pushed") { pushed.current.count == 1 }
+        let body = try #require(pushed.current.first)
+        let words = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
+        #expect(words.contains("Add the hook “Format”?"))
+        #expect(!words.contains("shepherd.hook.proposal") && !words.contains("Add to this Mac"))
+    }
+
     @Test func aNewQuestionInTheSameWordsIsPushedWithItsOwnID() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }
