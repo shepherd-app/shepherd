@@ -117,6 +117,7 @@ public enum AgentLaunch {
             computerUse: try computerUse(for: agent, enabled: settings.computerUse, isAutomation: isAutomation),
             contextExtensionPath: settings.trimToolOutput ? try ContextExtension.installedPath() : nil,
             projectContext: try project.map { (try ProjectContextExtension.installedPath(), try ProjectContextExtension.context($0), agent.coordinatorFor != nil) },
+            orchestratorExtensionPath: agent.orchestrator != nil && agent.sideChatOf == nil ? try OrchestratorExtension.installedPath() : nil,
             deferTools: settings.deferTools,
             threadsStartThreads: settings.threadsStartThreads,
             userHome: pi.userHome,

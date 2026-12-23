@@ -100,6 +100,15 @@ struct ThreadComposer: View {
                 StartProblemBanner(banner: banner, perform: restartAgent).equatable()
                     .shTransition(.list, edge: .bottom)
             }
+            if hosts.agent(ref)?.orchestrator?.stopped == true, let client = host?.connectedClient {
+                SHBanner(.idle, title: "Work stopped", message: "Resume to pick it back up, or send a new request.", systemImage: "stop.circle", stacked: true) {
+                    Button("Resume work") {
+                        AgentActions.run("Couldn’t resume the work", navigator: navigator) { try await client.orchestrators(.resume(ref.agent)) }
+                    }
+                    .buttonStyle(.sh(.secondary))
+                }
+                .shTransition(.list, edge: .bottom)
+            }
             if let notice = store.notice, !showsNoticeBesideReply(store) {
                 banner(notice)
             }

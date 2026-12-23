@@ -7,27 +7,17 @@ extension HostChildren {
     static let startFields = ["task", "delivery", "agent", "name", "context", "cwd", "model", "thinking"]
     static let thinkingSuffix = #/:(off|minimal|low|medium|high|xhigh|max)$/#
 
-    // MARK: - Limits
+    // MARK: - What is kept
 
-    func capacity() throws {
-        try lock.withLock {
-            let live = runs.values.filter(\.live).count
-            if live >= configuration.defaults.concurrency {
-                let count = configuration.defaults.concurrency == 4 ? "Four" : String(configuration.defaults.concurrency)
-                throw Failure("\(count) helpers are already running. Wait for one to finish or cancel one (shepherd_child_cancel), then try again.", code: "capacity")
+    /// Past `keptRuns`, the oldest finished helper whose result the parent has taken makes room. Never a live, asking or unread one,
+    /// however many there are: this bounds what a thread keeps, not how many helpers it runs.
+    func makeRoom() {
+        lock.withLock {
+            while runs.count >= Self.keptRuns {
+                let finished = runs.values.filter { ["complete", "failed", "stopped"].contains($0.state) && $0.process == nil && $0.starting?.isOpen != false && $0.stopping?.isOpen != false && !$0.needsReply && pending[$0.id] == nil }
+                guard let victim = finished.min(by: { ($0.endedAt ?? $0.startedAt) < ($1.endedAt ?? $1.startedAt) }) else { return }
+                dropRun(victim)
             }
-        }
-    }
-
-    /// At the limit, the oldest finished helper whose result the parent has taken makes room.
-    func retained(make: Bool = false) throws {
-        try lock.withLock {
-            guard runs.count >= Self.maxRuns else { return }
-            let finished = runs.values.filter { ["complete", "failed", "stopped"].contains($0.state) && $0.process == nil && $0.starting?.isOpen != false && $0.stopping?.isOpen != false && !$0.needsReply && pending[$0.id] == nil }
-            guard let victim = finished.min(by: { ($0.endedAt ?? $0.startedAt) < ($1.endedAt ?? $1.startedAt) }) else {
-                throw Failure("This thread already keeps \(Self.maxRuns) helpers and every one is still running or waiting on you. Cancel a running helper (shepherd_child_cancel) or wait for one to finish, then try again.")
-            }
-            if make { dropRun(victim) }
         }
     }
 
@@ -177,8 +167,6 @@ extension HostChildren {
         let projectScope = try workflowID.map { id in lock.withLock { workflows[id]?.projectScope } } ?? authorizeScope()
         try checkScope(projectScope)
         try cancellation?.check()
-        try capacity()
-        try retained()
         let asked = URL(fileURLWithPath: params["cwd"] as? String ?? ".", relativeTo: URL(fileURLWithPath: configuration.cwd, isDirectory: true)).standardizedFileURL.path
         guard let resolved = realpath(asked, nil) else {
             throw Failure("cwd \(asked) doesn't exist. Pass cwd as an existing directory, or omit it to use this thread's.")
@@ -260,8 +248,7 @@ extension HostChildren {
             try cancellation?.check()
             guard active else { throw Failure("No active parent session") }
             try checkScope(projectScope)
-            try capacity()
-            try retained(make: true)
+            makeRoom()
             let starting = try reserve(run)
             runs[id] = run
             order.append(id)
@@ -538,7 +525,6 @@ extension HostChildren {
                 throw Failure("Child already active")
             }
             try checkScope(projectScope)
-            try capacity()
             let starting = try reserve(run)
             run.workflowID = nil
             run.projectScope = projectScope

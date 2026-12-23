@@ -97,15 +97,12 @@ struct FleetSettings: View {
 struct FleetDispatchControls {
     var autoDispatch: Binding<Bool>
     var threadsCanSend: Binding<Bool>
-    var threadCap: Binding<Int>
     var batteryCountsHalf: Binding<Bool>
 }
 
 /// Settings ▸ Fleet ▸ Dispatch (FleetSettings): how work moves between Macs on its own.
 private struct FleetDispatchGroup: View {
     let controls: FleetDispatchControls
-
-    static func capTitle(_ cap: Int) -> String { "\(cap) at a time" }
 
     var body: some View {
         SettingsGroup(title: "Where threads run") {
@@ -114,16 +111,6 @@ private struct FleetDispatchGroup: View {
             }
             SettingsRow(title: "Threads can send work to other Macs") {
                 SettingsSwitch(label: "Threads can send work to other Macs", isOn: controls.threadsCanSend)
-            }
-            SettingsRow(title: "At most per thread") {
-                SHPopupMenu(Self.capTitle(controls.threadCap.wrappedValue), minWidth: 0) {
-                    Picker("At most per thread", selection: controls.threadCap) {
-                        ForEach(Array(HostSettings.fleetThreadCapRange), id: \.self) { Text(Self.capTitle($0)).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                }
-                .accessibilityLabel("At most per thread")
             }
             SettingsRow(title: "On battery") {
                 SHPopupMenu(controls.batteryCountsHalf.wrappedValue ? "Counts half" : "Counts full", minWidth: 0) {

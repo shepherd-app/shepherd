@@ -44,7 +44,6 @@ struct SettingsSearchTests {
         ("registerCommand", .piSlashCommands, ["Extensions"]),
         ("session naming", .models, ["Short text"]),
         (".mcp.json", .tools, ["Also use a repo’s .mcp.json"]),
-        ("concurrency", .pi, ["Run at most"]),
         ("tool_search", .pi, ["Load rarely used tools on demand"]),
         ("claude code", .hooks, [".claude/settings.json"]),
         ("sign in", .claude, ["Subscriptions"]),
@@ -61,7 +60,7 @@ struct SettingsSearchTests {
     /// the switch, Projects on an older host, neither before the host has answered.
     @Test func experimentsSearchFollowsTheHostsRowInProjectsPlace() {
         let experiments = SettingsSection.experiments
-        #expect(experiments.matches(for: "engineers", experiment: .orchestrators) == ["Orchestrators"])
+        #expect(experiments.matches(for: "subthreads", experiment: .orchestrators) == ["Orchestrators"])
         #expect(experiments.matches(for: "Orchestrators", experiment: .orchestrators) == ["Orchestrators"])
         #expect(experiments.matches(for: "engineers", experiment: .projects).isEmpty)
         #expect(experiments.matches(for: "projects", experiment: .orchestrators).isEmpty)
@@ -70,7 +69,7 @@ struct SettingsSearchTests {
         #expect(!experiments.matches(for: "Experiments", experiment: .orchestrators).contains("Projects"))
         #expect(experiments.matches(for: "Experiments", experiment: .orchestrators).contains("Orchestrators"))
         #expect(!experiments.matches(for: "Experiments", experiment: .none).contains("Projects"))
-        #expect(SettingsSection.hits(for: "engineers", experiment: .orchestrators).map(\.item) == ["Orchestrators"])
+        #expect(SettingsSection.hits(for: "dispatch", experiment: .orchestrators).map(\.item) == ["Orchestrators"])
     }
 
     /// Every row is found by its own title, in any case, so a new row can't be added unsearchable.
@@ -106,7 +105,7 @@ struct SettingsSearchTests {
     @Test func harnessOwnedRowsAreFoundOnPi() {
         for item in ["Subscription usage", "Extensions", "Commands in the / menu", "Compact at", "Trim old tool output",
                      "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand", "Native subagents",
-                     "Show subagent runs", "Run at most"] {
+                     "Show subagent runs"] {
             #expect(SettingsSection.pi.items.contains(item), "\(item)")
             #expect(!SettingsSection.tools.items.contains(item) && !SettingsSection.agents.items.contains(item), "\(item)")
         }
@@ -154,12 +153,12 @@ struct SettingsSearchTests {
     @Test func searchFollowsTheSwitchesOnThisMac() {
         let off = SettingsCatalog.Shown(designTool: false, computerUse: false, nativeSubagents: false)
         let on = SettingsCatalog.Shown(designTool: true, computerUse: true, nativeSubagents: true)
-        for (query, section) in [("design_get", SettingsSection.tools), ("computer use", .tools), ("concurrency", .pi)] {
+        for (query, section) in [("design_get", SettingsSection.tools), ("computer use", .tools)] {
             #expect(section.matches(for: query, shown: off).isEmpty, "\(query)")
         }
         #expect(SettingsSection.tools.matches(for: "computer use", shown: on) == ["Computer use"])
         #expect(SettingsSection.tools.matches(for: "design_get", shown: on) == ["Design references"])
-        #expect(SettingsSection.pi.matches(for: "concurrency", shown: on) == ["Run at most"])
+        #expect(SettingsSection.pi.matches(for: "concurrency", shown: on).isEmpty, "how many helpers run has no limit to set")
     }
 
     @Test func experimentsFindsEveryRowItsPageDraws() {

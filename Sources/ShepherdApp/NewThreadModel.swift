@@ -163,6 +163,9 @@ final class NewThreadState {
     /// picked in the last one: a branch of one repository means nothing in another.
     private(set) var place: NewThreadPlace? { didSet { if place != oldValue { worktreeBase = nil; worktreeBranch = nil } } }
     var worktree = false
+    /// The thread will be an Orchestrator (`ShepherdViewModel.newOrchestrator`): it stays in the space itself and hands work to threads
+    /// with worktrees of their own. Every other way to the page turns it off.
+    var orchestrator = false
     /// Where the thread runs while it starts in one of This Mac's spaces: Auto or a Mac (FleetNewThread). Nil follows Settings ▸ Fleet ▸
     /// Auto dispatch. It sticks for the page, as the model does.
     var wherePick: FleetPlacePick?
@@ -676,6 +679,7 @@ final class NewThreadState {
         let submittedImages = attachments.ids
         let submittedReferences = references
         let submittedWorktree = worktree
+        let asOrchestrator = orchestrator
         let submittedBase = worktreeBase
         let submittedBranch = worktreeBranch
         // pi runs only a leading command: a skill chip mid-prompt moves to the front, as a thread's composer sends it.
@@ -685,7 +689,7 @@ final class NewThreadState {
         let level = thinkingLevel(vm)
         let tier = place.host == nil || vm.remoteHosts.allConnections.first(where: { $0.id == place.host })?.supportsCreateAgentServiceTier == true
             ? serviceTier : nil
-        let useWorktree = worktree && offersWorktree(vm)
+        let useWorktree = worktree && offersWorktree(vm) && !asOrchestrator
         let images = attachments.images
         // Where the thread goes when Fleet is on: another Mac, with the words and nothing else. The local host confirms the Mac at send.
         let picker = place.host == nil ? fleetPicker(vm) : .empty
@@ -786,6 +790,7 @@ final class NewThreadState {
                         config.initialImages = images
                     }
                     config.serviceTier = tier
+                    config.orchestrator = asOrchestrator
                     if useWorktree {
                         // The host makes the checkout (a fetch, then git worktree add) once the thread shows.
                         switch submittedBranch {

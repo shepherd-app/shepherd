@@ -19,8 +19,6 @@ struct ProjectComposerSend {
     var sendDisabled = false
     /// The Orchestrator's inbox is independent of the read-only native transcript. No native steer or queue.
     var inboxOnly = false
-    /// A lead can stop its team without a native thread to abort.
-    var stopTeam: (() -> Void)?
     var send: (String, [NativeImage]) async -> Bool
     /// Why the last send was refused, for the composer's own failed line. nil when it has nothing to say.
     var refusal: () -> String? = { nil }

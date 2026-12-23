@@ -29,6 +29,8 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var subdirectory: String?
     /// A thread another thread on this Mac started (`agent_spawn`).
     public var startedBy: StartedBy?
+    /// The thread is an Orchestrator from its first start (`Agent.orchestrator`).
+    public var orchestrator = false
     /// A Goal loop's step another Mac of the fleet placed here (`FleetDispatchRecord.loopStep`): the thread is that loop's
     /// automation agent, with its step's tool (`SHEPHERD_LOOP_STEP`) and nothing that starts other loops. Never from a client.
     public var automationOrigin: AutomationOrigin?

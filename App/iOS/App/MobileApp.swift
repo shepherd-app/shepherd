@@ -11,7 +11,6 @@ import ShepherdUI
 final class MobileApp {
     let hosts: MobileHosts
     let projects: MobileProjects
-    let orchestrators: MobileOrchestrators
     /// The navigator of a root made without its own (the fixture harness's single window).
     let navigator: MobileNavigator
     let threads: ThreadStores
@@ -35,7 +34,6 @@ final class MobileApp {
         self.push = push ?? PushManager()
         let projects = MobileProjects(hosts: hosts)
         self.projects = projects
-        orchestrators = MobileOrchestrators(hosts: hosts, projects: projects)
         navigator = MobileNavigator()
         threads = ThreadStores()
         threads.hostName = { [weak hosts] ref in hosts?.host(ref.host)?.record.name }
@@ -111,7 +109,6 @@ final class MobileApp {
         windows.forget(host: host)
         threads.forget(host: host)
         projects.forget(host)
-        orchestrators.forget(host)
         SettingsStore.forget(host: host, in: hosts)
         AutomationsStore.forget(host: host, in: hosts)
         MobileTerminals.shared.forget(host: host)
@@ -137,7 +134,6 @@ extension View {
             .environment(navigator)
             .environment(app.threads)
             .environment(app.projects)
-            .environment(app.orchestrators)
             .environment(app.appearance)
             .environment(app.windows)
             .environment(app.push)

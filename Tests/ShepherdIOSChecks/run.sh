@@ -82,13 +82,6 @@ check project-history-check \
 check project-model-check \
     App/iOS/Projects/ProjectConversationModel.swift Tests/ShepherdIOSChecks/ProjectConversationModelCheck.swift
 
-check orchestrator-presentation-check \
-    App/iOS/Orchestrators/OrchestratorPresentation.swift Tests/ShepherdIOSChecks/OrchestratorPresentationCheck.swift
-
-check orchestrator-composer-check \
-    App/iOS/Orchestrators/OrchestratorPresentation.swift App/iOS/Orchestrators/OrchestratorComposerPolicy.swift \
-    Tests/ShepherdIOSChecks/OrchestratorComposerCheck.swift
-
 check forge-rows-check \
     App/iOS/Forge/ForgeRows.swift Tests/ShepherdIOSChecks/ForgeRowsCheck.swift
 

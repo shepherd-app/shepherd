@@ -29,11 +29,11 @@ enum ProjectFixtures {
             let route = task.map { ProjectsRoute.task(ref, $0) } ?? .project(ref)
             return FixtureScreen(name: task == nil ? "project-picker" : "project-worker-picker", hosts: [owner], tab: .projects, prepare: { app in
                 SidebarAutomationsCheck.enableAccessibility()
-                await FixtureCheck.wait("the owner offers Projects", seconds: 8) { app.orchestrators.entry == .projects }
+                await FixtureCheck.wait("the owner offers Projects", seconds: 8) { app.projects.isShown }
                 app.navigator.open(.projects(route))
                 await prepare(app)
                 await FixtureCheck.wait("the Project thread snapshot", seconds: 10) { app.projects.thread(ref, task: task).store.ready }
-                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the Project picker") {
+                await FixturePress.press(anyOf: ["Model, "], prefix: true, "Open the Project picker") {
                     MobileHarnessPicker.active?.loading == false
                 }
                 let picker = MobileHarnessPicker.active
@@ -45,8 +45,8 @@ enum ProjectFixtures {
         return [
             picker(nil), picker(waitingID),
             FixtureScreen(name: "projects", hosts: [host], routes: [.projects(.list)], prepare: prepare, verify: { app in
-                check(!app.orchestrators.replacesProjects && app.projects.rows.contains { $0.ref == ref },
-                      "projects: a Projects host shows the saved project, not Orchestrators")
+                check(app.projects.rows.contains { $0.ref == ref },
+                      "projects: a Projects host shows the saved project")
             }),
             FixtureScreen(name: "project", hosts: [host], routes: [.projects(.project(ref))], prepare: prepare),
             FixtureScreen(name: "project-tasks", hosts: [host], routes: [.projects(.tasks(ref))], prepare: prepare),
@@ -114,7 +114,7 @@ enum ProjectFixtures {
             FixtureScreen(name: "project-new", hosts: [host], presented: .projects(.create(host: FixtureData.studio)), prepare: prepare),
             FixtureScreen(name: "project-assign", hosts: [host], presented: .projects(.assign(ref)), prepare: prepare),
             FixtureScreen(name: "projects-unsupported", hosts: [unsupported], routes: [.projects(.list)], verify: { app in
-                check(app.orchestrators.entry == .none, "projects: an unsupported host offers neither tab")
+                check(!app.projects.isShown, "projects: an unsupported host offers neither tab")
             }),
             FixtureScreen(name: "project-regressions", hosts: [host], routes: [.projects(.project(ref))], prepare: { app in
                 await regressions(app, backend: backend)

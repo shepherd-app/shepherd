@@ -175,7 +175,8 @@ public enum SessionHost {
         StartTimeline.mark("host.configured")
         // Agents, terminals and apps from before an update, ahead of anything that could launch one again.
         await server.adoptHandoff()
-        if let threads { server.serveThreads(threads(server)) }
+        let hosting = threads?(server)
+        if let hosting { server.serveThreads(hosting) }
         // The app's way in (`host.sock`), once its threads are served.
         do {
             try await server.listenLocal(path: socket)
@@ -202,6 +203,8 @@ public enum SessionHost {
         StartTimeline.mark("host.recovered")
         if HostHandoff.received != nil { Task { await server.refreshAdoptedEngines(respawn) } }
         if let pullRequests { server.servePullRequestLinks(pullRequests(server)).startPolling() }
+        // After the respawn, so work a restart cut short is judged by the threads as they are now.
+        if let hosting, recovering { server.serveOrchestrators(hosting, tookOver: HostHandoff.received != nil) }
         if automations != nil { await server.autoStartAutomations() }
         return observer
     }

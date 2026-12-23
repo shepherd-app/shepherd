@@ -125,7 +125,7 @@ iOS widgets, Files provider and notification extensions and their shared code.
 | MCP | `ShepherdSessions/MCP/`, `ProjectMCP*.swift`; `ShepherdApp/MCP/`; `Extensions/shepherd-pi/mcp.mjs` |
 | Goals (`/goal`) | `Extensions/shepherd-goal.ts`; `ShepherdProtocol/NativeGoal.swift`; `ShepherdApp/Thread/GoalCard.swift` |
 | Loops and automations | `ShepherdSessions/SessionServer+Loop*.swift`, `+Automations.swift`, `Loop*.swift`, `Automation*.swift`; `ShepherdApp/Pages/` |
-| Orchestrators | `ShepherdSessions/SessionServer+Orchestrators.swift`, `Orchestrator*.swift`; `ShepherdApp/Orchestrator*.swift`; `Extensions/shepherd-orchestrator.ts`; [plan](docs/plans/orchestrators.md), [decisions](docs/adr/), [glossary](GLOSSARY.md) |
+| Orchestrators | `ShepherdSessions/SessionServer+Orchestrators.swift`, `OrchestratorDesk.swift`; `ShepherdCore/OrchestratorLead.swift`; `Extensions/shepherd-orchestrator.*`; [decision](docs/adr/0010-orchestrators-are-threads.md), [glossary](GLOSSARY.md) |
 | Projects (older; replaced by Orchestrators in Experiments) | `ShepherdSessions/SessionServer+*Project*.swift`; `ShepherdApp/Project*.swift`, `LogicalProject*.swift`. The runtime (`ShepherdApp/Project*Controller.swift`) runs in `Shepherd --host`, not in the app (`RuntimeHosting.headless`) |
 | Fleet (paired Macs, sync, dispatch) | `ShepherdSessions/Fleet/`; `ShepherdRemote/Fleet*.swift`; `ShepherdApp/Fleet*.swift` |
 | Remote listener and iOS client | `ShepherdSessions/Remote*.swift`; `ShepherdRemote/RemoteHostClient.swift`; `App/iOS/`; [docs/remote-protocol.md](docs/remote-protocol.md); [open iOS gaps](docs/plans/platform-parity.md) |

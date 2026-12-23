@@ -52,9 +52,8 @@ struct FleetDispatchScopeTests {
         for (what, edit, depth) in cases {
             let (state, id) = Self.state(edit)
             #expect(state.agents[0].threadDepth == depth, "\(what)")
-            // Depth never closes the other fleet tools: only starting one.
+            // Depth closes no fleet tool.
             #expect(FleetDispatch.scopeProblem(for: id, in: state, unattended: []) == nil, "\(what)")
-            #expect((FleetDispatch.depthProblem(for: id, in: state)?.code == FleetDispatchCode.tooDeep) == (depth >= StartedBy.maxDepth), "\(what)")
         }
     }
 
