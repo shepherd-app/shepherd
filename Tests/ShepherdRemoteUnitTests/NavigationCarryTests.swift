@@ -162,4 +162,32 @@ import Testing
         #expect(widenedAgain.selection == Self.other)
         #expect(widenedAgain.path.isEmpty)
     }
+
+    // MARK: Orchestrators
+
+    private static let chat = MobileRoute.projects(.orchestrator(host: host))
+    private static let work = MobileRoute.projects(.orchestratorWork(host: host))
+    private static let record = MobileRoute.projects(.orchestratorRecord(host: host))
+
+    /// Unfolding makes the conversation the detail's root; folding puts it back under what was read over it.
+    @Test(arguments: [[chat], [chat, work], [chat, work, record], [chat, record]])
+    func anOrchestratorsConversationGoesWithTheWindow(path: [MobileRoute]) throws {
+        let wide = NavigationCarry.widen(tab: .projects, path: path)
+        let taken = try #require(NavigationCarry.takeOrchestrator(path: wide.path))
+        #expect(taken.host == Self.host && taken.path == Array(path.dropFirst()))
+        let phone = NavigationCarry.narrow(selection: nil, orchestrator: taken.host, path: taken.path, presented: nil)
+        #expect(phone.tab == .projects && phone.path == path)
+    }
+
+    @Test func aRecordIsPushedOnlyWhereItHasNoRoomBesideTheChat() {
+        func drill(_ path: [MobileRoute], beside: Bool = false, inspecting: Bool) -> [MobileRoute] {
+            NavigationCarry.drillIn(path, host: Self.host, beside: beside, inspecting: inspecting)
+        }
+        #expect(drill([Self.chat], inspecting: true) == [Self.chat, Self.record])
+        #expect(drill([Self.chat, Self.work], inspecting: true) == [Self.chat, Self.work, Self.record], "over Work, so Back returns there")
+        #expect(drill([Self.chat, Self.work, Self.record], inspecting: true) == [Self.chat, Self.work, Self.record], "once")
+        #expect(drill([Self.chat, Self.work, Self.record], inspecting: false) == [Self.chat, Self.work])
+        #expect(drill([Self.chat, Self.work, Self.record], beside: true, inspecting: true) == [Self.chat])
+        #expect(drill([], inspecting: true) == [Self.record], "iPad's chat is the root, not on the stack")
+    }
 }

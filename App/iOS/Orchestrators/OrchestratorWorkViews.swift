@@ -179,24 +179,17 @@ struct OrchestratorRefresh: ViewModifier {
     }
 }
 
-/// Work, full screen from the conversation (the phone's drill-in).
+/// Work, full screen from the conversation (the phone's drill-in). A record chosen here is pushed over it
+/// (`OrchestratorDrillIn`), and its Back returns here with the search and tab as they were.
 struct OrchestratorWorkScreen: View {
     let host: UUID
     @Environment(MobileOrchestrators.self) private var store
-    /// Whether this screen is still the one pushed from the chat: false once Back (or a widening) takes it away.
-    @Binding var presented: Bool
 
     var body: some View {
         if let client = store.session(host)?.client {
             OrchestratorWorkList(client: client)
                 .modifier(OrchestratorRefresh(host: host))
-                // A record chosen here opens over this list, and its Back returns here with the search and tab as they were.
-                .navigationDestination(isPresented: Binding(
-                    get: { presented && client.inspecting != nil },
-                    set: { if !$0, presented { client.inspect(nil) } }
-                )) {
-                    OrchestratorEvidenceScreen(host: host).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
-                }
+                .modifier(OrchestratorDrillIn(host: host, client: client))
                 .navigationTitle("Work")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)
@@ -211,8 +204,13 @@ struct OrchestratorEvidenceScreen: View {
 
     var body: some View {
         if let client = store.session(host)?.client {
-            OrchestratorEvidence(host: host, client: client)
+            // Drawn even with no record, so that a page whose record was closed elsewhere can take itself off the stack.
+            ZStack {
+                Color.sh.bgWindow
+                OrchestratorEvidence(host: host, client: client)
+            }
                 .modifier(OrchestratorRefresh(host: host))
+                .modifier(OrchestratorDrillIn(host: host, client: client))
                 .navigationTitle(OrchestratorWork.row(client.inspecting, in: client.inspection, client.thread)?.title ?? "Record")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)
