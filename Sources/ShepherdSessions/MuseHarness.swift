@@ -57,8 +57,8 @@ struct MuseHarness: AgentHarness {
     /// The adapter has no restart recovery.
     var continuesInterruptedTurns: Bool { false }
     var takesHistoryAsText: Bool { true }
-    func pendingHandover(sessionID: String) -> Int {
-        HarnessHistory.savedText("handoff", in: home.appendingPathComponent("sessions/\(sessionID).msp.json"))
+    func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool) {
+        HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).msp.json"))
     }
     var keepsGoals: Bool { false }
 

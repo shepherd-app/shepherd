@@ -225,7 +225,8 @@ extension RPCThreadState {
             restartRequestID = nil
             recoveryResumePending = false
         }
-        guard piBusy else {
+        // A thread changing harness takes its next message along.
+        guard piBusy || handOffBegan else {
             recoveryAttempts = 0
             restartRequestID = nil
             recoveryDispatchID = nil
@@ -465,7 +466,7 @@ extension RPCThreadState {
             modeOverride = mode
             completion(accepted)
         case .steer(let ids):
-            guard piBusy else { sendNow(ids, completion: completion, operationID: operationID); return }
+            guard piBusy || handOffBegan else { sendNow(ids, completion: completion, operationID: operationID); return }
             guard canSteerNow else {
                 // A prompt of ours is on its way and pi has not started it, or pi compacts or is
                 // being stopped for an interrupt: these go right after what is ahead of them.
@@ -512,6 +513,7 @@ extension RPCThreadState {
     /// Send now: pi is idle, or settled with its turn's end still being recorded (these go the
     /// moment it is), else a steer.
     func sendQueuedNow(_ ids: [UUID], operationID: UUID, completion: @escaping (NativeThreadResult) -> Void) {
+        if handOffBegan, !running { return perform(.steer(ids: ids), operationID: operationID, completion: completion) }
         if settleCapture != nil, !running, dispatches.isEmpty {
             let chosen = ids.filter { id in items.contains { $0.entry.id == id && $0.entry.state == .queued } }
             guard !chosen.isEmpty else {

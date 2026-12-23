@@ -545,15 +545,15 @@ struct ClaudeAdapterTests {
         try adapter.receive(["type": "prompt", "message": "go on"])
         try await eventually("the turn to fail") { frames.withValue { $0.contains { $0.contains("agent_settled") } } }
         #expect(frames.withValue { $0.contains { $0.contains("Switch the thread to Pi or Kestrel, then back") } && !$0.contains { $0.contains("usage limits") } })
-        #expect(try binding()["context"]?.contains("a very long talk") == true && binding()["id"] != nil)
+        #expect(try binding()["context"]?.contains("a very long talk") == true && binding()["id"] != nil && binding()["refused"] != nil)
 
         let later = Date().timeIntervalSince1970 * 1000 + 60_000
-        try #"{"version":1,"messages":[{"role":"compactionSummary","summary":"the short of it","timestamp":\#(later)}],"context":[{"role":"compactionSummary","summary":"the short of it"}]}"#
+        try #"{"version":1,"messages":[{"role":"compactionSummary","summary":"the short of it","timestamp":\#(later)}],"context":[{"role":"compactionSummary","summary":"the short of it"}],"whole":true}"#
             .write(to: seed, atomically: true, encoding: .utf8)
         _ = try ClaudeAdapter(arguments, relay: ClaudeToolRelay { _ in })
         let context = try #require(try binding()["context"])
         #expect(context.contains("the short of it") && !context.contains("a very long talk"))
-        #expect(try binding()["id"] == nil)
+        #expect(try binding()["id"] == nil && binding()["refused"] == nil)
     }
 
     @Test func nativeResumeCarriesPriorTurnsOnceAndAccumulatesThreadStats() async throws {

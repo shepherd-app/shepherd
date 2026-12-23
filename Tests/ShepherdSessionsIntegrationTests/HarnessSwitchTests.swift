@@ -250,14 +250,17 @@ struct HarnessSwitchEngineTests {
 
         // The pick is taken at once: compacting outlasts a client's wait.
         #expect(try await HandOff.pick("codex:openai/gpt-fixture", thread, s).failureCode == nil)
+        // One sent meanwhile goes with the thread, or stays with it, and is answered once either way.
+        if compacts { _ = try await thread.send("sent meanwhile", from: s) }
         func engine() -> AgentEngine? { server.state.agents.first { $0.id == thread.agent.id }?.engine }
         func given() -> String { codex.requests("thread/inject_items").map { String(describing: $0) }.joined() }
         if compacts {
             s = try await HandOff.snapshot(thread, "the thread on Codex") { $0.messages.contains(where: HandOff.isSwitch) && !$0.running }
             #expect(engine() == .codex)
             #expect(s.messages.contains { $0.blocks.first?.text == long }, "the thread still shows all of it")
+            s = try await thread.settled("Codex's reply") { $0.messages.last?.blocks.last?.text == "Reply to sent meanwhile" }
             _ = try await thread.send("go on", from: s)
-            _ = try await thread.settled("Codex's reply") { $0.messages.last?.blocks.last?.text == "Reply to go on" }
+            _ = try await thread.settled("Codex's next reply") { $0.messages.last?.blocks.last?.text == "Reply to go on" }
             #expect(given().contains("compactionSummary") && !given().contains(long))
         } else {
             s = try await HandOff.snapshot(thread, "the thread to say why it stays") { s in

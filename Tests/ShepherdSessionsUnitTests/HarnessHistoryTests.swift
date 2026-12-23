@@ -63,37 +63,51 @@ struct HarnessHistoryTests {
         #expect(context.map { $0["role"] as? String } == ["compactionSummary", "assistant", "toolResult", "user"])
     }
 
-    /// A harness that already has some of the conversation is handed the rest, or all it comes to once it was compacted
-    /// since. Nothing is ever cut to fit: the size only says when to compact first.
-    @Test func aHandoverIsWhatIsNewUntilACompactionStandsForAllOfIt() throws {
+    /// A harness that has some of the conversation is handed the rest, or all it comes to when the host asks. Nothing is ever
+    /// cut to fit: the size only says when to compact first.
+    @Test func aHandoverIsWhatIsNewOrTheWholeConversation() throws {
         func text(_ role: String, _ words: String, _ at: Double) -> [String: Any] {
             ["role": role, "content": [["type": "text", "text": words]], "timestamp": at]
         }
-        func words(_ messages: [[String: Any]]) -> [String] {
-            messages.map { $0["summary"] as? String ?? (($0["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
+        func words(_ messages: [[String: Any]]?) -> [String] {
+            (messages ?? []).map { $0["summary"] as? String ?? (($0["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
         }
         let long = String(repeating: "x", count: 2_000_000)
-        let held = [text("user", "one", 1), text("assistant", "two", 2)], fresh = [text("user", long, 3)]
-        let later = HarnessHistory.handover(fresh, after: held, seeded: held + fresh)
+        let talk = [text("user", "one", 1), text("assistant", "two", 2), text("user", long, 3)]
+        let seed: [String: Any] = ["version": 1, "messages": talk]
+        let first = try #require(HarnessHistory.handover(seed, after: nil)), later = try #require(HarnessHistory.handover(seed, after: 2))
+        #expect(words(first.context) == ["one", "two", long] && first.whole && first.messages.count == 3)
         #expect(words(later.context) == [long] && !later.whole)
-        let first = HarnessHistory.handover(held + fresh, seeded: nil)
-        #expect(words(first.context) == ["one", "two", long] && first.whole)
+        #expect(HarnessHistory.handover(seed, after: 3) == nil)
 
-        // Pi's session says what its model was last given; a transcript's summary says how many messages it kept.
-        let summary: [String: Any] = ["role": "compactionSummary", "summary": "so far", "timestamp": 4.0]
-        let pi = HarnessHistory.handover(fresh + [summary], after: held, seeded: [summary, text("user", "kept", 3)])
-        #expect(words(pi.context) == ["so far", "kept"] && pi.whole)
-        let counted = summary.merging(["keptMessages": 2]) { $1 }
-        let kestrel = HarnessHistory.handover([text("user", "three", 3), counted, text("user", "four", 5)], after: held, seeded: nil)
-        #expect(words(kestrel.context) == ["so far", "two", "three", "four"] && kestrel.whole)
+        // Asked for all of it: what pi's model was last given, or a transcript's newest summary, what that kept and the rest.
+        let summary: [String: Any] = ["role": "compactionSummary", "summary": "so far", "timestamp": 4.0, "keptMessages": 1]
+        let pi: [String: Any] = ["messages": talk + [summary], "context": [summary, text("user", "kept", 3)], "whole": true]
+        let again = try #require(HarnessHistory.handover(pi, after: 9))
+        #expect(words(again.context) == ["so far", "kept"] && again.whole && again.messages.isEmpty)
+        let kestrel: [String: Any] = ["messages": talk + [summary, text("user", "four", 5)], "whole": true]
+        #expect(words(HarnessHistory.handover(kestrel, after: 4)?.context) == ["so far", long, "four"])
 
-        func lines(_ messages: [[String: Any]]) throws -> Data {
-            try Data(messages.map { try JSONSerialization.data(withJSONObject: $0) }.joined(separator: [10]))
-        }
-        let seed = try JSONSerialization.data(withJSONObject: ["version": 1, "messages": held + fresh])
-        #expect(HarnessHistory.handoverSize(seed: seed, held: nil).bytes > 2_000_000)
-        #expect(HarnessHistory.handoverSize(seed: seed, held: try lines(held + fresh)).bytes == 0)
+        let data = try JSONSerialization.data(withJSONObject: seed), held = try JSONSerialization.data(withJSONObject: talk[2])
+        #expect(HarnessHistory.handoverSizes(seed: data, held: nil).new > 2_000_000)
+        let sizes = HarnessHistory.handoverSizes(seed: data, held: held)
+        #expect(sizes.new == 0 && sizes.whole > 2_000_000)
         #expect(HarnessHistory.handoverLimit(window: nil) == 300_000 && HarnessHistory.handoverLimit(window: 1_000_000) == 900_000)
+    }
+
+    /// Pi's summary says how many messages it kept, so a harness that starts over from its own copy is given only those.
+    @Test func aSummaryFromPiCountsWhatItKept() throws {
+        func message(_ id: String, _ parent: String?, _ role: String, _ at: Int) -> String {
+            #"{"type":"message","id":"\#(id)","parentId":\#(parent.map { #""\#($0)""# } ?? "null"),"timestamp":"2026-01-01T00:00:0\#(at).000Z","message":{"role":"\#(role)","content":[{"type":"text","text":"\#(id)"}],"timestamp":\#(at)}}"#
+        }
+        let lines = [message("a", nil, "user", 1), message("b", "a", "assistant", 2), message("c", "b", "user", 3),
+                     #"{"type":"compaction","id":"d","parentId":"c","timestamp":"2026-01-01T00:00:04.000Z","summary":"so far","firstKeptEntryId":"b","tokensBefore":9}"#,
+                     message("e", "d", "user", 5)]
+        let seed = try #require(HarnessHistory.seed(piSession: Data(lines.joined(separator: "\n").utf8)))
+        let messages = try #require((try JSONSerialization.jsonObject(with: seed) as? [String: Any])?["messages"] as? [[String: Any]])
+        #expect(messages.first { $0["role"] as? String == "compactionSummary" }?["keptMessages"] as? Int == 2)
+        let copy = try #require(HarnessHistory.handover(["messages": messages], after: nil))
+        #expect(copy.context.map { $0["role"] as? String } == ["compactionSummary", "assistant", "user", "user"])
     }
 
     @Test func aTranscriptAppendsToPisSessionOnlyWhatIsNewer() throws {

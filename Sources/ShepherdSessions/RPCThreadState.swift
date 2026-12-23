@@ -770,7 +770,11 @@ final class RPCThreadState {
     /// Where the conversation moved between harnesses, kept with its origins: a quiet line in the thread at each.
     var harnessSwitches: [ThreadOriginStore.HarnessSwitch] = []
     /// The host is handing this thread to another harness (`SessionServer+HarnessSwitch`): its queue waits for the new one.
-    var heldForHandOff = false
+    var heldForHandOff = false {
+        didSet { if !heldForHandOff { handOffBegan = false } }
+    }
+    /// That move is under way: even an idle thread starts nothing more, and what is sent waits in the queue it takes along.
+    var handOffBegan = false
     /// pi's children extension holds a helper's result it hasn't given the thread yet (`setAgentChildren`).
     var childResultPending = false
     /// The engine holds the run at a boundary the host asked for (`RPCCommand.holdAtBoundary`).

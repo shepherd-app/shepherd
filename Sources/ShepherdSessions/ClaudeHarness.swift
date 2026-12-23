@@ -37,8 +37,8 @@ public struct ClaudeHarness: AgentHarness {
     /// The adapter has no restart recovery.
     public var continuesInterruptedTurns: Bool { false }
     public var takesHistoryAsText: Bool { true }
-    public func pendingHandover(sessionID: String) -> Int {
-        HarnessHistory.savedText("context", in: directory(sessionID)?.appendingPathComponent("native.json"))
+    public func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool) {
+        HarnessHistory.pending("context", in: directory(sessionID)?.appendingPathComponent("native.json"))
     }
 
     static func listing(_ models: [ClaudeAccount.Model]) -> ModelListing {

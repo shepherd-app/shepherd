@@ -35,16 +35,14 @@ final class AntigravityHistory {
         }
         if let seed {
             guard let document = try JSONSerialization.jsonObject(with: Data(contentsOf: seed)) as? AntigravityFrame,
-                  let messages = document["messages"] as? [AntigravityFrame] else {
+                  document["messages"] is [AntigravityFrame] else {
                 throw AntigravityFailure("Invalid Antigravity handoff.")
             }
-            let held = try lines.compactMap { try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame }
-            let cutoff = held.last?["timestamp"] as? Double ?? -1
-            let additions = messages.filter { ($0["timestamp"] as? Double ?? 0) > cutoff }
-            if !additions.isEmpty {
-                let handover = HarnessHistory.handover(additions, after: held, seeded: document["context"] as? [AntigravityFrame])
-                handoff = (handover.whole ? "" : handoff ?? "") + (try Self.quoted(handover.context, from: "another harness"))
-                lines += try additions.map { try JSONSerialization.data(withJSONObject: $0, options: .withoutEscapingSlashes) }
+            let last = try lines.last.map { try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame }
+            if let handover = HarnessHistory.handover(document, after: last.map { $0?["timestamp"] as? Double ?? -1 }) {
+                if handover.whole { (nativeID, handoff) = (nil, nil) }
+                handoff = (handoff ?? "") + (try Self.quoted(handover.context, from: "another harness"))
+                lines += try handover.messages.map { try JSONSerialization.data(withJSONObject: $0, options: .withoutEscapingSlashes) }
             }
         }
     }
@@ -61,7 +59,7 @@ final class AntigravityHistory {
         nativeID = nil
         let messages = try lines.compactMap { try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame }
         guard messages.contains(where: { ["user", "assistant"].contains($0["role"] as? String ?? "") }) else { return false }
-        handoff = try Self.quoted(HarnessHistory.handover(messages, seeded: nil).context, from: "this thread")
+        handoff = try Self.quoted(HarnessHistory.handover(["messages": messages], after: nil)?.context ?? [], from: "this thread")
         return true
     }
 
