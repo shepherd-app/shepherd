@@ -20,13 +20,16 @@ extension SessionServer {
             return nil
         }
         let kestrel = (harnesses[.kestrel] as? KestrelHarness)?.engine
-        let parentEngine: AgentEngine = env["SHEPHERD_HARNESS_ENGINE"] == "muse" ? .muse : .kestrel
+        let parentEngine = AgentEngine(rawValue: env["SHEPHERD_HARNESS_ENGINE"] ?? "kestrel")
         let parent = harnesses[parentEngine]
         let pi = self.pi
         var launcher = ChildLauncher(pi: pi, bridge: try? ChildrenExtension.installedPath(), kestrel: kestrel,
                                      instructionsDirectory: instructions.directory, userHome: pi.userHome)
+        if harnessOffer.isOn(.claude) { launcher.claude = harnesses[.claude] as? ClaudeHarness }
         if harnessOffer.isOn(.muse) { launcher.muse = harnesses[.muse] as? MuseHarness }
-        launcher.environment = ProcessInfo.processInfo.environment.merging(env.filter { ["PATH", "HOME", "TMPDIR", "CFFIXED_USER_HOME"].contains($0.key) }) { $1 }
+        if parentEngine != .claude {
+            launcher.environment = ProcessInfo.processInfo.environment.merging(env.filter { ["PATH", "HOME", "TMPDIR", "CFFIXED_USER_HOME"].contains($0.key) }) { $1 }
+        }
         let space = URL(fileURLWithPath: cwd, isDirectory: true)
         var configuration = HostChildren.Configuration(
             agentID: agentID, parentEngine: parentEngine, owner: owner, cwd: cwd,

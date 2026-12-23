@@ -173,6 +173,68 @@ struct HostChildrenTests {
         #expect(messages.last { $0.role == "user" }?.origin == .user, "the person's message reads as theirs, not the parent's")
     }
 
+    @Test func aPiThreadRunsAReadOnlyClaudeHelper() async throws {
+        let staged = try #require(StagedPiEngine.found)
+        let engine = try #require(BundledPiEngine(contents: staged.package.deletingLastPathComponent().deletingLastPathComponent()))
+        let dir = try makeScratchDirectory("pi-claude")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Stand in for --claude-rpc. Never start Claude or open an account.
+        let adapter = dir.appendingPathComponent("adapter")
+        let script = """
+            #!/bin/sh
+            exec "\(engine.node.path)" --input-type=module -e '
+            import { createInterface } from "node:readline";
+            import { writeFileSync } from "node:fs";
+            const args = process.argv.slice(1);
+            const value = key => args[args.indexOf(key) + 1];
+            const emit = frame => console.log(JSON.stringify(frame));
+            const model = {provider:"anthropic", id:value("--model")};
+            const tools = value("--helper").split(",");
+            emit({type:"extension_ui_request", method:"notify", message:JSON.stringify({shepherdChildTools:tools})});
+            for await (const line of createInterface({input:process.stdin})) {
+              const {type,id} = JSON.parse(line);
+              emit({type:"response", id, success:true, data:{model, models:[model]}});
+              if (type === "prompt") {
+                const text = [args[0], model.id, value("--tools"), value("--thinking")].join(" ");
+                const message = {role:"assistant", stopReason:"stop", content:[{type:"text",text}]};
+                writeFileSync(value("--session"), JSON.stringify(message) + "\\n");
+                emit({type:"message_end", message});
+                emit({type:"agent_settled"});
+              }
+            }
+            ' -- "$@"
+            """
+        try script.write(to: adapter, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: adapter.path)
+        let setup = Self.json(["command": adapter.path, "binary": "/fixture/claude", "home": dir.path, "tools": ClaudeHarness.helperTools] as [String: Any])
+        let parent = try await RealPi.launch(engine: engine, nativeChildren: true, environment: ["SHEPHERD_CLAUDE_CHILD": setup])
+        defer { parent.stop() }
+        // No default profiles ship: a space's own read-only one, as the profile form saves it.
+        let agents = parent.project.appendingPathComponent(".shepherd/agents", isDirectory: true)
+        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        var profile = SubagentProfileText("---\nname: reader\ndescription: Read only\n---\nInspect and report.\n")
+        profile.set("tools", list: ["read", "grep", "find", "ls"])
+        try profile.text.write(to: agents.appendingPathComponent("reader.md"), atomically: true, encoding: .utf8)
+        let ready = try await parent.ready()
+        let model = "claude:anthropic/claude-opus-5-6"
+        _ = try await parent.send(Self.call("shepherd_child_start", ["task": "inspect", "agent": "reader", "model": model + ":minimal", "delivery": "report"]), from: ready)
+        let answer = try await parent.settled("the helper start reply") { $0.messages.last?.role == "assistant" }
+        let reply = answer.messages.last?.blocks.last?.text ?? ""
+        try #require(reply.contains(model), "Pi did not start the requested helper: \(reply)")
+        let done = try await parent.snapshot("the Claude helper's result") { Self.row($0)?.isTerminal == true }
+        let run = try #require(Self.row(done))
+        try #require(run.state == "complete", "Claude helper did not finish: \(run.exitReason ?? run.state)")
+        #expect(run.model == model)
+        #expect(run.sessionFile?.hasSuffix("/messages.jsonl") == true)
+        let expected = "--claude-rpc claude-opus-5-6 Glob,Grep,Read low"
+        #expect(run.output == expected)
+        guard case .transcript(let page) = try await parent.request(.subagentTranscript(expectedSessionID: done.piSessionID, runID: run.runID)) else {
+            Issue.record("no Claude helper transcript")
+            return
+        }
+        #expect(page.messages.flatMap { $0.blocks.map(\.text) }.contains(expected))
+    }
+
     @Test(arguments: ["call", "profile", "default"])
     func aPiThreadRunsAKestrelHelperThatAsksAndIsAnswered(_ source: String) async throws {
         let staged = try #require(StagedPiEngine.found)

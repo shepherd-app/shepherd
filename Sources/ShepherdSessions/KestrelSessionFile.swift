@@ -66,7 +66,7 @@ public enum KestrelSessionFile {
                 model: model, thinking: thinking, originStore: originStore, window: window, maxWindow: maxWindow)
     }
 
-    // Both Kestrel and Muse keep newline-delimited RPC messages, separate from native session state.
+    /// A harness's portable transcript is one RPC message per line, regardless of its native session format.
     static func preview(transcript: URL?, sessionID: String, model: String?, thinking: String?,
                         originStore: ThreadOriginStore?, window: Int = previewWindow, maxWindow: Int = previewMaxWindow) -> NativeThreadSnapshot? {
         guard let url = transcript, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
@@ -108,7 +108,11 @@ public enum KestrelSessionFile {
     /// What was said, oldest first, as "user: …" and "assistant: …" paragraphs, as `PiSessionFile.transcript` says a pi
     /// thread's: never thinking, tool calls or their results. Nil when nothing was said.
     public static func transcriptText(sessionID: String, cwd: String, home: URL) -> String? {
-        guard let url = transcriptFile(sessionID: sessionID, cwd: cwd, home: home), let data = FileManager.default.contents(atPath: url.path) else { return nil }
+        transcriptText(file: transcriptFile(sessionID: sessionID, cwd: cwd, home: home))
+    }
+
+    package static func transcriptText(file: URL?) -> String? {
+        guard let url = file, let data = FileManager.default.contents(atPath: url.path) else { return nil }
         let paragraphs = said(messages(data)).map { "\($0.role): \($0.text)" }
         return paragraphs.isEmpty ? nil : paragraphs.joined(separator: "\n\n")
     }
@@ -315,6 +319,14 @@ extension SessionServer {
     /// Kestrel's session and transcript (`KestrelSessionFile`). For a Fork Thread or a side chat. Nil when it has said nothing yet.
     func forkConversation(of agent: Agent, cwd: String) async throws -> String? {
         let sessionID = agent.effectivePiSessionID
+        if agent.engine == .claude {
+            // Use the ordinary handoff import on first launch. Never share the parent's
+            // native resume ID with a fork or a read-only side chat.
+            let harness = harnesses[.claude] as? ClaudeHarness, root = pi.sessionsRoot
+            return try await Task.detached(priority: .userInitiated) {
+                try harness?.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+            }.value
+        }
         if agent.engine == .kestrel {
             guard let kestrel = kestrelEngine else {
                 throw RemoteCreateAgentError("This thread runs on Kestrel, which this Shepherd doesn't have.")

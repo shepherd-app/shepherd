@@ -255,6 +255,10 @@ final class RPCThreadState {
     /// Installed by SessionServer: pi's compaction settings for a model ("provider/id"), read
     /// from pi's settings files (never written).
     var usesMuseContext = false
+    var usesClaudeContext = false
+    /// Claude Code's own breakdown of its context after the latest turn (`get_context_usage`).
+    var claudeContext: ClaudeContextBreakdown?
+    var nativeContextPolicy: Bool { usesMuseContext || usesClaudeContext }
     private(set) var contextPressure: String?
     var compactionSettings: (String?) -> PiCompactionSettings = { _ in PiCompactionSettings() }
     /// The settings for `settingsModel`, read once per model.
@@ -930,7 +934,7 @@ final class RPCThreadState {
         if case .messageEnd(let message) = event { readSaved(message) }
         switch event {
         case .sessionStatsChanged:
-            if usesMuseContext { refreshStats() }
+            if nativeContextPolicy { refreshStats() }
         case .skillsChanged:
             skillsNeedRefresh = true
             skillRefreshFailures = 0
@@ -1850,8 +1854,8 @@ final class RPCThreadState {
         struct Entry: Decodable { let type: String; let id: String?; let message: RPCMessage? }
         let decoder = JSONDecoder()
         var entries: [(id: String, message: RPCMessage)] = []
-        // A Kestrel helper's transcript holds its messages bare, one a line, each named by its time.
-        let bare = file.hasSuffix(".harness-transcript")
+        // Non-Pi helpers store bare messages, one a line, each named by its time.
+        let bare = file.hasSuffix(".harness-transcript") || file.hasSuffix("/messages.jsonl")
         for line in data.split(separator: UInt8(ascii: "\n")) {
             if bare {
                 guard let message = try? decoder.decode(RPCMessage.self, from: line), !message.role.isEmpty, message.role != "compactionSummary" else { continue }
@@ -2678,6 +2682,7 @@ final class RPCThreadState {
             guard !acceptLateResponse || self.generation == generation,
                   case .success(let response) = result, response.success, let data = response.data else { return }
             self.contextPressure = self.usesMuseContext ? data["contextUsage"]?["pressure"]?.stringValue : nil
+            if self.usesClaudeContext { self.claudeContext = ClaudeContextBreakdown(data["contextBreakdown"]) }
             self.stats = Self.projectStats(data, zeroIsKnown: self.usesMuseContext)
             if verifiesHistory, self.generation == generation { self.verifyHistoryCount(SavedMessageCounts(stats: data)) }
             self.updateContext()
@@ -2904,7 +2909,7 @@ final class RPCThreadState {
         estimate = nil
         compactingRun = nil
         compactionNotes.removeAll()
-        if usesMuseContext { stats = nil; contextPressure = nil }
+        if nativeContextPolicy { stats = nil; contextPressure = nil }
         context = nil
         retryDispatch = nil
         checkpointRecovery = nil
@@ -3747,7 +3752,7 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !usesClaudeContext || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,

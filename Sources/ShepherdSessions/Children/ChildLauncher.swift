@@ -9,6 +9,7 @@ struct ChildLauncher: Sendable {
     var bridge: String?
     /// Kestrel as this host starts it, when it is there.
     var kestrel: KestrelEngine?
+    var claude: ClaudeHarness? = nil
     var muse: MuseHarness?
     /// Settings ▸ Instructions, which a Kestrel helper gets as a Kestrel thread does (pi reads its own).
     var instructionsDirectory: URL = ShepherdPaths.instructionsDirectory()
@@ -54,6 +55,7 @@ struct ChildLauncher: Sendable {
     /// Where a helper's conversation is kept, as the inspector reads it.
     static func sessionFile(dir: URL, engine: AgentEngine) -> URL {
         switch engine {
+        case .claude: dir.appendingPathComponent("messages.jsonl")
         case .muse: dir.appendingPathComponent("sessions/session.harness-transcript")
         case .kestrel: dir.appendingPathComponent("session.harness-transcript")
         default: dir.appendingPathComponent("session.jsonl")
@@ -74,9 +76,12 @@ struct ChildLauncher: Sendable {
 
     func command(_ run: Run) throws -> Command {
         switch run.engine {
-        case .kestrel: try kestrelCommand(run)
-        case .pi: try piCommand(run)
-        case .muse: try museCommand(run)
+        case .claude:
+            guard let claude else { throw Unavailable(description: "Install and enable Claude Code to use it for helpers.") }
+            return try claude.helper(run, instructions: instructionsDirectory, userHome: userHome)
+        case .kestrel: return try kestrelCommand(run)
+        case .pi: return try piCommand(run)
+        case .muse: return try museCommand(run)
         default: throw Unavailable(description: "This Shepherd can't start helpers on \(run.engine.rawValue).")
         }
     }

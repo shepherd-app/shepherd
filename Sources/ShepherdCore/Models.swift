@@ -163,6 +163,7 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     public static let pi = AgentEngine(rawValue: "pi")
     /// Kestrel, linked into Shepherd (Settings ▸ Harnesses).
     public static let kestrel = AgentEngine(rawValue: "kestrel")
+    public static let claude = AgentEngine(rawValue: "claude")
     /// Meta’s Muse Code, installed directly from Meta.
     public static let muse = AgentEngine(rawValue: "muse")
 

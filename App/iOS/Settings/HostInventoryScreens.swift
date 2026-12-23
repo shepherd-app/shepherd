@@ -617,7 +617,9 @@ struct HostSignInPanel: View {
                         Button(progress.deviceCode == nil ? "Open sign-in page" : "Open the page") { openURL(address) }
                             .buttonStyle(.shTouchPill(.primary))
                     }
-                    if let prompt = progress.prompt {
+                    if page == .claude, let message = progress.message {
+                        SettingsFootnote(message)
+                    } else if let prompt = progress.prompt {
                         SettingsFootnote(prompt.message)
                         if prompt.kind == .select {
                             Menu("Choose…") {
@@ -627,7 +629,7 @@ struct HostSignInPanel: View {
                             }
                             .buttonStyle(.shTouchPill)
                         } else {
-                            if prompt.kind == .secret {
+                            if prompt.kind == .secret || (page == .claude && prompt.kind == .manualCode) {
                                 SecureField(prompt.placeholder ?? "Answer", text: $code)
                                     .privacySensitive()
                                     .textFieldStyle(SHTextFieldStyle(mono: true))
@@ -643,10 +645,16 @@ struct HostSignInPanel: View {
                         }
                     } else if progress.wantsCode {
                         SettingsFootnote(codePrompt)
-                        TextField("Code or address", text: $code)
-                            .textFieldStyle(SHTextFieldStyle(mono: true))
-                            .autocorrectionDisabled()
-                            .textInputAutocapitalization(.never)
+                        if page == .claude {
+                            SecureField("Claude sign-in code", text: $code)
+                                .privacySensitive()
+                                .textFieldStyle(SHTextFieldStyle(mono: true))
+                        } else {
+                            TextField("Code or address", text: $code)
+                                .textFieldStyle(SHTextFieldStyle(mono: true))
+                                .autocorrectionDisabled()
+                                .textInputAutocapitalization(.never)
+                        }
                         Button("Send") { send(code, progress: progress) }
                         .buttonStyle(.shTouchPill)
                         .disabled(code.isEmpty)

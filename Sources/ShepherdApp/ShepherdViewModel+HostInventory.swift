@@ -17,6 +17,7 @@ struct HostStores {
     let remoteSignIns: RemoteSignIns
     var kestrel = KestrelAccountStore.app()
     var muse = MuseAccountStore.app()
+    var claude = ClaudeAccountStore.app()
 
     var subagentDefinitions: SubagentDefinitionsModel { subagents() }
 
@@ -26,6 +27,10 @@ struct HostStores {
         // Kestrel's models follow its accounts, and so does every app's Settings ▸ Kestrel.
         kestrel.didChange = { [weak server] in
             server?.invalidateHarnessModels(.kestrel)
+            server?.settingsChanged(.harnessAccounts)
+        }
+        claude.didChange = { [weak server] in
+            server?.invalidateHarnessModels(.claude)
             server?.settingsChanged(.harnessAccounts)
         }
         muse.didChange = { [weak server] in
@@ -96,6 +101,7 @@ struct HostStores {
             let opened = try await Task.detached(priority: .userInitiated) { try store.open(file) }.value
             return .subagent(HostSubagentProfileText(file: opened.file, text: opened.text, fingerprint: opened.fingerprint))
         case .harnessAccounts(let harness):
+            if harness == "claude" { return .providers(await claude.inventory()) }
             if harness == "muse" { return .providers(await muse.inventory()) }
             guard harness == "kestrel" else { throw RemoteCreateAgentError("Unknown harness.") }
             return .providers(await kestrel.inventory())
