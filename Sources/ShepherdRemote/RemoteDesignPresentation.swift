@@ -219,10 +219,7 @@ public enum RemoteDesignPresentation {
     /// The boards one at a time, in the canvas's order: every board it lists, first the ones in
     /// `order`, then any others by path.
     public static func boards(_ index: DesignIndex) -> [DesignPath] {
-        var seen = Set<DesignPath>()
-        var list = index.order.filter { index.boards[$0] != nil && seen.insert($0).inserted }
-        list += index.boards.keys.filter { !seen.contains($0) }.sorted()
-        return list
+        DesignReferenceReading.canvasOrder(index)
     }
 
     /// The boards on `page`, in the canvas's order (nil: a canvas without pages shows every board).

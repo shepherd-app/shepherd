@@ -143,7 +143,6 @@ struct ForgeStoreTests {
         #expect(!store.browsing && store.filter == ForgeFilter())
     }
 
-
     @Test func pinningKeepsTheNeedsYouCount() async {
         let ref = ForgeItemRef(kind: .pullRequest, repo: Self.repo, number: 31)
         let pin = ForgePinnedItem(pin: ForgePin(ref: ref, title: "Add refund events", pinnedAt: Self.now))

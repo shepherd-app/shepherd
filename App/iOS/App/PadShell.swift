@@ -55,6 +55,8 @@ struct PadShell: View {
                                 })
                                 .mobileDestinations(hidesBack: hidesBack)
                         }
+                        // Under the sidebar's scrim: VoiceOver stays out of the thread it covers.
+                        .accessibilityHidden(overlays && shown)
                         // The detail is laid out at the width it will have, at once, and slides to its place: its text wraps once, not on
                         // every frame of the slide as a padding that animated would make it (the side pane opening or closing).
                         .frame(width: proxy.size.width - (beside ? detailLeading : 0), alignment: .leading)
@@ -77,6 +79,14 @@ struct PadShell: View {
                             })
                             .offset(x: shown ? 0 : -(column + SHSidebarMetrics.panelInset * 2))
                             .allowsHitTesting(shown)
+                            .accessibilityElement(children: .contain)
+                            // Modal while it covers, so the detail's bar items are out of reach too.
+                            .accessibilityAddTraits(overlays && shown ? .isModal : [])
+                            // VoiceOver's two-finger scrub does what a tap on the scrim does; a docked sidebar stays.
+                            .accessibilityAction(.escape) {
+                                guard overlays else { return }
+                                withSHAnimation(.pane) { navigator.padColumns = .detailOnly }
+                            }
                             .accessibilityHidden(!shown)
                     }
                     // The detail is narrower than the window now (its offset takes the rest): the base still fills all of it.

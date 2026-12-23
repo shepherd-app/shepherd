@@ -280,21 +280,28 @@ struct DesignGitTests {
         #expect(retried.status.ahead == 0 && retried.status.pushFailed == nil)
     }
 
-    @Test func divergedHistoryNeedsAMergeAndLeavesTheDesignFilesAlone() async throws {
+    /// A design shared to a remote and opened by a coworker, who then pushes a change to the phone
+    /// board (`base` is its source before that change).
+    private func divergedDesigns() async throws
+        -> (author: ScratchServer, coworker: ScratchServer, design: Design, remote: URL, phone: DesignPath, base: String) {
         let (author, design) = try await authorWithDesign()
-        defer { author.stop() }
         let remote = try emptyRemote()
         _ = try await author.server.shareDesignWithGit(design.id, url: remote.path, message: "Add")
         let coworker = try ScratchServer.fresh()
-        defer { coworker.stop() }
         let opened = try await coworker.server.openDesignFromGit(remote.path)
         let phone = try DesignPath.validate("A-phone.dc.html")
-
-        // Both change the phone board: the coworker pushes first.
-        let theirs = try await coworker.server.designBoard(opened.id, path: phone).source
-        _ = try await coworker.server.writeDesignBoard(opened.id, path: phone, source: theirs.replacingOccurrences(of: "</x-dc>", with: "<!-- Sam --></x-dc>"),
+        let base = try await coworker.server.designBoard(opened.id, path: phone).source
+        _ = try await coworker.server.writeDesignBoard(opened.id, path: phone, source: base.replacingOccurrences(of: "</x-dc>", with: "<!-- Sam --></x-dc>"),
                                                        baseRevision: nil)
         _ = try await coworker.server.commitDesign(opened.id, message: "Clarify phone step labels", push: true)
+        return (author, coworker, design, remote, phone, base)
+    }
+
+    @Test func divergedHistoryNeedsAMergeAndLeavesTheDesignFilesAlone() async throws {
+        let (author, coworker, design, _, phone, _) = try await divergedDesigns()
+        defer { author.stop(); coworker.stop() }
+
+        // Both change the phone board: the coworker has pushed first.
         let ours = try await author.server.designBoard(design.id, path: phone).source
         let mine = ours.replacingOccurrences(of: "</x-dc>", with: "<!-- Alex --></x-dc>")
         _ = try await author.server.writeDesignBoard(design.id, path: phone, source: mine, baseRevision: nil)
@@ -314,18 +321,8 @@ struct DesignGitTests {
     }
 
     @Test func theMergeCopyIsCheckedBeforeItCanBeCommittedAndThenCommitsWithBothParents() async throws {
-        let (author, design) = try await authorWithDesign()
-        defer { author.stop() }
-        let remote = try emptyRemote()
-        _ = try await author.server.shareDesignWithGit(design.id, url: remote.path, message: "Add")
-        let coworker = try ScratchServer.fresh()
-        defer { coworker.stop() }
-        let opened = try await coworker.server.openDesignFromGit(remote.path)
-        let phone = try DesignPath.validate("A-phone.dc.html")
-        let base = try await coworker.server.designBoard(opened.id, path: phone).source
-        _ = try await coworker.server.writeDesignBoard(opened.id, path: phone, source: base.replacingOccurrences(of: "</x-dc>", with: "<!-- Sam --></x-dc>"),
-                                                       baseRevision: nil)
-        _ = try await coworker.server.commitDesign(opened.id, message: "Clarify phone step labels", push: true)
+        let (author, coworker, design, remote, phone, base) = try await divergedDesigns()
+        defer { author.stop(); coworker.stop() }
         _ = try await author.server.writeDesignBoard(design.id, path: phone, source: base.replacingOccurrences(of: "</x-dc>", with: "<!-- Alex --></x-dc>"),
                                                      baseRevision: nil)
         _ = try await author.server.commitDesign(design.id, message: "Counts", push: false)

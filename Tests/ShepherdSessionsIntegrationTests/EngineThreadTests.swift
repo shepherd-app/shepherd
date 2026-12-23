@@ -745,16 +745,8 @@ final class RealPi: @unchecked Sendable {
             let project = directory.appendingPathComponent("project", isDirectory: true)
             for folder in [userHome, temporary, project] { try files.createDirectory(at: folder, withIntermediateDirectories: true) }
 
-            let script = EngineSmoke.repository.appendingPathComponent("Tests/Extensions/engine-provider.mjs")
-            let provider = Process()
-            provider.executableURL = engine.node
-            provider.arguments = [script.path]
-            provider.currentDirectoryURL = project
-            let input = Pipe(), output = Pipe()
-            provider.standardInput = input
-            provider.standardOutput = output
-            try provider.run()
-            let port = try await readPort(from: output.fileHandleForReading)
+            let scripted = try await ScriptedProvider.start(node: engine.node, repository: EngineSmoke.repository, directory: project)
+            let (provider, input, port) = (scripted.process, scripted.input, scripted.port)
 
             let home = PiHome(directory: directory.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine),
                               userHome: userHome.path)
@@ -854,26 +846,6 @@ final class RealPi: @unchecked Sendable {
             if sharedHost == nil { host.stop() }
             throw error
         }
-    }
-
-    /// The provider's `{"port":N}` first line.
-    private static func readPort(from handle: FileHandle) async throws -> Int {
-        let line = Locked(Data())
-        handle.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            line.withValue { $0.append(chunk) }
-            if chunk.isEmpty { handle.readabilityHandler = nil }
-        }
-        defer { handle.readabilityHandler = nil }
-        var port: Int?
-        try await eventually("the scripted provider to listen") {
-            let data = line.current
-            guard let newline = data.firstIndex(of: UInt8(ascii: "\n")),
-                  let object = try? JSONSerialization.jsonObject(with: data[..<newline]) as? [String: Any] else { return false }
-            port = object["port"] as? Int
-            return port != nil
-        }
-        return try #require(port)
     }
 
     func stop() {

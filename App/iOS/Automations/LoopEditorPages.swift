@@ -475,34 +475,20 @@ struct LoopSignalsPage: View {
         ("Issues", \.issues), ("Pull requests", \.pullRequests), ("CI failures", \.ciFailures), ("Security alerts", \.alerts),
     ]
 
-    private var github: LoopGitHubSignals? {
-        for signal in loop.signals { if case .github(let github) = signal { return github } }
-        return nil
-    }
+    private var github: LoopGitHubSignals? { loop.githubSignals }
 
     private var commands: [(index: Int, command: String)] {
         loop.signals.enumerated().compactMap { index, signal in if case .command(let command) = signal { (index, command) } else { nil } }
     }
 
-    private func updateGitHub(_ change: (inout LoopGitHubSignals) -> Void) {
-        if let index = loop.signals.firstIndex(where: { if case .github = $0 { true } else { false } }), case .github(var github) = loop.signals[index] {
-            change(&github)
-            loop.signals[index] = .github(github)
-        } else {
-            var github = LoopGitHubSignals(issues: false, pullRequests: false, ciFailures: false, alerts: false)
-            change(&github)
-            loop.signals.append(.github(github))
-        }
-    }
-
     private func githubBinding(_ path: WritableKeyPath<LoopGitHubSignals, Bool>) -> Binding<Bool> {
-        Binding(get: { github?[keyPath: path] ?? false }, set: { on in updateGitHub { $0[keyPath: path] = on } })
+        Binding(get: { github?[keyPath: path] ?? false }, set: { on in loop.updateGitHub { $0[keyPath: path] = on } })
     }
 
     private func setFilter(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if github == nil, text.isEmpty { return }
-        updateGitHub { $0.filter = text.isEmpty ? nil : text }
+        loop.updateGitHub { $0.filter = text.isEmpty ? nil : text }
     }
 
     private func addCommand() {
@@ -770,9 +756,4 @@ struct LoopSourcesBlock: View {
             }
         }
     }
-}
-
-extension String {
-    /// "Every 5 min" from "every 5 min".
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

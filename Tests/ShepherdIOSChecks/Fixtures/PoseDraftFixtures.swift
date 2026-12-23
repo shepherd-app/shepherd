@@ -25,6 +25,14 @@ enum PoseDraftFixtures {
                           prepare: { app in await reply(app, run: run) }),
             FixtureScreen(name: "duo-keep-review", hosts: IssuesPRsFixture.hosts(), routes: [.forge(.list)],
                           prepare: { app in await review(app) }),
+            // Chosen, then across the poses. The merge part runs on every device.
+            FixtureScreen(name: "duo-keep-merge", hosts: mergingHosts(), routes: [.forge(.list)],
+                          prepare: { app in await merge(app) }),
+            // A queued message being edited. Leaving the thread is checked where the window ends compact (every iPhone).
+            FixtureScreen(name: "duo-keep-queue-edit", hosts: queueHosts(), routes: [.thread(FixtureData.ref(FixtureData.extensions))],
+                          prepare: { app in await queueEdit(app, laptop: false) }),
+            FixtureScreen(name: "duo-keep-queue-edit-laptop", hosts: queueHosts(), routes: [.thread(FixtureData.ref(FixtureData.extensions))],
+                          prepare: { app in await queueEdit(app, laptop: true) }),
             // Runs on every device.
             FixtureScreen(name: "duo-keep-issue", hosts: twoRepositories(), routes: [.forge(.list)],
                           prepare: { app in await issue(app) }),
@@ -130,12 +138,113 @@ enum PoseDraftFixtures {
         await enter("Looks right", into: "the review")
         store.reviewDrafts[key]?.verdict = .approve
         await shutAndOpen(app) { when in
-            // The page and its sheet, where the move left the list in front.
-            ForgeHooks.open(key, store: store, navigator: app.navigator)
-            if store.sheet == nil { store.sheet = ForgeSheet(key: key, kind: .review) }
             try? await Task.sleep(for: .seconds(2))
             check(holds("Looks right") && store.reviewDrafts[key]?.verdict == .approve, "\(when), the review and its verdict stay")
         }
+    }
+
+    /// #31 with nothing in its way, so it merges now; the merge is taken (`accepts` records it) and every other change refused as ever.
+    private static func mergingHosts() -> [FixtureHostData] {
+        var hosts = IssuesPRsFixture.hosts()
+        hosts[0].forge = { request in
+            guard case .pullRequest = request else { return IssuesPRsFixture.answer(request, state: .open, empty: false) }
+            var detail = IssuesPRsFixture.pull31(.open)
+            detail.reviewers = []
+            detail.checks = []
+            detail.summary.reviewDecision = nil
+            return .pullRequest(detail)
+        }
+        hosts[0].accepts = { request in
+            guard case .forge(let id, .merge) = request else { return nil }
+            return .forgeResult(id: id, result: .ok)
+        }
+        return hosts
+    }
+
+    static func merge(_ app: MobileApp) async {
+        let key = IssuesPRsFixture.key(.pullRequest, 31)
+        await IssuesPRsFixture.open(app, key, tab: .summary, sheet: .merge)
+        let title = ForgePresentation.title(.rebase)
+        // The method's row is selected; the button that sends it reads the same and isn't.
+        func drawn(selected: Bool) -> NSObject? {
+            SidebarAutomationsCheck.all.first { $0.accessibilityLabel == title && $0.accessibilityTraits.contains(.selected) == selected }
+        }
+        SidebarAutomationsCheck.enableAccessibility()
+        let chosen = ForgeMergeDraft(method: .rebase, whenReady: false, deleteBranch: false, removesWorktree: false)
+        let window = app.navigator.forgeWindow
+        // Swiped away, which is the sheet's binding going nil, then opened again.
+        window.mergeDraft = chosen
+        window.sheet = nil
+        try? await Task.sleep(for: .seconds(1))
+        window.sheet = ForgeSheet(key: key, kind: .merge)
+        try? await Task.sleep(for: .seconds(1))
+        check(window.mergeDraft == ForgeMergeDraft(), "a dismissed merge sheet opens with the defaults")
+        window.mergeDraft = chosen
+        await shutAndOpen(app) { when in
+            try? await Task.sleep(for: .seconds(2))
+            check(window.mergeDraft == chosen, "\(when), the merge choices stay")
+            check(drawn(selected: true) != nil, "\(when), the sheet draws the chosen method")
+        }
+        await FixtureCheck.wait("the merge button", seconds: 10) { drawn(selected: false) != nil }
+        check(drawn(selected: false)?.accessibilityActivate() == true, "the merge is sent")
+        await FixtureCheck.wait("the merge to be taken", seconds: 15) { window.sheet == nil }
+        let sent = FixtureHost.running(FixtureData.studio)?.accepted.compactMap { request -> RemoteForgeRequest? in
+            if case .forge(_, let change) = request { return change }
+            return nil
+        }
+        check(sent == [.merge(ref: key.ref, method: .rebase, whenReady: false, deleteBranch: false)],
+              "the merge sent carries the chosen method and keeps the branch")
+    }
+
+    /// A working thread with messages queued, whose host takes queue changes (`accepts` records them).
+    private static func queueHosts() -> [FixtureHostData] {
+        var hosts = ThreadFixtures.hosts(running: ThreadFixtures.queued())
+        hosts[0].accepts = { request in
+            guard case .nativeThread(let id, _, .queue(_, _, let operation, _)) = request else { return nil }
+            return .nativeThread(id: id, result: .accepted(operationID: operation))
+        }
+        return hosts
+    }
+
+    private static func releases() -> Int {
+        FixtureHost.running(FixtureData.studio)?.accepted.filter { request in
+            if case .nativeThread(_, _, .queue(_, _, _, .hold(_, false))) = request { return true }
+            return false
+        }.count ?? 0
+    }
+
+    static func queueEdit(_ app: MobileApp, laptop: Bool) async {
+        let navigator = app.navigator
+        let ref = FixtureData.ref(FixtureData.extensions)
+        let store = app.threads.store(for: ref)
+        await FixtureCheck.wait("the queue", seconds: 20) { store.isLive && !store.queue.isEmpty }
+        let presentation = navigator.composerPresentation.state(for: ref)
+        guard let message = store.queue.first(where: { $0.id == ThreadFixtures.second }),
+              ComposerStates.shared.state(for: ref).beginQueueEdit(message, presentation: presentation)
+        else { return check(false, "the editor opens") }
+        await store.holdQueued(message.id, true)
+        presentation.editText = "Typed, not saved"
+        try? await Task.sleep(for: .seconds(1))
+        func kept(_ when: String) {
+            check(presentation.editing?.id == message.id && presentation.editText == "Typed, not saved", "\(when), the queued message's edit stays")
+            check(releases() == 0, "\(when), the message stays held")
+        }
+        if laptop {
+            guard navigator.layout == .pad else { return check(true, "not run, this needs the open Duo (-f open -r landscape)") }
+            guard await pose("book", until: { navigator.sidePane.arranged == ref }) else { return }
+            kept("in the laptop pose")
+            navigator.sidePane.arranged = nil
+            try? await Task.sleep(for: .seconds(2))
+            kept("after Back")
+            return
+        }
+        await shutAndOpen(app) { kept($0) }
+        guard navigator.layout == .phone else { return check(true, "not run, leaving the thread is checked where the window ends compact") }
+        navigator.popToRoot()
+        await FixtureCheck.wait("the editor to close", seconds: 10) { presentation.editing == nil }
+        await FixtureCheck.wait("the release", seconds: 10) { releases() > 0 }
+        try? await Task.sleep(for: .seconds(1))
+        check(releases() == 1, "leaving the thread lets the message go, once")
     }
 
     private static func twoRepositories() -> [FixtureHostData] {
@@ -155,10 +264,10 @@ enum PoseDraftFixtures {
             return check(false, "the host serves two repositories")
         }
         func reopen(listing repo: ForgeRepoChoice) async {
-            store.composingIssue = false
+            app.navigator.forgeWindow.composingIssue = false
             try? await Task.sleep(for: .seconds(1))
             store.repoID = repo.id
-            store.composingIssue = true
+            app.navigator.forgeWindow.composeIssue(in: store)
             try? await Task.sleep(for: .seconds(2))
         }
         await reopen(listing: first)

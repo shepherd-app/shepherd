@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdRemote
 
 /// What an agent (`loop_list`, `loop_read`) and anything outside Shepherd (`shepherd-cli loop`) are told of loops, from what the host
 /// keeps: the same words both ways. Pure.
@@ -37,7 +38,7 @@ public enum LoopContext {
             text += "\n"
             for step in cycle.steps {
                 // A step another Mac of the Fleet runs says where.
-                text += "- \(LoopPrompt.label(step.step)): \(step.state.rawValue)\(step.host.map { " on \(LoopPrompt.fenceSafe($0))" } ?? "")"
+                text += "- \(LoopWords.title(step.step)): \(step.state.rawValue)\(step.host.map { " on \(LoopPrompt.fenceSafe($0))" } ?? "")"
                     + "\(step.failure.map { " (\($0))" } ?? "")\n"
             }
             for suggestion in cycle.suggestions {

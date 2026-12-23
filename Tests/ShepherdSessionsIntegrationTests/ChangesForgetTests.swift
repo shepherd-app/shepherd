@@ -42,20 +42,7 @@ struct ChangesForgetTests {
         return Set(saved.keys)
     }
 
-    enum Removal: String, CaseIterable, CustomTestStringConvertible {
-        case deleteAgent, removeAgent
-        var testDescription: String { rawValue }
-
-        func apply(to server: SessionServer, _ agent: AgentID) async throws {
-            switch self {
-            case .deleteAgent: try await server.deleteAgent(agent)
-            case .removeAgent: try await server.removeAgent(agent)
-            }
-        }
-    }
-
-    @Test(arguments: Removal.allCases)
-    func deletingAnAgentForgetsItsTurnsAndCaptureQueue(_ removal: Removal) async throws {
+    @Test func deletingAnAgentForgetsItsTurnsAndCaptureQueue() async throws {
         let t = try await ChangesTurnTests.agentTurn()
         defer { t.host.stop() }
         let elsewhere = try Self.repo()
@@ -68,7 +55,7 @@ struct ChangesForgetTests {
         let agent = t.agent
         t.changes.preparedTurns.withValue { $0[agent] = (t.repo.path, .success((tree: "tree", skipped: []))) }
 
-        try await removal.apply(to: t.host.server, t.agent)
+        try await t.host.server.deleteAgent(t.agent)
 
         try await eventually("the agent's turns to go") { t.turns().isEmpty }
         try await eventually("its capture queue to go") { t.changes.captureQueueCount == queues - 1 }

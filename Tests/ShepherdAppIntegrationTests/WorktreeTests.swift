@@ -6,9 +6,6 @@ import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
 
-/// A repository at `<root>/proj` with one commit on `main`. Worktrees `GitWorktree.add`
-/// creates land in the scratch support folder. With `origin`, a
-/// local bare repository stands in for the remote (no network).
 /// `state` with no agent's checkout read, which the host refreshes on its own.
 func withoutCheckouts(_ state: ShepherdState) -> ShepherdState {
     var state = state
@@ -16,6 +13,9 @@ func withoutCheckouts(_ state: ShepherdState) -> ShepherdState {
     return state
 }
 
+/// A repository at `<root>/proj` with one commit on `main`. Worktrees `GitWorktree.add`
+/// creates land in the scratch support folder. With `origin`, a
+/// local bare repository stands in for the remote (no network).
 struct WorktreeSandbox {
     let root: URL
     let repo: URL

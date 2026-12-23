@@ -72,6 +72,16 @@ extension HostChildren {
         }
     }
 
+    /// A helper or workflow is at work, which stopping the parent's engine would end.
+    var hasHelperAtWork: Bool {
+        lock.withLock { workflows.values.contains { $0.state == "running" } || runs.values.contains { $0.live && !$0.paused } }
+    }
+
+    /// A result is on its way to the parent or due to be sent (never one whose delivery went unanswered).
+    var hasPendingResult: Bool {
+        lock.withLock { sending || pending.values.contains { !$0.uncertain } }
+    }
+
     /// Stops reading every helper and describes them; nil when one is in the middle of something. Nothing is read after it
     /// until `resumeAfterHandoff`.
     func handoff() -> Handoff? {

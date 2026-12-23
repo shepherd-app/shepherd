@@ -43,7 +43,7 @@ struct HomeScreen: View {
         }
         .refreshable {
             hosts.retryAll()
-            await feed.refresh()
+            await feed.refresh(rereadQuiet: true)
         }
         .task { await feed.watch() }
         .navigationTitle("Shepherd")

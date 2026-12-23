@@ -25,7 +25,6 @@ test("a Project worker runs a skill that starts a reviewer helper and reads its 
     onFrame(frame, reply) {
       if (frame.type === "childScope") reply({ type: "childScope", id: frame.id, scope: { ...scope, sessionID: frame.sessionID } });
       else if (frame.type === "projectRuntime") reply({ type: "projectRuntime", id: frame.id, project: { id: "project", settings: { instructions: "" }, memory: [], tasks: [] } });
-      else if (frame.type === "prepareProjectConfiguration") reply({ type: "ok", id: frame.id });
     },
     onRequest({ body }) {
       const text = said(body);

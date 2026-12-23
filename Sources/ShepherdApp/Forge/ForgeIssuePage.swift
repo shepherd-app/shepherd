@@ -73,7 +73,7 @@ private struct ForgeIssueContent: View {
         let badge = ForgePresentation.badge(summary.state)
         let now = store.now()
         ForgeColumns {
-            ForgeStateTag(label: badge.label, tone: badge.tone, plain: true)
+            ForgeStateTag(label: badge.label)
             ForgeTitle(title: summary.title, editable: true) { await store.perform(.editTitle(ref: summary.ref, title: $0)) }
                 .padding(.top, SH.Space.l - SH.Space.xxs)
             ForgeByline(author: summary.author, you: isViewer(summary.author), verb: "opened this", age: ForgePresentation.ago(issue.createdAt, now: now))

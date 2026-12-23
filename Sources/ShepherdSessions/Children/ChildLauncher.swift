@@ -275,30 +275,4 @@ enum ChildFork {
         }
         try PiHome.write(data, to: file, mode: 0o600)
     }
-
-    /// A pi session file's messages on its current branch, in wire form (custom notes as `custom`): a pi parent's context.
-    static func piSessionMessages(_ file: URL) -> [[String: Any]] {
-        guard let data = FileManager.default.contents(atPath: file.path) else { return [] }
-        var entries: [String: [String: Any]] = [:], order: [String] = []
-        for line in data.split(separator: 10) {
-            guard let entry = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], entry["type"] as? String != "session",
-                  let id = entry["id"] as? String else { continue }
-            entries[id] = entry
-            order.append(id)
-        }
-        var branch: [String] = [], cursor = order.last, seen = Set<String>()
-        while let id = cursor, let entry = entries[id], seen.insert(id).inserted {
-            branch.append(id)
-            cursor = entry["parentId"] as? String
-        }
-        return branch.reversed().compactMap { id -> [String: Any]? in
-            guard let entry = entries[id] else { return nil }
-            switch entry["type"] as? String {
-            case "message": return entry["message"] as? [String: Any]
-            case "custom_message": return ["role": "custom", "customType": entry["customType"] ?? "note", "content": entry["content"] ?? "", "display": entry["display"] ?? false]
-            case "compaction": return ["role": "compactionSummary", "summary": entry["summary"] ?? ""]
-            default: return nil
-            }
-        }
-    }
 }

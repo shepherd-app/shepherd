@@ -7,8 +7,8 @@ import ShepherdUI
 import SwiftUI
 @testable import ShepherdApp
 
-/// Realistic large fixtures for the long-list measurements (`ListPerformanceReport`,
-/// `ListPerformanceTests`): a fleet's sidebar, a busy palette, a big diff, a long thread, a long
+/// Realistic large fixtures for the long-list measurements
+/// (`ListPerformanceTests`): a fleet's sidebar, a busy palette, a big diff, a long thread, a long
 /// subagent transcript, and a crowd of subagents.
 @MainActor
 enum ListFixtures {

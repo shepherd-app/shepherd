@@ -94,7 +94,7 @@ extension DesignPreviewTests {
         try await Preview.render("design-ref-menus", size: CGSize(width: 720, height: 300)) {
             HStack(alignment: .top, spacing: SH.Space.xl) {
                 CanvasMenuLookalike(items: items)
-                CanvasMenuLookalike(items: [], menu: vm.designMenu(.local(checkout.id), context: .toolbar))
+                DesignMenuLookalike(menu: vm.designMenu(.local(checkout.id), context: .toolbar))
             }
             .padding(SH.Space.xl)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -278,22 +278,14 @@ extension DesignPreviewTests {
 /// A native menu's items as the boards draw them, for a capture (a real menu is its own window).
 private struct CanvasMenuLookalike: View {
     let items: [SHCanvasMenuItem]
-    var menu: DesignMenu? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let menu {
-                ForEach(Array(menu.sections.enumerated()), id: \.offset) { index, section in
-                    if index > 0 { SHHairline().padding(.vertical, SH.Space.xs) }
-                    ForEach(section) { item in row(item.title, symbol: item.symbol, chord: nil, destructive: item.destructive) }
-                }
-            } else {
-                ForEach(items) { item in
-                    if item.isDivider {
-                        SHHairline().padding(.vertical, SH.Space.xs)
-                    } else {
-                        row(item.title, symbol: item.symbol ?? "circle", chord: chord(item), destructive: item.destructive)
-                    }
+            ForEach(items) { item in
+                if item.isDivider {
+                    SHHairline().padding(.vertical, SH.Space.xs)
+                } else {
+                    row(item.title, symbol: item.symbol ?? "circle", chord: chord(item), destructive: item.destructive)
                 }
             }
         }

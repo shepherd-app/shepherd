@@ -148,22 +148,7 @@ struct AutomationEditorSheet: View {
                     }
                 }
                 SheetRow("Prompt", alignment: .firstTextBaseline) {
-                    TextEditor(text: $prompt)
-                        .writingToolsBehavior(.disabled)
-                        .focused($promptFocused)
-                        .shText(.body)
-                        .foregroundStyle(Color.sh.textPrimary)
-                        .scrollContentBackground(.hidden)
-                        .frame(height: AppLayout.promptEditorHeight)
-                        .padding(SH.Space.m)
-                        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.s))
-                        .shBorder(Color.sh.lineStrong, radius: SH.Radius.s)
-                        .overlay {
-                            Color.clear
-                                .shFocusRing(promptFocused, radius: SH.Radius.s)
-                                .allowsHitTesting(false)
-                        }
-                        .accessibilityLabel("Prompt")
+                    editor($prompt, focus: $promptFocused, height: AppLayout.promptEditorHeight, label: "Prompt")
                 }
                 if triggers {
                     triggerSection
@@ -977,15 +962,8 @@ extension AutomationEditorSheet {
         Binding(get: {
             loop.signals.contains { if case .github(let github) = $0 { github[keyPath: path] } else { false } }
         }, set: { on in
-            if let index = loop.signals.firstIndex(where: { if case .github = $0 { true } else { false } }),
-               case .github(var github) = loop.signals[index] {
-                github[keyPath: path] = on
-                loop.signals[index] = .github(github)
-            } else if on {
-                var github = LoopGitHubSignals(issues: false, pullRequests: false, ciFailures: false, alerts: false)
-                github[keyPath: path] = true
-                loop.signals.append(.github(github))
-            }
+            // Turning a kind off adds no signal.
+            if on || loop.githubSignals != nil { loop.updateGitHub { $0[keyPath: path] = on } }
         })
     }
 
@@ -1048,10 +1026,8 @@ extension AutomationEditorSheet {
         case .command: loop.signals.append(.command(text))
         case .mcp: loop.useServer(text)
         case .githubFilter:
-            if let index = loop.signals.firstIndex(where: { if case .github = $0 { true } else { false } }),
-               case .github(var github) = loop.signals[index] {
-                github.filter = text
-                loop.signals[index] = .github(github)
+            if loop.githubSignals != nil {
+                loop.updateGitHub { $0.filter = text }
             } else {
                 loop.signals.append(.github(LoopGitHubSignals(filter: text)))
             }

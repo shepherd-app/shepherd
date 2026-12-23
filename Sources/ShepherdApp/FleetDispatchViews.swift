@@ -15,7 +15,6 @@ final class FleetThreadActions: @unchecked Sendable {
     /// Opens the thread that ran a result's work (the card's Open thread), and its changes (Review changes).
     var openResult: @MainActor (FleetDispatchCard) -> Void = { _ in }
     var reviewResult: @MainActor (FleetDispatchCard) -> Void = { _ in }
-    /// Opens the thread that sent this one (the header's "sent by" link).
     /// Tries the Mac's link again now (the offline banner's Retry).
     var retryHost: @MainActor () -> Void = {}
     /// The move card's Cancel (a move waiting for the turn to end) and Dismiss (a failed one).

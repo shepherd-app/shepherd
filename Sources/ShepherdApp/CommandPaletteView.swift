@@ -157,11 +157,16 @@ struct PaletteCard: View {
         .onChange(of: items) { refreshResults(followingHighlight: true) }
         .onKeyPress(.upArrow) {
             highlight.move(to: max(0, highlight.index - 1))
+            SHRowSpeech.voiceOver.say { spokenRow }
             return .handled
         }
         .onKeyPress(.downArrow) {
             highlight.move(to: min(max(0, results.rows.count - 1), highlight.index + 1))
+            SHRowSpeech.voiceOver.say { spokenRow }
             return .handled
+        }
+        .shSpeaksAfterTyping(query.isEmpty ? nil : query) {
+            spokenRow ?? Self.emptyText(query: query, searching: searching)
         }
         .onKeyPress(.tab) {
             let all = PaletteItem.Scope.allCases
@@ -177,6 +182,12 @@ struct PaletteCard: View {
     }
 
     // MARK: Results
+
+    private var spokenRow: String? {
+        guard results.rows.indices.contains(highlight.index) else { return nil }
+        let item = results.rows[highlight.index]
+        return SHRowSpeech.palette(title: item.title, context: item.subtitle)
+    }
 
     private var resultsList: some View {
         #if DEBUG

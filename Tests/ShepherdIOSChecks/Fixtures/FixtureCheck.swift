@@ -13,6 +13,11 @@ enum FixtureCheck {
         if message.hasPrefix("FIXTURE CHECK FAILED") { fail(message) }
     }
 
+    static func check(_ ok: Bool, _ what: String) {
+        report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
+        fflush(stdout)
+    }
+
     @MainActor
     static func wait(_ name: String, seconds: Double, until condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(seconds)

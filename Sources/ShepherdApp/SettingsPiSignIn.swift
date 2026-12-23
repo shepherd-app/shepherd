@@ -123,14 +123,6 @@ struct PiSignInSettings<SubscriptionsFooter: View>: View {
         }
     }
 
-    static func dot(_ dot: SHProviderStatus.Dot) -> SHRowDot {
-        switch dot {
-        case .on: .on
-        case .attention, .live: .warn
-        case .off: .off
-        }
-    }
-
     /// Keep the plan and key source above the available limits.
     private func hint(_ row: ProviderRowModel, list: PiAccountList?) -> String {
         let status = PiSignInWords.status(row.auth)
@@ -271,30 +263,6 @@ enum PiSignInWords {
     static func balance(_ balance: PiBalance, locale: Locale = .current) -> String {
         HostInventoryPresentation.balanceWords(HostBalance(amount: balance.amount, currency: balance.currency, label: balance.label), locale: locale)
     }
-
-    /// "resets 3:40 PM" today, "resets Thu 3:40 PM" later. A window whose reset has passed (an
-    /// old reading) is back to 0%.
-    static func usage(_ windows: [PiUsageWindow], now: Date = Date()) -> [SHUsageWindow] {
-        windows.map { window in
-            if let date = window.resetsAt, date <= now { return SHUsageWindow(name: window.name, fraction: 0, resets: nil) }
-            let resets = window.resetsAt.map { date in
-                Calendar.current.isDate(date, inSameDayAs: now)
-                    ? "resets " + date.formatted(date: .omitted, time: .shortened)
-                    : "resets " + date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
-            }
-            return SHUsageWindow(name: window.name, fraction: window.usedPercent / 100, resets: resets)
-        }
-    }
-
-    /// "as of 2 hr. ago" for a reading older than 15 minutes; nil for a fresh one.
-    static func asOf(_ readAt: Date?, now: Date = Date()) -> String? {
-        guard let readAt, now.timeIntervalSince(readAt) > staleAfter else { return nil }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return "as of " + formatter.localizedString(for: readAt, relativeTo: now)
-    }
-
-    static let staleAfter: TimeInterval = 15 * 60
 
     /// Once under Subscriptions: "Signing in to Anthropic, OpenAI Codex, Kimi or Radius here and in
     /// your terminal pi can sign one of them out."

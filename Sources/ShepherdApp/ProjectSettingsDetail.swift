@@ -339,7 +339,7 @@ struct ProjectSettingsDetail: View {
                 readingCard
                 hostsCard
                 Text("SYSTEM.md replaces the system prompt. APPEND_SYSTEM.md adds to it.")
-                    .font(.shSans(AppLayout.projectsPathSize)).foregroundStyle(Color.sh.settingsMuted)
+                    .font(.shSans(AppLayout.projectsPathSize)).foregroundStyle(Color.sh.textTertiary)
                     .lineSpacing(AppLayout.projectSideLineExtra).fixedSize(horizontal: false, vertical: true)
             } else { hostsCard }
         }.frame(maxWidth: .infinity, alignment: .top)
@@ -350,10 +350,10 @@ struct ProjectSettingsDetail: View {
     private var readingCard: some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
             Text("CONTEXT FILES").font(.shMono(SHTextStyle.micro.size))
-                .tracking(SHTextStyle.micro.size * AppLayout.projectReadingTracking).foregroundStyle(Color.sh.settingsMuted)
+                .tracking(SHTextStyle.micro.size * AppLayout.projectReadingTracking).foregroundStyle(Color.sh.textTertiary)
             VStack(spacing: 0) {
                 ForEach(model.readRows) { row in
-                    if row.id != model.readRows.first?.id { Color.sh.projectRowDivider.frame(height: SH.hairline(displayScale)) }
+                    if row.id != model.readRows.first?.id { Color.sh.lineSubtle.frame(height: SH.hairline(displayScale)) }
                     HStack(spacing: SH.Space.m) {
                         Circle().fill(row.selected ? Color.sh.running : Color.sh.textTertiary)
                             .frame(width: AppLayout.projectDotSize, height: AppLayout.projectDotSize)
@@ -361,12 +361,12 @@ struct ProjectSettingsDetail: View {
                             .foregroundStyle(row.selected ? Color.sh.textPrimary : Color.sh.textSecondary)
                         Spacer(minLength: 0)
                         Text(row.scope).font(.shMono(SHTextStyle.micro.size)).lineLimit(1)
-                            .foregroundStyle(row.selected ? Color.sh.running : Color.sh.settingsMuted)
+                            .foregroundStyle(row.selected ? Color.sh.running : Color.sh.textTertiary)
                     }.padding(.horizontal, SH.Space.l).padding(.vertical, SH.Space.s)
                         .frame(minHeight: AppLayout.projectReadRowHeight)
                 }
             }.clipShape(RoundedRectangle(cornerRadius: SHCardRowMetrics.settingsCardRadius))
-                .shBorder(Color.sh.projectDivider, radius: SHCardRowMetrics.settingsCardRadius)
+                .shBorder(Color.sh.lineSubtle, radius: SHCardRowMetrics.settingsCardRadius)
         }
     }
 

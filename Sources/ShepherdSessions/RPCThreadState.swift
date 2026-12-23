@@ -479,9 +479,25 @@ final class RPCThreadState {
     /// Off must reach pi even if On supersedes it before stdin has room.
     private var pendingGoalDisable = false
     var goalYieldGeneration: String?
+    /// The goal steps aside for a move to another harness (`yieldGoalToMove`), not for the queue.
+    var goalYieldsToMove = false
     private var goalCommand: UUID?
     private var goalCommandFailure: String?
     var onGoalChanged: ((NativeGoal?) -> Void)?
+
+    /// Server queue: resumes the goal a move to this engine carried over paused, in the window it had. False to ask
+    /// again: the engine hasn't shown the goal, or the turn it takes over hasn't started (its kickoff waits behind it).
+    func resumeCarriedGoal(id: String, deadline: Double?) -> Bool {
+        guard let goal else { return false }
+        guard goal.id == id, goal.state == .paused else { return true }
+        guard !restoringRecovery, !recoveryResumePending || running else { return false }
+        var object: [String: Any] = ["action": "resume", "expectedGoalID": id, "expectedGoalState": goal.state.rawValue]
+        if let deadline { object["deadline"] = deadline }
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return true }
+        session.request(.prompt(message: "/shepherd-goal " + String(decoding: data, as: UTF8.self), streamingBehavior: .steer),
+                        timeout: Self.promptTimeout) { _ in }
+        return true
+    }
 
     func setGoalsEnabled(_ enabled: Bool, notifyController: Bool = true) {
         let changed = goalsEnabled != enabled
@@ -661,9 +677,7 @@ final class RPCThreadState {
         lastTurnResult = nil; lastTurnResultDeliveryID = nil
     }
     static func visibleProjectResult(_ message: RPCMessage) -> ProjectVisibleResult {
-        let text = message.content.compactMap { block -> String? in
-            if case .text(let text) = block { return text }; return nil
-        }.joined(separator: "\n")
+        let text = message.texts.joined(separator: "\n")
         let supported = message.content.allSatisfy { block in
             switch block { case .text, .thinking: true; default: false }
         }
@@ -752,6 +766,8 @@ final class RPCThreadState {
     var harnessSwitches: [ThreadOriginStore.HarnessSwitch] = []
     /// The host is handing this thread to another harness (`SessionServer+HarnessSwitch`): its queue waits for the new one.
     var heldForHandOff = false
+    /// pi's children extension holds a helper's result it hasn't given the thread yet (`setAgentChildren`).
+    var childResultPending = false
     /// The engine holds the run at a boundary the host asked for (`RPCCommand.holdAtBoundary`).
     var onBoundaryHeld: (() -> Void)?
     /// What extension commands the user ran said back, newest last, and the commands in flight
@@ -998,6 +1014,8 @@ final class RPCThreadState {
             if !items.isEmpty {
                 yieldGoalToQueue()
                 signalParentInput(waiting: true)
+            } else if goalYieldsToMove {
+                yieldGoalToQueue()
             }
         case .agentEnd(let messages, _):
             pushFinalText = nil
@@ -1005,9 +1023,7 @@ final class RPCThreadState {
                final.stopReason == "stop", final.content.allSatisfy({
                    switch $0 { case .text, .thinking: true; default: false }
                }) {
-                pushFinalText = final.content.compactMap { block -> String? in
-                    if case .text(let text) = block { return text }; return nil
-                }.joined(separator: "\n")
+                pushFinalText = final.texts.joined(separator: "\n")
             }
             if let message = messages.last(where: { $0.role == "assistant" }) {
                 if lastTurnAssistant == nil { lastTurnAssistant = Self.project(entryID: liveEntryID(for: message), message: message) }
@@ -1070,10 +1086,7 @@ final class RPCThreadState {
             refreshSkillsIfIdle()
             onRunState?(false)
         case .messageStart(let message) where message.role == "user":
-            onTurnEvent?(.message(timestamp: message.timestamp, text: DesignViewRecord.strippingFence(from: message.content.compactMap { block -> String? in
-                if case .text(let text) = block { return text }
-                return nil
-            }.joined())))
+            onTurnEvent?(.message(timestamp: message.timestamp, text: DesignViewRecord.strippingFence(from: message.texts.joined())))
             userMessageStarted(message)
         case .messageEnd(let message) where message.role == "user":
             userMessageEnded(message)
@@ -1977,10 +1990,7 @@ final class RPCThreadState {
         var unclaimed = sent
         var ids: Set<String> = []
         for entry in entries where entry.message.role == "user" {
-            let text = entry.message.content.compactMap { block -> String? in
-                if case .text(let text) = block { return text }
-                return nil
-            }.joined()
+            let text = entry.message.texts.joined()
             // pi stamps the message after the extension records it; a second of slack covers rounding.
             let written = entry.message.timestamp ?? .infinity
             guard let index = unclaimed.firstIndex(where: { $0.text == text && written >= $0.at - 1000 }) else { continue }
@@ -2475,10 +2485,7 @@ final class RPCThreadState {
                 value.timing = timingByTimestamp[time]
             }
             if message.role == "user" {
-                let text = message.content.compactMap { block -> String? in
-                    if case .text(let text) = block { return text }
-                    return nil
-                }.joined()
+                let text = message.texts.joined()
                 // A design comment's origin is its fence (`project`), which pi keeps.
                 if value.origin == nil {
                     value.origin = origins[value.entryID]?.origin(text: DesignViewRecord.strippingFence(from: text))
@@ -3632,6 +3639,8 @@ final class RPCThreadState {
                     if prior?.id != next?.id || prior?.state != next?.state || prior?.reason != next?.reason {
                         onGoalChanged?(next)
                     }
+                    // Its question answered, a goal goes on in the same run, which the move still waits for.
+                    if goalYieldsToMove, prior?.isActive != true { yieldGoalToQueue() }
                 }
                 return
             }
@@ -4408,7 +4417,10 @@ extension RPCThreadState {
         var goal: NativeGoal?
         var goalsAvailable: Bool?
         var goalYields: Bool?
+        var goalYieldsToMove: Bool?
         var subagents: [NativeSubagent]?
+        /// pi says this only when it changes, so the next build would not hear it again.
+        var childResultPending: Bool?
         var commandNotices: [CommandNotice]?
         // What waits for it.
         var items: [QueueItem]?
@@ -4509,7 +4521,9 @@ extension RPCThreadState {
         out.goal = goal
         out.goalsAvailable = goalsAvailable
         out.goalYields = goalYieldGeneration == generation
+        out.goalYieldsToMove = goalYieldsToMove
         out.subagents = subagents
+        out.childResultPending = childResultPending
         out.commandNotices = commandNotices
         out.items = items
         out.deleted = deleted.map { Handoff.Deleted(item: $0.item, index: $0.index) }
@@ -4599,7 +4613,9 @@ extension RPCThreadState {
         goal = saved.goal
         goalsAvailable = saved.goalsAvailable ?? false
         goalYieldGeneration = saved.goalYields == true ? generation : nil
+        goalYieldsToMove = saved.goalYieldsToMove ?? false
         subagents = saved.subagents ?? []
+        childResultPending = saved.childResultPending ?? false
         commandNotices = saved.commandNotices ?? []
         items = saved.items ?? []
         deleted = (saved.deleted ?? []).map { ($0.item, $0.index) }

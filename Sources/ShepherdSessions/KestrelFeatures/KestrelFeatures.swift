@@ -83,8 +83,8 @@ final class KestrelFeatures {
                                  home: HookCatalog.home(fallback: userHome))
         }
         if environment[GoalExtension.environmentKey] == "1" {
-            goal = KestrelGoal(features: self, file: stateDirectory.appendingPathComponent("goals", isDirectory: true)
-                .appendingPathComponent(sessionID + ".json"), enabled: environment["SHEPHERD_GOALS_ENABLED"] == "1")
+            goal = KestrelGoal(features: self, file: KestrelGoal.file(stateDirectory: stateDirectory, sessionID: sessionID),
+                               enabled: environment["SHEPHERD_GOALS_ENABLED"] == "1")
         }
         if environment["SHEPHERD_NEEDS_NAME"] == "1" {
             namer = KestrelNamer(features: self, models: environment["SHEPHERD_TEXT_GENERATION_MODELS"] ?? "",

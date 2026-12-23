@@ -14,8 +14,11 @@ final class SettingsSelection {
     /// The list's search text, on iPhone and beside the iPad's list; per window, so a
     /// fixture can set it before its shot.
     var searchQuery = ""
+    /// A page was chosen here: General, which shows until one is, was not.
+    @ObservationIgnored private(set) var chose = false
 
     func select(_ page: SettingsPage, row: String? = nil) {
+        chose = true
         location = (page, row)
     }
 

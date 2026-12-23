@@ -13,8 +13,6 @@ public struct HookRowValue: Equatable, Identifiable, Sendable {
     public var matcherIsAny: Bool
     public var command: String
     public var source: String
-    /// The source by folder ("This Mac · ~/.claude", "payments · .shepherd"): the iPad's column.
-    public var shortSource: String
     public var on: Bool
     /// The switch can't change it: a type Shepherd doesn't run.
     public var locked: Bool
@@ -35,7 +33,6 @@ public struct HookFileRow: Equatable, Identifiable, Sendable {
     public var id: String
     public var path: String
     public var shownPath: String
-    public var format: String
     public var count: String
     public var state: String
     public var tone: Tone
@@ -85,7 +82,6 @@ public enum HooksPresentation {
         return HookRowValue(id: entry.slot, hash: entry.hash, matcher: any ? anyLabel : entry.matcher, matcherIsAny: any,
                             command: command(entry.handler),
                             source: showScope ? sourceLabel(entry, home: home) : folderLabel(entry.file),
-                            shortSource: shortSourceLabel(entry, home: home),
                             on: entry.runs, locked: lockHelp != nil, lockHelp: lockHelp)
     }
 
@@ -101,14 +97,6 @@ public enum HooksPresentation {
         switch entry.scope {
         case .mac: "This Mac · " + tilde(entry.file, home: home)
         case .space(let root): (root as NSString).lastPathComponent + " · " + relative(entry.file, to: root)
-        }
-    }
-
-    /// "This Mac · ~/.claude", "payments · .shepherd".
-    public static func shortSourceLabel(_ entry: HookEntry, home: String) -> String {
-        switch entry.scope {
-        case .mac: "This Mac · " + tilde((entry.file as NSString).deletingLastPathComponent, home: home)
-        case .space(let root): (root as NSString).lastPathComponent + " · " + folderLabel(entry.file)
         }
     }
 
@@ -142,7 +130,7 @@ public enum HooksPresentation {
 
     public static func fileRow(_ source: HookSource, home: String) -> HookFileRow {
         let shown = source.scope.root.map { relative(source.path, to: $0) } ?? tilde(source.path, home: home)
-        var row = HookFileRow(id: source.path, path: source.path, shownPath: shown, format: source.format.name, count: "–",
+        var row = HookFileRow(id: source.path, path: source.path, shownPath: shown, count: "–",
                               state: "", tone: .ok, action: nil, dimmed: false)
         switch source.state {
         case .loaded(let count):
@@ -157,9 +145,6 @@ public enum HooksPresentation {
         }
         return row
     }
-
-    /// Files that exist (Sources' count).
-    public static func fileCount(_ snapshot: HookCatalogSnapshot) -> Int { snapshot.sources.count { $0.state != .notFound } }
 
     /// "1 hook", "8 hooks".
     public static func hooks(_ count: Int) -> String { count == 1 ? "1 hook" : "\(count) hooks" }

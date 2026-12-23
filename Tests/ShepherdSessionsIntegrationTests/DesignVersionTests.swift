@@ -31,7 +31,7 @@ struct DesignVersionTests {
 
         let versions = try await h.server.designVersions(design.id, path: main)
         #expect(versions.map(\.number) == [1, 2], "a write that changes nothing keeps nothing")
-        #expect(versions.map(\.sha256) == [DesignStore.sha256(Data(Self.board("One").utf8)), DesignStore.sha256(Data(Self.board("Two").utf8))])
+        #expect(versions.map(\.sha256) == [FleetSyncProtocol.hash(Data(Self.board("One").utf8)), FleetSyncProtocol.hash(Data(Self.board("Two").utf8))])
         let snapshot = try await h.server.designSnapshot(design.id)
         #expect(snapshot.boards.keys.map(\.rawValue) == ["flows/Main.dc.html"], "versions are no boards")
 
@@ -73,7 +73,7 @@ struct DesignVersionTests {
         let versions = try await h.server.designVersions(design.id, path: main)
         #expect(versions.count == DesignBoardVersion.kept)
         #expect(versions.map(\.number) == Array(6...25))
-        #expect(versions.last?.sha256 == DesignStore.sha256(Data(Self.board("Take 24").utf8)))
+        #expect(versions.last?.sha256 == FleetSyncProtocol.hash(Data(Self.board("Take 24").utf8)))
     }
 
     /// A tweak on every element of a name writes each board it reaches as one change: one

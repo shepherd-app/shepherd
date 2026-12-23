@@ -527,9 +527,9 @@ struct RemoteHostTests {
         let agent = Fixture.agent("remote worker", in: space)
         try await remote.host.server.putState(Fixture.state(spaces: [space], agents: [agent]))
         let minted = AgentID()
-        let requests = RecordedCreates()
+        let requests = Locked<[RemoteCreateAgentRequest]>([])
         remote.host.server.onRemoteCreateAgent = { request, completion in
-            requests.append(request)
+            requests.withValue { $0.append(request) }
             completion(.success(minted))
         }
         let vm = try await local.start()
@@ -548,8 +548,8 @@ struct RemoteHostTests {
         try await eventuallyOnMain("the new remote agent to be selected") {
             vm.selectedRemoteAgent == RemoteAgentRef(hostID: connection.id, agentID: minted)
         }
-        #expect(requests.all.map(\.spaceID) == [space.id] && requests.all.map(\.cwd) == [space.path])
-        #expect(requests.all.map(\.initialPrompt) == ["Fix the flaky upload test"])
+        #expect(requests.current.map(\.spaceID) == [space.id] && requests.current.map(\.cwd) == [space.path])
+        #expect(requests.current.map(\.initialPrompt) == ["Fix the flaky upload test"])
         #expect(vm.shownDestination == nil && vm.newThread.prompt.isEmpty)
         #expect(local.server.state.agents.isEmpty)
     }
@@ -831,11 +831,4 @@ struct RemotePaneStreamTests {
         }
         #expect(await server.sessionInfo(sessionID: info.id)?.isAlive == true)
     }
-}
-
-final class RecordedCreates: @unchecked Sendable {
-    private let lock = NSLock()
-    private var requests: [RemoteCreateAgentRequest] = []
-    func append(_ request: RemoteCreateAgentRequest) { lock.withLock { requests.append(request) } }
-    var all: [RemoteCreateAgentRequest] { lock.withLock { requests } }
 }

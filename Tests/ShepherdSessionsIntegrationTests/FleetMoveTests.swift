@@ -278,6 +278,55 @@ struct FleetMoveTests {
         }
     }
 
+    /// A message sent to a sleeping thread waits in this Mac's memory for a pi, and a move would neither start one nor carry it.
+    @Test func aMoveIsRefusedWhileAMessageWaitsForThePiToStart() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let item = RPCThreadState.QueueItem(entry: NativeQueuedMessage(id: UUID(), text: "then the docs", sentAt: 0), images: [])
+        await a.server.enqueueValue { @Sendable in a.server.waitingForPi[agent.id] = [item] }
+
+        for when in [FleetMoveRequest.When.now, .whenDone] {
+            do {
+                try await Self.move(agent.id, from: a, to: "Mac mini", when: when)
+                Issue.record("The move (\(when)) would leave the message behind")
+            } catch RemoteHostClientError.rejected(_, let message) {
+                #expect(message == "This thread has 1 queued message. Send or delete it before moving it.")
+            }
+        }
+        #expect(Self.copy(of: agent.id, on: a)?.movedTo == nil && Self.copy(of: agent.id, on: b) == nil)
+        let waiting = await a.server.enqueueValue { @Sendable in a.server.waitingForPi[agent.id] }
+        #expect(waiting == [item])
+    }
+
+    @Test func aSendToASleepingThreadThatIsMovingIsRefused() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        _ = Self.engineOf(a) { $0.holdCommit = true }
+        let started = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await FleetDispatchTests.wait("the worktree to wait on the Mac mini") { b.taken().first?.move?.stage == .staged }
+
+        func expectRefused() async throws {
+            let send = NativeThreadRequest.send(expectedSessionID: "", generation: "", operationID: UUID(), text: "then the docs", delivery: .followUp)
+            do {
+                let result = try await a.server.nativeThread(agentID: agent.id, request: send)
+                Issue.record("The send was taken: \(result)")
+            } catch RemoteHostClientError.rejected(let code, _) {
+                #expect(code == "thread_moving")
+            }
+            let waiting = await a.server.enqueueValue { @Sendable in a.server.waitingForPi[agent.id] }
+            #expect(waiting == nil)
+        }
+        try await expectRefused()
+
+        _ = Self.engineOf(a) { $0.holdCommit = false }
+        _ = Self.engineOf(a) { $0.linkChanged() }
+        try await Self.finish(started.id, from: a)
+        // A client that hasn't dropped the thread yet sends to the tombstone.
+        try await expectRefused()
+    }
+
     // MARK: This Mac updates in place
 
     /// A take-over carries the running turn, so the move waiting for it goes on; a restart still ends it.
@@ -664,6 +713,58 @@ struct FleetMoveTests {
         #expect(settled.id == id && settled.state == .done)
         #expect(Self.moves(a).count == 1 && b.taken().count == 1)
         #expect(b.server.state.agents.filter { $0.id == agent.id }.count == 1)
+    }
+
+    // MARK: Cancelled
+
+    @Test func aCancelThatCouldNotGoAtOnceIsSentAgainUntilTheOtherMacDropsTheMove() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        let gate = FleetTestGate()
+        await gate.close()
+        _ = Self.engineOf(a) { engine in engine.wire = { chunk in await gate.pass(); return chunk } }
+        let started = try await Self.move(agent.id, from: a, to: "Mac mini")
+        try await FleetDispatchTests.wait("the conversation to be on its way") { await gate.waiting > 0 }
+        // The create still holds the move, as far as the cancel can tell.
+        _ = Self.engineOf(a) { engine in
+            engine.sending.insert(started.id)
+            engine.cancelMove(started.id)
+        }
+        #expect(b.taken().first?.state == .preparing)
+        _ = Self.engineOf(a) { engine in
+            engine.sending.remove(started.id)
+            engine.evaluate()
+        }
+        try await FleetDispatchTests.wait("the other Mac to drop the move") {
+            b.taken().first?.state == .cancelled && Self.engineOf(a) { $0.record(started.id)?.move?.cancelPending == false } == true
+        }
+        #expect(try git(["branch", "--list", Self.branch], in: b.folder).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        await gate.open()
+    }
+
+    @Test func aMoveThatOwesTheOtherMacNothingIsSettledAtOnce() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop() }
+        let (agent, _) = try await Self.thread(on: a)
+        try a.report(agent.id, .working)
+        try await FleetDispatchTests.wait("the thread to be working") { Self.copy(of: agent.id, on: a)?.status == .working }
+        let started = try await Self.move(agent.id, from: a, to: "Mac mini", when: .whenDone)
+        b.stop()
+        _ = Self.engineOf(a) { $0.cancelMove(started.id) }
+        #expect(Self.engineOf(a) { $0.record(started.id)?.move?.cancelPending } == false, "it only waited for the turn")
+
+        // One that failed towards a Mac that has since left the fleet has nobody to tell.
+        let owed = Self.engineOf(a) { engine -> Bool? in
+            let id = UUID()
+            engine.outbound[id] = FleetDispatchRecord(
+                id: id, kind: .move, parentHostID: engine.hostID, parentHostName: "MacBook Pro", targetHostID: UUID(), state: .failed,
+                title: "Fix it", task: "", repoKey: "",
+                move: FleetMoveInfo(agentID: AgentID(), stage: .worktree, sessionID: "s", cancelPending: true), createdAt: engine.now)
+            engine.sendMoveCancel(id)
+            return engine.outbound[id]?.move?.cancelPending
+        }
+        #expect(owed == .some(.some(false)))
     }
 
     // MARK: From a phone

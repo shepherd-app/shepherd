@@ -191,6 +191,56 @@ struct DesignMarkupIntegrationTests {
         #expect(fences.map { String($0.text) } == ["tools:0 Thicker bars on phone.", "tools:0 Show counts here too."])
     }
 
+    @Test func aProposalTheAgentRefusesDoesNotHoldBackTheRest() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let designID = try await DesignCommentIntegrationTests.design(h, agentID: pi.agent.id)
+        _ = try await pi.ready()
+
+        // The stub pi refuses any prompt that says "refuse".
+        _ = try await propose(h, designID, call: "c3", texts: ["refuse Thicker bars on phone.", "tools:0 Show counts here too."])
+        let applied = try await h.server.settleDesignProposals(designID, proposals: ["c3#0", "c3#1"], deliver: true)
+        #expect(applied.undelivered == "The agent refused it: refused by the stub")
+        #expect(applied.comments.allSatisfy { $0.proposalSettledAt != nil })
+        let ids = applied.comments.map(\.id)
+        _ = try await pi.snapshot("the second comment's turn to settle") { s in
+            !s.running && s.messages.contains { $0.origin?.designComment == ids.last } && s.messages.last?.role == "assistant"
+        }
+        let fences = DesignCommentIntegrationTests.prompts(pi).compactMap { DesignCommentFence.parse($0) }
+        #expect(fences.map(\.fence.comment) == ids, "each tried once, in order")
+    }
+
+    /// Held where a prompt waits for the turn's start to be captured, so the Stop comes between the first comment and the second.
+    @Test func aStopHoldsBackTheRestOfTheAppliedProposals() async throws {
+        let repo = try ChangesRepo()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, cwd: repo.url)
+        let designID = try await DesignCommentIntegrationTests.design(h, agentID: pi.agent.id)
+        let idle = try await pi.ready()
+        _ = try await propose(h, designID, call: "c4", texts: ["tools:0 Thicker bars on phone.", "tools:0 Show counts here too."])
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        await withCheckedContinuation { continuation in
+            h.server.changes.captureQueue(pi.agent.id).async { continuation.resume(); release.wait() }
+        }
+        let server = h.server
+        let settle = Task { try await server.settleDesignProposals(designID, proposals: ["c4#0", "c4#1"], deliver: true) }
+        _ = try await pi.snapshot("the first comment to be held") { $0.provisional.contains { $0.status == "pending" } }
+
+        #expect(try await pi.request(.abort(expectedSessionID: idle.piSessionID, generation: idle.generation,
+                                           operationID: UUID())).failureCode == nil)
+        // It answers while the capture is still held: a second comment on its way would keep it waiting.
+        let applied = try await settle.value
+        #expect(applied.undelivered != nil)
+        #expect(applied.comments.count == 2 && applied.comments.allSatisfy { $0.proposalSettledAt != nil })
+        release.signal()
+        await ChangesTurnTests.drain(h.server.changes, pi.agent.id)
+        #expect(try await pi.snapshot("the thread to be idle") { !$0.running }.provisional.isEmpty)
+        #expect(DesignCommentIntegrationTests.prompts(pi).isEmpty)
+    }
+
     /// Each list after the first ends with a name no kept proposal has.
     static let refusedSettles: [(String, [String])] = [
         ("no proposals", []),

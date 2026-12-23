@@ -12,7 +12,7 @@ struct PiSignInSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SHSheetHeader(title, subtitle: subtitle, leading: .badge(PiSignInCatalog.badge(session.provider)), close: close)
+            SHSheetHeader(title, subtitle: subtitle, close: close)
             content
                 .padding(.top, SHPiSignInMetrics.bodyTop)
                 .padding(.horizontal, SHPiSignInMetrics.sheetInset)

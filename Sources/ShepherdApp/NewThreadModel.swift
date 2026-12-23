@@ -199,10 +199,24 @@ final class NewThreadState {
         var serial: Int
     }
     /// Brings back the prompt typed before the last quit or crash and keeps it saved from here on. Its words only:
-    /// images, design pieces and the chosen place are not kept, as with a thread's draft.
+    /// images, design pieces and the chosen place are not kept, as with a thread's draft, and the page says so.
     func keepPrompt(in drafts: ComposerDrafts) {
         if prompt.isEmpty, let saved = drafts.restore(Self.draftID) { prompt = saved }
+        if drafts.hadAttachments(Self.draftID), !holdsAttachments { attachments.reject(ComposerAttachments.unsavedMessage) }
         watchPrompt(drafts)
+        watchAttachments(drafts, had: false)
+    }
+
+    private var holdsAttachments: Bool { !attachments.isEmpty || !references.isEmpty }
+
+    /// Notes a change only, so what an earlier run held stays noted while the page is still empty.
+    private func watchAttachments(_ drafts: ComposerDrafts, had: Bool) {
+        let has = holdsAttachments
+        if has != had { drafts.note(Self.draftID, hasAttachments: has) }
+        if has, attachments.saysUnsaved { attachments.clearError() }
+        withObservationTracking { _ = holdsAttachments } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.watchAttachments(drafts, had: has) }
+        }
     }
 
     private func watchPrompt(_ drafts: ComposerDrafts) {
@@ -210,6 +224,10 @@ final class NewThreadState {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 drafts.note(Self.draftID, draft: prompt)
+                if prompt.isEmpty, !holdsAttachments {
+                    drafts.note(Self.draftID, hasAttachments: false)
+                    if attachments.saysUnsaved { attachments.clearError() }
+                }
                 watchPrompt(drafts)
             }
         }
@@ -783,7 +801,7 @@ final class NewThreadState {
                         released = true
                         self.starting = false
                     }
-                    if withPieces { vm.deliverOpeningDesignReferences(submittedReferences, text: text, images: images, to: agentID) }
+                    if withPieces { vm.deliverOpeningDesignReferences(submittedReferences, text: text, attachments: submittedAttachments, to: agentID) }
                 }
                 clearSent()
             } catch {

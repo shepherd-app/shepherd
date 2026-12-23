@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdTestKit
 @testable import ShepherdRemote
 
 /// The client's decisions that happen before any byte is written: capability gates on a host
@@ -402,24 +403,17 @@ struct RemoteHostClientTests {
     }
 
     @Test func aFailedSocketOpenFailsConnectAndLeavesTheClientReusable() async {
-        let attempts = Counter()
+        let attempts = Locked(0)
         let client = RemoteHostClient { host, _ in
-            attempts.increment()
+            attempts.withValue { $0 += 1 }
             throw RemoteHostClientError.resolveFailed(host: host)
         }
         for _ in 0..<2 {
             #expect(await code { _ = try await client.connect(host: "nowhere.invalid", port: 7433, token: "t", clientName: "c") }
                 == "could not resolve nowhere.invalid")
         }
-        #expect(attempts.value == 2, "a failed attempt must not leave the client looking connected")
+        #expect(attempts.current == 2, "a failed attempt must not leave the client looking connected")
     }
-}
-
-final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    var value: Int { lock.withLock { count } }
-    func increment() { lock.withLock { count += 1 } }
 }
 
 private extension NativeThreadResult {

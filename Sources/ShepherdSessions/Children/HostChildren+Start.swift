@@ -289,7 +289,7 @@ extension HostChildren {
             try PiHome.write(Data(prompt.utf8), to: dir.appendingPathComponent("prompt.md"), mode: 0o600)
             appendIndex(["kind": "child", "child": lock.withLock { descriptor(run) }])
             var receipt = try launch(run, message: queueInput?.text ?? run.task, cancellation: cancellation, seed: seed,
-                                     images: queueInput?.images ?? [], parentTool: queueInput == nil && workflowID == nil && cancellation != nil)
+                                     images: queueInput?.images ?? [])
             if let startNote { receipt["note"] = startNote }
             return receipt
         } catch {
@@ -364,8 +364,7 @@ extension HostChildren {
     }
 
     /// Starts (or resumes) the helper's process and hands it `message`. Returns its record once it took the prompt.
-    func launch(_ run: Run, message: String, cancellation: ToolCallCancellation?, seed: URL? = nil, images: [[String: Any]] = [],
-                parentTool: Bool = false) throws -> [String: Any] {
+    func launch(_ run: Run, message: String, cancellation: ToolCallCancellation?, seed: URL? = nil, images: [[String: Any]] = []) throws -> [String: Any] {
         let (closed, question) = lock.withLock { (run.closed, run.questionID) }
         let watch = cancellation?.onCancel { [weak self] in
             Thread.detachNewThread { self?.stop(run, expected: closed) }
@@ -464,7 +463,6 @@ extension HostChildren {
             stop(run, reason: failure, expected: closed)
             throw Failure(failure)
         }
-        _ = parentTool
         return lock.withLock { brief(run) }
     }
 
@@ -529,7 +527,7 @@ extension HostChildren {
             return starting
         }
         defer { starting.open() }
-        do { return try launch(run, message: message, cancellation: cancellation, parentTool: cancellation != nil) }
+        do { return try launch(run, message: message, cancellation: cancellation) }
         catch {
             failPreparation(run, error, cancellation: cancellation)
             throw error

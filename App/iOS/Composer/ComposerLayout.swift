@@ -47,6 +47,9 @@ extension MobileLayout {
     static let queueHoldRenewal: Duration = .seconds(60)
     /// The editor sheet's field: at least this many lines.
     static let queueEditorLines = 3
+    /// How long an open editor waits for another composer of its thread to take it over before it closes: a change of shell or
+    /// pose builds the composer again.
+    static let queueEditorHandOver: Duration = .milliseconds(500)
     /// Older pages the context sheet's Largest and Show summary load, at most, to find an entry.
     static let findPageLimit = 20
 }

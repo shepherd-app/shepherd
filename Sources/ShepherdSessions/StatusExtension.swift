@@ -97,14 +97,8 @@ public enum StatusExtension {
     /// return its filesystem path.
     public static func installedPath() throws -> String {
         let dir = ShepherdPaths.supportDirectory()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try EmbeddedExtensions.install("shepherd-lines.mjs", at: dir.appendingPathComponent("shepherd-lines.mjs"))
-        let url = dir.appendingPathComponent("shepherd-status.ts")
-        let source = Data(extensionSource.utf8)
-        if (try? Data(contentsOf: url)) != source {
-            try source.write(to: url, options: .atomic)
-        }
-        return url.path
+        return try EmbeddedExtensions.install("shepherd-status.ts", at: dir.appendingPathComponent("shepherd-status.ts")).path
     }
 
     /// argv + env for an agent: Shepherd's pi (`pi --mode rpc` through the launcher in its pi

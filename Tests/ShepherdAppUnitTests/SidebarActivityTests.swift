@@ -164,7 +164,7 @@ struct SidebarActivityTests {
             parent.status = status
             let raw = ShepherdState(spaces: [space], agents: [parent])
             let child = ChildRun(runID: "child", label: "worker", state: state, paused: paused)
-            let source = SidebarSource(local: SidebarSource.presentationState(raw, children: [parent.id: [child]]))
+            let source = SidebarSource(local: SidebarSource.presentationState(raw, liveParents: SidebarSource.liveParents([parent.id: [child]])))
             let expected = working && (status == .done || status == .idle) ? AgentStatus.working : status
             let row = SidebarDerivation.lists(source).all.first
             #expect(raw.agents.first?.status == status, "the real parent status does not change")
@@ -186,7 +186,7 @@ struct SidebarActivityTests {
         let child = ChildRun(runID: "child", label: "worker", state: "running", needsAttention: true)
         let automation = Automation(name: "watch", prompt: "p", cwd: space.path, agentID: run.id)
         let raw = ShepherdState(spaces: [space], agents: [parent, blocked, run], automations: [automation])
-        let source = SidebarSource(local: SidebarSource.presentationState(raw, children: [parent.id: [child], blocked.id: [child], run.id: [child]]),
+        let source = SidebarSource(local: SidebarSource.presentationState(raw, liveParents: SidebarSource.liveParents([parent.id: [child], blocked.id: [child], run.id: [child]])),
             failedTurns: [parent.id], openRuns: [automation.id: AutomationRun(startedAt: 10, settledAt: 12, result: .finished, agentID: run.id)])
         let lists = SidebarDerivation.lists(source, pins: SidebarPins([.local(parent.id)]))
         #expect(lists.pinned.first?.leading == .dot(.running))
@@ -210,7 +210,7 @@ struct SidebarActivityTests {
         var second = child
         second.runID = "second"
         func source(_ children: [ChildRun]) -> SidebarSource {
-            let state = SidebarSource.presentationState(raw, children: [parent.id: children])
+            let state = SidebarSource.presentationState(raw, liveParents: SidebarSource.liveParents([parent.id: children]))
             return SidebarSource(local: state, hosts: [.init(id: host, name: "orbit", state: state)])
         }
         var completions = SidebarCompletions()

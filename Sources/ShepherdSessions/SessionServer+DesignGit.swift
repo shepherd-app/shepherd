@@ -131,7 +131,7 @@ extension SessionServer {
         let index = try await onGitQueue { try DesignGit.clone(url, as: folder, staging: staging) }
         await designs.forgetOnQueue(id)
         let now = Self.nowMilliseconds()
-        let title = index.title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmptyGit ?? DesignGit.repositoryName(url)
+        let title = index.title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? DesignGit.repositoryName(url)
         let system = index.designSystems?.first?.namespace.flatMap { DesignPath.isSystemNamespace($0) ? $0 : nil }
         let design = Design(id: id, name: title, systemNamespace: system, createdAt: now, boardCount: index.boards.count)
         do {
@@ -375,10 +375,9 @@ extension SessionServer {
     }
 
     /// Server queue: a user message reached the agent; the merge's own marks the turn as begun.
-    func designMergeMessageConsumed(agentID: AgentID, operation: UUID?) {
+    func designMergeMessageConsumed(operation: UUID?) {
         guard let operation, let (designID, _) = designGitMerges.first(where: { $0.value.operationID == operation }) else { return }
         designGitMerges[designID]?.turnStarted = true
-        _ = agentID
     }
 
     /// Server queue: the agent's pi exited mid-merge: the attempt failed.
@@ -480,8 +479,4 @@ struct DesignGitMergeRun: Codable {
     init(merge: DesignGitMerge) {
         self.merge = merge
     }
-}
-
-extension String {
-    var nilIfEmptyGit: String? { isEmpty ? nil : self }
 }

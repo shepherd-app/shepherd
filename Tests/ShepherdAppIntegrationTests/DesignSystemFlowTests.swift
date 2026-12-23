@@ -133,7 +133,7 @@ struct DesignSystemFlowTests {
         let server = app.server
         try await eventuallyAsync("pi to receive the build's words", timeout: .seconds(20)) {
             guard case .snapshot(let snapshot)? = try? await server.nativeThread(agentID: agent.id, request: .snapshot()) else { return false }
-            return snapshot.messages.contains { $0.role == "user" && $0.blocks.first?.text == ShepherdViewModel.systemBuildBrief }
+            return snapshot.messages.contains { $0.role == "user" && $0.blocks.first?.text == DesignBrief.systemBuild }
         }
 
         // A second click on the same project opens the same build.

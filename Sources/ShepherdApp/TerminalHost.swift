@@ -52,6 +52,11 @@ final class AppTerminalModel {
         surface.updateConfiguration(fontSize: fontSize, fontFamily: fontFamily, extraUnbinds: extraUnbinds)
     }
 
+    var accessibilityLabel: String {
+        get { surface.accessibilityLabel }
+        set { surface.accessibilityLabel = newValue }
+    }
+
     var onFocusAcquired: (() -> Void)? {
         get { surface.onFocusAcquired }
         set { surface.onFocusAcquired = newValue }
@@ -92,12 +97,6 @@ final class AppTerminalModel {
 
     @discardableResult
     func copySelection() -> Bool { surface.copySelection() }
-
-    var onSurfaceReplaced: ((_ generation: UInt64) -> Void)? {
-        get { surface.onSurfaceReplaced }
-        set { surface.onSurfaceReplaced = newValue }
-    }
-
 
     var onSurfaceAttachmentChanged: ((_ generation: UInt64?) -> Void)? {
         get { surface.onSurfaceAttachmentChanged }

@@ -68,7 +68,6 @@ struct ReviewCommitGitTests {
         #expect(checkout.pushRemote == expected)
     }
 
-
     @Test(arguments: [
         ("App/iOS/FleetView.swift", true), ("a b/c'd.swift", true), ("/etc/passwd", false),
         ("../outside", false), ("a/../../b", false), ("", false),

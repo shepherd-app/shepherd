@@ -19,8 +19,6 @@ extension AppLayout {
     /// "72 earlier turns · Show all" · "Reading earlier output".
     static let inspectorFooterHeight: CGFloat = 28
     static let steerMaxLines = 6
-    /// The Subagents board's 10pt inset above the Steer card, and above its field.
-    static let steerTopInset: CGFloat = 10
     /// The card's body (`.gsv-body`): 24pt under its head, 16pt in from its sides and 12pt above the Steer field.
     static let inspectorBodyPadding = EdgeInsets(top: SH.Space.xxl, leading: SH.Space.xl, bottom: SH.Space.l, trailing: SH.Space.xl)
     /// The Steer field (`.gsv-steer`): 12pt in from the card and under it, padded 6·6·6·12, its send 8pt from its words.

@@ -103,14 +103,6 @@ private struct AppRow: View {
         }
     }
 
-    static func symbol(_ opens: AppDefinition.Opens) -> String {
-        switch opens {
-        case .browser: "globe"
-        case .terminal: "apple.terminal"
-        case .window: "macwindow"
-        }
-    }
-
     /// "Browser tab · localhost:3000", "Terminal", "Its own window".
     static func place(_ app: AppDefinition) -> String {
         switch app.opens {
@@ -159,19 +151,6 @@ struct AppStatusLabel: View {
         case .exited(let code): return "Exited (code \(code))"
         case .failed(let why): return why
         }
-    }
-}
-
-/// The small Quick action tag beside an app's name.
-private struct AppTag: View {
-    let text: String
-    var body: some View {
-        Text(text)
-            .font(.shSans(AppLayout.appsTagSize, .medium))
-            .foregroundStyle(Color.sh.textSecondary)
-            .padding(.horizontal, SH.Space.s)
-            .frame(height: AppLayout.appsTagHeight)
-            .background(Color.sh.bgSunken, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
     }
 }
 

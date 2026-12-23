@@ -8,7 +8,6 @@ import Testing
 struct KeybindingsTests {
     // MARK: Defaults
 
-
     /// Every default must pass validation, including the composer's Shift-Tab exception, and no two
     /// actions that can be pressed in the same place share a chord.
     @Test func everyDefaultIsAValidDistinctChord() {
@@ -20,7 +19,6 @@ struct KeybindingsTests {
             }
         }
     }
-
 
     /// ⌘/ and ⇧⌘↑ reach the app from a focused terminal: their default chords are in TerminalSurfaceKit's own
     /// unbind list (checked there), spelled as Ghostty parses them.
@@ -169,8 +167,6 @@ struct KeybindingsTests {
         #expect(reloaded.display(action) == "⇧⇥" && reloaded.isDefault(action))
         #expect(KeybindingsStore(store: defaults).chord(for: action) == action.defaultChord)
     }
-
-
 
     /// Settings copy that names a rebindable chord reads it from the store, so a rebind never
     /// leaves the copy naming the old chord.
@@ -382,8 +378,6 @@ struct KeyChordTests {
         #expect(!chord.matches(key: .tab, modifiers: []))
         #expect(!chord.matches(key: .tab, modifiers: [.shift, .command]))
     }
-
-
 }
 
 /// The navigation keyDown fast path bypasses the main menu: a wrong match either swallows a
@@ -440,7 +434,6 @@ struct NavigationKeyTests {
     func unrelatedChordsFallThrough(chord: KeyChord) {
         #expect(classify(chord: chord, modifiers: chord.modifierFlags) == nil)
     }
-
 
     /// ⌘↑/⌘↓ stay the text view's caret motion in a draft of several lines; a one-line draft,
     /// any other chord, or the turn chords still reach the app.

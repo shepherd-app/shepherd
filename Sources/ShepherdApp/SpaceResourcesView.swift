@@ -14,9 +14,6 @@ extension ProjectResource.Kind {
     var column: String {
         switch self { case .skill: "SKILL"; case .prompt: "COMMAND"; case .agent: "SUBAGENT"; case .extension: "EXTENSION" }
     }
-    var glyph: SHGlyph.Settings {
-        switch self { case .skill: .skills; case .prompt: .slashCommands; case .agent: .agents; case .extension: .extensions }
-    }
     var addLabel: String { self == .extension ? "Add extension" : "New \(singular)" }
 }
 

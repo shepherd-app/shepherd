@@ -277,7 +277,7 @@ extension SessionServer {
             var prompt = LoopPrompt.step(input)
             // Build works toward the done check as a pi goal, so it keeps going until goal_finish.
             if step == .build, await enqueueValue({ self.goalsServed }) { prompt = NativeGoalAction.set(text: prompt).command }
-            let origin = AutomationOrigin(automationID: automationID, trigger: "\(LoopPrompt.label(step)) · Cycle \(input.cycle.number)",
+            let origin = AutomationOrigin(automationID: automationID, trigger: "\(LoopWords.title(step)) · Cycle \(input.cycle.number)",
                                           loopStep: LoopStepRef(cycleID: cycleID, step: step, suggestionID: suggestionID))
             // A step's own model and thinking (a cheap triage model, say) over the loop's.
             let stepModel = spec.stepModels[step]
@@ -427,7 +427,7 @@ extension SessionServer {
             for note in report.notes where !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 loopStore.append(id, LoopJournalEntry(at: Date().timeIntervalSince1970, kind: .note, cycle: number,
                                                       text: AutomationRunText.bounded(note, bytes: 4 * 1024),
-                                                      detail: "from \(LoopPrompt.label(step.step)) on \(place)"))
+                                                      detail: "from \(LoopWords.title(step.step)) on \(place)"))
             }
             func apply() {
                 do throws(LoopCycles.Refusal) {
@@ -469,7 +469,7 @@ extension SessionServer {
                                      dispatch: FleetDispatch) throws(LoopCycles.Refusal) -> String {
         func mine(_ wanted: LoopStep, _ step: FleetLoopStep) throws(LoopCycles.Refusal) {
             guard step.step == wanted else {
-                throw LoopCycles.Refusal("not_your_step", "Only the loop's \(LoopPrompt.label(wanted)) thread can send this.")
+                throw LoopCycles.Refusal("not_your_step", "Only the loop's \(LoopWords.title(wanted)) thread can send this.")
             }
         }
         switch message {
@@ -854,7 +854,7 @@ extension SessionServer {
                 let number = (try? loopStore.cycle(origin.automationID, cycleID: step.cycleID))?.number
                 loopStore.append(origin.automationID, LoopJournalEntry(at: Date().timeIntervalSince1970, kind: .note, cycle: number,
                                                                        text: AutomationRunText.bounded(text, bytes: 4 * 1024),
-                                                                       detail: "from \(LoopPrompt.label(step.step))"))
+                                                                       detail: "from \(LoopWords.title(step.step))"))
                 return answer("Added the note to the loop's journal.")
             default:
                 return

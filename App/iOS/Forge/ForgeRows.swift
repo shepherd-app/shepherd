@@ -49,7 +49,6 @@ struct ForgeListModel: Equatable {
 struct ForgeStatusLine: Identifiable, Equatable {
     let id: String
     let glyph: String
-    let tone: ForgeTone
     let text: String
     let trailing: String?
 }
@@ -69,7 +68,6 @@ struct ForgeActivityItem: Identifiable, Equatable {
 struct ForgeCheckRow: Identifiable, Equatable {
     let check: ForgeCheck
     let name: String
-    let tone: ForgeTone
     let duration: String?
 
     var id: String { check.id }
@@ -83,7 +81,6 @@ struct ForgeNote: Equatable {
 struct ForgePullRequestModel: Equatable {
     let detail: PullRequestDetail
     let badge: String
-    let badgeTone: ForgeTone
     /// "baily · 2h ago".
     let byline: String
     /// "payments · Open".
@@ -109,7 +106,6 @@ struct ForgePullRequestModel: Equatable {
 struct ForgeIssueModel: Equatable {
     let detail: IssueDetail
     let badge: String
-    let badgeTone: ForgeTone
     let labels: [String]
     /// "mara opened 1h ago · assigned to you".
     let byline: String
@@ -209,7 +205,6 @@ enum ForgeRows {
         for reviewer in detail.reviewers where reviewer.state == .changesRequested || reviewer.state == .approved {
             let changes = reviewer.state == .changesRequested
             status.append(ForgeStatusLine(id: "review-\(reviewer.login)", glyph: changes ? ForgeRows.changesGlyph : ForgeRows.passedGlyph,
-                                          tone: changes ? .failed : .done,
                                           text: "\(reviewer.login) \(changes ? "requested changes" : "approved")",
                                           trailing: reviewedAt[reviewer.login.lowercased()].map { ForgePresentation.age($0, now: now) }))
         }
@@ -223,12 +218,12 @@ enum ForgeRows {
             case .running: ForgeRows.runningGlyph
             default: ForgeRows.passedGlyph
             }
-            status.append(ForgeStatusLine(id: "checks", glyph: glyph, tone: tone,
+            status.append(ForgeStatusLine(id: "checks", glyph: glyph,
                                           text: "\(counted.filter { $0.state == .passed }.count) of \(counted.count) checks passed", trailing: trailing))
         }
         let note = ForgePresentation.stateNote(detail).map { ForgeNote(title: $0.title, body: $0.body) }
         let checks = detail.checks.map { check in
-            ForgeCheckRow(check: check, name: check.displayName, tone: ForgePresentation.tone(check.state),
+            ForgeCheckRow(check: check, name: check.displayName,
                           duration: check.duration.map(ForgePresentation.duration))
         }
         let lineComments = detail.events.flatMap { event -> [ForgeLineComment] in
@@ -236,7 +231,7 @@ enum ForgeRows {
             return []
         }
         return ForgePullRequestModel(
-            detail: detail, badge: badge.label, badgeTone: badge.tone,
+            detail: detail, badge: badge.label,
             byline: "\(summary.author) · \(ForgePresentation.ago(summary.updatedAt, now: now))",
             subtitle: "\(summary.ref.repoName) · \(badge.label)",
             body: NativeProse(nativeMarkdownBlocks(detail.body)), status: status, note: note,
@@ -257,7 +252,7 @@ enum ForgeRows {
             if case .comment = $0.kind { return true }
             return false
         }
-        return ForgeIssueModel(detail: detail, badge: badge.label, badgeTone: badge.tone,
+        return ForgeIssueModel(detail: detail, badge: badge.label,
                                labels: summary.labels.map(\.name),
                                byline: byline, subtitle: "\(summary.ref.repoName) · Issue", body: NativeProse(nativeMarkdownBlocks(detail.body)),
                                comments: comments, thread: summary.thread)

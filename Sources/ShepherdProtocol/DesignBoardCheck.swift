@@ -54,11 +54,7 @@ public enum DesignBoardCheck {
             self.height = height
         }
 
-        public var description: String { "\(Self.format(width))×\(Self.format(height))" }
-
-        private static func format(_ value: Double) -> String {
-            Int(exactly: value).map(String.init) ?? String(value)
-        }
+        public var description: String { "\(DesignTokenCheck.number(width))×\(DesignTokenCheck.number(height))" }
     }
 
     /// What passed but is worth fixing.

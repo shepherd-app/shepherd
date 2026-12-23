@@ -105,7 +105,8 @@ public struct ShepherdMacApp: App {
                 let service = status.map { _ in BackgroundService.app(bundleIdentifier: Bundle.main.bundleIdentifier ?? "") }
                 // App-side diagnostics only; the host's server metrics aren't reported to the app (#561 Q5).
                 ShepherdDiagnostics.shared.start(settings: .shared)
-                let vm = ShepherdViewModel(firstLaunchWelcome: true, browserData: .persistent)
+                let vm = ShepherdViewModel(firstLaunchWelcome: true, browserData: .persistent,
+                                           longDraftsFile: ShepherdPaths.supportDirectory().appendingPathComponent("long-drafts.json"))
                 vm.keepUnsavedFiles(in: UnsavedFiles.defaultFile)
                 vm.connectLocalHost(socket: BackgroundHostClient.socketPath())
                 HarnessManager.shared?.start()
@@ -146,13 +147,9 @@ public struct ShepherdMacApp: App {
             Group {
                 if let vm = launch.model {
                     RootView(vm: vm)
-                    // Host role: bind the remote listener if this Mac serves its
-                    // sessions (the toggle persists; a host stays a host). Workspace ownership
-                    // was acquired before the view model was constructed.
                     .task {
                         AppSignposts.launch.emitEvent("root view task")
                         if let held = FleetLinkInbox.take() { vm.openFleetLink(held) }
-                        vm.applyRemoteListenerSetting()
                     }
                 } else {
                     LaunchSurface()
@@ -420,7 +417,7 @@ public enum ShepherdHost {
         /// Serve this Mac's listener as it started, for Settings ▸ Remote.
         private(set) var listener: (port: UInt16?, failure: RemoteListenerFailure?) = (nil, nil)
         /// Stands in for `gh` in looking up a thread's pull request (tests).
-        var pullRequestLookup: (@MainActor (String) async -> ThreadPullRequest?)?
+        var pullRequestLookup: (@MainActor (String) async throws -> ThreadPullRequest?)?
 
         init(settings: AppSettings, mcpStore: MCPStore, notifications: AgentNotifications, keepsAgentsRunning: @escaping @MainActor () -> Bool?) {
             self.settings = settings
@@ -534,7 +531,7 @@ public enum ShepherdHost {
                 var hosting = server.headlessPullRequestHosting(closeOnMerge: { settings.worktreeCloseOnMerge })
                 let lookup = hosting.lookup
                 hosting.lookup = { [weak self] cwd in
-                    if let stand = self?.pullRequestLookup { return await stand(cwd) }
+                    if let stand = self?.pullRequestLookup { return try await stand(cwd) }
                     return try await lookup(cwd)
                 }
                 hosting.closed = { agent, link, branch, remote, kept in

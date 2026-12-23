@@ -143,7 +143,7 @@ enum AppsFixtureData {
         SidebarAutomationsCheck.enableAccessibility()
         await FixtureCheck.wait("the Legacy worker's button", seconds: 12) { TriggerFlowCheck.element("Stop Legacy worker", prefix: false) != nil }
         let on = TriggerFlowCheck.element("Stop Legacy worker", prefix: false)?.accessibilityTraits.contains(.notEnabled) == false
-        FixtureCheck.report("FIXTURE CHECK \(on ? "ok" : "FAILED"): Stop is on for a live run whose app was removed")
+        FixtureCheck.check(on, "Stop is on for a live run whose app was removed")
     }
 
     /// Run, Stop and Restart pressed through the accessibility tree as VoiceOver presses them: what the host
@@ -151,7 +151,6 @@ enum AppsFixtureData {
     @MainActor static func press(_ app: MobileApp) async {
         let host = FixtureHost.running(studio)
         let accepted = { host?.accepted.count ?? 0 }
-        func check(_ ok: Bool, _ what: String) { FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)") }
         SidebarAutomationsCheck.enableAccessibility()
         await FixtureCheck.wait("the Web app row's button", seconds: 12) { TriggerFlowCheck.element("Stop Web app", prefix: false) != nil }
         let steps: [(label: String, request: RemoteAppsRequest)] = [
@@ -166,10 +165,10 @@ enum AppsFixtureData {
             await FixtureCheck.wait("\(step.label) to reach the host", seconds: 8) { accepted() == index + 1 }
         }
         let received = host?.accepted.compactMap { request -> RemoteAppsRequest? in if case .apps(_, let command) = request { command } else { nil } }
-        check(received == steps.map(\.request), "Run, Stop and Restart send each app's own request, with its space or none")
+        FixtureCheck.check(received == steps.map(\.request), "Run, Stop and Restart send each app's own request, with its space or none")
         // The page reads the runs again: the words follow the host.
         await FixtureCheck.wait("Web app to read as exited", seconds: 8) { TriggerFlowCheck.element("Restart Web app", prefix: false) != nil }
-        check(TriggerFlowCheck.element("Stop iOS app", prefix: false) != nil && TriggerFlowCheck.element("Restart Postgres", prefix: false) != nil,
+        FixtureCheck.check(TriggerFlowCheck.element("Stop iOS app", prefix: false) != nil && TriggerFlowCheck.element("Restart Postgres", prefix: false) != nil,
               "each button follows the run the host now reports")
     }
 }

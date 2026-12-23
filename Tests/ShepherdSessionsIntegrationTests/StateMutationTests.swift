@@ -391,32 +391,6 @@ struct StateMutationTests {
 
     // MARK: - Tabs
 
-    @Test func addTabAppendsALayoutToItsSpace() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let space = Fixture.space()
-        try await h.seed(ShepherdState(spaces: [space]))
-        let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(LeafPane(cwd: space.path)))
-
-        try await h.server.addTab(tab)
-        #expect(try await committed(h).tabs == [tab])
-    }
-
-    @Test func addTabRejectsDuplicatesGlobalTabsAndUnknownSpaces() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let space = Fixture.space()
-        let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(LeafPane(cwd: space.path)))
-        try await h.seed(ShepherdState(spaces: [space], tabs: [tab]))
-
-        try await expectRejection(.conflict("tab \(tab.id) already exists"), on: h) { try await h.server.addTab(tab) }
-        let global = Tab(spaceID: nil, order: 0, layout: .leaf(LeafPane(cwd: "/tmp")))
-        try await expectRejection(.conflict("tab \(global.id) belongs to no space"), on: h) { try await h.server.addTab(global) }
-        let lost = SpaceID()
-        let orphan = Tab(spaceID: lost, order: 0, layout: .leaf(LeafPane(cwd: "/tmp")))
-        try await expectRejection(.noSuchSpace(lost), on: h) { try await h.server.addTab(orphan) }
-    }
-
     @Test func updateTabReplacesTheTab() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -429,29 +403,6 @@ struct StateMutationTests {
         #expect(try await committed(h).tabs == [tab])
         let stranger = Tab(spaceID: space.id, order: 0, layout: .leaf(LeafPane(cwd: space.path)))
         try await expectRejection(.noSuchTab(stranger.id), on: h) { try await h.server.updateTab(stranger) }
-    }
-
-    @Test func removeTabDeletesAnUnownedLayout() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let space = Fixture.space()
-        let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(LeafPane(cwd: space.path)))
-        try await h.seed(ShepherdState(spaces: [space], tabs: [tab]))
-
-        try await h.server.removeTab(tab.id)
-        #expect(try await committed(h).tabs.isEmpty)
-    }
-
-    @Test func removeTabRefusesALayoutAnAgentOwns() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let space = Fixture.space()
-        let owned = Fixture.agent(in: space)
-        try await h.seed(Fixture.workspace([owned], space: space))
-
-        try await expectRejection(.tabInUse(owned.tab.id), on: h) { try await h.server.removeTab(owned.tab.id) }
-        let unknown = TabID()
-        try await expectRejection(.noSuchTab(unknown), on: h) { try await h.server.removeTab(unknown) }
     }
 
     // MARK: - Layouts
@@ -702,25 +653,6 @@ struct StateMutationTests {
         defer { relaunched.stop() }
         #expect(relaunched.server.state.spaces.first?.sidebarHidden == true)
         #expect(relaunched.server.state.spaces.first?.hidden == false)
-    }
-
-    /// removeAgent forgets the record only (the layout is the caller's); an automation it was
-    /// running stops pointing at it.
-    @Test func removeAgentForgetsItAndItsAutomationRunButKeepsTheLayout() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let space = Fixture.space()
-        let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(LeafPane(cwd: space.path)))
-        let agent = Agent(name: "worker", spaceID: space.id, tabID: tab.id)
-        let automation = Automation(name: "watch", prompt: "p", cwd: space.path, agentID: agent.id)
-        try await h.seed(ShepherdState(spaces: [space], tabs: [tab], agents: [agent], automations: [automation]))
-
-        try await h.server.removeAgent(agent.id)
-        let state = try await committed(h)
-        #expect(state.agents.isEmpty)
-        #expect(state.tabs == [tab])
-        #expect(state.automations.first?.agentID == nil)
-        try await expectRejection(.noSuchAgent(agent.id), on: h) { try await h.server.removeAgent(agent.id) }
     }
 
     /// Delete Agent: the agent, its layout, and its utility terminal go in one snapshot; every

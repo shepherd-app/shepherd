@@ -456,10 +456,18 @@ public struct SidebarSource: Equatable {
         self.fleet = fleet
     }
 
+    /// The parents with a child still at work (not finished, not paused): all the sidebar reads of the child rows, so a
+    /// running child's progress (turns, tokens, its last activity) changes nothing it derives.
+    public static func liveParents(_ rows: [AgentID: [ChildRun]]) -> Set<AgentID> {
+        Set(rows.compactMap { parent, children in
+            children.contains { !$0.isTerminal && $0.paused != true } ? parent : nil
+        })
+    }
+
     /// Child work affects sidebar presentation, never the parent's actual turn status. Ignore tab
     /// layout and keep only whether each checkout has changes: Review Next needs that flag, not the
     /// exact file count.
-    public static func presentationState(_ state: ShepherdState, children: [AgentID: [ChildRun]]) -> ShepherdState {
+    public static func presentationState(_ state: ShepherdState, liveParents: Set<AgentID>) -> ShepherdState {
         var state = state
         state.tabs = []
         for index in state.agents.indices {
@@ -467,8 +475,7 @@ public struct SidebarSource: Equatable {
             if let checkout = agent.checkout {
                 state.agents[index].checkout = checkout.changedFiles > 0 ? AgentCheckout(branch: "", changedFiles: 1) : nil
             }
-            if (agent.status == .idle || agent.status == .done),
-               children[agent.id]?.contains(where: { !$0.isTerminal && $0.paused != true }) == true {
+            if (agent.status == .idle || agent.status == .done), liveParents.contains(agent.id) {
                 state.agents[index].status = .working
             }
         }
@@ -480,17 +487,17 @@ public struct SidebarSource: Equatable {
 /// sidebar reader builds the source, and the state it copies is per agent, so each read of an unchanged state would copy the
 /// whole agent list again; one derivation per change serves them all, and the lists and tree caches then compare the same buffers.
 public struct SidebarPresentationSlot {
-    private var last: (state: ShepherdState, children: [AgentID: [ChildRun]], presented: ShepherdState)?
+    private var last: (state: ShepherdState, liveParents: Set<AgentID>, presented: ShepherdState)?
     /// How many times the state was derived, not served from the last derivation.
     public private(set) var derivations = 0
 
     public init() {}
 
-    public mutating func presentationState(_ state: ShepherdState, children: [AgentID: [ChildRun]]) -> ShepherdState {
-        if let last, last.state == state, last.children == children { return last.presented }
-        let presented = SidebarSource.presentationState(state, children: children)
+    public mutating func presentationState(_ state: ShepherdState, liveParents: Set<AgentID>) -> ShepherdState {
+        if let last, last.state == state, last.liveParents == liveParents { return last.presented }
+        let presented = SidebarSource.presentationState(state, liveParents: liveParents)
         derivations += 1
-        last = (state, children, presented)
+        last = (state, liveParents, presented)
         return presented
     }
 }

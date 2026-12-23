@@ -1454,53 +1454,29 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     },
   });
 
-  if (!isAutomationAgent) pi.registerTool({
-    name: "automation_delete",
-    label: "Delete Automation",
-    description:
-      alias("loop_delete") + "Delete a Shepherd automation and stop its watch agent if running.",
-    promptSnippet: line(DEFER, "Delete a Shepherd automation"),
-    ...later(DEFER, AUTOMATIONS),
-    parameters: Type.Object({
-      automationID: Type.String({ description: "Automation id from automation_list" }),
-    }),
-    async execute(_toolCallId, params) {
-      await request({ type: "deleteAutomation", automationID: params.automationID });
-      return text(`deleted automation ${params.automationID}`);
-    },
-  });
-
-  if (!isAutomationAgent) pi.registerTool({
-    name: "automation_start",
-    label: "Start Automation",
-    description:
-      alias("loop_start") + "Start a Shepherd automation's run. A finished run is replaced by the new one; a run still working or waiting on the user is refused.",
-    promptSnippet: line(DEFER, "Start a Shepherd automation"),
-    ...later(DEFER, AUTOMATIONS),
-    parameters: Type.Object({
-      automationID: Type.String({ description: "Automation id from automation_list" }),
-    }),
-    async execute(_toolCallId, params) {
-      await request({ type: "startAutomation", automationID: params.automationID });
-      return text(`started automation ${params.automationID}`);
-    },
-  });
-
-  if (!isAutomationAgent) pi.registerTool({
-    name: "automation_stop",
-    label: "Stop Automation",
-    description:
-      alias("loop_stop") + "Stop a running Shepherd automation's watch agent. The automation stays saved.",
-    promptSnippet: line(DEFER, "Stop a Shepherd automation"),
-    ...later(DEFER, AUTOMATIONS),
-    parameters: Type.Object({
-      automationID: Type.String({ description: "Automation id from automation_list" }),
-    }),
-    async execute(_toolCallId, params) {
-      await request({ type: "stopAutomation", automationID: params.automationID });
-      return text(`stopped automation ${params.automationID}`);
-    },
-  });
+  if (!isAutomationAgent) for (const [name, label, loopTool, words, snippet, type, done] of [
+    ["automation_delete", "Delete Automation", "loop_delete", "Delete a Shepherd automation and stop its watch agent if running.",
+      "Delete a Shepherd automation", "deleteAutomation", "deleted"],
+    ["automation_start", "Start Automation", "loop_start", "Start a Shepherd automation's run. A finished run is replaced by the new one; a run still working or waiting on the user is refused.",
+      "Start a Shepherd automation", "startAutomation", "started"],
+    ["automation_stop", "Stop Automation", "loop_stop", "Stop a running Shepherd automation's watch agent. The automation stays saved.",
+      "Stop a Shepherd automation", "stopAutomation", "stopped"],
+  ] as const) {
+    pi.registerTool({
+      name,
+      label,
+      description: alias(loopTool) + words,
+      promptSnippet: line(DEFER, snippet),
+      ...later(DEFER, AUTOMATIONS),
+      parameters: Type.Object({
+        automationID: Type.String({ description: "Automation id from automation_list" }),
+      }),
+      async execute(_toolCallId, params) {
+        await request({ type, automationID: params.automationID });
+        return text(`${done} automation ${params.automationID}`);
+      },
+    });
+  }
 
 
   // ---- loops ----------------------------------------------------------------

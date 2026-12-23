@@ -3,51 +3,11 @@ import ShepherdProtocol
 
 // Pure derivations shared by the desktop and iOS native views. Nothing here
 // touches the store, the protocol, or the extension: it only reads a snapshot's
-// messages and turns them into row/pill/duration text.
+// messages and turns them into row and duration text.
 
-/// One tool call as a scannable row: glyph · name · preview · result · duration.
-public struct NativeToolRow: Equatable, Sendable {
+/// Where a tool call stands.
+public enum NativeToolRow {
     public enum State: Equatable, Sendable { case running, done, failed }
-    public enum Tone: Equatable, Sendable { case success, danger, muted }
-    public struct Result: Equatable, Sendable {
-        public var text: String
-        public var tone: Tone
-        public init(_ text: String, tone: Tone) { self.text = text; self.tone = tone }
-    }
-
-    public var name: String
-    public var state: State
-    /// Primary preview in the text color: a path, a command, a quoted pattern.
-    public var preview: String
-    /// Muted tail after the preview: `:237–396` for a read range, ` in Sources/` for grep.
-    public var previewSuffix: String?
-    public var diff: NativeDiffStat?
-    public var results: [Result]
-    /// Saved output (text blocks joined). Empty means the row cannot expand.
-    public var output: String
-    /// Raw JSON arguments for the ⌥-click "Show call" popover; never shown inline.
-    public var arguments: String?
-    public var truncated: Bool
-    /// Milliseconds since epoch: when the call began, and when its result landed.
-    public var startedAt: Double?
-    public var endedAt: Double?
-    /// The file an edit or write touched, for the thread's "review ›" link.
-    public var reviewPath: String?
-
-    public var expandable: Bool { !output.isEmpty }
-
-    /// "read, DesktopNativeThreadView.swift, 160 lines, done"
-    public var accessibilityLabel: String {
-        var parts = [name, preview + (previewSuffix ?? "")]
-        if let diff { parts.append(nativeDiffText(added: diff.added, removed: diff.removed)) }
-        parts += results.map(\.text)
-        switch state {
-        case .running: parts.append("running")
-        case .done: parts.append("done")
-        case .failed: parts.append("failed")
-        }
-        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
-    }
 }
 
 public struct NativeDiffStat: Equatable, Sendable {
@@ -73,94 +33,6 @@ public struct NativeDiffStat: Equatable, Sendable {
     }
 }
 
-public extension NativeToolRow {
-    init(_ message: NativeThreadMessage) {
-        let name = message.toolName ?? "result"
-        let args = message.argumentsText.flatMap { $0.data(using: .utf8) }
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        let output = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
-        let failed = message.isError == true
-        let state: State = failed ? .failed : message.status == "running" || message.status == "streaming" ? .running : .done
-        func string(_ key: String) -> String? { (args?[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
-        func int(_ key: String) -> Int? { (args?[key] as? NSNumber)?.intValue }
-        let firstLine = output.split(whereSeparator: \.isNewline).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
-            .map { String($0.prefix(120)) } ?? ""
-        let lineCount = output.isEmpty ? 0 : output.split(separator: "\n", omittingEmptySubsequences: false).count
-
-        var preview = ""
-        var suffix: String?
-        var diff: NativeDiffStat?
-        var results: [Result] = []
-        switch name {
-        case "read", "write":
-            preview = string("path") ?? firstLine
-            if name == "read", let offset = int("offset") {
-                suffix = int("limit").map { ":\(offset)–\(offset + $0 - 1)" } ?? ":\(offset)–"
-            }
-            if name == "read", !failed, lineCount > 0 { results.append(Result("\(lineCount) line\(lineCount == 1 ? "" : "s")", tone: .muted)) }
-        case "edit":
-            preview = string("path") ?? firstLine
-            var edits: [(old: String, new: String)] = []
-            if let list = args?["edits"] as? [[String: Any]] {
-                edits = list.compactMap { edit in
-                    guard let old = edit["oldText"] as? String, let new = edit["newText"] as? String else { return nil }
-                    return (old, new)
-                }
-            } else if let old = string("oldText"), let new = args?["newText"] as? String {
-                edits = [(old, new)]
-            }
-            if !edits.isEmpty, !failed {
-                let stat = NativeDiffStat(edits: edits)
-                diff = stat
-                results.append(Result("\(stat.blocks) block\(stat.blocks == 1 ? "" : "s")", tone: .muted))
-            }
-        case "bash", "powershell":
-            preview = string("command").flatMap { $0.split(whereSeparator: \.isNewline).first.map(String.init) } ?? firstLine
-            if failed {
-                if let code = capture(#"Command exited with code (\d+)"#, in: output) {
-                    results.append(Result("exit \(code)", tone: .danger))
-                } else {
-                    results.append(Result("failed", tone: .danger))
-                }
-            } else if output.contains("BUILD SUCCEEDED") {
-                results.append(Result("BUILD SUCCEEDED", tone: .success))
-            } else if let count = capture(#"(\d+) (?:tests? |checks? )?passed"#, in: output) {
-                results.append(Result("\(count) passed", tone: .success))
-            } else if let count = capture(#"(\d+) files? changed"#, in: output) {
-                results.append(Result("\(count) file\(count == "1" ? "" : "s") changed", tone: .success))
-            }
-        case "grep":
-            preview = string("pattern").map { "\"\($0)\"" } ?? firstLine
-            suffix = " in " + (string("path") ?? ".")
-            if !failed {
-                let count = output.hasPrefix("No matches") ? 0 : lineCount
-                results.append(Result("\(count) match\(count == 1 ? "" : "es")", tone: .muted))
-            }
-        case "find", "glob":
-            preview = string("pattern") ?? firstLine
-            suffix = " in " + (string("path") ?? ".")
-            if !failed, lineCount > 0 { results.append(Result("\(lineCount) file\(lineCount == 1 ? "" : "s")", tone: .muted)) }
-        case "ls":
-            preview = string("path") ?? "."
-        case "shepherd_parent_message":
-            // The child's message to its parent, not the JSON receipt.
-            preview = string("message") ?? firstLine
-            if args?["needsReply"] as? Bool == true { results.append(Result("asked", tone: .muted)) }
-        default:
-            // Unknown tools prefer an obvious action field (a URL beats "<html>") and fall back
-            // to the first output line, capped at 120 chars.
-            preview = ["command", "path", "query", "url", "pattern"].compactMap(string).first ?? firstLine
-        }
-        if failed, results.isEmpty { results.append(Result("failed", tone: .danger)) }
-        // Internal tool ids read as noise when truncated ("shep…sage"); name them for people.
-        let display = name == "shepherd_parent_message" ? "to parent" : name
-        self.init(name: display, state: state, preview: String(preview.prefix(120)), previewSuffix: suffix, diff: diff,
-                  results: results, output: output, arguments: message.argumentsText, truncated: message.truncated,
-                  startedAt: message.startedAt, endedAt: state == .running ? nil : message.timestamp,
-                  reviewPath: (name == "edit" || name == "write") && !failed ? string("path") : nil)
-    }
-}
-
 /// Files the agent's current turn has edited or written (as the tool calls named them), for
 /// the review pane's "being edited" dots. Empty when the agent is not running.
 public func nativeTouchedPaths(_ messages: [NativeThreadMessage], running: Bool) -> Set<String> {
@@ -182,14 +54,6 @@ public func nativeDiffText(added: Int, removed: Int) -> String {
     "+\(added) \u{2212}\(removed)"
 }
 
-/// First capture group of `pattern` in `text`, or nil.
-private func capture(_ pattern: String, in text: String) -> String? {
-    guard let regex = try? NSRegularExpression(pattern: pattern),
-          let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-          let range = Range(match.range(at: 1), in: text) else { return nil }
-    return String(text[range])
-}
-
 /// "10.2s" under a minute (integers while live), then "1m 04s", then "1h 02m".
 public func nativeDurationText(_ seconds: Double, live: Bool = false) -> String {
     let seconds = max(0, seconds)
@@ -201,29 +65,6 @@ public func nativeDurationText(_ seconds: Double, live: Bool = false) -> String 
     let whole = Int(reportedCount: seconds) ?? 0
     if whole < 3600 { return String(format: "%dm %02ds", whole / 60, whole % 60) }
     return String(format: "%ldh %02ldm", whole / 3600, (whole % 3600) / 60)
-}
-
-/// The iOS client's header pill; the Mac toolbar shows no pill.
-public enum NativeAgentPill: Equatable, Sendable {
-    case idle, running, needsApproval, error, stopped
-
-    public var label: String {
-        switch self {
-        case .idle: return "Idle"
-        case .running: return "Running"
-        case .needsApproval: return "Needs you"
-        case .error: return "Error"
-        case .stopped: return "Stopped"
-        }
-    }
-}
-
-public func nativeAgentPill(running: Bool, awaitingAnswer: Bool, error: Bool, stopped: Bool = false) -> NativeAgentPill {
-    if error { return .error }
-    if awaitingAnswer { return .needsApproval }
-    if running { return .running }
-    if stopped { return .stopped }
-    return .idle
 }
 
 /// Consecutive non-user messages form one agent turn. A user message pi read mid-run (a steer)
@@ -449,73 +290,6 @@ public func nativeTurns(_ messages: [NativeThreadMessage], aliases: [String: Str
     return turns
 }
 
-/// An agent turn flattened into renderable items. Consecutive tool calls collapse
-/// into one group; a prose block between them splits the group.
-public enum NativeTurnItem: Equatable, Sendable {
-    case thinking(String)
-    case prose(String)
-    case tools([NativeThreadMessage])
-    /// Compaction and branch summaries, or an image that cannot render natively.
-    case note(String)
-    /// A failed provider request (pi's `stopReason: "error"`); consecutive identical ones fold into a count.
-    case error(String, count: Int)
-}
-
-public func nativeTurnItems(_ messages: [NativeThreadMessage]) -> [NativeTurnItem] {
-    var items: [NativeTurnItem] = []
-    for message in messages {
-        if message.toolName != nil || message.role == "toolResult" {
-            if case .tools(let group) = items.last {
-                items[items.count - 1] = .tools(group + [message])
-            } else {
-                items.append(.tools([message]))
-            }
-            continue
-        }
-        if message.role == "assistant", message.status == "error" {
-            let text = message.blocks.filter { $0.kind == .text }.map(\.text).last ?? "Request failed"
-            if case .error(let last, let count) = items.last, last == text { items[items.count - 1] = .error(text, count: count + 1) }
-            else { items.append(.error(text, count: 1)) }
-            continue
-        }
-        for block in message.blocks {
-            switch block.kind {
-            case .thinking: items.append(.thinking(block.text))
-            case .unsupportedImage: items.append(.note("Image attached"))
-            case .text:
-                if message.role == "assistant" || message.role == "user" {
-                    items.append(.prose(block.text))
-                } else {
-                    // Extension messages ("custom") already say what they are; other roles name themselves.
-                    items.append(.note(message.role == "custom" ? block.text : message.role.replacingOccurrences(of: "_", with: " ") + " · " + block.text))
-                }
-            }
-        }
-        if message.truncated { items.append(.note("Output truncated")) }
-    }
-    return items
-}
-
-/// "6 tool calls · read 1 · edit 3 · bash 2" for the phone's collapsed group.
-public func nativeToolGroupSummary(_ messages: [NativeThreadMessage]) -> String {
-    var order: [String] = []
-    var counts: [String: Int] = [:]
-    for message in messages {
-        let name = message.toolName ?? "result"
-        if counts[name] == nil { order.append(name) }
-        counts[name, default: 0] += 1
-    }
-    let total = messages.count
-    let head = "\(total) tool call\(total == 1 ? "" : "s")"
-    return ([head] + order.map { "\($0) \(counts[$0]!)" }).joined(separator: " · ")
-}
-
-/// Head-truncate a path so the filename survives: "…pp/DesktopNativeThreadView.swift".
-public func nativeHeadTruncated(_ path: String, max: Int) -> String {
-    guard path.count > max, max > 1 else { return path }
-    return "…" + path.suffix(max - 1)
-}
-
 // MARK: Subagent cards
 
 /// The four card states. `running` covers queued; every non-complete terminal state
@@ -582,7 +356,7 @@ public func nativeSubagentElapsed(_ run: ChildRun, now: Date) -> Double? {
     return max(0, (end - started) / 1000)
 }
 
-/// Sidebar right slot: "37m", "48s", "2h".
+/// A run's short duration, in a row or the sidebar's right slot: "37m", "48s", "2h".
 public func nativeSubagentShortDuration(_ seconds: Double) -> String {
     let whole = Int(reportedCount: seconds) ?? 0
     switch whole {
@@ -644,15 +418,6 @@ public func nativeTurnTimeText(startedAt: Double?, endedAt: Double?) -> String? 
     var parts = [nativeClockText(startedAt)]
     if let endedAt, endedAt - startedAt >= 1000 { parts.append(nativeDurationText((endedAt - startedAt) / 1000, live: true)) }
     return parts.joined(separator: " · ")
-}
-
-/// Header rollup: "3 subagents · 1.6m tok".
-public func nativeSubagentRollup(_ runs: [ChildRun]) -> String? {
-    guard !runs.isEmpty else { return nil }
-    var text = "\(runs.count) subagent\(runs.count == 1 ? "" : "s")"
-    let tokens = runs.compactMap(\.tokens).reduce(0, +)
-    if tokens > 0 { text += " · \(nativeCompactTokens(tokens)) tok" }
-    return text
 }
 
 /// One automatic history page per visit to the top, one more for each upward gesture once that

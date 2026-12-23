@@ -88,7 +88,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import pi_engine  # noqa: E402  (beside this file; the tests load this one by path)
+import pi_engine  # noqa: E402  (beside this file)
 
 REPOSITORY_PAGES = "https://shepherd-app.github.io/shepherd/"
 

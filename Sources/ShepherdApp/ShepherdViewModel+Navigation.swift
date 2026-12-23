@@ -51,13 +51,6 @@ extension ShepherdViewModel {
         state.spaces.filter { !$0.hidden }
     }
 
-    /// The spaces connected hosts list.
-    var remoteSpaceCount: Int {
-        remoteHosts.connections.reduce(0) { count, connection in
-            connection.phase == .connected ? count + connection.state.spaces.count { !$0.hidden } : count
-        }
-    }
-
     /// Whether `space` is a git checkout, from a probe made once per change of the space list.
     func spaceIsRepo(_ space: Space) -> Bool {
         spaceRepoFlags[space.id] ?? GitWorktree.isRepo(space.path)
@@ -70,11 +63,6 @@ extension ShepherdViewModel {
         let repos = Dictionary(spaces.map { ($0.id, GitWorktree.isRepo($0.path)) }) { first, _ in first }
         repoBySpace = (spaces, repos)
         return repos
-    }
-
-    /// Pure tree filter, separated for tests.
-    static func agents(in state: ShepherdState, space: SpaceID) -> [Agent] {
-        state.agents.filter { $0.spaceID == space }
     }
 
     func agent(id: AgentID?) -> Agent? {
@@ -100,7 +88,7 @@ extension ShepherdViewModel {
 
     private var derivedSidebarSource: SidebarSource {
         var source = SidebarSource(
-            local: sidebarLocalPresentation.presentationState(state, children: childRuns.rows), localFleetID: thisFleetID,
+            local: sidebarLocalPresentation.presentationState(state, liveParents: liveChildParents), localFleetID: thisFleetID,
             openingTurns: sidebarOpeningTurns, completions: sidebarCompletions.records, failedTurns: failedTurns, cannotStart: cannotStart,
             notSignedIn: Set(notSignedIn.keys), statusSince: statusSince,
             openRuns: openAutomationRuns,
@@ -119,13 +107,13 @@ extension ShepherdViewModel {
         return source
     }
 
-    /// The connected hosts as the sidebar reads them, each state derived again only when it or its child rows changed.
+    /// The connected hosts as the sidebar reads them, each state derived again only when it or its parents at work changed.
     private var presentedSidebarHosts: [SidebarSource.Host] {
         let connections = remoteHosts.connections
         let hosts = connections.map { connection in
             SidebarSource.Host(id: connection.id, name: connection.config.name,
                 state: sidebarHostPresentation[connection.id, default: SidebarPresentationSlot()]
-                    .presentationState(connection.state, children: connection.children),
+                    .presentationState(connection.state, liveParents: connection.liveParents),
                 offline: connection.phase != .connected, fleetID: connection.fleetID)
         }
         if sidebarHostPresentation.count > hosts.count {
@@ -354,12 +342,8 @@ extension ShepherdViewModel {
         sidebarRevealRequest += 1
     }
 
-    /// Sheet-facing wrappers for remote creation; selection follows the new
+    /// Sheet-facing wrapper for remote creation; selection follows the new
     /// agent so the sheet closes onto its thread, mirroring local creation.
-    func addRemoteSpace(hostID: UUID, path: String) async throws -> SpaceID {
-        try await remoteHosts.addSpace(hostID: hostID, path: path)
-    }
-
     func createRemoteAgent(
         hostID: UUID,
         spaceID: SpaceID,
@@ -406,20 +390,35 @@ extension ShepherdViewModel {
             }
         }
         defer { onPush.cancel() }
-        let agentID = try await remoteHosts.createAgent(
-            hostID: hostID,
-            spaceID: spaceID,
-            cwd: cwd,
-            model: model,
-            thinking: thinking,
-            initialPrompt: initialPrompt,
-            worktreeBranch: worktreeBranch,
-            worktreeBase: worktreeBase,
-            worktreeFetchFirst: worktreeFetchFirst,
-            initialImages: initialImages,
-            serviceTier: serviceTier,
-            agentID: chosen
-        )
+        let sent = connection?.transportID
+        let agentID: AgentID
+        do {
+            agentID = try await remoteHosts.createAgent(
+                hostID: hostID,
+                spaceID: spaceID,
+                cwd: cwd,
+                model: model,
+                thinking: thinking,
+                initialPrompt: initialPrompt,
+                worktreeBranch: worktreeBranch,
+                worktreeBase: worktreeBase,
+                worktreeFetchFirst: worktreeFetchFirst,
+                initialImages: initialImages,
+                serviceTier: serviceTier,
+                agentID: chosen
+            )
+        } catch let error as RemoteHostClientError where error.leavesOutcomeUnknown {
+            // The host goes on with the start: reporting a failure here would have it sent, and run, twice.
+            guard let chosen, await UnansweredCreation.landed(look: { [weak self] in
+                guard let connection = self?.remoteHosts.allConnections.first(where: { $0.id == hostID }) else { return .hostGone }
+                if let failure = connection.phase.failure, !failure.retries { return .hostGone }
+                guard connection.phase == .connected, !error.endedConnection || connection.transportID != sent else {
+                    return .away(counts: true)
+                }
+                return UnansweredCreation.Sight(chosen, in: connection.state)
+            }) else { throw error }
+            agentID = chosen
+        }
         if chosen == nil { preview(agentID) }
         show(agentID)
     }

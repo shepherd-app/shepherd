@@ -26,34 +26,6 @@ struct FleetPageActions {
     var joinWithCode: () -> Void = {}
 }
 
-extension FleetTone {
-    /// The color of words in this tone.
-    @MainActor var textColor: Color {
-        let sh = Color.sh
-        return switch self {
-        case .primary: sh.textPrimary
-        case .secondary: sh.textSecondary
-        case .tertiary: sh.textTertiary
-        case .good: sh.done
-        case .warn: sh.lanternText
-        case .bad: sh.failed
-        case .active: sh.running
-        }
-    }
-
-    /// The color of a gauge or dot in this tone.
-    @MainActor var fillColor: Color {
-        let sh = Color.sh
-        return switch self {
-        case .primary, .secondary, .tertiary: sh.textTertiary
-        case .good: sh.done
-        case .warn: sh.lantern
-        case .bad: sh.failed
-        case .active: sh.running
-        }
-    }
-}
-
 /// The page: the header, then the Macs tab (the Auto line, a list of Macs beside the chosen one's detail) or the Check tab.
 struct FleetPageContent: View {
     let page: FleetPage

@@ -50,13 +50,13 @@ struct AgentModelGroups: View {
                 switch row {
                 case .shortText:
                     SettingsRow(row) {
-                        HarnessModelField(title: row.label, selection: $settings.textGenerationModel, resetTitle: row.unsetTitle, explicitHarness: true)
+                        HarnessModelField(title: row.label, selection: $settings.textGenerationModel, resetTitle: row.unsetTitle, job: .shortText, explicitHarness: true)
                     }
                 case .suggestedPrompts:
                     SettingsRow(row) { SettingsSwitch(row, isOn: $settings.promptSuggestions) }
                 case .imageDescriptions:
                     SettingsRow(row) {
-                        HarnessModelField(title: row.label, selection: $settings.visionModel, resetTitle: row.unsetTitle, imagesOnly: true, explicitHarness: true)
+                        HarnessModelField(title: row.label, selection: $settings.visionModel, resetTitle: row.unsetTitle, imagesOnly: true, job: .imageReading, explicitHarness: true)
                     }
                 default: SettingsUndrawnRow(row: row)
                 }

@@ -74,8 +74,10 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
     public var signature: String
 
     /// The message as plain text.
-    public var messageText: String {
-        message.map { span in
+    public var messageText: String { Self.plain(message) }
+
+    private static func plain(_ spans: [Span]) -> String {
+        spans.map { span in
             switch span {
             case .text(let text), .code(let text): text
             case .link(_, let url): url
@@ -181,13 +183,7 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
         self.facts = facts
         body = parsed.body
 
-        let messageText = message.map { span -> String in
-            switch span {
-            case .text(let text), .code(let text): text
-            case .link(_, let url): url
-            }
-        }.joined()
-        var copy = [title, messageText]
+        var copy = [title, Self.plain(message)]
         let line = (chips + [source, tries].compactMap { $0 }).joined(separator: " · ")
         if !line.isEmpty { copy.append(line) }
         if !facts.isEmpty { copy.append("\n" + facts.map { "\($0.label): \($0.value)" }.joined(separator: "\n")) }
@@ -373,34 +369,32 @@ struct NativeProviderError {
             let code = errno?.uppercased() ?? ""
             let mapped: String
             switch code {
-            case "ECONNRESET": mapped = "connection reset"
-            case "ECONNREFUSED": mapped = "connection refused"
-            case "ENOTFOUND", "EAI_AGAIN": mapped = "its address didn’t resolve"
-            case "ETIMEDOUT": mapped = "timed out"
-            case "EPIPE": mapped = "connection closed"
-            case "EHOSTUNREACH", "ENETUNREACH": mapped = "no route to it"
             case "UND_ERR_CONNECT_TIMEOUT": mapped = "connection timed out"
             case "UND_ERR_HEADERS_TIMEOUT": mapped = "response headers timed out"
             case "UND_ERR_SOCKET": mapped = "socket error"
-            default: mapped = code.hasPrefix("UND_ERR_") ? "connection failed"
-                : message.lowercased().contains("timed out") ? "timed out" : "connection failed"
+            default: mapped = Self.errnoWords(code) ?? (code.hasPrefix("UND_ERR_") ? "connection failed"
+                : message.lowercased().contains("timed out") ? "timed out" : "connection failed")
             }
             return reachSeconds > 0 ? mapped + " after " + NativeTurnError.spanText(Double(reachSeconds)) : mapped
         }
-        switch errno?.uppercased() {
-        case "ECONNRESET": return "connection reset"
-        case "ECONNREFUSED": return "connection refused"
-        case "ENOTFOUND", "EAI_AGAIN": return "its address didn’t resolve"
-        case "ETIMEDOUT": return "timed out"
-        case "EPIPE": return "connection closed"
-        case "EHOSTUNREACH", "ENETUNREACH": return "no route to it"
-        default:
-            let lower = message.lowercased()
-            if lower.contains("socket hang up") || lower.contains("other side closed") { return "connection closed" }
-            if lower.contains("getaddrinfo") { return "its address didn’t resolve" }
-            var words = message.trimmingCharacters(in: .whitespacesAndNewlines)
-            while words.hasSuffix(".") { words.removeLast() }
-            return words.isEmpty ? "no answer" : words.prefix(1).lowercased() + words.dropFirst()
+        if let named = errno.flatMap({ Self.errnoWords($0.uppercased()) }) { return named }
+        let lower = message.lowercased()
+        if lower.contains("socket hang up") || lower.contains("other side closed") { return "connection closed" }
+        if lower.contains("getaddrinfo") { return "its address didn’t resolve" }
+        var words = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        while words.hasSuffix(".") { words.removeLast() }
+        return words.isEmpty ? "no answer" : words.prefix(1).lowercased() + words.dropFirst()
+    }
+
+    private static func errnoWords(_ code: String) -> String? {
+        switch code {
+        case "ECONNRESET": "connection reset"
+        case "ECONNREFUSED": "connection refused"
+        case "ENOTFOUND", "EAI_AGAIN": "its address didn’t resolve"
+        case "ETIMEDOUT": "timed out"
+        case "EPIPE": "connection closed"
+        case "EHOSTUNREACH", "ENETUNREACH": "no route to it"
+        default: nil
         }
     }
 
@@ -440,8 +434,6 @@ struct NativeProviderError {
             }
             if let status = error["status"] as? Int, self.status == nil { self.status = status }
             requestID = root["request_id"] as? String ?? error["request_id"] as? String ?? root["requestId"] as? String
-        } else if !rest.isEmpty {
-            bodyTokens = [.plain(NativeRedaction.redact(text))]
         } else {
             bodyTokens = [.plain(NativeRedaction.redact(text))]
         }
@@ -460,7 +452,10 @@ struct NativeProviderError {
 
         let labels = [type ?? "", code ?? ""].map { $0.lowercased() }
         func has(_ pattern: NSRegularExpression) -> Bool { Self.firstMatch(pattern, in: haystack) != nil }
-        if labels.contains(where: { $0.contains("context_length") }) || has(Self.contextPattern) {
+        // Bedrock words its throttling "Too many tokens, please wait…", which is no long thread: its own prefix settles it first.
+        if text.lowercased().hasPrefix("throttling error:") || haystack.contains("throttlingexception") {
+            kind = .rateLimit
+        } else if labels.contains(where: { $0.contains("context_length") }) || has(Self.contextPattern) {
             kind = .contextTooLong
         } else if status == 401 || labels.contains(where: { ["authentication_error", "invalid_api_key", "unauthorized", "authentication"].contains($0) })
                     || has(Self.authPattern) {

@@ -52,7 +52,7 @@ extension SessionServer {
                                                  boardTitle: entry.title.flatMap(DesignViewRecord.label) ?? path.stem,
                                                  revision: resolved.revision, capturedAt: Self.nowMilliseconds(), width: entry.w, height: entry.h)
             payload.proposal = proposal
-            payload.boardPageTitle = entry.page.flatMap { page in index.pages?.first { $0.id == page }?.name.flatMap(DesignViewRecord.label) }
+            payload.boardPageTitle = entry.page.flatMap { index.pageName($0) }
             let sourceName = DesignReferenceFileNames.source(pinned)
             try await payloads.write([sourceName: Data(source.utf8)], agentID: agentID, payload: id)
             payload.source = .init(name: sourceName, bytes: source.utf8.count)

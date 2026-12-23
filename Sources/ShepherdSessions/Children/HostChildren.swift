@@ -234,19 +234,15 @@ final class HostChildren: @unchecked Sendable {
 final class ChildGate: @unchecked Sendable {
     private let condition = NSCondition()
     private var opened = false
-    private var waiters: [() -> Void] = []
 
     var isOpen: Bool { condition.withLock { opened } }
 
     func open() {
-        let callbacks: [() -> Void] = condition.withLock {
-            guard !opened else { return [] }
+        condition.withLock {
+            guard !opened else { return }
             opened = true
             condition.broadcast()
-            defer { waiters.removeAll() }
-            return waiters
         }
-        for callback in callbacks { callback() }
     }
 
     /// True when it opened within `timeout` (forever when nil).
@@ -264,15 +260,6 @@ final class ChildGate: @unchecked Sendable {
             }
             return true
         }
-    }
-
-    func whenOpen(_ callback: @escaping () -> Void) {
-        let now: Bool = condition.withLock {
-            if opened { return true }
-            waiters.append(callback)
-            return false
-        }
-        if now { callback() }
     }
 }
 
@@ -387,7 +374,6 @@ extension HostChildren {
         }
 
         var live: Bool { state == "running" || state == "queued" }
-        var hasProcess: Bool { process != nil }
     }
 
     /// A scripted workflow of helpers (`shepherd_workflow`).

@@ -149,16 +149,6 @@ struct PiSignInPage: Equatable {
             || needed.contains { available.contains($0) && !signedIn.contains($0) }
         return page
     }
-
-    /// Add an API key's second line: "Groq, Mistral, Fireworks, Together and 26 more".
-    static func addableSummary(_ providers: [String], names providerNames: [String: String] = [:]) -> String {
-        let preferred = ["groq", "mistral", "fireworks", "together", "openai", "openrouter", "deepseek"]
-        let first = (preferred.filter(providers.contains) + providers.filter { !preferred.contains($0) }).prefix(4)
-        let names = first.map { providerNames[$0] ?? PiSignInCatalog.name($0) }
-        let rest = providers.count - names.count
-        guard !names.isEmpty else { return "Every provider has a key" }
-        return names.joined(separator: ", ") + (rest > 0 ? " and \(rest) more" : "")
-    }
 }
 
 /// What pi's words say about sign-ins: the provider a refresh failed for, and the provider a pi

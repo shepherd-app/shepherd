@@ -266,13 +266,7 @@ final class ForgeStore {
         if more { loadingMore = false } else { searching = false }
         switch result {
         case .success(.list(var list)):
-            if more, let previous = results?.section(.results) {
-                let found = list.section(.results) ?? ForgeSection(id: .results)
-                // An item updated between pages comes again on the next one: keep its first place.
-                let pulls = Set(previous.pullRequests.map(\.id)), issues = Set(previous.issues.map(\.id))
-                list.sections = [ForgeSection(id: .results, pullRequests: previous.pullRequests + found.pullRequests.filter { !pulls.contains($0.id) },
-                                              issues: previous.issues + found.issues.filter { !issues.contains($0.id) })]
-            }
+            if more, let previous = results?.section(.results) { list = list.appendingResults(after: previous) }
             results = list
         case .failure(let failure): actionError = failure
         default: break

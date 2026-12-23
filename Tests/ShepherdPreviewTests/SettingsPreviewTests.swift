@@ -90,25 +90,6 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// Subscription rows with usage: under, near and at the limit.
-    func signInUsage() async throws {
-        let now = Date()
-        let anthropic = PiSignInWords.usage([PiUsageWindow(name: "5-hour", usedPercent: 23, resetsAt: now.addingTimeInterval(3600)),
-                                             PiUsageWindow(name: "Week", usedPercent: 84, resetsAt: now.addingTimeInterval(4 * 86400))], now: now)
-        let codex = PiSignInWords.usage([PiUsageWindow(name: "5-hour", usedPercent: 100, resetsAt: now.addingTimeInterval(1800)),
-                                         PiUsageWindow(name: "Week", usedPercent: 40, resetsAt: nil)], now: now)
-        try await Preview.render("settings-sign-in-usage", size: CGSize(width: 720, height: 260)) {
-            VStack(spacing: 0) {
-                SHProviderRow("Anthropic", badge: "An", status: PiSignInWords.status(.signedIn(plan: "Claude Pro or Max")),
-                              usage: anthropic) {}
-                SHProviderRow("OpenAI Codex", badge: "Cx", status: PiSignInWords.status(.signedIn(plan: "ChatGPT Plus or Pro")),
-                              usage: codex) {}
-            }
-            .frame(width: 720, height: 260, alignment: .top)
-            .background(Color.sh.bgWindow)
-        }
-    }
-
     /// Runtime-discovered provider rows and questions, from the real bridge against the fixture SDK.
     func providerSignIn() async throws {
         let workspace = try PreviewWorkspace(yourPi: YourPiSurvey())
@@ -162,17 +143,6 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// Extensions with the Design tool on, without the removed peer-permission row.
-    func settingsExtensionsWithoutAgentPermissions() async throws {
-        let workspace = try PreviewWorkspace()
-        defer { workspace.stop() }
-        workspace.settings.designToolEnabled = true
-        workspace.vm.settingsSection = .tools
-        try await Preview.renderMatrix("settings-extensions-no-agent-permissions", size: CGSize(width: 1280, height: 1400), ready: { true }) {
-            SettingsView(vm: workspace.vm)
-        }
-    }
-
     /// Appearance with the sidebar organized by project (SettingsAppearanceProjects): the
     /// Projects card chosen, and Group by host and Keep idle threads under it.
     func settingsAppearanceProjects() async throws {
@@ -204,28 +174,43 @@ struct SettingsPreviewTests {
         }
     }
 
+    /// A scratch skills repository holding the named skills, each with its stock SKILL.md.
+    private func skillRepo(_ names: [String], extraPDFFiles: [String: String] = [:]) throws -> URL {
+        let summaries = ["pdf": "Read, fill, merge and split PDFs.",
+                         "frontend-design": "Production-grade UI that doesn’t look generic.",
+                         "webapp-testing": "Tests local web apps with Playwright."]
+        var files = extraPDFFiles
+        for name in names {
+            let body = name == "pdf" ? "# PDF\n" : ""
+            let summary = try #require(summaries[name])
+            files["skills/\(name)/SKILL.md"] = "---\nname: \(name)\ndescription: \(summary)\n---\n\(body)"
+        }
+        return try makeScratchRepo(files: files)
+    }
+
+    private static let pdfFiles = ["skills/pdf/reference.md": "# Reference\n", "skills/pdf/scripts/fill.py": "print('fill')\n"]
+
+    /// Edits the pdf skill upstream and commits it with whatever else changed, so an update waits.
+    private func pushPDFUpdate(_ repo: URL) throws {
+        try "---\nname: pdf\ndescription: Read, fill, merge and split PDFs.\n---\n# PDF\n\nFill forms first.\n"
+            .write(to: repo.appendingPathComponent("skills/pdf/SKILL.md"), atomically: true, encoding: .utf8)
+        try git(["commit", "-qam", "Fill forms first"], in: repo)
+    }
+
     /// Skills with two sourced skills waiting on an update (their rows' Update, their source's
     /// Update all), two used only through /skill (one off), and the page's rail: installed from a
     /// scratch repository on this Mac, no network.
     func settingsSkillsInstalled() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        let repo = try makeScratchRepo(files: [
-            "skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Read, fill, merge and split PDFs.\n---\n# PDF\n",
-            "skills/pdf/reference.md": "# Reference\n",
-            "skills/pdf/scripts/fill.py": "print('fill')\n",
-            "skills/frontend-design/SKILL.md": "---\nname: frontend-design\ndescription: Production-grade UI that doesn’t look generic.\n---\n",
-            "skills/webapp-testing/SKILL.md": "---\nname: webapp-testing\ndescription: Tests local web apps with Playwright.\n---\n",
-        ])
+        let repo = try skillRepo(["pdf", "frontend-design", "webapp-testing"], extraPDFFiles: Self.pdfFiles)
         let store = workspace.server.skills
         let url = "file://" + repo.path
         try store.install(repo: url, paths: ["skills/pdf", "skills/frontend-design", "skills/webapp-testing"], commit: nil,
                           invocation: nil)
-        try "---\nname: pdf\ndescription: Read, fill, merge and split PDFs.\n---\n# PDF\n\nFill forms first.\n"
-            .write(to: repo.appendingPathComponent("skills/pdf/SKILL.md"), atomically: true, encoding: .utf8)
         try "---\nname: frontend-design\ndescription: Production-grade UI that doesn’t look generic.\n---\n\nPick a direction first.\n"
             .write(to: repo.appendingPathComponent("skills/frontend-design/SKILL.md"), atomically: true, encoding: .utf8)
-        try git(["commit", "-qam", "Fill forms first"], in: repo)
+        try pushPDFUpdate(repo)
         try store.checkUpdates()
         for (name, description) in [("go-table-tests", "House style for table-driven Go tests."),
                                     ("changelog", "Drafts a CHANGELOG entry since the last tag.")] {
@@ -249,16 +234,10 @@ struct SettingsPreviewTests {
     func settingsSkillDetail() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        let repo = try makeScratchRepo(files: [
-            "skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Read, fill, merge and split PDFs.\n---\n# PDF\n",
-            "skills/pdf/reference.md": "# Reference\n",
-            "skills/pdf/scripts/fill.py": "print('fill')\n",
-        ])
+        let repo = try skillRepo(["pdf"], extraPDFFiles: Self.pdfFiles)
         let store = workspace.server.skills
         try store.install(repo: "file://" + repo.path, paths: ["skills/pdf"], commit: nil, invocation: nil)
-        try "---\nname: pdf\ndescription: Read, fill, merge and split PDFs.\n---\n# PDF\n\nFill forms first.\n"
-            .write(to: repo.appendingPathComponent("skills/pdf/SKILL.md"), atomically: true, encoding: .utf8)
-        try git(["commit", "-qam", "Fill forms first"], in: repo)
+        try pushPDFUpdate(repo)
         try store.checkUpdates()
         try await workspace.seed(ShepherdState())
         let vm = workspace.vm
@@ -274,11 +253,7 @@ struct SettingsPreviewTests {
     @Test(arguments: [false, true]) func settingsSkillsDamagedRecords(open: Bool) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        let repo = try makeScratchRepo(files: [
-            "skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Read, fill, merge and split PDFs.\n---\n# PDF\n",
-            "skills/pdf/reference.md": "# Reference\n",
-            "skills/frontend-design/SKILL.md": "---\nname: frontend-design\ndescription: Production-grade UI that doesn’t look generic.\n---\n",
-        ])
+        let repo = try skillRepo(["pdf", "frontend-design"], extraPDFFiles: ["skills/pdf/reference.md": "# Reference\n"])
         let store = workspace.server.skills
         try store.install(repo: "file://" + repo.path, paths: ["skills/pdf", "skills/frontend-design"], commit: nil, invocation: nil)
         try Data("{".utf8).write(to: store.stateDirectory.appendingPathComponent("skills.json"))
@@ -305,11 +280,7 @@ struct SettingsPreviewTests {
     func settingsSkillsFromPi() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        let repo = try makeScratchRepo(files: [
-            "skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Read, fill, merge and split PDFs.\n---\n# PDF\n",
-            "skills/frontend-design/SKILL.md": "---\nname: frontend-design\ndescription: Production-grade UI that doesn’t look generic.\n---\n",
-            "skills/webapp-testing/SKILL.md": "---\nname: webapp-testing\ndescription: Tests local web apps with Playwright.\n---\n",
-        ])
+        let repo = try skillRepo(["pdf", "frontend-design", "webapp-testing"])
         let store = workspace.server.skills
         store.piSkills = { _ in Self.piSkills }
         try store.install(repo: "file://" + repo.path, paths: ["skills/pdf", "skills/frontend-design", "skills/webapp-testing"],
@@ -532,39 +503,18 @@ struct SettingsPreviewTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func settingsGoalsExperiment(_ enabled: Bool) async throws {
+    /// The Goals, Computer use and Projects switches on Experiments, off (the default) and on, in both appearances and at text size 1.3.
+    @Test(arguments: ["goals", "computer-use", "projects"], [false, true])
+    func settingsExperimentSwitch(_ experiment: String, _ enabled: Bool) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        workspace.vm.settings.goalsEnabled = enabled
+        let flags: [String: ReferenceWritableKeyPath<AppSettings, Bool>] = [
+            "goals": \.goalsEnabled, "computer-use": \.computerUseEnabled, "projects": \.projectsEnabled,
+        ]
+        let flag = try #require(flags[experiment])
+        workspace.vm.settings[keyPath: flag] = enabled
         workspace.vm.settingsSection = .experiments
-        try await Preview.renderMatrix(enabled ? "settings-experiments-goals-on" : "settings-experiments-goals-off",
-                                       size: CGSize(width: 1440, height: 900)) {
-            SettingsView(vm: workspace.vm)
-        }
-    }
-
-    /// The Computer use card, off (the default) and on with its two permission rows.
-    @Test(arguments: [false, true])
-    func settingsComputerUseExperiment(_ enabled: Bool) async throws {
-        let workspace = try PreviewWorkspace()
-        defer { workspace.stop() }
-        workspace.vm.settings.computerUseEnabled = enabled
-        workspace.vm.settingsSection = .experiments
-        try await Preview.renderMatrix(enabled ? "settings-experiments-computer-use-on" : "settings-experiments-computer-use-off",
-                                       size: CGSize(width: 1440, height: 900)) {
-            SettingsView(vm: workspace.vm)
-        }
-    }
-
-    /// The Projects card beside Goals and the Design tool, off (the default) and on, in both appearances and at text size 1.3.
-    @Test(arguments: [false, true])
-    func settingsProjectsExperiment(_ enabled: Bool) async throws {
-        let workspace = try PreviewWorkspace()
-        defer { workspace.stop() }
-        workspace.vm.settings.projectsEnabled = enabled
-        workspace.vm.settingsSection = .experiments
-        try await Preview.renderMatrix(enabled ? "settings-experiments-projects-on" : "settings-experiments-projects-off",
+        try await Preview.renderMatrix("settings-experiments-\(experiment)-\(enabled ? "on" : "off")",
                                        size: CGSize(width: 1440, height: 900)) {
             SettingsView(vm: workspace.vm)
         }

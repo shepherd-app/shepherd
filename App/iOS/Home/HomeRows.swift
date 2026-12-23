@@ -15,15 +15,6 @@ extension AgentRef {
     var fleetRef: FleetRef { FleetRef(host: host, agent: agent) }
 }
 
-extension FleetClock {
-    var rowClock: SHRowClock {
-        switch self {
-        case .elapsed(let since): .elapsed(since: Date(milliseconds: since))
-        case .ago(let at): .ago(Date(milliseconds: at))
-        }
-    }
-}
-
 extension String {
     /// "needs you" as "Needs you": the first letter alone.
     var sentenceCased: String { prefix(1).uppercased() + dropFirst() }

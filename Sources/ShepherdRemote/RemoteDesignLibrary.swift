@@ -120,7 +120,7 @@ public final class RemoteDesignLibrary {
     public func system(_ namespace: String) async throws -> DesignSystemRead {
         if let read = systemReads[namespace] { return read }
         guard case .system(let read) = try await request(.system(namespace: namespace)) else {
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected design reply")
+            throw RemoteDesignSource.unexpected
         }
         systemReads[namespace] = read
         return read
@@ -156,7 +156,7 @@ public final class RemoteDesignLibrary {
         let size = Int(try handle.seekToEnd())
         try handle.seek(toOffset: 0)
         guard case .importStarted(let upload) = try await request(.importBegin(name: file.lastPathComponent, size: size)) else {
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected design reply")
+            throw RemoteDesignSource.unexpected
         }
         do {
             var offset = 0
@@ -170,7 +170,7 @@ public final class RemoteDesignLibrary {
                 progress(Double(offset) / Double(size))
             }
             guard case .created(let design, let agent) = try await request(.importFinish(uploadID: upload)) else {
-                throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected design reply")
+                throw RemoteDesignSource.unexpected
             }
             Task { await refresh() }
             return (design, agent)
@@ -236,6 +236,47 @@ public final class RemoteDesignLibrary {
                                                          system: design.systemNamespace) else { return }
         mentionEntries[id] = entries
         mentionsRevision &+= 1
+    }
+
+    /// Tweak's reads and writes through `designs.v1`: the same server mutations and checks as the
+    /// host's own canvas. Writes go through `request`, and `isStale` reads the error it throws
+    /// for a revision the design moved past.
+    public func tweakIO(_ design: DesignID, request: @escaping @MainActor (RemoteDesignRequest) async throws -> RemoteDesignResult,
+                        isStale: @escaping (any Error) -> Bool) -> DesignTweakIO {
+        let source = self.source(design)
+        return DesignTweakIO(
+            snapshot: { try await source.sync().snapshot },
+            board: { path in
+                let text = try await source.source(path)
+                let index = source.index
+                return DesignBoardSource(path: path, source: text, sha256: index?.snapshot.boards[path] ?? "",
+                                         revision: index?.snapshot.revision ?? 0)
+            },
+            writeBoards: { sources, base in
+                let raw = Dictionary(uniqueKeysWithValues: sources.map { ($0.key.rawValue, $0.value) })
+                guard case .boardsWritten(let write) = try await request(.writeBoards(designID: design, sources: raw, baseRevision: base)) else {
+                    throw RemoteDesignSource.unexpected
+                }
+                return write.write
+            },
+            updateIndex: { patch, base in
+                guard case .written(let result) = try await request(.updateIndex(designID: design, patch: patch, baseRevision: base)) else {
+                    throw RemoteDesignSource.unexpected
+                }
+                return result
+            },
+            restore: { versions, current in
+                let raw = Dictionary(uniqueKeysWithValues: versions.map { ($0.key.rawValue, $0.value) })
+                let ifCurrent = current.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value) }) }
+                guard case .boardsWritten(let write) = try await request(.restoreVersions(designID: design, versions: raw,
+                                                                                          ifCurrent: ifCurrent)) else {
+                    throw RemoteDesignSource.unexpected
+                }
+                return write.write
+            },
+            // The project's stylesheets as this device synced them (its systems' `tokens.css` among them).
+            projectTokens: { await source.projectTokens() },
+            isStale: isStale)
     }
 
     /// Asks the host whatever `request` asks, through its connection now.

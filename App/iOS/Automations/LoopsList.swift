@@ -147,7 +147,7 @@ struct LoopPickRowView: View {
 }
 
 /// A Goal loop's row (LoopsPhone's Goals): its name over its goal and value now, and what it waits on
-/// (a Pick in lantern); its switch flips it without opening it.
+/// (a Pick in lantern); its switch flips it without opening it. Off, the name alone turns grey.
 struct LoopGoalRow: View, Equatable {
     let row: AutomationListRow
     let line: LoopGoalLine
@@ -175,7 +175,8 @@ struct LoopGoalRow: View, Equatable {
         HStack(spacing: SH.Space.l) {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text(row.name).font(.sh(.ui, weight: selected ? .semibold : .medium)).foregroundStyle(sh.textPrimary)
+                    Text(row.name).font(.sh(.ui, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(isOn ? sh.textPrimary : sh.textTertiary)
                     if !line.goalNow.isEmpty {
                         Text(line.goalNow).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary).lineLimit(1)
                     }

@@ -525,7 +525,7 @@ private struct ReviewFileStrip: View {
     }
 
     private var items: [SHFileStrip.Item] {
-        let listed = Dictionary((session.list?.files ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let listed = session.listedFiles
         return session.files.map { file in
             let entry = listed[file.id]
             return SHFileStrip.Item(id: file.id, path: file.displayPath, status: entry?.shStatus ?? file.reviewStatus,
@@ -542,7 +542,7 @@ private struct ChangesFileListColumn: View {
     let session: ReviewSession
 
     var body: some View {
-        let listed = Dictionary((session.list?.files ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let listed = session.listedFiles
         let items = session.files.map { file in
             let entry = listed[file.id]
             return SHChangesFileList.Item(id: file.id, path: file.displayPath, status: entry?.shStatus ?? file.reviewStatus,
@@ -641,9 +641,9 @@ private struct ReviewDiffList: View, Equatable {
 
     var body: some View {
         let _ = SHRenderProbe.tick("review.diffList")
-        let canRevert = model.actions.revert != nil && session.canRevertFiles
+        let canRevert = model.canRevert
         let canOpen = model.actions.open != nil
-        let listed = Dictionary((session.list?.files ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let listed = session.listedFiles
         ScrollViewReader { proxy in
             // Vertical only: each file's code scrolls sideways under its own scrollbar, so headers,
             // gutters and comments stay in the viewport.
@@ -838,20 +838,14 @@ private struct DiffFileSection: View, Equatable {
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
-                .onTapGesture { model.point(at: file.id) }
+                .onTapGesture { model.show(file.id) }
                 .contextMenu {
                     Button("Show Whole File") { model.revealWholeFile(file.id) }
                         .disabled(file.isBinary)
                     if canRevert {
-                        Button("Revert File…") {
-                            // After its "Don't ask again", Revert acts at once.
-                            if AppSettings.shared.skipped(.revertFile) != nil { model.actions.revert?(file, model.cwd) } else { model.reverting = file }
-                        }
+                        Button("Revert File…") { model.requestRevert(file) }
                     }
-                    Button("Copy Path") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(file.displayPath, forType: .string)
-                    }
+                    Button("Copy Path") { ShepherdViewModel.copyToPasteboard(file.displayPath) }
                 }
     }
 

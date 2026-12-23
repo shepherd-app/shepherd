@@ -362,7 +362,7 @@ struct SidebarActivityFlowTests {
         let vm = try await app.start()
         let id = AgentID()
         for index in 0..<20 { vm.recordSidebarActivity(id, at: Date(timeIntervalSince1970: Double(index * 2))) }
-        #expect(vm.sidebarActivitySamples[id] == Array(repeating: 0.5, count: 10))
+        #expect(vm.agentLives[id]?.samples == Array(repeating: 0.5, count: 10))
     }
 
     /// Event times in sixteenths of a second, which a Date holds exactly: 62.5 ms apart is 16 a second, and a quarter

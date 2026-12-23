@@ -162,21 +162,16 @@ private struct SettingsSplit: View {
         PadListDetail(listWidth: MobileLayout.settingsListWidth) {
             SettingsList(store: store, pad: true)
         } detail: {
-            SettingsPageView(page: selection.page)
+            SettingsDestination(route: selection.page.route)
                 .environment(\.settingsColumn, true)
                 .id(selection.page)
         } single: {
             SettingsList(store: store)
+        } drawn: {
+            navigator.listDrawn(.settings(.root), beside: $0)
         }
         .background(Color.sh.bgWindow)
     }
-}
-
-/// A Settings page by itself, as the iPad shows it beside the list.
-struct SettingsPageView: View {
-    let page: SettingsPage
-
-    var body: some View { SettingsDestination(route: page.route) }
 }
 
 extension SettingsStore {

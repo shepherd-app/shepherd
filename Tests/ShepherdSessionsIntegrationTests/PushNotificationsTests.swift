@@ -12,6 +12,12 @@ struct PushNotificationsTests {
         .init(id: UUID().uuidString, sendToken: String(repeating: "a", count: 64))
     }
 
+    /// A scratch directory (the caller removes it), its registration file and a queue for `PushNotifications`.
+    private func scratch(_ name: String = "push-registrations.json") throws -> (dir: URL, file: URL, queue: DispatchQueue) {
+        let dir = try makeScratchDirectory()
+        return (dir, dir.appendingPathComponent(name), DispatchQueue(label: "push"))
+    }
+
     private typealias Mac = FleetPairingTests.Mac
     private typealias Device = FleetDevicesIntegrationTests.Device
 
@@ -206,12 +212,10 @@ struct PushNotificationsTests {
     private static let week: TimeInterval = 604_800
 
     @Test func ownerlessRowSendsUntilItsDeadlineThenLeavesTheFile() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("push-registrations.json")
         let legacy = registration()
         try JSONEncoder().encode([legacy]).write(to: file)
-        let queue = DispatchQueue(label: "push.expiry")
         let clock = Locked(Self.firstSeen)
         let pushes = PushNotifications(file: file, queue: queue, now: { clock.current })
         let requests = Locked(0)
@@ -234,15 +238,13 @@ struct PushNotificationsTests {
 
     private func withReadOnlyRegistrations(_ rows: [PushNotifications.Registration],
                                            test: (PushNotifications, Locked<Date>, Locked<[String]>) -> Void) throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("push-registrations.json")
         let saved = try JSONEncoder().encode(rows)
         try saved.write(to: file)
         let attributes = try FileManager.default.attributesOfItem(atPath: dir.path)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: attributes[.posixPermissions]!], ofItemAtPath: dir.path) }
-        let queue = DispatchQueue(label: "push.expiry-read-only")
         let clock = Locked(Self.firstSeen)
         let pushes = PushNotifications(file: file, queue: queue, now: { clock.current })
         let posted = Locked<[String]>([])
@@ -295,11 +297,9 @@ struct PushNotificationsTests {
     }
 
     @Test func anOwnerlessRowCannotSendARelayFallbackAfterTheDeadline() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("push-registrations.json")
         try JSONEncoder().encode([registration()]).write(to: file)
-        let queue = DispatchQueue(label: "push.expiry-fallback")
         let clock = Locked(Self.firstSeen)
         let pushes = PushNotifications(file: file, queue: queue, now: { clock.current })
         let callbacks = Locked<[@Sendable (Int?) -> Void]>([])
@@ -320,16 +320,14 @@ struct PushNotificationsTests {
     }
 
     @Test func aFutureStampUsesTheTimeItWasReadAndWaitsForTheNextSave() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("push-registrations.json")
         let legacy = registration(), owned = registration()
         let saved = try JSONEncoder().encode([
             PushNotifications.Registration(id: legacy.id, sendToken: legacy.sendToken, preferences: nil,
                                            deviceID: nil, ownerlessFirstSeen: Self.firstSeen + 2 * Self.week),
         ])
         try saved.write(to: file)
-        let queue = DispatchQueue(label: "push.expiry-future")
         let clock = Locked(Self.firstSeen)
         let pushes = PushNotifications(file: file, queue: queue, now: { clock.current })
         try queue.sync { () throws -> Void in
@@ -378,12 +376,10 @@ struct PushNotificationsTests {
     }
 
     @Test func anOwnerlessRowsDeadlineIsNotResetOnRestart() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("push-registrations.json")
         let legacy = registration()
         try JSONEncoder().encode([legacy]).write(to: file)
-        let queue = DispatchQueue(label: "push.restart")
         PushNotifications(file: file, queue: queue, now: { Self.firstSeen }).load()
         // A restart near the deadline must neither extend it nor remove the row early.
         PushNotifications(file: file, queue: queue, now: { Self.firstSeen + Self.week - 1 }).load()
@@ -426,11 +422,9 @@ struct PushNotificationsTests {
     }
 
     @Test func registrationCanUseExpiredRowsSlotsWithoutASend() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("push-registrations.json")
         try JSONEncoder().encode((0..<16).map { _ in registration() }).write(to: file)
-        let queue = DispatchQueue(label: "push.expiry-slots")
         let clock = Locked(Self.firstSeen)
         let pushes = PushNotifications(file: file, queue: queue, now: { clock.current })
         let replacement = registration()
@@ -444,9 +438,8 @@ struct PushNotificationsTests {
 
     @Test(arguments: [false, true])
     func expiryDoesNotRemoveAnythingFromADamagedFile(duplicateID: Bool) throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("push-registrations.json")
         let legacy = registration()
         // In the duplicate case, a later ownerless row must not overwrite an owned row.
         let first = duplicateID
@@ -458,7 +451,6 @@ struct PushNotificationsTests {
         [\(first),{"id":"\(legacy.id)","sendToken":"\(legacy.sendToken)","ownerlessFirstSeen":0}]
         """.utf8)
         try damage.write(to: file)
-        let queue = DispatchQueue(label: "push.expiry-damage")
         let pushes = PushNotifications(file: file, queue: queue, now: { Self.firstSeen })
         try queue.sync {
             pushes.load()
@@ -565,10 +557,9 @@ struct PushNotificationsTests {
     }
 
     @Test func payloadValidationRegistrationAndFlightCapsAndDeadline() async throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.bounds")
-        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let pushes = PushNotifications(file: file, queue: queue)
         let requests = Locked<[URLRequest]>([])
         let cancelled = Locked(0)
         try queue.sync {
@@ -674,10 +665,9 @@ struct PushNotificationsTests {
     }
 
     @Test func eventRateIsBoundedAndResetsWithoutReplay() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.rate")
-        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let pushes = PushNotifications(file: file, queue: queue)
         let requests = Locked(0)
         try queue.sync {
             try pushes.register(registration())
@@ -695,16 +685,15 @@ struct PushNotificationsTests {
             pushes.send(agentID: AgentID(), kind: .done)
         }
         #expect(requests.current == 31)
-        let restored = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let restored = PushNotifications(file: file, queue: queue)
         #expect(restored.registrations.count == 1)
         #expect(requests.current == 31)
     }
 
     @Test func theThreadWatchedOnThisMacSendsNoPush() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.focused")
-        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let pushes = PushNotifications(file: file, queue: queue)
         let requests = Locked(0)
         let watched = AgentID()
         try queue.sync {
@@ -736,10 +725,9 @@ struct PushNotificationsTests {
     }
 
     @Test func anAlertForAnAwayOnlyPhoneWaitsForTheMacToGoIdle() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.held")
-        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let pushes = PushNotifications(file: file, queue: queue)
         let sent = Locked<[String]>([])
         let idle = Locked<TimeInterval>(0)
         let clock = Locked<TimeInterval>(1000)
@@ -816,10 +804,8 @@ struct PushNotificationsTests {
     }
 
     @Test func revokedRelaySlotsAreReclaimedButStaleResponsesAndOtherFailuresAreRetained() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.revocation")
-        let file = dir.appendingPathComponent("push.json")
         let pushes = PushNotifications(file: file, queue: queue)
         let callbacks = Locked<[String: @Sendable (Int?) -> Void]>([:])
         let registrations = (0..<16).map { _ in registration() }
@@ -857,10 +843,8 @@ struct PushNotificationsTests {
 
     @Test(arguments: [nil, 400, 410] as [Int?])
     func damageAfterDeliveryStartsBlocksNewSendsFallbackAndPruning(_ status: Int?) throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.damaged-revocation")
-        let file = dir.appendingPathComponent("push-registrations.json")
         let pushes = PushNotifications(file: file, queue: queue)
         let callback = Locked<(@Sendable (Int?) -> Void)?>(nil)
         let requests = Locked(0)
@@ -891,10 +875,9 @@ struct PushNotificationsTests {
 
     @Test(arguments: [false, true])
     func relayFallbackChecksPairingState(revoked: Bool) throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.fallback-pairing")
-        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let pushes = PushNotifications(file: file, queue: queue)
         let deviceID = UUID()
         let callbacks = Locked<[@Sendable (Int?) -> Void]>([])
         try queue.sync {
@@ -918,10 +901,9 @@ struct PushNotificationsTests {
     }
 
     @Test func alertsCarryTheirStackLoudnessAndSummaryRankAndFallBackForAnOlderRelay() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.rich")
-        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let pushes = PushNotifications(file: file, queue: queue)
         let bodies = Locked<[[String: Any]]>([])
         let agent = AgentID()
         try queue.sync {
@@ -985,10 +967,9 @@ struct PushNotificationsTests {
     }
 
     @Test func aRelayWithoutDetailGetsTheRest() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.detail")
-        let pushes = PushNotifications(file: dir.appendingPathComponent("push.json"), queue: queue)
+        let pushes = PushNotifications(file: file, queue: queue)
         let bodies = Locked<[(size: Int, json: [String: Any])]>([])
         let detail = PushDetail(options: ["Yes", "No"])
         try queue.sync {
@@ -1019,10 +1000,8 @@ struct PushNotificationsTests {
     }
 
     @Test func eachPhoneGetsOnlyWhatItsSettingsAskForAndKeepsThemAcrossRestarts() throws {
-        let dir = try makeScratchDirectory()
+        let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let queue = DispatchQueue(label: "push.preferences")
-        let file = dir.appendingPathComponent("push.json")
         let pushes = PushNotifications(file: file, queue: queue)
         let sent = Locked<[String]>([])
         let idle = Locked<TimeInterval>(0)
@@ -1252,10 +1231,7 @@ struct PushNotificationsTests {
         defer { host.stop() }
         // The background host serves the app's threads itself (`Shepherd --host`).
         await MainActor.run {
-            host.server.serveThreads(ThreadHosting(defaults: {
-                ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                       worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-            }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+            host.server.serveStubThreads()
         }
         let socket = host.dir.appendingPathComponent("h.sock").path, tokenURL = host.dir.appendingPathComponent("remote-token")
         try host.server.startLocalListener(path: socket, tokenURL: tokenURL)

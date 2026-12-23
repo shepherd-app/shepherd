@@ -172,6 +172,115 @@ struct PullRequestLinksTests {
         #expect(!setup.h.server.state.agents.contains { $0.id == setup.agentID })
     }
 
+    /// Serves the links with every lookup counted and answered from `setup`'s pull request state.
+    private func serveCounting(_ setup: Setup, _ count: Locked<Int>) -> PullRequestLinks {
+        var hosting = setup.h.server.headlessPullRequestHosting(closeOnMerge: { [unowned setup] in setup.closeOnMerge })
+        hosting.lookup = { [unowned setup] _ in
+            count.withValue { $0 += 1 }
+            if setup.offline { throw URLError(.notConnectedToInternet) }
+            return ThreadPullRequest(ref: Self.ref, state: setup.pullState, headRefName: Self.branch, headRefOid: setup.headRefOid)
+        }
+        return setup.h.server.servePullRequestLinks(hosting)
+    }
+
+    /// A merged thread kept for a file that isn't committed, its merge already seen by the poll.
+    private func keptDirty(_ setup: Setup, _ links: PullRequestLinks) async throws -> URL {
+        let file = URL(fileURLWithPath: setup.path).appendingPathComponent("draft.txt")
+        try "draft".write(to: file, atomically: true, encoding: .utf8)
+        await links.poll()
+        setup.pullState = .merged
+        await links.poll()
+        #expect(links.closeNotes[setup.agentID] == "1 uncommitted change")
+        return file
+    }
+
+    @Test(arguments: [false, true])
+    func aKeptMergedThreadIsAskedAboutOnlyOnceNothingKeepsIt(newPullRequest: Bool) async throws {
+        let setup = try await Setup()
+        defer { setup.stop() }
+        let asked = Locked(0)
+        let links = serveCounting(setup, asked)
+        let file = try await keptDirty(setup, links)
+
+        for _ in 0..<3 { await links.poll() }
+        #expect(asked.current == 2)
+
+        try FileManager.default.removeItem(at: file)
+        if newPullRequest { setup.pullState = .open }
+        await links.poll()
+
+        #expect(asked.current == 3)
+        #expect(setup.h.server.state.agents.contains { $0.id == setup.agentID } == newPullRequest)
+    }
+
+    @Test func aKeptMergedThreadIsLeftAloneWithTheSwitchOff() async throws {
+        let setup = try await Setup()
+        defer { setup.stop() }
+        let asked = Locked(0)
+        let links = serveCounting(setup, asked)
+        let file = try await keptDirty(setup, links)
+        setup.closeOnMerge = false
+        try FileManager.default.removeItem(at: file)
+
+        await links.poll()
+
+        #expect(asked.current == 2)
+        #expect(links.closeNotes[setup.agentID] != nil)
+    }
+
+    /// A second thread in the first one's folder.
+    private func addSharing(_ setup: Setup) async throws -> AgentID {
+        let space = try #require(setup.h.server.state.spaces.first)
+        let id = AgentID()
+        let pane = LeafPane(cwd: setup.path, agentID: id)
+        let tab = Tab(spaceID: space.id, order: 1, layout: .leaf(pane))
+        try await setup.h.server.addAgent(Agent(id: id, name: "Fork", spaceID: space.id, tabID: tab.id, paneID: pane.id), withTab: tab)
+        return id
+    }
+
+    @Test(arguments: [false, true])
+    func threadsSharingAFolderAskOnceAPass(failing: Bool) async throws {
+        let setup = try await Setup()
+        defer { setup.stop() }
+        let other = try await addSharing(setup)
+        let asked = Locked(0)
+        let links = serveCounting(setup, asked)
+        setup.offline = failing
+
+        await links.poll()
+
+        #expect(asked.current == (failing ? 2 : 1), "a lookup that failed is not an answer")
+        if !failing { #expect(links.links[setup.agentID]?.state == .open && links.links[other]?.state == .open) }
+    }
+
+    @Test func aTurnEndingDuringAPassIsNotOverwrittenByTheOlderAnswer() async throws {
+        let setup = try await Setup()
+        defer { setup.stop() }
+        _ = try await addSharing(setup)
+        let ids = setup.h.server.state.agents.map(\.id)
+        let asked = Locked(0)
+        let (held, holding) = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+        var hosting = setup.h.server.headlessPullRequestHosting(closeOnMerge: { false })
+        hosting.lookup = { _ in
+            // The pass's own lookup finds nothing, and answers only after the turn's has found a pull request.
+            guard asked.withValue({ $0 += 1; return $0 }) == 1 else { return ThreadPullRequest(ref: Self.ref, state: .open, headRefName: Self.branch) }
+            await withCheckedContinuation { _ = holding.yield($0) }
+            return nil
+        }
+        let links = setup.h.server.servePullRequestLinks(hosting)
+
+        let pass = Task { await links.poll() }
+        for await release in held {
+            await links.refresh(ids[1])
+            release.resume()
+            break
+        }
+        await pass.value
+
+        #expect(asked.current == 2)
+        #expect(links.links[ids[0]]?.state == .open && links.links[ids[1]]?.state == .open)
+    }
+
     /// The headless host's poll looks every thread up once, then only open pull requests.
     @Test func thePollLooksUpOpenPullRequestsAgain() async throws {
         let setup = try await Setup()

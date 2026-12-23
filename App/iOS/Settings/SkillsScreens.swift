@@ -927,7 +927,7 @@ struct AddSkillsScreen: View {
             }
             found = result
         } catch {
-            problem = SkillsScreenText.problem(error)
+            problem = settingsProblem(error)
         }
         lookingUp = false
     }
@@ -1124,13 +1124,5 @@ struct SkillFileLine: Identifiable, Equatable {
             }
             return SkillFileLine(number: index + 1, text: styled)
         }
-    }
-}
-
-private enum SkillsScreenText {
-    /// A failure in words: the host's own reason, else what went wrong.
-    static func problem(_ error: Error) -> String {
-        if case RemoteHostClientError.rejected(_, let message) = error { return message }
-        return "The host didn't answer. Try again once it's connected."
     }
 }

@@ -23,10 +23,15 @@ extension FleetDispatch {
             guard known.record.parentHostID == sender else {
                 return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That dispatch belongs to another Mac.")))
             }
-            // A clone that failed asked for the repository itself, and a commit origin didn't serve asked for that commit: this create
-            // carries it (the repository, or a snapshot with a bundle of the commits), and replaces the failed attempt.
-            if known.record.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(known.record.failure ?? ""),
+            // The sender let that try go and sends the work here again: it starts over. Git work still going for the old one would
+            // act on the new one, so this waits for it to end.
+            if known.cancelledBySender {
+                guard working[create.dispatchID] == nil else { return reply(.success(fullAnswer(create, from: sender))) }
+                inbound[create.dispatchID] = nil
+            } else if known.record.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(known.record.failure ?? ""),
                create.snapshot.map({ $0.repoBundle || $0.repoOnly || (known.record.failure == FleetDispatchCode.commitUnreachable && $0.bundle != nil) }) == true {
+                // A clone that failed asked for the repository itself, and a commit origin didn't serve asked for that commit: this
+                // create carries it (the repository, or a snapshot with a bundle of the commits), and replaces the failed attempt.
                 inbound[create.dispatchID] = nil
             } else {
                 return reply(.success(known.record))
@@ -57,15 +62,8 @@ extension FleetDispatch {
         if let free = freeWorktreeBytes(directory.deletingLastPathComponent().path), free < Self.worktreeDiskFloor {
             return reply(.failure(Self.refusal(FleetDispatchCode.diskLow, nil)))
         }
-        let occupied = inbound.values.filter { [.preparing, .running].contains($0.record.state) }
-        guard occupied.count < FleetDispatchProtocol.admissionLimit else {
-            // Full: nothing is kept; the sender decides again when anything changes. Preparing
-            // dispatches take admission slots, but only running ones are included in the report.
-            var full = FleetDispatchRecord(id: create.dispatchID, kind: create.kind, parentAgentID: create.from.agentID, parentHostID: sender,
-                                           parentHostName: create.from.hostName, targetHostID: hostID, targetHostName: hostName(),
-                                           state: .waitingRoom, title: create.title, task: "", repoKey: create.repoKey, createdAt: now)
-            full.hostRunningDispatches = occupied.count { $0.record.state == .running }
-            return reply(.success(full))
+        guard inbound.values.count(where: { [.preparing, .running].contains($0.record.state) }) < FleetDispatchProtocol.admissionLimit else {
+            return reply(.success(fullAnswer(create, from: sender)))
         }
         // The repo: the spaces here that are this repository, by their origin.
         let matches = host.state().spaces.filter { space in
@@ -130,6 +128,22 @@ extension FleetDispatch {
         if let space { prepare(record.id, space: space, requestedBranch: create.branch) } else { acquireRepo(record.id, create) }
     }
 
+    /// Full: nothing is kept; the sender decides again when anything changes. Preparing dispatches take admission slots, but only
+    /// running ones are included in the report.
+    private func fullAnswer(_ create: FleetDispatchCreate, from sender: UUID) -> FleetDispatchRecord {
+        var full = FleetDispatchRecord(id: create.dispatchID, kind: create.kind, parentAgentID: create.from.agentID, parentHostID: sender,
+                                       parentHostName: create.from.hostName, targetHostID: hostID, targetHostName: hostName(),
+                                       state: .waitingRoom, title: create.title, task: "", repoKey: create.repoKey, createdAt: now)
+        full.hostRunningDispatches = inbound.values.count { $0.record.state == .running }
+        return full
+    }
+
+    func beginWork(_ id: UUID) { working[id, default: 0] += 1 }
+
+    func endWork(_ id: UUID) {
+        if let count = working[id], count > 1 { working[id] = count - 1 } else { working[id] = nil }
+    }
+
     /// Fetch, the branch, the worktree and the thread: off the server queue, with each step's outcome
     /// written to the record and pushed to the sender.
     func prepare(_ id: UUID, space: Space, requestedBranch: String?) {
@@ -141,7 +155,9 @@ extension FleetDispatch {
         let carried = snapshot?.header.repoOnly == true ? nil : snapshot
         let bundleFile = snapshot?.header.repoOnly == true ? snapshot?.header.bundle.map { blobs.url($0.hash).path } : nil
         let exact = record.start?.branch != nil || record.kind == .move
+        beginWork(id)
         Task.detached { [weak self] in
+            defer { self?.queue.async { [weak self] in self?.endWork(id) } }
             // A thread started on `origin/<base>` starts at that ref as this Mac has it once it has asked origin for it (a thread started from a
             // local branch, or whose base this Mac can't see, starts at the commit the sender had).
             var startPoint = record.commitSHA
@@ -182,7 +198,7 @@ extension FleetDispatch {
             // The snapshot's worktree is built and checked against the sender's digest here; nothing starts in it before that.
             var built: FleetSnapshotApply.Applied?
             if let snapshot = carried, let manifest = snapshot.manifest {
-                let indexes = await self.onQueue { self.indexService?.indexes() ?? [] }
+                let indexes = await self.queue.run { self.indexService?.indexes() ?? [] }
                 var apply = FleetSnapshotApply(.init(id: id, repo: repo, base: space.worktreeBase, branch: branch, header: snapshot.header, manifest: manifest,
                                                      blobs: self.blobs, spares: self.spares, indexes: indexes, began: snapshot.began, prelude: snapshot.events))
                 switch apply.run() {
@@ -191,7 +207,7 @@ extension FleetDispatch {
                     return
                 case .success(let applied):
                     built = applied
-                    await self.onQueue { self.applied(id, applied) }
+                    await self.queue.run { self.applied(id, applied) }
                 }
             }
             // A move starts no thread: the worktree waits for the sender to hand the thread over.
@@ -207,12 +223,12 @@ extension FleetDispatch {
             let candidates = FleetDispatchGit.buildOutputNames.filter {
                 !FileManager.default.fileExists(atPath: URL(fileURLWithPath: path).appendingPathComponent($0).path)
             }
-            let request = await self.onQueue {
+            let request = await self.queue.run {
                 self.inbound[id]?.cleanupCandidates = candidates
                 return self.threadRequest(for: record, branch: branch, space: space, worktree: built?.path, startPoint: startPoint)
             }
             // Stopped while the worktree was being built: no thread starts, and the worktree goes.
-            if let built, await self.onQueue({ self.inbound[id]?.record.state != .preparing }) {
+            if let built, await self.queue.run({ self.inbound[id]?.record.state != .preparing }) {
                 FleetSnapshotApply.discard(repo: repo, worktree: built.path, branch: branch, ref: built.madeRef ? id : nil)
                 return
             }
@@ -222,7 +238,7 @@ extension FleetDispatch {
                 do {
                     try await self.host.sendDesignReferences(agent, Self.prompt(for: record, branch: branch), record.designReferences)
                 } catch {
-                    await self.onQueue { self.host.terminateThread(agent) }
+                    await self.queue.run { self.host.terminateThread(agent) }
                     let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                     outcome = .failure(RemoteCreateAgentError("The thread started, but its design pieces didn't go: \(reason)"))
                 }
@@ -384,14 +400,22 @@ extension FleetDispatch {
                 }
             }
         case .cancel:
-            guard entry.record.state.isLive else { return reply(.success(entry.record)) }
+            // The answer carries the record, so it isn't pushed too: a sender that has moved the work on would refuse the push for good.
+            guard entry.record.state.isLive else {
+                entry.cancelledBySender = true
+                entry.unsent = false
+                inbound[id] = entry
+                save()
+                return reply(.success(entry.record))
+            }
             // A move whose thread is starting is the sender's to finish: it handed over, so a cancel can only be a stale one.
             if entry.record.kind == .move, entry.record.move?.stage == .starting { return reply(.success(entry.record)) }
             if entry.record.kind == .move { discardStaged(entry) }
             entry.record.state = .cancelled
             entry.record.updatedAt = now
             entry.expectsResult = false
-            entry.unsent = true
+            entry.unsent = false
+            entry.cancelledBySender = true
             entry.record.clone = nil
             inbound[id] = entry
             dropSnapshot(id)
@@ -400,7 +424,6 @@ extension FleetDispatch {
             if let agent = entry.record.remoteAgentID { host.terminateThread(agent) }
             save()
             reply(.success(entry.record))
-            pushPending()
         case .message(let text, let delivery):
             if entry.record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
             guard !closingThreads.contains(id), entry.record.closeReport == nil,

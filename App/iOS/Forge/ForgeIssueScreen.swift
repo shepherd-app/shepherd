@@ -71,7 +71,8 @@ struct ForgeIssueContent: View {
                 ToolbarOverflowMenu { menu(store, model) }
             }
         }
-        .sheet(item: Binding(get: { store.sheet?.key == key ? store.sheet : nil }, set: { if $0 == nil { store.sheet = nil } })) { _ in
+        .sheet(item: Binding(get: { navigator.forgeWindow.sheet?.key == key ? navigator.forgeWindow.sheet : nil },
+                             set: { if $0 == nil { navigator.forgeWindow.sheet = nil } })) { _ in
             ForgeCommentSheet(key: key)
         }
     }
@@ -149,7 +150,7 @@ struct ForgeIssueContent: View {
 
     @ViewBuilder private func bar(_ store: ForgeStore, _ model: ForgeIssueModel?) -> some View {
         ReviewGlassBar(horizontalInset: layout.isPad ? MobileLayout.forgePadInset : MobileLayout.gutter) {
-            ReviewGlassBarItem(title: "Comment") { store.sheet = ForgeSheet(key: key, kind: .comment) }
+            ReviewGlassBarItem(title: "Comment") { navigator.forgeWindow.sheet = ForgeSheet(key: key, kind: .comment) }
             if let thread = model?.thread {
                 ReviewGlassBarItem(title: "Open thread", emphasis: .main) {
                     navigator.open(.thread(AgentRef(host: key.host, agent: thread.agentID)))

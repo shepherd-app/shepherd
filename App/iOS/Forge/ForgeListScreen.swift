@@ -43,14 +43,14 @@ struct ForgeListScreen: View {
                 // Down the side (DuoClosedIPList) the bar holds Back and •••: the repository, New issue and Refresh are in it.
                 ToolbarOverflowMenu {
                     ForgeRepoMenuItems(store: store)
-                    ForgeNewIssueButton(store: store, inMenu: true)
+                    ForgeNewIssueButton(store: store, window: navigator.forgeWindow, inMenu: true)
                     Button("Refresh", systemImage: "arrow.clockwise") {
                         Task { await store.loadRepos(); await store.loadLists() }
                     }
                 }
             } else if !pad, store.kind == .issue {
                 // New issue in the bar (IssueSidebarA3 · phone); the repository is in Filter.
-                ToolbarItem(placement: .topBarTrailing) { ForgeNewIssueButton(store: store) }
+                ToolbarItem(placement: .topBarTrailing) { ForgeNewIssueButton(store: store, window: navigator.forgeWindow) }
             }
         }
     }
@@ -67,6 +67,7 @@ struct ForgeListColumn: View {
     /// Back, under a hidden bar with no other way out: the column alone (an iPad window too narrow for
     /// the item beside the list), or beside its item while the sidebar overlays or is hidden.
     var back: (() -> Void)? = nil
+    @Environment(MobileNavigator.self) private var navigator
     @State private var query = ""
     @FocusState private var searching: Bool
 
@@ -76,7 +77,7 @@ struct ForgeListColumn: View {
             store.clearSearch()
             query = ""
         })
-        @Bindable var store = store
+        @Bindable var window = navigator.forgeWindow
         ScrollView {
             LazyVStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
                 head(kind)
@@ -99,7 +100,7 @@ struct ForgeListColumn: View {
             await store.loadLists()
             await store.loadBrowse()
         }
-        .sheet(isPresented: $store.composingIssue) { ForgeNewIssueSheet(store: store, opened: open) }
+        .sheet(isPresented: $window.composingIssue) { ForgeNewIssueSheet(store: store, opened: open) }
     }
 
     /// Issues | Pull requests as the title (IssueSidebarA3 · phone), with their counts; on iPad,
@@ -116,7 +117,7 @@ struct ForgeListColumn: View {
             Spacer(minLength: 0)
             if !controlsInBar {
                 // Pull requests open from a thread or on GitHub; their tab keeps the room so the tabs don't shift.
-                ForgeNewIssueButton(store: store)
+                ForgeNewIssueButton(store: store, window: navigator.forgeWindow)
                     .font(.sh(.headline))
                     .frame(width: SH.Height.touch, height: SH.Height.touch)
                     .opacity(store.kind == .issue ? 1 : 0)
@@ -180,12 +181,13 @@ private struct ForgeBackButton: View {
 /// New issue, in the bar or the iPad column's head.
 struct ForgeNewIssueButton: View {
     let store: ForgeStore
+    let window: ForgeWindow
     /// In a menu it is a titled item; in the bar, its glyph.
     var inMenu = false
 
     var body: some View {
         if store.browseHost != nil {
-            let button = Button("New issue", systemImage: "square.and.pencil") { store.composingIssue = true }
+            let button = Button("New issue", systemImage: "square.and.pencil") { window.composeIssue(in: store) }
                 .tint(Color.sh.textPrimary)
                 .disabled(store.repos.isEmpty)
             if inMenu { button } else { button.labelStyle(.iconOnly) }
@@ -400,8 +402,9 @@ private struct ForgeSplit: View {
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
-        let current = Self.current(store)
-        let file = store.padFile
+        let window = navigator.forgeWindow
+        let current = Self.current(store, window)
+        let file = window.padFile
         // With the sidebar over the screen or hidden there is no way out, so the split draws its own Back.
         let sidebarAway = navigator.padSidebarOverlays || navigator.padColumns == .detailOnly
         let back: (() -> Void)? = !verticalBars && sidebarAway ? { navigator.close(.forge(.list)) } : nil
@@ -414,29 +417,30 @@ private struct ForgeSplit: View {
                     let width = fold?.lowerBound ?? MobileLayout.forgeDetailBesideDiffWidth
                     let gap = fold.map { $0.upperBound - $0.lowerBound } ?? 0
                     // Its open sheet is drawn inside the page, so the page stays until the sheet closes.
-                    let alone = fold == nil && proxy.size.width - width < PadSplitLayout.paneMinWidth && store.sheet?.key != current
+                    let alone = fold == nil && proxy.size.width - width < PadSplitLayout.paneMinWidth && window.sheet?.key != current
                     // Both stay mounted, so neither loses its place as the window or the fold changes.
                     ZStack(alignment: .topLeading) {
-                        ForgePullRequestContent(key: current, layout: .pad(verticalBars: verticalBars), openFile: { store.padFile = $0 },
-                                                back: back == nil ? nil : { store.padFile = nil })
+                        ForgePullRequestContent(key: current, layout: .pad(verticalBars: verticalBars), openFile: { window.padFile = $0 },
+                                                back: back == nil ? nil : { window.padFile = nil })
                             .frame(width: alone ? proxy.size.width : width)
                             .opacity(alone ? 0 : 1)
                             .disabled(alone)
                             .accessibilityHidden(alone)
                         HStack(spacing: 0) {
                             if !alone { SHHairline(.vertical) }
-                            ForgeDiffPane(key: current, path: file, choose: { store.padFile = $0 }) { store.padFile = nil }
+                            ForgeDiffPane(key: current, path: file, choose: { window.padFile = $0 }) { window.padFile = nil }
                         }
                         .padding(.leading, alone ? 0 : width + gap)
                     }
                 }
+                .onAppear { navigator.listDrawn(.forge(.list), beside: true) }
             } else {
                 PadListDetail(listWidth: MobileLayout.forgeListWidth) {
-                    ForgeListColumn(store: store, chosen: current, controlsInBar: verticalBars, open: { store.choose($0) }, back: back)
+                    ForgeListColumn(store: store, chosen: current, controlsInBar: verticalBars, open: { window.choose($0, in: store) }, back: back)
                 } detail: {
                     if let current {
-                        ForgeItemContent(key: current, layout: .pad(verticalBars: verticalBars), openFile: { store.padFile = $0 })
-                            .onAppear { store.reveal = nil }
+                        ForgeItemContent(key: current, layout: .pad(verticalBars: verticalBars), openFile: { window.padFile = $0 })
+                            .onAppear { window.reveal = nil }
                     } else {
                         ForgePadHead(title: "Issues & PRs", subtitle: nil, verticalBars: verticalBars) { EmptyView() }
                             .frame(maxHeight: .infinity, alignment: .top)
@@ -444,11 +448,13 @@ private struct ForgeSplit: View {
                 } single: {
                     ForgeListColumn(store: store, chosen: nil, controlsInBar: verticalBars, open: { push($0) },
                                     back: verticalBars ? nil : { navigator.close(.forge(.list)) })
-                        .task(id: store.reveal) {
-                            guard let key = store.reveal else { return }
-                            store.reveal = nil
+                        .task(id: window.reveal) {
+                            guard let key = window.reveal else { return }
+                            window.reveal = nil
                             push(key)
                         }
+                } drawn: {
+                    navigator.listDrawn(.forge(.list), beside: $0)
                 }
             }
         }
@@ -463,8 +469,8 @@ private struct ForgeSplit: View {
     }
 
     /// The chosen item, else the first row of the list on show.
-    static func current(_ store: ForgeStore) -> ForgeItemKey? {
-        if let chosen = store.chosen { return chosen }
+    static func current(_ store: ForgeStore, _ window: ForgeWindow) -> ForgeItemKey? {
+        if let chosen = window.chosen { return chosen }
         let model = store.browsing ? store.results?.value : store.list(store.kind)?.value
         return model?.sections.lazy.flatMap(\.rows).first?.key
     }

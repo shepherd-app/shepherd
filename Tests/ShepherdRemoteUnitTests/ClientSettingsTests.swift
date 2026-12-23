@@ -254,38 +254,26 @@ struct ClientSettingsTests {
 
     // MARK: Host settings
 
-    @Test func goalsCanBeToggledOnlyOnHostsThatAdvertiseTheExperiment() async {
+    @Test(arguments: ["goals", "projects"])
+    func anExperimentCanBeToggledOnlyOnHostsThatAdvertiseIt(_ experiment: String) async {
+        let goals = experiment == "goals"
+        let change: (Bool) -> HostSettingChange = { goals ? .goalsEnabled($0) : .projectsEnabled($0) }
+        let capability = goals ? RemoteProtocol.goalExperimentCapability : RemoteProtocol.projectsExperimentCapability
+        let value: KeyPath<HostSettings, Bool> = goals ? \.goalsEnabled : \.projectsEnabled
         let client = FakeSettingsClient()
         let model = ClientHostSettings()
         let old = Self.host("old", client)
         await model.refresh(old)
-        #expect(model.post(.goalsEnabled(true), on: old) == nil)
-        #expect(model.settings(of: old)?.goalsEnabled == false)
+        #expect(model.post(change(true), on: old) == nil)
+        #expect(model.settings(of: old)?[keyPath: value] == false)
         #expect(client.requests == ["settings.fetch"])
-        let live = Self.host("new", client, capabilities: Self.all.union([RemoteProtocol.goalExperimentCapability]))
+        let live = Self.host("new", client, capabilities: Self.all.union([capability]))
         await model.refresh(live)
-        await model.change(.goalsEnabled(true), on: live)
-        #expect(model.settings(of: live)?.goalsEnabled == true)
-        await model.change(.goalsEnabled(false), on: live)
-        #expect(model.settings(of: live)?.goalsEnabled == false)
+        await model.change(change(true), on: live)
+        #expect(model.settings(of: live)?[keyPath: value] == true)
+        await model.change(change(false), on: live)
+        #expect(model.settings(of: live)?[keyPath: value] == false)
         #expect(client.requests.count == 4, "two fetches and only the capable host's two changes")
-    }
-
-    @Test func projectsCanBeToggledOnlyOnHostsThatAdvertiseTheExperiment() async {
-        let client = FakeSettingsClient()
-        let model = ClientHostSettings()
-        let old = Self.host("old", client)
-        await model.refresh(old)
-        #expect(model.post(.projectsEnabled(true), on: old) == nil)
-        #expect(model.settings(of: old)?.projectsEnabled == false)
-        #expect(client.requests == ["settings.fetch"])
-        let live = Self.host("new", client, capabilities: Self.all.union([RemoteProtocol.projectsExperimentCapability]))
-        await model.refresh(live)
-        await model.change(.projectsEnabled(true), on: live)
-        #expect(model.settings(of: live)?.projectsEnabled == true)
-        await model.change(.projectsEnabled(false), on: live)
-        #expect(model.settings(of: live)?.projectsEnabled == false)
-        #expect(client.requests.count == 4)
     }
 
     /// Every change that needs a newer host waits for that host: the Design tool switch and

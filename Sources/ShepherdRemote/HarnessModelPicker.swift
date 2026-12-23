@@ -161,15 +161,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
         return .harness(harnesses.first { offersModels($0.id) }?.id ?? first.id)
     }
 
-    /// The tabs ←/→ step through: Recent and each harness.
+    /// The rail's tabs: Recent and each harness.
     public var tabs: [Tab] { [.recent] + harnesses.map { .harness($0.id) } }
-
-    /// The tab `step` places from `tab` (held at the ends).
-    public func tab(from tab: Tab, by step: Int) -> Tab {
-        let tabs = tabs
-        guard let index = tabs.firstIndex(of: tab) else { return tabs.first ?? tab }
-        return tabs[min(max(0, index + step), tabs.count - 1)]
-    }
 
     /// What the list shows. A search covers every harness, its sections led by their harness where more than one is on; else a
     /// harness's models by provider, or the still-offered recent models, newest first with each row's source.

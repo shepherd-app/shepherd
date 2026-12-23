@@ -5,10 +5,6 @@ import ShepherdProtocol
 import ShepherdRemote
 
 extension MobileLayout {
-    /// The iPad inspector beside the thread (iPadSteer, iPadSubagents boards).
-    static let subagentInspectorMinWidth: CGFloat = 340
-    static let subagentInspectorIdealWidth: CGFloat = 400
-    static let subagentInspectorMaxWidth: CGFloat = 480
     /// Sibling runs shown as tabs over the inspector; more step with ‹ › instead.
     static let subagentTabsMax = 4
     /// Space between a section's head and its cards.

@@ -689,7 +689,6 @@ struct ReviewFlowTests {
         #expect(session.focusFile == "\(repo.path)/file.txt" && session.focusRequest != before)
     }
 
-
     @Test(arguments: [false, true])
     func closingALoadingReviewCancelsBothJobsBeforeDiffWork(remote: Bool) async throws {
         let app = try AppHarness()

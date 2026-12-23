@@ -56,6 +56,7 @@ struct MuseHarness: AgentHarness {
     var binary: URL? { runtime?.appendingPathComponent("Helpers/muse") }
     /// The adapter has no restart recovery.
     var continuesInterruptedTurns: Bool { false }
+    var keepsGoals: Bool { false }
 
     struct Problem: LocalizedError, CustomStringConvertible {
         let description: String

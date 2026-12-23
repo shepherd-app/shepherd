@@ -3,9 +3,6 @@ import ShepherdUI
 
 /// Settings › Apps and its Add app sheet (AppsSettings, AppsAdd boards).
 extension AppLayout {
-    /// The Quick action tag.
-    static let appsTagSize: CGFloat = 11
-    static let appsTagHeight: CGFloat = 18
     /// The dashed row of package.json scripts to add.
     static let appsSuggestionHeight: CGFloat = 46
     /// The Add app sheet: 560pt wide, 620pt tall.

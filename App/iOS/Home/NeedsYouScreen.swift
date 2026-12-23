@@ -65,7 +65,7 @@ private struct NeedsYouCards: View {
             .frame(maxWidth: MobileLayout.homeMaxWidth)
             .frame(maxWidth: .infinity)
         }
-        .refreshable { await HomeFeed.of(hosts).refresh() }
+        .refreshable { await HomeFeed.of(hosts).refresh(rereadQuiet: true) }
     }
 }
 

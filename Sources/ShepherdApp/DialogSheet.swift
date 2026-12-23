@@ -98,13 +98,17 @@ struct DialogSheet<Content: View>: View {
         }
     }
 
-    @ViewBuilder
-    private func sheetButton(for action: DialogAction) -> some View {
-        let button = Button(action.label) {
+    private func baseButton(for action: DialogAction) -> some View {
+        Button(action.label) {
             if action.kind != .cancel, remember, let dontAskAgain { (settings ?? .shared).skip(dontAskAgain, with: action.label) }
             action.action()
         }
         .disabled(!action.isEnabled).help(action.help ?? "")
+    }
+
+    @ViewBuilder
+    private func sheetButton(for action: DialogAction) -> some View {
+        let button = baseButton(for: action)
         switch action.kind {
         case .cancel: button.buttonStyle(SpaceBarStyle()).keyboardShortcut(.cancelAction)
         case .normal: button.buttonStyle(SpaceBarStyle(kind: .strong))
@@ -115,11 +119,7 @@ struct DialogSheet<Content: View>: View {
 
     @ViewBuilder
     private func button(for action: DialogAction) -> some View {
-        let button = Button(action.label) {
-            if action.kind != .cancel, remember, let dontAskAgain { (settings ?? .shared).skip(dontAskAgain, with: action.label) }
-            action.action()
-        }
-        .disabled(!action.isEnabled).help(action.help ?? "")
+        let button = baseButton(for: action)
         switch action.kind {
         case .cancel:
             button.buttonStyle(.sh(.ghost)).keyboardShortcut(.cancelAction)

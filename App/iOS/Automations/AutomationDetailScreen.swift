@@ -123,10 +123,11 @@ struct AutomationDetailContent: View {
 
     /// Whether `kind` is being asked about here, for a confirmation dialog anchored on the
     /// control that asks (a popover's arrow points at it on iPad and wide iPhones).
-    private func confirming(_ kind: AutomationsStore.Confirmation.Kind, store: AutomationsStore) -> Binding<Bool> {
+    private func confirming(_ kind: AutomationsStore.Confirmation.Kind) -> Binding<Bool> {
         let asked = AutomationsStore.Confirmation(key: key, kind: kind)
-        return Binding(get: { store.confirming == asked },
-                       set: { if $0 { store.confirming = asked } else if store.confirming == asked { store.confirming = nil } })
+        let window = navigator.loopWindow
+        return Binding(get: { window.confirming == asked },
+                       set: { if $0 { window.confirming = asked } else if window.confirming == asked { window.confirming = nil } })
     }
 
     /// iPad: the name over when it runs and where, and the ••• menu (iPadAutomations' detail bar).
@@ -143,7 +144,7 @@ struct AutomationDetailContent: View {
                 Button("Open Run", systemImage: "text.bubble") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }
             }
             Button("Edit", systemImage: "pencil") { edit() }.disabled(!row.abilities.edit)
-            Button("Delete Loop", systemImage: "trash", role: .destructive) { store.confirming = .init(key: key, kind: .delete) }
+            Button("Delete Loop", systemImage: "trash", role: .destructive) { navigator.loopWindow.confirming = .init(key: key, kind: .delete) }
                 .disabled(!row.abilities.edit)
         } label: {
             if inPadBar {
@@ -155,7 +156,7 @@ struct AutomationDetailContent: View {
             }
         }
         .accessibilityLabel("More for \(row.name)")
-        .confirmationDialog("Delete \(row.name)?", isPresented: confirming(.delete, store: store), titleVisibility: .visible) {
+        .confirmationDialog("Delete \(row.name)?", isPresented: confirming(.delete), titleVisibility: .visible) {
             Button("Delete Loop", role: .destructive) {
                 // The iPhone's detail closes once the host has removed it; the list stays.
                 let detail = MobileRoute.automations(.detail(host: key.host, automation: key.automation))
@@ -331,9 +332,9 @@ struct AutomationDetailContent: View {
                 primary("Run now") { store.run(key) }
                     .disabled(!row.abilities.run || busy)
             } else if row.live, let run = row.run {
-                Button("Stop") { store.confirming = .init(key: key, kind: .stop) }
+                Button("Stop") { navigator.loopWindow.confirming = .init(key: key, kind: .stop) }
                     .disabled(!row.abilities.stop || busy)
-                    .confirmationDialog("Stop the run?", isPresented: confirming(.stop, store: store), titleVisibility: .visible) {
+                    .confirmationDialog("Stop the run?", isPresented: confirming(.stop), titleVisibility: .visible) {
                         Button("Stop Run", role: .destructive) { store.stop(key) }
                     } message: {
                         Text("Its thread on \(row.hostName) is deleted. The loop stays.")

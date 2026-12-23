@@ -45,9 +45,6 @@ struct SidebarFailedDispatchFlowTests {
         let app = try AppHarness()
         defer { app.stop() }
         let vm = try await app.start()
-        // Connecting reads each Settings page again, and a fleet read clears `problem`: a refusal that lands before one could be gone
-        // between two polls. The accounts page is read after the fleet's.
-        try await eventuallyOnMain("the pages read on connect", timeout: .seconds(60)) { vm.harnessAccountsRevision > 0 }
         let waiting = Self.record(.waitingWake)
         vm.fleetPage.update(FleetSnapshot(enabled: true, hostID: UUID(), name: "MacBook Pro", dispatches: [waiting]))
         #expect(vm.sidebarLists.working.map(\.id) == [.dispatch(waiting.id)])

@@ -48,6 +48,10 @@ final class FixtureHost: @unchecked Sendable {
     var accepted: [RemoteRequest] { lock.withLock { taken } }
     private var taken: [RemoteRequest] = []
 
+    /// From now on this is the state the host answers with, as after a change no client was connected for; nil is the fixture's own.
+    func serveState(_ state: ShepherdState?) { lock.withLock { served = state } }
+    private var served: ShepherdState?
+
     /// Binds an ephemeral port. An offline host binds and closes one, so connecting is refused.
     func start() throws {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -184,7 +188,7 @@ final class FixtureHost: @unchecked Sendable {
             return [.helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: capabilities, hostID: data.fleetID)]
         case .stateFetch(let id):
             note("stateFetch")
-            return [.state(id: id, state: data.state)]
+            return [.state(id: id, state: lock.withLock { served } ?? data.state)]
         case .nativeThread(let id, let agentID, let command):
             guard case .snapshot(_, _, let after) = command else {
                 note("nativeThread." + Self.kind(command))
@@ -278,6 +282,10 @@ final class FixtureHost: @unchecked Sendable {
             return [reply]
         }
         let refused = "The fixture host changes nothing."
+        func denied(_ id: Int, _ name: String) -> [RemoteReply] {
+            mutation(name)
+            return [.error(id: id, code: "fixture", message: refused)]
+        }
         switch request {
         case .nativeThread(let id, _, let command):
             switch command {
@@ -294,8 +302,7 @@ final class FixtureHost: @unchecked Sendable {
              .agentAction(let id, _, _), .upload(let id, _), .hostUpdate(let id, _),
              .hostUpdateGate(let id, _), .spaceAction(let id, _, _), .spaceLifecycle(let id, _, _), .startThread(let id, _), .focusThread(let id, _, _),
              .projectExecutors(let id, _):
-            mutation(Self.kind(request))
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, Self.kind(request))
         case .projectExecution(let id, _):
             return [.error(id: id, code: "unsupported", message: "Fixture has no executor.")]
         case .logicalProjects(let id, _), .projectRequest(let id, _):
@@ -313,43 +320,36 @@ final class FixtureHost: @unchecked Sendable {
             case .runs, .status, .cycles, .cycle, .journal, .readings, .digest: return nil
             default: break
             }
-            mutation("automation." + String(describing: command).prefix { $0 != "(" })
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "automation." + String(describing: command).prefix { $0 != "(" })
         case .instructions(let id, let command):
             // Reading the host's instructions changes nothing; a save or a restore writes them.
             if command == .fetch { return nil }
-            mutation("instructions." + String(describing: command).prefix { $0 != "(" })
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "instructions." + String(describing: command).prefix { $0 != "(" })
         case .suggestions(let id, let command):
             // Reading the host's suggestions changes nothing; every other request writes.
             if command == .fetch { return nil }
-            mutation("suggestions." + String(describing: command).prefix { $0 != "(" })
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "suggestions." + String(describing: command).prefix { $0 != "(" })
         case .dictation(let id, let command):
             // Reading the host's vocabulary changes nothing; replacing it writes.
             if command == .fetch { return nil }
-            mutation("dictation.setWords")
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "dictation.setWords")
         case .hostSettings(let id, let command):
             // Reading the host's settings changes nothing; a change writes them.
             if command == .fetch { return nil }
-            mutation("hostSettings.change")
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "hostSettings.change")
         case .skills(let id, let command):
             // Reading the host's skills or looking up a repository changes nothing.
             switch command {
             case .fetch, .lookUp: return nil
             default:
-                mutation("skills." + String(describing: command).prefix { $0 != "(" })
-                return [.error(id: id, code: "fixture", message: refused)]
+                return denied(id, "skills." + String(describing: command).prefix { $0 != "(" })
             }
         case .hooks(let id, let command):
             // Reading the host's hooks, or a test the fixture answers itself, changes nothing.
             switch command {
             case .fetch, .test: return nil
             default:
-                mutation("hooks." + String(describing: command).prefix { $0 != "(" })
-                return [.error(id: id, code: "fixture", message: refused)]
+                return denied(id, "hooks." + String(describing: command).prefix { $0 != "(" })
             }
         case .hostInventory:
             // Reading the host's MCP servers, profiles, providers or extensions changes nothing.
@@ -360,8 +360,7 @@ final class FixtureHost: @unchecked Sendable {
             return [.hostConfig(id: id, result: .worktreeStorage(FixtureData.worktreeStorage))]
         case .hostConfig(let id, let command):
             // Every configuration request changes the host (or starts a sign-in on it).
-            mutation("hostConfig." + String(describing: command).prefix { $0 != "(" })
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "hostConfig." + String(describing: command).prefix { $0 != "(" })
         case .terminalFlow:
             return [] // flow control for a terminal's output: no change to the host
         case .detach, .input, .resize:
@@ -369,23 +368,14 @@ final class FixtureHost: @unchecked Sendable {
             return []
         case .agentQuery(let id, _, .commit):
             // Commit from review changes the host's repository.
-            mutation("agentQuery.commit")
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "agentQuery.commit")
         case .design(let id, let request):
             // Reading designs changes nothing; a comment, a tweak, a move or a new design writes.
             guard request.writes else { return nil }
-            mutation("design." + Self.kind(request))
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "design." + Self.kind(request))
         case .agentQuery(let id, _, .changesUndoTurn), .agentQuery(let id, _, .changesRedoTurn):
             // Undo and Redo change the agent's working tree.
-            mutation("agentQuery.changesUndoTurn")
-            return [.error(id: id, code: "fixture", message: refused)]
-        case .design(let id, let request):
-            // Reading a design, its files and comments, and watching it change nothing; a comment,
-            // a tweak, a move or a duplicate writes.
-            guard request.writes else { return nil }
-            mutation("design." + Self.kind(request))
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "agentQuery.changesUndoTurn")
         case .tunnel(let frame):
             // A Browser screen's host serves its canned dev server through the tunnel (a read).
             if let tunnel = data.tunnel {
@@ -402,24 +392,20 @@ final class FixtureHost: @unchecked Sendable {
             case .list, .processes, .output: return nil
             default: break
             }
-            mutation("apps")
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "apps")
         case .projects(let id, let request):
             switch request {
             case .list, .files, .context, .read, .resources, .mcp(_, _, .credentials): return nil
             default:
-                mutation("projects")
-                return [.error(id: id, code: "fixture", message: refused)]
+                return denied(id, "projects")
             }
         case .logicalProjectRuntime(let id, _):
-            mutation("projects")
-            return [.error(id: id, code: "fixture", message: refused)]
+            return denied(id, "projects")
         case .forge(let id, let request):
             // Issues & PRs' reads come from the screen's fixture (`IssuesPRsFixtures`); a change is
             // refused and counted, and a host without the fixture answers as an older one.
             if request.isChange {
-                mutation("forge." + String(describing: request).prefix { $0 != "(" })
-                return [.error(id: id, code: "fixture", message: refused)]
+                return denied(id, "forge." + String(describing: request).prefix { $0 != "(" })
             }
             note("forge")
             if data.forgeHoldsPages {
@@ -457,16 +443,8 @@ final class FixtureHost: @unchecked Sendable {
         }
     }
 
-    static func kind(_ request: RemoteRequest) -> String {
-        String(describing: request).prefix { $0 != "(" }.description
-    }
-
-    static func kind(_ request: RemoteDesignRequest) -> String {
-        String(describing: request).prefix { $0 != "(" }.description
-    }
-
-    static func kind(_ command: NativeThreadRequest) -> String {
-        String(describing: command).prefix { $0 != "(" }.description
+    static func kind(_ value: Any) -> String {
+        String(describing: value).prefix { $0 != "(" }.description
     }
 }
 

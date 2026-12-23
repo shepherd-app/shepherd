@@ -71,9 +71,6 @@ struct WorkspaceView: View {
         // parking bookkeeping current.
         .onChange(of: vm.activeTabID, initial: true) { vm.noteActiveTabVisited() }
         .background(Color.sh.bgWindow)
-        // Window-level file/image drop routing for terminal panes; per-pane
-        // SwiftUI .onDrop cannot coexist with permanently mounted hidden
-        // layouts (see TerminalDropOverlay.swift).
     }
 }
 
@@ -616,6 +613,7 @@ struct PaneLeafView: View, Equatable {
                     slashLogin: vm.slashLoginActions,
                     slashBtw: { [vm] in vm.startSideChat(from: .local(agentID), question: $0) }
                 )
+                .announcesUnsentMessages(of: vm.threadStores.store(for: agentID)) { [vm] in vm.isWatching(.agent(agentID)) }
                 // Design references reach an ordinary thread only.
                 .environment(\.designReferences, vm.designReferenceChips(for: agentID))
                 // Thread links in its prose and its # picker (ThreadLinkA).

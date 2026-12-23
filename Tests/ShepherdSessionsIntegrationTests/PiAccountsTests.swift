@@ -75,25 +75,27 @@ struct PiAccountsTests {
         let (a, b) = try twoAccounts()
         let now = Date()
         // Off by default.
-        #expect(try accounts.rotate("anthropic", now: now) == nil)
+        #expect(try accounts.rotate("anthropic", now: now) == .unchanged)
         #expect(try activeToken() == "B1")
 
         try accounts.setRotate("anthropic", true)
-        let first = try #require(try accounts.rotate("anthropic", now: now))
-        #expect(first.from == "Account 2" && first.to == "Account 1")
+        #expect(try accounts.rotate("anthropic", now: now) == .switched(from: "Account 2", to: "Account 1", at: now.timeIntervalSince1970))
         #expect(accounts.lists()["anthropic"]?.active == a)
 
         // Another agent's error from the old account moments later doesn't switch again.
-        #expect(try accounts.rotate("anthropic", now: now.addingTimeInterval(5)) == nil)
+        #expect(try accounts.rotate("anthropic", now: now.addingTimeInterval(5))
+            == .alreadySwitched(at: now.timeIntervalSince1970, to: "Account 1"))
+        #expect(accounts.lists()["anthropic"]?.active == a)
 
         // A hits its limit too: B still sits out, so nothing switches.
-        #expect(try accounts.rotate("anthropic", now: now.addingTimeInterval(PiAccounts.grace + 1)) == nil)
+        #expect(try accounts.rotate("anthropic", now: now.addingTimeInterval(PiAccounts.grace + 1)) == .unchanged)
         #expect(accounts.lists()["anthropic"]?.active == a)
         #expect(accounts.lists()["anthropic"]?.accounts.allSatisfy { $0.limitedUntil != nil } == true)
 
         // Once B's cooldown passes, it is back in rotation.
         let later = now.addingTimeInterval(PiAccounts.cooldown + PiAccounts.grace + 2)
-        #expect(try accounts.rotate("anthropic", now: later)?.to == "Account 2")
+        #expect(try accounts.rotate("anthropic", now: later)
+            == .switched(from: "Account 1", to: "Account 2", at: later.timeIntervalSince1970))
         #expect(accounts.lists()["anthropic"]?.active == b)
     }
 

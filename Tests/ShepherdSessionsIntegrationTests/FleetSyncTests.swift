@@ -23,7 +23,7 @@ extension SessionServer {
 @Suite("Fleet sync", .integrationTimeLimit)
 struct FleetSyncTests {
     /// A scratch host in a fleet, with its own pi home and a stand-in for the app's settings.
-    final class Mac: @unchecked Sendable {
+    final class Mac: FleetTestMac, @unchecked Sendable {
         let host: ScratchServer
         let port: UInt16
         let name: String
@@ -31,7 +31,6 @@ struct FleetSyncTests {
         let clientToken: String
         /// The host settings the app would hold, as the app reports and applies them.
         let settings = Locked(HostSettings())
-        var server: SessionServer { host.server }
         var piSettings: URL { server.pi.files.settings }
 
         /// `enable: false` leaves the fleet not started yet so a test can set this Mac's files first; `enable()` starts it. `prepare`
@@ -46,14 +45,10 @@ struct FleetSyncTests {
             let server = host.server
             prepare?(server)
             server.configureFleet(name: name, advertises: false)
-            let tokenURL = host.dir.appendingPathComponent("remote-token")
-            let socket = host.dir.appendingPathComponent("h.sock").path
-            let port = try await RestartablePort.listen(port) { try server.startRemoteListener(port: $0, tokenURL: tokenURL) }
-            let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            try server.startLocalListener(path: socket, tokenURL: tokenURL)
+            let (bound, token, socket) = try await openFleetListeners(host, port: port)
             let local = RemoteHostClient(localSocket: socket)
             _ = try await local.connect(host: "", port: 0, token: token, clientName: "Shepherd")
-            (self.host, self.port, self.clientToken, self.local) = (host, port, token, local)
+            (self.host, self.port, self.clientToken, self.local) = (host, bound, token, local)
             let settings = settings
             server.setFleetHostSettings { [weak server] change in
                 let now = settings.withValue { $0.apply(change); return $0 }
@@ -64,19 +59,6 @@ struct FleetSyncTests {
         }
 
         func enable() { server.startFleetAndWait() }
-
-        func stop(keepFiles: Bool = false) {
-            local.disconnect()
-            host.stop(keepFiles: keepFiles)
-        }
-
-        func read() async throws -> FleetSnapshot { try await local.fleetRead().snapshot }
-
-        @discardableResult
-        func pair(with other: Mac) async throws -> FleetPeerStatus {
-            let code = try #require(try await other.local.fleetAction(.startJoin).join).code
-            return try #require(try await local.fleetAction(.pair(host: "127.0.0.1", port: other.port, code: code)).paired)
-        }
 
         func waitForLink(to other: Mac) async throws {
             try await eventually("\(name) to hold a link to \(other.name)") {

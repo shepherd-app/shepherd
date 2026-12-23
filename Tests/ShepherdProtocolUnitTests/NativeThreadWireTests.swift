@@ -536,7 +536,6 @@ struct NativeThreadWireTests {
         let snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
         #expect(snapshot.runtime == nil && snapshot.stats == nil && snapshot.commands == nil)
         #expect(snapshot.subagents == nil && snapshot.widgets == nil)
-        #expect(!snapshot.isRPC)
     }
 
     @Test func absentV2FieldsStayOffTheWire() throws {

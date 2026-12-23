@@ -214,12 +214,14 @@ struct PadListDetail<List: View, Detail: View, Single: View>: View {
     @ViewBuilder let list: List
     @ViewBuilder let detail: Detail
     @ViewBuilder let single: Single
+    /// Told whether the detail is drawn beside the list, as either arrangement appears.
+    var drawn: (_ beside: Bool) -> Void = { _ in }
 
     var body: some View {
         GeometryReader { proxy in
             let fold = proxy.verticalFold
             if fold == nil, proxy.size.width < listWidth + MobileLayout.splitDetailMinWidth {
-                single
+                single.onAppear { drawn(false) }
             } else {
                 HStack(spacing: 0) {
                     list
@@ -228,6 +230,7 @@ struct PadListDetail<List: View, Detail: View, Single: View>: View {
                     SHHairline(.vertical)
                     detail.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .onAppear { drawn(true) }
             }
         }
     }

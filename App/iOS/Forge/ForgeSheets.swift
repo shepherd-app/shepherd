@@ -152,13 +152,10 @@ struct ForgeMergeSheet: View {
     /// The thread whose worktree to remove once the sheet has gone.
     let removeWorktree: (AgentRef) -> Void
     @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileNavigator.self) private var navigator
     @Environment(\.dismiss) private var systemDismiss
     @Environment(\.columnSheetClose) private var columnClose
     private func dismiss() { if let columnClose { columnClose() } else { systemDismiss() } }
-    @State private var method: ForgeMergeMethod
-    @State private var whenReady: Bool
-    @State private var deleteBranch = true
-    @State private var removesWorktree: Bool
     @State private var sending = false
     @State private var problem: String?
 
@@ -166,18 +163,29 @@ struct ForgeMergeSheet: View {
         self.key = key
         self.model = model
         self.removeWorktree = removeWorktree
+    }
+
+    private var store: ForgeStore { ForgeStore.of(hosts) }
+    private var draft: ForgeMergeDraft { navigator.forgeWindow.mergeDraft }
+    private var method: ForgeMergeMethod {
         let detail = model.detail
-        _method = State(initialValue: detail.defaultMergeMethod.flatMap { detail.mergeMethods.contains($0) ? $0 : nil }
-                        ?? detail.mergeMethods.first ?? .squash)
-        _whenReady = State(initialValue: model.blocked != nil || detail.autoMerge)
-        _removesWorktree = State(initialValue: model.thread?.worktreePath != nil)
+        return draft.method.flatMap { detail.mergeMethods.contains($0) ? $0 : nil }
+            ?? detail.defaultMergeMethod.flatMap { detail.mergeMethods.contains($0) ? $0 : nil }
+            ?? detail.mergeMethods.first ?? .squash
+    }
+    private var whenReady: Bool { draft.whenReady ?? (model.blocked != nil || model.detail.autoMerge) }
+    private var deleteBranch: Bool { draft.deleteBranch ?? true }
+    private var removesWorktree: Bool { draft.removesWorktree ?? (model.thread?.worktreePath != nil) }
+
+    private func edit(_ change: (inout ForgeMergeDraft) -> Void) {
+        change(&navigator.forgeWindow.mergeDraft)
     }
 
     var body: some View {
         let detail = model.detail
         ForgeSheetFrame(title: "Merge #\(key.ref.number)", action: whenReady ? "Merge when ready" : ForgePresentation.title(method),
-                        ready: !sending && (model.blocked == nil || whenReady), problem: problem,
-                        fraction: MobileLayout.forgeMergeSheetFraction, submit: submit) {
+                        ready: !sending && !store.busy.contains(key) && (model.blocked == nil || whenReady), problem: problem,
+                        submit: submit) {
             if let blocked = model.blocked {
                 ReviewNoticeCard(title: ForgePresentation.blockedTitle.trimmingCharacters(in: CharacterSet(charactersIn: ".")), message: blocked)
             }
@@ -185,36 +193,41 @@ struct ForgeMergeSheet: View {
                 ForEach(detail.mergeMethods, id: \.self) { option in
                     ForgeChoiceRow(title: ForgePresentation.title(option),
                                    subtitle: option == .squash ? "One commit on \(detail.summary.baseRef)" : nil,
-                                   selected: method == option) { method = option }
+                                   selected: method == option) { edit { $0.method = option } }
                 }
             }
             SHListCard {
-                ForgeSwitchRow(title: "Merge when ready", subtitle: "After review and checks pass", isOn: $whenReady)
+                ForgeSwitchRow(title: "Merge when ready", subtitle: "After review and checks pass",
+                               isOn: Binding(get: { whenReady }, set: { on in edit { $0.whenReady = on } }))
                 if !detail.deletesBranchOnMerge {
-                    ForgeSwitchRow(title: "Delete the branch", subtitle: nil, isOn: $deleteBranch)
+                    ForgeSwitchRow(title: "Delete the branch", subtitle: nil,
+                                   isOn: Binding(get: { deleteBranch }, set: { on in edit { $0.deleteBranch = on } }))
                 }
                 if model.thread?.worktreePath != nil {
-                    ForgeSwitchRow(title: "Remove the worktree", subtitle: model.hostName, isOn: $removesWorktree)
+                    ForgeSwitchRow(title: "Remove the worktree", subtitle: model.hostName,
+                                   isOn: Binding(get: { removesWorktree }, set: { on in edit { $0.removesWorktree = on } }))
                 }
             }
         }
     }
 
     private func submit() {
+        // What the person saw as they sent: closing the sheet meanwhile clears the draft.
+        let method = method, whenReady = whenReady, removesWorktree = removesWorktree
+        let deleteBranch = deleteBranch && !model.detail.deletesBranchOnMerge
+        let thread = model.thread?.agentID, forge = store
         sending = true
         problem = nil
         Task {
             defer { sending = false }
-            let store = ForgeStore.of(hosts)
-            let request = RemoteForgeRequest.merge(ref: key.ref, method: method, whenReady: whenReady,
-                                                   deleteBranch: deleteBranch && !model.detail.deletesBranchOnMerge)
-            guard await store.change(request, for: key) else {
-                problem = store.failure
-                store.failure = nil
+            let request = RemoteForgeRequest.merge(ref: key.ref, method: method, whenReady: whenReady, deleteBranch: deleteBranch)
+            guard await forge.change(request, for: key) else {
+                problem = forge.failure
+                forge.failure = nil
                 return
             }
             // A merge that waits leaves the worktree; it goes once the merge happened (Clean up).
-            if removesWorktree, !whenReady, let agent = model.thread?.agentID { removeWorktree(AgentRef(host: key.host, agent: agent)) }
+            if removesWorktree, !whenReady, let thread { removeWorktree(AgentRef(host: key.host, agent: thread)) }
             dismiss()
         }
     }
@@ -265,8 +278,6 @@ struct ForgeSheetFrame<Content: View>: View {
     let action: String
     let ready: Bool
     let problem: String?
-    /// The sheet's share of the screen, the page showing above it.
-    var fraction: CGFloat = MobileLayout.forgeSheetFraction
     let submit: () -> Void
     @ViewBuilder let content: () -> Content
     /// What Cancel throws away besides closing.
@@ -300,7 +311,7 @@ struct ForgeSheetFrame<Content: View>: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { closeButton } }
             }
             // Over the page, which shows above it (MobilePRReview, MobilePRMerge).
-            .presentationDetents(sizeClass == .regular ? [.large] : [.fraction(fraction), .large])
+            .presentationDetents(sizeClass == .regular ? [.large] : [.fraction(MobileLayout.forgeSheetFraction), .large])
             .presentationDragIndicator(.visible)
             .presentationBackground(Color.sh.bgWindow)
         }

@@ -44,29 +44,11 @@ public struct TerminalSurfaceView: View {
 }
 
 
-/// Applies `isFocused` to the model's ghostty surface whenever SwiftUI updates
-/// the pane.
+/// Applies `isFocused` to the model's ghostty surface whenever SwiftUI updates the view.
 ///
-/// **Why this is AppKit and not SwiftUI focus.** Both SwiftUI approaches were
-/// implemented and tested against the running app; both left the terminal
-/// unfocused until the user clicked it:
-///
-/// 1. A private `FocusState<Bool>` per pane (`terminalFocused($flag)`).
-///    Instrumented on a real run, the flag was set to true and had reverted to
-///    false 300ms later — it never once held true across an agent switch, so
-///    `makeFirstResponder` was never even attempted.
-/// 2. One shared `FocusState<Tag?>` for the whole workspace, keyed by pane
-///    (`terminalFocused($focus, equals: tag)`) — the idiomatic pattern, and
-///    supported directly by libghostty. Still required a click.
-///
-/// The cause is that every agent layout stays mounted so panes never unmount
-/// (that is what removed the switching flash). SwiftUI will not hand programmatic
-/// focus to a view in an inactive part of the hierarchy, and it owns the timing,
-/// so the assignment is discarded before it reaches AppKit.
-///
-/// A zero-size `NSViewRepresentable` in the pane's `background` runs on every
-/// SwiftUI update *and* can reach the real window, so focus is applied where it
-/// actually takes effect. Revisit if panes ever stop being permanently mounted.
+/// SwiftUI drops programmatic focus for views that are mounted but inactive, and every thread's
+/// layout stays mounted, so focus is applied through AppKit (NOTES.md). A zero-size
+/// representable in the background runs on every SwiftUI update and can reach the real window.
 private struct TerminalFocusBridge: NSViewRepresentable {
     let model: TerminalSurfaceModel
     let isFocused: Bool

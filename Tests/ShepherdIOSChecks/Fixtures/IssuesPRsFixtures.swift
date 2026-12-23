@@ -57,7 +57,7 @@ extension FixtureCatalog {
                 let store = ForgeStore.of(app.hosts)
                 await FixtureCheck.wait("the diff", seconds: 10) { store.files[pr]?.value != nil }
                 if app.navigator.layout == .pad {
-                    store.padFile = "ledger/outbox.go"
+                    app.navigator.forgeWindow.padFile = "ledger/outbox.go"
                 } else {
                     app.navigator.open(.forge(.file(host: pr.host, ref: pr.ref, path: "ledger/outbox.go")))
                 }
@@ -68,7 +68,7 @@ extension FixtureCatalog {
                 let store = ForgeStore.of(app.hosts)
                 await FixtureCheck.wait("the diff", seconds: 10) { store.files[pr]?.value != nil }
                 let path = "ledger/outbox.go"
-                if app.navigator.layout == .pad { store.padFile = path } else { app.navigator.open(.forge(.file(host: pr.host, ref: pr.ref, path: path))) }
+                if app.navigator.layout == .pad { app.navigator.forgeWindow.padFile = path } else { app.navigator.open(.forge(.file(host: pr.host, ref: pr.ref, path: path))) }
                 let lines = store.files[pr]?.value?.file(path)?.file.hunks.flatMap(\.lines).filter { $0.kind == .added } ?? []
                 if let first = lines.first, let number = first.newLine {
                     store.selectLine(pr, path: path, lineKey: first.id, line: number, right: true)
@@ -132,7 +132,7 @@ enum IssuesPRsFixture {
         }
         if let sheet {
             try? await Task.sleep(for: .milliseconds(400))
-            store.sheet = ForgeSheet(key: key, kind: sheet)
+            app.navigator.forgeWindow.sheet = ForgeSheet(key: key, kind: sheet)
         }
     }
 

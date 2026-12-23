@@ -39,7 +39,7 @@ struct PadSidebar: View {
             }
             .refreshable {
                 hosts.retryAll()
-                await feed.refresh()
+                await feed.refresh(rereadQuiet: true)
             }
         } footer: {
             SidebarFooterBar().overlay(alignment: .top) { SHHairline() }
@@ -183,7 +183,7 @@ struct SidebarItem: View, Equatable {
         .accessibilityLabel(row.accessibilityLabel)
         .accessibilityValue(row.contextDescription)
         .accessibilityAddTraits(row.selected || cursor == row.id ? .isSelected : [])
-        .modifier(SentFoldAction(fold: row.fold))
+        .modifier(SentFoldAction(fold: row.fold) { SidebarThreads.of(hosts).toggleFold($0) })
         .contextMenu { PadSidebarRowMenu(row: row) }
     }
 
@@ -267,22 +267,6 @@ struct SidebarItem: View, Equatable {
 private extension SidebarActivityItem {
     var isDoneHeader: Bool {
         if case .header(.done, _, _) = self { true } else { false }
-    }
-}
-
-/// A sender's chevron as a named VoiceOver action: the row is one element, so its button isn't reachable on its own.
-private struct SentFoldAction: ViewModifier {
-    let fold: SidebarFold?
-    @Environment(MobileHosts.self) private var hosts
-
-    func body(content: Content) -> some View {
-        if let fold {
-            content.accessibilityAction(named: fold.open ? "Hide threads it started" : "Show threads it started") {
-                SidebarThreads.of(hosts).toggleFold(fold.key)
-            }
-        } else {
-            content
-        }
     }
 }
 

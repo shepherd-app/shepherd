@@ -14,14 +14,14 @@ private let started = Date().addingTimeInterval(-41 * 60)
                         SHSidebarDestination("Hosts", icon: .symbol("display"), selected: true, child: true,
                                              trailing: .alert("1 offline")) {}
                         SHSidebarDestination("Extensions", icon: .symbol("puzzlepiece.extension"), child: true) {}
-                        SHSidebarSection(.needsYou(count: 2))
+                        SHSidebarSectionHeader("Needs you", count: 2, isExpanded: true, attention: true) {}
                         SHSidebarRow("Checkout funnel events", state: .attention, accessory: .reason("retention?"))
                         SHSidebarRow("Nightly triage", leading: .glyph("bolt", attention: true), accessory: .reason("approve plan"))
-                        SHSidebarSection(.pinned)
+                        SHSidebarSectionHeader("Pinned", count: 2, isExpanded: true) {}
                         SHSidebarRow("Investigate SwiftUI live preview", state: .running, selected: true,
                                      accessory: .elapsed(since: started))
                         SHSidebarRow("Fix remote subagent deletion", state: .idle, accessory: .tag("orbit"))
-                        SHSidebarSection(.recents)
+                        SHSidebarSectionHeader("Recents", count: 3, isExpanded: true) {}
                         SHSidebarRow("Merge PR #24 after CI", leading: .glyph("bolt", attention: false), accessory: .text("done"))
                         SHSidebarRow("Fix terminal output buffer", state: .done)
                         SHSidebarRow("Fix remote nightly", state: .failed, accessory: .tag("orbit"))
@@ -52,7 +52,6 @@ private let started = Date().addingTimeInterval(-41 * 60)
                     SHProjectRow("dashboard-web", count: 2, expanded: false, rollup: .waiting, toggle: {}, newThread: {}) { EmptyView() }
                     SHProjectRow("shepherd-daemon", count: 3, expanded: false, rollup: .running, toggle: {}, newThread: {}) { EmptyView() }
                     SHProjectRow("dotfiles", count: 1, expanded: false, toggle: {}, newThread: {}) { EmptyView() }
-                    SHSidebarSection(.host("orbit", unreachable: true))
                     SHProjectRow("shepherd", count: 2, expanded: false, dimmed: true, toggle: {}, newThread: nil) { EmptyView() }
                 }
                 .padding(.horizontal, SHSidebarMetrics.listInset)

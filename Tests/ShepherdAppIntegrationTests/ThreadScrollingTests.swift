@@ -874,17 +874,7 @@ struct ThreadScrollingTests {
         let thread = ThreadHarness(messages: 50, paragraphs: 9)
         defer { thread.close() }
         try await thread.waitUntilReady()
-        func visibleMarker(in view: NSView) -> ThreadHistoryAnchor.Marker? {
-            if let marker = view as? ThreadHistoryAnchor.Marker,
-               let top = marker.viewportTop, top >= 0, top < thread.scrollView.contentView.bounds.height { return marker }
-            return view.subviews.lazy.compactMap(visibleMarker).first
-        }
-        for _ in 0..<26 {
-            if visibleMarker(in: thread.window.host) != nil { break }
-            thread.command(.previousTurn)
-            try await thread.settle()
-        }
-        let marker = try #require(visibleMarker(in: thread.window.host))
+        let marker = try await thread.reachTheFirstRow()
         let anchor = try #require(marker.anchor)
         let clip = thread.scrollView.contentView
         let before = clip.bounds.minY

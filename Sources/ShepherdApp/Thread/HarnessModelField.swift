@@ -12,6 +12,8 @@ struct HarnessModelField: View {
     let resetTitle: String
     var hostID: UUID?
     var imagesOnly = false
+    /// A small job's model: only harnesses that can do it are offered. The label still names a saved model of another.
+    var job: HarnessJob?
     var explicitHarness = false
     var minWidth: CGFloat = 0
     var piOnly = false
@@ -62,18 +64,20 @@ struct HarnessModelField: View {
                 else { listing = await context?.listing() }
                 guard !Task.isCancelled else { return }
                 let models = Self.catalog(listing ?? ModelListing(models: [], defaultModel: nil),
-                                          imagesOnly: imagesOnly, piOnly: piOnly,
+                                          imagesOnly: imagesOnly, piOnly: piOnly, job: job,
                                           enabled: owner == nil ? context?.harnesses : nil)
                 picker.update(models, current: catalogID)
             }
         }
     }
 
-    static func catalog(_ listing: ModelListing, imagesOnly: Bool, piOnly: Bool,
+    static func catalog(_ listing: ModelListing, imagesOnly: Bool, piOnly: Bool, job: HarnessJob? = nil,
                         enabled: [HarnessModelPicker.Harness]? = nil) -> HarnessModelPicker {
+        let listing = job.map(listing.offering) ?? listing
         var choices = piOnly ? listing : listing.forNewThreads
         if imagesOnly { choices.models = choices.imageCapableModels }
-        let on = piOnly ? [.init(.pi)] : enabled ?? listing.pickerHarnesses
+        let offered = enabled?.filter { harness in job.map { HarnessSupport.does($0, harness: harness.id.rawValue) } ?? true }
+        let on = piOnly ? [.init(.pi)] : offered ?? listing.pickerHarnesses
         if let on { choices.models.removeAll { id in !on.contains { $0.id == AgentEngine.parse(id).engine } } }
         return HarnessModelPicker(listing: choices, on: on)
     }

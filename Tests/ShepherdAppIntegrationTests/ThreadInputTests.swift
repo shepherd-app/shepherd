@@ -145,6 +145,43 @@ struct ThreadInputTests {
         try await eventuallyOnMain("the acknowledged image to leave the draft") { thread.input.attachments.isEmpty }
     }
 
+    @Test func pastingCellsCopiedWithTheirPictureInsertsTheText() async throws {
+        let thread = ComposerThread(focused: true, images: true)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString(#"{\rtf1 a\tab b}"#, forType: .rtf)
+        pasteboard.setString("a\tb", forType: .string)
+        pasteboard.setData(try #require(NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
+            NSColor.red.setFill(); rect.fill(); return true
+        }.tiffRepresentation), forType: .tiff)
+        let editor = try #require(thread.focusedEditor as? ComposerTextField.Editor)
+        editor.pasteboard = { pasteboard }
+        editor.paste(nil)
+        try await eventuallyOnMain("the text to reach the draft") { thread.store.draft == "a\tb" }
+        #expect(thread.input.attachments.isEmpty && thread.input.preparingImages == 0)
+    }
+
+    @Test func pastingStyledTextCopiedBehindAPictureKeepsBoth() async throws {
+        let thread = ComposerThread(focused: true, images: true)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setData(try #require(NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
+            NSColor.red.setFill(); rect.fill(); return true
+        }.tiffRepresentation), forType: .tiff)
+        pasteboard.setString(#"{\rtf1 caption}"#, forType: .rtf)
+        pasteboard.setString("caption", forType: .string)
+        let editor = try #require(thread.focusedEditor as? ComposerTextField.Editor)
+        editor.pasteboard = { pasteboard }
+        editor.paste(nil)
+        try await eventuallyOnMain("the text and the picture to reach the draft") {
+            thread.store.draft == "caption" && thread.input.attachments.items.count == 1
+        }
+    }
+
     @Test func nativeComposerKeysKeepNewlinesCompletionAndSendingSeparate() async throws {
         let thread = ComposerThread(focused: true)
         defer { thread.close() }

@@ -68,6 +68,82 @@ struct TurnStoreTests {
         #expect(persisted == [Self.agent.rawValue: records])
     }
 
+    /// Delayed saves, held until the test runs them.
+    private static func holdWrites(of store: TurnStore) -> Locked<[(DispatchQueue, @Sendable () -> Void)]> {
+        let held = Locked<[(DispatchQueue, @Sendable () -> Void)]>([])
+        store.later = { queue, _, work in held.withValue { $0.append((queue, work)) } }
+        return held
+    }
+
+    private static func saved(_ url: URL) throws -> [String: [TurnRecord]] {
+        try JSONDecoder().decode([String: [TurnRecord]].self, from: Data(contentsOf: url))
+    }
+
+    @Test func updatesWithinTheDelayMakeOneWrite() throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("turns.json")
+        try Data(Self.legacy.utf8).write(to: url)
+        let store = TurnStore(url: url)
+        let held = Self.holdWrites(of: store)
+        let writes = Locked(0)
+        store.beforeWrite = { _ in writes.withValue { $0 += 1 } }
+        for prompt in ["one", "two", "three"] { store.update(Self.agent) { $0[0].turn.prompt = prompt } }
+        #expect(held.current.count == 1 && writes.current == 0)
+        for (queue, work) in held.current { queue.sync(execute: work) }
+        #expect(writes.current == 1)
+        #expect(try Self.saved(url)[Self.agent.rawValue]?.first?.turn.prompt == "three")
+    }
+
+    @Test(arguments: [false, true])
+    func anEarlierSaveLeavesTheDelayedOneNothingToWrite(checkpoint: Bool) throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("turns.json")
+        try Data(Self.legacy.utf8).write(to: url)
+        let store = TurnStore(url: url)
+        let held = Self.holdWrites(of: store)
+        let writes = Locked(0)
+        store.beforeWrite = { _ in writes.withValue { $0 += 1 } }
+        store.update(Self.agent) { $0[0].turn.prompt = "pending" }
+        if checkpoint {
+            try store.updateAndCheckpoint(Self.otherAgent) { $0 = [TurnRecord(turn: .init(startedAt: 1, state: .ready), cwd: root.path)] }
+        } else {
+            store.flush()
+        }
+        #expect(writes.current == 1)
+        #expect(try Self.saved(url)[Self.agent.rawValue]?.first?.turn.prompt == "pending")
+        for (queue, work) in held.current { queue.sync(execute: work) }
+        store.flush()
+        #expect(writes.current == 1)
+    }
+
+    @Test func aWriteEncodesOnlyTheAgentsThatChanged() throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("turns.json")
+        let store = TurnStore(url: url)
+        _ = Self.holdWrites(of: store)
+        let agents = (0..<50).map { _ in AgentID() }
+        for (index, agent) in agents.enumerated() {
+            store.update(agent) { $0 = [TurnRecord(turn: .init(prompt: "a \"quoted\" / line", startedAt: Double(index), state: .ready), cwd: root.path)] }
+        }
+        store.flush()
+        let encoded = Locked<[String]>([])
+        store.onEncode = { key in encoded.withValue { $0.append(key) } }
+        store.update(agents[7]) { $0[0].turn.prompt = "changed" }
+        store.flush()
+        #expect(encoded.current == [agents[7].rawValue])
+        var expected = Dictionary(uniqueKeysWithValues: agents.map { ($0.rawValue, store.all($0)) })
+        #expect(try Self.saved(url) == expected)
+
+        store.remove(agents[3])
+        store.flush()
+        expected[agents[3].rawValue] = nil
+        #expect(try Self.saved(url) == expected)
+        #expect(encoded.current.count == 1)
+    }
+
     @Test func queuedSaveRechecksDiskBeforeReplacingIt() throws {
         let root = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -139,6 +215,39 @@ struct TurnStoreTests {
         store.update(Self.agent) { _ in }
         store.flush()
         #expect(writes.current == 2)
+    }
+
+    @Test func aStoppingHostLetsNoLaterSaveWait() throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("turns.json")
+        try Data(Self.legacy.utf8).write(to: url)
+        let store = TurnStore(url: url)
+        let delays = Locked<[TimeInterval]>([])
+        store.later = { _, delay, _ in delays.withValue { $0.append(delay) } }
+        store.update(Self.agent) { $0[0].turn.prompt = "waiting" }
+        store.writeThrough()
+        #expect(try Self.saved(url)[Self.agent.rawValue]?.first?.turn.prompt == "waiting")
+        store.update(Self.agent) { $0[0].turn.prompt = "settled during the stop" }
+        store.flush()
+        store.delayWrites()
+        store.update(Self.agent) { $0[0].turn.prompt = "not replaced after all" }
+        #expect(delays.current == [store.writeDelay, 0, store.writeDelay])
+    }
+
+    @Test func damageFoundWhileAWriteWaitsKeepsTheFile() throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("turns.json")
+        try Data(Self.legacy.utf8).write(to: url)
+        let store = TurnStore(url: url)
+        _ = Self.holdWrites(of: store)
+        store.update(Self.agent) { $0[0].turn.prompt = "waiting" }
+        let damaged = Data("{".utf8)
+        try damaged.write(to: url, options: .atomic)
+        #expect(throws: (any Error).self) { try store.history(Self.agent) }
+        store.flush()
+        #expect(try Data(contentsOf: url) == damaged)
     }
 
     @Test func repairKeepsUnflushedTurnsRunningInTheLiveHost() throws {

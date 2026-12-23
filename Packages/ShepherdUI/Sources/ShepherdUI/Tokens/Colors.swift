@@ -23,20 +23,6 @@ public final class SHPalette: Sendable {
     /// The sidebar's glass panel, and the 1px shine inside its top edge.
     public let bgGlass: Color
     public let glassShine: Color
-    /// SettingsProjects' selected navigation row; custom themes keep their selection role.
-    public let settingsNavSelected: Color
-    /// Muted Settings metadata in SettingsProjects; custom themes keep textTertiary.
-    public let settingsMuted: Color
-    /// ProjectInstructions' divider and plain Markdown body.
-    public let projectDivider: Color
-    public let projectRowDivider: Color
-    public let subagentFailureTile: Color
-    public let subagentFailureBorder: Color
-    /// A tool chip that is on (SubagentEdit): the fill and line the board draws over the window.
-    public let subagentChipOn: Color
-    public let subagentChipOnBorder: Color
-    /// A quiet control's label on the SubagentEdit board (Revert, the unchosen segment).
-    public let subagentControlText: Color
     public let projectCookieDanger: Color
     public let projectCookieConfirm: Color
     public let projectCookieConfirmHover: Color
@@ -46,11 +32,8 @@ public final class SHPalette: Sendable {
     /// orange, the same in both appearances. The board's other tiles are `running` and `done`.
     public let tabTileViolet: Color
     public let tabTileOrange: Color
-    public let projectEditorBackground: Color
-    public let projectEditorHeader: Color
     public let projectMarkdownHeading: Color
     public let projectMarkdownCode: Color
-    public let projectInstructionText: Color
     // Lines and text
     public let lineSubtle: Color
     public let lineStrong: Color
@@ -79,15 +62,10 @@ public final class SHPalette: Sendable {
     public let synNumber: Color
     public let synFunction: Color
     public let synComment: Color
-    public let synVariable: Color
-    public let synOperator: Color
-    public let synPunctuation: Color
 
     // Derived (not theme roles)
     /// The keyboard focus ring: running at 60% (dark) / 50% (light).
     public let focusRing: Color
-    /// A pane divider bordering the focused pane: running at 34% in both appearances.
-    public let focusDivider: Color
     /// `.shPopover()`'s shadow, the only shadow in the system.
     public let popoverShadow: Color
     /// The `lift` shadow's close and soft layers (`View.shLift`).
@@ -168,24 +146,11 @@ public final class SHPalette: Sendable {
         bgSelected = role(\.bgSelected)
         bgGlass = role(\.bgGlass)
         glassShine = Color(light: HexColor(red: 1, green: 1, blue: 1, alpha: 0.5), dark: HexColor(red: 1, green: 1, blue: 1, alpha: 0.06))
-        settingsNavSelected = bgSelected
         lineSubtle = role(\.lineSubtle)
         lineStrong = role(\.lineStrong)
         textPrimary = role(\.textPrimary)
         textSecondary = role(\.textSecondary)
         textTertiary = role(\.textTertiary)
-        settingsMuted = textTertiary
-        projectDivider = lineSubtle
-        projectRowDivider = lineSubtle
-        func failedTile(_ colors: ThemeColors) -> HexColor {
-            let color = HexColor(colors.failed) ?? HexColor(red: 1, green: 0, blue: 1)
-            return HexColor(red: color.red, green: color.green, blue: color.blue, alpha: 0.12)
-        }
-        subagentFailureTile = Color(light: failedTile(l), dark: failedTile(d))
-        subagentFailureBorder = mix(\.failed, \.bgWindow, portion: 0.34)
-        subagentChipOn = bgSelected
-        subagentChipOnBorder = lineStrong
-        subagentControlText = textSecondary
         projectCookieDanger = mix(\.failed, \.textPrimary, portion: 0.8)
         projectCookieConfirm = mix(\.failed, \.textOnLantern, portion: 0.75)
         projectCookieConfirmHover = mix(\.failed, \.textOnLantern, portion: 0.75, brightness: 0.94)
@@ -196,11 +161,8 @@ public final class SHPalette: Sendable {
                                    dark: HexColor(red: shadeDark.red, green: shadeDark.green, blue: shadeDark.blue, alpha: 0.65))
         tabTileViolet = theme.id == "shepherd-design" ? Color(light: "#635bff", dark: "#635bff") : syn(\.keyword)
         tabTileOrange = theme.id == "shepherd-design" ? Color(light: "#f46800", dark: "#f46800") : role(\.lantern)
-        projectEditorBackground = bgSunken
-        projectEditorHeader = bgRaised
         projectMarkdownHeading = syn(\.type)
         projectMarkdownCode = syn(\.string)
-        projectInstructionText = textPrimary
         textOnLantern = role(\.textOnLantern)
         primary = role(\.primary)
         textOnPrimary = role(\.textOnPrimary)
@@ -221,16 +183,11 @@ public final class SHPalette: Sendable {
         synNumber = syn(\.number)
         synFunction = syn(\.function)
         synComment = syn(\.comment)
-        synVariable = syn(\.variable)
-        synOperator = syn(\.operators)
-        synPunctuation = syn(\.punctuation)
 
         let runningLight = HexColor(l.running) ?? HexColor(red: 0, green: 0, blue: 1)
         let runningDark = HexColor(d.running) ?? HexColor(red: 0, green: 0, blue: 1)
         focusRing = Color(light: HexColor(red: runningLight.red, green: runningLight.green, blue: runningLight.blue, alpha: 0.5),
                           dark: HexColor(red: runningDark.red, green: runningDark.green, blue: runningDark.blue, alpha: 0.6))
-        focusDivider = Color(light: HexColor(red: runningLight.red, green: runningLight.green, blue: runningLight.blue, alpha: 0.34),
-                             dark: HexColor(red: runningDark.red, green: runningDark.green, blue: runningDark.blue, alpha: 0.34))
         popoverShadow = Color(light: HexColor(red: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 0.12),
                               dark: HexColor(red: 0, green: 0, blue: 0, alpha: 0.55))
         liftNear = Color(light: HexColor(red: 0, green: 0, blue: 0, alpha: 0.04), dark: HexColor(red: 0, green: 0, blue: 0, alpha: 0.3))
@@ -268,7 +225,7 @@ public final class SHPalette: Sendable {
         // The syntax blues are taken (messages, and the number color is a blue beside them): the terminal's cyan is the one hue left.
         let (lp, dp) = (theme.light.terminal.palette, theme.dark.terminal.palette)
         contextReasoning = lp.count > 6 && dp.count > 6 ? Color(light: lp[6], dark: dp[6]) : synNumber
-        contextImages = synVariable
+        contextImages = syn(\.variable)
         contextOther = role(\.lineStrong)
     }
 }

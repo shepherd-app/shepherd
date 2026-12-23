@@ -194,7 +194,7 @@ struct ShellTerminalMotionTests {
         let before = log.grids.count
         let opening = await MotionProbe.record(window, region: row) { vm.toggleRightPane() }
         try await quiet({ log.grids.count }, for: .milliseconds(600))
-        #expect(vm.isReviewPaneShowing)
+        #expect(vm.rightPaneContent == .review)
         if TimingTests.enabled { #expect(!opening.inBetween.isEmpty, "the review slides in") }
         #expect(log.grids.count - before == 1, "one PTY resize as the docked pane opens: \(log.grids[before...])")
     }

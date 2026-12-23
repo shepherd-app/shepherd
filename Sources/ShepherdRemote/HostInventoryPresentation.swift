@@ -42,14 +42,6 @@ public enum HostInventoryPresentation {
         return parts.joined(separator: " · ")
     }
 
-    /// MCP's value on the Settings list: "3 · 1 failed", "Off", or nil before a host says.
-    public static func mcpValue(_ inventory: HostMCPInventory) -> String {
-        let on = inventory.servers.filter(\.enabled)
-        guard !on.isEmpty else { return inventory.servers.isEmpty ? "None" : "Off" }
-        let trouble = on.filter { $0.status == .error || $0.status == .needsYou }.count
-        return trouble == 0 ? String(on.count) : "\(on.count) · \(trouble) need\(trouble == 1 ? "s" : "") you"
-    }
-
     /// What the page says under the servers: configure on the Mac, and where the file is.
     public static func mcpGuidance(host: String, configPath: String) -> String {
         "Add, edit, reconnect or sign in to a server in Settings ▸ MCP on \(host). The servers are read from \(configPath)."
@@ -185,15 +177,6 @@ public enum HostInventoryPresentation {
             return "Limited until \(until.formatted(date: .omitted, time: .shortened))"
         }
         return account.active ? "In use" : "Saved"
-    }
-
-    /// Sign-in's value on the Settings list: "1 needs you" when a sign-in expired or a provider is
-    /// not signed in, else how many are signed in.
-    public static func providersValue(_ providers: [HostProviderStatus]) -> String {
-        let attention = providers.filter { $0.auth == .expired }.count
-        if attention > 0 { return "\(attention) expired" }
-        let signedIn = providers.filter(\.isSignedIn).count
-        return signedIn == 0 ? "None" : String(signedIn)
     }
 
     public static func providersGuidance(host: String) -> String {

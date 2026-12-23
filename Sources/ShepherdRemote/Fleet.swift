@@ -424,8 +424,6 @@ public struct FleetModel: Equatable, Sendable {
     public var hosts: [FleetHostCard] = []
     /// The hosts that are not connected, for Home's notices.
     public var offlineHosts: [FleetHostCard] = []
-    /// "Studio · build-01 · MacBook Air", for the sidebar's footer.
-    public var hostNames = ""
     public var needsYou: [FleetAttention] = []
     /// Threads not waiting on you, most recently active first; running ones lead.
     public var recents: [FleetThreadRow] = []
@@ -442,9 +440,6 @@ public struct FleetModel: Equatable, Sendable {
 
     public init() {}
 
-    public var offlineCount: Int { offlineHosts.count }
-    public var connectedCount: Int { hosts.count - offlineHosts.count }
-
     /// Threads and automation runs going now: the overview's Running now.
     public var runningCount: Int { running.count + automationsRunning.count }
 
@@ -458,11 +453,6 @@ public struct FleetModel: Equatable, Sendable {
         parts.append("\(runningCount) running")
         parts.append(nativeCount(hosts.count, "host"))
         return parts.joined(separator: " · ")
-    }
-
-    /// "1 host offline", nil when every host is connected.
-    public var offlineSummary: String? {
-        offlineCount == 0 ? nil : "\(offlineCount) host\(offlineCount == 1 ? "" : "s") offline"
     }
 
     public init(hosts: [FleetHost], digests: [FleetRef: FleetDigest]) {
@@ -542,7 +532,6 @@ public struct FleetModel: Equatable, Sendable {
         // A host that has yet to answer since launch is connecting, not offline: no notice (and no Retry) draws for it, then goes.
         let awaiting = Set(hosts.filter(\.awaiting).map(\.id))
         offlineHosts = self.hosts.filter { !$0.phase.isConnected && !awaiting.contains($0.id) }
-        hostNames = self.hosts.map(\.name).joined(separator: " · ")
         let live = { (row: FleetAutomationRow) in !row.offline && (row.runStatus == .working || row.runStatus == .blocked) }
         automationsRunning = automations.filter(live)
         automationsQuiet = automations.filter { !live($0) }

@@ -80,11 +80,11 @@ struct HostSettingRow: View {
         case .speed:
             choice(settings.defaultServiceTier, SettingsCatalog.speedChoices) { .defaultServiceTier($0) }
         case .shortText:
-            model(settings.textGenerationModel, explicitPi: host.serves(RemoteProtocol.harnessesCapability)) { .textGenerationModel($0) }
+            model(settings.textGenerationModel, job: .shortText, explicitPi: host.serves(RemoteProtocol.harnessesCapability)) { .textGenerationModel($0) }
         case .suggestedPrompts:
             toggle(settings.promptSuggestions) { .promptSuggestions($0) }
         case .imageDescriptions:
-            model(settings.visionModel, imagesOnly: true, explicitPi: host.serves(RemoteProtocol.harnessesCapability)) { .visionModel($0) }
+            model(settings.visionModel, imagesOnly: true, job: .imageReading, explicitPi: host.serves(RemoteProtocol.harnessesCapability)) { .visionModel($0) }
         case .sendQueued:
             choice(settings.queueDelivery, SettingsCatalog.queueChoices) { .queueDelivery($0) }
         case .threadsStartThreads:
@@ -148,11 +148,11 @@ struct HostSettingRow: View {
         }
     }
 
-    private func model(_ value: String?, imagesOnly: Bool = false, explicitPi: Bool = false,
+    private func model(_ value: String?, imagesOnly: Bool = false, job: HarnessJob? = nil, explicitPi: Bool = false,
                        change: @escaping (String?) -> HostSettingChange) -> some View {
         SettingsControlRow(row.title, note: row.hint, wrappingValue: true) {
             HarnessModelField(title: row.label, selection: Binding(get: { value ?? "" }, set: { post(change($0.isEmpty ? nil : $0)) }),
-                              resetTitle: row.unsetTitle, listing: listing, imagesOnly: imagesOnly, explicitPi: explicitPi, hostID: host.id)
+                              resetTitle: row.unsetTitle, listing: listing, imagesOnly: imagesOnly, job: job, explicitPi: explicitPi, hostID: host.id)
         }
     }
 

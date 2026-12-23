@@ -255,7 +255,8 @@ extension ReviewFileStatus {
     }
 }
 
-/// `reviewSummaries` for a scope's list: its files in the host's order, with their counts.
+/// Each file's row and the totals for a scope's list, in the host's order. Viewed marks and comments for files no longer
+/// in it are ignored.
 public func reviewSummaries(listed: [ChangesFile], comments: [ReviewComment], viewed: Set<String>) -> (rows: [ReviewFileSummary], totals: ReviewTotals) {
     let counts = comments.reduce(into: [String: Int]()) { $0[$1.fileID, default: 0] += 1 }
     let rows = listed.map { ReviewFileSummary(file: $0, comments: counts[$0.id] ?? 0, viewed: viewed.contains($0.id)) }

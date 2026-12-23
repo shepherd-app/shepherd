@@ -34,14 +34,14 @@ struct ReviewPresentationTests {
 
     @Test func eachFileIsARowWithItsNameDirectoryStatusStatAndComments() {
         let comment = ReviewComment(fileID: "App/iOS/FleetView.swift", lineID: 1, filePath: "App/iOS/FleetView.swift", lineNumber: 2, text: "x")
-        let (rows, totals) = reviewSummaries(files: Self.files, comments: [comment], viewed: ["README.md", "gone.swift"])
+        let rows = Self.files.map { ReviewFileSummary(file: $0, comments: $0.id == comment.fileID ? 1 : 0, viewed: $0.id == "README.md") }
         #expect(rows.map(\.name) == ["FleetView.swift", "README.md", "old.txt"])
         #expect(rows.map(\.directory) == ["App/iOS/", "", ""])
         #expect(rows.map(\.status) == [.modified, .added, .deleted])
         #expect(rows.map(\.comments) == [1, 0, 0])
         #expect(rows.map(\.viewed) == [false, true, false])
         #expect(rows[0].added == 1 && rows[0].removed == 2 && rows[0].hunks == 1)
-        #expect(totals == ReviewTotals(files: 3, added: 2, removed: 3, viewed: 1), "a viewed mark on a file no longer in the diff doesn't count")
+        let totals = ReviewTotals(files: 3, added: 2, removed: 3, viewed: 1)
         #expect(totals.viewedText == "1 of 3 viewed")
         #expect(totals.filesText == "3 files")
     }

@@ -9,13 +9,6 @@ import XCTest
 final class KeyboardFlows: FlowCase {
     let otherTitle = "Plan shepherd extensions"
 
-    /// A button in a scroll view (the sidebar) whose label starts with `title`.
-    func row(_ title: String) -> FlowElement {
-        FlowElement(name: "row-\(title)") { app in
-            app.scrollViews.descendants(matching: .button).matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
-        }
-    }
-
     // Both names also exist as static text inside the two-line sidebar buttons.
     // Only a heading in the detail pane proves which thread Return opened.
     func showsDetailHeading(_ title: String, timeout: TimeInterval) -> Bool {

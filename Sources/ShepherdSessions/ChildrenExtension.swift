@@ -26,6 +26,5 @@ public enum ChildrenExtension {
     }
     public static var extensionSource: String { EmbeddedExtensions.source(entry) }
     public static var configSource: String { EmbeddedExtensions.source("shepherd-children-config.ts") }
-    public static var workflowSource: String { EmbeddedExtensions.source("shepherd-workflow.ts") }
 
 }

@@ -133,15 +133,14 @@ public struct RemoteHostEntry: Equatable, Sendable {
     /// Nil keeps the token already saved (editing a host without retyping it).
     public var token: String?
 
-    /// `token` nil or blank means "keep the saved one"; pass `requireToken` for a new host.
+    /// `token` nil or blank means "keep the saved one".
     /// An empty name falls back to the address.
-    public init(name: String, address: String, port: String, token: String?, requireToken: Bool = false) throws(Problem) {
+    public init(name: String, address: String, port: String, token: String?) throws(Problem) {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !address.isEmpty, !address.contains(where: \.isWhitespace) else { throw .address }
         guard let port = UInt16(port.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else { throw .port }
         let token = token?.trimmingCharacters(in: .whitespacesAndNewlines)
         let kept = token?.isEmpty == false ? token : nil
-        if requireToken, kept == nil { throw .token }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.name = name.isEmpty ? address : name
         self.address = address

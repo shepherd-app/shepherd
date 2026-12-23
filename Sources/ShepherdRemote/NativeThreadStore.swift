@@ -765,14 +765,7 @@ public final class NativeThreadStore {
     /// Reconcile echoes against a snapshot: gone when the real message landed or the session moved on.
     private func settlePending(_ value: NativeThreadSnapshot, sameSession: Bool, pull: Int) {
         guard sameSession else {
-            if !pending.isEmpty { pending = [] }
-            aliases = [:]
-            lastPromptAt = nil
-            echoAccepted = [:]
-            claimed = [:]
-            captured = [:]
-            sawTaggedUser = false
-            overlays = []
+            forgetEchoes()
             holding = []
             sentImages = [:]
             releaseLocalImages()
@@ -788,6 +781,17 @@ public final class NativeThreadStore {
         guard !settled.isEmpty else { return }
         pending.removeAll { settled.contains($0.entryID) }
         for id in settled { echoAccepted[id] = nil }
+    }
+
+    private func forgetEchoes() {
+        if !pending.isEmpty { pending = [] }
+        aliases = [:]
+        lastPromptAt = nil
+        echoAccepted = [:]
+        claimed = [:]
+        captured = [:]
+        sawTaggedUser = false
+        overlays = []
     }
 
     private static func tagsSend(_ row: NativeThreadMessage) -> Bool {
@@ -1329,7 +1333,6 @@ public final class NativeThreadStore {
         !turn.isUser && turn.messages.first?.compaction != nil
     }
 
-    /// The comment a user turn carried: its one message's origin.
     /// The streaming reply's place in `listRows`: equal from chunk to chunk, so the list is not.
     static func shell(_ row: NativeThreadRow) -> NativeThreadRow {
         var shell = NativeThreadRow(turn: NativeTurn(id: row.turn.id, isUser: false, messages: []), presentation: nil, live: true,
@@ -1338,6 +1341,7 @@ public final class NativeThreadStore {
         return shell
     }
 
+    /// The comment a user turn carried: its one message's origin.
     static func designComment(_ turn: NativeTurn) -> UUID? {
         guard turn.messages.count == 1 else { return nil }
         return turn.messages[0].origin?.designComment
@@ -1883,8 +1887,6 @@ public final class NativeThreadStore {
         if loadingOlder { loadingOlder = false }
     }
 
-    /// Detaches the store from its host (an error, a pruned agent, a view that went away): as
-    /// `suspend`, and nothing is ready or running until it polls again.
     /// Suspends only the loop `owner` started; another view's loop keeps running.
     public func suspend(owner: UUID) {
         guard self.owner == owner else { return }
@@ -1897,6 +1899,8 @@ public final class NativeThreadStore {
         stop()
     }
 
+    /// Detaches the store from its host (an error, a pruned agent, a view that went away): as
+    /// `suspend`, and nothing is ready or running until it polls again.
     public func stop() {
         suspend()
         restOwner = nil
@@ -1929,14 +1933,7 @@ public final class NativeThreadStore {
         replaceHistory([])
         if olderCursor != nil { olderCursor = nil }
         if previewing { previewing = false }
-        if !pending.isEmpty { pending = [] }
-        aliases = [:]
-        lastPromptAt = nil
-        echoAccepted = [:]
-        claimed = [:]
-        captured = [:]
-        sawTaggedUser = false
-        overlays = []
+        forgetEchoes()
         presentationCache = [:]
         callCache = [:]
         thinkingCache = [:]
@@ -2715,10 +2712,7 @@ public final class NativeThreadStore {
         guard hasDraft || lead != nil || (!images.isEmpty && supportedActions.contains("sendImages")) else { return false }
         if let sent = await sendWhileStarting(images: images, lead: lead, onCapture: onCapture) { return sent }
         guard await readyToAct() else { return false }
-        let typed = draft
-        let files = attachedFiles
-        let references = attachedReferences
-        let elements = attachedElements
+        let (typed, files, references, elements, text) = composedMessage(lead: lead)
         guard hasDraft || lead != nil || (!images.isEmpty && supports("sendImages")), supports("send"), let current = snapshot else { return false }
         guard references.isEmpty || supports("designReferences") else {
             notice = "This thread's host doesn't take design references."
@@ -2728,10 +2722,6 @@ public final class NativeThreadStore {
             notice = "This thread's host doesn't take page elements."
             return false
         }
-        // An inline skill chip leads what pi gets; the draft (and any record of it) keeps it where it was typed.
-        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
-                                              elements: elements.count)
-        let text = lead.map { body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0 : $0 + "\n\n" + body } ?? body
         let delivery = resolvedDelivery(delivery, text: text)
         let operation = UUID()
         let attached: [NativeImage]? = images.isEmpty || !supports("sendImages") ? nil : images
@@ -2752,13 +2742,7 @@ public final class NativeThreadStore {
     private func sendWhileStarting(images: [NativeImage], lead: String?, onCapture: (() -> Void)?) async -> Bool? {
         guard !ready, !busy, inFlight.isEmpty, request != nil, loadError == nil, startProblem == nil, !offline,
               hasDraft || lead != nil || !images.isEmpty, let current = snapshot else { return nil }
-        let typed = draft
-        let files = attachedFiles
-        let references = attachedReferences
-        let elements = attachedElements
-        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
-                                              elements: elements.count)
-        let text = lead.map { body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0 : $0 + "\n\n" + body } ?? body
+        let (typed, files, references, elements, text) = composedMessage(lead: lead)
         let operation = UUID()
         let context = designContext?().map(NativeDesignContext.init)
         let sent = await perform(.send(expectedSessionID: current.piSessionID, generation: current.generation, operationID: operation,
@@ -2771,10 +2755,27 @@ public final class NativeThreadStore {
         refusedWhileStarting = nil
         // Nothing went: the words go back to the field, unless something else was typed there meanwhile (then they stay a
         // send that failed, which the composer offers to restore).
-        guard restoreSubmission(operation) != nil else { return false }
+        guard restoreSubmission(operation) != nil else {
+            announce(.notSent)
+            return false
+        }
         returnedSend = operation
         notice = nil
         return nil
+    }
+
+    /// The draft as it goes to pi, with what it was made of.
+    private func composedMessage(lead: String?) -> (typed: String, files: [NativeAttachedFile], references: [NativeAttachedReference],
+                                                    elements: [NativeAttachedElement], text: String) {
+        let typed = draft
+        let files = attachedFiles
+        let references = attachedReferences
+        let elements = attachedElements
+        // An inline skill chip leads what pi gets; the draft (and any record of it) keeps it where it was typed.
+        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
+                                              elements: elements.count)
+        let text = lead.map { body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0 : $0 + "\n\n" + body } ?? body
+        return (typed, files, references, elements, text)
     }
 
     /// Whether the draft has something to send: words, attached files, design references, or
@@ -2920,12 +2921,7 @@ public final class NativeThreadStore {
 
     /// Send `text` as a new user message without touching the draft.
     public func send(text: String) async {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, await readyToAct(),
-              supports("send"), let current = snapshot else { return }
-        let operation = UUID()
-        await perform(.send(expectedSessionID: current.piSessionID, generation: current.generation,
-                            operationID: operation, text: text, delivery: delivery),
-                      operation: operation, current: current, sentText: text, delivery: delivery)
+        await send(text: text, designContext: nil, delivery: delivery)
     }
 
     /// Send `text` as a new user message carrying `record` (what a design screen asks of its agent:
@@ -3084,13 +3080,13 @@ public final class NativeThreadStore {
                 if epoch == run { notice = message }
             default:
                 if epoch == run {
-                    notice = "Action outcome unknown. Refresh and check the thread before trying again. Nothing will be resent automatically."
+                    notice = Self.outcomeUnknown
                 }
             }
         } catch {
             if epoch == run {
                 if case RemoteHostClientError.outcomeUnknown = error {
-                    notice = "Action outcome unknown. Refresh and check the thread before trying again. Nothing will be resent automatically."
+                    notice = Self.outcomeUnknown
                 } else { notice = String(describing: error) }
             }
         }
@@ -3272,7 +3268,7 @@ public final class NativeThreadStore {
                 switch try await request(action) {
                 case .accepted(let accepted) where accepted == id: break
                 case .failure(_, let message): failure = failure ?? message
-                default: failure = failure ?? "Action outcome unknown. Refresh and check the thread before trying again. Nothing will be resent automatically."
+                default: failure = failure ?? Self.outcomeUnknown
                 }
             } catch {
                 failure = failure ?? String(describing: error)
@@ -3405,7 +3401,7 @@ public final class NativeThreadStore {
             }
             Self.signposter.endInterval("Thread submit admission await", waiting)
             let outcome = Self.signposter.beginInterval("Thread submit outcome")
-            settleSubmission(operation, result: result)
+            settleSubmission(operation, result: result, whileStarting: whileStarting)
             Self.signposter.endInterval("Thread submit outcome", outcome)
             if case .retry = action,
                epoch != run || snapshot?.generation != current.generation || snapshot?.piSessionID != current.piSessionID { return false }
@@ -3480,7 +3476,7 @@ public final class NativeThreadStore {
             }
         } catch {
             if case RemoteHostClientError.rejected(let code, let message) = error {
-                settleSubmission(operation, result: .failure(code: code, message: message))
+                settleSubmission(operation, result: .failure(code: code, message: message), whileStarting: whileStarting)
             } else {
                 settleSubmission(operation, result: nil)
             }
@@ -3515,12 +3511,18 @@ public final class NativeThreadStore {
         return wasAccepted
     }
 
-    private func settleSubmission(_ operation: UUID, result: NativeThreadResult?) {
+    private func settleSubmission(_ operation: UUID, result: NativeThreadResult?, whileStarting: Bool = false) {
         guard let index = submissions.firstIndex(where: { $0.id == operation }) else { return }
+        let wasSending = submissions[index].state == .sending
         switch result {
         case .accepted(let id) where id == operation: _ = removeSubmission(at: index)
-        case .failure(let code, _) where code != "outcome_unknown": submissions[index].state = .failed
-        default: submissions[index].state = .uncertain
+        case .failure(let code, _) where code != "outcome_unknown":
+            submissions[index].state = .failed
+            // Turned away while pi starts, the words go back to the field and wait (`sendWhileStarting`).
+            if wasSending, !(whileStarting && NativeThreadCode.isStarting(code)) { announce(.notSent) }
+        default:
+            submissions[index].state = .uncertain
+            if wasSending { announce(.deliveryUnknown) }
         }
     }
 

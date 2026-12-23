@@ -166,6 +166,25 @@ struct ClientSkillsTests {
         #expect(first.skills.skill("pdf") != nil)
     }
 
+    /// The page shows its Undo toast when `removal` changes, so a second removal of a name has to change it.
+    @Test func removingTheSameSkillAgainOffersUndoAgain() async throws {
+        let first = FakeSkillsClient([Self.skill("pdf")])
+        let hosts = [Self.host("This Mac", first)]
+        let model = ClientSkills()
+        await model.refresh(hosts)
+        await model.remove("pdf", in: hosts).value
+        #expect(model.removal?.name == "pdf")
+        _ = try await first.skills(.restore(name: "pdf"))
+        await model.refresh(hosts)
+        let again = model.remove("pdf", in: hosts)
+        #expect(model.removal == nil)
+        await again.value
+        #expect(model.removal?.name == "pdf")
+        await model.undoRemoval(in: hosts)?.value
+        #expect(first.requests.last == "restore")
+        #expect(first.skills.skill("pdf") != nil)
+    }
+
     /// A host that refuses (its skills records can't be written) removed nothing: the skill comes back
     /// and no Undo is offered for a removal that didn't happen. Mac and iPhone share this model.
     @Test func aRemovalTheHostRefusesKeepsTheSkillAndOffersNoUndo() async {
@@ -513,8 +532,5 @@ struct SkillsPresentationTests {
                                                          SkillFileEntry(name: "scripts", isDirectory: true, fileCount: 4)])
             == "4 scripts the agent can run.")
         #expect(SkillsPresentation.chip(SkillFileEntry(name: "scripts", isDirectory: true, fileCount: 8)) == "scripts/")
-        #expect(SkillsPresentation.automaticCount([InstalledSkill(name: "a", summary: "", updatedAt: 0),
-                                                   InstalledSkill(name: "b", summary: "", isOn: false, updatedAt: 0)])
-            == "1 automatic skill. Full files load only when used.")
     }
 }

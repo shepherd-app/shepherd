@@ -31,11 +31,12 @@ struct PiSignInFlowTests {
         }
 
         /// The store the app uses, on the fake SDK.
-        @MainActor func store(sdk: String = FakePiSDK.path) throws -> PiAuthStore {
+        @MainActor func store(sdk: String = FakePiSDK.path, extra: [String: String] = [:]) throws -> PiAuthStore {
             let node = try #require(TestNode.url)
             let script = try PiSignInScript.install(in: dir)
             var environment = ProcessInfo.processInfo.environment
             environment["FAKE_PI_CONTROL"] = control.path
+            environment.merge(extra) { $1 }
             let files = pi.files
             let store = PiAuthStore(pi: pi, bridge: { _ in
                 PiSignInBridge(line: PiLaunch.signInBridge(node: .executable(node.path), script: script.path, sdk: sdk, home: files),

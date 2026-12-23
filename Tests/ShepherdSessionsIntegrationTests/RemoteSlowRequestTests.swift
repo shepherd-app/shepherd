@@ -79,6 +79,17 @@ struct RemoteSlowRequestTests {
         #expect(try await client.startThread(thread) == agent)
     }
 
+    /// The host answers once any checkout is made, which may take minutes: past 120 s the start is still under way.
+    @Test func aSlowNewAgentOnACheckoutKeepsTheConnection() async throws {
+        let agent = AgentID()
+        // Scaled as the host's reply is (`scale`): 4.5 s, past the old limit of 3.6 s at this client's scale.
+        let host = SlowHost(after: 45) { .agentCreated(id: $0, agentID: agent) }
+        let client = Self.client(host)
+        client.timeScale = 0.03
+        #expect(try await client.createAgent(spaceID: SpaceID(), cwd: "/tmp", model: nil, thinking: nil, initialPrompt: nil) == agent)
+        #expect(host.closed == nil)
+    }
+
     @Test func aProbeStillOutWhenTheAnswerArrivesDoesNotEndTheConnection() async throws {
         let host = SlowHost(after: 5, answersProbes: false) { .models(id: $0, models: [], defaultModel: nil) }
         let client = Self.client(host)

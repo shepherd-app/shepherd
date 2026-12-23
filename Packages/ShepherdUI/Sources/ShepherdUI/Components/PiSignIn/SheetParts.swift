@@ -2,26 +2,14 @@ import SwiftUI
 
 // The sign-in sheet (SignIn*): its header and footer, steps, code and boxes.
 
-/// A sheet's header: a 38pt tile (a state's glyph, or a provider's badge), the title in 17/600
-/// over the subtitle, and a close button when it has one.
+/// A sheet's header: the title over its subtitle. Esc runs `close`.
 public struct SHSheetHeader<Subtitle: View>: View {
-    public enum Leading: Equatable, Sendable {
-        /// A glyph on its tone's tile.
-        case glyph(String, Tone)
-        /// A provider's monogram.
-        case badge(String)
-    }
-
-    public enum Tone: Sendable { case neutral, done, attention, failed }
-
-    let leading: Leading
     let title: String
     let subtitle: Subtitle
     let close: (() -> Void)?
 
-    public init(_ title: String, leading: Leading, close: (() -> Void)? = nil, @ViewBuilder subtitle: () -> Subtitle) {
+    public init(_ title: String, close: (() -> Void)? = nil, @ViewBuilder subtitle: () -> Subtitle) {
         self.title = title
-        self.leading = leading
         self.close = close
         self.subtitle = subtitle()
     }
@@ -48,34 +36,11 @@ public struct SHSheetHeader<Subtitle: View>: View {
             }
         }
     }
-
-    @ViewBuilder private var tile: some View {
-        let sh = Color.sh
-        let M = SHPiSignInMetrics.self
-        switch leading {
-        case .badge(let letters):
-            SHProviderBadge(letters, size: M.sheetTile)
-        case .glyph(let name, let tone):
-            let (fill, ink, line): (Color, Color, Color?) = switch tone {
-            case .neutral: (sh.bgRaised, sh.textSecondary, sh.lineStrong)
-            case .done: (sh.doneTint, sh.done, nil)
-            case .attention: (sh.lanternTint, sh.lanternText, nil)
-            case .failed: (sh.failedTint, sh.failed, nil)
-            }
-            Image(systemName: name)
-                .font(.shSans(17, .medium))
-                .foregroundStyle(ink)
-                .frame(width: M.sheetTile, height: M.sheetTile)
-                .background(fill, in: RoundedRectangle(cornerRadius: M.sheetTileRadius))
-                .overlay { if let line { RoundedRectangle(cornerRadius: M.sheetTileRadius).strokeBorder(line, lineWidth: 1) } }
-                .accessibilityHidden(true)
-        }
-    }
 }
 
 extension SHSheetHeader where Subtitle == SHSheetSubtitle {
-    public init(_ title: String, subtitle: String, leading: Leading, close: (() -> Void)? = nil) {
-        self.init(title, leading: leading, close: close) { SHSheetSubtitle(subtitle) }
+    public init(_ title: String, subtitle: String, close: (() -> Void)? = nil) {
+        self.init(title, close: close) { SHSheetSubtitle(subtitle) }
     }
 }
 

@@ -201,8 +201,6 @@ struct AutomationsPageDetail: Equatable {
 struct AutomationsPageModel: Equatable {
     /// The table, after the filter.
     var rows: [AutomationsPageRow] = []
-    /// Every automation on every host, before the filter.
-    var total = 0
     var filter = ""
     var detail: AutomationsPageDetail?
     /// Says why the table is empty.
@@ -249,7 +247,6 @@ struct AutomationsPageModel: Equatable {
         }
         let selected = kept.first { $0.key == selection }?.key ?? kept.first?.key
         var model = AutomationsPageModel()
-        model.total = shared.rows.count
         model.filter = filter
         model.allPaused = allPaused
         let saved = Dictionary(hosts.flatMap { host in
@@ -487,14 +484,6 @@ struct AutomationsPageModel: Equatable {
         return parts.joined(separator: " · ")
     }
 
-    static func gateWords(_ gate: AutomationAuthorGate) -> String {
-        switch gate {
-        case .collaborators: "Collaborators"
-        case .contributors: "Contributors"
-        case .anyone: "Anyone"
-        }
-    }
-
     /// The table's Last run: the run's word with its time ("Finished, 6h ago").
     static func lastRun(_ row: AutomationListRow, runsKnown: Bool) -> SHRunOutcome? {
         // Until the runs are read, a row without a run knows only whether it is on: an off one says "Off".
@@ -591,7 +580,7 @@ extension AutomationsPageDetail {
             for (index, item) in triggers.enumerated() {
                 trigger.append(.init(label: triggers.count == 1 ? "GitHub" : "GitHub \(index + 1)", value: Page.githubFact(item), mono: false))
             }
-            trigger.append(.init(label: "Who", value: Page.gateWords(automation.authorGate), mono: false))
+            trigger.append(.init(label: "Who", value: AutomationTriggerText.gate(automation.authorGate), mono: false))
             if let checked = status?.lastCheckedAt {
                 trigger.append(.init(label: "Checked", value: SHDuration.text(now.timeIntervalSince1970 - checked) + " ago", mono: false))
             }

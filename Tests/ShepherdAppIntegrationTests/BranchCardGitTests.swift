@@ -121,7 +121,6 @@ struct BranchCardActionTests {
         #expect(app.server.state.agents.first?.worktreeBranch == nil)
     }
 
-    /// The inline card's store reads the checkout and the space, and a turn ending asks it to read again.
     /// The card's pull request opens beside the thread, in the side pane's Pull request tab,
     /// never as the Issues & PRs page.
     @Test func thePullRequestRowOpensTheSidePanesPullRequestTab() async throws {

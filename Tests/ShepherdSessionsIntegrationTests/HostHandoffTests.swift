@@ -226,6 +226,101 @@ struct HostHandoffTests {
         }
     }
 
+    /// A harness the threads below can move to, served by the stub.
+    static let otherHarness: @Sendable (SessionServer) -> Void = { server in
+        server.harnesses = [.kestrel: StubbedHarness(id: .kestrel)]
+        server.setHarnesses(["kestrel": true])
+    }
+
+    /// A pi thread at rest that can move to that harness, and the connection its helper's row is published on.
+    static func threadWithAHelper() async throws -> (host: ScratchServer, pi: PiAgent, helpers: ExtensionClient, idle: NativeThreadSnapshot) {
+        try StubPi.installAsEngine()
+        let host = try ScratchServer.fresh()
+        otherHarness(host.server)
+        let pi = try await PiAgent.launch(on: host)
+        // The agent's own pane, as the app makes it: the move starts the new harness only into one.
+        var tab = try #require(host.server.state.tabs.first { $0.id == pi.agent.tabID })
+        tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
+        try await host.server.updateTab(tab)
+        return (host, pi, try ExtensionClient(path: host.socketPath), try await pi.ready())
+    }
+
+    /// The finished helper's row, with whether pi still holds its result.
+    static func publishFinishedHelper(of pi: PiAgent, on helpers: ExtensionClient, resultPending: Bool) async throws {
+        try helpers.send(.setAgentChildren(agentID: pi.agent.id, children: [ChildRun(runID: "helper", label: "Helper", state: "complete")],
+                                           resultPending: resultPending))
+        try await eventually("the result's flag to be \(resultPending)") {
+            try await pi.thread { $0.childResultPending == resultPending && $0.subagents.count == 1 }
+        }
+    }
+
+    static func pickOtherHarness(_ pi: PiAgent, from s: NativeThreadSnapshot) async throws {
+        let result = try await pi.request(.setModel(expectedSessionID: s.piSessionID, generation: s.generation,
+                                                    operationID: UUID(), model: "kestrel:fixture/fixture"))
+        #expect(result.failureCode == nil, "\(result)")
+    }
+
+    static func moved(_ pi: PiAgent) async throws {
+        try await eventually("the thread to move", timeout: .seconds(60)) {
+            pi.server.state.agents.first { $0.id == pi.agent.id }?.engine == .kestrel
+        }
+    }
+
+    /// pi reports a held result only when that changes: the next build still knows of it, and stops the run for a waiting
+    /// move at no boundary before the run has taken it.
+    @Test func aHelpersHeldResultStillKeepsAMoveFromStoppingTheRunInTheNextBuild() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+            let (old, pi, helpers, idle) = try await HostHandoffTests.threadWithAHelper()
+            _ = try await pi.send("slow", from: idle)
+            let running = try await pi.snapshot("the reply streaming") { $0.running && !$0.provisional.isEmpty }
+            try await HostHandoffTests.pickOtherHarness(pi, from: running)
+            try await HostHandoffTests.publishFinishedHelper(of: pi, on: helpers, resultPending: true)
+
+            let next = try await HostHandoffTests.handOver(old, configure: HostHandoffTests.otherHarness)
+            defer { next.stop() }
+            let after = PiAgent(host: next, agent: pi.agent, sessionID: pi.sessionID, log: pi.log)
+            let resumed = try await after.snapshot("the thread, still running") { $0.running }
+            let agentID = pi.agent.id, sessionID = resumed.piSessionID
+            let early = await next.server.enqueueValue { next.server.holdForHarnessSwitch(agentID, piSessionID: sessionID, park: (-1, 0)) }
+            #expect(!early, "pi's boundary would stop the run before it takes the result")
+
+            try await HostHandoffTests.publishFinishedHelper(of: after, on: helpers, resultPending: false)
+            let held = await next.server.enqueueValue { next.server.holdForHarnessSwitch(agentID, piSessionID: sessionID, park: (-1, 0)) }
+            #expect(held, "the move itself crossed the update")
+            try await HostHandoffTests.moved(after)
+            }
+        }
+    }
+
+    /// A move an idle thread's helper holds is asked about every second, which the update ends: the next build asks on.
+    @Test func anIdleThreadsWaitingMoveGoesOnInTheNextBuild() async throws {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+            let (old, pi, helpers, idle) = try await HostHandoffTests.threadWithAHelper()
+            let children = try ExtensionClient(path: old.socketPath)
+            try children.send(.helloChildren(agentID: pi.agent.id))
+            try await HostHandoffTests.publishFinishedHelper(of: pi, on: helpers, resultPending: true)
+            try await HostHandoffTests.pickOtherHarness(pi, from: idle)
+            #expect(try await children.reply() == .parentInput(waiting: false, moving: true))
+
+            // What the first build asked before it was frozen is read ahead of the next one's start.
+            let next = try await HostHandoffTests.handOver(old, configure: HostHandoffTests.otherHarness) { _ in
+                while (try? children.readReply(timeout: .milliseconds(50))) != nil {}
+            }
+            defer { next.stop() }
+            let after = PiAgent(host: next, agent: pi.agent, sessionID: pi.sessionID, log: pi.log)
+            #expect(try await children.reply() == .parentInput(waiting: false, moving: true), "pi is asked for the result again")
+            let started = await next.server.enqueueValue { next.server.harnessSwitches[pi.agent.id]?.started }
+            #expect(started == false, "the result has not reached the thread")
+
+            try await HostHandoffTests.publishFinishedHelper(of: after, on: helpers, resultPending: false)
+            try await HostHandoffTests.moved(after)
+            #expect(pi.stdin("prompt").isEmpty)
+            }
+        }
+    }
+
     /// What the program before told the one after it, beside the hand-over itself.
     struct Note: Codable {
         static let key = "SHEPHERD_TEST_HANDOFF"

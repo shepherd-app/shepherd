@@ -145,8 +145,7 @@ final class FleetSettingsModel {
     /// The code this Mac shows while its Join screen is open.
     var join: Join?
     var joinEnd: JoinEnd?
-    /// Why the Join screen has no code. Its own: `refresh` clears `problem`, and the refusal of a code is followed by a
-    /// push that reads the fleet again.
+    /// Why the Join screen has no code, said in its sheet.
     var joinProblem: String?
     /// Add a Mac: the Macs Bonjour found that this Mac doesn't have and isn't.
     var found: [FoundMac] = []
@@ -165,8 +164,13 @@ final class FleetSettingsModel {
     /// Add a Mac, over SSH: what was typed, and how finding the Mac went.
     var sshTarget = ""
     var ssh: SSHState = .idle
-    /// The last thing that failed on the page, said under the Macs.
+    /// Why the last action on the page failed. Only an action that succeeds forgets it: the host's pushes read the fleet again
+    /// within seconds (`refresh`).
     var problem: String?
+    /// Why the fleet couldn't be read, while there is nothing to show.
+    var readProblem: String?
+    /// The one said under the Macs.
+    var shownProblem: String? { problem ?? readProblem }
     /// The phones, iPads and Mac apps paired as clients, as Settings lists them.
     var deviceRows: [FleetDeviceRow] = []
     /// The code this Mac shows while its Add a device screen is open.
@@ -210,9 +214,9 @@ final class FleetSettingsModel {
             apply(try await client.fleetRead())
             findsByCode = client.supports(.fleetRendezvous)
             findsByLink = client.supports(.fleetPairLink)
-            problem = nil
+            readProblem = nil
         } catch {
-            if !loaded { problem = Self.words(error) }
+            if !loaded { readProblem = Self.words(error) }
         }
     }
 
@@ -424,6 +428,7 @@ final class FleetSettingsModel {
         do {
             guard let client = try host() else { return false }
             apply(try await client.fleetAction(.checkNow))
+            problem = nil
             return true
         } catch {
             problem = Self.words(error)
@@ -473,6 +478,7 @@ final class FleetSettingsModel {
         do {
             guard let client = try host() else { return }
             apply(try await client.fleetAction(.cancelDispatch(id: id)))
+            problem = nil
         } catch {
             problem = Self.words(error)
         }

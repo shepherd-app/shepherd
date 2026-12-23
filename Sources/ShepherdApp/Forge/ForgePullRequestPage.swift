@@ -325,7 +325,7 @@ private struct ForgePullRequestSummary: View {
         let now = store.now()
         ForgeColumns {
             HStack(spacing: SH.Space.m) {
-                stateMenu(label: badge.label, tone: badge.tone)
+                stateMenu(label: badge.label)
                 Text("\(summary.ref.repoName) #\(summary.ref.number)").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
             }
             ForgeTitle(title: summary.title, editable: detail.state != .merged, lineSpacing: AppLayout.forgeTitleLineSpacing) { await store.perform(.editTitle(ref: summary.ref, title: $0)) }
@@ -425,11 +425,11 @@ private struct ForgePullRequestSummary: View {
     }
 
     /// The state tag; open and draft pull requests change state from its menu.
-    @ViewBuilder private func stateMenu(label: String, tone: ForgeTone) -> some View {
+    @ViewBuilder private func stateMenu(label: String) -> some View {
         let ref = detail.ref
         switch detail.state {
         case .merged:
-            ForgeStateTag(label: label, tone: tone, plain: true)
+            ForgeStateTag(label: label)
         default:
             Menu {
                 switch detail.state {
@@ -443,7 +443,7 @@ private struct ForgePullRequestSummary: View {
                     Button("Reopen Pull Request") { Task { await store.perform(.setOpen(ref: ref, open: true)) } }
                 }
             } label: {
-                ForgeStateTag(label: label, tone: tone, chevron: true, plain: true)
+                ForgeStateTag(label: label, chevron: true)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)

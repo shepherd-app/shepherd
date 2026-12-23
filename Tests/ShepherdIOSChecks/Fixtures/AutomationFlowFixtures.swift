@@ -219,18 +219,24 @@ final class TriggerFlowHost: @unchecked Sendable {
         guard let target = element(label, prefix: true) else { check(false, "\(label) to scroll from"); return nil }
         // SwiftUI's elements are not views: the list is the innermost scroll view under the element's frame.
         let point = CGPoint(x: target.accessibilityFrame.midX, y: target.accessibilityFrame.midY)
-        var lists: [UIScrollView] = []
-        func collect(_ view: UIView) {
-            if let list = view as? UIScrollView, !view.isHidden, list.contentSize.height > 0 { lists.append(list) }
-            view.subviews.forEach(collect)
-        }
-        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) { scene.windows.forEach(collect) }
+        let lists = scrollViews().filter { $0.contentSize.height > 0 }
         // Below the fold the element is outside every frame: then the longest list on screen.
         guard let list = lists.last(where: { $0.convert($0.bounds, to: nil).contains(point) })
                 ?? lists.max(by: { $0.contentSize.height < $1.contentSize.height }) else { check(false, "a list holding \(label)"); return nil }
         // A lazily measured list may not know its full length yet: at least bring the element near the top.
         toEnd(list, atLeast: list.contentOffset.y + point.y - (list.window?.bounds.height ?? 0) * 0.3)
         return list
+    }
+
+    /// Every window's scroll views that aren't hidden.
+    static func scrollViews() -> [UIScrollView] {
+        var lists: [UIScrollView] = []
+        func collect(_ view: UIView) {
+            if let list = view as? UIScrollView, !view.isHidden { lists.append(list) }
+            view.subviews.forEach(collect)
+        }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) { scene.windows.forEach(collect) }
+        return lists
     }
 
     static func toEnd(_ list: UIScrollView, atLeast: CGFloat = -.greatestFiniteMagnitude) {
@@ -248,13 +254,7 @@ final class TriggerFlowHost: @unchecked Sendable {
             list = scroll(holding: label)
         } else {
             try? await Task.sleep(for: .seconds(1))
-            var lists: [UIScrollView] = []
-            func collect(_ view: UIView) {
-                if let list = view as? UIScrollView, !view.isHidden { lists.append(list) }
-                view.subviews.forEach(collect)
-            }
-            for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) { scene.windows.forEach(collect) }
-            list = lists.max { $0.contentSize.height < $1.contentSize.height }
+            list = scrollViews().max { $0.contentSize.height < $1.contentSize.height }
             if let list { toEnd(list) } else { check(false, "a list to scroll") }
         }
         guard let list else { return }

@@ -18,6 +18,14 @@ public func reviewPendingText(_ comments: [ReviewComment]) -> (count: String, de
     return (count, "on \(place), not sent yet")
 }
 
+/// "just now", "12m ago", then the clock time: when a comment was written.
+public func reviewCommentAge(_ date: Date, now: Date = Date()) -> String {
+    let seconds = now.timeIntervalSince(date)
+    if seconds < 60 { return "just now" }
+    if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
+    return nativeClockText(date.timeIntervalSince1970 * 1000)
+}
+
 /// The review as the agent's next turn: every line comment, in the order the pane lists files,
 /// under the scope it was written against ("Branch · vs main"). There is no overall comment:
 /// anything else is said in the thread.

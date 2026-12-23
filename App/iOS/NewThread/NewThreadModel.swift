@@ -530,11 +530,18 @@ final class NewThreadModel {
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }
+        let sent = hosts.host(hostID)?.session
         return Task {
             defer { onPush.cancel() }
             do {
                 open(try await create(client, creation, images, chosen))
             } catch {
+                // The host goes on with a start whose answer was lost (the app went to the background): its state says how it ended.
+                if let chosen, let lost = error as? RemoteHostClientError, lost.leavesOutcomeUnknown,
+                   await UnansweredCreation.landed(look: { sight(of: chosen, on: hostID, sent: sent, lost: lost) }) {
+                    open(chosen)
+                    return
+                }
                 errorText = Self.message(error)
                 starting = false
                 keptPrompt.failed(prompt)
@@ -546,6 +553,15 @@ final class NewThreadModel {
                 }
             }
         }
+    }
+
+    /// What the phone can tell of a thread it asked `hostID` for over the connection `sent`, which ended in `lost`.
+    private func sight(of agentID: AgentID, on hostID: UUID, sent: UUID?, lost: RemoteHostClientError) -> UnansweredCreation.Sight {
+        guard let host = hosts.host(hostID) else { return .hostGone }
+        if case .failed(let failure) = host.phase, !failure.retries { return .hostGone }
+        // The state kept from before a drop still lists what it listed then.
+        guard host.phase == .connected, !lost.endedConnection || host.session != sent else { return .away(counts: hosts.foreground) }
+        return UnansweredCreation.Sight(agentID, in: host.state)
     }
 
     // MARK: Repos

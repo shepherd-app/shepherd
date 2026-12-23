@@ -785,7 +785,7 @@ final class FleetService: @unchecked Sendable {
     }
 
     private func introduce(newcomer newcomerID: UUID, to memberID: UUID) async {
-        let ends = await sync { () -> (RemoteHostClient, RemoteHostClient, FleetMember, FleetMember)? in
+        let ends = await queue.run { () -> (RemoteHostClient, RemoteHostClient, FleetMember, FleetMember)? in
             guard let newcomer = self.peers.record(newcomerID), !newcomer.revoked, let newcomerAddress = newcomer.addresses.first,
                   let member = self.peers.record(memberID), !member.revoked, let memberAddress = member.addresses.first,
                   let newcomerClient = self.links[newcomerID]?.active, let memberClient = self.links[memberID]?.active else { return nil }
@@ -801,7 +801,7 @@ final class FleetService: @unchecked Sendable {
                 guard let second = try await newcomerClient.fleetIntroduce(FleetIntroduce(member: memberInfo, theirTokenHash: first.myTokenHash)) else { return }
                 _ = try await memberClient.fleetIntroduce(FleetIntroduce(member: newcomerInfo, theirTokenHash: second.myTokenHash))
             }
-            await sync {
+            await queue.run {
                 guard var record = self.peers.record(newcomerID) else { return }
                 record.introduce.removeAll { $0 == memberID }
                 try? self.save(record)
@@ -1002,7 +1002,7 @@ final class FleetService: @unchecked Sendable {
                 guard let self else { return }
                 do {
                     let paired = try await self.pair(host: host, port: port, code: code)
-                    reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.sync { self.snapshot() }, paired: paired)))
+                    reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.queue.run { self.snapshot() }, paired: paired)))
                 } catch {
                     reply(Self.failure(id, error))
                 }
@@ -1012,7 +1012,7 @@ final class FleetService: @unchecked Sendable {
                 guard let self else { return }
                 do {
                     let paired = try await self.findAndPair(code: code)
-                    reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.sync { self.snapshot() }, paired: paired)))
+                    reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.queue.run { self.snapshot() }, paired: paired)))
                 } catch {
                     reply(Self.failure(id, error))
                 }
@@ -1022,7 +1022,7 @@ final class FleetService: @unchecked Sendable {
                 guard let self else { return }
                 do {
                     let paired = try await self.pairAt(hostID: hostID, port: port, routes: routes, code: code, expiresAt: expiresAt)
-                    reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.sync { self.snapshot() }, paired: paired)))
+                    reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.queue.run { self.snapshot() }, paired: paired)))
                 } catch {
                     reply(Self.failure(id, error))
                 }
@@ -1034,7 +1034,7 @@ final class FleetService: @unchecked Sendable {
             Task { [weak self] in
                 guard let self else { return }
                 await self.checkEveryMac()
-                reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.sync { self.snapshot() })))
+                reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.queue.run { self.snapshot() })))
             }
         case .reconnect(let hostID):
             guard peers.record(hostID).map({ !$0.revoked }) == true else {
@@ -1160,11 +1160,11 @@ final class FleetService: @unchecked Sendable {
     /// Enters `code` on the Mac at `host`:`port`, which shows it, and joins its fleet: pairs with
     /// it, then introduces it to every Mac this one is paired with.
     private func pair(host: String, port: UInt16, code: String, expecting: UUID? = nil, connectTimeout: TimeInterval = 10) async throws -> FleetPeerStatus {
-        await sync { self.pairingsInFlight += 1; self.changed() }
-        defer { Task { await self.sync { self.pairingsInFlight -= 1; self.changed() } } }
+        await queue.run { self.pairingsInFlight += 1; self.changed() }
+        defer { Task { await self.queue.run { self.pairingsInFlight -= 1; self.changed() } } }
         // The Mac at the other end is told where to reach this one, so the listener opens first.
         await withCheckedContinuation { (opened: CheckedContinuation<Void, Never>) in queue.async { self.whenListening { opened.resume() } } }
-        let setup = await sync { () -> (token: String, port: UInt16, members: [UUID])? in
+        let setup = await queue.run { () -> (token: String, port: UInt16, members: [UUID])? in
             guard let listenerPort = self.listenerPort else { return nil }
             return (FleetProtocol.makeToken(), listenerPort, self.peers.members.map(\.hostID))
         }
@@ -1177,7 +1177,7 @@ final class FleetService: @unchecked Sendable {
         guard pairing.hostID != identity.hostID else {
             throw RemoteHostClientError.rejected(code: FleetProtocol.Code.invalid, message: "That is this Mac.")
         }
-        let status: FleetPeerStatus = try await syncThrowing {
+        let status: FleetPeerStatus = try await queue.runThrowing {
             let others = setup.members.filter { $0 != pairing.hostID }
             let record = FleetPeerRecord(hostID: pairing.hostID, name: Self.cleaned(pairing.name), addresses: [FleetAddress(host: host, port: port)],
                                          myToken: setup.token, peerTokenHash: pairing.myTokenHash, pairedAt: self.nowMilliseconds, introduce: others)
@@ -1188,7 +1188,7 @@ final class FleetService: @unchecked Sendable {
         }
         // The Mac joined; its introductions go over the links, which come up in a moment.
         await waitForLink(pairing.hostID)
-        await sync { self.brokerPending() }
+        await queue.run { self.brokerPending() }
         return status
     }
 
@@ -1438,7 +1438,7 @@ final class FleetService: @unchecked Sendable {
     private func run(_ link: Link) async {
         var backoff = RemoteReconnectBackoff()
         while !Task.isCancelled {
-            switch await sync({ self.plan(for: link) }) {
+            switch await queue.run({ self.plan(for: link) }) {
             case .stop: return
             case .wait:
                 await link.wake.wait()
@@ -1448,7 +1448,7 @@ final class FleetService: @unchecked Sendable {
                 for route in routes {
                     if Task.isCancelled { return }
                     guard let dialed = await dial(route, token: token, peer: link.hostID) else { continue }
-                    guard await sync({ self.established(link, dialed) }) else { dialed.client.disconnect(); return }
+                    guard await queue.run({ self.established(link, dialed) }) else { dialed.client.disconnect(); return }
                     held = true
                     backoff.reset()
                     await hold(link, dialed, token: token)
@@ -1456,7 +1456,7 @@ final class FleetService: @unchecked Sendable {
                 }
                 if Task.isCancelled { return }
                 if !held {
-                    await sync { self.setDialing(.offline, of: link) }
+                    await queue.run { self.setDialing(.offline, of: link) }
                     // Every route it knows failed: where the peer says it is now, if it said, is tried at once.
                     if await lookUp(link) { continue }
                 }
@@ -1492,7 +1492,7 @@ final class FleetService: @unchecked Sendable {
         client.onDisconnected = { _ in signal.yield(); signal.finish() }
         // What the peer sends back over this connection (a peer that can't dial this host).
         client.onPeerCall = { [weak self] request, reply in self?.serveCall(request, from: peer, reply: reply) }
-        let name = await sync { self.name }
+        let name = await queue.run { self.name }
         do {
             try await dialer(client, route, token, peer, name)
         } catch {
@@ -1508,7 +1508,7 @@ final class FleetService: @unchecked Sendable {
         var current = first
         while true {
             let held = current
-            let recheck = await sync { self.record(for: link)?.routes.first != held.route }
+            let recheck = await queue.run { self.record(for: link)?.routes.first != held.route }
             let moved: Dialed? = await withTaskGroup(of: Dialed?.self) { group in
                 group.addTask { for await _ in held.dropped { break }; return nil }
                 group.addTask { await Self.keepAlive(held.client); return nil }
@@ -1527,7 +1527,7 @@ final class FleetService: @unchecked Sendable {
         }
         let ended = current.client
         ended.disconnect()
-        await sync { self.lost(link, ended) }
+        await queue.run { self.lost(link, ended) }
     }
 
     /// The first route before `current` that answers, linked; nil once the link is stopped. Waits `recheckInterval` or a network change
@@ -1540,11 +1540,11 @@ final class FleetService: @unchecked Sendable {
                 await group.next()
                 group.cancelAll()
             }
-            guard !Task.isCancelled, let record = await sync({ self.record(for: link) }) else { return nil }
+            guard !Task.isCancelled, let record = await queue.run({ self.record(for: link) }) else { return nil }
             for route in record.routes.prefix(while: { $0 != current }) {
                 if Task.isCancelled { return nil }
                 guard let dialed = await dial(route, token: token, peer: link.hostID) else { continue }
-                guard await sync({ self.established(link, dialed) }) else { dialed.client.disconnect(); return nil }
+                guard await queue.run({ self.established(link, dialed) }) else { dialed.client.disconnect(); return nil }
                 return dialed
             }
         }
@@ -1556,7 +1556,7 @@ final class FleetService: @unchecked Sendable {
     /// says where: the link still asks who answers before it sends a token (`expectingHostID`).
     private func lookUp(_ link: Link) async -> Bool {
         guard let rendezvous else { return false }
-        let due = await sync { () -> Bool in
+        let due = await queue.run { () -> Bool in
             guard self.links[link.hostID] === link, !self.stopped else { return false }
             let now = self.clock()
             if let last = link.lastLookup, now.timeIntervalSince(last) < self.presenceLookupInterval { return false }
@@ -1564,7 +1564,7 @@ final class FleetService: @unchecked Sendable {
             return true
         }
         guard due, let presence = await rendezvous.lookupPresence(of: link.hostID), presence.hostID == link.hostID else { return false }
-        return await sync { self.adopt(presence.routes, for: link) }
+        return await queue.run { self.adopt(presence.routes, for: link) }
     }
 
     private func adopt(_ routes: [FleetRoute], for link: Link) -> Bool {
@@ -1771,7 +1771,7 @@ final class FleetService: @unchecked Sendable {
     private func waitForLink(_ hostID: UUID) async {
         let deadline = ContinuousClock.now + Self.introductionPatience
         while ContinuousClock.now < deadline {
-            if await sync({ self.links[hostID]?.phase == .connected }) { return }
+            if await queue.run({ self.links[hostID]?.phase == .connected }) { return }
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -1780,7 +1780,7 @@ final class FleetService: @unchecked Sendable {
 
     /// This Mac and every Mac of the fleet that takes Check look at themselves, at once, read only; each answer is kept as it comes. Each is bounded.
     private func checkEveryMac() async {
-        let others = await sync { self.links.compactMap { id, link -> (UUID, RemoteHostClient)? in
+        let others = await queue.run { self.links.compactMap { id, link -> (UUID, RemoteHostClient)? in
             guard link.phase == .connected, let client = link.active, client.capabilities.contains(RemoteProtocol.fleetCheckCapability) else { return nil }
             return (id, client)
         } }
@@ -1793,7 +1793,7 @@ final class FleetService: @unchecked Sendable {
     /// The Mac `hostID` (this one included) looks at itself again, and what it found is kept.
     private func check(_ hostID: UUID) async {
         if hostID == identity.hostID { _ = await pressure.checkNow(); return }
-        let client = await sync { () -> RemoteHostClient? in
+        let client = await queue.run { () -> RemoteHostClient? in
             guard let link = self.links[hostID], link.phase == .connected, let client = link.active,
                   client.capabilities.contains(RemoteProtocol.fleetCheckCapability) else { return nil }
             return client
@@ -1806,18 +1806,6 @@ final class FleetService: @unchecked Sendable {
         queue.async { [weak self] in
             self?.pressure.receivedCheck(report, from: hostID)
             self?.changed()
-        }
-    }
-
-    // MARK: - Queue hop
-
-    private func sync<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: body()) } }
-    }
-
-    private func syncThrowing<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try body() }) }
         }
     }
 

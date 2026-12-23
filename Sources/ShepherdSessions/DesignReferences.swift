@@ -127,7 +127,7 @@ struct DesignReferenceService: Sendable {
                     let order = DesignReferenceReading.canvasOrder(render.files.index).filter { render.files.index.page(of: $0) == page }
                     for path in order {
                         guard let source = render.files.sources[path] else { throw DesignStoreError.noSuchBoard(path) }
-                        let sha = DesignStore.sha256(Data(source.utf8))
+                        let sha = FleetSyncProtocol.hash(Data(source.utf8))
                         boards.append((DesignBoardSource(path: path, source: source, sha256: sha, revision: wanted), sha == snapshot.boards[path]))
                     }
                     revision = wanted
@@ -214,7 +214,7 @@ struct DesignReferenceService: Sendable {
         let board = reference.board.flatMap { resolved.snapshot.index.boards[$0] }
         let title = board?.title.flatMap(DesignViewRecord.label)
         let pageTitle = reference.page.map { id in
-            resolved.snapshot.index.pages?.first { $0.id == id }?.name.flatMap(DesignViewRecord.label) ?? id
+            resolved.snapshot.index.pageName(id) ?? id
         }
         let read = Self.reading(reference, sources: resolved.boards.map(\.source.source), systems: resolved.systems)
         let outline = DesignReferenceOutline(kind: reference.kind, styles: read.styles.count, tokens: read.tokens.count, system: read.system,
@@ -247,7 +247,7 @@ struct DesignReferenceService: Sendable {
                 elementLabel: resolved.elementLabel, elementName: resolved.elementName, revision: resolved.revision, capturedAt: now,
                 styles: read.styles, tokens: read.tokens, components: read.components, system: read.system,
                 pageTitle: pinned.page.map { id in
-                    resolved.snapshot.index.pages?.first { $0.id == id }?.name.flatMap(DesignViewRecord.label) ?? id
+                    resolved.snapshot.index.pageName(id) ?? id
                 })
             payload.renderSHA = pinned.page != nil
                 ? try await server.designs.pinnedRenderSHA(pinned.designID, revision: resolved.revision, page: pinned.page)
@@ -255,9 +255,7 @@ struct DesignReferenceService: Sendable {
             if let board = pinned.board, let first = resolved.boards.first {
                 let entry = resolved.snapshot.index.boards[board]
                 payload.boardTitle = entry?.title.flatMap(DesignViewRecord.label)
-                payload.boardPageTitle = entry?.page.flatMap { id in
-                    resolved.snapshot.index.pages?.first { $0.id == id }?.name.flatMap(DesignViewRecord.label)
-                }
+                payload.boardPageTitle = entry?.page.flatMap { resolved.snapshot.index.pageName($0) }
                 payload.width = entry?.w
                 payload.height = entry?.h
                 payload.boardSHA = first.source.sha256

@@ -756,6 +756,24 @@ public struct LoopSpecForm: Equatable, Sendable {
         if signals.indices.contains(index) { signals.remove(at: index) }
     }
 
+    /// The loop's GitHub signal, the first when it has more than one.
+    public var githubSignals: LoopGitHubSignals? {
+        for signal in signals { if case .github(let github) = signal { return github } }
+        return nil
+    }
+
+    /// Changes the GitHub signal, adding one with every kind off when there is none.
+    public mutating func updateGitHub(_ change: (inout LoopGitHubSignals) -> Void) {
+        if let index = signals.firstIndex(where: { if case .github = $0 { true } else { false } }), case .github(var github) = signals[index] {
+            change(&github)
+            signals[index] = .github(github)
+        } else {
+            var github = LoopGitHubSignals(issues: false, pullRequests: false, ciFailures: false, alerts: false)
+            change(&github)
+            signals.append(.github(github))
+        }
+    }
+
     // MARK: Steps
 
     public func stepModel(_ step: LoopStep) -> LoopStepModel? { stepModels[step] }

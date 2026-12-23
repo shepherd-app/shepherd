@@ -128,9 +128,7 @@ struct YourPiFilesTests {
 
     // MARK: Extensions
 
-    @Test func environmentKeysNameTheirProvidersByNameOnly() {
-        #expect(PiProviders.providers(withKeys: ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "UNRELATED"])
-            == ["openai": ["OPENAI_API_KEY"], "anthropic": ["ANTHROPIC_API_KEY"]])
+    @Test func aProviderIsNamedAsPeopleKnowItElseByItsID() {
         #expect(PiProviders.name("openai-codex") == "OpenAI Codex")
         #expect(PiProviders.name("my-proxy") == "my-proxy")
     }

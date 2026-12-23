@@ -15,9 +15,7 @@ extension SettingsPreviewTests {
         case settingsPiSlashCommandsEmpty
         case extensionSupportAndProviderSources
         case damagedPiImportHistory
-        case signInUsage
         case providerSignIn
-        case settingsExtensionsWithoutAgentPermissions
         case settingsAppearanceProjects
         case settingsSkillsInstalled
         case settingsSkillDetail
@@ -76,10 +74,8 @@ extension SettingsPreviewTests {
         case .settingsPiSlashCommandsEmpty: try await settingsPiSlashCommandsEmpty()
         case .extensionSupportAndProviderSources: try await extensionSupportAndProviderSources()
         case .damagedPiImportHistory: try await damagedPiImportHistory()
-        case .signInUsage: try await signInUsage()
         // Drives the real sign-in bridge, which needs node; without it (the CI runner has none) there is nothing to render.
         case .providerSignIn: if TestNode.url != nil { try await providerSignIn() }
-        case .settingsExtensionsWithoutAgentPermissions: try await settingsExtensionsWithoutAgentPermissions()
         case .settingsAppearanceProjects: try await settingsAppearanceProjects()
         case .settingsSkillsInstalled: try await settingsSkillsInstalled()
         case .settingsSkillDetail: try await settingsSkillDetail()

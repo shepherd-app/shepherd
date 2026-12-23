@@ -31,12 +31,61 @@ struct ForgeSheet: Identifiable, Equatable {
     var id: String { "\(key.ref.id)|\(kind)" }
 }
 
+/// What one window's Issues & PRs is looking at (`MobileNavigator.forgeWindow`). The lists, pages and written drafts are
+/// `ForgeStore`'s, shared by every window, and so are the kind, repository and filter: each window filtering on its own would need its own results.
+@MainActor
+@Observable
+final class ForgeWindow {
+    /// The item the iPad shows beside the list.
+    private(set) var chosen: ForgeItemKey?
+    var sheet: ForgeSheet? {
+        didSet { if sheet != oldValue { mergeDraft = ForgeMergeDraft() } }
+    }
+    /// What is chosen in the open Merge sheet. It outlives a sheet built again (the Duo, a resized window), where `sheet`
+    /// stays, and goes with `sheet` however the person closes it, so a merge never starts from choices made before.
+    var mergeDraft = ForgeMergeDraft()
+    /// New issue is open: the list's bar (or, on iPad, its head) sets it, the list presents it.
+    var composingIssue = false
+    var padFile: String?
+    /// An item opened from elsewhere (a pin, a link) on iPad: a list too narrow for its detail
+    /// pushes it (`ForgeSplit`), a wide one shows it beside the list.
+    var reveal: ForgeItemKey?
+
+    func choose(_ key: ForgeItemKey, in store: ForgeStore) {
+        if chosen != key { padFile = nil }
+        chosen = key
+        store.follow(key)
+    }
+
+    func composeIssue(in store: ForgeStore) {
+        if !composingIssue { store.prepareIssue() }
+        composingIssue = true
+    }
+
+    func forget(host: UUID) {
+        if chosen?.host == host {
+            chosen = nil
+            padFile = nil
+        }
+        if sheet?.key.host == host { sheet = nil }
+        if reveal?.host == host { reveal = nil }
+    }
+}
+
 /// A review being written.
 struct ForgeReviewDraft: Equatable {
     var text = ""
     var verdict: ForgeReviewVerdict = .comment
     /// Nil until the person flips Also send to the agent.
     var sendToAgent: Bool?
+}
+
+/// A merge being chosen. Nil until the person touches that choice, so an untouched one follows the pull request.
+struct ForgeMergeDraft: Equatable {
+    var method: ForgeMergeMethod?
+    var whenReady: Bool?
+    var deleteBranch: Bool?
+    var removesWorktree: Bool?
 }
 
 /// A new issue being written.
@@ -114,31 +163,18 @@ final class ForgeStore {
     private(set) var sidebars: [UUID: ForgeSidebar] = [:]
     /// Each host's signed-in gh user, as its last list or page said (a pin's "review").
     private(set) var viewers: [UUID: String] = [:]
-    /// The item the iPad shows beside the list.
-    private(set) var chosen: ForgeItemKey?
     /// Items with a change on its way: their actions wait.
     private(set) var busy: Set<ForgeItemKey> = []
     /// The last change a host refused, in its words.
     var failure: String?
-    /// Each pull request page's tab, the sheet over an item, and the file the iPad shows beside a
-    /// pull request (iPadPRChanges): kept here so every way in (a pin, a link, a fixture) lands on
-    /// the same place.
+    /// Each pull request page's tab: kept here so every way in (a pin, a link, a fixture) lands on
+    /// the same one.
     var tabs: [ForgeItemKey: ForgeTab] = [:]
-    var sheet: ForgeSheet?
-    /// New issue is open: the list's bar (or, on iPad, its head) sets it, the list presents it.
-    var composingIssue = false {
-        // Nothing written, nothing to keep: the next issue takes the list's repository.
-        didSet { if composingIssue, !oldValue, issueDraft.isBlank { issueDraft = ForgeIssueDraft() } }
-    }
-    var padFile: String?
-    /// An item opened from elsewhere (a pin, a link) on iPad: a list too narrow for its detail
-    /// pushes it (`ForgeSplit`), a wide one shows it beside the list.
-    var reveal: ForgeItemKey?
     /// Line comments not yet posted, per pull request, and the line being written on.
     private(set) var drafts: [ForgeItemKey: [ForgeLineDraft]] = [:]
     private(set) var lineSelection: ForgeLineSelection?
     var lineDraft = ""
-    /// What is half typed in a sheet, which is built again as the Duo opens or shuts. Sending or Cancel clears it; not saved to disk.
+    /// What is half typed in a sheet, or chosen for a review, which is built again as the Duo opens or shuts. Sending or Cancel clears it; not saved to disk.
     var reviewDrafts: [ForgeItemKey: ForgeReviewDraft] = [:]
     var commentDrafts: [ForgeItemKey: String] = [:]
     var issueDraft = ForgeIssueDraft()
@@ -343,13 +379,7 @@ final class ForgeStore {
         switch answer {
         case .success(.list(var list)):
             if let viewer = list.viewer, viewers[id.key.host] != viewer { viewers[id.key.host] = viewer }
-            if after != nil, let previous = browsed?.section(.results) {
-                let found = list.section(.results) ?? ForgeSection(id: .results)
-                // An item updated between pages comes again on the next one: keep its first place.
-                let pulls = Set(previous.pullRequests.map(\.id)), issues = Set(previous.issues.map(\.id))
-                list.sections = [ForgeSection(id: .results, pullRequests: previous.pullRequests + found.pullRequests.filter { !pulls.contains($0.id) },
-                                              issues: previous.issues + found.issues.filter { !issues.contains($0.id) })]
-            }
+            if after != nil, let previous = browsed?.section(.results) { list = list.appendingResults(after: previous) }
             browsed = list
             resultsNext = list.next
             results = ForgeLoad(value: ForgeRows.list(list, host: id.key.host, hostName: hostName(id.key.host),
@@ -398,6 +428,11 @@ final class ForgeStore {
         return (browsed?.sections ?? []).flatMap { $0.issues.flatMap(\.labels) }.map(\.name).filter { seen.insert($0.lowercased()).inserted }.sorted()
     }
 
+    /// New issue is opening. Nothing written, nothing to keep: the next issue takes the list's repository.
+    func prepareIssue() {
+        if issueDraft.isBlank { issueDraft = ForgeIssueDraft() }
+    }
+
     /// Opens an issue on `repo` through `host`; the new issue's key, or nil (`failure` says why).
     func createIssue(host: UUID, repo: String, title: String, body: String) async -> ForgeItemKey? {
         guard !openingIssue else { return nil }
@@ -421,9 +456,8 @@ final class ForgeStore {
         await change(.edit(ref: key.ref, field: field, add: on ? [value] : [], remove: on ? [] : [value]), for: key)
     }
 
-    func choose(_ key: ForgeItemKey) {
-        if chosen != key { padFile = nil }
-        chosen = key
+    /// The list moves to a chosen item's kind and repository.
+    func follow(_ key: ForgeItemKey) {
         kind = key.ref.kind
         // Across every repository the list stays as it is; a picked one follows the item.
         if !allRepos, let repo = repos.first(where: { $0.host == key.host && $0.repo.nameWithOwner == key.ref.repo }) { repoID = repo.id }

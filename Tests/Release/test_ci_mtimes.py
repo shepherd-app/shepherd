@@ -1,19 +1,18 @@
 """A restored cache may reuse timestamps, never stale source or outside files."""
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
 import contextlib
-import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("ci_mtimes", ROOT / "scripts/ci_mtimes.py")
-mtimes = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mtimes)
+sys.path.insert(0, str(ROOT / "scripts"))
+import ci_mtimes as mtimes
 OLD = 1_600_000_000_000_000_000
 FRESH = OLD + 10_000_000_000
 

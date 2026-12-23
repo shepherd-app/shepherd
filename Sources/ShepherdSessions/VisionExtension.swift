@@ -10,13 +10,7 @@ import ShepherdProtocol
 public enum VisionExtension {
     public static func installedPath() throws -> String {
         let directory = ShepherdPaths.supportDirectory()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent("shepherd-vision.ts")
-        let source = Data(extensionSource.utf8)
-        if (try? Data(contentsOf: url)) != source {
-            try source.write(to: url, options: .atomic)
-        }
-        return url.path
+        return try EmbeddedExtensions.install("shepherd-vision.ts", at: directory.appendingPathComponent("shepherd-vision.ts")).path
     }
     public static var extensionSource: String { EmbeddedExtensions.source("shepherd-vision.ts") }
 }

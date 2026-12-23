@@ -239,21 +239,9 @@ final class ActionHost: @unchecked Sendable {
         current = state
         self.terminalActivity = terminalActivity
         self.completionSeen = completionSeen
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = in_addr_t(INADDR_LOOPBACK).bigEndian
-        let bound = withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        precondition(fd >= 0 && bound == 0 && listen(fd, 4) == 0)
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        _ = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
-        }
+        let (fd, port) = loopbackListen(backlog: 4)
         self.fd = fd
-        port = UInt16(bigEndian: address.sin_port)
+        self.port = port
         Thread.detachNewThread { [self] in acceptLoop() }
     }
 
@@ -279,14 +267,14 @@ final class ActionHost: @unchecked Sendable {
             close(client)
         }
         do {
-            guard case .hello(let id, let token, _, _, _) = try NDJSON.decode(RemoteRequest.self, from: readLine(client)),
+            guard case .hello(let id, let token, _, _, _) = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client)),
                   token == Self.token else { return }
             try write(client, .helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: [
                 RemoteProtocol.agentActionsCapability, RemoteProtocol.moveThreadCapability, RemoteProtocol.worktreeActionsCapability,
             ] + (terminalActivity ? [RemoteProtocol.terminalActivityCapability] : [])
               + (completionSeen ? [RemoteProtocol.completionSeenCapability] : [])))
             while true {
-                let request = try NDJSON.decode(RemoteRequest.self, from: readLine(client))
+                let request = try NDJSON.decode(RemoteRequest.self, from: loopbackReadLine(client))
                 switch request {
                 case .stateFetch(let id):
                     let state = lock.withLock {
@@ -341,20 +329,8 @@ final class ActionHost: @unchecked Sendable {
         }
     }
 
-    private func readLine(_ fd: Int32) throws -> Data {
-        var line = Data()
-        var byte: UInt8 = 0
-        while Darwin.read(fd, &byte, 1) == 1 {
-            if byte == 10 { return line }
-            line.append(byte)
-        }
-        throw CocoaError(.fileReadUnknown)
-    }
-
     private func write(_ fd: Int32, _ reply: RemoteReply) throws {
-        let data = try NDJSON.encode(reply)
-        let written = writing.withLock { data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, data.count) } }
-        guard written == data.count else { throw CocoaError(.fileWriteUnknown) }
+        try loopbackWrite(fd, reply, lock: writing)
     }
 }
 

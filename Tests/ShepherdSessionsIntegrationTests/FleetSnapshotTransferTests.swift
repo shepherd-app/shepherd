@@ -499,6 +499,385 @@ struct FleetSnapshotTransferTests {
         #expect(a.sent().first?.failure == nil)
     }
 
+    /// A full Mac keeps nothing of what it answers, and Auto chooses again: the snapshot made for it leaves out the folder it holds,
+    /// which the next Mac has not.
+    @Test func workThatWaitsForRoomGoesToAnotherMacWithASnapshotMadeForIt() async throws {
+        let (a, b, origin) = try await FleetDispatchTests.pair(busyA: 90, busyB: 10, originExtra: [".gitignore": Self.ignores])
+        defer { a.stop(); b.stop() }
+        let c = try await Mac("Studio Mac", origin: origin, busy: 40)
+        defer { c.stop() }
+        try await a.pair(with: c)
+        try await FleetDispatchTests.waitForReports(a, c)
+        for folder in [a.folder, b.folder] { try Self.nodeModules(in: folder) }
+        try await Self.waitForNodeModules(of: b, heldBy: a)
+        let aID = try await a.hostID(), bID = try await b.hostID()
+        try Self.write("take notes\n", to: "NOTES.md", in: a.folder)
+        Self.fill(b, from: aID)
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "room")
+        let waiting = try await Self.waitForRoom(a)
+
+        a.settings.withValue { $0.apply(.fleetWeight(hostID: bID, weight: .manualOnly)) }
+        a.server.fleetHostSettingsChanged(a.settings.current)
+        a.server.queue.sync { a.server.fleet?.dispatch.evaluate() }
+        try await FleetDispatchTests.wait("the dispatch to go to C") { c.dispatched.count == 1 || a.sent().first?.state == .failed }
+        #expect(a.sent().first?.failure == nil, "\(a.sent().first?.failureDetail ?? "")")
+        let thread = try await c.runningThread(dispatch: waiting.id)
+        let built = try Self.tree(of: URL(fileURLWithPath: try #require(thread.worktreePath)))
+        let expected = try Self.tree(of: a.folder)
+        #expect(built == expected, "differs at \(Self.difference(built, expected))")
+    }
+
+    /// Server queue: `mac` runs as many threads from the Mac `sender` as it admits.
+    private static func fill(_ mac: Mac, from sender: UUID) {
+        mac.server.queue.sync {
+            for number in 0..<FleetDispatchProtocol.admissionLimit {
+                var record = FleetDispatchRecord(parentHostID: sender, parentHostName: "MacBook Pro", state: .running, title: "Held \(number)", task: "",
+                                                 repoKey: FleetDispatchTests.repoKey, createdAt: 1)
+                record.remoteAgentID = AgentID()
+                mac.server.fleet?.dispatch.inbound[record.id] = FleetDispatch.Inbound(record: record)
+            }
+        }
+    }
+
+    /// The one dispatch of `mac`, once a full Mac has turned it away and no try is under way.
+    private static func waitForRoom(_ mac: Mac) async throws -> FleetDispatchRecord {
+        var waiting: FleetDispatchRecord?
+        try await FleetDispatchTests.wait("the dispatch to wait for room") {
+            waiting = engine(mac) { engine -> FleetDispatchRecord? in
+                guard let record = engine.outbound.values.first, record.state == .waitingRoom, engine.sending.isEmpty, engine.placing.isEmpty else { return nil }
+                return record
+            } ?? nil
+            return waiting != nil
+        }
+        return try #require(waiting)
+    }
+
+    /// A full Mac is tried again every few seconds. The card doesn't show each try, and the copy goes again unless the checkout changed.
+    @Test func workForAFullMacKeepsWaitingForRoomAndKeepsItsCopyUntilTheCheckoutChanges() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        try Self.write("take notes\n", to: "NOTES.md", in: a.folder)
+        let aID = try await a.hostID()
+        Self.fill(b, from: aID)
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "full", host: b.name)
+        let id = try await Self.waitForRoom(a).id
+
+        let states = Locked<(real: Set<FleetDispatchState>, shown: Set<FleetDispatchState>)>((real: [], shown: []))
+        _ = Self.engine(a) { engine in
+            engine.timings[id] = nil
+            let onChange = Unchecked(value: engine.onChange)
+            engine.onChange = { @Sendable [weak engine] in
+                if let engine, let real = engine.outbound[id]?.state, let shown = engine.log().first?.state {
+                    states.withValue { $0.real.insert(real); $0.shown.insert(shown) }
+                }
+                onChange.value?()
+            }
+            engine.evaluate()
+        }
+        try await FleetDispatchTests.wait("another try to be turned away") { states.current.real == [.preparing, .waitingRoom] }
+        _ = try await Self.waitForRoom(a)
+        #expect(states.current.shown == [.waitingRoom])
+        #expect(Self.engine(a) { $0.timings[id] == nil && $0.snapshots[id] != nil } == true, "the copy was not made again")
+
+        try Self.write("take more notes\n", to: "NOTES.md", in: a.folder)
+        try await FleetDispatchTests.wait("the copy to be made again") { Self.engine(a) { $0.timings[id] != nil } == true }
+        b.server.queue.sync {
+            if let held = b.server.fleet?.dispatch.inbound.keys.first { b.server.fleet?.dispatch.inbound[held]?.record.state = .done }
+        }
+        let thread = try await b.runningThread(dispatch: id)
+        let built = try Self.tree(of: URL(fileURLWithPath: try #require(thread.worktreePath)))
+        let expected = try Self.tree(of: a.folder)
+        #expect(built == expected, "differs at \(Self.difference(built, expected))")
+    }
+
+    @Test func workWaitingForRoomLeavesItsEditsBehindOnceTheSettingSaysSo() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        try Self.write("take notes\n", to: "NOTES.md", in: a.folder)
+        let aID = try await a.hostID()
+        Self.fill(b, from: aID)
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "leave", host: b.name)
+        let id = try await Self.waitForRoom(a).id
+        #expect(Self.engine(a) { $0.snapshots[id] != nil } == true, "the copy with the edits is kept")
+
+        a.settings.withValue { $0.apply(.fleetUncommitted(.leaveBehind)) }
+        a.server.fleetHostSettingsChanged(a.settings.current)
+        // A try already on its way was made under the old setting: it is turned away before a place is free.
+        _ = try await Self.waitForRoom(a)
+        b.server.queue.sync {
+            if let held = b.server.fleet?.dispatch.inbound.keys.first { b.server.fleet?.dispatch.inbound[held]?.record.state = .done }
+        }
+        let thread = try await b.runningThread(dispatch: id)
+        let worktree = URL(fileURLWithPath: try #require(thread.worktreePath))
+        #expect(!FileManager.default.fileExists(atPath: worktree.appendingPathComponent("NOTES.md").path))
+        #expect(try Self.head(worktree) == Self.head(a.folder))
+        #expect(a.sent().first?.snapshotBytes == nil)
+    }
+
+    /// Run here now, pressed during a try: while the Macs are asked for their room, or while the copy is checked.
+    @Test(arguments: [true, false])
+    func runHereNowPressedDuringATryIsDoneOnceItIsOver(asking: Bool) async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let aID = try await a.hostID()
+        Self.fill(b, from: aID)
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "here", host: b.name)
+        let id = try await Self.waitForRoom(a).id
+
+        let answer = Locked<Result<FleetDispatchRecord, FleetDispatchRefusal>?>(nil)
+        let pressed = Locked(false)
+        _ = Self.engine(a) { engine in
+            let queue = a.server.queue
+            let press: @Sendable () -> Void = { [weak engine] in
+                engine?.retry(id, host: aID) { @Sendable result in answer.withValue { $0 = result } }
+            }
+            if asking {
+                engine.place(id, completion: nil)
+                return press()
+            }
+            let onChange = Unchecked(value: engine.onChange)
+            engine.onChange = { @Sendable [weak engine] in
+                onChange.value?()
+                guard engine?.outbound[id]?.state == .preparing, !pressed.current else { return }
+                pressed.withValue { $0 = true }
+                queue.async(execute: press)
+            }
+        }
+        try await FleetDispatchTests.wait("the press to be answered") { answer.current != nil }
+        if case .failure(let refusal)? = answer.current { Issue.record("\(refusal.message)") }
+        _ = try await a.runningThread(dispatch: id)
+        #expect(a.sent().first?.targetHostID == aID)
+        #expect(b.dispatched.isEmpty)
+        #expect(Self.engine(a) { $0.roomPresses.isEmpty && $0.roomWaits.isEmpty } == true)
+    }
+
+    /// Three Macs that hold the checkout: Auto picks `b` first, then `c`, and leaves `a` for last.
+    private static func three() async throws -> (a: Mac, b: Mac, c: Mac) {
+        let (a, b, origin) = try await FleetDispatchTests.pair(busyA: 90, busyB: 10, originExtra: [".gitignore": ignores])
+        let c = try await Mac("Studio Mac", origin: origin, busy: 40)
+        try await a.pair(with: c)
+        try await FleetDispatchTests.waitForReports(a, c)
+        return (a, b, c)
+    }
+
+    /// In one step on the server queue: the record stands as it does after `state`'s cause, and is sent again to `target`.
+    private static func sendAgain(_ id: UUID, on mac: Mac, to target: UUID?, from state: FleetDispatchState) {
+        _ = engine(mac) { engine in
+            engine.outbound[id]?.state = state
+            engine.retry(id, host: target) { @Sendable _ in }
+        }
+    }
+
+    /// The first Mac stays up with part of the snapshot. Left alone it would hold that place until it restarted.
+    @Test func sendingToAnotherMacTellsTheFirstToDropItsPartOfTheWork() async throws {
+        let (a, b, c) = try await Self.three()
+        defer { a.stop(); b.stop(); c.stop() }
+        let cID = try await c.hostID()
+        try Self.write("take notes\n", to: "NOTES.md", in: a.folder)
+        _ = Self.engine(a) { engine in engine.wire = { _ in throw RemoteHostClientError.disconnected } }
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "part", host: "Mac mini")
+        try await FleetDispatchTests.wait("the dispatch to be sent on while it waits for the first Mac") {
+            Self.engine(a) { engine -> Bool in
+                guard let record = engine.outbound.values.first, record.state == .waitingWake, engine.transferring.isEmpty,
+                      engine.sending.isEmpty else { return false }
+                engine.wire = nil
+                engine.retry(record.id, host: cID) { @Sendable _ in }
+                return true
+            } == true
+        }
+        try await FleetDispatchTests.wait("the first Mac to drop it") {
+            b.taken().first?.state == .cancelled && Self.engine(a) { $0.owedCancels.isEmpty } == true
+        }
+        try Self.expectEdits(in: try await c.runningThread())
+        #expect(b.dispatched.isEmpty && Self.engine(b) { $0.snapshotsIn.isEmpty } == true)
+    }
+
+    /// The answer to the create was lost after all of it arrived, so the first Mac runs the thread. `named` is Send to another Mac;
+    /// otherwise it is Send on a card held after a restart, where Auto picks the Mac.
+    @Test(arguments: [true, false])
+    func aFirstMacThatAlreadyRunsTheThreadIsStoppedWhenTheWorkGoesElsewhere(named: Bool) async throws {
+        let (a, b, c) = try await Self.three()
+        defer { a.stop(); b.stop(); c.stop() }
+        let bID = try await b.hostID(), cID = try await c.hostID()
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "both")
+        _ = try await b.runningThread()
+        try await FleetDispatchTests.wait("A to follow it as running") { a.sent().first?.state == .running }
+        let id = try #require(a.sent().first?.id)
+        if !named {
+            a.settings.withValue { $0.apply(.fleetWeight(hostID: bID, weight: .manualOnly)) }
+            a.server.fleetHostSettingsChanged(a.settings.current)
+        }
+        Self.sendAgain(id, on: a, to: named ? cID : nil, from: named ? .waitingWake : .heldRestart)
+        _ = try await c.runningThread(dispatch: id)
+        try await FleetDispatchTests.wait("the first Mac to stop it") {
+            b.taken().first?.state == .cancelled && Self.engine(a) { $0.owedCancels.isEmpty && $0.leftBehind.isEmpty } == true
+        }
+        #expect(a.sent().first?.targetHostID == cID)
+    }
+
+    @Test func workSentBackToAMacThatDroppedItStartsThereAgain() async throws {
+        let (a, b, c) = try await Self.three()
+        defer { a.stop(); b.stop(); c.stop() }
+        let bID = try await b.hostID(), cID = try await c.hostID()
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "back", host: "Mac mini")
+        _ = try await b.runningThread()
+        try await FleetDispatchTests.wait("A to follow it as running") { a.sent().first?.state == .running }
+        let id = try #require(a.sent().first?.id)
+        Self.sendAgain(id, on: a, to: cID, from: .waitingWake)
+        _ = try await c.runningThread(dispatch: id)
+        try await FleetDispatchTests.wait("the first Mac to stop it") { b.taken().first?.state == .cancelled }
+
+        Self.sendAgain(id, on: a, to: bID, from: .waitingWake)
+        try await FleetDispatchTests.wait("the first Mac to run it anew") { b.taken().first?.state == .running && b.dispatched.count == 2 }
+        try await FleetDispatchTests.wait("the second to stop") { c.taken().first?.state == .cancelled }
+        try await FleetDispatchTests.wait("A to follow it as running again") { a.sent().first?.state == .running }
+    }
+
+    /// Each try leaves its branch on the Mac it ran on.
+    @Test func everyNewTryOnTheSameMacGetsABranchOfItsOwn() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let bID = try await b.hostID()
+        let id = try await Self.running(from: a, on: b)
+        let first = try #require(a.sent().first?.branch)
+        var names = [first]
+        for number in 2...3 {
+            _ = Self.engine(a) { $0.owe(id, to: bID) }
+            Self.sendAgain(id, on: a, to: bID, from: .waitingWake)
+            try await FleetDispatchTests.wait("try \(number) to run there") {
+                let record = a.sent().first
+                #expect(record?.state != .failed, "\(record?.failureDetail ?? "")")
+                return b.dispatched.count == number && record?.state == .running && record?.branch != nil
+            }
+            try names.append(#require(a.sent().first?.branch))
+        }
+        let own = "\(first)-\(id.uuidString.lowercased().prefix(6))"
+        #expect(names == [first, own, "\(own)-2"])
+    }
+
+    @Test func aBranchNameIsKeptWhenFreeAndNumberedWhenTheDispatchsOwnIsTakenToo() throws {
+        let repo = try makeScratchRepo()
+        let id = UUID()
+        let own = "fleet/fix-it-\(id.uuidString.lowercased().prefix(6))"
+        func name(_ requested: String? = nil) -> String {
+            FleetDispatchGit.branchName(title: "Fix it", requested: requested, dispatchID: id, repo: repo.path, exact: requested != nil)
+        }
+        for expected in ["fleet/fix-it", own, "\(own)-2", "\(own)-3"] {
+            #expect(name() == expected)
+            try git(["branch", expected], in: repo)
+        }
+        #expect(name("payments/retry") == "payments/retry")
+    }
+
+    /// Until the Mac has dropped the first try, what it says is about that one: taken for the new one, it would stop it from being sent.
+    @Test func reportsFromAMacStillToBeToldToDropTheFirstTryAreIgnored() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let bID = try await b.hostID()
+        let id = try await Self.running(from: a, on: b)
+        let ignored = Self.engine(a) { engine -> Bool in
+            guard let old = engine.outbound[id] else { return false }
+            engine.owe(id, to: bID)
+            Self.create(id, engine)
+            let heard = engine.changed(old, from: bID) || engine.result(id, text: "The first try's result.", facts: nil, from: bID)
+            return !heard && engine.outbound[id]?.state == .preparing && engine.outbound[id]?.resultText == nil
+        }
+        #expect(ignored == true)
+        try await FleetDispatchTests.wait("the new try to run there") { b.dispatched.count == 2 && a.sent().first?.state == .running }
+        #expect(Self.engine(a) { engine in engine.outbound[id].map { engine.changed($0, from: bID) } ?? false } == true, "the new try is heard")
+    }
+
+    /// Stopped while the Mac it goes back to is still being told to drop the first try: nothing may start there after that.
+    @Test func workStoppedWhileItsOldMacIsToldToDropItDoesNotStartThereAgain() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let bID = try await b.hostID()
+        let id = try await Self.running(from: a, on: b)
+        _ = Self.engine(a) { engine in
+            engine.owe(id, to: bID)
+            Self.create(id, engine)
+            engine.cancel(id)
+        }
+        // The create, had it gone, would have been answered by now.
+        try await FleetDispatchTests.wait("the send to end") { Self.engine(a) { $0.sending.isEmpty && $0.owedCancels.isEmpty } == true }
+        #expect(b.taken().map(\.state) == [.cancelled])
+        #expect(b.dispatched.count == 1)
+        #expect(a.sent().map(\.state) == [.cancelled])
+    }
+
+    /// A cancel that reached the other Mac before the create would be answered, and the create would start the thread after it.
+    @Test func aStopWaitsForTheAnswerToACreateThatIsOnItsWay() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let id = try await Self.running(from: a, on: b)
+        let held = Self.engine(a) { engine -> Bool in
+            Self.create(id, engine)
+            engine.cancel(id)
+            return engine.cancelling.isEmpty && engine.outbound[id]?.cancelPending == true
+        }
+        #expect(held == true)
+        try await FleetDispatchTests.wait("the other Mac to stop it") {
+            b.taken().first?.state == .cancelled && Self.engine(a) { $0.creating.isEmpty && $0.outbound[id]?.cancelPending == nil } == true
+        }
+        #expect(b.dispatched.count == 1)
+    }
+
+    /// The first try's snapshot is still being checked when the same dispatch comes again: what is found of it isn't about the new one.
+    @Test func aDroppedSnapshotDoesNotEndTheTryThatReplacedIt() async throws {
+        let (a, b, _) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        let aID = try await a.hostID()
+        let record = FleetDispatchRecord(parentHostID: aID, parentHostName: "MacBook Pro", state: .preparing, title: "Fix it", task: "",
+                                         repoKey: FleetDispatchTests.repoKey, createdAt: 1)
+        let id = record.id
+        // One file is promised and no part lists it, so the check fails.
+        let hash = FleetHash(a: 1, b: 2, c: 3, d: 4)
+        let header = FleetSnapshotHeader(commit: "", rootHash: hash, digest: hash, files: 1, directories: 0, deletions: 0, parts: 1, fileCount: 1, bytes: 0)
+        let answer = Locked<String?>(nil)
+        _ = Self.engine(b) { engine in
+            let dropped = FleetDispatch.SnapshotIn(header: header, space: nil, requestedBranch: nil)
+            engine.inbound[id] = FleetDispatch.Inbound(record: record)
+            engine.snapshotsIn[id] = FleetDispatch.SnapshotIn(header: header, space: nil, requestedBranch: nil)
+            engine.refreshNeeds(id, dropped) { @Sendable result in
+                if case .failure(let refusal) = result { answer.withValue { $0 = refusal.code } }
+            }
+        }
+        try await FleetDispatchTests.wait("the check to end") { answer.current != nil }
+        #expect(answer.current == FleetDispatchProtocol.Code.unknownDispatch)
+        #expect(Self.engine(b) { $0.snapshotsIn[id] != nil && $0.inbound[id]?.record.state == .preparing } == true)
+    }
+
+    /// A dispatch from `a` that runs on `b`.
+    private static func running(from a: Mac, on b: Mac) async throws -> UUID {
+        let parent = try await a.parent()
+        try parent.hello()
+        _ = try await parent.dispatch("Fix it.", key: "stop", host: b.name)
+        _ = try await b.runningThread()
+        try await FleetDispatchTests.wait("the sender to follow it as running") { a.sent().first?.state == .running }
+        return try #require(a.sent().first?.id)
+    }
+
+    /// Server queue: sends the create of `id` again to the Mac it is on, as `send` does.
+    private static func create(_ id: UUID, _ engine: FleetDispatch) {
+        engine.outbound[id]?.state = .preparing
+        engine.sending.insert(id)
+        engine.sendCreate(id, completion: nil)
+    }
+
     // MARK: What stays home
 
     @Test func pathBoundCachesAndASpacesExcludesStayHomeWhileIgnoredFilesTravel() async throws {

@@ -447,17 +447,7 @@ public enum FleetCheckPresentation {
         if asleep.count == 1, let one = asleep.first {
             return "\(base) \(one.name) is asleep, so its column is from \(one.since.map { "\($0)" } ?? "its last look")."
         }
-        return "\(base) \(list(asleep.map(\.name))) are asleep, so their columns are from their last look."
-    }
-
-    /// "web", "web and payments-api", "web, payments-api and orders-svc".
-    static func list(_ names: [String]) -> String {
-        switch names.count {
-        case 0: ""
-        case 1: names[0]
-        case 2: "\(names[0]) and \(names[1])"
-        default: names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "")
-        }
+        return "\(base) \(FleetDispatchPresentation.joined(asleep.map(\.name))) are asleep, so their columns are from their last look."
     }
 
     // MARK: The panel
@@ -498,7 +488,7 @@ public enum FleetCheckPresentation {
             else if item.atLeast { verb = (one ? "asks for " : "ask for ") + "\(row.name) or newer" }
             else { verb = (one ? "pins " : "pin ") + row.name }
             let files = merged.sources.isEmpty ? "" : " in \(merged.sources.joined(separator: ", "))"
-            detail.body = "\(merged.subjects.isEmpty ? "A repository here" : list(merged.subjects)) \(verb)\(files). "
+            detail.body = "\(merged.subjects.isEmpty ? "A repository here" : FleetDispatchPresentation.joined(merged.subjects)) \(verb)\(files). "
                 + (has.map { "\(name) has \(tool) \($0)." } ?? "\(name) doesn’t have \(tool).")
             if item.tool == FleetRepoNeed.Tool.xcode.rawValue, missing {
                 detail.effect = "Auto doesn’t send repos with an Xcode project to \(name) until Xcode is installed."
@@ -510,7 +500,7 @@ public enum FleetCheckPresentation {
             let tool = item.tool ?? item.name
             detail.pill = "Missing on \(name)"
             detail.title = "\(row.name) on \(name)"
-            detail.body = "The \(list(merged.subjects.isEmpty ? [item.name] : merged.subjects)) MCP server runs \(tool). \(name) doesn’t have it."
+            detail.body = "The \(FleetDispatchPresentation.joined(merged.subjects.isEmpty ? [item.name] : merged.subjects)) MCP server runs \(tool). \(name) doesn’t have it."
             detail.effect = "Threads on \(name) start without that server. Auto still sends work there."
         case .remote:
             detail.pill = "Fails on \(name)"
@@ -520,7 +510,7 @@ public enum FleetCheckPresentation {
         case .provider:
             detail.pill = "Fails on \(name)"
             detail.title = "\(item.value) on \(name)"
-            detail.body = "\(row.why). \(item.subjects.count == 1 ? "The one that doesn’t answer is" : "The ones that don’t answer are") \(list(item.subjects))."
+            detail.body = "\(row.why). \(item.subjects.count == 1 ? "The one that doesn’t answer is" : "The ones that don’t answer are") \(FleetDispatchPresentation.joined(item.subjects))."
             detail.effect = "Auto doesn’t send threads on those models to \(name) until they work."
         case .disk:
             detail.pill = "Low on \(name)"
@@ -685,7 +675,7 @@ public enum FleetCheckPresentation {
     private static func sentence(_ item: FleetCheckItem, row: FleetCheckRow, merged: FleetCheckPage.Merged?, mac: String) -> String {
         switch item.kind {
         case .tool:
-            let who = merged.map { list($0.subjects) } ?? ""
+            let who = merged.map { FleetDispatchPresentation.joined($0.subjects) } ?? ""
             let asks = who.isEmpty ? "" : "\(who) ask for it\(merged?.sources.isEmpty == false ? " in \(merged!.sources.joined(separator: ", "))" : ""). "
             return "\(asks)This Mac \(item.value == "Missing" ? "doesn’t have it" : "has \(item.value.replacingOccurrences(of: "Has ", with: ""))")."
         case .command: return "the \(item.tool ?? item.name) program, which an MCP server runs, isn’t installed here."

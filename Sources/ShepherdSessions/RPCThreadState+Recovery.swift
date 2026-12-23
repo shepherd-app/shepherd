@@ -76,12 +76,7 @@ extension RPCThreadState {
 
     func recoveryCheckpoint(sessionID: String) -> AgentRecoveryStore.Checkpoint? {
         let waiting = recoveryWaiting
-        var pending = stopRequested ? [] : dispatches.filter(\.expectsMessage).map { dispatch in
-            QueueItem(entry: NativeQueuedMessage(id: dispatch.id, text: dispatch.text,
-                                                images: dispatch.images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
-                                                sentAt: dispatch.sentAt), images: dispatch.images,
-                      designPayloads: dispatch.designPayloads)
-        }
+        var pending = stopRequested ? [] : dispatches.filter(\.expectsMessage).map(\.queueItem)
         pending.append(contentsOf: unreadOpeningPrompts)
         pending.append(contentsOf: openingsAwaitingSave)
         let active = (running && !runFailed || retry != nil || recoveryResumePending) && !stopRequested && !waiting

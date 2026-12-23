@@ -7,7 +7,6 @@ import base64
 import contextlib
 import hashlib
 import http.server
-import importlib.util
 import io
 import json
 import os
@@ -22,14 +21,11 @@ import threading
 import unittest
 from unittest.mock import patch
 import urllib.parse
+from macho_fixtures import ARM64, X86_64, fat, macho
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_spec = importlib.util.spec_from_file_location("release", os.path.join(ROOT, "scripts", "release.py"))
-assert _spec is not None and _spec.loader is not None
-release = importlib.util.module_from_spec(_spec)
-# dataclasses look their module up while the class is built.
-sys.modules["release"] = release
-_spec.loader.exec_module(release)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import release
 
 STAMP = "202609232100"
 
@@ -168,12 +164,6 @@ class IOSPlanTests(unittest.TestCase):
                 self.assertEqual({k: v for k, v in p.items() if not k.startswith("ios")},
                                  release._plan_mac(ref, STAMP, attempt, published))
 
-    def test_a_push_to_nightly_still_builds_shepherd_nightly(self):
-        p = release.plan("refs/heads/nightly", STAMP, asc_key=True)
-        self.assertTrue(p["build"])
-        self.assertEqual(p["app"], "nightly")
-        self.assertFalse(p["ios"])
-
     def test_a_testflight_run_refuses_to_upload_what_it_should_not(self):
         # (ref, attempt, key set, what the reason names)
         for ref, attempt, asc_key, reason in (
@@ -228,6 +218,8 @@ class RouteTests(unittest.TestCase):
         cases = [
             ("v1.2.3", ("Shepherd.dmg", "Shepherd-v1.2.3.dmg", ["stable", "beta"])),
             ("v1.3.0-beta.2", ("Shepherd.dmg", "Shepherd-v1.3.0-beta.2.dmg", ["beta"])),
+            # Nightlies from before the split carry Shepherd.dmg: the download of
+            # Shepherd-Nightly.dmg fails for them, so a main-app build never enters this feed.
             (f"nightly-{STAMP}", ("Shepherd-Nightly.dmg", f"Shepherd-Nightly-nightly-{STAMP}.dmg", ["shepherd-nightly"])),
         ]
         for tag, expected in cases:
@@ -238,18 +230,6 @@ class RouteTests(unittest.TestCase):
         for tag in ("v0.1.0-rc.1", "v1.2", "nightly-latest", "something"):
             with self.subTest(tag=tag):
                 self.assertIsNone(release.route(tag))
-
-    def test_nightly_releases_feed_shepherd_nightly_only_through_its_own_dmg(self):
-        # Nightlies from before the split carry Shepherd.dmg: the download of
-        # Shepherd-Nightly.dmg fails for them, so a main-app build never enters this feed.
-        asset, _, feeds = release.route(f"nightly-{STAMP}")
-        self.assertEqual(asset, "Shepherd-Nightly.dmg")
-        self.assertEqual(feeds, ["shepherd-nightly"])
-
-    def test_no_main_app_release_reaches_shepherd_nightlys_feed(self):
-        for tag in ("v1.2.3", "v1.3.0-beta.2"):
-            with self.subTest(tag=tag):
-                self.assertNotIn("shepherd-nightly", release.route(tag)[2])
 
     def test_latest_is_the_newest_tag_each_feed_carries(self):
         tags = [f"nightly-{STAMP}", "v0.1.0-rc.1", "v0.2.0-beta.1", "v0.1.0", "v0.1.0-beta.6"]
@@ -531,25 +511,6 @@ class ArchitectureRequirementTests(unittest.TestCase):
         # Sparkle splits the value on whitespace and commas, and ignores case.
         xml = HEADER + generated_item("35", f"{DOWNLOAD}/v1/Shepherd.dmg", requirement="ARM64, metal") + FOOTER
         self.assertEqual(release.require_arm64(xml), xml)
-
-
-ARM64, X86_64 = 0x0100000C, 0x01000007
-
-
-def macho(cputype, body=b""):
-    """A thin 64-bit Mach-O stand-in: the magic, the CPU type, then `body`."""
-    return b"\xcf\xfa\xed\xfe" + cputype.to_bytes(4, "little") + b"\0" * 24 + body
-
-
-def fat(*slices):
-    """What `lipo -create` makes of thin slices: a big-endian fat header, then each slice."""
-    header = (0xCAFEBABE).to_bytes(4, "big") + len(slices).to_bytes(4, "big")
-    offset, entries, body = 4096, b"", b""
-    for data in slices:
-        entries += b"".join(n.to_bytes(4, "big") for n in (int.from_bytes(data[4:8], "little"), 0,
-                                                              offset + len(body), len(data), 12))
-        body += data
-    return (header + entries).ljust(offset, b"\0") + body
 
 
 def make_engine(contents):
@@ -1722,12 +1683,6 @@ class RetireWorkflowTests(unittest.TestCase):
         self.assertIn(testflight_if, condition)
         self.assertIn("fromJSON(needs.plan.outputs.plan).ios", condition)
         self.assertIn("needs.testflight.result == 'success'", condition)
-        # Only a manual TestFlight run on nightly (with the key) plans an upload; no push does.
-        self.assertTrue(release.plan("refs/heads/nightly", "202609250000", asc_key=True, testflight=True)["ios"])
-        self.assertFalse(release.plan("refs/heads/nightly", "202609250000", asc_key=True)["ios"])
-        for ref in ("refs/tags/v1.2.3", "refs/tags/v1.2.3-beta.1", "refs/heads/master"):
-            self.assertFalse(release.plan(ref, "202609250000", asc_key=True)["ios"], ref)
-            self.assertFalse(release.plan(ref, "202609250000", asc_key=True, testflight=True)["ios"], ref)
 
     def test_it_uses_only_the_testflight_upload_secrets(self):
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", self.job)), set(release.IOS_SECRETS))

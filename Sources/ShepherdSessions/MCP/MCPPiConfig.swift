@@ -310,7 +310,7 @@ public enum MCPPiConfig {
         return ["-f", "-c", "\(enter)a=(\(list)); \(unset); exec \"${a[@]}\""]
     }
 
-    private static func expandingHome(_ word: String, home: String) -> String {
+    static func expandingHome(_ word: String, home: String) -> String {
         if word == "~" { return home }
         return word.hasPrefix("~/") ? home + word.dropFirst() : word
     }

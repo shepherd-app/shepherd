@@ -266,10 +266,6 @@ final class ThreadOriginStore: @unchecked Sendable {
         self.directory = directory
     }
 
-    func load(sessionID: String) -> [(id: String, record: Record)] { loadSession(sessionID: sessionID).entries }
-
-    func loadQuestions(sessionID: String) -> [Question] { loadSession(sessionID: sessionID).questions }
-
     /// Standalone preview and tests. Live threads use the asynchronous read.
     func loadSession(sessionID: String) -> Snapshot {
         io.sync { refresh(url(for: sessionID)).snapshot }

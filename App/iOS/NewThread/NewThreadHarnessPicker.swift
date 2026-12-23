@@ -11,6 +11,8 @@ struct HarnessModelField: View {
     let resetTitle: String
     let listing: ModelListing
     var imagesOnly = false
+    /// A small job's model: only harnesses that can do it are offered. The label still names a saved model of another.
+    var job: HarnessJob? = nil
     var explicitPi = false
     var hostID: UUID? = nil
 
@@ -26,7 +28,8 @@ struct HarnessModelField: View {
         return HarnessModelPicker.name(of: engine) + " · " + (listing.name(of: selection) ?? ModelNames.shared.name(of: selection) ?? model)
     }
 
-    static func choices(_ listing: ModelListing, imagesOnly: Bool) -> HarnessModelPicker {
+    static func choices(_ listing: ModelListing, imagesOnly: Bool, job: HarnessJob? = nil) -> HarnessModelPicker {
+        let listing = job.map(listing.offering) ?? listing
         var available = listing.forNewThreads
         if imagesOnly { available.models = available.imageCapableModels }
         return HarnessModelPicker(listing: available, on: listing.pickerHarnesses)
@@ -59,7 +62,7 @@ struct HarnessModelField: View {
     }
 
     @ViewBuilder private func content(regular: Bool) -> some View {
-        let choices = Self.choices(listing, imagesOnly: imagesOnly)
+        let choices = Self.choices(listing, imagesOnly: imagesOnly, job: job)
         let current = selection.hasPrefix("pi:") ? String(selection.dropFirst(3)) : selection
         let settings = HarnessPickerSettings(thinking: [], currentThinking: nil, speeds: [], currentSpeed: "",
                                              chooseThinking: { _ in }, chooseSpeed: { _ in })

@@ -199,7 +199,7 @@ public func nativeRunSummary(_ run: ChildRun, names: ModelNameLookup = .none) ->
     }
     if !phase.isLive {
         let files = run.result?.files ?? run.files?.count ?? 0
-        let meta = [files > 0 ? nativeCount(files, "file") : nil, summary.duration.map { nativeRunDurationShort($0) }].compactMap { $0 }
+        let meta = [files > 0 ? nativeCount(files, "file") : nil, summary.duration.map { nativeSubagentShortDuration($0) }].compactMap { $0 }
         summary.meta = meta.isEmpty ? nil : meta.joined(separator: " · ")
     }
     return summary
@@ -276,11 +276,6 @@ public func nativeQuestionLine(_ text: String) -> String {
     return String(parsed.characters)
 }
 
-/// "48s", "37m", "2h": a run's duration in a row.
-public func nativeRunDurationShort(_ seconds: Double) -> String {
-    nativeSubagentShortDuration(seconds)
-}
-
 // MARK: The thread's runs
 
 /// The subagents screen's two sections: the runs of the newest turn that spawned any (plus any
@@ -330,17 +325,6 @@ public func nativeRunTally(_ runs: [ChildRun]) -> (text: String, phase: NativeRu
     let text = !live && !phases.contains(.failed) ? "all done" : parts.joined(separator: " · ")
     let lead = [NativeRunPhase.running, .asked, .queued, .paused, .failed].first(where: phases.contains) ?? .done
     return (text, lead)
-}
-
-/// A finished group's status: "all done · 45m" or "2 done · 1 failed · 45m", from its first
-/// start to its last end. nil while any run is live.
-public func nativeRunGroupStatus(_ runs: [ChildRun]) -> String? {
-    guard nativeSubagentGroupIsTerminal(runs), let tally = nativeRunTally(runs) else { return nil }
-    var parts = [tally.text]
-    if let first = runs.compactMap(\.startedAt).min(), let last = runs.compactMap(\.endedAt).max() {
-        parts.append(nativeRunDurationShort(max(0, last - first) / 1000))
-    }
-    return parts.joined(separator: " · ")
 }
 
 /// The run header's mono line: its secondary role, then a live run's model, thinking, turns

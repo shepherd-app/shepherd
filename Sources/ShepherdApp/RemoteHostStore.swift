@@ -5,6 +5,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdSessions
 import ShepherdRemote
+import ShepherdSidebar
 
 /// The Macs of this Mac's fleet, each with one live connection (their configs persisted in UserDefaults as JSON), and
 /// this Mac's own background host. A Mac connects to another only by joining its fleet: `ShepherdViewModel.syncFleetConnections`
@@ -84,12 +85,7 @@ final class RemoteHostStore {
         }
     }
 
-    enum Phase: Equatable {
-        case disconnected
-        case connecting
-        case connected
-        case failed(RemoteHostFailure)
-    }
+    typealias Phase = RemoteHostPhase
 
     /// One host's connection. Views observe its config, phase, pushed state and child runs;
     /// the transport bookkeeping below them is unobserved, and pane views register their
@@ -133,8 +129,23 @@ final class RemoteHostStore {
         /// Off while `skip` writes `state`: the push behind it projects (`onProjectionChanged`, the child rows' prune)
         /// for both. Every projection reads the connections whole, so none is owed to a push it skipped.
         @ObservationIgnored private var projects = true
-        fileprivate(set) var children: [AgentID: [ChildRun]] = [:] { didSet { onProjectionChanged?() } }
+        /// The projection reads only `liveParents` of these, so a child's progress runs `onChildrenChanged` alone.
+        fileprivate(set) var children: [AgentID: [ChildRun]] = [:] {
+            didSet {
+                let live = SidebarSource.liveParents(children)
+                if live == liveParents {
+                    onChildrenChanged?()
+                } else {
+                    liveParents = live
+                    onProjectionChanged?()
+                }
+            }
+        }
+        /// The threads with a child still at work, set only when that changes (`SidebarSource.liveParents`).
+        fileprivate(set) var liveParents: Set<AgentID> = []
         @ObservationIgnored fileprivate var onProjectionChanged: (() -> Void)?
+        /// Child rows changed and no parent started or stopped working.
+        @ObservationIgnored fileprivate var onChildrenChanged: (() -> Void)?
         @ObservationIgnored fileprivate var childRefreshTask: Task<Void, Never>?
         @ObservationIgnored fileprivate var keepAliveTask: Task<Void, Never>?
         @ObservationIgnored fileprivate(set) var endpointID = UUID()
@@ -226,30 +237,18 @@ final class RemoteHostStore {
         }
         /// The host serves Goal loops' cycles, journal and readings (`loops.v1`).
         var supportsLoops: Bool { supportsAutomations && client?.supports(.loops) == true }
-        /// The host serves its root instructions (Settings ▸ Instructions).
-        var supportsInstructions: Bool { client?.supports(.instructions) == true }
         /// The host serves Settings ▸ Skills (`skills.v1`).
         var supportsSkills: Bool { client?.supports(.skills) == true }
-        var supportsProjects: Bool {
-            client?.supports(.projectsV2) == true
-                || client?.supports(.projects) == true
-        }
         /// The host owns and serves Projects (`logicalProjects.v1`); an older host has none to show.
         var supportsLogicalProjects: Bool { client?.supports(.logicalProjects) == true }
-        /// The host serves Project automation settings (`logicalProjectAutomations.v1`), apart from running them.
         /// The host carries images with a Project message (`logicalProjectRuntime.images.v1`).
         var supportsProjectMessageImages: Bool { client?.supports(.projectMessageImages) == true }
         /// The host keeps a Project's conversation reasoning level (`logicalProjects.conversationThinking.v1`).
         var supportsProjectConversationThinking: Bool { client?.supports(.projectConversationThinking) == true }
+        /// The host serves Project automation settings (`logicalProjectAutomations.v1`), apart from running them.
         var supportsLogicalProjectAutomations: Bool { client?.supports(.logicalProjectAutomations) == true }
         /// The host archives Projects (`logicalProjectArchive.v1`).
         var supportsLogicalProjectArchive: Bool { client?.supports(.logicalProjectArchive) == true }
-        var supportsProjectDetails: Bool { client?.supports(.projectDetails) == true }
-        var supportsProjectMCP: Bool { client?.supports(.projectMCP) == true }
-        var supportsProjectResources: Bool { client?.supports(.projectResources) == true }
-        var supportsProjectInheritance: Bool { client?.supports(.projectInheritance) == true }
-        var supportsProjectInheritedResources: Bool { client?.supports(.projectInheritedResources) == true }
-        var supportsProjectParent: Bool { client?.supports(.projectParent) == true }
         /// What Settings ▸ Skills reads and changes the host's skills through, while it's connected.
         var skillsClient: (any SkillsClient)? { phase == .connected ? client : nil }
         /// What Settings' host picker reads and changes the host's settings through, while it's connected.
@@ -368,6 +367,8 @@ final class RemoteHostStore {
     }
 
     @ObservationIgnored var onProjectionChanged: (() -> Void)?
+    /// The background host on this Mac's child rows changed without changing the projection: the app copies them.
+    @ObservationIgnored var onLocalHostChildrenChanged: (() -> Void)?
     /// Whether the app leaves the next workspace the background host on this Mac pushes unadopted when a newer
     /// one is already queued behind it (`StateAdoption`). Asked before the connection holds the push: a push it
     /// leaves is held without its projection, which the push behind it runs.
@@ -661,6 +662,9 @@ final class RemoteHostStore {
         guard connects, allConnections.contains(where: { $0 === connection }) else { return }
         connection.retryPending = false
         connection.onProjectionChanged = { [weak self] in self?.onProjectionChanged?() }
+        if connection.isLocalHost {
+            connection.onChildrenChanged = { [weak self] in self?.onLocalHostChildrenChanged?() }
+        }
         let hostID = connection.id
         connection.designs.onDesignChanged = { [weak self] design, revision, comments in
             self?.onDesignChanged?(hostID, design, revision, comments)
@@ -971,31 +975,19 @@ final class RemoteHostStore {
     }
 
     func agentAction(_ target: RemoteAgentRef, action: RemoteAgentAction) async throws {
-        guard let connection = allConnections.first(where: { $0.id == target.hostID }),
-              connection.phase == .connected, let client = connection.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        try await client.agentAction(agentID: target.agentID, action: action)
+        try await client(target.hostID, connected: true).agentAction(agentID: target.agentID, action: action)
     }
 
     /// Manage one of a host's automations, or read its runs.
     @discardableResult
     func automation(_ key: AutomationKey, request: RemoteAutomationRequest) async throws -> RemoteAutomationResult {
-        guard let connection = allConnections.first(where: { $0.id == key.host }),
-              connection.phase == .connected, let client = connection.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        return try await client.automation(key.automation, request: request)
+        return try await client(key.host, connected: true).automation(key.automation, request: request)
     }
 
     /// Reads or saves a host's root instructions (Settings ▸ Instructions).
     @discardableResult
     func instructions(hostID: UUID, request: RemoteInstructionsRequest = .fetch) async throws -> InstructionsSnapshot {
-        guard let connection = allConnections.first(where: { $0.id == hostID }),
-              connection.phase == .connected, let client = connection.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        return try await client.instructions(request)
+        return try await client(hostID, connected: true).instructions(request)
     }
 
     func projects(hostID: UUID, endpointID: UUID?, request: RemoteProjectsRequest) async throws -> RemoteProjectsResult {
@@ -1038,34 +1030,22 @@ final class RemoteHostStore {
     }
 
     func creationOptions(hostID: UUID, spaceID: SpaceID, cwd: String?, fetchFirst: Bool?) async throws -> RemoteCreationOptions {
-        guard let connection = allConnections.first(where: { $0.id == hostID }), connection.phase == .connected, let client = connection.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        return try await client.creationOptions(spaceID: spaceID, cwd: cwd, fetchFirst: fetchFirst)
+        return try await client(hostID, connected: true).creationOptions(spaceID: spaceID, cwd: cwd, fetchFirst: fetchFirst)
     }
 
     /// List a directory on a host (remote pickers). Empty path = host home.
     func listDir(hostID: UUID, path: String) async throws -> RemoteHostClient.DirListing {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        return try await client.listDir(path: path)
+        return try await client(hostID).listDir(path: path)
     }
 
     /// The host's pi model ids and default (remote model picker).
     func listModels(hostID: UUID) async throws -> ModelListing {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        return try await client.listModels()
+        return try await client(hostID).listModels()
     }
 
     /// The host's MCP servers as its Settings ▸ MCP lists them (`hostInventory.v1`).
     func mcpServers(hostID: UUID) async throws -> [HostMCPServer] {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        guard case .mcp(let inventory) = try await client.hostInventory(.mcp) else { return [] }
+        guard case .mcp(let inventory) = try await client(hostID).hostInventory(.mcp) else { return [] }
         return inventory.servers
     }
 
@@ -1084,34 +1064,27 @@ final class RemoteHostStore {
 
     /// Starts a thread on the background host on this Mac (`startThread`).
     func startThread(hostID: UUID, _ thread: RemoteThreadStart) async throws -> AgentID {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else { throw RemoteHostClientError.disconnected }
-        return try await client.startThread(thread)
+        return try await client(hostID).startThread(thread)
     }
 
     /// Changes a space of the background host on this Mac (`spaceAction`).
     func spaceAction(hostID: UUID, spaceID: SpaceID, _ action: RemoteSpaceAction) async throws {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else { throw RemoteHostClientError.disconnected }
-        try await client.spaceAction(action, spaceID: spaceID)
+        try await client(hostID).spaceAction(action, spaceID: spaceID)
     }
 
     /// Create a space on a host from a host-side directory path.
     func addSpace(hostID: UUID, path: String) async throws -> SpaceID {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        return try await client.addSpace(path: path)
+        return try await client(hostID).addSpace(path: path)
     }
 
     /// This Mac's background host's space registry (`projectRequest`): the space it registered or edited.
     func projectRequest(hostID: UUID, _ request: RemoteProjectRequest) async throws -> SpaceID {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else { throw RemoteHostClientError.disconnected }
-        return try await client.projectRequest(request)
+        return try await client(hostID).projectRequest(request)
     }
 
     /// A space's branches on a host (`creationBranches`).
     func creationBranches(hostID: UUID, spaceID: SpaceID) async throws -> ChangesBranches {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else { throw RemoteHostClientError.disconnected }
-        return try await client.creationBranches(spaceID: spaceID)
+        return try await client(hostID).creationBranches(spaceID: spaceID)
     }
 
     /// Create an agent on a host; it appears in the sidebar via state push.
@@ -1130,10 +1103,7 @@ final class RemoteHostStore {
         serviceTier: ServiceTier? = nil,
         agentID: AgentID? = nil
     ) async throws -> AgentID {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        return try await client.createAgent(
+        return try await client(hostID).createAgent(
             spaceID: spaceID,
             cwd: cwd,
             model: model,
@@ -1146,6 +1116,14 @@ final class RemoteHostStore {
             serviceTier: serviceTier,
             agentID: agentID
         )
+    }
+
+    /// The client of host `hostID`; with `connected`, only while its connection is up.
+    private func client(_ hostID: UUID, connected: Bool = false) throws -> RemoteHostClient {
+        guard let connection = allConnections.first(where: { $0.id == hostID }),
+              !connected || connection.phase == .connected,
+              let client = connection.client else { throw RemoteHostClientError.disconnected }
+        return client
     }
 
     // MARK: - Remote panes
@@ -1167,24 +1145,15 @@ final class RemoteHostStore {
     }
 
     func openPane(hostID: UUID, agentID: AgentID, relativeTo paneID: PaneID, axis: SplitAxis) async throws -> PaneID {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        return try await client.openPane(agentID: agentID, relativeTo: paneID, axis: axis)
+        return try await client(hostID).openPane(agentID: agentID, relativeTo: paneID, axis: axis)
     }
 
     func closePane(hostID: UUID, agentID: AgentID, paneID: PaneID) async throws {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        try await client.closePane(agentID: agentID, paneID: paneID)
+        try await client(hostID).closePane(agentID: agentID, paneID: paneID)
     }
 
     func resizePaneSplit(hostID: UUID, agentID: AgentID, split: PaneNode, ratio: Double) async throws {
-        guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        try await client.resizePaneSplit(agentID: agentID, split: split, ratio: ratio)
+        try await client(hostID).resizePaneSplit(agentID: agentID, split: split, ratio: ratio)
     }
 
     /// The pane session for a remote agent's terminal, creating and attaching
@@ -1197,7 +1166,8 @@ final class RemoteHostStore {
         if let existing = connection.panes[sessionID] {
             return existing
         }
-        let pane = RemotePaneSession(sessionID: sessionID, client: client, isLocalHost: connection.isLocalHost)
+        let pane = RemotePaneSession(sessionID: sessionID, client: client, isLocalHost: connection.isLocalHost,
+                                     hostName: connection.config.name)
         pane.onDropError = { [weak self] in self?.onDropError?($0) }
         connection.panes[sessionID] = pane
         pane.start()
@@ -1208,12 +1178,6 @@ final class RemoteHostStore {
     func closePane(connection: Connection, sessionID: SessionID) {
         guard let pane = connection.panes.removeValue(forKey: sessionID) else { return }
         pane.detach()
-    }
-
-    func closePanes(connection: Connection, sessionIDs: [SessionID]) {
-        for sessionID in sessionIDs {
-            closePane(connection: connection, sessionID: sessionID)
-        }
     }
 }
 
@@ -1250,9 +1214,14 @@ final class RemotePaneSession {
     @ObservationIgnored private var viewportDebounce: Task<Void, Never>?
     private static let resizeSettleMs = 120
 
+    /// The terminal's name to VoiceOver: another Mac's names it, as iPhone and iPad do.
+    static func spokenName(hostName: String, isLocalHost: Bool) -> String {
+        isLocalHost ? "Terminal" : "Terminal on \(hostName)"
+    }
+
     /// `isLocalHost`: the terminal runs on this Mac, so a dropped file is typed as its own path
     /// rather than uploaded as a copy.
-    init(sessionID: SessionID, client: RemoteHostClient, isLocalHost: Bool) {
+    init(sessionID: SessionID, client: RemoteHostClient, isLocalHost: Bool, hostName: String) {
         self.sessionID = sessionID
         self.client = client
         self.terminal = AppTerminalModel(
@@ -1263,6 +1232,7 @@ final class RemotePaneSession {
             acceptsFileDrops: true
         )
         terminal.onFileDropError = { [weak self] in self?.onDropError?($0) }
+        terminal.accessibilityLabel = Self.spokenName(hostName: hostName, isLocalHost: isLocalHost)
         if !isLocalHost {
             terminal.maximumDropBytes = RemoteProtocol.uploadMaxBytes
             terminal.onFileDrop = { [weak self] urls in
@@ -1388,12 +1358,6 @@ final class RemotePaneSession {
 }
 
 extension RemoteHostStore.Phase {
-    /// Why the connection failed, while it has.
-    var failure: RemoteHostFailure? {
-        if case .failed(let failure) = self { return failure }
-        return nil
-    }
-
     enum Kind: Hashable { case disconnected, connecting, connected, failed(RemoteHostFailure.Kind) }
 
     /// The phase with its failure's kind, not its detail: what the workspace's placeholders

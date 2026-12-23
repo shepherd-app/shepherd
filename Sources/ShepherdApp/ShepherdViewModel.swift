@@ -73,9 +73,6 @@ final class ShepherdViewModel {
     /// Each agent's status and its last ten measured tool-completion rates, not a decorative waveform.
     /// A box is observed by what shows its agent alone, so one agent's tool call redraws no other row.
     @ObservationIgnored var agentLives: [AgentID: AgentLive] = [:]
-    var sidebarActivitySamples: [AgentID: [Double]] {
-        agentLives.compactMapValues { $0.samples.isEmpty ? nil : $0.samples }
-    }
     /// The agent's box, made on first ask (from the newest push, read without observing it, so asking from
     /// a body adds no dependency on `state`) for the row or line observing it to see the changes arrive.
     func agentLive(_ id: AgentID) -> AgentLive {
@@ -220,8 +217,16 @@ final class ShepherdViewModel {
     /// Working sidebar presentation. A child's question is for its parent, never Needs you.
     /// Ephemeral display state; see `ChildRuns` for the lifecycle rules.
     var childRuns = ChildRuns() {
-        didSet { reconcileSidebarCompletions() }
+        didSet {
+            let live = SidebarSource.liveParents(childRuns.rows)
+            guard live != liveChildParents else { return }
+            liveChildParents = live
+            reconcileSidebarCompletions()
+        }
     }
+    /// The threads with a child still at work: what the sidebar reads of `childRuns`, set only when it changes, so a
+    /// child's progress redraws no row (`SidebarSource.liveParents`).
+    private(set) var liveChildParents: Set<AgentID> = []
     /// Native diff-review panes keyed by their review leaf. Ephemeral: review
     /// leaves are persisted long enough for layout writes, then purged on the
     /// next app start by the session server.
@@ -456,14 +461,6 @@ final class ShepherdViewModel {
 
     var spacePickerTarget: SpacePickerTarget?
     var addingChildProject: ChildProjectModel?
-    /// Compatibility spelling used by remote call sites.
-    var remoteSpacePickerHostID: UUID? {
-        get {
-            if case .host(let id) = spacePickerTarget { return id }
-            return nil
-        }
-        set { spacePickerTarget = newValue.map { .host($0) } }
-    }
     /// Each remote automation's runs as its host last sent them, oldest first (read for the sheet).
     var remoteAutomationRuns: [AutomationKey: [AutomationRun]] = [:]
     /// Remote automation changes on their way, so their controls wait.
@@ -481,8 +478,6 @@ final class ShepherdViewModel {
     /// Each remote host's triggered automations' status (hosts with `automationTriggersCapability`),
     /// read while the Automations page is on screen.
     var remoteAutomationTriggerStatuses: [AutomationKey: AutomationTriggerStatus] = [:]
-    /// Run threads whose pull request was looked up recently.
-    @ObservationIgnored var checkedRunPullRequests: Set<AgentID> = []
     /// Reads remote hosts' trigger status for the sidebar (`startRemoteAutomationWatch`).
     @ObservationIgnored var remoteTriggerWatch: Task<Void, Never>?
     /// The Automations page's selected row and its filter. Ephemeral.
@@ -529,7 +524,7 @@ final class ShepherdViewModel {
     var agentDeleteTarget: AgentID?
     /// The threads Stop all working threads waits to stop (sheet in AppDialogs): it names how many, and nothing stops until confirmed.
     var stopAllConfirm: StopAllRequest?
-    /// The last `WorkspaceSelection` and its mounted layouts (`resolvedMountedTabs`).
+    /// The last `WorkspaceSelection` and its mounted layouts (`mountedTabs`).
     @ObservationIgnored var mountedTabsCache: (selection: WorkspaceSelection, tabs: [Tab])?
     /// A confirmed deletion runs after its sheet has dismissed (`sheet(item:onDismiss:)`):
     /// tearing a mounted layout down mid-dismissal wedges the modal session.
@@ -799,7 +794,8 @@ final class ShepherdViewModel {
         piAuth: PiAuthStore? = nil,
         browserData: BrowserDataStores = .ephemeral,
         hooks: HooksModel? = nil,
-        apps: AppsModel? = nil
+        apps: AppsModel? = nil,
+        longDraftsFile: URL? = nil
     ) {
         self.browsers = BrowserSessions(dataStores: browserData)
         self.state = ShepherdState()
@@ -881,7 +877,7 @@ final class ShepherdViewModel {
         self.piAuth.onChanged = { [weak yourPi = self.yourPi] in
             Task { await yourPi?.refresh() }
         }
-        self.piAuth.onSignedIn = { [weak self] provider in self?.signInLanded(provider) ?? 0 }
+        self.piAuth.onSignedIn = { [weak self] provider in self?.retrySignedOutAgents(provider) ?? 0 }
         // An extension added, removed or switched: Sign-in lists the providers it registers.
         self.yourPi.onExtensionsChanged = { [weak piAuth = self.piAuth] in Task { await piAuth?.refreshProviders() } }
         // A host that comes back takes the skill changes it is owed (instructions sync underneath, over the fleet), and the
@@ -900,7 +896,7 @@ final class ShepherdViewModel {
         remoteThreadStores.configure = { [weak hosts] ref, store in
             store.reconnectHost = { [weak hosts] in await hosts?.retryNow(id: ref.hostID) }
         }
-        ComposerDrafts(defaults: sidebarDefaults).keep(local: threadStores, remote: remoteThreadStores, newThread: newThread)
+        ComposerDrafts(defaults: sidebarDefaults, longFile: longDraftsFile).keep(local: threadStores, remote: remoteThreadStores, newThread: newThread)
         threadStores.onLiveChange = { [weak self] live in
             guard let self else { return }
             watchThreadRevisions(of: live.union(sidebarOpeningTurns))
@@ -960,15 +956,11 @@ final class ShepherdViewModel {
                 if self.remoteFocusedPaneID == oldPaneID { self.remoteFocusedPaneID = review.paneID }
             }
         }
+        self.remoteHosts.onLocalHostChildrenChanged = { [weak self] in self?.syncLocalHostChildren() }
         installReviewHandler()
         installDesignRenderHandler()
         installRemoteBrowserDrive()
         self.settings.onProjectsChange = { [weak self] _ in self?.projectsExperimentChanged() }
-        // Host role: bind the remote listener at VM creation, not from a
-        // window's .task — a restored-minimized or slow-to-render window
-        // must not leave a host Mac unreachable; the .task call remains as a
-        // no-op-if-bound backstop.
-        applyRemoteListenerSetting()
         // The `/` menu of every thread leaves out what Settings ▸ Pi ▸ Slash commands turned off.
         self.settings.onHiddenSlashCommandsChange = { [weak model = self.slashCommands] names in model?.setHidden(names) }
 
@@ -1050,12 +1042,6 @@ final class ShepherdViewModel {
     /// A sign-in made on another device lands in the host's process: the app's Expired marks check the credential again.
     func forgetReplacedSignIns() {
         Task { [piAuth] in await piAuth.forgetReplacedCredentials() }
-    }
-
-    /// A sign-in landed in Shepherd's pi: agents that were waiting on it try again.
-    /// Returns how many waiting agents started again.
-    func signInLanded(_ provider: String) -> Int {
-        retrySignedOutAgents(provider)
     }
 
     /// The first launch's hold is over: restored agents start, the one on screen first, and so do
@@ -1468,14 +1454,9 @@ final class ShepherdViewModel {
     /// The technical reason: that line's tooltip.
     var remoteListenerProblemDetail: String? { remoteListenerFailure?.detail }
 
-    /// Applied at startup and from the Settings toggle. The host binds the listener
-    /// (`ShepherdHost.serveSettings`), following the setting.
-    func applyRemoteListenerSetting() {
-        setRemoteListenerEnabled(settings.remoteListenerEnabled, persist: false)
-    }
-
-    func setRemoteListenerEnabled(_ enabled: Bool, persist: Bool = true) {
-        if persist { settings.remoteListenerEnabled = enabled }
+    /// The Settings toggle. The host binds the listener (`ShepherdHost.serveSettings`), following the setting.
+    func setRemoteListenerEnabled(_ enabled: Bool) {
+        settings.remoteListenerEnabled = enabled
         remoteListenerFailure = nil
     }
 

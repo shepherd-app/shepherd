@@ -283,13 +283,15 @@ final class AutomationRunLog: @unchecked Sendable {
         }
     }
 
-    /// The pull request a run's thread opened.
-    func setPullRequest(agentID: AgentID, url: String) {
+    /// The pull request a run's thread opened. `onlySettledWithout` leaves a run still working, and one that has
+    /// its pull request.
+    func setPullRequest(agentID: AgentID, url: String, onlySettledWithout: Bool = false) {
         mutate { next in
             var changed = false
             for (id, list) in next {
                 next[id] = list.map { run in
-                    guard run.agentID == agentID, run.pullRequestURL != url else { return run }
+                    guard run.agentID == agentID, run.pullRequestURL != url,
+                          !onlySettledWithout || (run.settledAt != nil && run.pullRequestURL == nil) else { return run }
                     changed = true
                     var run = run
                     run.pullRequestURL = url

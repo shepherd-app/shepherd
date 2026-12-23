@@ -133,7 +133,7 @@ import SwiftUI
                 .padding(.horizontal, -SH.Space.m)
                 HStack {
                     Button("Skip") {}.buttonStyle(.sh(.ghost, size: .l))
-                    Button("Answer") {}.buttonStyle(.shReviewBar(.primary))
+                    Button("Answer") {}.buttonStyle(.sh(.primary, size: .l))
                 }
             }
             SHQuestionCardHiddenLine(question: "How should I handle Orbit's uncommitted edits?") {}

@@ -58,13 +58,7 @@ enum QueueStackLayout {
     static let moreID = "queue.more"
 
     /// A deleted message, or a cleared queue, whose Undo row stands where it was.
-    struct Undo: Equatable, Identifiable {
-        let id: String
-        let messages: [NativeQueuedMessage]
-        /// Where the messages return among the queued ones.
-        let index: Int
-        let cleared: Bool
-    }
+    typealias Undo = NativeQueueUndo
 
     /// Where a dragged message would land.
     struct Drop: Equatable {
@@ -81,24 +75,17 @@ enum QueueStackLayout {
     /// expanded, every row shows, then "Show fewer".
     static func rows(queue: [NativeQueuedMessage], undo: [Undo], editing: UUID? = nil, expanded: Bool = false,
                      attachments: (NativeQueuedMessage) -> [SHQueueAttachment] = { _ in [] }) -> [QueueRowModel] {
-        func row(_ message: NativeQueuedMessage, _ kind: QueueRowModel.Kind) -> QueueRowModel {
-            QueueRowModel(id: message.id.uuidString, kind: kind, message: message, attachments: attachments(message))
-        }
-        func placeholder(_ undo: Undo) -> QueueRowModel {
-            QueueRowModel(id: undo.id, kind: undo.cleared ? .cleared(undo.messages.count) : .deleted(undo.messages.first?.text ?? ""))
-        }
-        var rows = queue.filter { $0.state == .steering }.map { row($0, .steering) }
-        let present = Set(queue.map(\.id.uuidString))
-        var pending = undo.enumerated().filter { !present.contains($0.element.id) }
-            .sorted { ($0.element.index, $0.offset) < ($1.element.index, $1.offset) }.map(\.element)
-        for (index, message) in queue.filter({ $0.state == .queued }).enumerated() {
-            while let next = pending.first, next.index <= index {
-                rows.append(placeholder(next))
-                pending.removeFirst()
+        let messages = Dictionary(queue.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let rows = NativeQueueStack.rows(queue, undo: undo).map { row in
+            let message = row.message.flatMap { messages[$0] }
+            let kind: QueueRowModel.Kind = switch row.kind {
+            case .steering: .steering
+            case .queued(let number): row.message == editing ? .editing(number: number) : .queued(number: number)
+            case .deleted: .deleted(row.text)
+            case .cleared(let count): .cleared(count)
             }
-            rows.append(row(message, message.id == editing ? .editing(number: index + 1) : .queued(number: index + 1)))
+            return QueueRowModel(id: row.id, kind: kind, message: message, attachments: message.map { attachments($0) } ?? [])
         }
-        rows += pending.map(placeholder)
 
         guard rows.count > SHQueueMetrics.shortStackLimit else { return rows }
         let shown = SHQueueMetrics.longStackShown

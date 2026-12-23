@@ -140,7 +140,6 @@ struct YourPiImportTests {
         #expect(survey.keys["anthropic"]?.masked?.contains("1234") == true)
         #expect(survey.keys["anthropic"]?.masked?.contains("secret") == false)
         #expect(survey.copiedLogins.contains("anthropic"))
-        #expect(survey.canStartAgents)
         #expect(survey.missingSignIns(for: ["anthropic/claude", "openai/gpt"]) == ["openai"])
         #expect(survey.problems.isEmpty)
     }

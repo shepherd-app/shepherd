@@ -28,7 +28,7 @@ enum AutomationsHooks {
         case .phone:
             navigator.open(.automations(.detail(host: key.host, automation: key.automation)))
         case .pad:
-            AutomationsStore.choose(key)
+            navigator.loopWindow.chosen = key
             navigator.open(.home(.automations))
         }
     }

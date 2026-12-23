@@ -107,6 +107,13 @@ class FlowCase: XCTestCase {
     var more: FlowElement { .label("more", "More") }
     var pane: FlowElement { FlowElement(name: "pane") { $0.descendants(matching: .any).matching(identifier: "Side pane").firstMatch } }
 
+    /// A button in a scroll view (a sidebar or Home row) whose label starts with `title`.
+    func row(_ title: String) -> FlowElement {
+        FlowElement(name: "row-\(title)") { app in
+            app.scrollViews.descendants(matching: .button).matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        }
+    }
+
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication(bundleIdentifier: Self.bundleID)
@@ -187,7 +194,7 @@ class FlowCase: XCTestCase {
         }
     }
 
-    private var flowName: String {
+    var flowName: String {
         name.replacingOccurrences(of: "-[", with: "").replacingOccurrences(of: "]", with: "").split(separator: " ").last.map(String.init) ?? name
     }
 

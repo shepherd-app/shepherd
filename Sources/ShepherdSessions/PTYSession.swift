@@ -51,13 +51,6 @@ final class PTYSession: @unchecked Sendable {
     private var exitDelivered = false
     private var masterClosed = false
 
-    private enum DrainResult {
-        case wouldBlock
-        case limitReached
-        case suspended
-        case closed
-    }
-
     /// A terminal paste can be large, but an unbounded queue would let a
     /// wedged child consume the app's memory. Rejected writes are all-or-none.
     static let inputQueueLimit = 8 * 1024 * 1024

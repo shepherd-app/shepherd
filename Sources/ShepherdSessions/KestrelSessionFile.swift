@@ -128,7 +128,7 @@ public enum KestrelSessionFile {
     static func said(_ messages: [RPCMessage]) -> [(role: String, text: String)] {
         messages.compactMap { message in
             guard message.role == "user" || message.role == "assistant" else { return nil }
-            let text = message.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
+            let text = message.texts.joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : (message.role, text)
         }
@@ -179,24 +179,9 @@ public enum KestrelSessionFile {
 
     /// `snippet` of any harness's transcript file.
     static func snippet(for query: String, transcript: URL?, tailBudget: Int = PaletteContentSearch.tailBudget) -> String? {
-        guard !query.isEmpty, tailBudget > 0, let url = transcript,
-              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0
-        let offset = size > UInt64(tailBudget) ? size - UInt64(tailBudget) : 0
-        try? handle.seek(toOffset: offset)
-        guard var data = try? handle.read(upToCount: Int(size - offset)), !data.isEmpty else { return nil }
-        if offset > 0 {
-            guard let newline = data.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
-            data = data[data.index(after: newline)...]
-        }
-        for message in said(messages(data)).reversed() {
-            guard !Task.isCancelled else { return nil }
-            for text in TranscriptSearch.said(role: message.role, texts: [message.text]) {
-                if let range = TranscriptSearch.range(of: query, in: text) { return PaletteContentSearch.snippet(around: range, in: text) }
-            }
-        }
-        return nil
+        guard let url = transcript else { return nil }
+        return PaletteContentSearch.snippet(for: query, inSessionAt: url, tailBudget: tailBudget,
+                                            reading: PaletteContentSearch.bareMessage)
     }
 
     // MARK: Copying, moving, removing
@@ -268,15 +253,6 @@ public enum KestrelSessionFile {
         data.append(transcript)
         try data.write(to: url, options: .atomic)
         return true
-    }
-
-    /// Whether `url` is a conversation `pack` wrote.
-    static func isPack(_ url: URL) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { try? handle.close() }
-        let head = (try? handle.read(upToCount: 256)) ?? Data()
-        guard let newline = head.firstIndex(of: UInt8(ascii: "\n")) else { return false }
-        return (try? JSONDecoder().decode(PackHeader.self, from: head[..<newline])) != nil
     }
 
     /// A conversation another Mac packed (`pack`), made the session `sessionID` of `cwd` here by Kestrel's own copy, with its

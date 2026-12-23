@@ -39,6 +39,16 @@ struct DesignMenuItems: View {
 
 // MARK: Dialogs
 
+/// One fact's words: its bold lead, the rest, then a mono span and what follows it.
+private func factText(lead: String?, text: String, mono: String?, tail: String?) -> Text {
+    var out = Text("")
+    if let lead { out = Text("\(out)\(lead)") }
+    out = Text("\(out)\(text)")
+    if let mono { out = Text("\(out)\(SHDesignAlertMessage.mono(mono))") }
+    if let tail { out = Text("\(out)\(tail)") }
+    return out
+}
+
 /// Delete design (DeleteDesignDialog): names the design, lists what goes and what stays, says
 /// Undo is there; while its agent draws, the warning and "Stop and delete". Delete is the only
 /// red thing.
@@ -55,7 +65,8 @@ struct DeleteDesignDialog: View {
             }
             SHDesignSheetFacts {
                 ForEach(Array(words.lines.enumerated()), id: \.offset) { index, line in
-                    SHDesignSheetFact(Self.label(for: line, at: index, in: words.lines), Self.text(line))
+                    SHDesignSheetFact(Self.label(for: line, at: index, in: words.lines),
+                                      factText(lead: line.lead, text: line.text, mono: line.mono, tail: line.tail))
                 }
             }
             SHDesignSheetNote(words.note)
@@ -79,15 +90,6 @@ struct DeleteDesignDialog: View {
         guard index == lines.firstIndex(where: { $0.role == line.role }) else { return nil }
         return line.role == .goes ? "Goes" : "Stays"
     }
-
-    static func text(_ line: DeleteDesignWords.Line) -> Text {
-        var text = Text("")
-        if let lead = line.lead { text = Text("\(text)\(lead)") }
-        text = Text("\(text)\(line.text)")
-        if let mono = line.mono { text = Text("\(text)\(SHDesignAlertMessage.mono(mono))") }
-        if let tail = line.tail { text = Text("\(text)\(tail)") }
-        return text
-    }
 }
 
 /// Delete design system (DeleteSystemDialog): what goes, the designs that use it (they keep
@@ -103,7 +105,7 @@ struct DeleteSystemDialog: View {
             SHDesignAlertMessage(message)
             SHDesignSheetFacts {
                 ForEach(Array(words.lines.filter { $0.role == .stays }.enumerated()), id: \.offset) { index, line in
-                    SHDesignSheetFact(index == 0 ? "Stays" : nil, Self.text(line))
+                    SHDesignSheetFact(index == 0 ? "Stays" : nil, factText(lead: line.lead, text: line.text, mono: line.mono, tail: line.tail))
                 }
             }
             if let note = words.lines.first(where: { $0.role == .note }) {
@@ -127,15 +129,6 @@ struct DeleteSystemDialog: View {
     private var message: Text {
         guard let mono = words.messageMono else { return Text(words.message) }
         return Text("\(words.message)\(SHDesignAlertMessage.mono(mono))\(words.messageTail ?? "")")
-    }
-
-    static func text(_ line: DeleteSystemWords.Line) -> Text {
-        var text = Text("")
-        if let lead = line.lead { text = Text("\(text)\(lead)") }
-        text = Text("\(text)\(line.text)")
-        if let mono = line.mono { text = Text("\(text)\(SHDesignAlertMessage.mono(mono))") }
-        if let tail = line.tail { text = Text("\(text)\(tail)") }
-        return text
     }
 }
 

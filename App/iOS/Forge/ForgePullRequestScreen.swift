@@ -50,7 +50,8 @@ struct ForgePullRequestContent: View {
         let title = "#\(key.ref.number)"
         let subtitle = model?.subtitle ?? key.ref.repoName
         let tab = Binding(get: { store.tabs[key] ?? .summary }, set: { store.tabs[key] = $0 })
-        let sheet = Binding(get: { store.sheet?.key == key ? store.sheet : nil }, set: { if $0 == nil { store.sheet = nil } })
+        let window = navigator.forgeWindow
+        let sheet = Binding(get: { window.sheet?.key == key ? window.sheet : nil }, set: { if $0 == nil { window.sheet = nil } })
         VStack(spacing: 0) {
             if layout.isPad {
                 ForgePadHead(title: title, subtitle: subtitle, verticalBars: layout.verticalBars, back: back) { menu(store, model) }
@@ -267,7 +268,7 @@ struct ForgePullRequestContent: View {
             ReviewGlassBarItem(title: "Ask agent") { asking = true }
             // A merged or closed pull request takes no review.
             if model.map({ $0.detail.state == .open || $0.detail.state == .draft }) ?? true {
-                ReviewGlassBarItem(title: "Review\u{2026}") { store.sheet = ForgeSheet(key: key, kind: .review) }
+                ReviewGlassBarItem(title: "Review\u{2026}") { navigator.forgeWindow.sheet = ForgeSheet(key: key, kind: .review) }
                     .disabled(model == nil)
             }
             if let primary = model?.primary {
@@ -316,7 +317,7 @@ struct ForgePullRequestContent: View {
 
     private func act(_ action: ForgePrimaryAction, model: ForgePullRequestModel, store: ForgeStore) {
         switch action {
-        case .merge: store.sheet = ForgeSheet(key: key, kind: .merge)
+        case .merge: navigator.forgeWindow.sheet = ForgeSheet(key: key, kind: .merge)
         case .markReady: change(.setDraft(ref: key.ref, draft: false), store)
         case .reopen: change(.setOpen(ref: key.ref, open: true), store)
         case .deleteBranch: change(.deleteBranch(ref: key.ref), store)

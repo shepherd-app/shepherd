@@ -57,7 +57,6 @@ public enum SHDesignsHomeMetrics {
     public static let systemSpacing: CGFloat = SH.Space.l
     public static let swatch: CGFloat = 14
     public static let swatchSpacing: CGFloat = SH.Space.xxs
-    public static let systemTextSize: CGFloat = 12
 
     // New design's starting points (DZStart)
     public static let startPaddingTop: CGFloat = SH.Space.l

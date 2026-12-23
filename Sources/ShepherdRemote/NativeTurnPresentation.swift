@@ -479,11 +479,8 @@ public func nativeTurnPresentation(
         case .note(let text):
             flushStretch()
             items.append(.note(id: nextID("note"), text: text))
-        case .images(let refs):
-            flushStretch()
-            items.append(.images(id: nextID("images"), images: refs))
-        case .toolImages(let refs):
-            // Under the call that returned them, before whatever the agent does next.
+        case .images(let refs), .toolImages(let refs):
+            // A tool's images go under the call that returned them, before whatever the agent does next.
             flushStretch()
             items.append(.images(id: nextID("images"), images: refs))
         case .error(let tries):

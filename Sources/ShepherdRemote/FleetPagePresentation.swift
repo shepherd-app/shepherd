@@ -151,7 +151,8 @@ public struct FleetPage: Equatable, Sendable {
     public var nextGoesTo: String?
     /// The same Mac's id, for the sidebar corner's "next".
     public var nextGoesToID: UUID? = nil
-    public var footer: FleetFooter
+    /// How many Macs sleep.
+    public var asleepCount = 0
     /// Settings ▸ Fleet ▸ Auto dispatch: New thread's Auto place is on, and the page's placement card says so.
     public var autoDispatch = true
     /// Dispatches that need a decision or are on their way (waiting, held, starting, not sent), as cards (FleetStates).
@@ -165,7 +166,10 @@ public struct FleetPage: Equatable, Sendable {
     /// The providers limiting the fleet's requests now, one strip each (FleetA's throttled state): empty while none is.
     public var limits: [FleetLimitStrip] = []
 
-    public static let empty = FleetPage(cards: [], summary: "", nextGoesTo: nil, footer: .init(dots: [], detail: "", label: "Fleet"))
+    /// The palette's Open Fleet row's trailing word: "1 asleep", or nil while none is.
+    public var paletteDetail: String? { asleepCount > 0 ? "\(asleepCount) asleep" : nil }
+
+    public static let empty = FleetPage(cards: [], summary: "", nextGoesTo: nil)
 }
 
 /// A provider is limiting the fleet's requests: the strip under Auto dispatch.
@@ -176,30 +180,6 @@ public struct FleetLimitStrip: Identifiable, Equatable, Sendable {
     public var text: String
     /// "3 waiting": the threads and dispatches held for it; nil while none is.
     public var waiting: String?
-}
-
-/// How many Macs sleep, for the palette's Open Fleet row (the sidebar's Fleet corner is `FleetCorner`).
-public struct FleetFooter: Equatable, Sendable {
-    public enum Dot: Equatable, Sendable {
-        case thisMac, connected, connecting, asleep
-    }
-
-    public var dots: [Dot]
-    /// "1 asleep", "All awake", "Just this Mac".
-    public var detail: String
-    /// What VoiceOver reads: "Fleet: 3 Macs, Mac Studio asleep".
-    public var label: String
-    /// The palette row's trailing word: "1 asleep", or nil while none is.
-    public var asleepCount = 0
-
-    public var paletteDetail: String? { asleepCount > 0 ? "\(asleepCount) asleep" : nil }
-
-    public init(dots: [Dot], detail: String, label: String, asleepCount: Int = 0) {
-        self.dots = dots
-        self.detail = detail
-        self.label = label
-        self.asleepCount = asleepCount
-    }
 }
 
 public enum FleetPagePresentation {
@@ -312,7 +292,7 @@ public enum FleetPagePresentation {
         summary.append(working == 0 ? "no threads working" : "\(working) \(working == 1 ? "thread" : "threads") working")
         var page = FleetPage(cards: cards, summary: summary.joined(separator: " · "),
                              nextGoesTo: winner.flatMap { id in cards.first { $0.id == id }?.name }, nextGoesToID: winner,
-                             footer: footer(cards, asleep: asleep, viewer: viewer))
+                             asleepCount: asleep.count)
         page.autoDispatch = autoDispatch
         let context = FleetCardContext(snapshot: snapshot, cap: threadCap, locale: locale, calendar: calendar, snapshotAge: snapshotAge)
         page.dispatchCards = FleetDispatchPresentation.cards(Array(snapshot.dispatches.prefix(fleetDispatchLogLimit)), in: context)
@@ -370,25 +350,6 @@ public enum FleetPagePresentation {
         return "Waiting for \(name)'s limit · \(NativeTurnError.spanText(left))"
     }
 
-
-    private static func footer(_ cards: [FleetMacCard], asleep: [FleetMacCard], viewer: FleetViewer) -> FleetFooter {
-        let dots: [FleetFooter.Dot] = cards.map {
-            switch $0.status {
-            case .thisMac: .thisMac
-            case .connected: .connected
-            case .connecting: .connecting
-            case .asleep: .asleep
-            }
-        }
-        let detail = asleep.isEmpty ? (cards.count <= 1 ? (viewer == .mac ? "Just this Mac" : "One Mac") : "All awake") : "\(asleep.count) asleep"
-        let label: String
-        switch asleep.count {
-        case 0: label = "Fleet: \(cards.count) \(cards.count == 1 ? "Mac" : "Macs")"
-        case 1: label = "Fleet: \(cards.count) Macs, \(asleep[0].name) asleep"
-        default: label = "Fleet: \(cards.count) Macs, \(asleep.count) asleep"
-        }
-        return FleetFooter(dots: dots, detail: detail, label: label, asleepCount: asleep.count)
-    }
 
     private static func card(_ id: UUID, name: String, status: FleetMacCard.Status, lastSeen: Double?, state: FleetMacState?,
                              sample: FleetPressureSample?, skip: FleetRoom.Skip?, weight: FleetSendWeight, score: Double, best: Double, compared: Bool,
@@ -620,23 +581,10 @@ public enum FleetDeviceList {
         return ["\(rows.count) \(rows.count == 1 ? "Mac" : "Macs")", asleep > 0 ? "\(asleep) asleep" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// The sidebar's Fleet row: "1 asleep", "All awake" or "One Mac"; and what VoiceOver reads.
-    public static func footer(_ rows: [FleetListRow]) -> FleetFooter {
-        let asleep = rows.filter { $0.card.status == .asleep }
-        let dots: [FleetFooter.Dot] = rows.map {
-            switch $0.card.status {
-            case .thisMac: .thisMac
-            case .connected: .connected
-            case .connecting: .connecting
-            case .asleep: .asleep
-            }
-        }
-        let detail = asleep.isEmpty ? (rows.count <= 1 ? "One Mac" : "All awake") : "\(asleep.count) asleep"
-        let label = switch asleep.count {
-        case 0: "Fleet: \(rows.count) \(rows.count == 1 ? "Mac" : "Macs")"
-        case 1: "Fleet: \(rows.count) Macs, \(asleep[0].card.name) asleep"
-        default: "Fleet: \(rows.count) Macs, \(asleep.count) asleep"
-        }
-        return FleetFooter(dots: dots, detail: detail, label: label, asleepCount: asleep.count)
+    /// The sidebar's Fleet row: "1 asleep", "All awake" or "One Mac".
+    public static func footerDetail(_ rows: [FleetListRow]) -> String {
+        let asleep = rows.count { $0.card.status == .asleep }
+        if asleep > 0 { return "\(asleep) asleep" }
+        return rows.count <= 1 ? "One Mac" : "All awake"
     }
 }

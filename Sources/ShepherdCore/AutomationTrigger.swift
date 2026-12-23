@@ -76,10 +76,15 @@ public struct AutomationSchedule: Hashable, Sendable, Codable {
     /// The first run strictly after `date`, nil when the rule has ended.
     public func next(after date: Date, calendar: Calendar = .current) -> Date? {
         guard let rule = try? RRule.parse(rrule, calendar: calendar) else { return nil }
-        let anchor = start.map { Date(timeIntervalSince1970: $0) } ?? date
+        var anchor = start.map { Date(timeIntervalSince1970: $0) } ?? date
         if rule.end.occurrences != nil {
             // COUNT counts from the anchor, so walk from it.
             return rule.recurrences(of: anchor).lazy.first { $0 > date }
+        }
+        if rule.frequency == .minutely, anchor < date {
+            // Foundation steps through every minute since the anchor, so start from the last period before `date`.
+            let period = Double(rule.interval) * 60
+            anchor += (date.timeIntervalSince(anchor) / period).rounded(.down) * period
         }
         return rule.recurrences(of: anchor, in: date..<Date.distantFuture).lazy.first { $0 > date }
     }

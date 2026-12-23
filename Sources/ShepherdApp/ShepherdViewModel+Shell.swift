@@ -24,9 +24,3 @@ extension ShepherdViewModel {
         if sidebarOverlayShown { sidebarOverlayShown = false }
     }
 }
-
-/// The side pane's state, as the toolbar and tests read it.
-extension ShepherdViewModel {
-    /// The Changes tab is on screen.
-    var isReviewPaneShowing: Bool { rightPaneContent == .review }
-}

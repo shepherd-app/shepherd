@@ -47,7 +47,7 @@ struct ServerLifecycleRegressionTests {
 
         h.stop(keepFiles: true)
         // What a relaunch reads, from disk, before anything else lets the held write go.
-        let relaunched = ThreadOriginStore(directory: store.directory).load(sessionID: "acme-session")
+        let relaunched = ThreadOriginStore(directory: store.directory).loadSession(sessionID: "acme-session").entries
         gate.signal()
         #expect(relaunched.map(\.id) == ["u1"] && relaunched.first?.record.steered == true,
                 "the origin written before stop is there for the next run")

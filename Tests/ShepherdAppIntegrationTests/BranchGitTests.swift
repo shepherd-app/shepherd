@@ -100,10 +100,10 @@ struct BranchGitTests {
         defer { repo.remove() }
         try repo.commit("ledger.go", "a\nB\n", in: repo.clone)
         try repo.commit("ledger.go", "a\nB\nc\n", in: repo.clone)
-        #expect(BranchGit.ahead(cwd: repo.clone.path) == nil, "no upstream before the first push")
+        #expect(throws: (any Error).self, "no upstream before the first push") { try git(["rev-parse", "@{upstream}"], in: repo.clone) }
         try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
         #expect(try git(["rev-parse", "agent/refund-events"], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
-        #expect(BranchGit.ahead(cwd: repo.clone.path) == 0)
+        #expect(try git(["rev-list", "--count", "@{upstream}..HEAD"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "0")
         #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: "--force") }
     }
 
@@ -202,6 +202,39 @@ struct BranchGitTests {
         #expect(try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: true) == .done)
         #expect(try git(["merge-base", "--is-ancestor", "origin/main", "HEAD"], in: repo.clone).isEmpty)
         #expect(try repo.head("HEAD~1") == repo.head("origin/main"), "the branch's commit replays on top")
+    }
+
+    /// Offline: the Mac's sheet says so and updates onto the cached ref; a device, whose dialog promised a fetch, changes nothing.
+    @Test func aFailedFetchStopsOnlyAnUpdateThatRequiresOne() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        try repo.commit("main.txt", "1\n", in: repo.origin)
+        try git(["fetch", "-q"], in: repo.clone)
+        try repo.commit("ledger.go", "a\nB\n", in: repo.clone)
+        try git(["remote", "set-url", "origin", repo.clone.path + "-missing"], in: repo.clone)
+        let head = try repo.head()
+
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: true, requiresFetch: true)
+        }
+        #expect(try repo.head() == head)
+        #expect(BranchGit.conflict(cwd: repo.clone.path) == nil)
+
+        #expect(try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: true) == .done)
+        #expect(try repo.head("HEAD~1") == repo.head("origin/main"))
+
+        // A base only this checkout has was never going to be fetched.
+        try git(["branch", "local-base", "origin/main"], in: repo.clone)
+        #expect(try BranchGit.update(cwd: repo.clone.path, base: "local-base", rebase: true, requiresFetch: true) == .done)
+    }
+
+    @Test(arguments: [
+        (true as Bool?, "agent/x is up to date. Fetched just now."),
+        (false as Bool?, "agent/x is up to date · cached — fetch failed"),
+        (nil as Bool?, "agent/x is up to date."),
+    ])
+    func theSheetSaysWhetherItFetched(fetched: Bool?, message: String) {
+        #expect(BranchUpdateSheet.readyMessage(branch: "agent/x", behind: 0, fetched: fetched) == message)
     }
 
     @Test func aRebaseConflictStopsAndAbortRestoresTheBranch() throws {

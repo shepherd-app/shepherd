@@ -217,8 +217,20 @@ extension SessionServer {
         for automation in pending {
             do { try await startAutomation(automation.id) } catch {
                 ShepherdLog.warning("automation \(automation.name) failed to start: \(error)")
+                await recordLaunchFailure(automation.id, error: error)
             }
         }
+    }
+
+    /// A launch run that started nothing shows as a failed run, or the automation reads as never run. Not when a Run now got
+    /// there first, nor while the run history can't be written (the push would repeat for a run that isn't kept).
+    @MainActor
+    private func recordLaunchFailure(_ id: AutomationID, error: any Error) async {
+        guard await automationRunHistoryProblem() == nil,
+              let automation = state.automations.first(where: { $0.id == id }), automation.agentID == nil,
+              !startingAutomationRuns.contains(id) else { return }
+        await recordAutomationFailure(id, trigger: nil, triggerURL: nil, message: String(describing: error))
+        automationHosting?.triggersChanged()
     }
 
     @MainActor
@@ -235,7 +247,8 @@ extension SessionServer {
                 return .failed(code: "project_scope", message: "Use the Project's revision-checked loop controls.")
             }
             switch request {
-            case .create(let automation, let start):
+            case .create(var automation, let start):
+                automation.trigger = Self.anchored(automation.trigger, saved: nil)
                 try await addAutomation(automation)
                 automationHosting?.stateChanged()
                 automationHosting?.triggersChanged()
@@ -264,6 +277,7 @@ extension SessionServer {
                 guard var automation = state.automations.first(where: { $0.id == automationID }) else {
                     return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
+                let saved = automation.trigger
                 if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     automation.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
@@ -275,6 +289,7 @@ extension SessionServer {
                         return .failed(code: "invalid_automation", message: error.message)
                     }
                 }
+                automation.trigger = Self.anchored(automation.trigger, saved: saved)
                 try await updateAutomation(automation)
                 automationHosting?.triggersChanged()
                 automationHosting?.stateChanged()
@@ -309,6 +324,18 @@ extension SessionServer {
         } catch {
             return .failed(code: "failed", message: String(describing: error))
         }
+    }
+
+    /// A schedule saved with no start is counted from now, which `COUNT` needs to ever end. An
+    /// unchanged rule keeps what it had, so editing something else doesn't begin the count again.
+    private static func anchored(_ trigger: AutomationTrigger, saved: AutomationTrigger?) -> AutomationTrigger {
+        guard case .schedule(var schedule) = trigger, schedule.start == nil else { return trigger }
+        if case .schedule(let previous)? = saved, previous.rrule == schedule.rrule {
+            schedule.start = previous.start
+        } else {
+            schedule.start = Date().timeIntervalSince1970
+        }
+        return .schedule(schedule)
     }
 
     // MARK: Unscoped runs
@@ -500,9 +527,14 @@ extension SessionServer {
             return
         }
         if case .thread(let agentID) = automation.destination {
-            guard state.agents.contains(where: { $0.id == agentID }) else {
-                throw AgentStartFailure(message: "The loop's thread no longer exists")
+            func requireThread() throws {
+                guard state.agents.contains(where: { $0.id == agentID }) else {
+                    throw AgentStartFailure(message: "The loop's thread no longer exists")
+                }
             }
+            try requireThread()
+            await startThreadForAutomation(agentID)
+            try requireThread()
             guard await pushMessage(toAgent: agentID, text: prompt, delivery: .task) else {
                 throw AgentStartFailure(message: "The loop's thread isn't running")
             }

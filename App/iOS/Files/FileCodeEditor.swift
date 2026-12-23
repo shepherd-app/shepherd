@@ -159,13 +159,6 @@ struct FileCodeEditor: UIViewRepresentable {
     }
 }
 
-/// The caret's line and column, from 1 (the status bar's "Ln 94, Col 48").
-struct FileCursor: Equatable {
-    var line = 1
-    var column = 1
-    var label: String { "Ln \(line), Col \(column)" }
-}
-
 /// Syntax colors by kind, as the Changes reader colors a diff.
 @MainActor
 struct FileSyntaxPalette {

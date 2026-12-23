@@ -203,6 +203,12 @@ public struct SHSlashCommand: Identifiable, Equatable, Sendable {
         self.lead = lead
         self.status = status
     }
+
+    /// What its row is labelled.
+    public var spokenLabel: String {
+        (lead.map { $0 + " " + name } ?? "/\(name)") + (description.map { ", \($0)" } ?? "")
+            + (status.map { ", \($0.text)" } ?? "")
+    }
 }
 
 /// The slash menu (SlashMenu board): as wide as the composer card, "Commands · n of m", then
@@ -256,7 +262,7 @@ public struct SHSlashMenu: View {
                                 .equatable()
                         }
                         if commands.isEmpty {
-                            Text("No command matches “/\(query)”").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            Text(Self.emptyText(query: query)).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                                 .padding(.horizontal, SH.Space.l)
                                 .frame(height: SHComposerMetrics.slashRowHeight)
                         }
@@ -277,6 +283,8 @@ public struct SHSlashMenu: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
+
+    public nonisolated static func emptyText(query: String) -> String { "No command matches “/\(query)”" }
 
     /// How many rows fit a menu at most `height` tall (at least one, at most the board's eight).
     static func visibleRows(in height: CGFloat?) -> Int {
@@ -336,8 +344,7 @@ struct SHSlashRow: View, Equatable {
             }
         }
         .help(command.lead.map { $0 + " " + command.name } ?? "/" + command.name + (command.arguments.map { " " + $0 } ?? ""))
-        .accessibilityLabel((command.lead.map { $0 + " " + command.name } ?? "/\(command.name)") + (command.description.map { ", \($0)" } ?? "")
-                            + (command.status.map { ", \($0.text)" } ?? ""))
+        .accessibilityLabel(command.spokenLabel)
     }
 
     /// The boards' `.mi`: 10pt between parts and 8pt at the sides; touch and the old menu keep 12.
@@ -394,10 +401,9 @@ public struct SHModelOption: Identifiable, Equatable, Sendable {
     /// A trailing note in mono 11 (the context size, "200K").
     public var note: String?
     public var isCurrent: Bool
-    /// The model offers a raised service tier (Fast): the picker tags its row "fast", and the
-    /// model-settings popover marks it with a bolt.
+    /// The model offers a raised service tier (Fast).
     public var fast: Bool
-    /// The thinking level in use ("Medium") when this is the current model: the Mac's row sets it in bold in its levels.
+    /// The thinking level in use ("Medium") when this is the current model.
     public var currentLevel: String?
 
     public init(id: String, title: String, subtitle: String? = nil, note: String? = nil, isCurrent: Bool = false, fast: Bool = false,
@@ -423,9 +429,8 @@ public struct SHModelSection: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The model picker's list, flattened once from its sections rather than on every draw: one row
-/// per section header and per model, each model's position among the models (what ↑↓ and the
-/// highlight count in), and the list's height.
+/// The model picker's list, flattened once from its sections: one row per section header and per model, and each model's
+/// position among the models.
 public struct SHModelList: Equatable, Sendable {
     public struct Row: Identifiable, Equatable, Sendable {
         public enum Kind: Equatable, Sendable {
@@ -436,358 +441,30 @@ public struct SHModelList: Equatable, Sendable {
         /// Unique in the list: a model can be in Recent and in its provider's section.
         public let id: String
         public let kind: Kind
-        /// What the row takes in the list.
-        public var height: CGFloat = 0
-
-        /// The model's position among the list's models; nil for a header.
-        public var position: Int? {
-            if case .option(_, let position) = kind { return position }
-            return nil
-        }
     }
 
     public let rows: [Row]
-    /// Every model in order: `options[selection]` is the highlighted one.
+    /// Every model in order.
     public let options: [SHModelOption]
-    /// The row of each model in `options`.
-    private let optionRows: [String]
-    /// Every row at its height: headers 24pt with 4pt above; models 40pt, or on the Mac as their content sets it (`rowHeight`).
-    public let height: CGFloat
 
     public init(sections: [SHModelSection]) {
         var rows: [Row] = []
         var options: [SHModelOption] = []
-        var optionRows: [String] = []
-        var total: CGFloat = 0
         for section in sections where !section.options.isEmpty {
-            let header = SHComposerMetrics.menuHeaderHeight + SHComposerMetrics.modelSectionGap
-            rows.append(Row(id: "#" + section.title, kind: .header(section.title), height: header))
-            total += header
+            rows.append(Row(id: "#" + section.title, kind: .header(section.title)))
             for option in section.options {
-                let id = section.title + "/" + option.id
-                let height = Self.rowHeight(option)
-                total += height
-                rows.append(Row(id: id, kind: .option(option, position: options.count), height: height))
+                rows.append(Row(id: section.title + "/" + option.id, kind: .option(option, position: options.count)))
                 options.append(option)
-                optionRows.append(id)
             }
         }
         self.rows = rows
         self.options = options
-        self.optionRows = optionRows
-        height = total
-    }
-
-    /// A model's row: 40pt on iOS. On the Mac the board's `.mi.two` sizes to its content: 7pt over and under the id
-    /// (mono 12.5 on 1.5) and its levels (12 on 17, as many lines as they wrap to), 2pt between; a row with no levels is
-    /// the id alone, at least 30pt.
-    static func rowHeight(_ option: SHModelOption) -> CGFloat {
-        #if os(macOS)
-        let id = SHComposerMetrics.modelIdSize * SHComposerMetrics.modelIdLineHeight
-        let padding = 2 * SHComposerMetrics.modelRowPadding
-        guard option.subtitle != nil else { return max(SHComposerMetrics.modelRowMinHeight, padding + id) }
-        let line = SHTextStyle.caption.size * SHTextStyle.caption.lineHeight
-        return padding + id + SH.Space.xxs + CGFloat(levelLines(option)) * line
-        #else
-        return SHComposerMetrics.modelRowHeight
-        #endif
-    }
-
-    #if os(macOS)
-    private static let wraps = NSCache<NSString, NSNumber>()
-
-    /// How many lines the option's levels take beside its check and its trailing tags.
-    static func levelLines(_ option: SHModelOption) -> Int {
-        guard let levels = option.subtitle else { return 0 }
-        // Nothing under about 28 characters comes near the row's width.
-        guard levels.count > 28 else { return 1 }
-        let font = SHFonts.platform(mono: false, weight: .regular, size: SHTextStyle.caption.size)
-        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
-        let tags = [option.fast ? "fast" : nil, option.note].compactMap { $0 }
-        let spacing = SHComposerMetrics.menuPartSpacing
-        let available = SHComposerMetrics.modelPickerWidth - 2 * SH.Space.s - 2 * SH.Space.m - SHComposerMetrics.modelCheckWidth - spacing
-            - tags.reduce(0) { $0 + spacing + width($1) }
-        let key = "\(Int(available))|\(option.currentLevel ?? "")|\(levels)" as NSString
-        if let known = wraps.object(forKey: key) { return known.intValue }
-        let text = SHModelLevelsLabel.attributed(levels, current: option.currentLevel, color: .black)
-        let height = text.boundingRect(with: NSSize(width: available, height: CGFloat.greatestFiniteMagnitude), options: [.usesLineFragmentOrigin]).height
-        let lines = max(1, Int((height / SHModelLevelsLabel.lineHeight).rounded()))
-        wraps.setObject(NSNumber(value: lines), forKey: key)
-        return lines
-    }
-    #endif
-
-    /// The row that shows `options[position]`.
-    public func rowID(ofOption position: Int) -> String? {
-        optionRows.indices.contains(position) ? optionRows[position] : nil
-    }
-}
-
-/// The model picker (ModelPicker board): 380pt, a search row ("Search models", the picker's
-/// chord trailing) over Recent and one section per provider; two-line 40pt rows with a `running`
-/// check on the current model, its name in mono 12.5 (truncated in the middle, so the provider
-/// and the model's tail both show; the whole id in its tooltip), a second line, and its context
-/// size trailing. The list is at most 360pt tall, and the whole picker at most `maxHeight`. The
-/// search field takes focus and drives the selection.
-///
-/// A catalog runs to hundreds of models, so the list is lazy: only the rows on screen exist, and
-/// a row redraws only when its model or its highlight changes. ↑↓ scroll the highlight into view;
-/// the pointer passing over rows (or the list scrolling under it) moves the highlight without
-/// scrolling the list.
-public struct SHModelPicker: View {
-    @Binding var query: String
-    let list: SHModelList
-    let loading: Bool
-    @Binding var selection: Int
-    let maxHeight: CGFloat?
-    /// The chord that opens the picker ("⇧⌘M"), shown in the search row.
-    let shortcut: String?
-    let onChoose: (SHModelOption) -> Void
-    let onClose: () -> Void
-    /// How a section's name reads in its header ("openai" as "OpenAI"); the list keeps the id.
-    var headerName: (String) -> String = { $0 }
-    @FocusState private var searching: Bool
-    /// The model the pointer just highlighted, until the highlight's change is seen.
-    @State private var pointed: Int?
-    @State private var listMotion = SHMenuListMotion()
-
-    public init(query: Binding<String>, list: SHModelList, loading: Bool = false, selection: Binding<Int>,
-                maxHeight: CGFloat? = nil, shortcut: String? = nil, onChoose: @escaping (SHModelOption) -> Void,
-                onClose: @escaping () -> Void) {
-        _query = query
-        self.list = list
-        self.loading = loading
-        _selection = selection
-        self.maxHeight = maxHeight
-        self.shortcut = shortcut
-        self.onChoose = onChoose
-        self.onClose = onClose
-    }
-
-    public init(query: Binding<String>, sections: [SHModelSection], loading: Bool = false, selection: Binding<Int>,
-                maxHeight: CGFloat? = nil, shortcut: String? = nil, onChoose: @escaping (SHModelOption) -> Void,
-                onClose: @escaping () -> Void) {
-        self.init(query: query, list: SHModelList(sections: sections), loading: loading, selection: selection, maxHeight: maxHeight,
-                  shortcut: shortcut, onChoose: onChoose, onClose: onClose)
-    }
-
-    /// Names a section's header with `name` instead of its id.
-    public func headerNames(_ name: @escaping (String) -> String) -> Self {
-        var picker = self
-        picker.headerName = name
-        return picker
-    }
-
-    /// The list's height limit: the board's 360pt, or what `maxHeight` leaves under the search.
-    static func listMaxHeight(in height: CGFloat?) -> CGFloat {
-        let chrome = SHComposerMetrics.modelSearchHeight + 2 * SHComposerMetrics.modelListInset
-        return max(SHComposerMetrics.modelRowHeight, min(SHComposerMetrics.modelPickerMaxHeight, (height ?? .infinity) - chrome))
-    }
-
-    private static let loadingRow = "loading"
-
-    public var body: some View {
-        let sh = Color.sh
-        // Rows have fixed heights, so the list's height is known without laying any of them out.
-        let height = min(list.height + (loading ? SHComposerMetrics.menuRowHeight : 0), Self.listMaxHeight(in: maxHeight))
-        ScrollViewReader { proxy in
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: SH.Space.m) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .medium)).foregroundStyle(sh.textTertiary)
-                    TextField(text: $query, prompt: Text("Search models").foregroundStyle(sh.textTertiary)) { Text("Search models") }
-                        .textFieldStyle(.plain)
-                        .font(.shSans(13))
-                        .foregroundStyle(sh.textPrimary)
-                        .focused($searching)
-                        .onKeyPress(.downArrow) { move(to: selection + 1); return .handled }
-                        .onKeyPress(.upArrow) { move(to: selection - 1); return .handled }
-                        .onKeyPress(.return) {
-                            if list.options.indices.contains(selection) { onChoose(list.options[selection]) }
-                            return .handled
-                        }
-                        .onKeyPress(.escape) { onClose(); return .handled }
-                        .accessibilityLabel("Search models")
-                    if let shortcut {
-                        #if os(macOS)
-                        Text(shortcut).font(.sh(.caption)).foregroundStyle(sh.textTertiary).accessibilityHidden(true)
-                        #else
-                        Text(shortcut).font(.shMono(11)).foregroundStyle(sh.textTertiary).accessibilityHidden(true)
-                        #endif
-                    }
-                }
-                #if os(macOS)
-                .padding(.horizontal, 14)
-                #else
-                .padding(.horizontal, SH.Space.m)
-                #endif
-                .frame(height: SHComposerMetrics.modelSearchHeight)
-                .overlay(alignment: .bottom) { SHHairline() }
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if loading {
-                            SHBusyLabel("Loading models…")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, SH.Space.m)
-                            .frame(height: SHComposerMetrics.menuRowHeight)
-                            .id(Self.loadingRow)
-                            .shTransition(.content)
-                        }
-                        ForEach(list.rows) { row in
-                            SHModelListRow(row: row, highlighted: row.position == selection, headerName: headerName, choose: onChoose, hover: { position in
-                                guard position != selection else { return }
-                                pointed = position
-                                selection = position
-                            })
-                            .equatable()
-                        }
-                    }
-                    // The catalog arriving replaces "Loading models…"; filtering stays instant.
-                    .shAnimation(.content, value: loading)
-                }
-                .modifier(SHMenuListStartsAtTop(top: top, proxy: proxy, list: listMotion))
-                .frame(height: height)
-                .padding(.horizontal, SH.Space.s)
-                .padding(.vertical, SHComposerMetrics.modelListInset)
-                .onChange(of: selection) { _, position in
-                    // Each pointer move is seen once, so a later ↑↓ back to that row still shows it.
-                    defer { pointed = nil }
-                    guard position != pointed, let row = list.rowID(ofOption: position) else { return }
-                    listMotion.moved = true
-                    proxy.scrollTo(row)
-                }
-                // A new query starts over at the top of its results.
-                .onChange(of: query) { _, _ in
-                    selection = 0
-                    if let top { proxy.scrollTo(top, anchor: .top) }
-                }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .modifier(SHMenuSurface(width: SHComposerMetrics.modelPickerWidth, padding: 0))
-        .task {
-            // All models replaces a focused settings menu. Let its AppKit focus release
-            // finish before claiming the search field, rather than losing this claim to it.
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            searching = true
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Choose a model")
-    }
-
-    /// The list's first row: "Loading models…" while the catalog loads.
-    private var top: String? { loading ? Self.loadingRow : list.rows.first?.id }
-
-    /// ↑↓: the highlight moves (and the list scrolls just enough to show it).
-    private func move(to position: Int) {
-        selection = min(max(0, list.options.count - 1), max(0, position))
-    }
-}
-
-/// One row of the model list. Equatable on what it draws (closures aside), so a highlight moving
-/// redraws the two rows it moves between and nothing else. One view whatever the row is, so the
-/// lazy list never has to build a row to learn its shape.
-struct SHModelListRow: View, Equatable {
-    let row: SHModelList.Row
-    let highlighted: Bool
-    let headerName: (String) -> String
-    let choose: (SHModelOption) -> Void
-    let hover: (Int) -> Void
-
-    static func == (a: Self, b: Self) -> Bool { a.row == b.row && a.highlighted == b.highlighted }
-
-    /// The levels in one run, the one in use bold (GXModel: "Off, Minimal, Low, **Medium**, High").
-    private static func levels(_ line: String, current: String?) -> AttributedString {
-        var text = AttributedString()
-        for (index, level) in line.components(separatedBy: ", ").enumerated() {
-            if index > 0 { text += AttributedString(", ") }
-            var part = AttributedString(level)
-            if level == current { part.font = .sh(.caption, weight: .semibold) }
-            text += part
-        }
-        return text
-    }
-
-    var body: some View {
-        let sh = Color.sh
-        VStack(spacing: 0) {
-            switch row.kind {
-            case .header(let title):
-                SHMenuHeader(headerName(title), inset: SH.Space.m + SH.Space.xxs)
-                    .padding(.top, SHComposerMetrics.modelSectionGap)
-            case .option(let option, let position):
-                #if os(macOS)
-                // The boards' `.mi.two`: a 14pt ink check, the id in mono over its levels (`textSecondary`), the context size
-                // in 12 `textTertiary` at the trailing top; 7pt over 8, radius 7. A level list that runs long truncates.
-                SHMenuRow(highlighted: highlighted, alignment: .top,
-                          padding: EdgeInsets(top: SHComposerMetrics.modelRowPadding, leading: SH.Space.m, bottom: SHComposerMetrics.modelRowPadding, trailing: SH.Space.m),
-                          height: SHComposerMetrics.modelRowMinHeight, action: { choose(option) }, onHover: { hover(position) }) {
-                    Image(systemName: "checkmark").font(.sh(.caption, weight: .semibold)).foregroundStyle(sh.textPrimary)
-                        .frame(width: SHComposerMetrics.modelCheckWidth)
-                        .opacity(option.isCurrent ? 1 : 0)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                        Text(option.title).shText(size: SHComposerMetrics.modelIdSize, mono: true, lineHeight: SHComposerMetrics.modelIdLineHeight)
-                            .foregroundStyle(sh.textPrimary)
-                            .lineLimit(1).truncationMode(.middle)
-                            .frame(minHeight: SHComposerMetrics.modelIdSize * SHComposerMetrics.modelIdLineHeight)
-                        if let subtitle = option.subtitle {
-                            if SHModelList.levelLines(option) > 1 {
-                                // Levels that wrap break as the board's CSS does, filling each line (SwiftUI's Text pushes a lone last word up).
-                                SHModelLevelsLabel(levels: subtitle, current: option.currentLevel)
-                            } else {
-                                Text(Self.levels(subtitle, current: option.currentLevel)).shText(.caption).foregroundStyle(sh.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .frame(minHeight: SHModelLevelsLabel.lineHeight)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if option.fast {
-                        Text("fast").font(.sh(.caption)).foregroundStyle(sh.textTertiary).fixedSize()
-                    }
-                    if let note = option.note {
-                        Text(note).font(.sh(.caption)).foregroundStyle(sh.textTertiary).fixedSize()
-                    }
-                }
-                .help(option.id)
-                .accessibilityLabel(option.id + (option.isCurrent ? ", current" : "") + (option.fast ? ", offers Fast" : "")
-                    + (option.subtitle.map { ", \($0)" } ?? ""))
-                #else
-                SHMenuRow(highlighted: highlighted, padding: EdgeInsets(top: 0, leading: SH.Space.m + SH.Space.xxs, bottom: 0, trailing: SH.Space.m + SH.Space.xxs),
-                          height: SHComposerMetrics.modelRowHeight, action: { choose(option) }, onHover: { hover(position) }) {
-                    Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(sh.running)
-                        .frame(width: 12)
-                        .opacity(option.isCurrent ? 1 : 0)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(option.title).font(.shMono(12.5)).foregroundStyle(sh.textPrimary)
-                            .lineLimit(1).truncationMode(.middle)
-                        if let subtitle = option.subtitle {
-                            Text(subtitle).font(.sh(.caption)).foregroundStyle(sh.textSecondary)
-                                .lineLimit(1).truncationMode(.tail)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    // The model has a Fast tier (SHComposer › Menus: "fast" beside claude-sonnet).
-                    if option.fast {
-                        Text("fast").font(.shMono(11)).foregroundStyle(sh.textTertiary).fixedSize()
-                    }
-                    if let note = option.note {
-                        Text(note).font(.shMono(11)).foregroundStyle(sh.textTertiary).fixedSize()
-                    }
-                }
-                .help(option.id)
-                .accessibilityLabel(option.id + (option.isCurrent ? ", current" : "") + (option.fast ? ", offers Fast" : "")
-                    + (option.subtitle.map { ", \($0)" } ?? ""))
-                #endif
-            }
-        }
     }
 }
 
 // MARK: Model settings choices
 
-/// A thinking level the model-settings popover offers ("Low", note "quick").
+/// A thinking level the model controls offer ("Low", note "quick").
 public struct SHThinkingOption: Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
@@ -801,7 +478,7 @@ public struct SHThinkingOption: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A speed the model-settings popover offers ("Fast", "Faster responses, billed at a higher rate").
+/// A speed the model controls offer ("Fast", "Faster responses, billed at a higher rate").
 public struct SHSpeedOption: Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
@@ -817,51 +494,3 @@ public struct SHSpeedOption: Identifiable, Equatable, Sendable {
         self.boosted = boosted
     }
 }
-
-#if os(macOS)
-/// A model's levels over more than one line, set by the text system with no line-break strategy (see `SHPlainParagraph`): each line
-/// fills as the board's CSS fills it. The one in use is semibold; the line height is the caption's 17.
-struct SHModelLevelsLabel: NSViewRepresentable {
-    let levels: String
-    let current: String?
-    @Environment(\.self) private var environment
-
-    nonisolated static var lineHeight: CGFloat { SHTextStyle.caption.size * SHTextStyle.caption.lineHeight }
-
-    nonisolated static func attributed(_ levels: String, current: String?, color: NSColor) -> NSAttributedString {
-        let style = NSMutableParagraphStyle()
-        style.lineBreakStrategy = []
-        style.minimumLineHeight = lineHeight
-        style.maximumLineHeight = lineHeight
-        let regular = SHFonts.platform(mono: false, weight: .regular, size: SHTextStyle.caption.size)
-        let bold = SHFonts.platform(mono: false, weight: .semibold, size: SHTextStyle.caption.size)
-        let text = NSMutableAttributedString()
-        for (index, level) in levels.components(separatedBy: ", ").enumerated() {
-            if index > 0 { text.append(NSAttributedString(string: ", ", attributes: [.font: regular, .foregroundColor: color, .paragraphStyle: style])) }
-            text.append(NSAttributedString(string: level, attributes: [.font: level == current ? bold : regular, .foregroundColor: color,
-                                                                        .paragraphStyle: style]))
-        }
-        return text
-    }
-
-    func makeNSView(context: Context) -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: "")
-        label.drawsBackground = false
-        label.isSelectable = false
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return label
-    }
-
-    func updateNSView(_ label: NSTextField, context: Context) {
-        let color = Color.sh.textSecondary.resolve(in: environment)
-        let attributed = Self.attributed(levels, current: current, color: NSColor(cgColor: color.cgColor) ?? .secondaryLabelColor)
-        if label.attributedStringValue != attributed { label.attributedStringValue = attributed }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView label: NSTextField, context: Context) -> CGSize? {
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
-        let fitted = label.sizeThatFits(NSSize(width: width ?? CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
-        return CGSize(width: width ?? fitted.width.rounded(.up), height: fitted.height.rounded(.up))
-    }
-}
-#endif

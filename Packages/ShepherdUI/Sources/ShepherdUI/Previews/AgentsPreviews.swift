@@ -39,12 +39,12 @@ private enum AgentsSamples {
 #Preview("Inspector parts") {
     SHPreviewBoth {
         VStack(spacing: 0) {
-            SHInspectorHeader("tests", position: "3 of 3", state: .done, meta: "claude-sonnet · 11 turns", accent: "done 11:02") {
+            SHInspectorHeader("tests", meta: "claude-sonnet · 11 turns") {
                 Button {} label: { Image(systemName: "chevron.left") }.buttonStyle(.shIcon).accessibilityLabel("Previous subagent")
                 Button {} label: { Image(systemName: "chevron.right") }.buttonStyle(.shIcon).accessibilityLabel("Next subagent")
                 Button {} label: { Image(systemName: "xmark") }.buttonStyle(.shIcon).accessibilityLabel("Close inspector")
             }
-            SHRunBrief(goal: "Cover the presentation layer on both simulators.", result: "Added 6 tests to `NativePresentationTests`; all 14 pass.")
+            SHRunBrief(result: "Added 6 tests to `NativePresentationTests`; all 14 pass.")
             SHRunActions {
                 Button("Re-run") {}.buttonStyle(.sh(.secondary, size: .s))
                 Button {} label: { Label("Fork", systemImage: "arrow.branch") }.buttonStyle(.sh(.secondary, size: .s))

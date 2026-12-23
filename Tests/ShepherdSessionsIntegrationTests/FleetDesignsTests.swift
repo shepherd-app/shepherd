@@ -114,7 +114,7 @@ struct FleetDesignsTests {
         }
 
         // A rename on the MacBook Pro is the mini's too, and so is its deletion.
-        try await a.server.renameDesign(id, to: "Checkout, second pass")
+        _ = try await a.server.updateDesignIndex(id, patch: .object(["title": .string("Checkout, second pass")]))
         try await eventually("the mini to read the new name", timeout: .seconds(30)) {
             b.server.state.designs.first { $0.id == id }?.name == "Checkout, second pass"
         }
@@ -208,7 +208,7 @@ struct FleetDesignsTests {
         #expect(a.server.fleetSyncWinner(unit)?.macName == "Mac mini")
         // The MacBook Pro's edit isn't lost: it is that board's last version there.
         let versions = try await a.server.designs.versions(id, path: Self.board)
-        #expect(versions.last?.sha256 == DesignStore.sha256(Data(mine.utf8)))
+        #expect(versions.last?.sha256 == FleetSyncProtocol.hash(Data(mine.utf8)))
     }
 
     // MARK: Comments on both Macs

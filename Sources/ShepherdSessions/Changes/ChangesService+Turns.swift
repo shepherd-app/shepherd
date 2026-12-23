@@ -48,7 +48,13 @@ final class TurnStore: @unchecked Sendable {
     // A snapshot taken before damage was detected must not overwrite a later repair.
     private var generation = 0
     private let io = DispatchQueue(label: "shepherd.changes.turns", qos: .utility)
-    private var writeScheduled = false
+    /// The delayed write still to run, if any.
+    private var scheduled: Int?
+    private var tickets = 0
+    /// The host is stopping or being replaced: nothing waits any more.
+    private var writingThrough = false
+    /// Only on `io`: each agent's records as last written, so a write encodes only what changed.
+    private var fragments: [String: (records: [TurnRecord], json: Data)] = [:]
     /// The file as `io` last decoded or wrote it.
     private var verified: [Int]?
     /// Installed before serving threads. Reads committed IDs without waiting for the server queue.
@@ -59,6 +65,15 @@ final class TurnStore: @unchecked Sendable {
     var beforeWrite: (@Sendable ([String: [TurnRecord]]) throws -> Void)?
     /// Per-instance test seam, installed before use. Runs on `io` before the file is decoded again.
     var beforeLoad: (@Sendable () -> Void)?
+    /// Per-instance test seam, installed before use. Runs on `io` for each agent a write encodes.
+    var onEncode: (@Sendable (String) -> Void)?
+    /// How long an ordinary save waits for more changes. Checkpoints never wait, and `flush` writes
+    /// at once; a crash inside the delay loses those changes.
+    var writeDelay: TimeInterval = 5
+    /// Per-instance test seam, installed before use: runs a delayed save on `io`.
+    var later: @Sendable (DispatchQueue, TimeInterval, @escaping @Sendable () -> Void) -> Void = { queue, delay, work in
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
+    }
 
     /// Every turn recorded as running, ended or not.
     func running() -> [(agent: AgentID, record: TurnRecord)] {
@@ -123,7 +138,7 @@ final class TurnStore: @unchecked Sendable {
                 defer { damage = problem }
                 guard damage == nil else { return nil }
                 generation += 1
-                writeScheduled = false
+                scheduled = nil
                 return records ?? [:]
             }
             if let affected {
@@ -264,22 +279,53 @@ final class TurnStore: @unchecked Sendable {
 
     /// Caller holds `lock`. All physical writes run on `io`.
     private func scheduleWrite() {
-        guard damage == nil, !writeScheduled else { return }
-        writeScheduled = true
-        let generation = self.generation
-        io.async {
-            let snapshot = self.lock.withLock { () -> Snapshot? in
-                guard generation == self.generation else { return nil }
-                self.writeScheduled = false
-                return self.snapshot()
-            }
-            if let snapshot { try? self.write(snapshot, generation: generation) }
+        guard damage == nil, scheduled == nil else { return }
+        tickets += 1
+        let ticket = tickets
+        scheduled = ticket
+        later(io, writingThrough ? 0 : writeDelay) { self.writePending(ticket: ticket) }
+    }
+
+    /// Only on `io`. A delayed save does nothing once `flush` or damage has taken its place, or a
+    /// checkpoint has already saved everything.
+    private func writePending(ticket: Int? = nil) {
+        let pending = lock.withLock { () -> (Snapshot, Int)? in
+            if let ticket, ticket != scheduled { return nil }
+            scheduled = nil
+            guard damage == nil, !dirty.isEmpty else { return nil }
+            return (snapshot(), generation)
         }
+        if let pending { try? write(pending.0, generation: pending.1) }
+    }
+
+    /// The whole file, one object keyed by agent. Only on `io`.
+    private func encoded(_ records: Records) throws -> Data {
+        let encoder = JSONEncoder()
+        var next: [String: (records: [TurnRecord], json: Data)] = [:]
+        var file = Data("{".utf8)
+        for (key, list) in records.sorted(by: { $0.key < $1.key }) {
+            let json: Data
+            if let cached = fragments[key], cached.records == list {
+                json = cached.json
+            } else {
+                onEncode?(key)
+                var member = try encoder.encode(key)
+                member.append(UInt8(ascii: ":"))
+                member.append(try encoder.encode(list))
+                json = member
+            }
+            next[key] = (list, json)
+            if file.count > 1 { file.append(UInt8(ascii: ",")) }
+            file.append(json)
+        }
+        file.append(UInt8(ascii: "}"))
+        fragments = next
+        return file
     }
 
     private func write(_ snapshot: Snapshot, generation: Int) throws {
         try beforeWrite?(snapshot.records)
-        let data = try JSONEncoder().encode(snapshot.records)
+        let data = try encoded(snapshot.records)
         try recheck()
         try lock.withLock { try checkGeneration(generation) }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -344,8 +390,17 @@ final class TurnStore: @unchecked Sendable {
         }
     }
 
-    /// Waits for pending saves (tests, and the server's stop).
-    func flush() { io.sync {} }
+    /// Writes what is still waiting.
+    func flush() { io.sync { writePending() } }
+
+    /// The host is stopping or about to be replaced: saves now, and lets nothing later wait.
+    func writeThrough() {
+        lock.withLock { writingThrough = true }
+        flush()
+    }
+
+    /// The host was not replaced after all.
+    func delayWrites() { lock.withLock { writingThrough = false } }
 
     /// The turns as clients see them: Undo only on the last turn, once it has ended and changed
     /// something; Redo only on the last turn, once undone. Damage leaves the cards in place.
@@ -613,6 +668,10 @@ extension ChangesService {
                     TurnAttribution.relativePath(path, cwd: cwd, home: home, root: root, realParent: Self.realPath)
                 },
                 savedPath: { $0.hasPrefix(root + "/") ? String($0.dropFirst(root.count + 1)) : nil })
+        } else {
+            // The log no longer knows when the turn ran, so nothing says who else wrote during it.
+            evidence.shared = true
+            evidence.lossy = true
         }
         var own = TurnAttribution.classify(changed: changed.map(TurnAttribution.Change.init), evidence: evidence).own
         if let previous { own.formIntersection(previous) }
@@ -711,10 +770,6 @@ extension ChangesService {
             publish(agentID)
             throw error
         }
-    }
-
-    func reclassifyQuietly(agentID: AgentID) {
-        _ = try? reclassify(agentID: agentID)
     }
 
     /// The refusal for an Undo whose files a late writer turned out to share.
@@ -826,6 +881,8 @@ extension ChangesService {
         defer { endWrite(span) }
         var mayHaveApplied = !completed.isEmpty || recovery.inFlight.map { !targetChanges.contains($0) } == true
         do {
+            // One checkpoint per path records the path before it as done and this one as in flight:
+            // no file is touched between those two, and either state of the in-flight path is accepted.
             for entry in ordered where !completed.contains(entry.path) {
                 recovery.inFlight = entry.path
                 try checkpoint("\(action) was interrupted. Retry \(action.lowercased()) to finish; files may be partially changed.")
@@ -839,7 +896,6 @@ extension ChangesService {
                 }
                 recovery.completed.append(entry.path)
                 recovery.inFlight = nil
-                try checkpoint("\(action) was interrupted. Retry \(action.lowercased()) to finish; files may be partially changed.")
             }
             try turnStore.finishOperation(agentID, turnID: turnID, generation: history.generation, state: redo ? .ready : .undone)
         } catch let error as ChangesError where error.code == ChangesError.unavailable {

@@ -33,11 +33,8 @@ struct RemoteHostRecordTests {
     }
 
     @Test(arguments: [nil, "", "   "] as [String?])
-    func aBlankTokenKeepsTheSavedOneUnlessATokenIsRequired(token: String?) throws {
+    func aBlankTokenKeepsTheSavedOne(token: String?) throws {
         #expect(try RemoteHostEntry(name: "", address: "mac", port: "7433", token: token).token == nil)
-        #expect(throws: RemoteHostEntry.Problem.token) {
-            try RemoteHostEntry(name: "", address: "mac", port: "7433", token: token, requireToken: true)
-        }
     }
 
     @Test func recordsRoundTripInOrder() {

@@ -468,7 +468,8 @@ extension FleetDispatch {
         record.updatedAt = now
         if var info = record.move {
             info.committed = false
-            info.cancelPending = target != nil && !wasCommitted
+            // One still waiting for the turn has sent the other Mac nothing.
+            info.cancelPending = target != nil && !wasCommitted && info.stage != .waitingTurn
             record.move = info
         }
         outbound[id] = record
@@ -480,6 +481,7 @@ extension FleetDispatch {
         if record.move?.stage != .waitingTurn { restoreInboundResults(of: record.move?.agentID) }
         save()
         if !wasCommitted { sendMoveCancel(id) }
+        scheduleEvaluation()
     }
 
     /// A move that ended before it handed over leaves a dispatched thread owing the result it still owed.
@@ -495,8 +497,13 @@ extension FleetDispatch {
 
     /// Tells the other Mac to drop what it holds for a move that did not happen (until it answers, or never heard of it).
     func sendMoveCancel(_ id: UUID) {
-        guard let record = outbound[id], record.kind == .move, record.move?.cancelPending == true, let target = record.targetHostID,
-              !sending.contains(id), let link = client(target) else { return }
+        guard let record = outbound[id], record.kind == .move, record.move?.cancelPending == true, let target = record.targetHostID else { return }
+        // A Mac that left the fleet can't be told.
+        guard peers().contains(where: { $0.hostID == target }) else {
+            outbound[id]?.move?.cancelPending = false
+            return save()
+        }
+        guard !sending.contains(id), let link = client(target) else { return }
         sending.insert(id)
         Task { [weak self] in
             var settled = false
@@ -523,7 +530,8 @@ extension FleetDispatch {
             case .waitingTurn: advanceMove(record.id)
             case .preparing:
                 if record.move?.committed == true { sendCommit(record.id) } else if record.move?.stage == .stopping { continueStop(record.id) }
-            case .failed where record.move?.cancelPending == true: sendMoveCancel(record.id)
+            case .failed where record.move?.cancelPending == true, .cancelled where record.move?.cancelPending == true:
+                sendMoveCancel(record.id)
             default: break
             }
         }

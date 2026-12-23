@@ -15,7 +15,7 @@ extension FixtureCatalog {
         let settle: @MainActor (MobileApp) async -> Void = { app in
             let store = AutomationsStore.of(app.hosts)
             await store.refresh()
-            store.chosen = checkout
+            app.navigator.loopWindow.chosen = checkout
         }
         let detail = MobileRoute.automations(.detail(host: FixtureData.studio, automation: LoopFixtureData.checkout))
         let movingPick = LoopFlowState(), movingDismiss = LoopFlowState()

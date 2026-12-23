@@ -111,10 +111,13 @@ struct QueueEditorHost: ViewModifier {
     let presentation: ComposerPresentation
     /// False for a Project's conversation, which has no native queue.
     let queued: Bool
+    @State private var hostID = UUID()
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: Binding(get: { queued ? presentation.editing : nil }, set: { if $0 == nil { close(save: false) } })
+            // A composer already gone says nothing about what the person did: `leave` settles that.
+            .sheet(item: Binding(get: { queued ? presentation.editing : nil },
+                                 set: { if $0 == nil, presentation.editorHost == hostID { close(save: false) } })
                 .whenActive(detailActive)) { message in
                 QueueEditorSheet(number: (state.queuedIndex(message.id) ?? 0) + 1, text: Binding(get: { presentation.editText }, set: { presentation.editText = $0 }),
                                  allowsEmpty: NativeCaptureCard.parse(message.text) != nil,
@@ -134,7 +137,23 @@ struct QueueEditorHost: ViewModifier {
             .onChange(of: state.rows.isEmpty) { _, empty in
                 if empty { close(save: false) }
             }
-            .onDisappear { close(save: false) }
+            .onAppear { if queued { presentation.editorHost = hostID } }
+            .onDisappear { leave() }
+    }
+
+    /// The composer left the screen. The editor and what is typed in it are the window's, so another composer of this thread
+    /// takes them over and the hold stays; with none, the person has left and the message is let go.
+    private func leave() {
+        guard queued, presentation.editorHost == hostID else { return }
+        presentation.editorHost = nil
+        let state = state
+        let presentation = presentation
+        let store = store
+        Task {
+            try? await Task.sleep(for: MobileLayout.queueEditorHandOver)
+            guard presentation.editorHost == nil else { return }
+            await state.closeQueueEdit(presentation: presentation, store: store, save: false)
+        }
     }
 
     private func close(save: Bool) {

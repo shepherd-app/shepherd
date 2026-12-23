@@ -144,9 +144,6 @@ struct AgentBannersTests {
                         message("assistant", "Done. Tests pass.")]
         #expect(AgentBanners.closingReply(in: messages) == "Done. Tests pass.")
         #expect(AgentBanners.closingReply(in: messages + [message("user", "And the docs?")]) == nil)
-        #expect(AgentBanners.lastPrompt(in: messages) == "Fix it")
-        #expect(AgentBanners.lastPrompt(in: messages + [message("user", "Later", status: "queued")]) == "Fix it",
-                "a queued message has not opened a turn")
     }
 
     // MARK: Questions

@@ -26,10 +26,10 @@ enum ForgeHooks {
         case .phone:
             navigator.open(page)
         case .pad:
-            store.choose(key)
+            navigator.forgeWindow.choose(key, in: store)
             // Already in front (pushed by a narrow list, or carried as the Duo opened): a second list would cover it and its sheet.
             if !navigator.padFolded, navigator.padPath.last == page { return }
-            store.reveal = key
+            navigator.forgeWindow.reveal = key
             if navigator.padPath.last != .forge(.list) { navigator.open(.forge(.list)) }
         }
     }
@@ -68,7 +68,6 @@ extension MobileLayout {
     /// A review or merge sheet's share of the screen's height under the status bar, the page showing above it: the boards' sheets start
     /// 112pt down a 844pt screen (MobilePRReview, MobilePRMerge).
     static let forgeSheetFraction: CGFloat = 0.945
-    static let forgeMergeSheetFraction: CGFloat = forgeSheetFraction
     /// An Activity comment's author initial.
     static let forgeAvatar: CGFloat = 24
 }

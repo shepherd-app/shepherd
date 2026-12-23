@@ -38,6 +38,8 @@ final class ComposerPresentation {
     var openWork: Set<String> = []
     var editing: NativeQueuedMessage?
     var editText = ""
+    /// The composer drawing the queue's editor (`QueueEditorHost`); nil between one leaving and the next arriving.
+    @ObservationIgnored var editorHost: UUID?
     /// Where the field's caret is: for dictation's words, and for a field built again with the keyboard.
     let caret = DictationCaret()
     private(set) var findRequest: ThreadFindRequest?

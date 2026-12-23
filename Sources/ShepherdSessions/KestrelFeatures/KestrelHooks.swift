@@ -225,8 +225,14 @@ final class KestrelHooks {
     /// The environment a hook runs in: the host's without any agent's identity or secrets, with the thread's PATH.
     private var hookEnvironment: [String: String] {
         var environment = PiHome.withoutAgentOnly(ProcessInfo.processInfo.environment)
-        if let path = features.environment["PATH"] ?? LoginShell.path { environment["PATH"] = path }
+        if let path = Self.ownPath(features.environment) ?? LoginShell.path { environment["PATH"] = path }
         return environment
+    }
+
+    /// The PATH a thread's launch names. Claude Code's is only the system folders (`ClaudeAccount.isolatedEnvironment`), where a
+    /// hook finds none of the person's tools: it gets their login shell's instead.
+    static func ownPath(_ thread: [String: String]) -> String? {
+        thread["SHEPHERD_HARNESS_ENGINE"] == AgentEngine.claude.rawValue ? nil : thread["PATH"]
     }
 
     /// Runs one command handler: `sh -c` in the space's root, the event on stdin. Blocking; never throws.

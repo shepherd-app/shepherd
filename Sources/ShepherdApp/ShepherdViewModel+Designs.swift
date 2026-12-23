@@ -32,27 +32,6 @@ extension ShepherdViewModel {
         return design(drawnBy: selectedAgent)
     }
 
-    /// The system a design's chip names; nil while it is drawn in none. A design belongs to no
-    /// project, so nothing else stands in.
-    func designSystemName(_ design: Design) -> String? {
-        design.systemNamespace
-    }
-
-    /// The folder a design's agent works in: a system build's project, else the design's own
-    /// folder under the support directory (it has no repository). An agent that already draws
-    /// it keeps the folder it was started in (an older design's project).
-    func designWorkingFolder(_ design: Design) -> URL? {
-        if let agentID = design.agentID, let agent = state.agents.first(where: { $0.id == agentID }),
-           let cwd = state.tabs.first(where: { $0.id == agent.tabID })?.layout.firstLeaf.cwd {
-            return URL(fileURLWithPath: (cwd as NSString).expandingTildeInPath, isDirectory: true)
-        }
-        if design.buildsSystem {
-            return design.sourceSpaceID.flatMap { id in state.spaces.first { $0.id == id } }
-                .map { URL(fileURLWithPath: ($0.path as NSString).expandingTildeInPath, isDirectory: true) }
-        }
-        return designStore.folder(for: design.id)
-    }
-
     // MARK: Pages
 
     /// The Designs page as its view draws it, derived again only when what it reads changed.
@@ -242,7 +221,7 @@ extension ShepherdViewModel {
                                        snapshot: { _ in try await source.sync().snapshot },
                                        source: { _, path in try await source.source(path) },
                                        comments: remoteDesignCommentActions(library), tweak: tweak, actions: actions)
-        if let design = design(id), let system = designSystemName(design) { screen.tweak?.systemName = system }
+        if let system = design(id)?.systemNamespace { screen.tweak?.systemName = system }
         screen.referenceActions = designReferenceCanvasActions()
         if keep { designScreens[id] = screen }
         return screen

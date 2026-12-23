@@ -326,6 +326,19 @@ struct ClaudeAdapterTests {
         #expect(replies == [["decision": "block", "reason": "run the tests"], ["decision": "block", "reason": "helper report"]])
     }
 
+    /// The host hides a goal's tools while no goal runs.
+    @Test func claudeIsNotOfferedTheToolsTheHostHides() throws {
+        let relay = ClaudeToolRelay { _ in }
+        let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", scratch.make().appendingPathComponent("messages.jsonl").path], relay: relay)
+        func offered() -> [String] { relay.offered.compactMap { $0["name"] as? String } }
+        let tools: [Frame] = ["ask_user", "goal_finish"].map { ["name": $0, "description": "", "parameters": ["type": "object"]] }
+        try adapter.receive(["type": "register_tools", "tools": tools])
+        try adapter.receive(["type": "set_hidden_tools", "names": ["goal_finish"]])
+        #expect(offered() == ["ask_user"])
+        try adapter.receive(["type": "set_hidden_tools", "names": [String]()])
+        #expect(offered() == ["ask_user", "goal_finish"])
+    }
+
     @Test func inputGateHandlesOrAddsContextBeforeLaunch() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         record
@@ -414,6 +427,24 @@ struct ClaudeAdapterTests {
         #expect(rows.compactMap { $0["customType"] as? String } == ["shepherd.hook", "shepherd-child"])
         #expect(rows.filter { $0["role"] as? String == "user" }.count == 1)
         #expect(try f.events("agent_start").count == 1, "a report starts no turn after a Stop")
+    }
+
+    /// A move gives an idle thread's held helper result to Claude Code as context: it joins the conversation, which then
+    /// moves with it, and starts no turn.
+    @Test func aHeldHelperResultJoinsTheIdleConversationWithoutATurn() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"result","is_error":false}'
+        """#)
+        try f.adapter.receive(["type": "custom_message", "triggerTurn": false, "deliverAs": "followUp", "customType": "shepherd-child",
+                               "display": false, "content": "the helper found it"])
+        #expect(try f.events("response").last?["success"] as? Bool == true)
+        #expect(try f.events("agent_start").isEmpty)
+        #expect(try f.read("messages.jsonl").compactMap { $0["customType"] as? String } == ["shepherd-child"])
+        // Without a move, Claude reads it with the person's next message.
+        try f.adapter.receive(["type": "prompt", "message": "go on"])
+        try await f.event("agent_settled")
+        #expect(try String(contentsOf: f.root.appendingPathComponent("received"), encoding: .utf8).contains("the helper found it"))
     }
 
     @Test func failedHelperTurnSkipsInputButSettlesGoal() async throws {

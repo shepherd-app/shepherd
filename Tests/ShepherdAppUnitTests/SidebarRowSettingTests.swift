@@ -7,13 +7,11 @@ import Testing
 @Suite("Sidebar rows setting")
 @MainActor
 struct SidebarRowSettingTests {
-
     @Test func anUnknownStoredValueFallsBackToStandard() {
         let store = Fixture.defaults()
         store.set("roomy", forKey: AppSettings.Key.sidebarRowDensity)
         #expect(AppSettings(store: store).sidebarRowDensity == .standard)
     }
-
 }
 
 /// Settings ▸ Appearance ▸ Sidebar: Organize by (Activity by default) and
@@ -21,8 +19,6 @@ struct SidebarRowSettingTests {
 @Suite("Sidebar organize settings")
 @MainActor
 struct SidebarOrganizeSettingTests {
-
-
     /// A hand-edited or stale value falls back to the default rather than an unoffered choice.
     @Test(arguments: [("sideways", 5), ("projects", 7)] as [(String, Int)])
     func unknownStoredValuesFallBack(style: String, days: Int) {
@@ -42,5 +38,4 @@ struct SidebarOrganizeSettingTests {
         let settings = AppSettings(store: store)
         #expect(settings.sidebarStyle == .activity && settings.sidebarKeepIdleDays == 7)
     }
-
 }

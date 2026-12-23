@@ -66,23 +66,6 @@ struct ClientPiSkillsTests {
         #expect(model.count(.updates, in: hosts) == 0)
     }
 
-    /// Every prompt carries each automatic skill the agent loads: the installed ones pi uses and
-    /// pi's own, never one a same-named skill shadows, never a /skill one.
-    @Test func everyPromptCountsEverySkillTheAgentLoads() async {
-        let (hosts, model) = Self.hosts()
-        await model.refresh(hosts)
-        #expect(model.loadedSkills(in: hosts).map(\.name) == ["pdf", "beta", "gamma", "delta"])
-        let expected = SkillsText.promptTokens([
-            ("pdf", "PDFs.", "~/.agents/skills/pdf/SKILL.md"),
-            ("beta", "pi's beta.", "~/.pi/agent/skills/beta/SKILL.md"),
-            ("delta", "Package delta.", "~/.pi/agent/npm/node_modules/@acme/skills/delta/SKILL.md"),
-        ])
-        #expect(model.promptTokens(in: hosts) == expected)
-        let (plain, bare) = Self.hosts(pi: nil)
-        await bare.refresh(plain)
-        #expect(bare.promptTokens(in: plain) < expected)
-    }
-
     /// A host that predates reporting pi's skills shows none, and says so through `pi(in:)`.
     @Test func aHostThatReportsNoneShowsNoGroups() async {
         let (hosts, model) = Self.hosts(pi: nil)
@@ -99,7 +82,6 @@ struct ClientPiSkillsTests {
         #expect(SkillsPresentation.source(Self.pi.skills[2]) == "@acme/skills")
         #expect(SkillsPresentation.folder(of: "~/.pi/agent/skills/notes.md") == "~/.pi/agent/skills")
         #expect(SkillsPresentation.shadowNote("~/.agents/skills/pdf/SKILL.md") == "Overridden by ~/.agents/skills")
-        #expect(SkillsPresentation.automaticCount(3) == "3 automatic skills. Full files load only when used.")
         #expect(SkillsPresentation.mobileSummary(Self.pi.skills[1]) == "/skill only · From settings.")
         #expect(SkillsPresentation.mobileSummary(Self.pi.skills[3]) == "Overridden by ~/.agents/skills")
         #expect(SkillsPresentation.piFootnote(host: "studio").hasPrefix("External skills on studio are read-only here."))

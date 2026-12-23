@@ -2,6 +2,11 @@ import Foundation
 import ShepherdProtocol
 import ShepherdRemote
 
+extension RPCMessage {
+    /// Its text blocks, in order.
+    var texts: [String] { content.compactMap { if case .text(let text) = $0 { text } else { nil } } }
+}
+
 /// The record of pi's questions (QuestionAnswered): once a question ends (answered, dismissed,
 /// or its timeout passed), the thread keeps it where pi asked, as a row of role "question". pi's
 /// session holds no UI dialogs, so the host keeps them per pi session beside the origins

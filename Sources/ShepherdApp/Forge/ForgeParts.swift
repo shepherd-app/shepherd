@@ -25,29 +25,23 @@ struct ForgeAvatar: View {
 }
 
 /// The page's state chip (the boards' `.prs`): "Open", "Draft", "Merged" in 12 medium on `bgSelected` at radius 10, with a
-/// chevron when it is a menu. Pins and the pane use its glyph and tone.
+/// chevron when it is a menu. Neutral, whatever the state.
 struct ForgeStateTag: View {
     let label: String
-    let tone: ForgeTone
-    var symbol: String? = nil
     var chevron = false
-    /// The page's own chip: neutral, whatever the state.
-    var plain = false
 
     var body: some View {
         HStack(spacing: SH.Space.xs) {
-            if let symbol { Image(systemName: symbol).font(.sh(.caption)) }
-            Text(label).font(plain ? .sh(.caption, weight: .medium) : .sh(.ui))
+            Text(label).font(.sh(.caption, weight: .medium))
             if chevron {
                 Image(systemName: "chevron.down").font(.shSans(AppLayout.forgeChevron, .semibold))
-                    .foregroundStyle(plain ? Color.sh.textTertiary : tone.textColor)
+                    .foregroundStyle(Color.sh.textTertiary)
             }
         }
-        .foregroundStyle(plain ? Color.sh.textPrimary : tone.textColor)
-        .padding(.horizontal, plain ? SH.Space.m : SH.Space.s)
-        .frame(height: plain ? AppLayout.forgeTagHeight : SH.Height.controlS - SH.Space.xxs)
-        .background(plain ? Color.sh.bgSelected : tone.fill,
-                    in: RoundedRectangle(cornerRadius: plain ? AppLayout.forgeTagRadius : SH.Radius.s))
+        .foregroundStyle(Color.sh.textPrimary)
+        .padding(.horizontal, SH.Space.m)
+        .frame(height: AppLayout.forgeTagHeight)
+        .background(Color.sh.bgSelected, in: RoundedRectangle(cornerRadius: AppLayout.forgeTagRadius))
         .fixedSize()
     }
 }

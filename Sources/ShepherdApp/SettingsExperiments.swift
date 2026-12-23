@@ -10,8 +10,7 @@ import ShepherdSpeech
 
 /// Settings ▸ Experiments (SettingsExperiments): features still being tried, each off until the
 /// user turns it on. Suggested instructions, the Design tool, conversation Goals, Projects (or Orchestrators on an updated host), Loops and Computer use each
-/// keep their own switch. A wide page: the experiment and what waits for the user, beside a
-/// 320pt side column (how it works, what was added, and a note about experiments).
+/// keep their own switch. What waits for the user, the allowed apps, screen capture and dictation are drill-ins.
 struct ExperimentsSettings: View {
     var model: SuggestionsModel
     var instructions: InstructionsModel
@@ -26,8 +25,6 @@ struct ExperimentsSettings: View {
     @Binding var page: ExperimentsPage?
     @State private var permissions = ComputerUsePermissions()
     @Bindable private var bindable: AppSettings
-
-    static let feedbackURL = URL(string: "https://github.com/shepherd-app/shepherd/issues/new?title=Suggested%20instructions%3A%20")!
 
     init(model: SuggestionsModel, instructions: InstructionsModel, settings: AppSettings, showsProjects: Bool = true,
          orchestrators: OrchestratorsExperimentRow? = nil, page: Binding<ExperimentsPage?> = .constant(nil),
@@ -51,7 +48,7 @@ struct ExperimentsSettings: View {
                         recoveryBanner(message)
                     } else {
                         TimelineView(.periodic(from: .now, by: 60)) { context in
-                            WaitingSuggestions(model: model, instructions: instructions, now: context.date)
+                            WaitingSuggestions(model: model, now: context.date)
                         }
                     }
                 }
@@ -369,106 +366,6 @@ extension ScreenCaptureSettings {
 
 // MARK: The experiments
 
-/// The Design tool's card: its tile, name, description and switch. It has no options; on, the
-/// sidebar gains Designs, Recents shows designs, and New thread offers "Start a design".
-private struct DesignToolCard: View {
-    @Bindable var settings: AppSettings
-
-    var body: some View {
-        let sh = Color.sh
-        HStack(alignment: .top, spacing: SH.Space.l + SH.Space.xxs) {
-            RoundedRectangle(cornerRadius: SH.Radius.m)
-                .fill(sh.lanternTint)
-                .frame(width: AppLayout.experimentTileSize, height: AppLayout.experimentTileSize)
-                .overlay {
-                    Image(systemName: "pencil.tip")
-                        .font(.shSans(AppLayout.experimentGlyphSize))
-                        .foregroundStyle(sh.lanternText)
-                }
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text("Design tool")
-                    .font(.shSans(AppLayout.experimentNameSize, .semibold))
-                    .foregroundStyle(sh.textPrimary)
-                Text("Describe a page or flow and a design agent draws it as HTML boards on a canvas you pan and zoom. "
-                     + "Adds Designs to the sidebar and “Start a design” to New thread.")
-                    .shText(size: AppLayout.experimentDescriptionSize, lineHeight: AppLayout.experimentDescriptionLineHeight)
-                    .foregroundStyle(sh.textSecondary)
-                    .frame(maxWidth: AppLayout.experimentDescriptionWidth, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: SH.Space.xxl)
-            SettingsSwitch(label: "Design tool", isOn: $settings.designToolEnabled)
-        }
-        .padding(.vertical, SH.Space.l + SH.Space.xxs)
-        .padding(.horizontal, SH.Space.xl)
-        .shCard(fill: sh.bgWindow, line: sh.lineStrong)
-    }
-}
-
-/// Goals uses the existing two-ring mark and experiment card, with no budget options.
-private struct GoalExperimentCard: View {
-    @Bindable var settings: AppSettings
-
-    var body: some View {
-        let sh = Color.sh
-        HStack(alignment: .top, spacing: SH.Space.l + SH.Space.xxs) {
-            RoundedRectangle(cornerRadius: SH.Radius.m)
-                .fill(sh.lanternTint)
-                .frame(width: AppLayout.experimentTileSize, height: AppLayout.experimentTileSize)
-                .overlay { SHGoalGlyph().foregroundStyle(sh.lanternText) }
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text("Goals")
-                    .font(.shSans(AppLayout.experimentNameSize, .semibold))
-                    .foregroundStyle(sh.textPrimary)
-                Text("/goal turns it on for a thread: your next message runs until it's done, needs you, or 24 hours pass, resting while it waits on CI or a review. Turning this off pauses active goals without clearing them.")
-                    .shText(size: AppLayout.experimentDescriptionSize, lineHeight: AppLayout.experimentDescriptionLineHeight)
-                    .foregroundStyle(sh.textSecondary)
-                    .frame(maxWidth: AppLayout.experimentDescriptionWidth, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: SH.Space.xxl)
-            SettingsSwitch(label: "Goals", isOn: $settings.goalsEnabled)
-        }
-        .padding(.vertical, SH.Space.l + SH.Space.xxs)
-        .padding(.horizontal, SH.Space.xl)
-        .shCard(fill: sh.bgWindow, line: sh.lineStrong)
-    }
-}
-
-/// Projects uses the product's Project mark and the experiment card, with no options. Off hides every Project entry point and
-/// pauses project work; the projects and their files stay.
-private struct ProjectsExperimentCard: View {
-    @Bindable var settings: AppSettings
-
-    var body: some View {
-        let sh = Color.sh
-        HStack(alignment: .top, spacing: SH.Space.l + SH.Space.xxs) {
-            RoundedRectangle(cornerRadius: SH.Radius.m)
-                .fill(sh.lanternTint)
-                .frame(width: AppLayout.experimentTileSize, height: AppLayout.experimentTileSize)
-                .overlay { SHProjectGlyphView(tint: sh.lanternText, size: AppLayout.experimentGlyphSize) }
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text("Projects")
-                    .font(.shSans(AppLayout.experimentNameSize, .semibold))
-                    .foregroundStyle(sh.textPrimary)
-                Text("Coordinate work across threads and spaces. Turning this off pauses project work and keeps your projects and files.")
-                    .shText(size: AppLayout.experimentDescriptionSize, lineHeight: AppLayout.experimentDescriptionLineHeight)
-                    .foregroundStyle(sh.textSecondary)
-                    .frame(maxWidth: AppLayout.experimentDescriptionWidth, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: SH.Space.xxl)
-            SettingsSwitch(label: "Projects", isOn: $settings.projectsEnabled)
-        }
-        .padding(.vertical, SH.Space.l + SH.Space.xxs)
-        .padding(.horizontal, SH.Space.xl)
-        .shCard(fill: sh.bgWindow, line: sh.lineStrong)
-    }
-}
-
 /// What macOS has allowed Shepherd to do in other apps. Read when the card appears and when the
 /// app becomes active, since the user grants these in System Settings.
 @MainActor @Observable
@@ -633,7 +530,6 @@ private struct ExperimentOptionRow<Control: View>: View {
 /// The drafted lines, newest first, with Add all.
 private struct WaitingSuggestions: View {
     var model: SuggestionsModel
-    var instructions: InstructionsModel
     let now: Date
 
     var body: some View {
@@ -799,91 +695,5 @@ private struct SuggestionCard: View {
         }
         result.append(body)
         return result
-    }
-}
-
-// MARK: Side column
-
-/// How it works, what was added from suggestions, and a note about experiments.
-private struct ExperimentsSideColumn: View {
-    var model: SuggestionsModel
-    @Environment(\.openURL) private var openURL
-
-    private static let steps: [(lead: String, rest: String)] = [
-        ("An agent hits something it had to learn", "a re-run, a red check, or you telling it no."),
-        ("It drafts one line", "for a root file, with the reason."),
-        ("You decide", "Add it, edit it first, or dismiss it. Dismissed lines aren't suggested again."),
-    ]
-
-    var body: some View {
-        let sh = Color.sh
-        VStack(alignment: .leading, spacing: AppLayout.experimentsSideSpacing) {
-            VStack(alignment: .leading, spacing: SH.Space.m) {
-                SHSectionHeader("How it works", style: .settings).padding(.horizontal, SH.Space.xxs)
-                VStack(spacing: 0) {
-                    ForEach(Array(Self.steps.enumerated()), id: \.offset) { index, step in
-                        HStack(alignment: .firstTextBaseline, spacing: SH.Space.m + SH.Space.xxs) {
-                            Text("\(index + 1)")
-                                .font(.shMono(AppLayout.instructionsNumberSize))
-                                .foregroundStyle(sh.textSecondary)
-                                .frame(width: AppLayout.experimentStepRing, height: AppLayout.experimentStepRing)
-                                .shBorder(sh.lineStrong, in: Circle())
-                            let lead = Text(step.lead).font(.shSans(AppLayout.experimentStepTextSize, .semibold)).foregroundStyle(sh.textPrimary)
-                            let rest = Text(step.rest).foregroundStyle(sh.textSecondary)
-                            Text("\(lead) \(rest)")
-                                .shText(size: AppLayout.experimentStepTextSize, lineHeight: AppLayout.experimentDescriptionLineHeight)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.vertical, SH.Space.m)
-                        .overlay(alignment: .top) { if index > 0 { SHHairline() } }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-            }
-            if !model.snapshot.added.isEmpty {
-                VStack(alignment: .leading, spacing: SH.Space.m) {
-                    SHSectionHeader("Added from suggestions", style: .settings).padding(.horizontal, SH.Space.xxs)
-                    VStack(spacing: 0) {
-                        ForEach(model.snapshot.added) { added in
-                            HStack(spacing: SH.Space.m + SH.Space.xxs) {
-                                VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                                    Text(SuggestionsPresentation.plainLine(added.line))
-                                        .font(.shSans(AppLayout.addedLineSize))
-                                        .foregroundStyle(sh.textPrimary)
-                                        .lineLimit(2)
-                                    Text(SuggestionsPresentation.addedNote(added))
-                                        .font(.shSans(AppLayout.addedNoteSize))
-                                        .foregroundStyle(sh.textTertiary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: SH.Space.m)
-                                Button("Undo") { Task { await model.undo(added) } }
-                                    .buttonStyle(.shLink(font: .shSans(AppLayout.suggestionOriginSize)))
-                                    .disabled(model.busy)
-                                    .accessibilityLabel("Undo: take “\(SuggestionsPresentation.plainLine(added.line))” out of \(added.file.fileName)")
-                            }
-                            .padding(.vertical, SH.Space.s)
-                            .frame(minHeight: AppLayout.addedRowMinHeight)
-                            .overlay(alignment: .top) { SHHairline() }
-                            .shTransition(.list)
-                        }
-                    }
-                }
-                .shTransition(.disclosure)
-            }
-            VStack(alignment: .leading, spacing: SH.Space.m) {
-                SHSectionHeader("About experiments", style: .settings).padding(.horizontal, SH.Space.xxs)
-                SettingsNote(text: "Turning off suggestions discards pending lines but keeps those you added.")
-                    .padding(.horizontal, SH.Space.xxs)
-                Button { openURL(ExperimentsSettings.feedbackURL) } label: {
-                    Label("Send feedback", systemImage: "bubble.left")
-                }
-                .buttonStyle(.sh(.secondary, size: .s))
-                .padding(.horizontal, SH.Space.xxs)
-                .help("Opens a new issue for Shepherd on GitHub")
-            }
-        }
-        .shAnimation(.list, value: model.snapshot.added.map(\.id))
     }
 }

@@ -1,6 +1,7 @@
 import CoreServices
 import Darwin
 import Foundation
+import ShepherdRemote
 
 /// One FSEvents stream over a checkout (slice 4b): file level events with their ids, replayed from a saved
 /// id after a restart, and every flag that says events were lost or the root moved handed to the index to act
@@ -10,8 +11,8 @@ import Foundation
 /// and delivering them (or blocking this stream's queue on the index's work) is what makes the kernel
 /// drop events outright. The callback runs on its own queue and only hops what passes to `queue`, so a
 /// rescan on `queue` never stalls delivery. What was missed inside a build folder is found by the
-/// index's catch-up, which every dispatch runs. FSEvents has no exclusion-paths API, so the folders are
-/// excluded here, where they enter the stream's delivery.
+/// index's catch-up, which every dispatch runs. The build folders at the root are excluded from the stream
+/// itself (`streamExclusions`); nested ones are dropped where they enter its delivery.
 ///
 /// `handler` runs on `queue`. FSEvents reports real paths (`/private/var/...` for a `/var/...` folder), so the
 /// root given is resolved first and `root` is what events are relative to.
@@ -67,11 +68,15 @@ final class FleetFSEvents {
     private var dropping = false
     private var dropped = 0
 
-    /// Directory names whose events are not delivered: compiler and package-manager output. (Not `.git`:
-    /// the index needs its `index` events to reclassify after a commit, and git writes little there.)
+    /// Directory names whose events are not delivered: compiler and package-manager output.
     /// A name matching a component of the path relative to the root.
     static let excludedDirectoryNames: Set<String> = [".build", "DerivedData", "build", "node_modules",
         "target", ".gradle", ".next", ".turbo", ".venv", "venv"]
+
+    /// The build folders at the root that FSEvents leaves out before it sends anything. It takes at most eight paths.
+    static func streamExclusions(root: String) -> [String] {
+        [".build", "DerivedData", "build", "node_modules", "target", ".next", ".venv", ".gradle"].map { "\(root)/\($0)" }
+    }
 
     /// Whether `path` is inside a build folder under `root`. The root itself, and paths outside it
     /// (a root-changed event names the root or an ancestor), are never excluded.
@@ -129,6 +134,10 @@ final class FleetFSEvents {
         let options = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes
         guard let stream = FSEventStreamCreate(nil, callback, &context, [root] as CFArray, since ?? FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
                                                latency, FSEventStreamCreateFlags(options)) else { return false }
+        let exclusions = Self.streamExclusions(root: root).filter(isExcluded)
+        if !exclusions.isEmpty, !FSEventStreamSetExclusionPaths(stream, exclusions as CFArray) {
+            ShepherdLog.warning("file events: build folders under \(root) could not be excluded")
+        }
         FSEventStreamSetDispatchQueue(stream, deliveryQueue)
         guard FSEventStreamStart(stream) else {
             FSEventStreamInvalidate(stream)

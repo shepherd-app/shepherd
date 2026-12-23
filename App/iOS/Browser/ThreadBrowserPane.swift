@@ -195,7 +195,7 @@ private struct BrowserPageView: View {
                 regularToolbar(served: served)
             } else {
                 addressBar(served: served)
-                    .padding(.horizontal, MobileLayout.gutter)
+                    .padding(.horizontal, SH.Space.l)
                     .padding(.bottom, MobileLayout.browserFootTop)
             }
             ZStack(alignment: .top) {
@@ -209,7 +209,7 @@ private struct BrowserPageView: View {
             .background(sh.bgRaised)
             .clipShape(RoundedRectangle(cornerRadius: regular ? 0 : SH.Radius.m))
             .shBorder(regular ? .clear : sh.lineSubtle, radius: SH.Radius.m)
-            .padding(.horizontal, regular ? 0 : MobileLayout.gutter)
+            .padding(.horizontal, regular ? 0 : SH.Space.l)
             if !regular {
                 Text("localhost here is the host’s dev server, forwarded over Shepherd’s connection.")
                     .font(.sh(.caption))

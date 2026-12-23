@@ -102,7 +102,7 @@ public struct SHToastStack<Content: View>: View {
     }
 }
 
-/// Shown below the pane header by `.shToast(item:)`, one at a time, for 4 seconds.
+/// Shown below the pane header by `.shToast(item:)`, one at a time, for 4 seconds (`lifetime`).
 public struct SHToast: Identifiable, Equatable {
     public struct Action {
         public let title: String
@@ -130,11 +130,23 @@ public struct SHToast: Identifiable, Equatable {
     }
 
     public static func == (a: SHToast, b: SHToast) -> Bool { a.id == b.id }
+
+    /// What VoiceOver is told when the toast appears: its words, then its action's title.
+    var announcement: String {
+        let words = [subject, message].compactMap(\.self).joined(separator: " ")
+        return action.map { "\(words), \($0.title)" } ?? words
+    }
+
+    /// How long the toast stays; nil is until it is used, replaced or its page goes. An action
+    /// waits while VoiceOver or Switch Control is on, or the pointer is over the toast.
+    static func lifetime(hasAction: Bool, voiceOver: Bool, switchControl: Bool, pointerOver: Bool) -> Duration? {
+        hasAction && (voiceOver || switchControl || pointerOver) ? nil : .seconds(4)
+    }
 }
 
 extension View {
-    /// Shows `item` at the pane’s top for 4 seconds, then clears it. A new item replaces the
-    /// current one.
+    /// Shows `item` at the pane’s top for its `SHToast.lifetime`, then clears it. A new item replaces
+    /// the current one.
     public func shToast(item: Binding<SHToast?>, headerHeight: CGFloat = 0) -> some View {
         modifier(SHToastModifier(item: item, headerHeight: headerHeight))
     }
@@ -143,18 +155,34 @@ extension View {
 private struct SHToastModifier: ViewModifier {
     @Binding var item: SHToast?
     let headerHeight: CGFloat
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+    /// The toast under the pointer, by id: one that replaces it starts unheld.
+    @State private var held: UUID?
+
+    /// What restarts a toast's clock.
+    private struct Clock: Hashable {
+        let id: UUID
+        let lifetime: Duration?
+    }
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .top) {
             ZStack {
                 if let toast = item {
+                    let clock = Clock(id: toast.id, lifetime: SHToast.lifetime(
+                        hasAction: toast.action != nil, voiceOver: voiceOver, switchControl: switchControl,
+                        pointerOver: held == toast.id))
                     SHToastView(toast: toast) { if item?.id == toast.id { item = nil } }
+                        .onHover { held = $0 ? toast.id : nil }
                         .padding(.horizontal, SH.Space.xl)
                         .padding(.top, headerHeight + SH.Space.l)
                         .id(toast.id)
                         .shTransition(.sheet, edge: .top)
-                        .task(id: toast.id) {
-                            guard (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+                        .task(id: toast.id) { AccessibilityNotification.Announcement(toast.announcement).post() }
+                        .task(id: clock) {
+                            guard let lifetime = clock.lifetime else { return }
+                            do { try await Task.sleep(for: lifetime) } catch { return }
                             if item?.id == toast.id { item = nil }
                         }
                 }
