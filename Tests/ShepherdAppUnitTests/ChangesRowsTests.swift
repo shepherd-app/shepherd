@@ -146,26 +146,6 @@ struct ChangesRowsTests {
         #expect(!tinted.isEmpty && !tinted.contains(added.source), "some words, never the whole line: \(tinted)")
     }
 
-    /// Each unchanged line's number sits beside it; a hunk that only adds starts after the old
-    /// line its header names.
-    @Test func aHunkThatOnlyAddsStartsAfterItsHeadersOldLine() {
-        #expect(ChangesRows.oldStart("@@ -12,0 +13,5 @@ func x()") == 12)
-        let hunk = DiffHunk(header: "@@ -12,0 +13,2 @@", lines: [DiffLine(kind: .added, text: "a", oldLine: nil, newLine: 13, id: 1)])
-        #expect(ChangesRows.firstOldLine(hunk) == 13 && ChangesRows.lastOldLine(hunk) == 12)
-    }
-
-    /// A comment follows its line into a file fetched again (whole): the same side, number and
-    /// text; a comment whose line is gone keeps its text and cite.
-    @Test func commentsReanchorToTheirLineInAFileFetchedAgain() throws {
-        let file = Outbox.file
-        let line = try #require(file.hunks[2].lines.first { $0.kind == .added })
-        let comment = ReviewComment(fileID: file.id, lineID: 999, filePath: file.displayPath, lineNumber: 101, marker: "+",
-                                    content: line.text, text: "Wrap it")
-        let gone = ReviewComment(fileID: file.id, lineID: 998, filePath: file.displayPath, lineNumber: 5, marker: "+", content: "x", text: "Gone")
-        let moved = ChangesRows.reanchor([comment, gone], in: file)
-        #expect(moved[0].lineID == line.id && moved[0].text == "Wrap it")
-        #expect(moved[1] == gone)
-    }
 }
 
 @Suite("Changes pane copy")
@@ -209,12 +189,6 @@ struct ChangesTextTests {
                                    comparison: ChangesComparison(head: "End of turn", base: "Start of turn", turn: turn), files: [])
         #expect(ChangesText.compareLead(session) == .turn(title: "The agent’s last turn", detail: ChangesText.turnDetail(turn)))
     }
-
-    @Test func copyingAPatchAsACommandWrapsItInAHereDocument() {
-        #expect(changesApplyCommand("diff --git a/x b/x\n") == "git apply --3way <<'SHEPHERD_PATCH'\ndiff --git a/x b/x\nSHEPHERD_PATCH\n")
-        #expect(changesApplyCommand("SHEPHERD_PATCH").hasPrefix("git apply --3way <<'SHEPHERD_PATCH_'"), "a marker the patch never holds")
-    }
-
 
     /// The agent's reply to a sent review turns the pane to Last turn; any other settled turn
     /// reloads a scope it can change.

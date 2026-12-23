@@ -2,7 +2,7 @@ import Foundation
 import ShepherdProtocol
 
 // What a review screen draws, derived once per change: the changed files as list rows, the
-// review's totals, a file's rows side by side, and the requests a remote review makes. Shared
+// review's totals, and the requests a remote review makes. Shared
 // by every client that reviews a host's changes (the iOS client today).
 
 // MARK: Files
@@ -94,96 +94,6 @@ public func reviewScopeText(pullRequest: Bool, reference: String?) -> String {
 /// Whether Request changes has anything to send: a line comment or an overall comment.
 public func reviewHasNotes(comments: [ReviewComment], summary: String) -> Bool {
     !comments.isEmpty || !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-}
-
-// MARK: Side by side
-
-/// One row of a file's diff side by side (iPadReviewSplit): the old file's line beside the new
-/// one's. A removal and the addition that replaced it share a row; context shows on both sides.
-public struct ReviewSplitRow: Identifiable, Equatable, Sendable {
-    public enum Side: Sendable, Hashable { case old, new, both }
-
-    public enum Kind: Equatable, Sendable {
-        case hunk(String)
-        case pair(old: DiffLine?, new: DiffLine?)
-        /// A folded run, drawn on the side its lines belong to.
-        case collapsed(key: String, count: Int, kind: DiffLine.Kind, range: String, side: Side)
-    }
-
-    public let id: String
-    public let kind: Kind
-
-    public init(id: String, kind: Kind) {
-        self.id = id
-        self.kind = kind
-    }
-}
-
-/// `reviewRows` side by side: each run of removals pairs, line for line, with the additions that
-/// follow it; a fold keeps its own row on its side.
-public func reviewSplitRows(_ file: DiffFile, expandedRuns: Set<String>?, threshold: Int = reviewCollapseThreshold) -> [ReviewSplitRow] {
-    var result: [ReviewSplitRow] = []
-    var removed: [ReviewRow] = []
-    var added: [ReviewRow] = []
-
-    func flush() {
-        var i = 0, j = 0
-        while i < removed.count || j < added.count {
-            if i < removed.count, case .collapsed(let key, let count, let kind, let range) = removed[i].kind {
-                result.append(ReviewSplitRow(id: removed[i].id, kind: .collapsed(key: key, count: count, kind: kind, range: range, side: .old)))
-                i += 1
-                continue
-            }
-            if j < added.count, case .collapsed(let key, let count, let kind, let range) = added[j].kind {
-                result.append(ReviewSplitRow(id: added[j].id, kind: .collapsed(key: key, count: count, kind: kind, range: range, side: .new)))
-                j += 1
-                continue
-            }
-            let old = i < removed.count ? removed[i] : nil
-            let new = j < added.count ? added[j] : nil
-            result.append(ReviewSplitRow(id: [old?.id, new?.id].compactMap { $0 }.joined(separator: "|"),
-                                         kind: .pair(old: old.flatMap(line), new: new.flatMap(line))))
-            i += 1
-            j += 1
-        }
-        removed = []
-        added = []
-    }
-
-    func line(_ row: ReviewRow) -> DiffLine? {
-        if case .line(let line) = row.kind { return line }
-        return nil
-    }
-
-    func kind(of row: ReviewRow) -> DiffLine.Kind? {
-        switch row.kind {
-        case .hunk: return nil
-        case .line(let line): return line.kind
-        case .collapsed(_, _, let kind, _): return kind
-        }
-    }
-
-    for row in reviewRows(file, expandedRuns: expandedRuns, threshold: threshold) {
-        switch kind(of: row) {
-        case .removed?:
-            if !added.isEmpty { flush() }
-            removed.append(row)
-        case .added?:
-            added.append(row)
-        case .context?:
-            flush()
-            if case .collapsed(let key, let count, let kind, let range) = row.kind {
-                result.append(ReviewSplitRow(id: row.id, kind: .collapsed(key: key, count: count, kind: kind, range: range, side: .both)))
-            } else if let line = line(row) {
-                result.append(ReviewSplitRow(id: row.id, kind: .pair(old: line, new: line)))
-            }
-        case nil:
-            flush()
-            if case .hunk(let header) = row.kind { result.append(ReviewSplitRow(id: row.id, kind: .hunk(header))) }
-        }
-    }
-    flush()
-    return result
 }
 
 // MARK: Requests
