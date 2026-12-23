@@ -16,6 +16,7 @@ extension AppLayout {
     static let spacePageBarHeight: CGFloat = 52
     static let spacePageBarLeading: CGFloat = 44
     static let spacePageIntroWidth: CGFloat = 560
+    static let spaceSettingsIcon: CGFloat = 20
     static let spaceRowMinHeight: CGFloat = 44
     static let spaceRowSides: CGFloat = 14
     static let spaceRowGap: CGFloat = SH.Space.xl

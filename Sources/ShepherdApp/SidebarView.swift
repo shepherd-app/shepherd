@@ -345,6 +345,7 @@ struct SidebarRowMenu: View {
                 PinMenuItem(vm: vm, row: row)
                 ThreadGroupMenuItems(vm: vm, row: row)
                 if !row.worktree { ThreadMoveMenu(vm: vm, row: row.id) }
+                SpaceIconMenu(vm: vm, space: vm.agent(id: id)?.spaceID)
                 FleetMoveMenuItems(vm: vm, row: row.id)
                 // The same list the Agent menu and ⌘K offer (ThreadCommand).
                 ForEach(ThreadCommand.allCases.filter { $0 != .delete }) { command in
@@ -441,6 +442,7 @@ private struct RemoteRowMenu: View {
         if !row.worktree, vm.remoteHosts.allConnections.first(where: { $0.id == ref.hostID })?.supportsThreadMove == true {
             ThreadMoveMenu(vm: vm, row: row.id)
         }
+        SpaceIconMenu(vm: vm, host: ref.hostID, space: vm.remoteAgent(ref)?.spaceID)
         FleetMoveMenuItems(vm: vm, row: row.id)
         Divider()
         Button("Review Uncommitted Changes") { vm.openRemoteReview(ref, pullRequest: false) }

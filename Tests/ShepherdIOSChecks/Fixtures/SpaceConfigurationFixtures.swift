@@ -15,7 +15,11 @@ extension FixtureCatalog {
         let mcp = ProjectFile(path: ".shepherd/mcp.json", category: .mcp, exists: true)
         let skill = ProjectResource(kind: .skill, name: "checkout-review", description: "Review checkout changes.", path: ".shepherd/skills/checkout-review/SKILL.md")
         let inherited = ProjectResource(kind: .skill, name: "release-notes", description: "Draft notes from the changelog.", path: ".shepherd/skills/release-notes/SKILL.md")
-        let host = FixtureHostData(id: FixtureData.studio, name: "acme-studio", state: ShepherdState(spaces: [space]), reply: { request in
+        // The space's icon was chosen, so its row offers the project's own again.
+        var state = ShepherdState(spaces: [space])
+        state.sidebarIcons = [space.id.rawValue: HomeFixtureData.logo]
+        state.chosenSpaceIcons = [space.id.rawValue]
+        let host = FixtureHostData(id: FixtureData.studio, name: "acme-studio", state: state, reply: { request in
             guard case .projects(let id, let action) = request else { return nil }
             let result: RemoteProjectsResult
             switch action {
@@ -46,6 +50,10 @@ extension FixtureCatalog {
         }
         return [
             FixtureScreen(name: "space-configuration", hosts: [host], routes: routes(), tab: .settings),
+            FixtureScreen(name: "space-configuration-icon", hosts: [host], routes: routes(), tab: .settings, prepare: { _ in
+                SidebarAutomationsCheck.enableAccessibility()
+                await FixtureCheck.wait("the Icon row's menu", seconds: 8) { TriggerFlowCheck.element("Choose an icon for acme-web") != nil }
+            }),
             FixtureScreen(name: "space-configuration-skills", hosts: [host], routes: routes(.skills), tab: .settings),
             FixtureScreen(name: "space-configuration-mcp", hosts: [host], routes: routes(.mcp), tab: .settings, prepare: { _ in
                 SidebarAutomationsCheck.enableAccessibility()

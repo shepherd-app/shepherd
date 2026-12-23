@@ -478,13 +478,20 @@ private actor SidebarThumbnailCache {
     }
 }
 
-private struct SHSidebarSpaceIcon: View {
+/// A space's icon: its 48px PNG, or the space's initials without one.
+public struct SHSpaceIcon: View {
     let space: String
     let png: Data?
     let size: CGFloat
     @State private var loaded: (data: Data, image: CGImage)?
 
-    var body: some View {
+    public init(space: String, png: Data?, size: CGFloat) {
+        self.space = space
+        self.png = png
+        self.size = size
+    }
+
+    public var body: some View {
         Group {
             if let loaded, loaded.data == png {
                 Image(decorative: loaded.image, scale: 1).resizable().scaledToFit()
@@ -744,7 +751,7 @@ public struct SHSidebarRow: View, Equatable {
                 Text(verbatim: childHost)
             } else if let space = context?.space {
                 HStack(spacing: SH.Space.xs) {
-                    SHSidebarSpaceIcon(space: space, png: context?.icon, size: size)
+                    SHSpaceIcon(space: space, png: context?.icon, size: size)
                         .accessibilityHidden(true)
                     Text(verbatim: space)
                 }

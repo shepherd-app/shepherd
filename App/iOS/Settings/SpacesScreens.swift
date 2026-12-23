@@ -49,7 +49,7 @@ struct SpacesScreen: View {
                             } else {
                                 SHListCard {
                                     ForEach(spaces) { space in
-                                        Button { navigator.open(.settings(.spaceConfiguration(host: host.id, directory: space.directory, name: space.name))) } label: {
+                                        Button { navigator.open(.settings(.spaceConfiguration(host: host.id, directory: space.directory, name: space.name, space: space.projectID))) } label: {
                                             SettingsRow(space.name, subtitle: HostInventoryPresentation.spaceLine(space), subtitleMono: false,
                                                       subtitleTone: space.error != nil ? .failed : nil,
                                                       leading: .state(AgentState(rawValue: HostInventoryPresentation.tone(space).rawValue) ?? .idle),
@@ -104,6 +104,7 @@ struct SpaceScreen: View {
     let directory: String
     let name: String
     let section: SpaceConfigurationSection?
+    let space: SpaceID?
     @Environment(MobileHosts.self) private var hosts
     @State private var model: ClientSpaceConfiguration?
     @State private var loaded = false
@@ -134,7 +135,7 @@ struct SpaceScreen: View {
         }
         .background(Color.sh.bgWindow)
         .navigationBarTitleDisplayMode(.inline)
-        .environment(\.spaceSettingsConnection, .init(store: SettingsStore.of(hosts), hostID: hostID))
+        .environment(\.spaceSettingsConnection, .init(store: SettingsStore.of(hosts), hostID: hostID, space: space))
         .task(id: host?.isConnected == true ? host?.capabilities : nil) {
             guard let host, host.isConnected else { return }
             if let model {
@@ -164,6 +165,7 @@ struct SpaceScreen: View {
 private struct SpaceSettingsConnection {
     let store: SettingsStore
     let hostID: UUID
+    let space: SpaceID?
 
     @MainActor var host: SettingsHost? { store.hosts.first { $0.id == hostID } }
 }
@@ -220,6 +222,9 @@ private struct SpaceOverview: View {
                         sectionLink(.extensions, count: files[.extensions]?.count ?? 0)
                     }
                     SettingsFootnote("Extensions run code on the space’s host.")
+                }
+                if let connection {
+                    SpaceIconRow(store: connection.store, hostID: connection.hostID, space: connection.space, directory: model.directory)
                 }
             } else if model.busy {
                 SHBusyLabel("Loading…").frame(maxWidth: .infinity)

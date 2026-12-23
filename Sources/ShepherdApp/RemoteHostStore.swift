@@ -204,6 +204,8 @@ final class RemoteHostStore {
         /// The host answers native-thread requests (Stop all stops each thread through its own).
         var supportsNativeThread: Bool { client?.supports(.nativeThread) == true }
         var supportsThreadMove: Bool { client?.supports(.moveThread) == true }
+        /// The host saves a space's icon for this Mac (`spaces.icon.v1`).
+        var supportsSpaceIcon: Bool { client?.supports(.spaceIcon) == true }
         var supportsPushMute: Bool { client?.supports(.pushMute) == true }
         /// The host moves its threads to another Mac of its fleet when asked (`fleet.move.view.v1`).
         var supportsFleetMove: Bool { client?.supports(.fleetMoveView) == true }
@@ -1127,6 +1129,11 @@ final class RemoteHostStore {
     /// Changes a space of the background host on this Mac (`spaceAction`).
     func spaceAction(hostID: UUID, spaceID: SpaceID, _ action: RemoteSpaceAction) async throws {
         try await client(hostID).spaceAction(action, spaceID: spaceID)
+    }
+
+    /// Saves a PNG as a space's icon, or with nil goes back to the project's own.
+    func setSpaceIcon(_ png: Data?, on target: SpaceIconTarget) async throws {
+        try await client(target.host, connected: true).setSpaceIcon(png, spaceID: target.space)
     }
 
     /// Create a space on a host from a host-side directory path.

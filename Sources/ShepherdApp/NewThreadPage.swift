@@ -784,6 +784,7 @@ private struct ProjectMenu: View {
     var body: some View {
         if let place, place.host == nil, let space = vm.state.spaces.first(where: { $0.id == place.space }) {
             Button("Rename…") { vm.spaceRenameTarget = space.id }
+            SpaceIconMenu(vm: vm, space: space.id)
             if vm.spaceIsRepo(space) {
                 Button("New Worktree…") { vm.worktreeSheetTarget = space.id }
                 Button("Import Existing Worktree…") { vm.importExistingWorktreeFromPanel(in: space.id) }

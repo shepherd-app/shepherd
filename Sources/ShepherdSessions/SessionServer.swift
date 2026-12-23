@@ -1557,6 +1557,7 @@ public final class SessionServer: @unchecked Sendable {
     private let iconQueue = DispatchQueue(label: "shepherd.sidebar-icons", qos: .utility)
     private let iconResolver = SidebarIconResolver()
     private var sidebarIcons: [String: Data]?
+    private var chosenSpaceIcons: Set<String>?
     /// Names what `sidebarIcons` holds now, so a push can refer to thumbnails a client already has.
     private var iconRevision = UUID()
 
@@ -1576,13 +1577,16 @@ public final class SessionServer: @unchecked Sendable {
         let spaces = store.state.spaces
         iconScanBusy = true
         iconQueue.async { [weak self, iconResolver] in
-            let icons = iconResolver.icons(for: spaces)
+            let icons = iconResolver.icons(for: spaces), chosen = iconResolver.chosen
             self?.queue.async { [weak self] in
                 guard let self else { return }
                 self.iconScanBusy = false
                 guard self.iconScan != nil else { return }
                 let folders = Self.iconFolders(self.store.state.spaces)
-                if self.setSidebarIcons(Self.icons(icons, from: spaces, stillIn: folders)) { self.scheduleRemoteState() }
+                let choice = chosen.isEmpty ? nil : chosen
+                let rechosen = self.chosenSpaceIcons != choice
+                self.chosenSpaceIcons = choice
+                if self.setSidebarIcons(Self.icons(icons, from: spaces, stillIn: folders)) || rechosen { self.scheduleRemoteState() }
                 // A space added or moved while the scan ran waits for no timer.
                 if folders != Self.iconFolders(spaces) { self.scanIcons() }
             }
@@ -1599,6 +1603,21 @@ public final class SessionServer: @unchecked Sendable {
     private static func icons(_ icons: [String: Data], from spaces: [Space], stillIn folders: [String: String]) -> [String: Data] {
         let read = iconFolders(spaces)
         return icons.filter { folders[$0.key] != nil && folders[$0.key] == read[$0.key] }
+    }
+
+    /// Choose Image… and Use Project's Icon: writes or removes the shown space's `.shepherd/icon.png`, then reads the icons again.
+    func setSpaceIcon(_ png: Data?, on spaceID: SpaceID) async throws {
+        let path = await enqueueValue { self.store.state.spaces.first { $0.id == spaceID && !$0.hidden }?.path }
+        guard let path else { throw ProjectFileError("no_such_space", "That space isn't on this host.") }
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            iconQueue.async { [weak self, iconResolver] in
+                let result = Result { try SpaceIconFile.set(png, in: path) }
+                iconResolver.recheck()
+                // After a pass under way: its answer was queued before this one.
+                self?.queue.async { self?.scanIcons() }
+                done.resume(with: result)
+            }
+        }
     }
 
     private func setSidebarIcons(_ icons: [String: Data]) -> Bool {
@@ -3225,6 +3244,7 @@ public final class SessionServer: @unchecked Sendable {
     private func stopOnQueue() {
         iconScan?.cancel()
         iconScan = nil
+        chosenSpaceIcons = nil
         sidebarIcons = nil
         // Statuses and completions are kept live only (`updateLive`): write them for the next host.
         // A deleted message's design references wait out Undo on its thread: no later host would take their grants back.
@@ -5045,6 +5065,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             var state = remoteState(store.state, for: client)
             state.sidebarIcons = sidebarIcons
+            state.chosenSpaceIcons = chosenSpaceIcons
             // The first reader need not wait for the timer.
             if sidebarIcons == nil { scanIcons() }
             send(.state(id: id, state: client.knowsLegacyThinkingOnly ? state.legacyThinkingLevels() : state), to: client)
@@ -5176,6 +5197,21 @@ public final class SessionServer: @unchecked Sendable {
                     reply = .error(id: id, code: error.code, message: error.description)
                 } catch {
                     reply = .error(id: id, code: "space_action", message: String(describing: error))
+                }
+                self.queue.async { self.send(reply, to: connection.value) }
+            }
+        case .spaceIcon(let id, let spaceID, let png):
+            let connection = ChangesUnchecked(value: client)
+            Task { [weak self] in
+                guard let self else { return }
+                let reply: RemoteReply
+                do {
+                    try await self.setSpaceIcon(png, on: spaceID)
+                    reply = .ok(id: id)
+                } catch let error as ProjectFileError {
+                    reply = .error(id: id, code: error.code, message: error.description)
+                } catch {
+                    reply = .error(id: id, code: "space_icon", message: String(describing: error))
                 }
                 self.queue.async { self.send(reply, to: connection.value) }
             }
@@ -6704,6 +6740,7 @@ public final class SessionServer: @unchecked Sendable {
                 var state = whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
                 if summaries { state = state.withProjectSummaries }
                 state.sidebarIconRevision = revision
+                state.chosenSpaceIcons = chosenSpaceIcons
                 state.sidebarIcons = includeIcons ? sidebarIcons : nil
                 payloads[view] = .some(Self.stateChangedPayload(legacy && !state.usesOnlyLegacyThinkingLevels
                     ? state.legacyThinkingLevels() : state))
