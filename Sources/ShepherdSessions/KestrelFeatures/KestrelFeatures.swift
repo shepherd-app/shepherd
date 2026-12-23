@@ -31,7 +31,7 @@ final class KestrelFeatures {
     enum Gate { case input, settle, tool }
     var holds: Set<Gate> {
         switch AgentEngine(rawValue: harness) {
-        case .muse, .codex, .antigravity: [.input, .settle]
+        case .muse, .codex, .antigravity: gated ? [.input, .settle] : []
         default: [.input, .settle, .tool]
         }
     }
@@ -89,6 +89,8 @@ final class KestrelFeatures {
     private var carried: Set<String> = []
     private var early: [String: DialogAnswer] = [:]
     private var ended = false
+    /// False for a thread adopted from a build that gave its adapter no gates, which has none until it restarts.
+    private var gated = true
 
     /// `stateDirectory` keeps what the host remembers of a thread between its launches (a goal).
     init(agentID: AgentID, sessionID: String, cwd: String, environment: [String: String], userHome: String,
@@ -347,6 +349,8 @@ final class KestrelFeatures {
         var sentHidden: Set<String>?
         var sentInstructions: String?
         var contextWindow: Int?
+        /// The adapter was given its gates; nil from a build that gave an adapter none.
+        var gated: Bool?
     }
 
     /// Why they can't be handed over right now, nil when they can: a hook, a title or a sign-in this process is answering
@@ -361,7 +365,7 @@ final class KestrelFeatures {
     var handoff: Handoff {
         Handoff(running: running, calls: Array(asked.values), goal: goal?.handoff, hooks: hooks?.handoff, namer: namer?.handoff,
                 goalToolsShown: goalToolsShown, goalReminder: goalReminder, sentHidden: sentHidden, sentInstructions: sentInstructions,
-                contextWindow: contextWindow)
+                contextWindow: contextWindow, gated: gated)
     }
 
     /// The questions an adopted thread shows from its first moment, before `adopt`: an answer to one is kept for it.
@@ -376,6 +380,7 @@ final class KestrelFeatures {
         sentHidden = saved.sentHidden
         sentInstructions = saved.sentInstructions
         contextWindow = saved.contextWindow
+        gated = !adapterAsks || saved.gated == true
         if let goal, let kept = saved.goal { goal.adopt(kept) }
         if let hooks, let kept = saved.hooks { hooks.adopt(kept) }
         if let namer, let kept = saved.namer { namer.adopt(kept) }

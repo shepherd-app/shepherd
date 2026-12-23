@@ -159,6 +159,21 @@ struct PiLaunchTests {
         #expect(tool.codemode != true)
     }
 
+    @Test(arguments: [("muse", nil, 1), ("codex", nil, 1), ("antigravity", true, 0)] as [(String, Bool?, Int)])
+    func anAdapterThreadAdoptedWithNoGatesIsNamedFromItsMessage(_ harness: String, _ gated: Bool?, _ names: Int) throws {
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
+            "SHEPHERD_HARNESS_ENGINE": harness, "SHEPHERD_NEEDS_NAME": "1", "SHEPHERD_TEXT_GENERATION_MODELS": "pi:anthropic/mini",
+        ], userHome: "/fixture", stateDirectory: URL(fileURLWithPath: "/fixture"), queue: DispatchQueue(label: "fixture"))
+        var asked = 0
+        try #require(features.namer).generateExternal = { _, _, finish in asked += 1; finish(nil) }
+        var saved = features.handoff
+        saved.gated = gated
+        features.adopt(saved)
+        features.observe(.messageEnd(message: RPCMessage(role: "user", content: [.text("Fix a badge")])))
+        #expect(asked == names)
+        #expect(features.handoff.gated == (gated == true))
+    }
+
     @Test func aMuseThreadIsNamedFromItsFirstPrompt() throws {
         let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
             "SHEPHERD_HARNESS_ENGINE": "muse", "SHEPHERD_NEEDS_NAME": "1", "SHEPHERD_TEXT_GENERATION_MODELS": "pi:anthropic/mini",
