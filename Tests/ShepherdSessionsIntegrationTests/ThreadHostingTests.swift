@@ -209,17 +209,6 @@ struct ThreadHostingTests {
         try caller.send(.coordinateAgent(id: 3, agentID: lead.id, targetAgentID: worker.id, request: .init(operation: .delete)))
         guard case .agentResult(3, let result) = try await caller.reply(), result.code == nil else { Issue.record("agent_delete not served"); return }
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
-
-        // A thread that must ask first can't start one that needn't.
-        let pane = LeafPane(cwd: space.path), tab = ShepherdCore.Tab(spaceID: space.id, order: 5, layout: .leaf(pane))
-        var sent = Agent(name: "sent", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
-        sent.dispatchedFrom = DispatchedFrom(hostID: UUID(), hostName: "Studio", agentTitle: "Lead", dispatchID: UUID(), at: 1)
-        try await h.server.addAgent(sent, withTab: tab)
-        let other = try ExtensionClient(path: h.socketPath)
-        try other.send(.helloAgent(agentID: sent.id))
-        try other.send(.spawnAgent(id: 1, agentID: sent.id, cwd: space.path, prompt: "Check the build", model: "claude-fable-5-1", thinking: "low"))
-        guard case .agents(1, let more, _) = try await other.reply(), let second = more.first?.id else { Issue.record("agent_spawn not served"); return }
-        #expect(h.server.state.agents.first { $0.id == second }?.startedBy?.asksFirst == true)
     }
 
     /// agent_spawn may name a harness that is on: its model is checked against the harness's own list, an empty one takes its
@@ -453,6 +442,8 @@ struct ThreadHostingTests {
         try childCaller.send(.spawnAgent(id: 2, agentID: id, cwd: space.path, prompt: "Go deeper"))
         guard case .agents(2, let deeper, _) = try await childCaller.reply() else { Issue.record("a thread three deep was refused another"); return }
         #expect(h.server.state.agents.first { $0.id == deeper.first?.id }?.startedBy?.depth == 4)
+        // An older build didn't say what the top one may do, so all of them ask first: none starts a freer one.
+        #expect(h.server.state.agents.compactMap { $0.startedBy?.asksFirst } == [true, true])
     }
 
     /// With Threads can start threads off, a thread whose turn a person didn't start is refused; one whose turn a person started may start
