@@ -232,7 +232,7 @@ extension SessionServer {
             case .update(let id, _, _, _, _, _), .delete(let id), .start(let id), .stop(let id): target = id
             }
             if let target, state.automations.contains(where: { $0.id == target && $0.projectID != nil }) {
-                return .failed(code: "project_scope", message: "Use the Project's revision-checked automation controls.")
+                return .failed(code: "project_scope", message: "Use the Project's revision-checked loop controls.")
             }
             switch request {
             case .create(let automation, let start):
@@ -262,7 +262,7 @@ extension SessionServer {
                 return .automations(infos)
             case .update(let automationID, let name, let prompt, let cwd, let enabled, let settings):
                 guard var automation = state.automations.first(where: { $0.id == automationID }) else {
-                    return .failed(code: "not_found", message: "unknown automation \(automationID)")
+                    return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
                 if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     automation.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -281,7 +281,7 @@ extension SessionServer {
                 return .ok
             case .delete(let automationID):
                 guard state.automations.contains(where: { $0.id == automationID }) else {
-                    return .failed(code: "not_found", message: "unknown automation \(automationID)")
+                    return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
                 // Stop the run too: a skill deleting an automation means
                 // "make it gone", not "orphan its agent".
@@ -301,7 +301,7 @@ extension SessionServer {
                 return .ok
             case .stop(let automationID):
                 guard state.automations.contains(where: { $0.id == automationID }) else {
-                    return .failed(code: "not_found", message: "unknown automation \(automationID)")
+                    return .failed(code: "not_found", message: "unknown loop \(automationID)")
                 }
                 try await stopAutomation(automationID)
                 return .ok
@@ -319,7 +319,7 @@ extension SessionServer {
     @MainActor
     public func startAutomation(_ id: AutomationID) async throws {
         guard let previous = state.automations.first(where: { $0.id == id }) else {
-            throw AgentStartFailure(message: "automation no longer exists")
+            throw AgentStartFailure(message: "loop no longer exists")
         }
         guard previous.projectID == nil else {
             throw LogicalProjectsError("project_scope", "Use the Project's revision-checked run action.")
@@ -330,7 +330,7 @@ extension SessionServer {
             try await startTriggeredRun(previous, events: [])
             return
         }
-        guard automationHosting != nil else { throw AgentStartFailure(message: "automations aren't served") }
+        guard automationHosting != nil else { throw AgentStartFailure(message: "loops aren't served") }
         guard startingAutomationRuns.insert(id).inserted else {
             throw AgentStartFailure(message: "\(previous.name) is already running")
         }
@@ -414,7 +414,7 @@ extension SessionServer {
     public func stopAutomation(_ id: AutomationID) async throws {
         let automation = state.automations.first { $0.id == id }
         guard automation?.projectID == nil else {
-            throw LogicalProjectsError("project_scope", "Use the Project's revision-checked automation controls.")
+            throw LogicalProjectsError("project_scope", "Use the Project's revision-checked loop controls.")
         }
         if automation?.isTriggered == true {
             try await automationTriggers.pause(id)
@@ -478,14 +478,14 @@ extension SessionServer {
     /// Project task.
     @MainActor
     public func startTriggeredRun(_ automation: Automation, events: [AutomationEvent]) async throws {
-        guard let hosting = automationHosting else { throw AgentStartFailure(message: "automations aren't served") }
+        guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         // A Goal loop's event starts a cycle; a Run loop's starts one run, as always.
         if automation.loop != nil { return try await startCycle(automation, events: events) }
         if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
         let prompt = AutomationRunText.prompt(automation, events: events, now: Date())
         if let projectID = automation.projectID {
             guard let project = state.projects.first(where: { $0.id == projectID }) else {
-                throw AgentStartFailure(message: "The automation's Project no longer exists")
+                throw AgentStartFailure(message: "The loop's Project no longer exists")
             }
             let title = events.first.map { e in e.number.map { "#\($0) \(e.title)" } ?? e.title } ?? automation.name
             let taskID = try await runProjectAutomation(projectID: projectID, expectedRevision: project.revision,
@@ -501,10 +501,10 @@ extension SessionServer {
         }
         if case .thread(let agentID) = automation.destination {
             guard state.agents.contains(where: { $0.id == agentID }) else {
-                throw AgentStartFailure(message: "The automation's thread no longer exists")
+                throw AgentStartFailure(message: "The loop's thread no longer exists")
             }
             guard await pushMessage(toAgent: agentID, text: prompt, delivery: .task) else {
-                throw AgentStartFailure(message: "The automation's thread isn't running")
+                throw AgentStartFailure(message: "The loop's thread isn't running")
             }
             await openAutomationThreadRun(automation.id, agentID: agentID, trigger: AutomationRunText.summary(events),
                                           triggerURL: events.count == 1 ? events[0].url : nil)

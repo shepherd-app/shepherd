@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSidebar
 
 /// Both the lead and the engineer use the normal transcript. Only the source of snapshots,
 /// the record heading and the Work events differ. No synthetic key is sent to an agent.
@@ -26,8 +27,7 @@ struct OrchestratorTranscript: View {
                     if client.leads.contains(where: { $0.id == lead }) {
                         if client.error == nil { SHBusyLabel("Loading conversation…") }
                     } else {
-                        SHEmptyState(Text("New Orchestrator"),
-                                     message: "Say what you want done. The lead replies, or brings in engineers and plans the work as it goes.") {}
+                        SHEmptyState(Text(OrchestratorLeadRow.blankName), message: OrchestratorWords.blankMessage) {}
                     }
                 } else {
                     ThreadTranscript(ref: ref, store: store, banner: store.loadError,
@@ -58,25 +58,24 @@ struct OrchestratorTranscriptContext {
 
     @MainActor @ViewBuilder var header: some View {
         if let assignment {
-            OrchestratorEvidenceHeader(row: OrchestratorPresentation.assignment(assignment, in: client.thread))
+            OrchestratorEvidenceHeader(row: OrchestratorWork.row(assignment, in: client.inspection, client.thread))
             if let page = client.inspection, page.entries.isEmpty, page.stream == nil, client.error == nil {
                 Text("Nothing recorded yet.").font(.sh(.body)).foregroundStyle(Color.sh.textSecondary)
             }
         }
     }
 
-    @MainActor func card(_ entryID: UUID) -> OrchestratorLine? {
-        guard let entry = client.threadEntry(entryID, for: lead, assignmentID: assignment) else { return nil }
-        let engineerID = client.thread?.assignments.first { $0.id == entry.assignmentID }?.engineerID
-        let engineer = client.thread?.engineers.first { $0.id == engineerID }?.name
-        return OrchestratorLine(id: entry.id, kind: entry.kind, text: entry.text, engineer: engineer, assignment: entry.assignmentID)
+    /// The work event a turn's note stands for; nil for one that isn't the team's.
+    @MainActor func event(_ entryID: UUID) -> OrchestratorEntry? {
+        client.threadEntry(entryID, for: lead, assignmentID: assignment)
     }
 
-    @MainActor func view(for line: OrchestratorLine) -> some View {
-        OrchestratorLineView(line: line, selected: assignment == nil && line.assignment != nil && line.assignment == client.inspecting,
-                             open: assignment == nil ? { id in
-                                 guard client.selected == lead else { return }
-                                 client.inspect(id)
-                             } : nil)
+    @MainActor func view(for entry: OrchestratorEntry) -> some View {
+        OrchestratorEntryView(entry: entry, work: client.thread,
+                              selected: assignment == nil && entry.assignmentID != nil && entry.assignmentID == client.inspecting,
+                              open: assignment == nil ? { id in
+                                  guard client.selected == lead else { return }
+                                  client.inspect(id)
+                              } : nil)
     }
 }

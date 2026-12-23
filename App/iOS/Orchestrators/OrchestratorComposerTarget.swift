@@ -34,7 +34,7 @@ extension MobileOrchestrators {
             })
         return ProjectComposerTarget(
             store: client.composerStore(for: lead), composer: session.composer(for: lead),
-            placeholder: "Follow up…", enabled: connected, failure: nil,
+            placeholder: OrchestratorWords.placeholder, enabled: connected, failure: nil,
             conversation: .init(
                 send: { [weak self, client] text, images in
                     guard self?.session(host)?.client === client,

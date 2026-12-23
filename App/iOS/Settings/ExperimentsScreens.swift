@@ -273,7 +273,7 @@ private struct SourceRow: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: SH.Space.l) {
-                Text(kind == .thread ? "Threads" : "Automations")
+                Text(kind == .thread ? "Threads" : "Loops")
                     .font(.sh(.ui))
                     .foregroundStyle(Color.sh.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -174,15 +174,15 @@ private struct LogicalProjectGeneralTab: View {
                     }
                 } else {
                     SettingsRow(title: paused ? "Paused" : "Pause project",
-                                subtitle: paused ? "Nothing new starts and automations skip their runs."
-                                    : "Stops threads at a safe point and skips automation runs until you resume.") {
+                                subtitle: paused ? "Nothing new starts and loops skip their runs."
+                                    : "Stops threads at a safe point and skips loop runs until you resume.") {
                         Button(paused ? "Resume" : "Pause") { Task { _ = await model.setPaused(ref, !paused) } }
                             .buttonStyle(.sh(.secondary, size: .s))
                             .disabled(saving || (paused && project.interruptPending))
                     }
                 }
                 SettingsRow(title: "Delete project",
-                            subtitle: "Removes its conversation, memory and automations. Threads and branches stay.") {
+                            subtitle: "Removes its conversation, memory and loops. Threads and branches stay.") {
                     Button("Delete…") {
                         // After the dialog's "Don't ask again" it deletes at once; a failure is the action error.
                         guard vm.settings.skipped(.deleteProject) != nil else { confirmingDelete = true; return }
@@ -257,7 +257,7 @@ struct DeleteLogicalProjectDialog: View {
     var body: some View {
         DialogSheet(
             title: "Delete project",
-            subtitle: "Removes \(project.name)’s conversation, memory and automations from \(vm.ownerName(of: ref.home)). "
+            subtitle: "Removes \(project.name)’s conversation, memory and loops from \(vm.ownerName(of: ref.home)). "
                 + "Threads stay in their spaces; branches and pull requests are untouched. "
                 + "The project’s files stay on that host: Shepherd does not delete them.",
             status: failure,

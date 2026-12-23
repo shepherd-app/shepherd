@@ -141,6 +141,9 @@ def run(target, test_filter, extra, verbose):
     command += ["--filter", test_filter] if test_filter else []
     env = dict(os.environ, DYLD_FRAMEWORK_PATH=str(platform / "Library/Frameworks"),
                DYLD_LIBRARY_PATH=str(platform / "usr/lib"))
+    # AttributeGraph works out how to compare a type in the background and calls its values changed until it knows, so a list's first
+    # changes redrew every row on some runs and one on others. Worked out in place, the render counts are the same every run.
+    env.setdefault("AG_ASYNC_LAYOUTS", "0")
     env.setdefault(WIDTH, "4" if HEAVY.search(target) else str(os.cpu_count() or 8))
     process = subprocess.Popen(command + extra, cwd=ROOT, env=env, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

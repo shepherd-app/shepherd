@@ -350,20 +350,20 @@ public struct FleetAttention: Identifiable, Equatable, Sendable {
 
     public var id: String { "\(ref.host.uuidString)/\(ref.agent.rawValue)/\(dialogID ?? "blocked")" }
 
-    /// The card's kind line (MobileInbox): "A thread", "A run of the automation Nightly".
+    /// The card's kind line (MobileInbox): "A thread", "A run of the loop Nightly".
     public var originLabel: String {
         switch origin {
         case .thread: "A thread"
-        case .automation(let name): "A run of the automation \(name)"
+        case .automation(let name): "A run of the loop \(name)"
         case .project: "A Project's thread"
         }
     }
 
-    /// The iPad's kind line (iPadInbox, iPadOverview): "Thread", "Automation".
+    /// The iPad's kind line (iPadInbox, iPadOverview): "Thread", "Loop".
     public var shortOriginLabel: String {
         switch origin {
         case .thread: "Thread"
-        case .automation: "Automation"
+        case .automation: "Loop"
         case .project: "Project"
         }
     }

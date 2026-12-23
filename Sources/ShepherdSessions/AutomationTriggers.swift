@@ -515,7 +515,7 @@ public actor AutomationTriggers {
             ShepherdLog.info("Automation trigger state recovered: \(url.path)")
             host.changed()
             if reset {
-                await host.notify("Automation triggers file was reset; Pause all is off.", "Shepherd is using default trigger settings.")
+                await host.notify("Loop triggers file was reset; Pause all is off.", "Shepherd is using default trigger settings.")
             }
         } else if (try? checkStorage()) == nil {
             return
@@ -774,7 +774,7 @@ public actor AutomationTriggers {
                 record.capNotifiedDay = day
                 let count = record.pending.count
                 outbox.append(Note(title: "\(automation.name) hit its daily limit",
-                                   body: "\(count) event\(count == 1 ? "" : "s") waiting. They run tomorrow, or run one now from Automations."))
+                                   body: "\(count) event\(count == 1 ? "" : "s") waiting. They run tomorrow, or run one now from Loops."))
             }
         }
         for group in batch {
@@ -1132,7 +1132,7 @@ public actor AutomationTriggers {
     }
 
     private static func notifyDamage(to host: Host) async {
-        await host.notify("Automation triggers paused", "Shepherd couldn't read the trigger state file. It will retry automatically.")
+        await host.notify("Loop triggers paused", "Shepherd couldn't read the trigger state file. It will retry automatically.")
     }
 
     /// The actor owns the in-memory records. Check the disk before writing or firing in case

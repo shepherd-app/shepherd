@@ -2,11 +2,11 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
-@testable import ShepherdApp
+@testable import ShepherdRemote
 
-/// The Orchestrators sidebar rows, Work pane groups and transcript order: values derived from what the host read.
+/// The Orchestrators' lead rows, Work groups and work events, as the Mac, iPhone and iPad all say them.
 @Suite("Orchestrator presentation")
-struct OrchestratorWorkTests {
+struct OrchestratorPresentationTests {
     private let rowan = OrchestratorEngineer(name: "Rowan", expertise: "notification replay")
     private let mira = OrchestratorEngineer(name: "Mira", expertise: "verification")
     private let space = SpaceID()
@@ -117,26 +117,63 @@ struct OrchestratorWorkTests {
         #expect(OrchestratorWork(result, query: "A").groups.map(\.title) == [OrchestratorWork.unassignedTitle])
     }
 
+    @Test func aModelReadsByItsNameAndIsFoundByItsNameOrID() throws {
+        let work = OrchestratorAssignment(engineerID: rowan.id, spaceID: space, title: "Replay test", phase: .running, model: "anthropic/claude-opus-4-6")
+        let result = OrchestratorResult(engineers: [rowan], assignments: [work])
+        let names = ModelNameLookup([ModelListing(models: ["anthropic/claude-opus-4-6"], defaultModel: nil, names: ["anthropic/claude-opus-4-6": "Claude Opus 4.6"])])
+        let row = try #require(OrchestratorWork.row(work.id, in: result))
+        #expect(row.heading(names: names) == "Rowan · working · Claude Opus 4.6")
+        #expect(row.heading(names: .none) == "Rowan · working · anthropic/claude-opus-4-6")
+        for query in ["opus 4.6", "claude-opus-4-6"] {
+            #expect(OrchestratorWork(result, query: query, names: names).groups.flatMap(\.rows).count == 1)
+        }
+    }
+
     @Test func workNamingAnUnlistedInitiativeIsNotLost() {
         let result = OrchestratorResult(engineers: [rowan], assignments: [assignment(rowan, "A", .queued, initiative: InitiativeID())])
         #expect(OrchestratorWork(result).groups.map(\.title) == [OrchestratorWork.unassignedTitle])
         #expect(OrchestratorWork(nil).groups.isEmpty)
     }
 
-    // MARK: Transcript
+    /// Work nobody has started, that failed, or that nobody can vouch for is amber, as the Mac draws it.
+    @Test(arguments: [(OrchestratorAssignment.Phase.queued, OrchestratorTone.attention), (.waiting, .attention), (.running, .working),
+                      (.reported, .working), (.verified, .done), (.failed, .attention), (.stopping, .attention), (.stopped, .stopped),
+                      (.unknown, .attention)])
+    func eachPhaseHasOneTone(phase: OrchestratorAssignment.Phase, tone: OrchestratorTone) {
+        #expect(OrchestratorTone(phase) == tone)
+    }
 
-    @Test func transcriptReadsOldestFirstKeepingHostOrderForTies() {
-        let a = OrchestratorEntry(kind: .person, text: "a", date: start.addingTimeInterval(2))
-        let b = OrchestratorEntry(kind: .lead, text: "b", date: start)
-        let c = OrchestratorEntry(kind: .lead, text: "c", date: start)
-        #expect(OrchestratorTranscript.ordered([a, b, c]).map(\.text) == ["b", "c", "a"])
+    @Test func aRowSaysWhatTheEngineerSaidElseWhereItStands() {
+        let quiet = assignment(mira, "Verify fix", .unknown)
+        let told = assignment(rowan, "Replay test", .running, detail: "Checking delayed deliveries")
+        let result = OrchestratorResult(engineers: [rowan, mira], assignments: [quiet, told])
+        #expect(OrchestratorWork.row(quiet.id, in: result)?.line == "Unconfirmed · Mira")
+        #expect(OrchestratorWork.row(told.id, in: result)?.line == "Checking delayed deliveries · Rowan")
+        #expect(OrchestratorWork.row(told.id, in: result)?.heading(names: .none) == "Rowan · working")
+        #expect(OrchestratorWork.row(told.id, in: result)?.spoken == "Replay test, Rowan, working")
+        // A record read alone takes its engineer from the conversation.
+        #expect(OrchestratorWork.row(told.id, in: OrchestratorResult(assignments: [told]), result)?.engineer == "Rowan")
+        #expect(OrchestratorWork.row(nil, in: result) == nil)
+    }
+
+    // MARK: Work events
+
+    @Test func anEventNamesItsEngineer() {
+        let work = assignment(rowan, "Replay test", .running)
+        let result = OrchestratorResult(engineers: [rowan], assignments: [work])
+        func label(_ kind: OrchestratorEntry.Kind, known: Bool = true) -> String? {
+            OrchestratorEvent.label(OrchestratorEntry(kind: kind, text: "t", assignmentID: known ? work.id : nil), in: result)
+        }
+        #expect(label(.evidence) == "Evidence from Rowan" && label(.file) == "Evidence from Rowan")
+        #expect(label(.failure) == "Rowan failed" && label(.progress) == "Rowan" && label(.usage) == "Rowan")
+        #expect(label(.evidence, known: false) == "Evidence" && label(.failure, known: false) == "Failed" && label(.progress, known: false) == nil)
     }
 
     @Test func onlyTeamEntriesNamingAnAssignmentOpenWork() {
         let id = AssignmentID()
-        #expect(OrchestratorTranscript.opensWork(OrchestratorEntry(kind: .evidence, text: "t", assignmentID: id)))
-        #expect(!OrchestratorTranscript.opensWork(OrchestratorEntry(kind: .evidence, text: "t")))
-        #expect(!OrchestratorTranscript.opensWork(OrchestratorEntry(kind: .person, text: "t", assignmentID: id)))
-        #expect(!OrchestratorTranscript.opensWork(OrchestratorEntry(kind: .lead, text: "t", assignmentID: id)))
+        #expect(OrchestratorEvent.opensWork(OrchestratorEntry(kind: .evidence, text: "t", assignmentID: id)))
+        #expect(!OrchestratorEvent.opensWork(OrchestratorEntry(kind: .evidence, text: "t")))
+        #expect(!OrchestratorEvent.opensWork(OrchestratorEntry(kind: .person, text: "t", assignmentID: id)))
+        #expect(!OrchestratorEvent.opensWork(OrchestratorEntry(kind: .lead, text: "t", assignmentID: id)))
     }
 }

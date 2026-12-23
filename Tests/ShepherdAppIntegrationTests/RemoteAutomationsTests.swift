@@ -157,7 +157,7 @@ struct RemoteAutomationsTests {
         vm.performRemoteAutomation(AutomationKey(host: connection.id, automation: AutomationID()), .run)
 
         try await eventuallyOnMain("the refusal to show") { vm.remoteActionError != nil }
-        #expect(vm.remoteActionError == "Couldn't start the run: The automation no longer exists on the host.")
+        #expect(vm.remoteActionError == "Couldn't start the run: The loop no longer exists on the host.")
     }
 
     /// A remote automation as the Automations page reads it, with the word its run's state reads.

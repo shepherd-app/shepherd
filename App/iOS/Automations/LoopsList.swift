@@ -103,7 +103,7 @@ struct LoopsList: View {
 
     private func goalRow(_ row: AutomationListRow, selected: Bool) -> some View {
         let line = store.saved(row.key)?.loop.map { LoopGoalLine.make($0, record: store.loops[row.key]) }
-            ?? LoopGoalLine(goal: "", last: "", lastTone: .quiet)
+            ?? LoopGoalLine(goal: "")
         return LoopGoalRow(row: row, line: line, isOn: store.isOn(row), busy: store.busy.contains(row.key), selected: selected,
                            toggle: { store.setEnabled(row.key, $0) }, open: { open(row.key) })
             .equatable()
@@ -176,10 +176,12 @@ struct LoopGoalRow: View, Equatable {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
                     Text(row.name).font(.sh(.ui, weight: selected ? .semibold : .medium)).foregroundStyle(sh.textPrimary)
-                    if !line.goal.isEmpty {
-                        Text(line.goal).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary).lineLimit(1)
+                    if !line.goalNow.isEmpty {
+                        Text(line.goalNow).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary).lineLimit(1)
                     }
-                    Text(line.last).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Self.color(line.lastTone)).lineLimit(1)
+                    if let last = line.last {
+                        Text(last).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Self.color(line.lastTone)).lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .opacity(row.offline ? SHListMetrics.dimmedOpacity : 1)
@@ -187,7 +189,7 @@ struct LoopGoalRow: View, Equatable {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel([row.name, line.goal, line.last].filter { !$0.isEmpty }.joined(separator: ", "))
+            .accessibilityLabel([row.name, line.goalNow, line.last ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
             if row.abilities.toggle {
                 Toggle(row.name, isOn: Binding(get: { isOn }, set: toggle))
                     .toggleStyle(.shTouchSwitch)

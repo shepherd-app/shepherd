@@ -51,7 +51,7 @@ extension ShepherdViewModel {
 
     func deleteAutomation(_ id: AutomationID) {
         guard state.automations.first(where: { $0.id == id })?.projectID == nil else {
-            remoteActionError = "Use the Project's revision-checked automation settings."
+            remoteActionError = "Use the Project's revision-checked loop settings."
             return
         }
         // The host stops its run, removes it and forgets its trigger in one request.

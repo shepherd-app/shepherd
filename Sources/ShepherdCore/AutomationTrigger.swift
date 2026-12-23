@@ -51,7 +51,7 @@ public enum AutomationTrigger: Hashable, Sendable, Codable {
         case .schedule(let schedule): return schedule.validationError(now: now, calendar: calendar)
         case .github(let triggers):
             guard (1...GitHubTrigger.maxPerAutomation).contains(triggers.count) else {
-                return "An automation watches 1 to \(GitHubTrigger.maxPerAutomation) GitHub triggers."
+                return "A loop watches 1 to \(GitHubTrigger.maxPerAutomation) GitHub triggers."
             }
             return triggers.lazy.compactMap(\.validationError).first
         }

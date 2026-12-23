@@ -1299,13 +1299,13 @@ struct PushNotificationsTests {
         _ = try await pi.snapshot { $0.running }
         try Data().write(to: host.dir.appendingPathComponent("fail-turn"))
         try await eventually("the run's failed turn") { events.current == ["error"] }
-        #expect(payloads.current[0]["title"] == "pr-watch acme-web" && payloads.current[0]["subtitle"] == "Automation failed")
+        #expect(payloads.current[0]["title"] == "pr-watch acme-web" && payloads.current[0]["subtitle"] == "Loop failed")
         #expect(payloads.current[0]["group"] == "automation:\(watcher.id.rawValue)" && payloads.current[0]["agentID"] == pi.agent.id.rawValue)
         #expect(payloads.current[0]["preview"] == "529 overloaded")
 
         await host.server.recordAutomationFailure(triggered.id, trigger: "acme-web#12 opened", triggerURL: nil, message: "Couldn't make the worktree")
         try await eventually("the run that never started") { events.current == ["error", "error"] }
-        #expect(payloads.current[1]["title"] == "issue triage" && payloads.current[1]["subtitle"] == "Automation failed")
+        #expect(payloads.current[1]["title"] == "issue triage" && payloads.current[1]["subtitle"] == "Loop failed")
         #expect(payloads.current[1]["agentID"] == triggered.id.rawValue && payloads.current[1]["group"] == "automation:\(triggered.id.rawValue)")
         #expect(payloads.current[1]["preview"] == "Couldn't make the worktree")
     }

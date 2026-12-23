@@ -73,7 +73,7 @@ extension SessionServer {
     /// Pick waits in the loop's inbox for the next Suggest; Run now then refuses.
     @MainActor
     func startCycle(_ automation: Automation, events: [AutomationEvent]) async throws {
-        guard let hosting = automationHosting else { throw AgentStartFailure(message: "automations aren't served") }
+        guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
         let trigger: String? = if events.isEmpty { "Run now" }
             // A schedule's tick, not every event without a GitHub kind: a slip, a signal and new MCP items have none either.
@@ -305,7 +305,7 @@ extension SessionServer {
     func startLoopThread(_ automation: Automation, prompt: String, name: String?, branch: String,
                          origin: AutomationOrigin, reservedID: AgentID? = nil,
                          model stepModel: String? = nil, thinking stepThinking: ThinkingLevel? = nil) async throws -> AgentID {
-        guard let hosting = automationHosting else { throw AgentStartFailure(message: "automations aren't served") }
+        guard let hosting = automationHosting else { throw AgentStartFailure(message: "loops aren't served") }
         let cwd = (automation.cwd as NSString).expandingTildeInPath
         guard Self.folderExists(cwd) else { throw AgentStartFailure(message: "\(automation.cwd) is not a directory") }
         let spaceID = try await triggeredRunSpace(cwd)

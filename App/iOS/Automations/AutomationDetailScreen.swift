@@ -49,7 +49,7 @@ struct AutomationDetailContent: View {
             // the page as a Goal loop's does; the bar's title would lie over it.
             VerticalBars { bars in content(detail, store: store, headed: bars && !pad && sizeClass == .regular) }
         } else {
-            SHEmptyState(Text("Automation gone"), message: "This automation is no longer on its host.") { EmptyView() }
+            SHEmptyState(Text("Loop gone"), message: "This loop is no longer on its host.") { EmptyView() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -143,7 +143,7 @@ struct AutomationDetailContent: View {
                 Button("Open Run", systemImage: "text.bubble") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }
             }
             Button("Edit", systemImage: "pencil") { edit() }.disabled(!row.abilities.edit)
-            Button("Delete Automation", systemImage: "trash", role: .destructive) { store.confirming = .init(key: key, kind: .delete) }
+            Button("Delete Loop", systemImage: "trash", role: .destructive) { store.confirming = .init(key: key, kind: .delete) }
                 .disabled(!row.abilities.edit)
         } label: {
             if inPadBar {
@@ -156,7 +156,7 @@ struct AutomationDetailContent: View {
         }
         .accessibilityLabel("More for \(row.name)")
         .confirmationDialog("Delete \(row.name)?", isPresented: confirming(.delete, store: store), titleVisibility: .visible) {
-            Button("Delete Automation", role: .destructive) {
+            Button("Delete Loop", role: .destructive) {
                 // The iPhone's detail closes once the host has removed it; the list stays.
                 let detail = MobileRoute.automations(.detail(host: key.host, automation: key.automation))
                 store.delete(key) { navigator.close(detail) }
@@ -336,7 +336,7 @@ struct AutomationDetailContent: View {
                     .confirmationDialog("Stop the run?", isPresented: confirming(.stop, store: store), titleVisibility: .visible) {
                         Button("Stop Run", role: .destructive) { store.stop(key) }
                     } message: {
-                        Text("Its thread on \(row.hostName) is deleted. The automation stays.")
+                        Text("Its thread on \(row.hostName) is deleted. The loop stays.")
                     }
                 primary("Open run") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }
             } else {

@@ -99,7 +99,7 @@ public struct AutomationAbilities: Equatable, Sendable {
         let can = host.connected && host.manageable
         self.init(toggle: can, run: can && !running, stop: can && running, edit: can, triggers: can && host.triggers,
                   readOnlyReason: !host.connected ? "Host offline"
-                      : host.manageable ? nil : "Update Shepherd on \(host.name) to manage its automations from here.")
+                      : host.manageable ? nil : "Update Shepherd on \(host.name) to manage its loops from here.")
     }
 }
 
@@ -298,7 +298,7 @@ public struct AutomationsModel: Equatable, Sendable {
             run: agent.map { FleetRef(host: host.id, agent: $0.id) }, hostName: host.name, hostTag: tag,
             offline: !host.connected, abilities: automation.projectID == nil ? AutomationAbilities(host: host, running: live)
                 : AutomationAbilities(toggle: false, run: false, stop: false, edit: false,
-                                      readOnlyReason: "Manage this automation in its Project settings."))
+                                      readOnlyReason: "Manage this loop in its Project settings."))
     }
 
     /// The detail of one automation; nil once it is gone from its host. `now`, `timeZone` and
@@ -380,10 +380,10 @@ public struct AutomationsModel: Equatable, Sendable {
         let (what, maybe): (String, String?) = switch request {
         case .run: ("start the run", "the run may have started")
         case .stop: ("stop the run", "the run may have stopped")
-        case .setEnabled(let on): (on ? "turn the automation on" : "turn the automation off",
-                                   "the automation may have been turned \(on ? "on" : "off")")
-        case .delete: ("delete the automation", "the automation may have been deleted")
-        case .create: ("save the automation", "the automation may have been saved")
+        case .setEnabled(let on): (on ? "turn the loop on" : "turn the loop off",
+                                   "the loop may have been turned \(on ? "on" : "off")")
+        case .delete: ("delete the loop", "the loop may have been deleted")
+        case .create: ("save the loop", "the loop may have been saved")
         case .update: ("save the changes", "the changes may have been saved")
         case .runs: ("read the runs", nil)
         case .status: ("read the trigger", nil)
@@ -415,7 +415,7 @@ public struct AutomationsModel: Equatable, Sendable {
             return "Couldn't \(what): \(message)"
         case RemoteHostClientError.timeout, RemoteHostClientError.disconnected, RemoteHostClientError.outcomeUnknown:
             guard let maybe else { return "Couldn't \(what): the host didn't answer." }
-            return "The host didn't answer, so \(maybe). Check the automation before trying again."
+            return "The host didn't answer, so \(maybe). Check the loop before trying again."
         default:
             return "Couldn't \(what): \(error)"
         }

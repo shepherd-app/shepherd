@@ -25,18 +25,18 @@ struct LoopPickScreen: View {
     var body: some View {
         let store = AutomationsStore.of(hosts)
         let cycle = store.loops[key]?.latest
-        let pick = cycle.flatMap { $0.phase == .picking ? LoopPickModel.make($0) : nil }
+        let pick = LoopPickModel.make(loop: store.model.row(key)?.name ?? "Loop", cycle: cycle)
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
                 if let notice {
                     SHBanner(.attention, title: notice) { EmptyView() }
                 }
                 if let cycle, let pick {
-                    options(pick, cycle: cycle)
+                    options(pick)
                     // iPad's form is as tall as what it holds: its buttons follow the options rather than float over them.
                     if fitted { buttons(pick, cycle: cycle, store: store) }
                 } else if cycle != nil || store.loops[key] != nil {
-                    SettingsFootnote("Nothing waits on a pick now. The loop shows where its cycle stands.")
+                    SettingsFootnote(LoopPickModel.gone)
                 } else {
                     Text("Reading the options…").shText(.caption).shShimmer(active: true)
                 }
@@ -58,31 +58,32 @@ struct LoopPickScreen: View {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
                     Text(pick?.title ?? "Pick").font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
-                    Text(cycle.map { "Pick an option · cycle \($0.number)" } ?? "Pick an option")
-                        .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1)
+                    if let pick {
+                        Text(pick.place).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1)
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }
         }
         .navigationBarTitleDisplayMode(.inline)
         .task(id: key) { await store.loadLoop(key) }
+        // Option ids repeat from cycle to cycle, so a choice made for the last one says nothing about this one's. Typed words stay, unsent.
+        .onChange(of: cycle?.id) { old, _ in
+            guard old != nil else { return }
+            chosen = nil
+            ownWords = false
+            notice = pick == nil ? nil : LoopPickModel.movedOn
+        }
     }
 
-    private func options(_ pick: LoopPickModel, cycle: LoopCycle) -> some View {
-        let selected = chosen ?? pick.preselected
-        return VStack(alignment: .leading, spacing: SH.Space.l) {
-            if let lead = pick.lead, !lead.isEmpty {
-                Text(lead).shText(.body).foregroundStyle(Color.sh.textSecondary).fixedSize(horizontal: false, vertical: true)
+    private func options(_ pick: LoopPickModel) -> some View {
+        VStack(alignment: .leading, spacing: SH.Space.l) {
+            if let why = pick.why {
+                Text(why).shText(.body).foregroundStyle(Color.sh.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
-            SHListCard {
-                ForEach(pick.options) { option in
-                    LoopOptionRow(letter: option.letter, title: option.title, summary: option.summary, facts: option.facts,
-                                  recommended: option.recommended, selected: !ownWords && selected == option.id) {
-                        chosen = option.id
-                        ownWords = false
-                    }
-                    .padding(.horizontal, MobileLayout.settingsRowInset)
-                }
+            LoopPickOptions(pick: pick, selected: ownWords ? nil : chosen ?? pick.preselected) { id in
+                chosen = id
+                ownWords = false
             }
             if ownWords {
                 TextField("What to build instead", text: $text, axis: .vertical)
@@ -93,16 +94,16 @@ struct LoopPickScreen: View {
                     .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SHListMetrics.cardRadius))
                     .accessibilityLabel("Your own words")
             }
-            SettingsFootnote("Building opens a thread in a new worktree and ends at a pull request. Nothing merges until you review it.")
+            SettingsFootnote(LoopPickModel.footnote)
         }
     }
 
-    /// Build X (or Build what I wrote), and Answer in my own words.
+    /// Build X (or Build this, your own words), and Answer in my own words.
     private func buttons(_ pick: LoopPickModel, cycle: LoopCycle, store: AutomationsStore) -> some View {
         let option = pick.options.first { $0.id == (chosen ?? pick.preselected) }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(spacing: SH.Space.m) {
-            Button(ownWords ? "Build what I wrote" : "Build \(option?.letter ?? "")") {
+            Button(pick.buildTitle(chosen: option?.id, ownWords: ownWords)) {
                 send(cycle, optionID: ownWords ? nil : option?.id, text: ownWords ? words : nil, store: store)
             }
             .buttonStyle(.shTouchPrimary)
@@ -130,6 +131,33 @@ struct LoopPickScreen: View {
                 navigator.dismissPresented()
             } catch {
                 notice = (error as? LoopControlFailure)?.message ?? String(describing: error)
+            }
+        }
+    }
+}
+
+/// Every option a cycle waits on, a card for each suggestion that was solved: named when there is more than one, because
+/// their letters start again at A.
+struct LoopPickOptions: View {
+    let pick: LoopPickModel
+    let selected: String?
+    var summaries = true
+    let choose: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
+            ForEach(pick.groups) { group in
+                VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+                    if pick.groups.count > 1, !group.title.isEmpty { SettingsCaption(group.title) }
+                    SHListCard {
+                        ForEach(group.options) { option in
+                            LoopOptionRow(letter: option.letter, title: option.title, summary: summaries ? option.summary : "",
+                                          facts: LoopPickModel.factsLine(option), recommended: option.recommended,
+                                          selected: selected == option.id) { choose(option.id) }
+                                .padding(.horizontal, MobileLayout.settingsRowInset)
+                        }
+                    }
+                }
             }
         }
     }

@@ -261,11 +261,11 @@ struct LogicalProjectAutomationsTab: View {
     }
 
     var body: some View {
-        SettingsPage(title: "Automations") {
+        SettingsPage(title: "Loops") {
             LogicalProjectSettingsFailure(vm: vm)
-            SettingsGroup(title: "Automations") {
+            SettingsGroup(title: "Loops") {
                 if rows.isEmpty {
-                    SettingsRow(title: "No automations yet", subtitle: "Automations that belong to \(project.name) show here with a switch for each.") {
+                    SettingsRow(title: "No loops yet", subtitle: "Loops that belong to \(project.name) show here with a switch for each.") {
                         EmptyView()
                     }
                 } else {

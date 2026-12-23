@@ -48,7 +48,7 @@ extension FleetAttention {
     var kind: String {
         switch origin {
         case .thread: "A thread"
-        case .automation(let name): "A run of the automation \(name)"
+        case .automation(let name): "A run of the loop \(name)"
         case .project: "A Project's thread"
         }
     }
@@ -57,7 +57,7 @@ extension FleetAttention {
     var overviewOrigin: String {
         switch origin {
         case .thread, .project: thread
-        case .automation: "\(thread) · automation"
+        case .automation: "\(thread) · loop"
         }
     }
 }

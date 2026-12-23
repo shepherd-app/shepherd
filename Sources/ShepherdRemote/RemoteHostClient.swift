@@ -1208,12 +1208,12 @@ public final class RemoteHostClient: @unchecked Sendable {
     public func automation(_ automationID: AutomationID, request: RemoteAutomationRequest) async throws -> RemoteAutomationResult {
         guard supports(.automations) else {
             throw RemoteHostClientError.rejected(
-                code: "update_required", message: "Update Shepherd on the host to manage its automations from here."
+                code: "update_required", message: "Update Shepherd on the host to manage its loops from here."
             )
         }
         if request.needsTriggers, !supports(.automationTriggers) {
             throw RemoteHostClientError.rejected(
-                code: "update_required", message: "Update Shepherd on the host to use automation triggers from here."
+                code: "update_required", message: "Update Shepherd on the host to use loop triggers from here."
             )
         }
         if request.needsLoops, !supports(.loops) {
@@ -1231,14 +1231,14 @@ public final class RemoteHostClient: @unchecked Sendable {
         switch reply {
         case .automationResult(_, let result): return result
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected automation reply")
+        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected loop reply")
         }
     }
 
     /// A triggered automation's trigger state, pending events and schedule.
     public func automationStatus(_ automationID: AutomationID) async throws -> AutomationTriggerStatus {
         guard case .status(let status) = try await automation(automationID, request: .status) else {
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected automation reply")
+            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected loop reply")
         }
         return status
     }
@@ -1246,7 +1246,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// The runs the host kept for an automation, oldest first.
     public func automationRuns(_ automationID: AutomationID) async throws -> [AutomationRun] {
         guard case .runs(let runs) = try await automation(automationID, request: .runs) else {
-            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected automation reply")
+            throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected loop reply")
         }
         return runs
     }
@@ -1554,7 +1554,7 @@ public final class RemoteHostClient: @unchecked Sendable {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage logical projects.")
         }
         guard !request.requiresProjectAutomations || supports(.logicalProjectAutomations) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage Project automations.")
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage Project loops.")
         }
         guard !request.requiresProjectArchive || supports(.logicalProjectArchive) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to archive Projects.")
