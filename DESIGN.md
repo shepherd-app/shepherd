@@ -98,14 +98,18 @@ The Settings boards (`docs/design/boards/Settings*.png`, `MobileSettings*.png`,
 `iPadSettingsInstructions.png`; canvas pages "macOS - Settings" and "Components - Settings") are the
 source of truth for every Settings page on all platforms.
 
-- **Navigation** is a 220pt list with no icons. Its groups are in `SettingsSection.groups` (Mac) and
-  `SettingsPage.groups` (iOS). Keyboard is Mac only, and Apps is read-only on iPhone and iPad (runs
+- **Navigation** is a 220pt list with no icons. Its pages, order and groups are `SettingsCatalog`'s
+  (`ShepherdRemote`), for the Mac and iOS. Keyboard is Mac only, and Apps is read-only on iPhone and iPad (runs
   and output; add and edit stay on the Mac). Esc leaves a sub-page for its parent, else leaves
   Settings.
 - **Pages** are one centered 620pt column: an 18/600 title, then groups. A group has a sentence-case
   caption (optional links at its right), a card on `bgRaised` (radius `l`, 1px `lineSubtle`) and an
   optional footnote. Rows are 44pt with a one-line hint.
 - A sub-page (profile, skill, server, space, editor) shows "‹ Parent" above its title.
+- **Rows** of Models, Agents, Tools' Configuration and Shepherd tools, Git, and Pi's context, slash commands and
+  subagents are described once, in `SettingsCatalog.Row`: title, one-line hint, group, choices and which Macs a change
+  reaches. Both apps draw and search those; add or reword a row there. With several Macs paired, iOS says which one a
+  page changes.
 - A row exists only if changing it changes the app. Changes apply at once with no Save, except
   editors, which keep an explicit Save.
 - On the Mac every multi-line text input has Open in ▾ at its top right (`ExternalDraft`): it opens

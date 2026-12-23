@@ -1,4 +1,5 @@
 import Testing
+import ShepherdRemote
 @testable import ShepherdApp
 
 /// The Settings search field lists matching rows under their section and jumps to the first
@@ -141,6 +142,31 @@ struct SettingsSearchTests {
     @Test func piThemeSyncIsNotASetting() {
         #expect(SettingsSection.allCases.allSatisfy { !$0.items.contains("Sync pi theme") })
         #expect(SettingsSection.appearance.matches(for: "theme") == ["Mode"])
+    }
+
+    /// The saved page values are the app's own and never change with the catalog's.
+    @Test func savedPagesKeepTheirValues() {
+        #expect(SettingsSection.allCases.map(\.rawValue) == ["general", "appearance", "keyboard", "pi", "kestrel", "muse", "claude", "models", "agents",
+                                                             "instructions", "skills", "tools", "hooks", "projects", "worktrees", "apps", "fleet",
+                                                             "advanced", "experiments", "subagents", "piSlashCommands"])
+        for section in SettingsSection.allCases { #expect(SettingsSection(section.page) == section) }
+    }
+
+    /// A row this Mac's switches keep off its page is not found, and one they put there is.
+    @Test func searchFollowsTheSwitchesOnThisMac() {
+        let off = SettingsCatalog.Shown(designTool: false, computerUse: false, nativeSubagents: false)
+        let on = SettingsCatalog.Shown(designTool: true, computerUse: true, nativeSubagents: true)
+        for (query, section) in [("design_get", SettingsSection.tools), ("computer use", .tools), ("concurrency", .pi)] {
+            #expect(section.matches(for: query, shown: off).isEmpty, "\(query)")
+        }
+        #expect(SettingsSection.tools.matches(for: "computer use", shown: on) == ["Computer use"])
+        #expect(SettingsSection.tools.matches(for: "design_get", shown: on) == ["Design references"])
+        #expect(SettingsSection.pi.matches(for: "concurrency", shown: on) == ["Run at most"])
+    }
+
+    @Test func experimentsFindsEveryRowItsPageDraws() {
+        #expect(SettingsSection.experiments.matches(for: "dictation") == ["Dictation"])
+        #expect(SettingsSection.experiments.matches(for: "thread groups") == ["Thread groups"])
     }
 
     @Test(arguments: ["", "   ", "zzzz-no-such-setting"])

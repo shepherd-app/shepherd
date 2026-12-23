@@ -129,7 +129,7 @@ iOS widgets, Files provider and notification extensions and their shared code.
 | Fleet (paired Macs, sync, dispatch) | `ShepherdSessions/Fleet/`; `ShepherdRemote/Fleet*.swift`; `ShepherdApp/Fleet*.swift` |
 | Remote listener and iOS client | `ShepherdSessions/Remote*.swift`; `ShepherdRemote/RemoteHostClient.swift`; `App/iOS/`; [docs/remote-protocol.md](docs/remote-protocol.md); [open iOS gaps](docs/plans/platform-parity.md) |
 | Issues and PRs | `ShepherdSessions/Forge/`, `PullRequestLinks.swift`; `ShepherdApp/Forge/` |
-| Sidebar, palette, shortcuts, settings | `ShepherdSidebar/`; `ShepherdApp/SidebarView.swift`, `CommandPalette*.swift`, `Keybindings.swift`, `Settings*.swift`; `ShepherdRemote/ActionRegistry.swift` |
+| Sidebar, palette, shortcuts, settings | `ShepherdSidebar/`; `ShepherdApp/SidebarView.swift`, `CommandPalette*.swift`, `Keybindings.swift`, `Settings*.swift`; `ShepherdRemote/ActionRegistry.swift`, `SettingsCatalog*.swift` (the pages and rows both apps draw) |
 | Screen capture and dictation | `ShepherdApp/Capture/`; `ShepherdSpeech/`; [capture plan](docs/plans/screen-capture.md) |
 
 ## Harnesses

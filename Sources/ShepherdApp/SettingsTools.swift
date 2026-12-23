@@ -1,6 +1,7 @@
 import SwiftUI
 import ShepherdCore
 import ShepherdUI
+import ShepherdRemote
 
 /// Settings ▸ Tools (SplitTools): what Shepherd gives every agent, whatever its harness. The MCP servers, how the
 /// agent uses them, and Shepherd's own tools. Pi's extensions and its / menu are on Settings ▸ Pi.
@@ -11,7 +12,7 @@ struct ToolsSettings: View {
     @Binding var toast: SHToast?
 
     var body: some View {
-        MCPSettings(vm: vm, store: store, initiallyExpanded: nil, title: "Tools", toast: $toast) {
+        MCPSettings(vm: vm, store: store, initiallyExpanded: nil, title: SettingsCatalog.Page.tools.title, toast: $toast) {
             ShepherdToolsSettings(settings: settings)
         }
         .shControlScale(.settings)
@@ -24,25 +25,14 @@ struct ShepherdToolsSettings: View {
     @Bindable var settings: AppSettings
 
     var body: some View {
-        SettingsGroup(title: "Shepherd tools") {
-            SettingsRow(title: "Terminals and agent tools", subtitle: "Panes, notifications, loops") {
-                SettingsSwitch(label: "Terminals and agent tools", isOn: $settings.piPanesExtension)
-            }
-            SettingsRow(title: "Diff review") {
-                SettingsSwitch(label: "Diff review tool", isOn: $settings.piReviewExtension)
-            }
-            SettingsRow(title: "Browser") {
-                SettingsSwitch(label: "Browser tools", isOn: $settings.piBrowserExtension)
-            }
-            if settings.designToolEnabled {
-                SettingsRow(title: "Design references") {
-                    SettingsSwitch(label: "Design references", isOn: $settings.piDesignReferences)
-                }
-            }
-            if settings.computerUseEnabled {
-                SettingsRow(title: "Computer use", subtitle: "Clicks and types in the apps you allow") {
-                    SettingsSwitch(label: "Computer use", isOn: $settings.computerUseEnabled)
-                }
+        SettingsCatalogGroup(.shepherdTools, shown: settings.catalogShown) { row in
+            switch row {
+            case .terminals: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.piPanesExtension) }
+            case .review: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.piReviewExtension) }
+            case .browser: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.piBrowserExtension) }
+            case .designReferences: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.piDesignReferences) }
+            case .computerUse: SettingsRow(row) { SettingsSwitch(row, isOn: $settings.computerUseEnabled) }
+            default: SettingsUndrawnRow(row: row)
             }
         }
     }

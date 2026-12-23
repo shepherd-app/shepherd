@@ -51,6 +51,9 @@ public final class ClientFleet {
     /// Why an update the person asked for couldn't be asked of the Mac, in words.
     public private(set) var updateProblem: String?
 
+    /// Whether each host shares its settings with other Macs: its fleet has any. No entry until it has said.
+    public private(set) var sharing: [UUID: Bool] = [:]
+
     /// The weights are host settings: shared with the rest of Settings, so one read serves both.
     public let hostSettings: ClientHostSettings
     @ObservationIgnored public var now: () -> Date = Date.init
@@ -124,6 +127,18 @@ public final class ClientFleet {
         let next = FleetPagePresentation.make(snapshot: snapshot, weight: { weights[FleetSendWeight.settingKey(hostID: $0)] ?? .normal },
                                               snapshotAge: max(0, now().timeIntervalSince(snapshotAt)), viewer: .client)
         if next != page { page = next }
+    }
+
+    /// Asks `host` whether it is in a fleet with another Mac. Serving the view only says it could be. One that can't be read keeps
+    /// what it last said.
+    public func readSharing(_ host: SettingsHost) async {
+        guard host.isConnected else { return }
+        guard host.serves(RemoteProtocol.fleetViewCapability), let client = host.client as? any FleetViewClient else {
+            sharing[host.id] = false
+            return
+        }
+        guard let read = try? await client.fleetRead().snapshot else { return }
+        sharing[host.id] = read.enabled && !read.peers.isEmpty
     }
 
     /// The Fleet page left the screen: the Mac stops sampling for it (when nothing else asks). Best effort; a

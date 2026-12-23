@@ -75,7 +75,7 @@ private struct SettingsList: View {
         @Bindable var selection = navigator.settingsSelection
         let query = selection.searchQuery
         let hits = SettingsSearch.hits(for: query, showsHooks: store.showsHooks, showsHarnesses: store.showsHarnesses, harnessLayout: store.harnessLayout,
-                                       showsPi: store.showsPi, showsMuse: store.showsMuse).filter { $0.page != .claude || store.harness("claude") != nil }
+                                       showsPi: store.showsPi, showsMuse: store.showsMuse, shown: store.catalogShown).filter { $0.page != .claude || store.harness("claude") != nil }
         VStack(spacing: 0) {
         if pad { PadColumnBar("Settings", inset: MobileLayout.settingsPadBarInset) }
         ScrollView {
