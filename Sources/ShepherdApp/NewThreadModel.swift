@@ -426,11 +426,7 @@ final class NewThreadState {
         edited.speed = true
     }
 
-    /// The harness the chip names before the model ("Kestrel gpt-6"), where the picker offers more than one; nil where pi is all.
-    var harnessName: String? {
-        guard !model.isEmpty, let harnessPicker, harnessPicker.harnesses.count > 1 else { return nil }
-        return harnessPicker.name(of: AgentEngine.parse(model).engine)
-    }
+    var selectedHarness: AgentEngine? { NativeModelChoices.selectedHarness(model) }
 
     /// Whether the slash menu offers /goal: Goals on, and the chosen model's harness runs them.
     func offersGoals(_ enabled: Bool) -> Bool {

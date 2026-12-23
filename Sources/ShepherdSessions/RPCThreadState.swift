@@ -34,7 +34,7 @@ final class RPCThreadState {
     static let widgetAggregateBytes = 32 * 1024
     static let operationTableSize = 256
     static let supportedActions = ["send", "abort", "answer", "setModel", "setThinking", "sendImages", "subagents", "queue", "compact", "designContext",
-                                   "designReferences", "browserElements", "retry", "interrupt", "setServiceTier", "images", "queueSubagent"]
+                                   "designReferences", "browserElements", "retry", "interrupt", "setServiceTier", "images", "replyImages", "queueSubagent"]
     /// pi answers `compact` only once the summary is written, which takes as long as a reply.
     static let compactTimeout: TimeInterval = 600
     /// Bytes of a child session file the transcript reader will scan (tail); older is unreachable.
@@ -262,6 +262,10 @@ final class RPCThreadState {
     /// Installed by SessionServer: pi's compaction settings for a model ("provider/id"), read
     /// from pi's settings files (never written).
     var usesMuseContext = false
+    var usesClaudeContext = false
+    /// Claude Code's own breakdown of its context after the latest turn (`get_context_usage`).
+    var claudeContext: ClaudeContextBreakdown?
+    var nativeContextPolicy: Bool { usesMuseContext || usesClaudeContext }
     private(set) var contextPressure: String?
     var compactionSettings: (String?) -> PiCompactionSettings = { _ in PiCompactionSettings() }
     /// The settings for `settingsModel`, read once per model.
@@ -959,7 +963,7 @@ final class RPCThreadState {
         if case .messageEnd(let message) = event { readSaved(message) }
         switch event {
         case .sessionStatsChanged:
-            if usesMuseContext { refreshStats() }
+            if nativeContextPolicy { refreshStats() }
         case .skillsChanged:
             skillsNeedRefresh = true
             skillRefreshFailures = 0
@@ -1710,8 +1714,14 @@ final class RPCThreadState {
 
     // MARK: - Images
 
-    /// One piece of an image pi saved in this thread. Nothing a client sends names a file: the id must be one the thread's
-    /// history named, and pi returns the bytes for its hash from its own saved history (`get_image`). Server queue in, server
+    /// Whether the thread's history names `imageID`: an image pi saved, or a file one of its replies shows.
+    private func names(_ imageID: String) -> Bool {
+        history.contains { $0.blocks.contains { $0.imageID == imageID || $0.replyImages?.contains { $0.imageID == imageID } == true } }
+    }
+
+    /// One piece of an image of this thread. Nothing a client sends names a file: the id must be one the thread's
+    /// history named, and pi returns the bytes for its hash from its own saved history (`get_image`), or the host reads the
+    /// file its own copy of the reply names (`ReplyImages`). Server queue in, server
     /// queue out: the decode, the hash and the header read run on a utility queue, and the answer is given only if the session
     /// is still the one asked about.
     private func serveImage(_ imageID: String, offset: Int, completion: @escaping (NativeThreadResult) -> Void) {
@@ -1722,8 +1732,7 @@ final class RPCThreadState {
                        ?? .failure(code: NativeImageCode.unknown, message: "That part of the image is past its end."))
             return
         }
-        guard let want = ThreadImages.parse(imageID), offset >= 0,
-              history.contains(where: { $0.blocks.contains { $0.imageID == imageID } }) else {
+        guard let want = ThreadImages.parse(imageID), offset >= 0, names(imageID) else {
             completion(notHere)
             return
         }
@@ -1732,7 +1741,7 @@ final class RPCThreadState {
         let stale = NativeThreadResult.failure(code: "stale_session", message: "Refresh the thread before acting.")
         let answer: (VerifiedImage?) -> Void = { [weak self] found in
             guard let self, generation == self.generation, sessionID == self.piSessionID else { completion(stale); return }
-            guard self.history.contains(where: { $0.blocks.contains { $0.imageID == imageID } }), let found else {
+            guard self.names(imageID), let found else {
                 completion(notHere); return
             }
             if let chunk = ThreadImages.chunk(imageID, mimeType: found.mimeType, data: found.data, offset: offset) {
@@ -1756,6 +1765,25 @@ final class RPCThreadState {
             completion(notHere); return
         }
         imageReads[imageID] = [answer]
+        if let shown = history.lazy.flatMap(\.blocks).compactMap(\.replyImages).joined().first(where: { $0.imageID == imageID }) {
+            let directory = session.cwd, hook = beforeImageVerification
+            DispatchQueue.global(qos: .utility).async { [self, reservation] in
+                hook?()
+                let read = ReplyImages.load(shown.source, directory: directory)
+                queue.async { [self, reservation] in
+                    defer { withExtendedLifetime(reservation) {} }
+                    guard generation == self.generation else { return }
+                    if let read, read.meta.hash == want.hash {
+                        finishImageRead(imageID, found: (read.meta.mimeType, read.data))
+                    } else {
+                        // The file is not what the snapshot described: the thread names what is there now, or nothing.
+                        renameReplyImage(imageID, as: ReplyImages.renamed(shown, meta: read?.meta))
+                        finishImageRead(imageID, found: nil)
+                    }
+                }
+            }
+            return
+        }
         // Retain the owner through this bounded request so deletion still answers every waiter.
         session.request(.getImage(sha256: want.hash), timeout: 30) { [self, reservation] result in
             defer { withExtendedLifetime(reservation) {} }
@@ -1779,6 +1807,16 @@ final class RPCThreadState {
         }
     }
 
+    private func renameReplyImage(_ imageID: String, as image: NativeReplyImage?) {
+        guard let row = history.firstIndex(where: { $0.blocks.contains { $0.replyImages?.contains { $0.imageID == imageID } == true } }),
+              let block = history[row].blocks.firstIndex(where: { $0.replyImages?.contains { $0.imageID == imageID } == true }) else { return }
+        let images = history[row].blocks[block].replyImages?.compactMap { $0.imageID == imageID ? image : $0 } ?? []
+        history[row].blocks[block].replyImages = images.isEmpty ? nil : images
+        historyBytes[row] = -1
+        historyVersion += 1
+        commit()
+    }
+
     private func finishImageRead(_ imageID: String, found: VerifiedImage?) {
         if let found {
             while verifiedImageBytes + found.data.count > Self.verifiedImageCacheBytes || verifiedImageOrder.count >= 4 {
@@ -1792,6 +1830,9 @@ final class RPCThreadState {
         let waiting = imageReads.removeValue(forKey: imageID) ?? []
         waiting.forEach { $0(found) }
     }
+
+    /// Forgets the image bytes held, as the shared budget does under pressure (tests).
+    func dropVerifiedImages() { resetVerifiedImages() }
 
     private func resetVerifiedImages() {
         readCache.remove(owner: readCacheOwner)
@@ -1850,8 +1891,8 @@ final class RPCThreadState {
         struct Entry: Decodable { let type: String; let id: String?; let message: RPCMessage? }
         let decoder = JSONDecoder()
         var entries: [(id: String, message: RPCMessage)] = []
-        // A Kestrel helper's transcript holds its messages bare, one a line, each named by its time.
-        let bare = file.hasSuffix(".harness-transcript")
+        // Non-Pi helpers store bare messages, one a line, each named by its time.
+        let bare = file.hasSuffix(".harness-transcript") || file.hasSuffix("/messages.jsonl")
         for line in data.split(separator: UInt8(ascii: "\n")) {
             if bare {
                 guard let message = try? decoder.decode(RPCMessage.self, from: line), !message.role.isEmpty, message.role != "compactionSummary" else { continue }
@@ -2263,7 +2304,7 @@ final class RPCThreadState {
             let stopped = self.stoppedReplies, stalled = self.stalledReplies
             let sentReferences = self.origins.compactMapValues(\.references)
             let adjust = self.historyAdjuster()
-            let sessionID = self.session.id
+            let sessionID = self.session.id, directory = self.session.cwd
             self.enqueueHistoryProjection(sequence: sequence, superseded: { measured(result) }) { [weak self] in
                 guard let self else { return }
                 self.historyProjectionCount += 1
@@ -2279,7 +2320,8 @@ final class RPCThreadState {
                     var projector = HistoryProjector()
                     let all = extra.isEmpty ? ordered : ordered + Self.markingStopped(extra, stopped: stopped, stalled: stalled)
                     let images = ThreadImages.hasImages(all) ? ThreadImages.table(for: projector.shown(all)) : [:]
-                    let history = projector.append(all, sentReferences: sentReferences, images: images, adjust: adjust)
+                    var history = projector.append(all, sentReferences: sentReferences, images: images, adjust: adjust)
+                    ReplyImages.name(in: &history, directory: directory)
                     let estimate = projector.estimator.estimate()
                     Self.signposter.endInterval("History projection", interval)
                     Self.historySlots.signal()
@@ -2639,17 +2681,18 @@ final class RPCThreadState {
         let box = ProjectorBox(projector)
         projector = HistoryProjector()
         let adjust = historyAdjuster(), stopped = stoppedReplies, stalled = stalledReplies, sent = origins.compactMapValues(\.references)
-        let generation = generation, applied = appliedHistorySequence
+        let generation = generation, applied = appliedHistorySequence, directory = session.cwd
         let work: () -> Fold = {
             let interval = Self.signposter.beginInterval("History fold", id: Self.signposter.makeSignpostID())
             defer { Self.signposter.endInterval("History fold", interval) }
             let marked = Self.markingStopped(messages, stopped: stopped, stalled: stalled)
             let images = ThreadImages.hasImages(marked) ? ThreadImages.table(for: box.value.shown(marked)) : [:]
-            let rows = box.value.append(marked, sentReferences: sent, images: images, adjust: adjust)
+            var rows = box.value.append(marked, sentReferences: sent, images: images, adjust: adjust)
+            ReplyImages.name(in: &rows, directory: directory)
             return Fold(rows: rows, messages: messages, projector: box.value, estimate: box.value.estimator.estimate(),
                         generation: generation, applied: applied, token: nil)
         }
-        if messages.count <= 256, bytes <= 512 << 10, !ThreadImages.hasImages(messages) {
+        if messages.count <= 256, bytes <= 512 << 10, !ThreadImages.hasImages(messages), !ReplyImages.mentioned(in: messages) {
             installFold(work())
         } else {
             let token = UUID()
@@ -2734,6 +2777,7 @@ final class RPCThreadState {
             guard !acceptLateResponse || self.generation == generation,
                   case .success(let response) = result, response.success, let data = response.data else { return }
             self.contextPressure = self.usesMuseContext ? data["contextUsage"]?["pressure"]?.stringValue : nil
+            if self.usesClaudeContext { self.claudeContext = ClaudeContextBreakdown(data["contextBreakdown"]) }
             self.stats = Self.projectStats(data, zeroIsKnown: self.usesMuseContext)
             if verifiesHistory, self.generation == generation { self.verifyHistoryCount(SavedMessageCounts(stats: data)) }
             self.updateContext()
@@ -2962,7 +3006,7 @@ final class RPCThreadState {
         estimate = nil
         compactingRun = nil
         compactionNotes.removeAll()
-        if usesMuseContext { stats = nil; contextPressure = nil }
+        if nativeContextPolicy { stats = nil; contextPressure = nil }
         context = nil
         retryDispatch = nil
         checkpointRecovery = nil
@@ -3813,7 +3857,7 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !usesClaudeContext || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,

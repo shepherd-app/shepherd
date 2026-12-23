@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ShepherdUI
+import ShepherdViews
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -88,6 +89,9 @@ struct UserTurnView: View, Equatable {
                                 if let command = bubble.command {
                                     SHSentCommand(kind: command.kind == .skill ? .skill : .prompt, name: command.name,
                                                   meta: command.meta, text: command.text)
+                                    ForEach(command.additionalSkills, id: \.name) { skill in
+                                        SHSentCommand(kind: .skill, name: skill.name, meta: skill.meta, text: skill.text)
+                                    }
                                 }
                             }
                         }
@@ -146,6 +150,8 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
     /// The Work cards among this turn's notes. Prose, including the live tail, always draws normally.
     var workEntries: [String: UUID] = [:]
     @Environment(\.orchestratorTranscript) private var orchestrator
+    /// Optional: a transcript drawn outside the app's scenes has none, and shows the card.
+    @Environment(MobileAppearance.self) private var appearance: MobileAppearance?
     var actions = AgentTurnActions()
     @ViewBuilder var proposalsView: () -> Proposals
     @Environment(MobileNavigator.self) private var navigator
@@ -185,7 +191,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
             if proposals != nil, !live { proposalsView() }
             if thinking { LiveWaitLine(wait: wait) }
             if !live, !presentation.items.isEmpty {
-                if let changes { changesCard(changes) }
+                if let changes, appearance?.showsEditedFiles != false { changesCard(changes) }
                 if !presentation.endsInError { footer }
             }
         }
@@ -203,6 +209,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
         case .prose(_, _, let prose):
             ProseView(prose: prose, writingFence: live && prose.endsInOpenFence).equatable()
                 .environment(\.shProseHTML, true)
+                .environment(\.shProsePictures, SHProsePictures(presentation.replyImages))
         case .activity(_, let bursts):
             // The proposals card stands for its call.
             let shown = proposals == nil ? bursts : bursts.filter { !$0.calls.allSatisfy { $0.name == "markup_propose" } }
@@ -220,8 +227,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
         case .goalRecord(_, let text):
             GoalRecordLine(text: text)
         case .hook(_, let row):
-            // The phone and the iPad draw a hook's row as its line (the Mac draws HookEventRow).
-            Text(row.spoken).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(2)
+            HookEventRow(row: row).equatable()
         case .images(_, let images):
             // What the agent made or a tool returned, where it happened (GXImagesReceived): the neutral count, then the pictures.
             VStack(alignment: .leading, spacing: SH.Space.m) {
@@ -310,7 +316,8 @@ struct QuestionRecordView: View {
 }
 
 /// Agent prose: parsed Markdown drawn by `SHAgentProse`, inline runs styled once per text
-/// (`SHProseInline`). A host's files are not on this device, so its images show as chips.
+/// (`SHProseInline`). A host's files are not on this device: the images it serves are fetched
+/// (`SHProsePictures`), and any other is a chip.
 struct ProseView: View, Equatable {
     let prose: NativeProse
     var writingFence = false
@@ -333,39 +340,6 @@ struct ProseView: View, Equatable {
     /// rows (whose height they estimate) drew a reply blank on iOS 27.0. Laziness for iOS 27.1 and later waits on the
     /// scroll-up check on the iPhone and the iPad there, at light and dark, in the thread and in a subagent run.
     static let lazyChunks = false
-
-    static func proseBlocks(_ blocks: [NativeMarkdownBlock]) -> [SHProseBlock] {
-        blocks.map { block in
-            switch block {
-            case .heading(let level, let text): .heading(level: level, text: SHProseInline.attributed(text))
-            case .paragraph(let text): .paragraph(SHProseInline.attributed(text))
-            case .quote(let inner): .quote(proseBlocks(inner))
-            case .code(let text, let language): .code(text, language: language)
-            case .rule: .rule
-            case .list(let ordered, let start, let items):
-                .list(ordered: ordered, start: start, items: items.map {
-                    SHProseListItem(text: SHProseInline.attributed($0.text), task: $0.task.map { $0 == .done ? .done : .open },
-                                    children: proseBlocks($0.children))
-                })
-            case .table(let table):
-                .table(SHProseTable(
-                    alignments: table.alignments.map {
-                        switch $0 {
-                        case .none, .leading: .leading
-                        case .center: .center
-                        case .trailing: .trailing
-                        }
-                    },
-                    header: table.header.map { SHProseInline.attributed($0) },
-                    rows: table.rows.map { $0.map { SHProseInline.attributed($0) } },
-                    markdown: table.source))
-            case .image(let alt, let source): .image(SHProseImage(alt: alt, source: source))
-            case .details(let summary, let inner): .details(summary: SHProseInline.attributed(summary), blocks: proseBlocks(inner))
-            case .footnotes(let notes):
-                .footnotes(notes.map { SHProseFootnote(number: $0.number, text: SHProseInline.attributed($0.text)) })
-            }
-        }
-    }
 }
 
 /// One chunk of a reply's prose (`ProseView`), drawn by `SHProseChunk`. Equatable, so a chunk
@@ -375,36 +349,11 @@ struct ProseChunkView: View, Equatable {
     let writingFence: Bool
 
     var body: some View {
-        let parts = zip(chunk.parts, ProseView.proseBlocks(chunk.blocks)).map { part, block in
+        let parts = zip(chunk.parts, ProseBlocks.styled(chunk.blocks)).map { part, block in
             SHProsePart(id: .init(block: part.id.block, stretch: part.id.stretch), block: block)
         }
         SHProseChunk<SHCodeBlock>(parts, writingFence: writingFence)
             .frame(maxWidth: SHThreadMetrics.proseMeasure, alignment: .leading)
-    }
-}
-
-/// A turn's thinking (`SHThinking`): live, or finished with its Markdown, parsed once per
-/// change (`NativeTurnPresentation`), styled here only when this row's own inputs change. One
-/// view for both, so "Thinking…" settles into "Thought for Ns" in place.
-struct ThinkingRow: View, Equatable {
-    let seconds: Double?
-    let blocks: [NativeMarkdownBlock]
-    let live: Bool
-    var since: Double? = nil
-    let isExpanded: Bool
-    let toggle: () -> Void
-
-    static func == (lhs: ThinkingRow, rhs: ThinkingRow) -> Bool {
-        lhs.seconds == rhs.seconds && lhs.live == rhs.live && lhs.since == rhs.since && lhs.isExpanded == rhs.isExpanded && lhs.blocks == rhs.blocks
-    }
-
-    var body: some View {
-        live
-            ? SHThinking.live(since: since.map { Date(timeIntervalSince1970: $0 / 1000) }, blocks: ProseView.proseBlocks(blocks),
-                              isExpanded: Binding(get: { isExpanded }, set: { if $0 != isExpanded { toggle() } }))
-            : SHThinking(nativeThoughtText(seconds), blocks: ProseView.proseBlocks(blocks),
-                         isExpanded: Binding(get: { isExpanded }, set: { if $0 != isExpanded { toggle() } }),
-                         spokenTitle: nativeThoughtSpokenText(seconds))
     }
 }
 
@@ -433,136 +382,24 @@ struct ActivityLinesView: View, Equatable {
     }
 }
 
-/// One burst of tool work. Expanding it shows its calls; an edit opens review at its file, any
-/// other call expands to its output, and a long press offers the full output and the raw call.
+/// One burst of tool work: `ThreadActivityLine`, as the Mac draws it, with the full output in a sheet.
 struct ActivityLineView: View, Equatable {
     let burst: NativeActivityBurst
     var review: ((String) -> Void)?
-    @State private var expanded = false
-    @State private var expandedCalls: Set<String> = []
-    @State private var sheet: ToolOutput?
     /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
     @Environment(\.threadDetailActive) private var detailActive
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func == (lhs: ActivityLineView, rhs: ActivityLineView) -> Bool {
         lhs.burst == rhs.burst && (lhs.review == nil) == (rhs.review == nil)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SHActivityLine(kind: kind, label: burst.label, meta: burst.meta, status: status, isExpanded: expanded,
-                           accessibilityLabel: burst.accessibilityLabel,
-                           action: burst.expandable ? toggle : nil, received: burst.received, headline: Self.headline(burst))
-            if expanded {
-                SHActivityCalls(steps: Self.listing(burst, row: row), onSelect: select, onShowAll: showOutput) { row in
-                    if let call = burst.calls.first(where: { $0.id == row.id }) { menu(call) }
-                }
-                .padding(.vertical, SH.Space.xxs)
-                .shTransition(.disclosure)
-            }
-        }
-        .sheet(item: $sheet.whenActive(detailActive)) { ToolOutputSheet(output: $0) }
+        ThreadActivityLine(burst: burst, review: review, presents: detailActive) { output, _ in ToolOutputSheet(output: output) }
     }
-
-    /// A finished phase's headline and meta, with an edit's lines changed in the diff colours (the Mac's line says the same).
-    static func headline(_ burst: NativeActivityBurst) -> SHActivityLine.Headline? {
-        guard burst.state == .done, burst.calls.last?.stopped != true else { return nil }
-        return SHActivityLine.Headline(diff: burst.diff.map { SHCallDiff(added: $0.added, removed: $0.removed) }, meta: burst.metaRest)
-    }
-
-    /// What the open line lists: its calls, with the phase's thoughts between them where they happened.
-    static func listing(_ burst: NativeActivityBurst, row: (NativeActivityCall) -> SHActivityCallRow) -> [SHActivityStep] {
-        burst.steps.map { step in
-            switch step {
-            case .call(let call): .call(row(call))
-            case .thought(let thought): .thought(SHActivityThought(id: thought.id, blocks: ProseView.proseBlocks(thought.blocks)))
-            }
-        }
-    }
-
-    private var kind: SHActivityLine.Kind {
-        switch burst.kind {
-        case .explore: .explore
-        case .edit: .edit
-        case .run: .run
-        case .subagents: .subagents
-        case .drew: burst.isBoardUpdate ? .edit : .drew
-        case .checked: .checked
-        case .lookedAt: .lookedAtDesign
-        case .browser: .browser
-        case .computer: .computer
-        case .other: .other
-        }
-    }
-
-    private var status: SHActivityLine.Status {
-        switch burst.state {
-        case .done: .done
-        case .failed: .failed
-        case .running: .live(since: burst.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) }, tail: burst.tail)
-        }
-    }
-
-    private func toggle() {
-        SHRenderProbe.scrollEvent("thread.write.L9", "activity.disclosure", kind: "layout")
-        withAnimation(SH.Motion.disclosure.animation(reduceMotion: reduceMotion)) { expanded.toggle() }
-    }
-
-    private func row(_ call: NativeActivityCall) -> SHActivityCallRow {
-        let open = expandedCalls.contains(call.id)
-        return SHActivityCallRow(
-            id: call.id, label: call.rowVerb, detail: call.detail, isPath: call.isPath, stat: call.stat,
-            diff: call.kind == .edit && !call.failed ? SHCallDiff(added: call.added, removed: call.removed) : nil,
-            failed: call.failed, settled: call.failed && call.id != burst.calls.last?.id,
-            output: open ? call.outputHead : [], moreLines: max(0, call.outputLineCount - call.outputHead.count),
-            truncated: call.truncated, isExpanded: open,
-            accessibilityLabel: [call.label, call.detail, call.stat, call.failed ? "failed" : nil].compactMap { $0 }.joined(separator: ", "))
-    }
-
-    private func select(_ id: String) {
-        guard let call = burst.calls.first(where: { $0.id == id }) else { return }
-        if call.kind == .edit, let path = call.path, let review {
-            review(path)
-        } else if call.expandable {
-            withAnimation(SH.Motion.disclosure.animation(reduceMotion: reduceMotion)) {
-                SHRenderProbe.scrollEvent("thread.write.L9", "activity.callDisclosure", kind: "layout")
-                if expandedCalls.remove(id) == nil { expandedCalls.insert(id) }
-            }
-        }
-    }
-
-    private func showOutput(_ id: String) {
-        guard let call = burst.calls.first(where: { $0.id == id }) else { return }
-        sheet = ToolOutput(title: "\(call.name) · \(call.detail)", text: call.output, truncated: call.truncated)
-    }
-
-    @ViewBuilder private func menu(_ call: NativeActivityCall) -> some View {
-        if let arguments = call.arguments {
-            Button("Show Call", systemImage: "curlybraces") {
-                sheet = ToolOutput(title: "\(call.name) · call", text: arguments, truncated: false)
-            }
-        }
-        if call.kind == .edit, let path = call.path, let review {
-            Button("Review \((path as NSString).lastPathComponent)", systemImage: "doc.text.magnifyingglass") { review(path) }
-        }
-        if !call.output.isEmpty {
-            Button("Open Output", systemImage: "text.alignleft") { showOutput(call.id) }
-            Button("Copy Output", systemImage: "doc.on.doc") { UIPasteboard.general.string = call.output }
-        }
-    }
-}
-
-/// The full output of one call, or its raw arguments.
-struct ToolOutput: Identifiable {
-    let id = UUID()
-    let title: String
-    let text: String
-    let truncated: Bool
 }
 
 struct ToolOutputSheet: View {
-    let output: ToolOutput
+    let output: ThreadToolOutput
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -592,32 +429,5 @@ struct ToolOutputSheet: View {
                 }
             }
         }
-    }
-}
-
-struct LiveWaitLine: View {
-    let wait: NativeLiveWait
-
-    var body: some View {
-        SHLiveLine(wait.title, since: wait.since.map { Date(timeIntervalSince1970: $0 / 1000) }, help: wait.help)
-    }
-}
-
-extension SHResponseTimingModel {
-    /// The popover's words from the reply's measured timing (`NativeResponseTimingReport`).
-    init(_ report: NativeResponseTimingReport) {
-        self.init(
-            source: report.source, total: report.total, totalSeconds: report.totalSeconds, axisEnd: report.axisEnd,
-            segments: report.segments.map { segment in
-                let tone: Tone = switch segment.phase {
-                case .waiting: .waiting
-                case .thinking: .thinking
-                case .writing: .writing
-                case .starting, .responding: .other
-                }
-                return Segment(label: segment.phase.label, value: segment.text, seconds: segment.seconds, tone: tone)
-            },
-            marks: report.marks.map { Mark(label: $0.label, value: $0.value, measured: $0.measured) },
-            usage: report.usage, note: report.note)
     }
 }

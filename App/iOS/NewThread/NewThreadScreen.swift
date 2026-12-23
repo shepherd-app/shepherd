@@ -182,6 +182,8 @@ private struct NewThreadForm: View {
     private var row: some View {
         let stacked = typeSize >= .xxxLarge || rowWidth < MobileLayout.newThreadRowStackWidth
         return rowParts(stacked: stacked)
+            // The width on offer, not the stack's own: a sheet that opens narrow would otherwise stay stacked once it has grown.
+            .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { rowWidth = $0 }
             .background(alignment: .leading) { if pad, !stacked { leveledRow } }
             .padding(.horizontal, -SH.Space.m)
@@ -290,6 +292,7 @@ private struct NewThreadForm: View {
         }
         .keyboardShortcut(MobileShortcut.chooseModel.shortcut)
         .accessibilityLabel(model.offersThinking ? "Model and thinking" : "Model")
+        .accessibilityValue([model.selectedHarness.map { HarnessModelPicker.name(of: $0) }, modelTitle].compactMap { $0 }.joined(separator: ", "))
         .popover(isPresented: pad ? panel(.model) : .constant(false), arrowEdge: .top) {
             // The picker with its harness rail (PickerIPad), at its own width.
             NewThreadModelPopover(model: model, picker: harnessPicker)
@@ -299,12 +302,15 @@ private struct NewThreadForm: View {
         }
     }
 
+    private var modelTitle: String {
+        ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
+            ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
+    }
+
     private func modelChipLabel(level: Bool) -> some View {
-        let short = NewThreadRules.shortModel(model.defaults.model)
-        return HStack(spacing: SH.Space.xs) {
-            // The harness, quiet before the model, where the host offers more than one ("Kestrel gpt-6").
-            if let harness = model.harnessName { Text(harness).foregroundStyle(Color.sh.textTertiary).lineLimit(1).fixedSize() }
-            Text(short).lineLimit(1).truncationMode(.middle)
+        HStack(spacing: SH.Space.xs) {
+            if let harness = model.selectedHarness { SHComposerHarnessMark(id: harness.rawValue) }
+            Text(modelTitle).lineLimit(1).truncationMode(.middle)
             if level { Text(model.thinking.title).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
             SHChipChevron()
         }

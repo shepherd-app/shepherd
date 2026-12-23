@@ -132,7 +132,7 @@ struct CommitFileList: View {
     let store: ReviewCommitStore
 
     var body: some View {
-        ReviewLazyCard(store.rows) { row in
+        SHLazyListCard(store.rows) { row in
             CommitFileRowView(item: SHCommitFileRow.Item(row)) { store.toggle(row.id) }.equatable()
         }
     }
@@ -168,7 +168,7 @@ struct CommitOptionRow: View {
             .opacity(enabled ? 1 : MobileLayout.touchDisabledOpacity)
             Toggle(title, isOn: $isOn)
                 .labelsHidden()
-                .toggleStyle(.settingsSwitch)
+                .toggleStyle(.shTouchSwitch)
         }
         .padding(.horizontal, MobileLayout.gutter)
         .frame(maxWidth: .infinity, minHeight: MobileLayout.touchRowHeight)
@@ -188,7 +188,7 @@ struct CommitOptions: View {
 
     var body: some View {
         if let info = store.info {
-            ReviewCard {
+            SHListCard {
                 CommitOptionRow(title: "Push after commit", detail: reviewCommitPushDetail(info), monoDetail: true,
                                 isOn: Binding(get: { store.push || store.pullRequest }, set: { store.push = $0 }))
                     .disabled(store.pullRequest || !reviewCommitCanPush(info))

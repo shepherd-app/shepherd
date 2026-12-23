@@ -167,11 +167,11 @@ final class ThreadInteractionFlows: FlowCase {
         let noMatch = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'No match' OR label BEGINSWITH 'No model'")).firstMatch
         XCTAssertTrue(noMatch.waitForExistence(timeout: 5))
         pi.tap()
-        let sonnet = anyElement("model-row", beginning: "anthropic/claude-sonnet").find(app)
+        let sonnet = anyElement("model-row", beginning: "Claude Sonnet").find(app)
         XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
         sonnet.tap()
         XCTAssertTrue(recent.waitForNonExistence(timeout: 5))
-        let updated = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model,' AND label CONTAINS 'claude-sonnet'")).firstMatch
+        let updated = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model,' AND label CONTAINS 'Claude Sonnet'")).firstMatch
         XCTAssertTrue(updated.waitForExistence(timeout: 10))
     }
 
@@ -210,7 +210,7 @@ final class ThreadInteractionFlows: FlowCase {
         step("model-scroll", settle: 1.5, watching: watched) {
             app.collectionViews.firstMatch.swipeUp()
         }
-        let sonnet = anyElement("model-row", beginning: "anthropic/claude-sonnet")
+        let sonnet = anyElement("model-row", beginning: "Claude Sonnet")
         step("model-pick", settle: 2.5, watching: watched) { press(sonnet) }
         if has(model) {
             // A picker that stays up closes with its own button.

@@ -77,7 +77,7 @@
         "followed": "yes",
         "hostProcess.afterNotice": "[\"kestrel\": true]",
         "hostProcess.before": "[:]",
-        "hostReply.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.18\",\"on\":true}]",
+        "hostReply.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"claude\",\"installed\":false,\"name\":\"Claude Code\",\"note\":\"Not installed\",\"on\":false},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.20\",\"on\":true}]",
         "stored": "{\"kestrel\":true}",
         "storedKeysChanged": "shepherd.agent.harnesses",
         "write": "[\"kestrel\": true]"
@@ -746,6 +746,17 @@
         "write": "14.0"
       },
       "step": "direct.shepherd.terminal.fontSize"
+    },
+    {
+      "fields": {
+        "followed": "yes",
+        "hostProcess.afterNotice": "false",
+        "hostProcess.before": "true",
+        "stored": "false",
+        "storedKeysChanged": "shepherd.thread.showsEditedFiles",
+        "write": "false"
+      },
+      "step": "direct.shepherd.thread.showsEditedFiles"
     },
     {
       "fields": {
@@ -1512,7 +1523,7 @@
       "fields": {
         "capability": "harnesses.v1",
         "reply.id": "54",
-        "reply.settings.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.18\",\"on\":true}]",
+        "reply.settings.harnesses": "[{\"id\":\"pi\",\"name\":\"Pi\",\"note\":\"Built in\",\"on\":true},{\"id\":\"claude\",\"installed\":false,\"name\":\"Claude Code\",\"note\":\"Not installed\",\"on\":false},{\"id\":\"kestrel\",\"name\":\"Kestrel\",\"note\":\"0.1.20\",\"on\":true}]",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"harness\":{\"id\":\"kestrel\",\"on\":true}}}}",
         "request.id": "54",
@@ -1952,6 +1963,7 @@
         "shepherd.skills.slashMenu": "{\"a\":\"followed\",\"aHostReplyFields\":[\"skillsInSlashMenu\"],\"b\":[\"skillsInSlashMenu\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"skillsInSlashMenu\"]}",
         "shepherd.terminal.fontFamily": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.terminal.fontSize": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
+        "shepherd.thread.showsEditedFiles": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.ui.density": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.ui.sidebarWidth": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.ui.textScale": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",

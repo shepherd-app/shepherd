@@ -2,6 +2,7 @@ import Observation
 import SwiftUI
 import AppKit
 import ShepherdUI
+import ShepherdViews
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -125,7 +126,10 @@ struct UserTurn: View, Equatable {
                         SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty && !counted ? Array(repeating: "Image", count: bubble.images) : [],
                                      timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering,
                                      imageSummary: summary) {
-                            if let command = bubble.command { SentCommandLine(command: command) }
+                            if let command = bubble.command {
+                                SentCommandLine(command: command)
+                                ForEach(command.additionalSkills, id: \.name) { skill in SentCommandLine(command: skill) }
+                            }
                             if !bubble.references.isEmpty { SentReferenceChips(records: bubble.references) }
                             // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
                             if !bubble.imageRefs.isEmpty {
@@ -421,7 +425,7 @@ struct AgentTurn: View, Equatable {
             if thinking { liveLine }
             if !live, !presentation.items.isEmpty {
                 Group {
-                    if let changes = cardChanges { changesCard(changes) }
+                    if AppSettings.shared.showsEditedFiles, let changes = cardChanges { changesCard(changes) }
                     // The ProjectLead boards draw no footer under the coordinator's replies (a hidden one still reserves 40pt of the
                     // column); worker threads and every ordinary thread keep theirs.
                     if footer, projectCards == nil, !presentation.endsInError { turnFooter }
@@ -473,6 +477,7 @@ struct AgentTurn: View, Equatable {
             // The fence a streaming reply is writing is colored as it grows, not on every chunk.
             Prose(prose: prose, maxWidth: projectCards != nil || workerStyle != nil ? SHLeadMetrics.columnWidth : AppLayout.proseMaxWidth, writingFence: live && prose.endsInOpenFence).equatable()
                 .environment(\.shProseHTML, true)
+                .environment(\.shProsePictures, SHProsePictures(presentation.replyImages))
         case .activity(_, let bursts):
             let lines = ActivityLinesView(bursts: bursts, review: review, cards: projectCards, planCallID: planCallID)
             if !lines.drawsNothing { lines.equatable() }
@@ -493,7 +498,7 @@ struct AgentTurn: View, Equatable {
         case .goalRecord(_, let text):
             GoalRecordLine(text: text)
         case .hook(_, let row):
-            HookEventRow(row: row).equatable()
+            ThreadHookRow(row: row).equatable()
         case .images(_, let images):
             // What the agent made or a tool returned, where it happened (ThreadImagesReceived): the neutral count, then the pictures.
             VStack(alignment: .leading, spacing: SH.Space.m) {
@@ -564,35 +569,6 @@ struct AgentTurn: View, Equatable {
             } : nil,
             onRetry: retry,
             timing: presentation.timing.map(SHResponseTimingModel.init))
-    }
-}
-
-/// The thread's live line while nothing moves (ResponseVisibility › A): what the host saw of the
-/// request in flight, its clock from the send.
-struct LiveWaitLine: View {
-    let wait: NativeLiveWait
-
-    var body: some View {
-        SHLiveLine(wait.title, since: wait.since.map { Date(timeIntervalSince1970: $0 / 1000) }, help: wait.help)
-    }
-}
-
-extension SHResponseTimingModel {
-    /// The popover's words from the reply's measured timing (`NativeResponseTimingReport`).
-    init(_ report: NativeResponseTimingReport) {
-        self.init(
-            source: report.source, total: report.total, totalSeconds: report.totalSeconds, axisEnd: report.axisEnd,
-            segments: report.segments.map { segment in
-                let tone: Tone = switch segment.phase {
-                case .waiting: .waiting
-                case .thinking: .thinking
-                case .writing: .writing
-                case .starting, .responding: .other
-                }
-                return Segment(label: segment.phase.label, value: segment.text, seconds: segment.seconds, tone: tone)
-            },
-            marks: report.marks.map { Mark(label: $0.label, value: $0.value, measured: $0.measured) },
-            usage: report.usage, note: report.note)
     }
 }
 

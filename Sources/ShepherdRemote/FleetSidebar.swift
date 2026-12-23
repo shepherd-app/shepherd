@@ -40,6 +40,11 @@ public struct FleetSidebarGroups: Equatable, Sendable {
     public var automationRuns: [FleetAutomationRow] = []
 
     public init() {}
+
+    /// The badge's count: every thread waiting on you. Pinning moves a thread's row, never whether it asks, as the Mac's badge has it.
+    public var waitingCount: Int {
+        needsYou.count + pinned.count { if case .attention = $0 { true } else { false } }
+    }
 }
 
 /// One triggered automation's run threads, folded under one row as the Mac's Spaces mode does ("pr-loop · 3"): how

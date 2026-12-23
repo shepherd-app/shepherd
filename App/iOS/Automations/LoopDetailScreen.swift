@@ -57,7 +57,7 @@ struct LoopDetailContent: View {
                 VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
                     if let failure = store.failure, !pad {
                         SHBanner(.failed, title: failure.message) {
-                            Button("OK") { store.failure = nil }.buttonStyle(.settingsPill)
+                            Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                         }
                     }
                     if let problem = record?.problem {
@@ -167,7 +167,7 @@ struct LoopDetailContent: View {
             SettingsCaption("Cycle \(cycle.number)", tone: .loud) {
                 Text(Self.startedClock(cycle)).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Color.sh.textSecondary)
             }
-            SettingsCard {
+            SHListCard {
                 ForEach(LoopStepLine.make(cycle)) { line in
                     stepRow(line, cycle: cycle, store: store)
                 }
@@ -212,7 +212,7 @@ struct LoopDetailContent: View {
         let steps = LoopStepLine.make(cycle).filter { $0.cell.action != nil }
         // A Pick whose options can't be read keeps its row: there is nothing inline to choose.
         if cycle.phase != .picking || LoopPickModel.make(cycle) == nil, !steps.isEmpty {
-            SettingsCard {
+            SHListCard {
                 ForEach(steps) { line in stepRow(line, cycle: cycle, store: store) }
             }
         }
@@ -224,7 +224,7 @@ struct LoopDetailContent: View {
         if cycle.phase == .picking, let pick = LoopPickModel.make(cycle) {
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                 SettingsCaption("Pick how to \(pick.title.prefix(1).lowercased() + pick.title.dropFirst())")
-                SettingsCard {
+                SHListCard {
                     ForEach(pick.options) { option in
                         LoopOptionRow(letter: option.letter, title: option.title, summary: "", facts: option.facts,
                                       recommended: option.recommended, selected: (chosenOption ?? pick.preselected) == option.id) {
@@ -274,14 +274,14 @@ struct LoopDetailContent: View {
                     .accessibilityLabel("All journal entries")
             }
             if let ended {
-                SettingsCard {
+                SHListCard {
                     Button { openJournal() } label: { SettingsRow(ended.title, subtitle: ended.detail) }
                         .buttonStyle(.shRow(radius: 0))
                 }
             } else if entries.isEmpty {
                 SettingsFootnote("Nothing yet. Cycles, picks, readings and lessons land here.")
             } else {
-                SettingsCard {
+                SHListCard {
                     ForEach(entries) { entry in
                         Button { openJournal() } label: {
                             SettingsRow(entry.title, subtitle: entry.detail, trailing: .value(entry.time ?? entry.day))

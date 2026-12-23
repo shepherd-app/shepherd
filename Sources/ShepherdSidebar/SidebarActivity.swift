@@ -91,6 +91,14 @@ extension SidebarLists {
             + [(.working, working), (.done, done), (.pinned, pinned + pinnedGroups.flatMap(\.rows)), (.recents, recents)]
     }
 
+    /// The phone's Home: the same sections with the threads first, in the Mac's order among themselves, then Designs, Projects and
+    /// Automations, which are its tabs, then Recents, which has no end.
+    private var threadsFirstSections: [(section: SidebarActivitySection, rows: [SidebarListRow])] {
+        let places: Set<SidebarActivitySection> = [.designs, .automations]
+        return sections.filter { !places.contains($0.section) && $0.section != .recents } + sections.filter { places.contains($0.section) }
+            + sections.filter { $0.section == .recents }
+    }
+
     /// `openRunGroups` holds the open automations' keys (`runGroupKey`); a closed one's runs aren't visible.
     /// A thread drawn twice (in Needs you, and under its starter or group) is walked once, at its first row.
     public func visibleRows(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = []) -> [SidebarListRow] {
@@ -109,10 +117,11 @@ extension SidebarLists {
 
     /// `selectedAutomation`: the automation the Automations page shows, marked on its row. `showsProjects` false (Projects off, or no
     /// paired Mac serves them) leaves out that section. The Mac's sidebar and the touch sidebars (iPhone, iPhone Duo, iPad) both list these
-    /// items, so the two have the same sections in the same order.
+    /// items, so the two have the same sections in the same order; `threadsFirst` (the phone's Home) moves only the places below them.
     public func items(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = [], projects: [SidebarLogicalProject] = [],
                showsProjects: Bool = true, archivedProjectsShown: Bool? = nil,
-               selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [], forgePinsProblem: String? = nil) -> [SidebarActivityItem] {
+               selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [], forgePinsProblem: String? = nil,
+               threadsFirst: Bool = false) -> [SidebarActivityItem] {
         func block(_ section: SidebarActivitySection, _ rows: [SidebarListRow]) -> [SidebarActivityItem] {
             guard !rows.isEmpty else { return [] }
             let folded = collapsed.contains(section)
@@ -120,7 +129,7 @@ extension SidebarLists {
             return [.header(section, count: rows.count { !$0.fleetNested }, collapsed: folded)] + (folded ? [] : rows.map(SidebarActivityItem.row))
         }
         var items: [SidebarActivityItem] = []
-        for (section, rows) in sections {
+        for (section, rows) in threadsFirst ? threadsFirstSections : sections {
             if section == .automations {
                 items += automationBlock(collapsed: collapsed, openRunGroups: openRunGroups, selected: selectedAutomation)
                 continue

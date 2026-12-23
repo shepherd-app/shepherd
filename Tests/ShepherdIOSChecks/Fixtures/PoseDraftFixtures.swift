@@ -199,10 +199,29 @@ enum PoseDraftFixtures {
         let navigator = app.navigator
         guard navigator.layout == .pad else { return check(true, "not run, this needs the open Duo (-f open -r landscape)") }
         await focusMidDraft(app, thread: thread)
+        let flat = FollowFixture.composerField()
         guard await pose("book", until: { navigator.sidePane.arranged == thread }) else { return }
-        checkKeyboard("in the laptop pose")
-        navigator.sidePane.arranged = nil
-        try? await Task.sleep(for: .seconds(2))
-        checkKeyboard("after Back")
+        await keepsKeyboard("in the laptop pose", from: flat)
+        // Each way builds the thread again, and which of the composers it mounts stays is a race, so more than one round.
+        for round in 1...4 {
+            let arranged = FollowFixture.composerField()
+            navigator.sidePane.arranged = nil
+            await keepsKeyboard("after Back \(round)", from: arranged)
+            let split = FollowFixture.composerField()
+            navigator.arrangeLaptop()
+            await keepsKeyboard("arranged again \(round)", from: split)
+        }
+    }
+
+    /// Waits for the field built in `old`'s place to take the keyboard, then checks that it still has it past `focusReleaseDelay`.
+    private static func keepsKeyboard(_ when: String, from old: UITextView?) async {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if let field = FollowFixture.composerField(), field !== old, field.isFirstResponder { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        try? await Task.sleep(for: MobileNavigator.focusReleaseDelay * 2)
+        check(FollowFixture.composerField() !== old, "\(when), the composer is built again")
+        checkKeyboard(when)
     }
 }

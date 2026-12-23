@@ -17,7 +17,7 @@ enum KestrelDeferred {
         description: "A deferred Shepherd tool's description and arguments, before a script's first call to it.",
         parameters: .object(["type": .string("object"), "required": .array([.string("name")]),
                              "properties": .object(["name": .object(["type": .string("string"), "description": .string("The tool's name")])])]),
-        codemode: true)
+        codemode: true, parallelRead: true)
 
     static let peers = Family(name: "shepherd_agents", description: "other agent threads, only when the user explicitly asks you to")
     static let apps = Family(name: "shepherd_apps", description: "the space's apps (dev servers): add, change, run, stop, logs")

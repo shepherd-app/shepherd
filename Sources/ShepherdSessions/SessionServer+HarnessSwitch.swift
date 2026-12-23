@@ -367,7 +367,8 @@ extension SessionServer {
                 if let pick = plan.projectPick { try await saveProjectModelPick(pick) }
                 saveFailure = nil
             } catch { saveFailure = "The thread moved to \(name), but its Project model couldn't be saved: \(error)" }
-            let mark = ThreadOriginStore.HarnessSwitch(at: plan.at, harness: name, model: plan.model)
+            let mark = ThreadOriginStore.HarnessSwitch(at: plan.at, harness: name, model: plan.model,
+                                                       modelName: harnessOffer.name(of: plan.target.qualified(plan.model)))
             await enqueueValue {
                 if plan.restart {
                 } else if let thread = self.rpcThread(forAgent: agentID) {

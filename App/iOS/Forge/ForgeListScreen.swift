@@ -308,7 +308,7 @@ private struct ForgeListBody: View {
                                 }
                             }
                         } else {
-                            ReviewLazyCard(section.rows) { row in
+                            SHLazyListCard(section.rows) { row in
                                 Button { open(row.key) } label: {
                                     ForgeRowView(row: row, selected: row.key == chosen).equatable()
                                 }

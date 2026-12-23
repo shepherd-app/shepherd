@@ -9,11 +9,6 @@ import ShepherdRemote
 // The presentation is derived in ShepherdRemote once per change; this maps it onto ShepherdUI's
 // components, as the Mac's `Thread/ContextMeter.swift` does.
 
-extension EnvironmentValues {
-    /// The thread's compaction lines: which show what the agent kept.
-    @Entry var compactionExpansion: NativeCompactionExpansion? = nil
-}
-
 extension SHContextRingState {
     init(_ ring: NativeContextMeter.Ring) {
         switch ring {
@@ -159,45 +154,6 @@ struct ContextDetailsSheet: View {
             Button("Close") { dismiss() }
                 .keyboardShortcut(.cancelAction)
                 .hidden()
-        }
-    }
-}
-
-/// A compaction where it happened, and what the agent kept, opened in place.
-struct CompactionItem: View {
-    let row: NativeCompactionRow
-    @Environment(\.compactionExpansion) private var expansion
-    @State private var ownExpanded = false
-
-    private var expanded: Bool { expansion?.isExpanded(row.id) ?? ownExpanded }
-
-    var body: some View {
-        let open = expanded && !row.sections.isEmpty
-        VStack(alignment: .leading, spacing: SHCompactionMetrics.openGap) {
-            SHCompactionDivider(
-                title: row.title, tokens: row.tokens,
-                tone: SHCompactionDivider.Tone(row.tone),
-                running: row.running, expanded: row.sections.isEmpty ? nil : open, help: row.error) {
-                if let expansion { expansion.toggle(row.id) } else { ownExpanded.toggle() }
-            }
-            if open {
-                SHCompactionSummary(size: row.summarySize,
-                                    sections: row.sections.map { SHSummarySection(id: $0.id, title: $0.title, text: $0.text, files: $0.files) }) {
-                    UIPasteboard.general.string = row.summary ?? ""
-                }
-                .shTransition(.content)
-            }
-        }
-        .shAnimation(.disclosure, value: open)
-    }
-}
-
-extension SHCompactionDivider.Tone {
-    init(_ tone: NativeCompactionRow.Tone) {
-        switch tone {
-        case .normal: self = .normal
-        case .warning: self = .warning
-        case .quiet: self = .quiet
         }
     }
 }

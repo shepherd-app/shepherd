@@ -27,8 +27,21 @@ final class MobileDesigns {
     private(set) var swatches: [String: [String]] = [:]
     /// The hosts serving designs now.
     private(set) var serving: Set<UUID> = []
-    /// The design deleted last, while its host holds it for Undo (the screenshot fixtures set it).
-    var deleted: (ref: HostDesignRef, name: String, id: UUID)?
+    struct Deletion: Identifiable {
+        let ref: HostDesignRef
+        let name: String
+        let id = UUID()
+    }
+
+    struct DeleteFailure: Identifiable {
+        let ref: HostDesignRef
+        let name: String
+        let reason: String
+        var id: HostDesignRef { ref }
+    }
+
+    var deletions: [Deletion] = []
+    var deleteFailures: [DeleteFailure] = []
     /// Why the last design action failed, until dismissed.
     private(set) var problem: String?
     /// Moves when a host's systems change: a system's page reads its system again.
@@ -318,21 +331,40 @@ final class MobileDesigns {
 
     /// Delete, then Undo over the Designs screen for the host's window (counted from here: the
     /// host's clock isn't this device's).
-    func deleteWithUndo(_ ref: HostDesignRef, name: String) async throws {
-        _ = try await delete(ref)
-        let id = UUID()
-        deleted = (ref, name, id)
+    func deleteWithUndo(_ ref: HostDesignRef, name: String) async -> Bool {
+        dismissFailure(ref)
+        do {
+            guard let library = library(ref.host) else { throw MobileDesignsError.offline }
+            guard case .deleted = try await library.request(.delete(designID: ref.design)) else { throw MobileDesignsError.unexpected }
+        } catch {
+            dismissFailure(ref)
+            deleteFailures.append(DeleteFailure(ref: ref, name: name, reason: MobileDesignsError.words(error)))
+            return false
+        }
+        let deletion = Deletion(ref: ref, name: name)
+        deletions.insert(deletion, at: 0)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(DesignDeletion.undoWindow))
-            if self?.deleted?.id == id { self?.deleted = nil }
+            self?.dismiss(deletion)
         }
+        // Fetching the list must not delay Undo or restart its deadline.
+        Task { await list(ref.host) }
+        return true
     }
 
-    func undoLastDelete() async {
-        guard let last = deleted else { return }
-        deleted = nil
-        do { try await undoDelete(last.ref) } catch {
-            report("Couldn't bring back \(last.name): \(MobileDesignsError.words(error))")
+    func dismissFailure(_ ref: HostDesignRef) {
+        deleteFailures.removeAll { $0.ref == ref }
+    }
+
+    func dismiss(_ deletion: Deletion) {
+        deletions.removeAll { $0.id == deletion.id }
+    }
+
+    func undo(_ deletion: Deletion) async {
+        guard deletions.contains(where: { $0.id == deletion.id }) else { return }
+        dismiss(deletion)
+        do { try await undoDelete(deletion.ref) } catch {
+            report("Couldn't bring back \(deletion.name): \(MobileDesignsError.words(error))")
         }
     }
 
@@ -342,14 +374,6 @@ final class MobileDesigns {
         guard !trimmed.isEmpty, let library = library(ref.host) else { throw MobileDesignsError.offline }
         _ = try await library.request(.updateIndex(designID: ref.design, patch: .object(["title": .string(trimmed)]), baseRevision: nil))
         await list(ref.host)
-    }
-
-    /// Delete, as the host's own: until when Undo can bring it back.
-    func delete(_ ref: HostDesignRef) async throws -> DesignDeletion {
-        guard let library = library(ref.host) else { throw MobileDesignsError.offline }
-        guard case .deleted(let deletion) = try await library.request(.delete(designID: ref.design)) else { throw MobileDesignsError.unexpected }
-        await list(ref.host)
-        return deletion
     }
 
     func undoDelete(_ ref: HostDesignRef) async throws {

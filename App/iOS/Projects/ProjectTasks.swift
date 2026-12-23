@@ -47,7 +47,7 @@ struct ProjectTaskList: View {
                                     SettingsCaption(group.rawValue, tone: group == .waiting ? .attention : .quiet, count: count)
                                         .padding(.top, MobileLayout.sectionSpacing)
                                 case .row(let row, let first, let last):
-                                    SettingsCardSegment(first: first, last: last) {
+                                    SHListCardSegment(first: first, last: last) {
                                         ProjectTaskHistoryRow(ref: ref, row: row,
                                                               age: row.settledAt.map { ProjectAge.text($0, now: now) })
                                             .equatable()

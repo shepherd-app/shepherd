@@ -119,17 +119,6 @@ struct HookTabButton: View {
     }
 }
 
-/// The boards' fold chevron: down, turned over while open.
-struct HookChevron: View {
-    let open: Bool
-    var body: some View {
-        Image(systemName: "chevron.down").font(.sh(.micro)).foregroundStyle(Color.sh.textTertiary)
-            .rotationEffect(.degrees(open ? 180 : 0))
-            .shAnimation(.disclosure, value: open)
-            .accessibilityHidden(true)
-    }
-}
-
 struct HookEmptyState: View {
     let text: String
     let add: () -> Void

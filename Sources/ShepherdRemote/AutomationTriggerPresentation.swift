@@ -168,10 +168,11 @@ public enum AutomationTriggerText {
         }
     }
 
-    /// "Default", "claude-sonnet-4 · high", "claude-sonnet-4 · high · Fast".
-    public static func model(_ settings: AutomationSettings) -> String {
+    /// "Default", "claude-sonnet-4 · high", "claude-sonnet-4 · high · Fast"; the model as its harness names it, where
+    /// `names` says ("Claude Sonnet 4 · high").
+    public static func model(_ settings: AutomationSettings, names: ModelNameLookup = .none) -> String {
         let speed = settings.serviceTier.flatMap(ServiceTier.init(rawValue:))?.title
-        let parts = [settings.model, settings.thinking, speed].compactMap { $0 }.filter { !$0.isEmpty }
+        let parts = [settings.model.map { names.name(of: $0) ?? $0 }, settings.thinking, speed].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? "Default" : parts.joined(separator: " · ")
     }
 }

@@ -16,9 +16,8 @@ public enum SHDesignsHomeMetrics {
     /// Between cards, across and down.
     public static let gap: CGFloat = SH.Space.xl
     public static let sectionLinkGap: CGFloat = 5
-    /// The toast: up to 620pt wide, 30pt over the window's bottom edge.
+    /// The toast: up to 620pt wide.
     public static let toastWidth: CGFloat = 620
-    public static let toastBottom: CGFloat = 30
     /// The drop target's veil over the page: `bgWindow` at 70%.
     public static let dropVeil: Double = 0.7
 

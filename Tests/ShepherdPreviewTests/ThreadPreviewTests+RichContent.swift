@@ -5,6 +5,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdTestSupport
 @testable import ShepherdUI
+import ShepherdViews
 import SwiftUI
 import Testing
 import UniformTypeIdentifiers
@@ -110,8 +111,8 @@ extension ThreadPreviewTests {
 
         [^1]: A footnote at the end of the message.
         """
-        let blocks = Prose.proseBlocks(nativeMarkdownBlocks(text))
-        let details = Prose.proseBlocks(nativeMarkdownBlocks("- Opened by default here\n- Its blocks sit on the rule\n\n```swift\nlet open = true\n```"))
+        let blocks = ProseBlocks.styled(nativeMarkdownBlocks(text))
+        let details = ProseBlocks.styled(nativeMarkdownBlocks("- Opened by default here\n- Its blocks sit on the rule\n\n```swift\nlet open = true\n```"))
         let size = CGSize(width: 720, height: 1100)
         try await Preview.render("prose-rich-parts", size: size) {
             VStack(alignment: .leading, spacing: SH.Space.l) {

@@ -1,0 +1,554 @@
+import Foundation
+import ShepherdRemote
+import ShepherdTestKit
+import ShepherdTestSupport
+import Testing
+@testable import ShepherdSessions
+
+struct ClaudeAdapterTests {
+    private let scratch = ScratchDirectories()
+
+    private struct EmptyKeys: ClaudeAPIKeyStore {
+        func read() -> String? { nil }
+        func write(_ value: String?) throws {}
+    }
+
+    /// Claude Code, not Shepherd, decides which models an account offers.
+    @Test func modelListComesFromClaudeCodeInitialize() throws {
+        let root = try scratch.make()
+        let cli = root.appendingPathComponent("claude")
+        try #"""
+        #!/bin/sh
+        set -eu
+        read -r request
+        case "$request" in *'"subtype":"initialize"'*) ;; *) exit 3 ;; esac
+        echo '{"type":"system","subtype":"noise"}'
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-0","response":{"models":[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"fable","displayName":"Fable 5.2","resolvedModel":"claude-fable-5-2","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"],"supportsFastMode":true},{"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["low","max","turbo"]},{"value":"opus[1m]","displayName":"Opus 5.6 (1M)","resolvedModel":"claude-opus-5-6","supportsEffort":true,"supportedEffortLevels":["high"]},{"value":"claude-opus-5","resolvedModel":"claude-opus-5","supportsEffort":false},{"value":"--dangerous"},{"value":"sonnet","resolvedModel":"--model=x"},{"value":"opus; rm"}]}}}'
+        read -r never
+        """#.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys())
+        let models = try account.availableModels()
+        // Rows are named by the model they run; `default` only picks the first row.
+        #expect(models == [.init(id: "claude-opus-5-6", effortLevels: ["low", "max"], name: "Opus 5.6"),
+                           .init(id: "claude-fable-5-2", effortLevels: ["low", "medium", "high", "xhigh", "max"], name: "Fable 5.2", fast: true),
+                           .init(id: "opus[1m]", effortLevels: ["high"], name: "Opus 5.6 (1M)"),
+                           .init(id: "claude-opus-5", effortLevels: []),
+                           .init(id: "sonnet", effortLevels: [])])
+        // The Fast switch is offered only where Claude Code says fast mode works.
+        #expect(ClaudeHarness.tiers(models) == ["anthropic/claude-fable-5-2": ["standard", "fast"]])
+    }
+
+    @Test func attachedSkillReachesClaudeAndRendersAsAnAttachment() async throws {
+        let root = try scratch.make()
+        let manifest = root.appendingPathComponent("SKILL.md")
+        let text = "---\nname: taste\ndescription: Review typography\ndisable-model-invocation: true\n---\nReview the baseline."
+        try text.write(to: manifest, atomically: true, encoding: .utf8)
+        let cli = root.appendingPathComponent("fixture-cli")
+        // The CLI starts in the project, not Shepherd's private thread folder.
+        let project = root.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let fixture = #"""
+        #!/bin/sh
+        test "$PWD" -ef "PROJECT" || exit 3
+        # Full permissions like every harness: never restricted mode, nothing to approve.
+        case " $* " in *" --restricted "*) exit 4 ;; esac
+        case " $* " in *" --permission-mode bypassPermissions "*) ;; *) exit 5 ;; esac
+        # Claude Code drops bypassPermissions when the subprocess scrub is on.
+        test -z "${CLAUDE_CODE_SUBPROCESS_ENV_SCRUB:-}" || exit 8
+        case " $* " in *" --tools default "*) ;; *) exit 6 ;; esac
+        case " $* " in *" --disallowedTools CronCreate,"*) ;; *) exit 7 ;; esac
+        test "$CLAUDE_CONFIG_DIR" -ef "ROOT/profile/config" || exit 1
+        test -z "${SHEPHERD_CLAUDE_SKILLS-}" || exit 2
+        case "$*" in *'"fastMode":true'*) ;; *) exit 9 ;; esac
+        IFS= read -r request
+        printf '%s' "$request" > "ROOT/received"
+        echo '{"type":"system","subtype":"notification","key":"fast-mode-overage-rejected","text":"Fast mode disabled · Out of usage credits"}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}],"usage":{"speed":"standard"}}}'
+        echo '{"type":"result","is_error":false,"result":"ok","fast_mode_state":"on"}'
+        """#.replacingOccurrences(of: "PROJECT", with: project.path).replacingOccurrences(of: "ROOT", with: root.path)
+        try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
+        let file = root.appendingPathComponent("messages.jsonl")
+        let frames = Locked<[Data]>([])
+        let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
+        let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys())
+        let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", file.path, "--instructions", cli.path,
+                                         "--executable", cli.path, "--workspace", project.path, "--tools", "default",
+                                         "--mcp-config", root.appendingPathComponent("mcp.json").path, "--fast-mode", "on"],
+                                        account: account, relay: relay, skillRoots: [root])
+        func lastResponse() throws -> [String: Any] {
+            let frame = try #require(frames.withValue { $0.last })
+            return try #require(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+        }
+        try adapter.receive(["type": "get_commands", "id": "list"])
+        let data = try #require(try lastResponse()["data"] as? [String: Any])
+        let commands = try #require(data["commands"] as? [[String: String]])
+        #expect(commands.map { $0["name"] } == ["skill:taste"])
+        #expect(commands.first?["source"] == "skill")
+        try adapter.receive(["type": "prompt", "message": "/skill:taste Check $taste and " + "\u{60}$taste\u{60} $HOME"])
+        try await eventually("Claude skill turn") {
+            frames.withValue { $0.contains { String(decoding: $0, as: UTF8.self).contains("agent_settled") } }
+        }
+        let input = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("received"))) as? [String: Any]
+        let user = try #require(input?["message"] as? [String: Any])
+        let body = try #require((user["content"] as? [[String: String]])?.first?["text"])
+        let parsed = try #require(NativeSentCommand.parse(body, typed: nil))
+        #expect(parsed.name == "taste" && parsed.location == manifest.path)
+        #expect(parsed.text == "Review the baseline.")
+        #expect(parsed.words == "Check and \u{60}$taste\u{60} $HOME")
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        // Claude Code's own notification, said once, not the generic note too.
+        #expect(saved.contains("Fast mode disabled: Out of usage credits. This turn ran at standard speed."))
+        #expect(!saved.contains("answered at standard speed"))
+        try adapter.receive(["type": "get_state", "id": "state"])
+        let state = try #require(try lastResponse()["data"] as? [String: Any])
+        #expect((state["model"] as? [String: Any])?["serviceTiers"] as? [String] == ["standard", "fast"])
+        let system = try String(contentsOf: root.appendingPathComponent("system.md"), encoding: .utf8)
+        #expect(!system.contains("Review typography"))
+        let before = try Data(contentsOf: file)
+        let first = try #require(before.split(separator: 10).first)
+        let row = try #require(JSONSerialization.jsonObject(with: first) as? [String: Any])
+        #expect((row["content"] as? [[String: String]])?.first?["text"] == body)
+        try FileManager.default.removeItem(at: manifest)
+        try adapter.receive(["type": "refresh_skills", "id": "refresh"])
+        try adapter.receive(["type": "get_commands", "id": "list"])
+        let refreshed = try lastResponse()
+        #expect(((refreshed["data"] as? [String: Any])?["commands"] as? [[String: String]])?.isEmpty == true)
+        try adapter.receive(["type": "prompt", "id": "stale", "message": "/skill:taste Review"])
+        let refused = try lastResponse()
+        #expect(refused["success"] as? Bool == false)
+        #expect(try Data(contentsOf: file) == before)
+    }
+
+    private typealias Frame = ClaudeAdapter.Frame
+
+    private struct GateFixture {
+        let root: URL
+        let adapter: ClaudeAdapter
+        let frames = Locked<[Data]>([])
+
+        init(_ root: URL, timeout: TimeInterval = 30, script: String) throws {
+            self.root = root
+            let cli = root.appendingPathComponent("fixture-cli")
+            let body = "#!/bin/sh\nset -eu\nrecord() { IFS= read -r line; printf '%s\\n' \"$line\" >> received; }\n" + script
+            try PiHome.write(Data(body.utf8), to: cli, mode: 0o700)
+            let relay = ClaudeToolRelay { [frames] data in frames.withValue { $0.append(data) } }
+            adapter = try ClaudeAdapter(["--model", "sonnet", "--session", root.appendingPathComponent("messages.jsonl").path,
+                                         "--executable", cli.path, "--workspace", root.path, "--instructions", cli.path,
+                                         "--tools", "default", "--mcp-config", root.appendingPathComponent("mcp.json").path],
+                                        relay: relay, gateTimeout: timeout)
+        }
+
+        func read(_ name: String) throws -> [Frame] {
+            try Data(contentsOf: root.appendingPathComponent(name)).split(separator: 10).map {
+                try #require(JSONSerialization.jsonObject(with: $0) as? Frame)
+            }
+        }
+
+        func events(_ type: String) throws -> [Frame] {
+            try frames.withValue { $0 }.compactMap { data in
+                let event = try JSONSerialization.jsonObject(with: data) as? Frame
+                return event?["type"] as? String == type ? event : nil
+            }
+        }
+
+        @discardableResult func event(_ type: String, index: Int = 0) async throws -> Frame {
+            try await eventually(type) { try events(type).count > index }
+            return try events(type)[index]
+        }
+
+        func answer(_ request: Frame, _ fields: Frame) throws {
+            let type = try #require(request["type"] as? String).replacingOccurrences(of: "_request", with: "_response")
+            try adapter.receive(fields.merging(["type": type, "id": try #require(request["id"] as? String)]) { $1 })
+        }
+    }
+
+    @Test func completeAnswersOutsideTheConversationWithoutTools() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        case "$*" in *"--no-session-persistence"*) ;; *) exit 5 ;; esac
+        case "$*" in *"--resume"*) exit 6 ;; esac
+        cat > asked
+        echo '{"type":"result","is_error":false,"result":"Fix login bug"}'
+        """#)
+        try f.adapter.receive(["type": "complete", "id": "title", "prompt": "Task: the login form", "systemPrompt": "Name it"])
+        try await eventually("answer") { try f.events("response").contains { $0["command"] as? String == "complete" } }
+        let answer = try #require(try f.events("response").first { $0["command"] as? String == "complete" })
+        #expect(answer["success"] as? Bool == true)
+        #expect((answer["data"] as? Frame)?["text"] as? String == "Fix login bug")
+        #expect(try String(contentsOf: f.root.appendingPathComponent("asked"), encoding: .utf8) == "Task: the login form")
+        #expect(try Data(contentsOf: f.root.appendingPathComponent("messages.jsonl")).isEmpty)
+    }
+
+    @Test func steeringLandsMidTurnAndFollowUpsRunAfter() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        case "$*" in *--replay-user-messages*) ;; *) exit 4 ;; esac
+        if [ -f turn-one ]; then
+          record
+          echo '{"type":"result","is_error":false}'
+          record
+          exit 0
+        fi
+        touch turn-one
+        record
+        echo '{"type":"system","subtype":"api_retry","attempt":1,"max_retries":3,"retry_delay_ms":500,"error_status":529}'
+        echo '{"type":"stream_event","event":{"index":0,"delta":{"type":"thinking_delta","thinking":"Considering"}}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Considering"},{"type":"tool_use","id":"shot","name":"mcp__shepherd__screenshot","input":{}}]}}'
+        record
+        echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"shot","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBOR"}}]}]}}'
+        echo '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"use tabs"}]}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Using tabs."}]}}'
+        echo '{"type":"result","is_error":false}'
+        record
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "format it"])
+        try await f.event("tool_execution_start")
+        try f.adapter.receive(["type": "prompt", "message": "use tabs", "streamingBehavior": "steer"])
+        try f.adapter.receive(["type": "prompt", "message": "then commit", "streamingBehavior": "followUp"])
+        #expect(try await f.event("queue_update")["steering"] as? [String] == ["use tabs"])
+        try await f.event("queue_update", index: 1)
+        #expect(try f.events("queue_update").contains { $0["followUp"] as? [String] == ["then commit"] })
+        // The steer went into the running CLI as a next-priority user message.
+        try await eventually("steer written") {
+            (try? String(contentsOf: f.root.appendingPathComponent("received"), encoding: .utf8))?.contains(#""priority":"next""#) == true
+        }
+        try await eventually("follow-up ran") {
+            (try? f.read("messages.jsonl"))?.contains { ($0["content"] as? [Frame])?.first?["text"] as? String == "then commit" } == true
+        }
+        let rows = try f.read("messages.jsonl")
+        let users = rows.filter { $0["role"] as? String == "user" }.compactMap { ($0["content"] as? [Frame])?.first?["text"] as? String }
+        #expect(users == ["format it", "use tabs", "then commit"])
+        let thinking = rows.compactMap { $0["content"] as? [Frame] }.flatMap { $0 }.first { $0["type"] as? String == "thinking" }
+        #expect(thinking?["thinking"] as? String == "Considering")
+        let image = rows.first { $0["role"] as? String == "toolResult" }.flatMap { ($0["content"] as? [Frame])?.first }
+        #expect(image?["data"] as? String == "iVBOR")
+        #expect(image?["mimeType"] as? String == "image/png")
+        let retry = try f.events("auto_retry_start").first
+        #expect(retry?["attempt"] as? Int == 1)
+        #expect(try f.events("auto_retry_end").first?["success"] as? Bool == true)
+        #expect(try f.events("message_update").contains {
+            ($0["assistantMessageEvent"] as? Frame)?["type"] as? String == "thinking_delta"
+        })
+    }
+
+    @Test func toolAndStopCallbacksRoundTripThroughHost() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-hooks","response":{}}}'
+        echo '{"type":"control_request","request_id":"deny","request":{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"no"},"tool_use_id":"one"}}}'
+        echo '{"type":"control_request","request_id":"edit","request":{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Glob","tool_input":{"pattern":"*"},"tool_use_id":"two"}}}'
+        record
+        record
+        echo '{"type":"control_request","request_id":"post","request":{"subtype":"hook_callback","callback_id":"PostToolUse","input":{"hook_event_name":"PostToolUse","tool_name":"Glob","tool_input":{"pattern":"*.md"},"tool_response":{"files":["a.md"]},"tool_use_id":"two"}}}'
+        record
+        echo '{"type":"control_request","request_id":"again","request":{"subtype":"hook_callback","callback_id":"Stop","input":{"hook_event_name":"Stop","stop_hook_active":false}}}'
+        record
+        echo '{"type":"control_request","request_id":"done","request":{"subtype":"hook_callback","callback_id":"Stop","input":{"hook_event_name":"Stop","stop_hook_active":true}}}'
+        record
+        echo '{"type":"result","is_error":false}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        if read -r extra; then exit 3; fi
+        """#)
+        try f.adapter.receive(["type": "set_tool_gate", "enabled": true, "results": true])
+        try f.adapter.receive(["type": "set_settle_gate", "enabled": true])
+        #expect(try f.events("response").compactMap { $0["success"] as? Bool } == [true, true])
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        let first = try await f.event("tool_gate_request")
+        let second = try await f.event("tool_gate_request", index: 1)
+        #expect(first["toolName"] as? String == "bash")
+        #expect(first["toolCallId"] as? String == "one")
+        #expect((first["arguments"] as? [String: String]) == ["command": "no"])
+        #expect(second["toolName"] as? String == "find")
+        #expect(first["id"] as? String != second["id"] as? String)
+        try f.answer(second, ["action": "allow", "arguments": ["pattern": "*.md"]])
+        try f.answer(first, ["action": "deny", "reason": "Not allowed"])
+        let post = try await f.event("tool_result_request")
+        #expect(post["toolCallId"] as? String == "two")
+        #expect(post["isError"] as? Bool == false)
+        #expect(post["content"] as? String == #"{"files":["a.md"]}"#)
+        try f.answer(post, ["content": "replacement"])
+        let stop = try await f.event("settle_gate_request")
+        #expect(stop["outcome"] as? String == "completed")
+        let rows: [Frame] = [["customType": "shepherd-child", "display": false, "content": "report", "details": ["backgroundReport": true]],
+                             ["customType": "shepherd.hook", "display": true, "content": "retry"]]
+        try f.answer(stop, ["continue": true, "messages": rows])
+        try await f.answer(f.event("settle_gate_request", index: 1), ["continue": false, "messages": []])
+        try await f.event("agent_settled")
+        let sent = try f.read("received")
+        try #require(sent.count == 8)
+        let initialize = try #require(sent[0]["request"] as? Frame)
+        #expect(initialize["subtype"] as? String == "initialize")
+        let hooks = try #require(initialize["hooks"] as? [String: [Frame]])
+        for name in ["PreToolUse", "PostToolUse", "Stop"] {
+            #expect(hooks[name]?.first?["hookCallbackIds"] as? [String] == [name])
+        }
+        #expect(sent[1]["type"] as? String == "user")
+        func output(_ index: Int, _ id: String) throws -> Frame {
+            #expect(sent[index]["type"] as? String == "control_response")
+            let reply = try #require(sent[index]["response"] as? Frame)
+            #expect(reply["request_id"] as? String == id)
+            #expect(reply["subtype"] as? String == "success")
+            return try #require(reply["response"] as? Frame)
+        }
+        let edited = try #require(try output(2, "edit")["hookSpecificOutput"] as? Frame)
+        #expect(edited["permissionDecision"] as? String == "allow")
+        #expect(edited["updatedInput"] as? [String: String] == ["pattern": "*.md"])
+        #expect(try output(3, "deny")["hookSpecificOutput"] as? [String: String] == ["hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "Not allowed"])
+        #expect(try output(4, "post")["hookSpecificOutput"] as? [String: String] == ["hookEventName": "PostToolUse", "updatedToolOutput": "replacement"])
+        #expect(try output(5, "again") as? [String: String] == ["decision": "block", "reason": "report\nretry"])
+        #expect(try output(6, "done").isEmpty)
+        #expect(sent[7]["request_id"] as? String == "shepherd-context")
+        let messages = try f.read("messages.jsonl")
+        #expect(messages.compactMap { $0["display"] as? Bool } == [false, true])
+        #expect(messages[1]["details"] as? [String: Bool] == ["backgroundReport": true])
+    }
+
+    /// The host decides how often a Stop hook sends the agent back. What it puts in the thread, Claude gets.
+    @Test func aSecondSendBackInOneTurnReachesClaude() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        record
+        for id in first second; do
+          echo '{"type":"control_request","request_id":"'$id'","request":{"subtype":"hook_callback","callback_id":"Stop","input":{"hook_event_name":"Stop","stop_hook_active":'$([ $id = first ] && echo false || echo true)'}}}'
+          record
+        done
+        echo '{"type":"result","is_error":false}'
+        """#)
+        try f.adapter.receive(["type": "set_settle_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        for (index, text) in ["run the tests", "helper report"].enumerated() {
+            let rows: [Frame] = [["customType": "shepherd-child", "display": false, "content": text]]
+            try await f.answer(f.event("settle_gate_request", index: index), ["continue": true, "messages": rows])
+        }
+        try await f.event("agent_settled")
+        let replies = try f.read("received").compactMap { ($0["response"] as? Frame)?["response"] as? [String: String] }
+        #expect(replies == [["decision": "block", "reason": "run the tests"], ["decision": "block", "reason": "helper report"]])
+    }
+
+    @Test func inputGateHandlesOrAddsContextBeforeLaunch() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"result","is_error":false}'
+        """#)
+        try f.adapter.receive(["type": "register_commands", "commands": [["name": "goal", "description": "Set a goal"]]])
+        try f.adapter.receive(["type": "get_commands"])
+        let data = try #require(try f.events("response").last?["data"] as? Frame)
+        #expect((data["commands"] as? [Frame])?.first?["name"] as? String == "goal")
+        try f.adapter.receive(["type": "set_input_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "skip"])
+        let request = try await f.event("input_gate_request")
+        #expect(request["text"] as? String == "skip")
+        #expect(request["isStreaming"] as? Bool == false)
+        let note: Frame = ["customType": "shepherd.hook", "content": "display only", "display": true, "context": false]
+        try f.answer(request, ["action": "handled", "messages": [note]])
+        try await f.event("agent_settled")
+        #expect(try f.events("agent_start").count == 1)
+        #expect(try f.events("agent_end").count == 1)
+        #expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("received").path))
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        let context: Frame = ["customType": "shepherd-child", "content": "report", "display": false]
+        try await f.answer(f.event("input_gate_request", index: 1), ["action": "continue", "messages": [note, context]])
+        try await f.event("agent_settled", index: 1)
+        let user = try #require(try f.read("received").first?["message"] as? Frame)
+        #expect((user["content"] as? [Frame])?.first?["text"] as? String == "report\ngo")
+        #expect(try f.read("messages.jsonl").compactMap { $0["role"] as? String } == ["custom", "custom", "custom", "user"])
+    }
+
+    @Test func abortWhileInputGateIsPendingNeverLaunchesClaude() async throws {
+        let f = try GateFixture(scratch.make(), script: "record")
+        try f.adapter.receive(["type": "set_input_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "stop this"])
+        let request = try await f.event("input_gate_request")
+        try f.adapter.receive(["type": "abort"])
+        try await f.event("agent_settled")
+        try f.answer(request, ["action": "continue"])
+        try f.adapter.receive(["type": "get_state"])
+        let state = try #require(try f.events("response").last?["data"] as? Frame)
+        #expect(state["isStreaming"] as? Bool == false)
+        #expect(try f.read("messages.jsonl").isEmpty)
+    }
+
+    /// Stop must not lose a steer the CLI was never seen to read: the host takes it back with `clear_queue`.
+    @Test func stopGivesBackSteeringClaudeNeverRead() async throws {
+        let f = try GateFixture(scratch.make(), script: """
+        record
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"one","name":"Read","input":{}}]}}'
+        record
+        exec sleep 30
+        """)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("tool_execution_start")
+        try f.adapter.receive(["type": "prompt", "message": "use tabs", "streamingBehavior": "steer"])
+        try f.adapter.receive(["type": "clear_queue"])
+        try f.adapter.receive(["type": "abort"])
+        try await f.event("agent_settled")
+        try f.adapter.receive(["type": "clear_queue"])
+        try f.adapter.receive(["type": "clear_queue"])
+        let cleared = try f.events("response").filter { $0["command"] as? String == "clear_queue" }
+            .map { ($0["data"] as? Frame)?["steering"] as? [String] }
+        #expect(cleared == [[], ["use tabs"], []])
+        // A person's Stop is no failed run for a Notification hook.
+        #expect(try f.events("agent_end").allSatisfy { $0["messages"] == nil })
+    }
+
+    /// Hook rows and helper reports that arrive mid-turn are never the person's queued messages.
+    @Test func stopKeepsReportsInTheThreadAndOutOfTheQueue() async throws {
+        let f = try GateFixture(scratch.make(), script: """
+        record
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"one","name":"Read","input":{}}]}}'
+        exec sleep 30
+        """)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("tool_execution_start")
+        try f.adapter.receive(["type": "custom_message", "customType": "shepherd.hook", "display": true, "content": "Hook ran: lint"])
+        try f.adapter.receive(["type": "custom_message", "triggerTurn": true, "customType": "shepherd-child", "display": false, "content": "report"])
+        try f.adapter.receive(["type": "prompt", "message": "then commit", "streamingBehavior": "followUp"])
+        #expect(try await f.event("queue_update")["followUp"] as? [String] == ["then commit"])
+        try f.adapter.receive(["type": "clear_queue"])
+        let cleared = try #require(try f.events("response").last { $0["command"] as? String == "clear_queue" }?["data"] as? Frame)
+        #expect(cleared["followUp"] as? [String] == ["then commit"])
+        try f.adapter.receive(["type": "abort"])
+        try await f.event("agent_settled")
+        let rows = try f.read("messages.jsonl")
+        #expect(rows.compactMap { $0["customType"] as? String } == ["shepherd.hook", "shepherd-child"])
+        #expect(rows.filter { $0["role"] as? String == "user" }.count == 1)
+        #expect(try f.events("agent_start").count == 1, "a report starts no turn after a Stop")
+    }
+
+    @Test func failedHelperTurnSkipsInputButSettlesGoal() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        record
+        echo '{"type":"result","is_error":true}'
+        """#)
+        try f.adapter.receive(["type": "set_input_gate", "enabled": true])
+        try f.adapter.receive(["type": "set_settle_gate", "enabled": true])
+        try f.adapter.receive(["type": "custom_message", "triggerTurn": true, "customType": "shepherd-child", "content": "report"])
+        let stop = try await f.event("settle_gate_request")
+        #expect(stop["outcome"] as? String == "error")
+        #expect(try f.events("input_gate_request").isEmpty)
+        #expect(try f.events("agent_settled").isEmpty)
+        try f.answer(stop, ["continue": false, "messages": []])
+        try await f.event("agent_settled")
+        // Failed-run Notification hooks read the reply from here.
+        let reply = try #require((try f.events("agent_end").last?["messages"] as? [Frame])?.first)
+        #expect(reply["stopReason"] as? String == "error")
+    }
+
+    @Test func missingHostAnswerDeniesToolAndLateAnswerIsIgnored() async throws {
+        let f = try GateFixture(scratch.make(), timeout: 0.1, script: #"""
+        record
+        record
+        echo '{"type":"control_request","request_id":"slow","request":{"subtype":"hook_callback","callback_id":"PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{},"tool_use_id":"one"}}}'
+        record
+        echo '{"type":"control_request","request_id":"post","request":{"subtype":"hook_callback","callback_id":"PostToolUse","input":{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{},"tool_response":"secret","tool_use_id":"one"}}}'
+        record
+        echo '{"type":"result","is_error":false}'
+        """#)
+        try f.adapter.receive(["type": "set_tool_gate", "enabled": true, "results": true])
+        try f.adapter.receive(["type": "set_input_gate", "enabled": true])
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("agent_settled")
+        let received = try f.read("received")
+        // Claude Code is told to block a PreToolUse call itself if its callback fails.
+        let hooks = try #require((received.first?["request"] as? Frame)?["hooks"] as? Frame)
+        #expect(((hooks["PreToolUse"] as? [Frame])?.first)?["onFailure"] as? String == "block")
+        let replies = received.compactMap { $0["response"] as? Frame }
+        let pre = try #require((replies.first { $0["request_id"] as? String == "slow" }?["response"] as? Frame)?["hookSpecificOutput"] as? Frame)
+        #expect(pre["permissionDecision"] as? String == "deny")
+        #expect((pre["permissionDecisionReason"] as? String)?.contains("didn't answer") == true)
+        let post = try #require((replies.first { $0["request_id"] as? String == "post" }?["response"] as? Frame)?["hookSpecificOutput"] as? Frame)
+        #expect((post["updatedToolOutput"] as? String)?.contains("wasn't reviewed") == true)
+        #expect((post["updatedToolOutput"] as? String)?.hasSuffix("secret") == true)
+        // The prompt still ran, and the thread says the input hook added nothing.
+        #expect(try f.read("messages.jsonl").contains { $0["customType"] as? String == "shepherd.hook.timeout" })
+        // A late allow or deny has no owner and sends nothing to Claude Code.
+        let count = f.frames.withValue { $0.count }
+        try await f.answer(f.event("tool_gate_request"), ["action": "allow", "arguments": ["path": "x"]])
+        try await f.answer(f.event("tool_result_request"), ["content": "reviewed"])
+        #expect(f.frames.withValue { $0.count } == count)
+        #expect(try f.read("received").count == received.count)
+    }
+
+    /// A moved conversation reaches Claude as text: from its newest compaction on, with no picture's data. The thread keeps all of it.
+    @Test func aMovedConversationIsTextSinceItsCompaction() throws {
+        let root = try scratch.make()
+        let file = root.appendingPathComponent("messages.jsonl"), seed = root.appendingPathComponent("handoff.json")
+        try #"""
+        {"version":1,"messages":[
+          {"role":"user","content":[{"type":"text","text":"before the summary"}],"timestamp":1},
+          {"role":"user","content":[{"type":"text","text":"kept words"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo"}],"timestamp":2},
+          {"role":"compactionSummary","summary":"what came first","keptMessages":1,"timestamp":3},
+          {"role":"user","content":[{"type":"text","text":"after the summary"}],"timestamp":4}]}
+        """#.write(to: seed, atomically: true, encoding: .utf8)
+        _ = try ClaudeAdapter(["--model", "sonnet", "--session", file.path, "--seed-history", seed.path], relay: ClaudeToolRelay { _ in })
+        let binding = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: root.appendingPathComponent("native.json")))
+        let context = try #require(binding["context"])
+        for text in ["what came first", "kept words", "[image]", "after the summary"] { #expect(context.contains(text)) }
+        #expect(!context.contains("before the summary") && !context.contains("iVBOR"))
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(saved.contains("before the summary") && saved.contains("iVBORw0KGgo"))
+    }
+
+    @Test func nativeResumeCarriesPriorTurnsOnceAndAccumulatesThreadStats() async throws {
+        let root = try scratch.make()
+        let cli = root.appendingPathComponent("fixture-cli")
+        let file = root.appendingPathComponent("messages.jsonl")
+        let seed = root.appendingPathComponent("handoff.json")
+        try Data(#"{"version":1,"messages":[{"role":"user","content":"previous text","timestamp":1}]}"#.utf8).write(to: seed)
+        let fixture = #"""
+        #!/bin/sh
+        set -eu
+        test -z "${SHEPHERD_SOCKET-}${SHEPHERD_AGENT_ID-}"
+        case " $* " in *" --strict-mcp-config "*) ;; *) exit 1 ;; esac
+        IFS= read -r request
+        if test -f sent; then
+            case " $* " in *" --resume 12345678-1234-4123-8123-123456789101 "*) ;; *) exit 2 ;; esac
+            case "$request" in *"previous text"*) exit 3 ;; esac
+        else
+            case "$request" in *"previous text"*) ;; *) exit 4 ;; esac
+        fi
+        touch sent
+        echo '{"type":"system","subtype":"init","session_id":"12345678-1234-4123-8123-123456789101"}'
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call1","name":"Read","input":{"file_path":"docs/SKILL.md"}}]}}'
+        echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call1","content":"Instructions"}]}}'
+        echo '{"type":"stream_event","event":{"index":0,"delta":{"type":"text_delta","text":"answer"}}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"answer"}],"usage":{"input_tokens":5,"cache_read_input_tokens":4,"output_tokens":2}}}'
+        echo '{"type":"result","is_error":false,"total_cost_usd":0.03,"modelUsage":{"sonnet":{"contextWindow":200000}},"usage":{"input_tokens":11,"output_tokens":2,"cache_read_input_tokens":4}}'
+        """#
+        try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
+        let args = ["--model", "sonnet", "--session", file.path, "--seed-history", seed.path,
+                    "--instructions", cli.path, "--executable", cli.path, "--workspace", root.path,
+                    "--tools", "Read", "--mcp-config", root.appendingPathComponent("mcp.json").path]
+        for turn in 1...2 {
+            let frames = Locked<[Data]>([])
+            let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
+            let adapter = try ClaudeAdapter(args, relay: relay)
+            try adapter.receive(["type": "prompt", "message": "turn \(turn)"])
+            try await eventually("Claude Code settled") {
+                frames.withValue { $0.contains(where: { String(decoding: $0, as: UTF8.self).contains("agent_settled") }) }
+            }
+            try adapter.receive(["type": "get_session_stats"])
+            let results = try frames.withValue { $0 }.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] ?? [:] }
+            #expect(results.contains { $0["type"] as? String == "message_update" })
+            let stats = try #require(results.last?["data"] as? [String: Any])
+            #expect((stats["tokens"] as? [String: Int])?["total"] == 17 * turn)
+            #expect(stats["cost"] as? Double == 0.03 * Double(turn))
+            let lines = try Data(contentsOf: file).split(separator: 10)
+            #expect(lines.count == 1 + 4 * turn)
+            let roles = results.compactMap { event -> String? in
+                guard event["type"] as? String == "message_end" else { return nil }
+                return (event["message"] as? [String: Any])?["role"] as? String
+            }
+            #expect(roles.suffix(3) == ["assistant", "toolResult", "assistant"])
+            let history = try lines.suffix(3).map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            #expect(history.compactMap { $0?["role"] as? String } == ["assistant", "toolResult", "assistant"])
+            #expect(results.contains { $0["type"] as? String == "session_stats_changed" })
+            let context = try #require(stats["contextUsage"] as? [String: Any])
+            #expect(context["tokens"] as? Int == 11)
+            #expect(context["contextWindow"] as? Int == 200000)
+            #expect(String(decoding: try #require(lines.last), as: UTF8.self).contains("answer"))
+        }
+    }
+}

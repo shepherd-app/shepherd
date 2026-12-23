@@ -164,6 +164,14 @@ struct ScrollFollowerRepinTests {
         #expect(NativeTailRepin.distance(of: Self.probe(content: 20_000, distance: -8), belowMarker: 16) == -24)
     }
 
+    /// A bar over the thread leaving takes a view at its tail past the end; the reader's own scroll to the very end does not.
+    @Test func onlyAGapUnderTheLastRowIsPastTheEnd() {
+        #expect(NativeTailRepin.isPastEnd(Self.probe(content: 20_000, distance: -44)))
+        #expect(!NativeTailRepin.isPastEnd(Self.probe(content: 20_000, distance: 0)))
+        #expect(!NativeTailRepin.isPastEnd(Self.probe(content: 20_000, distance: 16)))
+        #expect(!NativeTailRepin.isPastEnd(Self.probe(content: 300, distance: -240)), "a thread that fits its viewport")
+    }
+
     /// Content that overflows by less than the padding lands at its top, short of the marker.
     @Test func aThreadThatOverflowsByLessThanItsPaddingRests() {
         for overflow in [6.0, 10, 14] {

@@ -564,7 +564,7 @@ extension ShepherdViewModel {
             do {
                 let patch = try await engine.patch(list.revision, options)
                 guard !patch.truncated else {
-                    remoteActionError = "This diff is too big to copy from the host. Nothing was copied."
+                    remoteActionError = changesPatchTooBig
                     return
                 }
                 NSPasteboard.general.clearContents()
@@ -781,14 +781,6 @@ extension ShepherdViewModel {
 enum ChangesRemote {
     /// Files a remote review asks for at once.
     static let concurrentFiles = 4
-}
-
-/// A shell command that applies `patch` in the current checkout (Copy git apply command).
-func changesApplyCommand(_ patch: String) -> String {
-    var marker = "SHEPHERD_PATCH"
-    while patch.contains(marker) { marker += "_" }
-    let body = patch.hasSuffix("\n") ? patch : patch + "\n"
-    return "git apply --3way <<'\(marker)'\n\(body)\(marker)\n"
 }
 
 /// What the card says when Undo or Redo refuses.

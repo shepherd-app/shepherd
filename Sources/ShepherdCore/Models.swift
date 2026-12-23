@@ -163,6 +163,7 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     public static let pi = AgentEngine(rawValue: "pi")
     /// Kestrel, linked into Shepherd (Settings ▸ Harnesses).
     public static let kestrel = AgentEngine(rawValue: "kestrel")
+    public static let claude = AgentEngine(rawValue: "claude")
     /// Meta’s Muse Code, installed directly from Meta.
     public static let muse = AgentEngine(rawValue: "muse")
 
@@ -790,6 +791,10 @@ public struct DesignImportOrigin: Codable, Hashable, Sendable {
 
 /// The server's authoritative snapshot.
 public struct ShepherdState: Codable, Hashable, Sendable {
+    /// Host-rendered sidebar thumbnails by space ID, only in client snapshots.
+    public var sidebarIcons: [String: Data]?
+    /// Only on state pushes. A repeated revision reuses the connection's last thumbnails.
+    public var sidebarIconRevision: UUID?
     public var spaces: [Space]
     public var tabs: [Tab]
     public var agents: [Agent]
@@ -816,11 +821,13 @@ public struct ShepherdState: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case spaces, tabs, agents, automations, designs, projects, projectSummaries, projectExecutions
+        case spaces, tabs, agents, automations, designs, projects, projectSummaries, projectExecutions, sidebarIcons, sidebarIconRevision
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        sidebarIconRevision = try c.decodeIfPresent(UUID.self, forKey: .sidebarIconRevision)
+        sidebarIcons = try c.decodeIfPresent([String: Data].self, forKey: .sidebarIcons)
         spaces = try c.decode([Space].self, forKey: .spaces)
         tabs = try c.decode([Tab].self, forKey: .tabs)
         agents = try c.decode([Agent].self, forKey: .agents)
@@ -851,9 +858,11 @@ extension ShepherdState {
     public var persisted: ShepherdState {
         let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil || $0.goalState != nil })
         let counted = designs.contains(where: { $0.boardCount != nil })
-        guard waiting || counted || projectSummaries != nil else { return self }
+        guard waiting || counted || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil else { return self }
         var state = self
         state.projectSummaries = nil
+        state.sidebarIcons = nil
+        state.sidebarIconRevision = nil
         for index in state.agents.indices {
             state.agents[index].waitingOn = nil
             state.agents[index].waitingReason = nil

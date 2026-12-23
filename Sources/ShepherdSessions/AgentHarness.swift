@@ -113,7 +113,7 @@ public protocol AgentHarness: Sendable {
     var note: String { get }
     /// The models it can run now, as "provider/id" in the names Shepherd's catalog uses, for the pickers. Blocking (it
     /// may start a process or ask a provider): never called on the server queue or main. Empty when it has none; throws
-    /// when it couldn't find out.
+    /// when it couldn't find out (`HarnessModelsUnlisted` when it still has something to offer).
     func models() throws -> ModelListing
     /// Whether a new agent can start on this harness. One that can't starts on pi.
     func runs(_ config: NewAgentConfig) -> Bool
@@ -130,6 +130,13 @@ public protocol AgentHarness: Sendable {
     /// Whether it can take over a turn another harness held part way (`get_restart_recovery`, `resume_session`). A thread
     /// moving to one that can't moves when its run ends.
     var continuesInterruptedTurns: Bool { get }
+}
+
+/// Why a harness couldn't list its models, with what to offer until it first does. The list it gave last comes first.
+struct HarnessModelsUnlisted: Error, CustomStringConvertible {
+    let reason: any Error
+    let offering: ModelListing
+    var description: String { String(describing: reason) }
 }
 
 extension AgentHarness {
@@ -163,6 +170,7 @@ public struct KestrelHarness: AgentHarness {
             struct Model: Decodable {
                 var provider: String
                 var id: String
+                var name: String?
                 var reasoning: Bool?
                 var thinkingLevels: [String]?
                 var images: Bool?
@@ -189,17 +197,19 @@ public struct KestrelHarness: AgentHarness {
         // Kestrel's provider, as the catalog names it.
         let names = ["openai": "openai-codex", "openai-api": "openai", "kimi": "kimi-coding", "gemini": "google"]
         var ids: [String] = [], plain: [String] = [], blind: [String] = [], levels: [String: [String]] = [:], contexts: [String: String] = [:]
-        var tiers: [String: [String]] = [:]
+        var tiers: [String: [String]] = [:], named: [(id: String, name: String?)] = []
         for model in listed.models {
             let id = (names[model.provider] ?? model.provider) + "/" + model.id
             ids.append(id)
+            named.append((id, model.name))
             if model.reasoning == false { plain.append(id) } else if let offered = model.thinkingLevels, !offered.isEmpty { levels[id] = ["off"] + offered }
             if model.images == false { blind.append(id) }
             if let offered = model.serviceTiers?.filter({ ServiceTier(rawValue: $0) != nil }), offered.count > 1 { tiers[id] = offered }
             if let window = model.contextWindow { contexts[id] = window >= 1_000_000 ? "\(window / 1_000_000)M" : "\(window / 1000)K" }
         }
         return ModelListing(models: ids, defaultModel: ids.first, withoutThinking: plain, thinkingLevels: levels.isEmpty ? nil : levels,
-                            serviceTiers: tiers.isEmpty ? nil : tiers, contexts: contexts.isEmpty ? nil : contexts, withoutImages: blind)
+                            serviceTiers: tiers.isEmpty ? nil : tiers, contexts: contexts.isEmpty ? nil : contexts, withoutImages: blind,
+                            names: ModelListing.names(named))
     }
     public func runs(_ config: NewAgentConfig) -> Bool { KestrelLaunch.runs(config) }
 
@@ -233,9 +243,11 @@ final class HarnessOffer: @unchecked Sendable {
     private let lock = NSLock()
     private var switched: [String: Bool] = [:]
     private var generation = 0
+    /// What the last listing sent to a picker called its models (`ModelListing.names`).
+    private var names: [String: String] = [:]
     private var cache: [AgentEngine: (runtime: URL?, until: Date, listing: ModelListing)] = [:]
     let runtimes: HarnessRuntimeStore?
-    private let museRuntime: HarnessRuntimeStore
+    private let downloadedRuntime: HarnessRuntimeStore
 
     init(pi: PiSetup) {
         #if SHEPHERD_MANAGED_ENGINES
@@ -243,11 +255,11 @@ final class HarnessOffer: @unchecked Sendable {
         #else
         runtimes = nil
         #endif
-        museRuntime = runtimes ?? HarnessRuntimeStore(root: pi.home.deletingLastPathComponent().appendingPathComponent("harnesses"))
+        downloadedRuntime = runtimes ?? HarnessRuntimeStore(root: pi.home.deletingLastPathComponent().appendingPathComponent("harnesses"))
     }
 
     func runtimeStore(for engine: AgentEngine) -> HarnessRuntimeStore? {
-        engine == .muse ? museRuntime : runtimes
+        engine == .muse || engine == .claude ? downloadedRuntime : runtimes
     }
 
     /// Installation is opt-in for managed engines. A bundled build still ships with only Pi on.
@@ -272,6 +284,12 @@ final class HarnessOffer: @unchecked Sendable {
         }
     }
 
+    func remember(names: [String: String]?) { lock.withLock { self.names = names ?? [:] } }
+
+    /// The name a picker was last given for `model` (`AgentEngine.qualified`). Never asks a harness, so a thread's move
+    /// doesn't wait on one; nil when no picker has read the models since the host started.
+    func name(of model: String) -> String? { lock.withLock { names[model] } }
+
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider. An ask that
     /// fails leaves the list this runtime gave last, and is tried again sooner.
     func models(of harness: any AgentHarness, clock: () -> Date = { Date() }) -> ModelListing {
@@ -288,7 +306,8 @@ final class HarnessOffer: @unchecked Sendable {
         } catch {
             ShepherdLog.warning("\(harness.name) didn't list its models: \(error)")
             let last = lock.withLock { cache[harness.id] }
-            listing = last.flatMap { $0.runtime == runtime ? $0.listing : nil } ?? ModelListing(models: [], defaultModel: nil)
+            listing = last.flatMap { $0.runtime == runtime ? $0.listing : nil }
+                ?? (error as? HarnessModelsUnlisted)?.offering ?? ModelListing(models: [], defaultModel: nil)
             // Short, but kept: a thread's start asks too, and must not wait out the same failure again.
             lifetime = 10
         }
@@ -316,6 +335,7 @@ extension ModelListing {
         thinkingLevels = merged(thinkingLevels, other.thinkingLevels)
         serviceTiers = merged(serviceTiers, other.serviceTiers)
         contexts = merged(contexts, other.contexts)
+        names = merged(names, other.names)
     }
 }
 
@@ -329,7 +349,7 @@ public enum AgentHarnesses {
 
     /// The rows of Settings ▸ Harnesses for this build: pi, then the others by name, each as `switched` or as it ships.
     public static func rows(switched: [String: Bool], includeUninstalledMuse: Bool = false) -> [HostSettings.Harness] {
-        var harnesses: [any AgentHarness] = [KestrelHarness()]
+        var harnesses: [any AgentHarness] = [KestrelHarness(), ClaudeHarness()]
         let muse = MuseHarness(home: ShepherdPaths.supportDirectory().appendingPathComponent("muse", isDirectory: true))
         if includeUninstalledMuse || muse.binary != nil { harnesses.append(muse) }
         return rows(harnesses, switched: switched)
@@ -341,7 +361,9 @@ public enum AgentHarnesses {
         var rows = [pi]
         rows[0].on = offer.isOn(.pi)
         rows += harnesses.sorted { $0.name < $1.name }.map {
-            HostSettings.Harness(id: $0.id.rawValue, name: $0.name, note: $0.note, on: offer.isOn($0.id))
+            let installed = ($0 as? ClaudeHarness)?.installed
+            return HostSettings.Harness(id: $0.id.rawValue, name: $0.name, note: $0.note, on: installed != false && offer.isOn($0.id),
+                                        installed: installed)
         }
         return rows
     }

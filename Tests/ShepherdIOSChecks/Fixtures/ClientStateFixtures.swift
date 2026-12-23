@@ -306,7 +306,7 @@ enum ClientStateChecks {
             check(false, "summary host loaded")
             return
         }
-        check(settings.defaultsValue == HostSettingsPresentation.defaultsValue(value)
+        check(settings.defaultsValue == HostSettingsPresentation.defaultsValue(value, names: ModelNames.shared.lookup)
               && settings.extensionsValue == HostSettingsPresentation.extensionsValue(value)
               && settings.agentVersion == (settings.showsHarnesses ? nil : HostSettingsPresentation.agentVersion(value))
               && settings.listFootVersion(page: .models) == settings.agentVersion

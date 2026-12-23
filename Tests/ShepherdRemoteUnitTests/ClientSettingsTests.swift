@@ -113,6 +113,7 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
                                                on: true, added: true)]
     private var pendingPrompt: HostSignInPrompt?
     private var kestrelSignedIn = false
+    private var claudeSignedIn = false
     private var museSignedIn = false
     private var nextRead: SettingsRequestGate?
     func holdNextRead(_ gate: SettingsRequestGate) { lock.withLock { nextRead = gate } }
@@ -142,6 +143,8 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
         let result: RemoteHostInventoryResult = lock.withLock {
             log.append("inventory.\(request)")
             switch request {
+            case .harnessAccounts("claude"):
+                return .providers([.init(id: "subscription", name: "Claude Code", badge: "Subscription", auth: claudeSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("muse"):
                 return .providers([.init(id: "meta", name: "Meta", badge: "Subscription", auth: museSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("kestrel"):
@@ -184,6 +187,11 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
             case .extensionAddGit(let url):
                 extensionRows.append(HostExtension(id: "your-extensions/added/acme-tools", name: "acme-tools", subtitle: "Added from \(url)", on: true, added: true))
                 return .extensions(extensionRows)
+            case .harnessAccount("claude", "subscription", .signIn):
+                claudeSignedIn = true
+                return .signIn(HostSignInProgress(id: id, phase: .done, name: "Claude Code"))
+            case .harnessAccount("claude", "api-key", .saveKey):
+                return .providers([.init(id: "api-key", name: "Anthropic", badge: "API key", auth: .apiKey)])
             case .harnessAccount("muse", "meta", .signIn):
                 museSignedIn = true
                 return .signIn(HostSignInProgress(id: id, phase: .done, name: "Meta"))
@@ -302,6 +310,30 @@ struct ClientSettingsTests {
         #expect(model.settings(of: live)?.hiddenSlashCommands == ["review"])
         await model.change(.closeOnMerge(true), on: live)
         #expect(model.settings(of: live)?.closeOnMerge == true)
+    }
+
+    @Test func claudeAccountsAreSeparateFromOtherHarnesses() async {
+        let client = FakeConfigClient()
+        let config = ClientHostConfig()
+        let host = SettingsHost(id: UUID(), name: "Studio", client: client,
+                                capabilities: [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability,
+                                               RemoteProtocol.harnessAccountsCapability])
+        await config.refresh(.providers, on: host)
+        await config.refresh(.kestrel, on: host)
+        await config.refresh(.muse, on: host)
+        await config.perform(.harnessAccount(harness: "claude", provider: "subscription", action: .signIn), on: host)
+        await config.follow(signInOn: host, page: .claude)
+        #expect(config.claude[host.id]?.first?.isSignedIn == true)
+        #expect(config.progress(on: host, page: .claude)?.phase == .done)
+        #expect(config.progress(on: host, page: .kestrel) == nil)
+        await config.perform(.harnessAccount(harness: "claude", provider: "api-key", action: .saveKey("fixture")), on: host)
+        #expect(config.claude[host.id]?.first?.id == "api-key")
+        #expect(config.muse[host.id]?.first?.id == "meta")
+        #expect(config.progress(on: host, page: .muse) == nil)
+        #expect(config.kestrel[host.id]?.first?.id == "openai")
+        #expect(config.providers[host.id]?.first?.id == "anthropic")
+        config.forget(host: host.id)
+        #expect(config.claude[host.id] == nil)
     }
 
     @Test func museSubscriptionIsScopedToItsHarnessAndHost() async {

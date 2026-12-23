@@ -1,0 +1,291 @@
+import Darwin
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+import Synchronization
+
+/// Shepherd starts the RPC adapter, never a `claude` found on the user's PATH. The adapter
+/// owns the MCP endpoint so the host's existing thread/PID check still applies to every call.
+public struct ClaudeHarness: AgentHarness {
+    static let argument = "--claude-rpc"
+    private static let proxy = "--claude-tools"
+    /// Used only when Claude Code can't report its own list and never has (`HarnessModelsUnlisted`).
+    static let fallback = ["default", "opus", "sonnet", "haiku"].map { ClaudeAccount.Model(id: $0, effortLevels: ClaudeAdapter.effortLevels) }
+    private static let cache = Mutex<(key: String, at: Date, models: [ClaudeAccount.Model])?>(nil)
+    private let support: URL
+    private let runtimes: HarnessRuntimeStore
+    private var home: URL { support.appendingPathComponent("ClaudeCode", isDirectory: true) }
+    private var executable: URL? { runtimes.active(id.rawValue)?.appendingPathComponent("claude") }
+    public var id: AgentEngine { .claude }
+    public var name: String { "Claude Code" }
+    var installed: Bool { executable != nil }
+    public var note: String { executable?.deletingLastPathComponent().lastPathComponent ?? "Not installed" }
+
+    public init(support: URL = ShepherdPaths.supportDirectory()) {
+        self.support = support
+        runtimes = HarnessRuntimeStore(root: support.appendingPathComponent("harnesses"))
+    }
+
+    public func models() throws -> ModelListing {
+        guard let executable, try ClaudeAccount(executable: executable, root: home).signedIn() else {
+            return ModelListing(models: [], defaultModel: nil)
+        }
+        do { return Self.listing(try available(executable)) }
+        catch { throw HarnessModelsUnlisted(reason: error, offering: Self.listing(Self.fallback)) }
+    }
+
+    /// The adapter has no restart recovery.
+    public var continuesInterruptedTurns: Bool { false }
+
+    static func listing(_ models: [ClaudeAccount.Model]) -> ModelListing {
+        let ids = models.map { "anthropic/" + $0.id }
+        var names: [String: String] = [:]
+        for model in models { names["anthropic/" + model.id] = model.name }
+        return ModelListing(models: ids, defaultModel: ids.first,
+                            withoutThinking: models.filter(\.effortLevels.isEmpty).map { "anthropic/" + $0.id },
+                            thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, ["off"] + $0.effortLevels) },
+                                                       uniquingKeysWith: { first, _ in first }),
+                            serviceTiers: tiers(models), withoutImages: [], names: names.isEmpty ? nil : names)
+    }
+
+    /// The Fast switch, on the models Claude Code says support fast mode.
+    static func tiers(_ models: [ClaudeAccount.Model]) -> [String: [String]]? {
+        let fast = models.filter(\.fast).map { ("anthropic/" + $0.id, [ServiceTier.standard.rawValue, ServiceTier.fast.rawValue]) }
+        return fast.isEmpty ? nil : Dictionary(fast, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Whether Claude Code offers fast mode for `model` ("anthropic/<id>"). Reads the cached listing
+    /// only: asking Claude Code takes seconds, and a thread start must not wait for it. Before the
+    /// first listing a thread whose Fast switch is on still asks for fast mode (`fast`).
+    func supportsFast(_ model: String, fast: Bool) -> Bool {
+        guard let executable, let hit = Self.cache.withLock({ $0 }), hit.key == executable.path else { return fast }
+        return hit.models.contains { "anthropic/" + $0.id == model && $0.fast }
+    }
+
+    /// Like T3 Code, ask Claude Code which models this account offers (Fable, plan-specific
+    /// models, and later ones) instead of keeping a list here. Cached per runtime for ten minutes.
+    private func available(_ executable: URL) throws -> [ClaudeAccount.Model] {
+        let key = executable.path
+        if let hit = Self.cache.withLock({ $0 }), hit.key == key, hit.at.timeIntervalSinceNow > -600 { return hit.models }
+        let reported = try ClaudeAccount(executable: executable, root: home).availableModels()
+        guard !reported.isEmpty else { throw AgentStartFailure(message: "Claude Code listed no models.") }
+        Self.cache.withLock { $0 = (key, Date(), reported) }
+        return reported
+    }
+
+    /// Sign-in, sign-out and key changes can change which models the account offers.
+    static func invalidateModels() { cache.withLock { $0 = nil } }
+
+    public func check(model: String) throws {
+        guard model.hasPrefix("anthropic/"), ClaudeAccount.validModel(String(model.dropFirst("anthropic/".count))) else {
+            throw AgentStartFailure(message: "Choose a Claude Code model.")
+        }
+    }
+
+    public func runs(_ config: NewAgentConfig) -> Bool { true }
+    public func relaunches(from current: String?, to model: String) -> Bool { current != model }
+
+    // A checkout move does not change the thread's identity. Never use an unchecked wire ID as a path.
+    private func directory(_ sessionID: String) -> URL? {
+        guard !sessionID.isEmpty, sessionID.utf8.count <= 128,
+              sessionID.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+        return home.appendingPathComponent("threads", isDirectory: true).appendingPathComponent(sessionID, isDirectory: true)
+    }
+
+    public func transcript(sessionID: String, cwd: String) -> URL? {
+        guard let url = directory(sessionID)?.appendingPathComponent("messages.jsonl"),
+              FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+        return url
+    }
+
+    /// A fork imports the portable messages once, never the parent's Claude resume ID.
+    package func fork(sessionID: String, cwd: String, sessionsRoot: URL) throws -> String? {
+        guard let file = transcript(sessionID: sessionID, cwd: cwd) else { return nil }
+        let child = UUID().uuidString.lowercased()
+        guard try HarnessHistory.appendToPi(transcript: file, sessionID: child, cwd: cwd, sessionsRoot: sessionsRoot, model: nil) > 0 else { return nil }
+        return child
+    }
+
+    /// Removes what launching `sessionID` wrote beside its conversation: its instructions, and an MCP config that holds expanded secrets.
+    func removeLaunchFiles(sessionID: String) {
+        guard let folder = directory(sessionID) else { return }
+        for name in ["instructions.md", "system.md", "mcp.json"] {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+    }
+
+    public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+        guard let executable else { throw AgentStartFailure(message: "Install Claude Code in Settings ▸ Claude Code, then retry.") }
+        let account = ClaudeAccount(executable: executable, root: home)
+        guard account.isSignedIn() else {
+            throw AgentStartFailure(message: "Sign in to Claude Code or add an API key in Settings ▸ Claude Code, then retry.")
+        }
+        // Do not put a key into SessionCommand: that also feeds the host's tool environment.
+        return try command(for: agent, cwd: cwd, launch: launch, executable: executable, environment: account.isolatedEnvironment())
+    }
+
+    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch, executable: URL,
+                 environment: [String: String]) throws -> SessionCommand {
+        let model = launch.model ?? "anthropic/default"
+        try check(model: model)
+        let session = agent.effectivePiSessionID
+        guard let folder = directory(session), let app = Bundle.main.executablePath else {
+            throw AgentStartFailure(message: "Could not start this Claude Code thread.")
+        }
+        var env = environment
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let coordinator = agent.coordinatorFor != nil, readOnly = agent.sideChatOf != nil
+        let instructions = folder.appendingPathComponent("instructions.md")
+        var sections = [String]()
+        if !coordinator {
+            sections.append(KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome))
+            env["SHEPHERD_CLAUDE_SKILLS"] = String(decoding: try JSONEncoder().encode(launch.skillDirectories.map(\.path)), as: UTF8.self)
+            sections.append("Your working directory is \(cwd).")
+            if !readOnly {
+                sections.append(KestrelLaunch.threadRules)
+                sections.append("Shepherd tools have the mcp__shepherd__ prefix. Use them for the thread's terminals, browser, designs and other Shepherd actions when available.")
+                if launch.toolEnvironment["SHEPHERD_COMPUTER_USE"] != nil {
+                    sections.append("Use the computer use tools to operate Mac apps, not shell commands, AppleScript or scripts.")
+                }
+            }
+        }
+        try PiHome.write(Data(sections.joined(separator: "\n\n").utf8), to: instructions, mode: 0o600)
+        // Like Pi and Kestrel: every tool, no permission prompts. A side chat reads; a coordinator has none.
+        let tools = coordinator ? "" : readOnly ? "Read,Glob,Grep" : "default"
+        var args = [app, Self.argument, "--executable", executable.path, "--session", folder.appendingPathComponent("messages.jsonl").path,
+                    "--model", String(model.dropFirst("anthropic/".count)), "--instructions", instructions.path,
+                    "--workspace", cwd, "--tools", tools]
+        if let level = launch.thinking, level != .off {
+            args += ["--thinking", level == .minimal ? "low" : level.rawValue]
+        }
+        if let seed = launch.seedHistory { args += ["--seed-history", seed.path] }
+        if supportsFast(model, fast: agent.serviceTier == .fast) {
+            // The adapter offers the switch for this model and starts the turn in fast mode when it's on.
+            args += ["--fast-mode", agent.serviceTier == .fast ? "on" : "off"]
+        }
+        if !readOnly {
+            env.merge(launch.toolEnvironment.filter { $0.key.hasPrefix("SHEPHERD_") }) { $1 }
+            env[KestrelLaunch.hostToolsKey] = "1"
+            env["SHEPHERD_DEFER_TOOLS"] = nil
+            env[HooksExtension.environmentKey] = nil
+            env[GoalExtension.environmentKey] = nil
+            if launch.threadsStartThreads { env["SHEPHERD_THREADS_START_THREADS"] = "1" }
+        }
+        env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue
+        env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
+        env[SessionServer.harnessSessionKey] = session
+        let servers = try ClaudeMCP.servers(agent: agent, cwd: cwd, launch: launch)
+        try Self.writeMCP(servers, folder: folder, app: app, environment: &env)
+        return SessionCommand(argv: args, env: env)
+    }
+
+    private static func writeMCP(_ external: [String: Any], folder: URL, app: String, environment: inout [String: String]) throws {
+        var servers = external
+        if environment[KestrelLaunch.hostToolsKey] == "1" {
+            let id = UUID()
+            environment[ClaudeToolRelay.idKey] = id.uuidString
+            servers["shepherd"] = ["command": app, "args": [proxy, ClaudeToolRelay.directory(for: id) + "/tools"],
+                                   "env": ["ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": ""]] as [String: Any]
+        }
+        try PiHome.write(JSONSerialization.data(withJSONObject: ["mcpServers": servers]),
+                         to: folder.appendingPathComponent("mcp.json"), mode: 0o600)
+    }
+
+    static let helperTools = ["read": "Read", "edit": "Edit", "write": "Write", "bash": "Bash",
+                              "grep": "Grep", "find": "Glob", "ls": "Glob"]
+
+    /// A Pi parent starts the same adapter. Only paths and the tool map cross into Pi;
+    /// the adapter verifies the runtime and opens the isolated account itself.
+    var childSetup: String? {
+        guard let command = Bundle.main.executablePath, let binary = executable else { return nil }
+        let setup: [String: Any] = ["command": command, "binary": binary.path, "home": home.path, "tools": Self.helperTools]
+        guard let data = try? JSONSerialization.data(withJSONObject: setup) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func helper(_ run: ChildLauncher.Run, instructions: URL, userHome: String) throws -> ChildLauncher.Command {
+        guard let executable, let app = Bundle.main.executablePath else { throw AgentStartFailure(message: "Install Claude Code first.") }
+        try check(model: run.model)
+        let account = ClaudeAccount(executable: executable, root: home)
+        var env = try account.isolatedEnvironment()
+        guard run.extensions.isEmpty else { throw AgentStartFailure(message: "Claude Code helpers cannot load Pi extensions.") }
+        env["SHEPHERD_CHILD"] = "1"
+        env[KestrelLaunch.hostToolsKey] = "1"
+        env[ThreadProcessSweep.threadKey] = run.ownedThread
+        env[ThreadProcessSweep.bashKey] = run.attempt
+        let selected = run.tools.filter { Self.helperTools[$0] != nil }
+        let native = Set(selected.compactMap { Self.helperTools[$0] }).sorted().joined(separator: ",")
+        var prompt = try String(contentsOf: run.dir.appendingPathComponent("prompt.md"), encoding: .utf8)
+        if run.inheritProjectContext != false {
+            prompt += "\n" + KestrelLaunch.instructions(cwd: run.cwd, instructionsDirectory: instructions, userHome: userHome)
+        }
+        prompt += "\n" + ClaudeSkills(run.skills.map {
+            let source = URL(fileURLWithPath: $0)
+            return source.lastPathComponent == "SKILL.md" ? source.deletingLastPathComponent() : source
+        }).automatic
+        prompt += "\nWork in \(run.cwd) using absolute paths. Use mcp__shepherd__shepherd_parent_message to ask the parent."
+        let path = run.dir.appendingPathComponent("instructions.md")
+        try PiHome.write(Data(prompt.utf8), to: path, mode: 0o600)
+        var argv = [app, Self.argument, "--executable", executable.path, "--session", ChildLauncher.sessionFile(dir: run.dir, engine: .claude).path,
+                    "--model", String(run.model.dropFirst("anthropic/".count)), "--instructions", path.path,
+                    "--workspace", run.cwd, "--tools", native, "--helper", selected.joined(separator: ",")]
+        if let seed = run.seed { argv += ["--seed-history", seed.path] }
+        let effort = run.thinking == "minimal" ? "low" : run.thinking
+        if ClaudeAdapter.effortLevels.contains(effort) { argv += ["--thinking", effort] }
+        // Helpers (including read-only profiles) only get the parent relay, never external servers.
+        try Self.writeMCP([:], folder: run.dir, app: app, environment: &env)
+        return .init(argv: argv, environment: env)
+    }
+
+    public static var requested: Bool {
+        let mode = CommandLine.arguments.dropFirst().first
+        return mode == argument || mode == proxy
+    }
+
+    public static func main() -> Never {
+        do {
+            var args = Array(CommandLine.arguments.dropFirst(2))
+            if CommandLine.arguments[1] == proxy, args.count == 1 {
+                try ClaudeToolRelay.proxy(path: args[0])
+                exit(0)
+            }
+            guard let index = args.firstIndex(of: "--session"), index + 1 < args.count else { exit(64) }
+            let folder = URL(fileURLWithPath: args[index + 1]).deletingLastPathComponent()
+            guard let root = ProcessInfo.processInfo.environment["HOME"],
+                  let runtime = args.firstIndex(of: "--executable"), runtime + 1 < args.count else { exit(64) }
+            let home = URL(fileURLWithPath: root, isDirectory: true)
+            let child = getenv("SHEPHERD_CHILD") != nil
+            let parent = child ? home.deletingLastPathComponent().appendingPathComponent("children") : home.appendingPathComponent("threads")
+            // Reject duplicate options: the parser must run the exact binary verified
+            // by the account, never an alternate command appended to the launch.
+            guard args.count.isMultiple(of: 2),
+                  Set(stride(from: 0, to: args.count, by: 2).map { args[$0] }).count == args.count / 2,
+                  args[runtime + 1] == ClaudeHarness(support: home.deletingLastPathComponent()).executable?.path,
+                  folder.deletingLastPathComponent().standardizedFileURL.path == parent.standardizedFileURL.path,
+                  args[index + 1] == folder.appendingPathComponent("messages.jsonl").path else { exit(64) }
+            let account = ClaudeAccount(executable: URL(fileURLWithPath: args[runtime + 1]), root: home)
+            guard chdir(folder.path) == 0 else { exit(72) }
+            let config = folder.appendingPathComponent("mcp.json")
+            let relay = ProcessInfo.processInfo.environment[KestrelLaunch.hostToolsKey] == "1" ? ClaudeToolRelay.shared : nil
+            try relay?.start()
+            // The host writes a thread's config before launch. A helper a Pi thread starts has none yet:
+            // it gets only the relay to its parent, as a host-started helper does.
+            if !FileManager.default.fileExists(atPath: config.path), child {
+                var servers = [String: Any]()
+                if let relay, let app = Bundle.main.executablePath {
+                    servers["shepherd"] = ["command": app, "args": [proxy, relay.path],
+                                           "env": ["ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": ""]] as [String: Any]
+                }
+                try PiHome.write(JSONSerialization.data(withJSONObject: ["mcpServers": servers]), to: config, mode: 0o600)
+            }
+            args += ["--mcp-config", config.path]
+            try ClaudeAdapter.run(arguments: args, account: account)
+            relay?.stop()
+            exit(0)
+        } catch {
+            ClaudeToolRelay.shared.stop()
+            FileHandle.standardError.write(Data("Claude Code could not start. Check its installation and sign-in in Settings ▸ Claude Code.\n".utf8))
+            exit(1)
+        }
+    }
+}

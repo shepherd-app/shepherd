@@ -146,6 +146,8 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
             module = "ShepherdCLI" if parts[1] == "shepherd-cli" else parts[1]
             if module + "UnitTests" in targets:
                 units.add(module + "UnitTests")
+            elif module == "ShepherdViews":  # views both apps draw: the Mac app's tests and every device's screens
+                units.add("ShepherdAppUnitTests")
             else:
                 uncovered.append(path)
             base, plus, part = Path(path).stem.partition("+")
@@ -158,7 +160,7 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
                 types |= declared or {base}
             ios_logic |= module in ("ShepherdCore", "ShepherdProtocol", "ShepherdRemote")
             ios_app |= module in IOS_MODULES or path in IOS_SOURCES
-            shared_ui |= module == "ShepherdSidebar"
+            shared_ui |= module in ("ShepherdSidebar", "ShepherdViews")
         elif path.startswith("Packages/ShepherdUI/"):
             units.add("ShepherdUIUnitTests")
             types |= set(TYPE.findall(read(root, path)))

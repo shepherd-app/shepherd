@@ -101,10 +101,13 @@ struct ThreadTextClickReader: NSViewRepresentable {
             }
         }
 
-        /// SwiftUI's selectable `Text` is drawn under a view of its own, which macOS releases name differently.
+        /// SwiftUI's selectable `Text` is drawn under a view of its own, which macOS releases name differently: 26 uses a
+        /// text field, `SelectionTextField`.
         static func isSelectableText(_ view: NSView) -> Bool {
+            if let text = view as? NSText { return text.isSelectable && !text.isEditable }
+            if let field = view as? NSTextField { return field.isSelectable && !field.isEditable }
             let name = NSStringFromClass(type(of: view))
-            return name.contains("TextInteraction") || name.contains("TextSelection")
+            return ["TextInteraction", "TextSelection", "SelectionTextField"].contains { name.contains($0) }
         }
 
         private func isOnText(_ point: NSPoint) -> Bool {
@@ -112,9 +115,8 @@ struct ThreadTextClickReader: NSViewRepresentable {
             var view = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
             guard view?.isDescendant(of: scroll) == true else { return false }
             while let current = view, current !== scroll {
-                if let text = current as? NSText { return text.isSelectable && !text.isEditable }
-                if let field = current as? NSTextField { return field.isSelectable && !field.isEditable }
                 if Self.isSelectableText(current) { return true }
+                if current is NSText || current is NSTextField { return false }
                 view = current.superview
             }
             return false

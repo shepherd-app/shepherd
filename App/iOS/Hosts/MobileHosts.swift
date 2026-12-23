@@ -16,6 +16,8 @@ final class MobileHost: Identifiable {
     /// it has, what the lists show of it is the state it last said (`HostStateCache`), not a connection that dropped: a thread of it is
     /// waiting, not offline.
     fileprivate(set) var answered = false
+    /// `answered`, but never taken back: an open thread says its Mac is away when a try on the way back takes long (`HostLink`).
+    fileprivate(set) var answeredSinceLaunch = false
     /// Why the last attempt to connect failed, until one succeeds. Home's notice keeps these words while the next attempt is under way, so
     /// it does not shrink to "Connecting…" and grow back at every retry. From the last launch (`HostFacts.unreachable`) until the first
     /// attempt of this one ends, when a new launch is likely to meet the same failure: the notice is there from the first frame.
@@ -127,9 +129,11 @@ final class MobileHost: Identifiable {
         switch phase {
         case .connected:
             if !answered { answered = true }
+            if !answeredSinceLaunch { answeredSinceLaunch = true }
             if lastFailure != nil { lastFailure = nil }
         case .failed(let failure):
             if !answered { answered = true }
+            if !answeredSinceLaunch { answeredSinceLaunch = true }
             if lastFailure != failure { lastFailure = failure }
         case .disconnected, .connecting: break
         }

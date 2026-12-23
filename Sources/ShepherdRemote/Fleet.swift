@@ -559,7 +559,11 @@ public struct FleetModel: Equatable, Sendable {
         let since = digest?.lastActivity ?? agent.lastActiveAt
         if let question = digest?.question {
             let reply: FleetAttention.Reply
-            if !question.answerable {
+            // A hook's consent prompt is answered in its thread, and reads as the question dock words it, never as the card's JSON.
+            let consent = NativeHookPrompt.isConsent(kind: question.kind.rawValue, title: question.title, options: question.options)
+            let hook = consent ? NativeHookPrompt(NativeThreadDialog(id: question.dialogID, kind: question.kind, title: question.title,
+                                                                     options: question.options, message: question.message))?.readable : nil
+            if !question.answerable || consent {
                 reply = .open
             } else {
                 switch question.kind {
@@ -568,8 +572,9 @@ public struct FleetModel: Equatable, Sendable {
                 case .input, .editor: reply = .open
                 }
             }
-            items.append(FleetAttention(ref: ref, origin: origin, thread: agent.name, question: question.title,
-                                        message: question.message, reason: shortReason(agent.waitingReason) ?? "asked you", reply: reply,
+            items.append(FleetAttention(ref: ref, origin: origin, thread: agent.name,
+                                        question: hook?.question ?? (consent ? "A hook is waiting on you" : question.title),
+                                        message: hook?.message ?? (consent ? nil : question.message), reason: shortReason(agent.waitingReason) ?? "asked you", reply: reply,
                                         dialogID: question.dialogID, session: digest?.session, hostName: hostName,
                                         hostTag: hostTag, since: since, reconnecting: reconnecting))
         } else if agent.status == .blocked {

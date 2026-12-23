@@ -66,7 +66,7 @@ public enum KestrelSessionFile {
                 model: model, thinking: thinking, originStore: originStore, window: window, maxWindow: maxWindow)
     }
 
-    // Both Kestrel and Muse keep newline-delimited RPC messages, separate from native session state.
+    /// A harness's portable transcript is one RPC message per line, regardless of its native session format.
     static func preview(transcript: URL?, sessionID: String, model: String?, thinking: String?,
                         originStore: ThreadOriginStore?, window: Int = previewWindow, maxWindow: Int = previewMaxWindow) -> NativeThreadSnapshot? {
         guard let url = transcript, let handle = try? FileHandle(forReadingFrom: url) else { return nil }
@@ -322,7 +322,7 @@ extension SessionServer {
 
 extension SessionServer {
     /// A copy of `agent`'s whole conversation under a new session id in `cwd`, in its harness's own files: pi's session file, or
-    /// Kestrel's session and transcript (`KestrelSessionFile`). A Muse thread's goes into pi's session (`MuseHarness.fork`).
+    /// Kestrel's session and transcript (`KestrelSessionFile`). A Muse or Claude Code thread's goes into pi's session (their `fork`).
     /// For a Fork Thread or a side chat. Nil when it has said nothing yet.
     func forkConversation(of agent: Agent, cwd: String) async throws -> String? {
         let sessionID = agent.effectivePiSessionID
@@ -340,6 +340,15 @@ extension SessionServer {
                 try muse.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
             }.value
             // Else pi's session is what the thread has: it moved to Muse, which has not started on it yet.
+            if let forked { return forked }
+        }
+        if agent.engine == .claude, let claude = harnesses[.claude] as? ClaudeHarness {
+            // Use the ordinary handoff import on first launch. Never share the parent's
+            // native resume ID with a fork or a read-only side chat.
+            let forked = try await Task.detached(priority: .userInitiated) {
+                try claude.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+            }.value
+            // Else pi's session, as for Muse.
             if let forked { return forked }
         }
         return try await Task.detached(priority: .userInitiated) {

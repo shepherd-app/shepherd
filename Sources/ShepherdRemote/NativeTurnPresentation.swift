@@ -88,6 +88,8 @@ public struct NativeTurnPresentation: Equatable, Sendable {
     }
 
     public var items: [Item]
+    /// A goal can stop streaming while it rests. Its progress is still the current reply.
+    var continuesGoal = false
     /// Files the turn edited, for the card that ends it (nil when it edited nothing).
     public var changes: NativeTurnChanges?
     /// Tool calls the reader can count: spawn calls a card replaced are not among them.
@@ -132,7 +134,7 @@ public struct NativeTurnPresentation: Equatable, Sendable {
     /// agent kept, which explains what it forgot) and a failed request stay in place, so a closed fold shows them between its line
     /// and the reply.
     public func workFold(live: Bool) -> NativeWorkFold? {
-        guard !live else { return nil }
+        guard !live, !continuesGoal else { return nil }
         // The reply is the turn's last run of prose. Records that land after it (subagents that finished later, a question pi asked
         // at the end) stay where they are and don't make it any less the reply.
         var end = items.count
@@ -177,8 +179,13 @@ public struct NativeTurnPresentation: Equatable, Sendable {
         }
     }
 
+    /// The host's files the turn's prose shows as images, in order, each source once (as the turn's last message has it).
+    /// Empty when the host serves none: the prose draws their chips.
+    public var replyImages: [NativeReplyImage]
+
     public init(items: [Item], changes: NativeTurnChanges?, toolCalls: Int, endedAt: Double?,
-                betweenTools: Bool = false, timing: NativeResponseTimingReport? = nil) {
+                betweenTools: Bool = false, timing: NativeResponseTimingReport? = nil, replyImages: [NativeReplyImage] = []) {
+        self.replyImages = replyImages
         self.items = items
         self.changes = changes
         self.toolCalls = toolCalls
@@ -542,7 +549,19 @@ public func nativeTurnPresentation(
     return NativeTurnPresentation(items: items, changes: live ? nil : nativeTurnChanges(calls), toolCalls: toolCalls,
                                   // A question's record is stamped when it was answered, not when pi worked.
                                   endedAt: messages.filter { $0.question == nil }.compactMap(\.timestamp).max(),
-                                  betweenTools: betweenTools && !endsInError, timing: timing)
+                                  betweenTools: betweenTools && !endsInError, timing: timing,
+                                  replyImages: nativeReplyImages(messages))
+}
+
+/// The files `messages` show as images, in order, one per source: the latest reply's, which read the file last.
+func nativeReplyImages(_ messages: [NativeThreadMessage]) -> [NativeReplyImage] {
+    var images: [NativeReplyImage] = []
+    for message in messages where message.role == "assistant" {
+        for image in message.blocks.lazy.compactMap(\.replyImages).joined() {
+            if let known = images.firstIndex(where: { $0.source == image.source }) { images[known] = image } else { images.append(image) }
+        }
+    }
+    return images
 }
 
 /// What a turn's errors need beyond its messages: the machine the agent runs on (Details'

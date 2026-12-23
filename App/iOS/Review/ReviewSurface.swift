@@ -5,47 +5,6 @@ import ShepherdUI
 // MobileChanges, MobilePRDetail, MobileIssue, MobileIPList): the Changes, Commit and Issues & PRs
 // screens all draw them.
 
-/// A card of rows: 16pt corners on the lift, a hairline between rows inset to the text.
-struct ReviewCard<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Group(subviews: content()) { subviews in
-                ForEach(subviews) { subview in
-                    if subview.id != subviews.first?.id { ReviewRowRule() }
-                    subview
-                }
-            }
-        }
-        .shCard(radius: MobileLayout.touchCardRadius, lift: true)
-    }
-}
-
-/// `ReviewCard` for a list that can run long: one view per element of a lazy stack.
-struct ReviewLazyCard<Data: RandomAccessCollection, Row: View>: View where Data.Element: Identifiable {
-    let data: Data
-    @ViewBuilder let row: (Data.Element) -> Row
-
-    init(_ data: Data, @ViewBuilder row: @escaping (Data.Element) -> Row) {
-        self.data = data
-        self.row = row
-    }
-
-    var body: some View {
-        let first = data.first?.id
-        LazyVStack(spacing: 0) {
-            ForEach(data) { element in
-                VStack(spacing: 0) {
-                    if element.id != first { ReviewRowRule() }
-                    row(element)
-                }
-            }
-        }
-        .shCard(radius: MobileLayout.touchCardRadius, lift: true)
-    }
-}
-
 /// The rule between a card's rows, inset to where their text starts.
 struct ReviewRowRule: View {
     var body: some View {
@@ -174,7 +133,7 @@ struct ReviewCommentsBar: View {
                 .disabled(sending)
                 .accessibilityHint("Deletes the comments you haven't sent")
             Button(action: onSend) { Text(sendTitle).shShimmer(active: sending) }
-                .buttonStyle(.reviewCompactPill)
+                .buttonStyle(.shTouchPrimaryCompact)
                 .disabled(sending)
         }
         .padding(.trailing, SH.Space.xs)
@@ -206,87 +165,6 @@ struct ReviewGlassBarItem: View {
         .buttonStyle(.plain)
         .opacity(enabled ? 1 : MobileLayout.touchDisabledOpacity)
     }
-}
-
-/// The full-width switch (Issues | Pull requests, Summary | Changes | Checks): a 36pt capsule on
-/// the selected tint, the chosen segment a raised pill on the lift. Each segment's count or word
-/// follows its title in tertiary.
-struct ReviewSegmented<Value: Hashable>: View {
-    struct Option: Identifiable {
-        let value: Value
-        let title: String
-        /// "5" or "1 failed".
-        var note: String? = nil
-        /// Drawn as a red dot in place of the note, which stays spoken (the boards' "Checks").
-        var failed = false
-        var id: Value { value }
-    }
-
-    @Binding var selection: Value
-    let options: [Option]
-
-    var body: some View {
-        let sh = Color.sh
-        HStack(spacing: SH.Space.xxs) {
-            ForEach(options) { option in
-                let selected = option.value == selection
-                Button { selection = option.value } label: {
-                    HStack(spacing: SH.Space.xs) {
-                        Text(option.title)
-                            .font(.shSans(MobileLayout.touchDetailFont, .medium))
-                            .foregroundStyle(selected ? sh.textPrimary : sh.textSecondary)
-                            .lineLimit(1)
-                        if option.failed {
-                            SHStatusDot(.failed)
-                        } else if let note = option.note {
-                            Text(note).font(.shSans(MobileLayout.touchDetailFont)).foregroundStyle(sh.textTertiary).lineLimit(1)
-                        }
-                    }
-                    .minimumScaleFactor(0.8)
-                    .padding(.horizontal, SH.Space.xs)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background {
-                        Capsule().fill(Color.sh.bgRaised)
-                            .shadow(color: .sh.liftNear, radius: 1, y: 1)
-                            .opacity(selected ? 1 : 0)
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(option.note.map { "\(option.title), \($0)" } ?? option.title)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(MobileLayout.touchSegmentInset)
-        .frame(height: MobileLayout.touchSegmentHeight)
-        .background(sh.bgSelected, in: Capsule())
-    }
-}
-
-/// The sheet's one big action (Commit & push, Merge when ready, Submit review): a 50pt ink capsule
-/// at 15 semibold; unavailable it goes to the selected tint with tertiary words, not faded.
-struct ReviewPrimaryPillStyle: ButtonStyle {
-    /// The iPad's popover and bars size it to its words, 40pt tall; the phone's fills the width.
-    var compact = false
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let sh = Color.sh
-        configuration.label
-            .font(.shSans(MobileLayout.touchBodyFont, .semibold))
-            .foregroundStyle(enabled ? sh.textOnPrimary : sh.textTertiary)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
-            .padding(.horizontal, compact ? SH.Space.xl + SH.Space.xs : 0)
-            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? MobileLayout.touchCompactHeight : MobileLayout.touchPrimaryHeight)
-            .background(enabled ? (configuration.isPressed ? sh.primaryPressed : sh.primary) : sh.bgSelected, in: Capsule())
-            .contentShape(Capsule())
-    }
-}
-
-extension ButtonStyle where Self == ReviewPrimaryPillStyle {
-    static var reviewPrimaryPill: ReviewPrimaryPillStyle { ReviewPrimaryPillStyle() }
-    static var reviewCompactPill: ReviewPrimaryPillStyle { ReviewPrimaryPillStyle(compact: true) }
 }
 
 /// A reason, as a card (MobilePRMerge's "Merging is blocked"): a red glyph, the title in semibold,

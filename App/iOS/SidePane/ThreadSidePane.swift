@@ -182,17 +182,6 @@ private struct SidePaneOptions: View {
 /// The pane's tabs and the thread menu's rows: one glyph and name per tab, with what each says of its work.
 @MainActor
 enum SidePaneTabs {
-    static func systemImage(_ tab: PadSidePaneTab) -> String {
-        switch tab {
-        case .changes: "plus.forwardslash.minus"
-        case .files: "folder"
-        case .terminal: "apple.terminal"
-        case .subagents: SHGlyph.gitBranch.symbolName
-        case .browser: "globe"
-        case .sideChat: "bubble.left.and.bubble.right"
-        }
-    }
-
     static func items(_ tabs: [PadSidePaneTab], review: ReviewStore, thread: NativeThreadStore, terminals: Int) -> [SHPadPaneTab] {
         let subagentsRun = nativeRunTally(thread.subagents).map { AgentState($0.phase) } == .running
         return tabs.map { tab in
@@ -205,7 +194,7 @@ enum SidePaneTabs {
             case .subagents: subagentsRun ? .running : nil
             default: nil
             }
-            return SHPadPaneTab(id: tab.rawValue, title: tab.title, systemImage: systemImage(tab), count: count, status: status)
+            return SHPadPaneTab(id: tab.rawValue, title: tab.title, systemImage: tab.systemImage, count: count, status: status)
         }
     }
 }

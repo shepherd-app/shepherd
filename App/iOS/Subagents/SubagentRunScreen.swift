@@ -96,7 +96,7 @@ struct SubagentRunView: View {
 
     var body: some View {
         let run = store.subagents.first { $0.runID == runID }
-        let summary = run.map(nativeRunSummary)
+        let summary = run.map { nativeRunSummary($0, names: ModelNames.shared.lookup) }
         // Duo's keyboard leaves little of the transcript visible. Keep the question at its
         // followed end, just above Reply, so even long questions and options can scroll.
         let questionAtEnd = navigator.hingeClosed != nil

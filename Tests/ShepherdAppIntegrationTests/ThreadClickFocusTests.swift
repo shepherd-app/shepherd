@@ -28,7 +28,7 @@ struct ThreadClickFocusTests {
         #expect(input.focusRequest == 1, "the app reselecting is not a pick")
     }
 
-    @Test(arguments: ["click", "drag", "selection", "button", "field", "shift"])
+    @Test(arguments: ["click", "label", "drag", "selection", "button", "field", "shift"])
     func aPlainClickOnTextFocusesTheComposer(_ route: String) throws {
         let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 400, height: 300),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -42,8 +42,12 @@ struct ThreadClickFocusTests {
         text.isEditable = false
         let button = NSButton(frame: NSRect(x: 0, y: 40, width: 200, height: 40))
         let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        // What SwiftUI draws selectable text with on macOS 26.
+        let label = NSTextField(labelWithString: "A reply to read")
+        label.isSelectable = true
+        label.frame = NSRect(x: 0, y: 160, width: 200, height: 40)
         let reader = ThreadTextClickReader.Reader(frame: document.bounds)
-        for view in [text, button, reader] as [NSView] { document.addSubview(view) }
+        for view in [text, label, button, reader] as [NSView] { document.addSubview(view) }
         scroll.documentView = document
         content.addSubview(scroll)
         content.addSubview(field)
@@ -54,7 +58,7 @@ struct ThreadClickFocusTests {
         reader.buttonDown = { true }
         #expect(window.makeFirstResponder(route == "field" ? field : text))
 
-        let target: NSView = route == "button" ? button : text
+        let target: NSView = route == "button" ? button : route == "label" ? label : text
         let point = target.convert(NSPoint(x: 10, y: 10), to: nil)
         let press = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point,
                                                     modifierFlags: route == "shift" ? .shift : [], timestamp: 0,
@@ -62,11 +66,11 @@ struct ThreadClickFocusTests {
                                                     clickCount: 1, pressure: 1))
         reader.handle(press)
         // What the text does with the press.
-        window.makeFirstResponder(text)
+        Self.click(route == "label" ? label : text, in: window)
         if route == "selection" { text.setSelectedRange(NSRange(location: 0, length: 5)) }
         reader.settle(at: route == "drag" ? NSPoint(x: point.x + 40, y: point.y) : point)
 
-        #expect(input.focusRequest == (route == "click" ? 1 : 0))
+        #expect(input.focusRequest == (["click", "label"].contains(route) ? 1 : 0))
     }
 
     /// Replies are SwiftUI's selectable `Text`, which answers for its selection unlike a text view does.
@@ -96,17 +100,25 @@ struct ThreadClickFocusTests {
         let point = text.convert(NSPoint(x: text.bounds.midX, y: text.bounds.midY), to: nil)
         let content = try #require(screen.window.contentView)
         let hit = try #require(content.hitTest(content.superview?.convert(point, from: nil) ?? point))
-        #expect(screen.window.makeFirstResponder(hit))
+        #expect(Self.click(hit, in: screen.window))
         #expect(!ComposerKeyboard.isHeld(hit), "nothing is selected")
 
         let press = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
                                                     windowNumber: screen.window.windowNumber, context: nil,
                                                     eventNumber: 0, clickCount: 1, pressure: 1))
         reader.handle(press)
-        screen.window.makeFirstResponder(hit)
+        Self.click(hit, in: screen.window)
         reader.settle(at: point)
 
         #expect(input.focusRequest == 1)
+    }
+
+    /// Gives `view` the keyboard as a plain click does: a text field taking it any other way selects all of its text.
+    @discardableResult
+    private static func click(_ view: NSView, in window: NSWindow) -> Bool {
+        let took = window.makeFirstResponder(view)
+        if view is NSTextField { (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location: 0, length: 0)) }
+        return took
     }
 
     private static func names(in root: NSView) -> [String] {

@@ -107,12 +107,12 @@ enum OrchestratorPresentation {
     }
 
     /// The assignments grouped by initiative, in the order the host listed the initiatives; work with none last.
-    static func groups(_ result: OrchestratorResult?, query: String = "") -> [OrchestratorWorkGroup] {
+    static func groups(_ result: OrchestratorResult?, query: String = "", names: ModelNameLookup = .none) -> [OrchestratorWorkGroup] {
         guard let result else { return [] }
         let engineers = Dictionary(result.engineers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         func row(_ assignment: OrchestratorAssignment) -> OrchestratorWorkRow {
             .init(id: assignment.id, engineer: engineers[assignment.engineerID] ?? "Engineer", title: assignment.title,
-                  phase: assignment.phase, detail: assignment.detail, model: assignment.model)
+                  phase: assignment.phase, detail: assignment.detail, model: assignment.model.map { names.name(of: $0) ?? $0 })
         }
         func ordered(_ assignments: [OrchestratorAssignment]) -> [OrchestratorWorkRow] {
             assignments.enumerated()

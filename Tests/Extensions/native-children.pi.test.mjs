@@ -91,7 +91,7 @@ test("time asleep is not a helper's silence", () => {
 test("only a pi helper takes Pause", () => {
   assert.equal(mod.pauseRefusal({ engine: "pi" }), undefined);
   assert.equal(mod.pauseRefusal({}), undefined);
-  for (const engine of ["kestrel", "muse"]) assert.match(mod.pauseRefusal({ engine }), /can’t pause/);
+  for (const engine of ["kestrel", "muse", "claude"]) assert.match(mod.pauseRefusal({ engine }), /can’t pause/);
 });
 
 test("a running helper silent past the stall bound is stuck unless a tool runs, it is paused or it asked", () => {

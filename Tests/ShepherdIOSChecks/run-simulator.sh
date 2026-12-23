@@ -85,12 +85,18 @@ simctl=(xcrun simctl)
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/shepherd-ios-fixture.XXXXXX")
 booted_by_us=false
+keyboard_kept=false
+# Whether iOS puts the on-screen keyboard away once it has seen a hardware key (its default).
+minimizes_keyboard() {
+    "${simctl[@]}" spawn "$device" defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool "$1" >/dev/null 2>&1
+}
 # One trap owns every exit: success, failure and Ctrl-C. It opens with set +e so a failing
 # shutdown (e.g. a device that never booted) can never abort the trap before delete and
 # the work-dir removal run. --platform with --set owns its device: shut it down and delete it. A -d
 # device is yours: shut it down only when this run booted it.
 cleanup() {
     set +e
+    [[ "$keyboard_kept" == true ]] && minimizes_keyboard true
     if [[ -n "$platform" && -n "$device" ]]; then
         "${simctl[@]}" shutdown "$device" >/dev/null 2>&1
         "${simctl[@]}" delete "$device" >/dev/null 2>&1
@@ -195,6 +201,10 @@ for attempt in 1 2 3; do
     "${simctl[@]}" shutdown "$device" >/dev/null 2>&1 || true
     sleep 20
 done
+# The device remembers a hardware key that any earlier run typed, and from then on no field raises the on-screen keyboard: keep it for
+# this run. The UI flows count on the default, so it is put back on exit.
+keyboard_kept=true
+minimizes_keyboard false || echo "the on-screen keyboard may stay away: its setting could not be changed"
 if [[ -n "$pose" ]]; then
     parse_status=0
     "${simctl[@]}" spawn "$device" "$work/duopose" -position=invalid >"$work/invalid-pose.log" 2>&1 || parse_status=$?

@@ -74,8 +74,35 @@ extension SHBanner where Actions == EmptyView {
     }
 }
 
-/// A transient note about a background agent event ("worker finished · 5 files").
-/// Shown bottom-trailing by `.shToast(item:)`, one at a time, for 4 seconds.
+/// Use only the space the notices need. A burst or a long host error can scroll
+/// independently, without taking over the entire pane.
+public struct SHToastStack<Content: View>: View {
+    let content: Content
+
+    public init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    public var body: some View {
+        GeometryReader { geometry in
+            ViewThatFits(in: .vertical) {
+                notices
+                ScrollView { notices }
+                    .frame(maxWidth: SHDesignsHomeMetrics.toastWidth + 2 * SH.Space.xl)
+            }
+            .frame(maxWidth: .infinity, maxHeight: geometry.size.height / 2, alignment: .top)
+        }
+    }
+
+    private var notices: some View {
+        VStack(spacing: SH.Space.m) { content }
+            .padding(.horizontal, SH.Space.xl)
+            .padding(.vertical, SH.Space.l)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Shown below the pane header by `.shToast(item:)`, one at a time, for 4 seconds.
 public struct SHToast: Identifiable, Equatable {
     public struct Action {
         public let title: String
@@ -106,27 +133,28 @@ public struct SHToast: Identifiable, Equatable {
 }
 
 extension View {
-    /// Shows `item` bottom-trailing for 4 seconds, then clears it. A new item replaces the
+    /// Shows `item` at the pane’s top for 4 seconds, then clears it. A new item replaces the
     /// current one.
-    public func shToast(item: Binding<SHToast?>) -> some View {
-        modifier(SHToastModifier(item: item))
+    public func shToast(item: Binding<SHToast?>, headerHeight: CGFloat = 0) -> some View {
+        modifier(SHToastModifier(item: item, headerHeight: headerHeight))
     }
 }
 
 private struct SHToastModifier: ViewModifier {
     @Binding var item: SHToast?
+    let headerHeight: CGFloat
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .bottomTrailing) {
+        content.overlay(alignment: .top) {
             ZStack {
                 if let toast = item {
-                    SHToastView(toast: toast) { item = nil }
-                        .padding(SH.Space.xl)
-                        // Keyed by id: a toast that replaces another rises in as the old one leaves.
+                    SHToastView(toast: toast) { if item?.id == toast.id { item = nil } }
+                        .padding(.horizontal, SH.Space.xl)
+                        .padding(.top, headerHeight + SH.Space.l)
                         .id(toast.id)
-                        .shTransition(.sheet, edge: .bottom)
+                        .shTransition(.sheet, edge: .top)
                         .task(id: toast.id) {
-                            try? await Task.sleep(for: .seconds(4))
+                            guard (try? await Task.sleep(for: .seconds(4))) != nil else { return }
                             if item?.id == toast.id { item = nil }
                         }
                 }
@@ -159,14 +187,17 @@ struct SHToastView: View {
                     action.perform()
                     dismiss()
                 }
-                .buttonStyle(.sh(.ghost, size: .s))
+                .buttonStyle(.shLink(color: sh.lanternText, font: .sh(.ui)))
             }
+            Button(action: dismiss) { Image(systemName: "xmark") }
+                .buttonStyle(.shIcon(size: SH.Height.controlM))
+                .accessibilityLabel("Dismiss")
         }
         .padding(.leading, SH.Space.l)
         .padding(.trailing, SH.Space.m)
-        .frame(minHeight: 36)
-        .shPopover(radius: SH.Radius.m)
-        .accessibilityElement(children: .combine)
+        .padding(.vertical, SH.Space.s)
+        .shPopover(radius: SH.Radius.l)
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.updatesFrequently)
     }
 }

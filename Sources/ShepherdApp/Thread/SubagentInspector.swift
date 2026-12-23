@@ -193,7 +193,7 @@ private struct SubagentRunInspector: View {
         let role = Self.role(run)
         let subtitle = run.map { SubagentPresentation.inspectorSubtitle($0) }
         let detail = run.map { run in
-            let (meta, accent) = SubagentPresentation.inspectorMeta(run)
+            let (meta, accent) = SubagentPresentation.inspectorMeta(run, names: ModelNames.shared.lookup)
             return [meta + (accent.map { meta.isEmpty ? $0 : " · \($0)" } ?? ""), SubagentPresentation.goalNote(run),
                     position.flatMap { siblings.count > 1 ? "\($0 + 1) of \(siblings.count)" : nil }]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")

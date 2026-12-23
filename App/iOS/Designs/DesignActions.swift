@@ -63,7 +63,8 @@ struct DesignActionItems: View {
 /// (a screen showing it goes back).
 struct DesignActionPrompts: ViewModifier {
     @Binding var prompt: DesignActionPrompt?
-    var deleted: () -> Void = {}
+    var headerHeight: CGFloat = 0
+    var deleted: (HostDesignRef) -> Void = { _ in }
     @Environment(MobileHosts.self) private var hosts
     @State private var name = ""
 
@@ -86,21 +87,47 @@ struct DesignActionPrompts: ViewModifier {
             .confirmationDialog(deleteTitle, isPresented: deleting, titleVisibility: .visible, presenting: prompt) { prompt in
                 Button("Delete", role: .destructive) {
                     guard case .delete(let ref, let old) = prompt else { return }
-                    Task {
-                        do {
-                            try await designs.deleteWithUndo(ref, name: old)
-                            deleted()
-                        } catch {
-                            designs.report("Couldn't delete \(old): \(MobileDesignsError.words(error))")
-                        }
-                    }
+                    delete(ref, name: old)
                 }
             } message: { _ in
                 Text("Its boards, versions, comments and its agent’s chat go from its host. You can undo right after.")
             }
+            .overlay(alignment: .top) {
+                if !designs.deletions.isEmpty || !designs.deleteFailures.isEmpty || designs.problem != nil {
+                    SHToastStack {
+                        ForEach(designs.deletions) { deletion in
+                            SHUndoToast(message: Text("Deleted \(Text(deletion.name).fontWeight(.semibold))."),
+                                        actionTitle: "Undo",
+                                        action: { Task { await designs.undo(deletion) } },
+                                        dismiss: { designs.dismiss(deletion) })
+                                .accessibilityHint("Undo brings it back on \(hosts.host(deletion.ref.host)?.name ?? "its host").")
+                        }
+                        ForEach(designs.deleteFailures) { failure in
+                            SHUndoToast(tone: .failed,
+                                        message: Text("Couldn’t delete \(Text(failure.name).fontWeight(.semibold)). \(failure.reason)"),
+                                        actionTitle: "Try again",
+                                        action: { delete(failure.ref, name: failure.name) },
+                                        dismiss: { designs.dismissFailure(failure.ref) })
+                        }
+                        if let problem = designs.problem {
+                            SHBanner(.failed, title: problem) {
+                                Button("OK") { designs.report(nil) }.buttonStyle(.sh(.secondary))
+                            }
+                        }
+                    }
+                    .padding(.top, headerHeight)
+                }
+            }
             .onChange(of: prompt?.id) {
                 if case .rename(_, let old) = prompt { name = old }
             }
+    }
+
+    private func delete(_ ref: HostDesignRef, name: String) {
+        let designs = MobileDesigns.of(hosts)
+        Task {
+            if await designs.deleteWithUndo(ref, name: name) { deleted(ref) }
+        }
     }
 
     private var renaming: Binding<Bool> {
@@ -113,25 +140,5 @@ struct DesignActionPrompts: ViewModifier {
 
     private var deleteTitle: String {
         if case .delete(_, let name) = prompt { "Delete “\(name)”?" } else { "Delete design?" }
-    }
-}
-
-/// Undo after a deletion, and why the last design action failed, over the Designs screen.
-struct DesignActionBanners: View {
-    @Environment(MobileHosts.self) private var hosts
-
-    var body: some View {
-        let designs = MobileDesigns.of(hosts)
-        if let problem = designs.problem {
-            SHBanner(.failed, title: problem) {
-                Button("OK") { designs.report(nil) }.buttonStyle(.sh(.secondary))
-            }
-        }
-        if let deleted = designs.deleted {
-            SHBanner(.idle, title: "Deleted \(deleted.name).", message: "Undo brings it back on \(hosts.host(deleted.ref.host)?.name ?? "its host").",
-                     systemImage: "trash") {
-                Button("Undo") { Task { await designs.undoLastDelete() } }.buttonStyle(.sh(.secondary))
-            }
-        }
     }
 }

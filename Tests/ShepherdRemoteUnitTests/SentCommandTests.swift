@@ -22,6 +22,17 @@ struct SentCommandTests {
         #expect(bubble.text == "check ThreadTurns.swift")
     }
 
+    @Test func multipleSkillsShowSeparateCardsAndOnlyOneCopyOfTheWords() throws {
+        let second = "<skill name=\"review\" location=\"/skills/review/SKILL.md\">\nCheck the spacing.\n</skill>"
+        let message = Self.user([Self.skill, second, "Review the sidebar"].joined(separator: "\n\n"))
+        let bubble = try #require(nativeUserBubbles(message).first)
+        let first = try #require(bubble.command)
+        #expect(first.name == "swiftui-specialist")
+        #expect(first.additionalSkills.map(\.name) == ["review"])
+        #expect(first.additionalSkills.first?.text == "Check the spacing.")
+        #expect(bubble.text == "Review the sidebar")
+    }
+
     @Test func aSkillSentAloneHasNoWords() throws {
         let bubble = try #require(nativeUserBubbles(Self.user(Self.skill)).first)
         #expect(bubble.command?.name == "swiftui-specialist" && bubble.text.isEmpty)

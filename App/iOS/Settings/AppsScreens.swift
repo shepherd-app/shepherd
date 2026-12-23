@@ -53,14 +53,14 @@ private struct AppsHostSections: View {
         case .loaded(let page):
             if let problem = apps.problems[host.id] {
                 SHBanner(.failed, title: problem) {
-                    Button("OK") { apps.dismissProblem(host) }.buttonStyle(.settingsPill)
+                    Button("OK") { apps.dismissProblem(host) }.buttonStyle(.shTouchPill)
                 }
             }
             ForEach(page.groups) { group in
                 VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                     SettingsCaption(group.title) { if named && group.id != "mac" { SHHostBadge(host.name) } }
                     if group.rows.isEmpty {
-                        SettingsCard {
+                        SHListCard {
                             Text("No apps yet")
                                 .font(.sh(.ui))
                                 .foregroundStyle(Color.sh.textTertiary)
@@ -68,7 +68,7 @@ private struct AppsHostSections: View {
                                 .frame(maxWidth: .infinity, minHeight: SHListMetrics.rowHeight, alignment: .leading)
                         }
                     } else {
-                        SettingsLazyCard(group.rows) { row in
+                        SHLazyListCard(group.rows) { row in
                             AppRow(row: row, busy: apps.isBusy(row, on: host)) { open(row) } act: {
                                 Task { await apps.perform(row, on: host) }
                             }
@@ -123,7 +123,7 @@ private struct AppActionButton: View {
 
     var body: some View {
         Button(row.actionTitle, action: act)
-            .buttonStyle(.settingsPill)
+            .buttonStyle(.shTouchPill)
             .disabled(busy || row.stopping || row.actionBlocked != nil)
             .accessibilityLabel("\(row.actionTitle) \(row.name)")
             .accessibilityHint(row.actionBlocked ?? "")
@@ -282,7 +282,7 @@ struct AppScreen: View {
 
     /// Where it opens, what it runs and where, and who can start it: read-only.
     private func facts(_ row: AppRowValue, host: SettingsHost) -> some View {
-        SettingsCard {
+        SHListCard {
             AppFact("Opens", row.place)
             AppFact("Command", row.command.isEmpty ? "None" : row.command, mono: !row.command.isEmpty)
             if let directory = row.run?.directory { AppFact("Folder", directory, mono: true) }

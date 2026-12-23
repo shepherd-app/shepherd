@@ -79,7 +79,7 @@ struct AutomationAllRow: View, Equatable {
             .buttonStyle(.plain)
             if row.abilities.toggle {
                 Toggle(row.name, isOn: Binding(get: { isOn }, set: toggle))
-                    .toggleStyle(.settingsSwitch)
+                    .toggleStyle(.shTouchSwitch)
                     .labelsHidden()
                     .disabled(busy)
             }
@@ -160,7 +160,7 @@ struct AutomationOnCard: View {
 
     var body: some View {
         let binding = Binding(get: { isOn }, set: { toggle?($0) })
-        SettingsCard {
+        SHListCard {
             HStack(spacing: SH.Space.l) {
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
                     Text(title).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary)
@@ -170,7 +170,7 @@ struct AutomationOnCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityHidden(true)
                 Toggle(title, isOn: binding)
-                    .toggleStyle(.settingsSwitch)
+                    .toggleStyle(.shTouchSwitch)
                     .labelsHidden()
                     .disabled(toggle == nil)
             }

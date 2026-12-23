@@ -4,41 +4,12 @@ import ImageIO
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // Pictures in the thread (GXImagesSent, GXImagesReceived), adapted to the phone's width: a thumbnail for each image the host names, held
 // in its place from the size the snapshot gives, so a picture lands without moving anything. Bytes come from the thread's
 // `NativeThreadImages` (what the Mac fetches too: the host's pictures, and this device's own sends until pi has saved them); a
 // thumbnail is decoded off the main thread at the size it is drawn, and kept, so a row scrolled back to draws at once.
-
-extension EnvironmentValues {
-    /// The thread's images; nil where the host does not serve them (a subagent's transcript, an older host).
-    @Entry var threadImages: NativeThreadImages? = nil
-    /// Opens the viewer on a message's images, at the one pressed.
-    @Entry var viewImages: ThreadImageOpener = ThreadImageOpener { _, _ in }
-}
-
-/// A closure the environment compares by what it captured, so a thread redraw does not rebuild every thumbnail.
-struct ThreadImageOpener: Equatable {
-    private let store: ObjectIdentifier?
-    private let hasImages: Bool
-    let run: (ThreadImageSet, Int) -> Void
-
-    init(store: AnyObject? = nil, hasImages: Bool = false, _ run: @escaping (ThreadImageSet, Int) -> Void) {
-        self.store = store.map(ObjectIdentifier.init)
-        self.hasImages = hasImages
-        self.run = run
-    }
-
-    func callAsFunction(_ set: ThreadImageSet, _ index: Int) { run(set, index) }
-    static func == (a: Self, b: Self) -> Bool { a.store == b.store && a.hasImages == b.hasImages }
-}
-
-/// The images of one message, in the order they are shown.
-struct ThreadImageSet: Equatable {
-    var refs: [NativeImageRef]
-    var names: [String]
-    var origin: String
-}
 
 /// Thumbnails already decoded, by image and size: a row that scrolls away and back, or a message whose picture is named by the host
 /// after this device's own copy, draws without decoding again.
@@ -223,5 +194,39 @@ struct ReceivedImages: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(refs.count) image\(refs.count == 1 ? "" : "s") from the agent")
+    }
+}
+
+extension SHProsePictures {
+    /// The pictures of a turn whose host serves the files its prose shows; nil when it names none.
+    @MainActor init?(_ images: [NativeReplyImage]) {
+        guard !images.isEmpty else { return nil }
+        self.init(key: images) { image in
+            images.firstIndex { $0.source == image.source }.map { AnyView(ReplyPicture(images: images, index: $0, alt: image.alt).id(images[$0].imageID)) }
+        }
+    }
+}
+
+/// An image in the agent's prose, from a file on its host: at the size the Mac that has the file draws it (`SHProseImageView`),
+/// its place held from the size the snapshot names. Pressing it opens the viewer on the turn's pictures.
+private struct ReplyPicture: View {
+    let images: [NativeReplyImage]
+    let index: Int
+    let alt: String
+    @Environment(\.viewImages) private var view
+
+    private static func fileName(_ source: String) -> String {
+        let name = (source as NSString).lastPathComponent
+        return name.removingPercentEncoding ?? name
+    }
+
+    var body: some View {
+        let image = images[index]
+        ThreadImageThumb(ref: image.ref, name: alt.isEmpty ? Self.fileName(image.source) : alt,
+                         size: SHThreadImageMetrics.box(width: image.width, height: image.height,
+                                                        widest: SHThreadMetrics.proseImageMaxWidth, tallest: SHThreadMetrics.proseImageMaxHeight),
+                         radius: SH.Radius.m) {
+            view(ThreadImageSet(refs: images.map(\.ref), names: images.map { Self.fileName($0.source) }, origin: "From the agent"), index)
+        }
     }
 }

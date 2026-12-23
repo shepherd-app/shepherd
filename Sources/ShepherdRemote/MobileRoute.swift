@@ -344,7 +344,7 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     case hookSources
     /// Retain the old switch list's destination when restoring an existing scene.
     case harnesses
-    case pi, kestrel
+    case pi, kestrel, claude
     /// A picker targets its own Mac, not whichever Mac Settings would normally show.
     case muse(host: UUID?)
     case experiments

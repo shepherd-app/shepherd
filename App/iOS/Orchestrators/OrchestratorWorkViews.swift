@@ -43,7 +43,7 @@ struct OrchestratorWorkList: View {
 
     var body: some View {
         let tab = headTab?.wrappedValue ?? pageTab
-        let groups = OrchestratorPresentation.sections(OrchestratorPresentation.groups(client.thread, query: query))
+        let groups = OrchestratorPresentation.sections(OrchestratorPresentation.groups(client.thread, query: query, names: ModelNames.shared.lookup))
         let activity = (client.thread?.activity ?? []).filter { $0.kind == (tab == .files ? .file : .usage) }
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
@@ -75,7 +75,7 @@ struct OrchestratorWorkList: View {
                     if let rows = groups[section] {
                         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                             SettingsCaption(section.rawValue, count: rows.count)
-                            SettingsCard {
+                            SHListCard {
                                 ForEach(client.orderedWork(rows)) { row in
                                     OrchestratorScheduledRow(client: client, id: row.id, open: { client.inspect(row.id) }) { open in
                                         Button(action: open) {

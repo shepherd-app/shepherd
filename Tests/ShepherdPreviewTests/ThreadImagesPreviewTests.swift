@@ -9,6 +9,7 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 @testable import ShepherdUI
+import ShepherdViews
 
 /// Thread images (ThreadImagesComposer, ThreadImageOpen) drawn from the real producers: the
 /// composer's `ComposerAttachments` through the thread's card, and `ImageViewerState` through
@@ -194,6 +195,34 @@ struct ThreadImagesPreviewTests {
             Turn(sent: sent.enumerated().map { NativeImageRef(id: "\($0.element.id)", mimeType: $0.element.mimeType, width: $0.element.width,
                                                                height: $0.element.height, byteCount: $0.element.byteCount) }, made: made, images: images)
                 .frame(width: 880, height: 640, alignment: .topLeading)
+        }
+    }
+
+    /// A remote thread's reply that shows files of its host: the pictures it serves in the words, and a chip for one that is gone, for one on
+    /// the web, and, from an older host, for all of them.
+    @Test(arguments: ["reply", "reply-older-host"])
+    func remoteReply(_ state: String) async throws {
+        let host = Host()
+        host.images = ["wide": Self.picture(CGSize(width: 620, height: 260), tint: .systemBlue, dark: true),
+                       "tall": Self.picture(CGSize(width: 117, height: 253), tint: .systemTeal)]
+        func file(_ source: String, _ id: String) throws -> NativeReplyImage {
+            let data = try #require(host.images[id]), rep = try #require(NSBitmapImageRep(data: data))
+            return NativeReplyImage(source: source, imageID: id, mimeType: "image/png", width: rep.pixelsWide, height: rep.pixelsHigh, byteCount: data.count)
+        }
+        let text = "The toolbar's hover states, dark:\n\n![Toolbar hovers, dark](/tmp/acme/toolbar.png)\n\nAnd the checkout:\n\n![Checkout](shots/checkout.png)\n\n"
+            + "The first capture is gone:\n\n![Checkout, before](shots/before.png)\n\n![Build status](https://ci.example.com/badge.png)"
+        var block = NativeThreadBlock(kind: .text, text: text)
+        if state == "reply" { block.replyImages = [try file("/tmp/acme/toolbar.png", "wide"), try file("shots/checkout.png", "tall")] }
+        let presentation = nativeTurnPresentation([NativeThreadMessage(entryID: "a", role: "assistant", blocks: [block])], live: false)
+        let images = NativeThreadImages()
+        images.configure(sessionID: "s", fetch: { try await host.answer($0) })
+        try await Preview.renderMatrix("thread-images-\(state)", size: CGSize(width: 880, height: 820), ready: { state != "reply" || images.heldBytes > 0 }) {
+            AgentTurn(presentation: presentation, live: false)
+                .environment(\.threadImages, images)
+                .frame(width: 820, alignment: .leading)
+                .padding(24)
+                .frame(width: 880, height: 820, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
         }
     }
 

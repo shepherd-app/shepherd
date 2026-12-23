@@ -7,6 +7,7 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 @testable import ShepherdUI
+import ShepherdViews
 
 /// Thread images (ThreadImagesComposer, ThreadImageOpen) pressed the way VoiceOver presses them, in
 /// a window that is never shown: a chip's thumbnail opens the viewer, its x removes the image,

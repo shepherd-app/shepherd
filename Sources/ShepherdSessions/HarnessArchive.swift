@@ -1,6 +1,49 @@
 import Compression
 import CryptoKit
 import Foundation
+import Security
+import Synchronization
+
+extension ClaudeRelease {
+    func verify(_ executable: URL) throws {
+        let data = try Data(contentsOf: executable, options: .mappedIfSafe)
+        guard data.count == bytes,
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256 else {
+            throw HarnessFailure.claudeDigest
+        }
+        try Self.verifySigner(executable)
+    }
+
+    /// Developer ID Application, Anthropic's team *and* CLI identifier (not Claude Desktop).
+    /// https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing
+    /// A checked binary, by path and file identity: checking the 340 MB CLI's signature takes a
+    /// couple of seconds and ran on every thread start, sign-in check and turn.
+    private static let verified = Mutex<Set<String>>([])
+
+    static func verifySigner(_ executable: URL) throws {
+        var info = stat()
+        let key = lstat(executable.path, &info) == 0
+            ? "\(executable.standardizedFileURL.path)|\(info.st_dev)|\(info.st_ino)|\(info.st_size)|\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+            : nil
+        if let key, verified.withLock({ $0.contains(key) }) { return }
+        try checkSigner(executable)
+        if let key { verified.withLock { _ = $0.insert(key) } }
+    }
+
+    private static func checkSigner(_ executable: URL) throws {
+        let identity = """
+        anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+        and certificate leaf[subject.OU] = "Q6L2SF6YDW" and identifier "com.anthropic.claude-code"
+        """
+        var requirement: SecRequirement?
+        var code: SecStaticCode?
+        guard SecRequirementCreateWithString(identity as CFString, [], &requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCreateWithPath(executable as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess else {
+            throw HarnessFailure.claudeSignature
+        }
+    }
+}
 
 /// Only for signed, digest-checked test releases. Accept ordinary ZIP32 from ditto, zip or
 /// zipfile. Check both sets of names before invoking ditto, not just the resulting tree.

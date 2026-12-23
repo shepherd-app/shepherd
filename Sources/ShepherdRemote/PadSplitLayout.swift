@@ -89,7 +89,8 @@ public enum PadSplitLayout {
 }
 
 /// The side pane's tabs (DuoSidePaneTabs board; the Mac's `SidePaneTab`): Changes, Files,
-/// Terminal, Subagents and Browser, and Side chat while the thread has one (`/btw`).
+/// Terminal, Subagents and Browser, and Side chat while the thread has one (`/btw`). The Mac's tabs take their names and glyphs here;
+/// its terminal is a tab under the thread instead, and it adds Pull request and Design.
 public enum PadSidePaneTab: String, CaseIterable, Codable, Hashable, Sendable {
     case changes, files, terminal, subagents, browser, sideChat
 
@@ -101,6 +102,17 @@ public enum PadSidePaneTab: String, CaseIterable, Codable, Hashable, Sendable {
         case .subagents: "Subagents"
         case .browser: "Browser"
         case .sideChat: "Side chat"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .changes: "plus.forwardslash.minus"
+        case .files: "folder"
+        case .terminal: "apple.terminal"
+        case .subagents: "person.2"
+        case .browser: "globe"
+        case .sideChat: "bubble.left.and.bubble.right"
         }
     }
 }

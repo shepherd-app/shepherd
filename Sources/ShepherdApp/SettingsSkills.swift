@@ -16,12 +16,13 @@ struct SkillsSettings: View {
     var model: ClientSkills
     @State private var filter: ClientSkills.Filter = .all
     @State private var sheet: SkillsSheet?
-    @State private var toast: SHToast?
+    @Binding private var toast: SHToast?
     @Bindable private var settings = AppSettings.shared
     /// A row open when the page appears (previews draw an open row).
     private let initiallyOpen: String?
 
-    init(vm: ShepherdViewModel, model: ClientSkills, open: String? = nil) {
+    init(vm: ShepherdViewModel, model: ClientSkills, open: String? = nil, toast: Binding<SHToast?> = .constant(nil)) {
+        _toast = toast
         self.vm = vm
         self.model = model
         initiallyOpen = open
@@ -48,7 +49,6 @@ struct SkillsSettings: View {
                 AddSkillsSheet(vm: vm, model: model, initialRepo: repo) { self.sheet = nil }
             }
         }
-        .shToast(item: $toast)
         .onChange(of: model.removal) { _, removal in
             guard let removal else { return }
             vm.skillsOpenSkill = nil

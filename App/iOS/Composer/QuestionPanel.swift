@@ -275,11 +275,11 @@ struct QuestionPanel: View {
                     .buttonStyle(.plain)
                     .font(.sh(.ui))
                     .foregroundStyle(Color.sh.textSecondary)
-                    .shTouchTarget(height: SHTouchQuestionMetrics.pillHeight)
+                    .shTouchTarget(height: SHTouchControlMetrics.pillHeight)
                     .disabled(!canSkip)
                     .accessibilityHint("The agent is told you didn't answer")
             }
-            Button("Answer") { send() }.buttonStyle(.shTouchPill(.primary)).disabled(!ready)
+            Button("Answer") { send() }.buttonStyle(.shTouchPill(.primary)).disabled(!ready).frame(minHeight: SH.Height.touch)
         }
         .padding(.top, SHTouchQuestionMetrics.footerTop)
         .padding(.horizontal, SHTouchQuestionMetrics.headInset)

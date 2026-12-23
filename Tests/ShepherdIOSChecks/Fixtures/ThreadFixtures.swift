@@ -18,6 +18,8 @@ extension FixtureCatalog {
         return [
             // MobileThread, iPadThread: a finished turn, tokens in the header, the changes card.
             FixtureScreen(name: "thread", hosts: ThreadFixtures.hosts(), routes: [.thread(preview)]),
+            FixtureScreen(name: "composer-pi", hosts: ThreadFixtures.runningComposer(kestrel: false), routes: [.thread(preview)]),
+            FixtureScreen(name: "composer-kestrel", hosts: ThreadFixtures.runningComposer(kestrel: true), routes: [.thread(preview)]),
             // SuggestBPhone, SuggestBDuo, SuggestBPad: a finished turn's suggested prompt in the empty composer.
             FixtureScreen(name: "thread-suggestion", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.suggesting()), routes: [.thread(preview)]),
             // On a phone a suggestion arriving puts the composer on two rows, and going puts it back on one: the keyboard stays up.
@@ -79,7 +81,7 @@ extension FixtureCatalog {
             FixtureScreen(name: "thread-headlines-open", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.headlines()), routes: [.thread(preview)],
                           prepare: { _ in
                               SidebarAutomationsCheck.enableAccessibility()
-                              await TriggerFlowCheck.press("Rendering the iPhone Home screen", prefix: true)
+                              await TriggerFlowCheck.press("Rendered the iPhone Home screen", prefix: true)
                           }),
             // MobileApproval: a running command's live output, Stop, "Queue a follow-up…".
             FixtureScreen(name: "running", hosts: ThreadFixtures.refunds(ThreadFixtures.hosts()), routes: [.thread(running)]),
@@ -437,6 +439,14 @@ enum ThreadFixtures {
             snapshot.thinking = "high"
         }
         hosts[0].threads[FixtureData.preview] = snapshot
+        return hosts
+    }
+
+    static func runningComposer(kestrel: Bool) -> [FixtureHostData] {
+        var hosts = harnesses(kestrelThread: kestrel)
+        hosts[0].threads[FixtureData.preview]?.model = "anthropic/claude-opus-5-6"
+        hosts[0].threads[FixtureData.preview]?.thinking = "medium"
+        hosts[0].threads[FixtureData.preview]?.running = true
         return hosts
     }
 
@@ -1086,7 +1096,7 @@ enum FollowFixture {
     /// The top of the keyboard's last frame on screen, in the window's coordinates (full screen
     /// here). A turn with the keyboard up also reports it going below the screen, or with no
     /// height, as the composer mounts again (`PadShell`); those frames are passed over.
-    @MainActor private final class KeyboardFrame {
+    @MainActor final class KeyboardFrame {
         private(set) var top: CGFloat?
         private var observer: NSObjectProtocol?
 

@@ -97,13 +97,13 @@ struct ForgeReviewSheet: View {
         ForgeSheetFrame(title: "Review #\(key.ref.number)", action: "Submit review", ready: ready, problem: problem, submit: submit) {
             ForgeTextBox(text: Binding(get: { draft.text }, set: { text in edit { $0.text = text } }),
                          prompt: "Leave a comment", focused: $focused)
-            ReviewCard {
+            SHListCard {
                 ForEach(ForgeReviewVerdict.allCases, id: \.self) { option in
                     ForgeChoiceRow(title: ForgePresentation.title(option), subtitle: option == .comment ? "Feedback without a verdict" : nil,
                                    selected: verdict == option) { edit { $0.verdict = option } }
                 }
             }
-            ReviewCard {
+            SHListCard {
                 ForgeSwitchRow(title: "Also send to the agent",
                                subtitle: model.thread.map { "The thread fixes it on \($0.branch ?? model.detail.summary.headRef)" }
                                    ?? "Starts a thread on \(model.detail.summary.headRef)",
@@ -181,14 +181,14 @@ struct ForgeMergeSheet: View {
             if let blocked = model.blocked {
                 ReviewNoticeCard(title: ForgePresentation.blockedTitle.trimmingCharacters(in: CharacterSet(charactersIn: ".")), message: blocked)
             }
-            ReviewCard {
+            SHListCard {
                 ForEach(detail.mergeMethods, id: \.self) { option in
                     ForgeChoiceRow(title: ForgePresentation.title(option),
                                    subtitle: option == .squash ? "One commit on \(detail.summary.baseRef)" : nil,
                                    selected: method == option) { method = option }
                 }
             }
-            ReviewCard {
+            SHListCard {
                 ForgeSwitchRow(title: "Merge when ready", subtitle: "After review and checks pass", isOn: $whenReady)
                 if !detail.deletesBranchOnMerge {
                     ForgeSwitchRow(title: "Delete the branch", subtitle: nil, isOn: $deleteBranch)
@@ -334,7 +334,7 @@ struct ForgeSheetFrame<Content: View>: View {
         .background(Color.sh.bgWindow)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Button(action, action: submit)
-                .buttonStyle(.reviewPrimaryPill)
+                .buttonStyle(.shTouchPrimary)
                 .disabled(!ready)
                 .padding(.horizontal, MobileLayout.gutter)
                 .padding(.top, SH.Space.m)

@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -613,7 +614,8 @@ final class KestrelHooks {
         guard let event, !command.isEmpty else { answer("hook_propose needs a known event and a command.", true); return }
         guard !features.unattended else { answer("No one can approve a hook here.", true); return }
         guard HarnessSupport.runs(event, harness: features.harness) else {
-            answer("\(event.rawValue) hooks don’t run on Muse Code, so none was tested or added.", true)
+            let name = features.harness == AgentEngine.claude.rawValue ? "Claude Code" : "Muse Code"
+            answer("\(event.rawValue) hooks don’t run on \(name), so none was tested or added.", true)
             return
         }
         if let damaged = damaged() {

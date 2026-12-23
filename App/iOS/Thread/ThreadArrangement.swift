@@ -3,7 +3,9 @@ import ShepherdUI
 
 /// The thread in iPhone Duo's laptop pose (DuoLaptop, DuoLaptopOpen): an overlay `ArrangementView` with the composer primary and the
 /// transcript (or the terminal) secondary. Half open, the system puts the transcript above the fold and the composer below it; flat or
-/// closed, the composer floats over the transcript's foot as a card. The pose is Apple's to lay out: this only says which view is which.
+/// closed, the composer floats over the transcript's foot as a card. Half open with the keyboard up it floats there too: iOS gives the
+/// keyboard the whole lower half, fold included, so only the upper half is left (DuoLaptop draws a shorter keyboard, the composer
+/// between it and the fold). The pose is Apple's to lay out: this only says which view is which.
 /// It needs the iOS 27.1 SDK and system; elsewhere it is today's thread, the composer under the transcript. Never inside a split view,
 /// list or scroll view (HIG): `PadShell` gives the arranged thread the window.
 struct ThreadArrangement<Secondary: View, Composer: View>: View {
@@ -30,7 +32,7 @@ struct ThreadArrangement<Secondary: View, Composer: View>: View {
                             ArrangementFit.composer = $0
                         }
                         // At the foot of its part: floating, over the transcript's end (DuoLaptopOpen); half
-                        // open, over the keyboard below the fold. The part's own height, however tall the composer asks to be.
+                        // open, at the foot of the lower half. The part's own height, however tall the composer asks to be.
                         .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                             partHeight = $0

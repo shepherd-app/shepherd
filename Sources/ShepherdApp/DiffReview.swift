@@ -282,14 +282,6 @@ extension ChangesScope {
         case .pullRequest: .pullRequest
         }
     }
-
-    /// Whether the new side is the working tree, which Commit… and a file's Revert act on.
-    var comparesWorkingTree: Bool {
-        switch self {
-        case .uncommitted, .unstaged, .branch: true
-        case .lastTurn, .turn, .staged, .commits, .pullRequest: false
-        }
-    }
 }
 
 /// "just now", "12m ago", then the clock time: when a comment was written.

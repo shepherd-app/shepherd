@@ -9,7 +9,7 @@ enum AppLayout {
 
     // Thread, activity lines, and the composer: AppLayout+Thread.swift
 
-    // Review: diff rows are ShepherdUI SHDiff* metrics; runs fold past `reviewCollapseThreshold`.
+    // Review: diff rows are ShepherdUI SHDiff* metrics; unchanged lines fold by `ChangesRows`.
 
     // Settings and sheets: AppLayout+Settings.swift
 

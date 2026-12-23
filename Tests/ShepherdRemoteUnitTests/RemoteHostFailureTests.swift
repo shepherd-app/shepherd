@@ -51,6 +51,14 @@ struct RemoteHostFailureTests {
         #expect(!RemoteHostFailure(kind: kind, detail: "").retries)
     }
 
+    @Test func onlyAHostTriedAgainReadsAsAway() {
+        let away: [RemoteHostFailure.Kind] = [.unreachable, .lost, .other]
+        let not: [RemoteHostFailure.Kind] = [.tokenRefused, .sharedTokenRetired, .versionMismatch(hostNewer: nil), .tokenMissing, .tokenUnreadable,
+                                             .workspaceRepairRequired, .workspaceTooLarge]
+        #expect(away.allSatisfy { RemoteHostFailure(kind: $0, detail: "").readsAsAway })
+        #expect(not.allSatisfy { !RemoteHostFailure(kind: $0, detail: "").readsAsAway })
+    }
+
     /// The sentence names the host and never shows the client's technical reason.
     @Test(arguments: [RemoteHostFailure.Kind.unreachable, .lost, .tokenRefused, .versionMismatch(hostNewer: true),
                       .versionMismatch(hostNewer: false), .versionMismatch(hostNewer: nil), .workspaceTooLarge, .other])

@@ -139,6 +139,10 @@ final class MobileNavigator {
     /// The composer to focus again as it mounts: a change of shell or the laptop arrangement builds
     /// the thread's views anew, and the keyboard would go down mid-draft.
     @ObservationIgnored private(set) var refocusComposer: AgentRef?
+    /// Counts the refocuses a composer gave back (`composerLeft`): the one still on screen asks again.
+    private(set) var refocusReturns = 0
+    /// The field that took the refocus, until the refocus expires.
+    @ObservationIgnored private var refocusedField: UUID?
     @ObservationIgnored private var focusedField: UUID?
     @ObservationIgnored private var focusMark = 0
     @ObservationIgnored private var refocusExpiry: Task<Void, Never>?
@@ -153,6 +157,17 @@ final class MobileNavigator {
         focusedComposer = thread
         focusedField = field
         focusMark += 1
+    }
+
+    /// The composer left the screen. A rebuild can mount the thread twice and drop one at once: if that one had taken the
+    /// refocus, the other gets it.
+    func composerLeft(field: UUID) {
+        if refocusedField == field, let focusedComposer, focusedComposer == selectedThread {
+            refocusedField = nil
+            refocusComposer = focusedComposer
+            refocusReturns += 1
+        }
+        composerBlurred(field: field)
     }
 
     /// The field lost the keyboard or left the screen.
@@ -172,18 +187,21 @@ final class MobileNavigator {
     func keepComposerFocus() {
         guard let focusedComposer, focusedComposer == selectedThread else { return }
         refocusComposer = focusedComposer
+        refocusedField = nil
         refocusExpiry?.cancel()
         refocusExpiry = Task { [weak self] in
             try? await Task.sleep(for: Self.refocusWindow)
             guard !Task.isCancelled else { return }
             self?.refocusComposer = nil
+            self?.refocusedField = nil
         }
     }
 
-    /// Whether `thread`'s composer, mounting now, takes the keyboard again. Once.
-    func takeRefocus(_ thread: AgentRef) -> Bool {
+    /// Whether `thread`'s composer, mounting now, takes the keyboard again. Once, unless it leaves right away (`composerLeft`).
+    func takeRefocus(_ thread: AgentRef, field: UUID) -> Bool {
         guard refocusComposer == thread else { return false }
         refocusComposer = nil
+        refocusedField = field
         return true
     }
 
@@ -330,6 +348,7 @@ final class MobileNavigator {
     func open(_ route: MobileRoute) {
         if let queuedReview, route.thread != queuedReview { self.queuedReview = nil }
         MobileDiagnostics.record(.open, route: route)
+        if case .review(.diff(let ref, _)) = route { reviewPresentation.state(for: ref).step = nil }
         // The laptop pose arranges whatever thread is opened, so another thread's tool opens over its arrangement, not in a
         // pane the arrangement then hides. The thread already selected stays as it is: after Back, its pane is on screen.
         if layout == .pad, padLaptop, route.sidePaneTab != nil, let thread = route.thread, thread != padSelection {
@@ -416,6 +435,17 @@ final class MobileNavigator {
             if !padPath.isEmpty { padPath = [] }
             if padSidebarOverlays { padColumns = .detailOnly }
         }
+    }
+
+    /// Whether iPad's detail shows the overview: nothing is selected or pushed over it.
+    var showsOverview: Bool { layout == .pad && padSelection == nil && padOrchestratorHost == nil && padPath.isEmpty }
+
+    /// Shows iPad's overview in place of the selected thread, which stays mounted behind it (`PadDetailRoot`).
+    func openOverview() {
+        padSelection = nil
+        padOrchestratorHost = nil
+        if !padPath.isEmpty { padPath = [] }
+        if padSidebarOverlays { padColumns = .detailOnly }
     }
 
     /// Leaves an Orchestrator's conversation for the overview (its host stopped serving it).
@@ -555,7 +585,13 @@ final class MobileNavigator {
         if let arranged = sidePane.arranged, arranged == padSelection { return }
         guard let pane = NavigationCarry.takePaneScreens(selection: padSelection, path: padPath) else { return }
         padPath = pane.path
-        showInPane(pane.route, tab: pane.tab)
+        var route = pane.route
+        // The diff on screen can be past the file its route names, with a comment being written in it.
+        if case .review(.diff(let ref, let path)) = route, let step = reviewPresentation.state(for: ref).step, step.path == path,
+           let file = ReviewStores.shared.store(for: ref).entry(step.fileID) {
+            route = .review(.diff(ref, path: file.path))
+        }
+        showInPane(route, tab: pane.tab)
     }
 
     /// Carry the active stack across size classes, not an old selection from the other layout.

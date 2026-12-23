@@ -851,16 +851,19 @@ public struct LoopSpecForm: Equatable, Sendable {
     }
 
     /// "Suggest: claude-haiku-4-5 · low"; "Each step uses the loop's model" when none has its own.
-    public var stepModelsRow: LoopEditorRow {
+    public var stepModelsRow: LoopEditorRow { stepModelsRow(names: .none) }
+
+    /// `stepModelsRow`, each model named as its harness names it (`ModelNames`).
+    public func stepModelsRow(names: ModelNameLookup) -> LoopEditorRow {
         let own = Self.modelSteps.compactMap { step in stepModels[step].map { (step, $0) } }
         guard !own.isEmpty else { return LoopEditorRow("Step models", detail: "Each step uses the loop's model") }
-        let detail = own.map { step, model in LoopWords.title(step) + ": " + Self.modelWords(model) }.joined(separator: ", ")
+        let detail = own.map { step, model in LoopWords.title(step) + ": " + Self.modelWords(model, names: names) }.joined(separator: ", ")
         return LoopEditorRow("Step models", detail: detail, value: "\(own.count)")
     }
 
     /// "claude-haiku-4-5 · low", "The loop's model · high".
-    public static func modelWords(_ model: LoopStepModel) -> String {
-        let name = model.model.map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? "The loop's model"
+    public static func modelWords(_ model: LoopStepModel, names: ModelNameLookup = .none) -> String {
+        let name = model.model.map { names.name(of: $0) ?? $0.split(separator: "/").last.map(String.init) ?? $0 } ?? "The loop's model"
         return name + (model.thinking.map { " · " + $0.title.lowercased() } ?? "")
     }
 

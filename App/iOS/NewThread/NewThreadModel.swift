@@ -360,10 +360,8 @@ final class NewThreadModel {
         defaults.edit(serviceTier: tier)
     }
 
-    /// The harness the chip names before the model ("Kestrel gpt-6"), where the host offers more than one; nil where pi is all.
-    var harnessName: String? {
-        guard let harnessPicker, harnessPicker.harnesses.count > 1 else { return nil }
-        return harnessPicker.name(of: AgentEngine.parse(defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model).engine)
+    var selectedHarness: AgentEngine? {
+        NativeModelChoices.selectedHarness(pickerCurrent)
     }
 
     /// The picker's "Sign in to another provider…" or an empty harness's Open Settings: the form goes (it comes back on the next

@@ -131,6 +131,31 @@ enum HarnessHistory {
         return try? JSONSerialization.data(withJSONObject: ["version": 1, "messages": messages])
     }
 
+    /// What a harness that takes history only as text is given of a seed's new messages: the seed's own context the first
+    /// time, else the messages from their newest compaction on. Never a picture's data.
+    static func promptContext(_ messages: [[String: Any]], seeded: [[String: Any]]?, first: Bool) -> [[String: Any]] {
+        let context = seeded.map { first ? $0 : messages } ?? sinceCompaction(messages)
+        return context.map(withoutImages)
+    }
+
+    /// A transcript seed names no context: its newest compaction summary, the messages that kept, and what followed.
+    /// All of it when the summary does not say how many it kept (one carried from pi's session does not).
+    private static func sinceCompaction(_ messages: [[String: Any]]) -> [[String: Any]] {
+        guard let at = messages.lastIndex(where: { $0["role"] as? String == "compactionSummary" }),
+              let count = messages[at]["keptMessages"] as? Int else { return messages }
+        let kept = messages[..<at].filter { !["compactionSummary", "branchSummary"].contains($0["role"] as? String ?? "") }
+            .suffix(max(0, count))
+        return [messages[at]] + kept + messages[(at + 1)...]
+    }
+
+    /// The history goes to the model as text, where a picture's base64 is only characters.
+    private static func withoutImages(_ message: [String: Any]) -> [String: Any] {
+        guard let content = message["content"] as? [[String: Any]] else { return message }
+        var message = message
+        message["content"] = content.map { $0["type"] as? String == "image" ? ["type": "text", "text": "[image]"] : $0 }
+        return message
+    }
+
     /// Whether pi's model is given a message of its context: the hooks' rows only when they carry what the agent should
     /// read, as their extension filters them (`shepherd-hooks.ts`).
     static func reachesModel(_ message: RPCMessage) -> Bool {
@@ -244,7 +269,7 @@ enum HarnessHistory {
                 if message["role"] as? String == "assistant" {
                     // Another harness's reply: pi gives its next model the words and calls, never its reasoning.
                     let api = message["api"] as? String ?? "unknown"
-                    if !api.hasPrefix("kestrel:"), !api.hasPrefix("muse:") { message["api"] = "kestrel:" + api }
+                    if !api.hasPrefix("kestrel:"), !api.hasPrefix("claude:"), !api.hasPrefix("muse:") { message["api"] = "kestrel:" + api }
                 }
                 kept.append(add("message", at: time, ["message": message]))
             case "custom":

@@ -127,6 +127,7 @@ struct TurnErrorTests {
         let error = NativeTurnError(text: text, provider: "anthropic", timeZone: Self.utc)
         #expect(!error.messageText.contains("expired or was revoked"))
         #expect(NativeTurnError.refreshLapse(in: error.copyText) != true, "the card's Sign in again reads Copy's text")
+        #expect(!error.offersSignIn)
     }
 
     @Test(arguments: [

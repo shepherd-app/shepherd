@@ -12,8 +12,7 @@ struct DiffScreen: View {
     let ref: AgentRef
     let path: String
     @Environment(MobileHosts.self) private var hosts
-    /// The file on screen: Next file moves through the review without stacking screens.
-    @State private var shown: String?
+    @Environment(MobileNavigator.self) private var navigator
     @FocusState private var commentFocused: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
 
@@ -23,13 +22,19 @@ struct DiffScreen: View {
 
     @ViewBuilder private func content(verticalBars: Bool) -> some View {
         let store = ReviewStores.shared.store(for: ref)
-        let entry = store.entry(shown) ?? store.entry(matching: path)
+        // Not from the scope being left behind, which can hold a file whose path only ends the same.
+        let waits = store.awaitsScope && store.loaded
+        // Next file moves through the review without stacking screens.
+        let presentation = navigator.reviewPresentation.state(for: ref)
+        let stepped = presentation.step.flatMap { $0.path == path ? $0.fileID : nil }
+        let entry = waits ? nil : store.entry(stepped) ?? store.entry(matching: path)
         let summary = store.summaries.first { $0.id == entry?.id }
         let position = entry.flatMap { store.index(of: $0.id) }
         // Where the bars run down the side (iPhone Duo) the file's name heads the diff's own column.
         let leading = verticalBars && sizeClass == .regular
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                ReviewRefreshError(store: store).padding(store.loadError == nil ? 0 : SH.Space.l)
                 if let entry {
                     let state = store.state(of: entry.id)
                     if state == .lines {
@@ -39,6 +44,8 @@ struct DiffScreen: View {
                     } else {
                         ReviewFileNotice(state: state) { store.ensure(entry.id) }
                     }
+                } else if waits {
+                    ReviewFileNotice(state: store.scopeIdle ? .idle : .loading) { store.refresh() }
                 } else {
                     ReviewLoadState(store: store) { store.refresh() }
                     if store.loaded, !store.entries.isEmpty {
@@ -84,8 +91,8 @@ struct DiffScreen: View {
                     .tint(viewed ? Color.sh.done : Color.sh.textPrimary)
                     if let next = store.entry(after: entry.id) {
                         Button("Next file", systemImage: "chevron.down") {
-                            store.clearSelection()
-                            shown = next.id
+                            store.leaveFile()
+                            presentation.step = .init(path: path, fileID: next.id)
                         }
                         .tint(Color.sh.textPrimary)
                         .accessibilityHint("Shows \(reviewPathParts(next.path).name)")
@@ -107,7 +114,7 @@ struct DiffScreen: View {
         .onChange(of: store.entries.count) { _, _ in
             if let entry { store.ensure(entry.id) }
         }
-        .onDisappear { if store.draft.isEmpty { store.clearSelection() } }
+        .onDisappear { store.leaveFile() }
     }
 }
 

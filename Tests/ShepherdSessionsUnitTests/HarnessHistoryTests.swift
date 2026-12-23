@@ -167,6 +167,10 @@ struct HarnessHistoryTests {
         #expect(SessionServer.handOffLevel(.medium, model: "acme/large", listing: listing) == .high)
         #expect(SessionServer.handOffLevel(.max, model: "acme/large", listing: listing) == .high)
         #expect(SessionServer.handOffLevel(.medium, model: "acme/small", listing: listing) == .medium)
+        // Claude Code takes Off on every model with effort levels.
+        let claude = ClaudeHarness.listing([.init(id: "opus", effortLevels: ["low", "high"])])
+        #expect(SessionServer.handOffLevel(.off, model: "anthropic/opus", listing: claude) == .off)
+        #expect(SessionServer.handOffLevel(.medium, model: "anthropic/opus", listing: claude) == .high)
     }
 
     @Test func aSwitchIsAQuietLineWhereItHappenedThatOutlivesTheThread() throws {
@@ -185,5 +189,13 @@ struct HarnessHistoryTests {
         let row = RPCThreadState.message(mark)
         #expect(row.role == "custom" && row.blocks.first?.text == "Switched to Kestrel · anthropic/claude")
         #expect(RPCThreadState.isRecordRow(row))
+    }
+
+    @Test func aSwitchNoteNamesTheModelAsItsHarnessDidAndAnOlderNoteKeepsTheID() throws {
+        let named = ThreadOriginStore.HarnessSwitch(at: 1, harness: "Kestrel", model: "anthropic/claude-opus-4-6", modelName: "Claude Opus 4.6")
+        #expect(named.text == "Switched to Kestrel · Claude Opus 4.6")
+        let older = try JSONDecoder().decode(ThreadOriginStore.HarnessSwitch.self, from: Data(
+            #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","at":1,"harness":"Kestrel","model":"anthropic/claude"}"#.utf8))
+        #expect(older.modelName == nil && older.text == "Switched to Kestrel · anthropic/claude")
     }
 }

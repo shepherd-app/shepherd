@@ -10,7 +10,31 @@ import UIKit
 extension FixtureCatalog {
     static var home: [FixtureScreen] {
         let settle: @MainActor (MobileApp) async -> Void = { app in await HomeFeed.of(app.hosts).refresh() }
+        let answers: @MainActor (MobileApp) async -> Void = { app in
+            await settle(app)
+            guard app.navigator.layout != .pad else { return }
+            SidebarAutomationsCheck.enableAccessibility()
+            await FixtureCheck.wait("the question", seconds: 10) { SidebarAutomationsCheck.labels().contains("Is this a regression from #231?") }
+            let labels = SidebarAutomationsCheck.labels()
+            FixtureCheck.report("FIXTURE CHECK \(labels.contains(HomeFixtureData.triageMessage) ? "ok" : "FAILED"): a confirm shows what it approves")
+            let asked = labels.count { $0 == "Is this a regression from #231?" }
+            FixtureCheck.report("FIXTURE CHECK \(asked == 1 ? "ok" : "FAILED"): the question is asked once (\(asked))")
+        }
         let fleet = HomeFixtureData.fleet()
+        var icons = FixtureData.hosts()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let logo = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48), format: format).pngData { _ in
+            UIColor.systemTeal.setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 48, height: 48), cornerRadius: 12).fill()
+            UIColor.white.setFill()
+            let mountain = UIBezierPath()
+            mountain.move(to: CGPoint(x: 6, y: 36))
+            mountain.addLine(to: CGPoint(x: 24, y: 9))
+            mountain.addLine(to: CGPoint(x: 42, y: 36))
+            mountain.fill()
+        }
+        icons[0].state.sidebarIcons = [FixtureData.shepherdSpace.id.rawValue: logo]
         var family = ThreadFixtures.hosts()[0]
         family.state.automations = []
         family.state.agents.removeAll { $0.id == FixtureData.dock }
@@ -19,8 +43,18 @@ extension FixtureCatalog {
                                                             at: FixtureData.start + Double(index), depth: 1)
             if family.state.agents[index].id == FixtureData.deletion { family.state.agents[index].engine = .kestrel }
         }
+        // A flattened chain: only the middle thread crosses from acme-web to acme-api.
+        var chain = family
+        if let index = chain.state.agents.firstIndex(where: { $0.id == FixtureData.preview }) {
+            chain.state.agents[index].spaceID = FixtureData.orbitSpace.id
+            chain.state.agents[index].startedBy = StartedBy(agentID: FixtureData.deletion, agentTitle: "Fix remote subagent deletion",
+                                                            at: FixtureData.start + 10, depth: 2)
+        }
         return [
             FixtureScreen(name: "home", prepare: settle),
+            FixtureScreen(name: "sidebar-icons", hosts: icons, prepare: settle),
+            FixtureScreen(name: "sidebar-chain", hosts: [chain], prepare: settle),
+            FixtureScreen(name: "sidebar-chain-selected", hosts: [chain], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             FixtureScreen(name: "sidebar-family", hosts: [family], prepare: settle),
             FixtureScreen(name: "sidebar-family-selected", hosts: [family], routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             // Thread groups (GroupsB): Checkout launch gathers threads of Studio and build-01, its question in Needs you too; New Group's sheet.
@@ -29,6 +63,10 @@ extension FixtureCatalog {
                           prepare: settle),
             FixtureScreen(name: "thread-groups-new", hosts: HomeFixtureData.grouped(),
                           presented: .search(.nameGroup(threads: [FixtureData.ref(FixtureData.extensions)], group: nil)), prepare: settle),
+            // The phone's Home answers in place: a confirm says what it approves, once, though its thread is in a group too.
+            FixtureScreen(name: "home-answers", hosts: HomeFixtureData.groupedAsking(), prepare: answers),
+            // The same when another thread started the one that asks, so it is listed under its starter too.
+            FixtureScreen(name: "home-answers-started", hosts: HomeFixtureData.startedAsking(), prepare: answers),
             FixtureScreen(name: "home-fleet", hosts: fleet, prepare: { app in
                 await settle(app)
                 await HostNoticeCheck.run(app, label: "Retry MacBook Air") { app in app.hosts.host(FixtureData.laptop)?.phase == .connecting }
@@ -421,7 +459,7 @@ enum HomeFixtureData {
                         FixtureData.assistant("t2", "NilPointer in PlaceOrder started 40 minutes after #231 merged.",
                                               at: started - FixtureData.start - 3_600_000),
                     ], running: true, dialogs: [NativeThreadDialog(id: "d-triage", kind: .confirm, title: "Is this a regression from #231?",
-                                                                   message: "NilPointer in PlaceOrder started 40 minutes after #231 merged.")]),
+                                                                   message: triageMessage)]),
                     migrations: finished(at: started - 43_200_000),
                 ]),
             FixtureHostData(id: FixtureData.laptop, name: "MacBook Air", state: ShepherdState(), online: false),
@@ -440,6 +478,24 @@ enum HomeFixtureData {
         if longName {
             hosts[0].state.agents[4].name = "Merge the release pull request after every required check on every platform has finished"
         }
+        return hosts
+    }
+
+    static let triageMessage = "NilPointer in PlaceOrder started 40 minutes after #231 merged."
+
+    /// `grouped()` with the thread that asks for a yes or no in a group too.
+    static func groupedAsking() -> [FixtureHostData] {
+        var hosts = grouped()
+        hosts[1].state.agents[2].group = hosts[1].state.agents[0].group
+        return hosts
+    }
+
+    /// The fleet with build-01's asking thread started by another of its threads.
+    static func startedAsking() -> [FixtureHostData] {
+        var hosts = fleet()
+        let starter = hosts[1].state.agents[0]
+        hosts[1].state.automations.removeAll { $0.agentID == triage }
+        hosts[1].state.agents[2].startedBy = StartedBy(agentID: starter.id, agentTitle: starter.name, at: FixtureData.start, depth: 1)
         return hosts
     }
 

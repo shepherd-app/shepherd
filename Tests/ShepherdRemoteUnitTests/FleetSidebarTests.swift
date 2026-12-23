@@ -94,6 +94,14 @@ struct FleetSidebarTests {
 
     // MARK: Groups
 
+    @Test func theBadgeCountsAPinnedThreadThatAsks() {
+        let agents = [Self.agent("ask", .blocked), Self.agent("pinned", .blocked), Self.agent("calm", .idle)]
+        let state = Self.observed(agents, pins: [F.ref("pinned"), F.ref("calm")])
+        let groups = Self.groups(state, Self.hosts(agents))
+        #expect(groups.needsYou.map(\.ref) == [F.ref("ask")], "pinning wins: its row stays in Pinned")
+        #expect(groups.waitingCount == 2)
+    }
+
     @Test func everyThreadIsInExactlyOneGroup() {
         let agents = [Self.agent("ask", .blocked), Self.agent("run", .working), Self.agent("fin", .done, active: 5),
                       Self.agent("calm", .idle), Self.agent("pinned", .working)]

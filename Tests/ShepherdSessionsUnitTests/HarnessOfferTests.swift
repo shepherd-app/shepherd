@@ -11,11 +11,15 @@ struct HarnessOfferTests {
         let name = "Kestrel"
         let note = "Experimental"
         var listed: ModelListing?
+        var fallback: ModelListing?
         var asks = 0
 
         func models() throws -> ModelListing {
             asks += 1
-            guard let listed else { throw CocoaError(.fileReadUnknown) }
+            guard let listed else {
+                if let fallback { throw HarnessModelsUnlisted(reason: CocoaError(.fileReadUnknown), offering: fallback) }
+                throw CocoaError(.fileReadUnknown)
+            }
             return listed
         }
 
@@ -47,5 +51,22 @@ struct HarnessOfferTests {
         harness.listed = ModelListing(models: ["acme/large"], defaultModel: "acme/large")
         now += 11
         #expect(ids() == ["acme/large"], "an empty failure is not kept for the minute")
+    }
+
+    @Test func aFailureOffersItsStandInsOnlyWithoutAnEarlierList() {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/harness-offer")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let harness = Flaky()
+        var now = Date(timeIntervalSince1970: 0)
+        func ids() -> [String] { offer.models(of: harness, clock: { now }).models }
+
+        harness.fallback = ModelListing(models: ["acme/default"], defaultModel: "acme/default")
+        #expect(ids() == ["acme/default"])
+        harness.listed = ModelListing(models: ["acme/large"], defaultModel: "acme/large")
+        now += 11
+        #expect(ids() == ["acme/large"], "stand-ins are asked about again soon")
+        harness.listed = nil
+        now += 61
+        #expect(ids() == ["acme/large"], "a good list is not replaced by stand-ins")
     }
 }

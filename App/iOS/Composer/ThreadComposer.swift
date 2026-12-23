@@ -219,7 +219,7 @@ struct ThreadComposer: View {
         .onDisappear {
             state.saveDraft(store)
             MobileDictation.shared.leave(dictationKey)
-            navigator.composerBlurred(field: fieldID)
+            navigator.composerLeft(field: fieldID)
         }
         // iPad keeps a thread mounted behind the one shown: one no longer shown, or under the side pane, gives up the
         // keyboard, or what is typed for what is on screen would go to this one, and stops listening (its words stay).
@@ -243,8 +243,8 @@ struct ThreadComposer: View {
         .modifier(FindReturnsFocus(find: presentation.threadFind, focused: $focused))
         .modifier(CoveredDropsFocus(focused: $focused))
         .task { if project == nil { GoalNotifications.shared.watch(store, hosts: hosts, ref: ref) } }
-        .task {
-            if navigator.takeRefocus(ref) { focused = true }
+        .task(id: navigator.refocusReturns) {
+            if navigator.takeRefocus(ref, field: fieldID) { focused = true }
         }
         // Only once the thread says what is waiting: a store still loading has no session.
         .onChange(of: waitingQuestionKeys(store), initial: true) { _, keys in
@@ -370,7 +370,9 @@ struct ThreadComposer: View {
             if offersModel(store) {
                 // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign), and on the
                 // stacked card's row of buttons (DuoComposerA).
-                ModelChip(model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model,
+                let engine = project?.engine ?? hosts.agent(ref).map { $0.engine ?? .pi }
+                ModelChip(harness: conversation?.model?.shownHarness(store, engine: engine ?? .pi) ?? engine,
+                          model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model,
                           thinking: (wide && !compact) || stacked ? (conversation?.model?.shownThinking(store) ?? store.thinking).map(NativeThinkingLevel.title) : nil,
                           canChange: live && (conversation != nil || store.supportedActions.contains("setModel"))) {
                     presentation.choosingModel = true

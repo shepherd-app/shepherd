@@ -640,14 +640,15 @@ struct FleetMoveTests {
         #expect(Self.copy(of: agent.id, on: a)?.movedTo == nil && Self.moves(a).isEmpty)
     }
 
-    /// A Muse Code thread's conversation never leaves its Mac, and the move says so before it stops anything.
-    @Test func aMuseCodeThreadIsRefusedBeforeItIsStopped() throws {
+    /// A Muse Code or Claude Code thread's conversation never leaves its Mac, and the move says so before it stops anything.
+    @Test(arguments: [(AgentEngine.muse, "Muse Code"), (.claude, "Claude Code")])
+    func aThreadBoundToItsMacIsRefusedBeforeItIsStopped(engine: AgentEngine, name: String) throws {
         let spaceID = SpaceID()
         let pane = LeafPane(cwd: "/tmp/acme-web")
-        var agent = Agent(id: AgentID(), name: "Muse thread", spaceID: spaceID, tabID: TabID(), paneID: pane.id, status: .working)
-        agent.engine = .muse
+        var agent = Agent(id: AgentID(), name: "Bound thread", spaceID: spaceID, tabID: TabID(), paneID: pane.id, status: .working)
+        agent.engine = engine
         #expect(FleetDispatch.moveProblem(for: agent, in: ShepherdState(), unattended: [])
-                == "Switch this Muse Code thread to Pi before moving it to another Mac.")
+                == "Switch this \(name) thread to Pi before moving it to another Mac.")
     }
 
     @Test func aMoveIdIsOneMoveWhicheverWayItIsRepeated() async throws {

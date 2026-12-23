@@ -208,6 +208,17 @@ final class KestrelFeatures {
                 deferred[tool.name] = family
                 deferredDefinitions[tool.name] = tool
                 tool.codemode = true
+                // Only audited snapshots and lookups. No inference from user-supplied schemas,
+                // browser/desktop tools, or names like "read" that might consume pending input.
+                if !computer {
+                    switch tool.name {
+                    case "app_list", "agent_list", "automation_list", "loop_list", "loop_read",
+                         "project_list_files", "project_read_file", "project_list_spaces", "project_list_prs", "project_pr_status",
+                         "design_list", "design_read", "board_search", "comment_list", "system_read":
+                        tool.parallelRead = true
+                    default: break
+                    }
+                }
             }
             out.append(tool)
         }
@@ -276,7 +287,9 @@ final class KestrelFeatures {
         if !onMuse {
             send("set_settle_gate", ["enabled": .bool(true)])
             send("set_input_gate", ["enabled": .bool(true)])
-            if hooks != nil { send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true)]) }
+            if hooks != nil {
+                send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true), "scriptShell": .bool(true)])
+            }
         }
         goal?.restore()
         hooks?.sessionStart()
@@ -388,7 +401,9 @@ final class KestrelFeatures {
             let carryOn: ([KestrelRow]) -> Void = { [weak self] rows in
                 guard let self else { return }
                 self.goal?.userMessage(text, streaming: streaming)
-                self.namer?.opening(text)
+                // A follow-up ("continue") that carries a goal on after a relaunch is no objective: the goal is.
+                if let objective = self.goal?.workingObjective { self.namer?.opening(objective, isGoal: true) }
+                else { self.namer?.opening(text) }
                 // If the queued prompt really runs, include held results with it instead of waking again later.
                 let batch = streaming ? [] : self.children?.continuationNotices(forNewInput: true) ?? []
                 let input = self.withNotices(batch, before: rows)

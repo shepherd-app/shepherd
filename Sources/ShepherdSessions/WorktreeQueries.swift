@@ -348,7 +348,8 @@ extension SessionServer {
                 let matches = await PaletteContentSearch.search(query: text, agents: [(agentID, agent.effectivePiSessionID, cwd)],
                                                                 sessionsRoot: pi.sessionsRoot,
                                                                 kestrel: kestrelEngine.map { ($0.home, agent.engine == .kestrel ? [agentID] : []) },
-                                                                muse: (harnesses[.muse] as? MuseHarness).map { ($0.home, agent.engine == .muse ? [agentID] : []) })
+                                                                muse: (harnesses[.muse] as? MuseHarness).map { ($0.home, agent.engine == .muse ? [agentID] : []) },
+                                                                claude: (harnesses[.claude] as? ClaudeHarness).map { ($0, agent.engine == .claude ? [agentID] : []) })
                 return .search(snippet: matches.first?.snippet)
             }
             let pullRequest = if case .review(pullRequest: true) = query { true } else { false }

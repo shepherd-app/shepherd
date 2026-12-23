@@ -23,7 +23,7 @@ struct HarnessModelField: View {
     private var label: String {
         guard !selection.isEmpty else { return resetTitle }
         let (engine, model) = AgentEngine.parse(selection)
-        return HarnessModelPicker.name(of: engine) + " · " + model
+        return HarnessModelPicker.name(of: engine) + " · " + (listing.name(of: selection) ?? ModelNames.shared.name(of: selection) ?? model)
     }
 
     static func choices(_ listing: ModelListing, imagesOnly: Bool) -> HarnessModelPicker {
@@ -77,7 +77,6 @@ extension MobileLayout {
     /// The compact model sheet uses 15pt mono names and 52pt rows.
     static let modelSheetNameSize: CGFloat = 15
     static let modelSheetRowHeight: CGFloat = 52
-    static let modelSheetSegmentHeight: CGFloat = 36
     static let modelSheetBoltSize: CGFloat = 11
 }
 
@@ -158,7 +157,7 @@ final class MobileHarnessPicker {
         sections = picker.sections(tab: tab, query: query, recent: recent, current: current).map { section in
             SHHarnessModelSection(id: section.id, title: section.title, rows: section.rows.map {
                 SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
-                                  name: AgentEngine.parse($0.id).model)
+                                  name: AgentEngine.parse($0.id).model, spoken: $0.name)
             })
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {
@@ -421,7 +420,7 @@ struct HarnessModelSheet: View {
         }
         .buttonStyle(.shRow(selected: false, radius: 0))
         .disabled(!modelEnabled)
-        .accessibilityLabel(row.name + (source.map { ", \($0)" } ?? "") + (row.fast ? ", offers Fast" : "") + (row.note.map { ", \($0)" } ?? ""))
+        .accessibilityLabel(row.spoken + (source.map { ", \($0)" } ?? "") + (row.fast ? ", offers Fast" : "") + (row.note.map { ", \($0)" } ?? ""))
         .accessibilityAddTraits(row.isCurrent ? .isSelected : [])
     }
 
@@ -444,54 +443,5 @@ struct HarnessModelSheet: View {
             .padding(.vertical, SH.Space.l)
             .padding(.horizontal, MobileLayout.gutter)
             .background(Color.sh.bgWindow)
-    }
-}
-
-/// A row of choices as a pill (the boards' `gt-seg`): 36pt on `bgSelected`, the chosen one a lifted card. A segment may wear
-/// the Fast bolt.
-struct NewThreadSegments: View {
-    let label: String
-    let selected: String?
-    let options: [(id: String, title: String, bolt: Bool)]
-    let choose: (String) -> Void
-
-    init(_ label: String, selected: String?, options: [(String, String, Bool)], choose: @escaping (String) -> Void) {
-        self.label = label
-        self.selected = selected
-        self.options = options.map { (id: $0.0, title: $0.1, bolt: $0.2) }
-        self.choose = choose
-    }
-
-    var body: some View {
-        let sh = Color.sh
-        HStack(spacing: 0) {
-            ForEach(options, id: \.id) { option in
-                let on = option.id == selected
-                Button { choose(option.id) } label: {
-                    HStack(spacing: SH.Space.xs) {
-                        if option.id.hasPrefix("harness:") {
-                            SHHarnessLogo(id: String(option.id.dropFirst("harness:".count)))
-                                .frame(width: MobileLayout.modelSheetNameSize, height: MobileLayout.modelSheetNameSize)
-                                .accessibilityHidden(true)
-                        }
-                        if option.bolt {
-                            SHGlyph.fastBolt.image.font(.system(size: MobileLayout.modelSheetBoltSize, weight: .medium))
-                        }
-                        Text(option.title).lineLimit(1)
-                    }
-                    .font(.sh(.ui, weight: on ? .medium : .regular))
-                    .foregroundStyle(on ? sh.textPrimary : sh.textSecondary)
-                    .frame(maxWidth: .infinity, minHeight: MobileLayout.modelSheetSegmentHeight - 2 * SH.Space.xxs)
-                    .background { Color.clear.shLift(Capsule(), fill: sh.bgRaised).opacity(on ? 1 : 0) }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
-        .padding(SH.Space.xxs)
-        .background(sh.bgSelected, in: Capsule())
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(label)
     }
 }

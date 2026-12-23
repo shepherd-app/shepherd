@@ -23,7 +23,6 @@ struct DesignsScreen: View {
                     .foregroundStyle(Color.sh.textPrimary)
                     .padding(.horizontal, SH.Space.xs)
                     .accessibilityAddTraits(.isHeader)
-                DesignActionBanners()
                 if !model.available {
                     // While a host is still connecting the screen has nothing to say yet: its refusal would flash by.
                     if !hosts.hosts.contains(where: { $0.phase == .connecting }) {
@@ -65,7 +64,7 @@ struct DesignsScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color.sh.bgWindow)
-        .modifier(DesignActionPrompts(prompt: $prompt))
+        .modifier(DesignActionPrompts(prompt: $prompt, headerHeight: MobileDesignLayout.titleSize + SH.Space.m))
         .refreshable { await designs.refresh() }
         .task { await designs.refresh() }
         .navigationTitle("Designs")

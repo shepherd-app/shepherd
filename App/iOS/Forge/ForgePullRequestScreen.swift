@@ -62,7 +62,7 @@ struct ForgePullRequestContent: View {
                 LazyVStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
                     if let model {
                         head(model)
-                        ReviewSegmented(selection: tab, options: [
+                        SHTouchSegments("Pull request", selection: tab, options: [
                             .init(value: .summary, title: "Summary"),
                             .init(value: .changes, title: "Changes", note: "\(model.detail.changedFiles)"),
                             .init(value: .checks, title: "Checks", note: Self.checksNote(model), failed: !model.failing.isEmpty),
@@ -200,7 +200,7 @@ struct ForgePullRequestContent: View {
                 .padding(.horizontal, layout.isPad ? 0 : SH.Space.xs)
         }
         if model.detail.state != .closed, !model.status.isEmpty {
-            ReviewCard {
+            SHListCard {
                 ForEach(model.status) { line in
                     let failing = line.id == "checks" ? model.failing.first : nil
                     let row = HStack(spacing: SH.Space.l) {
@@ -355,7 +355,7 @@ struct ForgeNoteCard: View {
 
     var body: some View {
         let sh = Color.sh
-        ReviewCard {
+        SHListCard {
             HStack(spacing: SH.Space.l) {
                 Image(systemName: SHGlyph.failedStep.symbolName)
                     .font(.shSans(MobileLayout.touchBodyFont + 3))
@@ -414,7 +414,7 @@ private struct ForgeChangesTab: View {
                 }
                 .padding(.horizontal, SH.Space.xs)
                 .accessibilityElement(children: .combine)
-                ReviewLazyCard(model.summaries) { summary in
+                SHLazyListCard(model.summaries) { summary in
                     Button { openFile(summary.path) } label: {
                         SHReviewFileRow(SHReviewFileRow.Item(summary)).equatable()
                     }
@@ -458,7 +458,7 @@ private struct ForgeChecksTab: View {
     @ViewBuilder private func group(_ title: String, _ rows: [ForgeCheckRow]) -> some View {
         if !rows.isEmpty {
             ReviewSectionHead(title: title, count: "\(rows.count)")
-            ReviewCard {
+            SHListCard {
                 ForEach(rows) { row in
                     HStack(spacing: SH.Space.l) {
                         Text(row.name).font(.shSans(MobileLayout.touchBodyFont, .medium)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)

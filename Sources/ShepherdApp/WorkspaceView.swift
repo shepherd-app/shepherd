@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdViews
 import AppKit
 import ShepherdCore
 import ShepherdProtocol
@@ -211,7 +212,7 @@ struct AgentLayoutModel: Equatable {
         /// The line or card at the end of an agent's thread.
         private func notice(_ agent: Agent) -> ThreadAuthNotice? {
             if let stopped = notSignedIn[agent.id] {
-                return .notSignedIn(provider: stopped.provider, model: (agent.model ?? defaultModel).map(NativeModelChoices.shortName),
+                return .notSignedIn(provider: stopped.provider, model: (agent.model ?? defaultModel).map { ModelNames.shared.title($0) },
                                     at: stopped.at)
             }
             return nil
@@ -1014,7 +1015,7 @@ private struct RemoteAgentLayoutView: View, Equatable {
                        publishesReserve: model.isVisible) {
                 VStack(spacing: 0) {
                     if let offline = model.offline {
-                        FleetOfflineBannerView(banner: offline) { [vm, ref] in vm.remoteHosts.reconnect(id: ref.hostID) }
+                        HostAwayBar(banner: offline) { [vm, ref] in vm.remoteHosts.reconnect(id: ref.hostID) }
                     }
                     RemotePaneTreeView(vm: vm, model: model)
                 }
@@ -1383,7 +1384,7 @@ enum HostAway {
         guard let lastSeen, !thisMac || now.timeIntervalSince(lastSeen) >= thisMacGrace else { return false }
         switch phase {
         case .connecting: return true
-        case .failed(let failure): return failure.retries && failure.kind != .workspaceTooLarge
+        case .failed(let failure): return failure.readsAsAway
         case .connected, .disconnected: return false
         }
     }

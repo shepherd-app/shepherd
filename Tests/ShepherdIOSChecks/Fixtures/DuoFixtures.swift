@@ -47,7 +47,8 @@ extension FixtureCatalog {
             FixtureScreen(name: "duo-laptop-book", hosts: ReviewFixture.hosts(), routes: [.thread(review)],
                           prepare: { app in await DuoFixtures.laptopToBook(app, thread: review) }),
             // Laptop pose (`-f book -r landscape`) with a long question, then its field focused: the card scrolls inside the
-            // lower half and Answer stays under it. Needs the simulator's software keyboard.
+            // lower half and Answer stays under it. The keyboard then takes that half, and the whole card, its field and Answer are
+            // above it. Needs the simulator's software keyboard.
             FixtureScreen(name: "duo-laptop-question", hosts: ThreadFixtures.hosts(dock: ThreadFixtures.longChoice()),
                           routes: [.thread(FixtureData.ref(FixtureData.dock))],
                           prepare: { app in await DuoFixtures.laptopQuestion(app, thread: FixtureData.ref(FixtureData.dock)) }),
@@ -224,13 +225,58 @@ enum DuoFixtures {
         guard let field = FollowFixture.composerField() else {
             return FixtureCheck.report("FIXTURE CHECK FAILED: the question has no answer field")
         }
-        let before = ArrangementFit.room ?? 0
+        SidebarAutomationsCheck.enableAccessibility()
+        let keyboard = FollowFixture.KeyboardFrame()
         field.becomeFirstResponder()
-        try? await Task.sleep(for: .seconds(2))
-        let room = ArrangementFit.room ?? 0
-        let raised = field.isFirstResponder && room > 0 && room < before
-        FixtureCheck.report("FIXTURE CHECK \(raised ? "ok" : "FAILED"): the keyboard takes room under the fold (\(Int(before))pt to \(Int(room))pt)")
-        fits("its field focused")
+        // iOS raises the keyboard at its usual height, then to the fold: what counts is where everything rests, unmoved for a second.
+        var typing = LaptopTyping(field: field, keyboard: keyboard.top)
+        var rests = 0
+        let deadline = Date().addingTimeInterval(20)
+        while rests < 10, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(100))
+            let now = LaptopTyping(field: field, keyboard: keyboard.top)
+            rests = now.usable && now == typing ? rests + 1 : 0
+            typing = now
+        }
+        FixtureCheck.report("FIXTURE CHECK \(rests >= 10 ? "ok" : "FAILED"): its field focused, the whole question is above the keyboard (\(typing))")
+    }
+
+    /// Where the question is while its own-answer field has the keyboard, in the window (full screen here).
+    private struct LaptopTyping: Equatable, CustomStringConvertible {
+        let focused: Bool
+        /// The foot of the bars over the thread, and the keyboard's top edge.
+        let top: CGFloat, keyboard: CGFloat?
+        /// The card, its Answer button, the focused field and the scrolling part that shows it.
+        let card: CGRect?, answer: CGRect?, field: CGRect, viewport: CGRect?
+
+        @MainActor init(field: UITextView, keyboard: CGFloat?) {
+            func frame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: nil) }
+            let owner = sequence(first: field as UIResponder, next: \.next).lazy.compactMap { $0 as? UIViewController }.first?.view
+            let elements = SidebarAutomationsCheck.all
+            focused = field.isFirstResponder
+            top = owner.map { frame($0).minY + $0.safeAreaInsets.top } ?? 0
+            self.keyboard = keyboard
+            card = elements.first { $0.accessibilityLabel?.hasPrefix("Question: ") == true }?.accessibilityFrame
+            answer = elements.first { $0.accessibilityLabel == "Answer" && $0.accessibilityTraits.contains(.button) }?.accessibilityFrame
+            self.field = frame(field)
+            viewport = sequence(first: field.superview, next: { $0?.superview }).lazy.compactMap { $0 as? UIScrollView }.first.map(frame)
+        }
+
+        /// Everything the person needs is between the bars and the keyboard: the card, in it the field, scrolled into view, over Answer.
+        var usable: Bool {
+            guard focused, let keyboard, let card, let answer, let viewport else { return false }
+            func holds(_ outer: CGRect, _ inner: CGRect) -> Bool {
+                inner.height > 0 && inner.minY >= outer.minY - 1 && inner.maxY <= outer.maxY + 1
+            }
+            return card.minY >= top - 1 && card.maxY <= keyboard + 1 && holds(card, viewport) && holds(viewport, field)
+                && holds(card, answer) && answer.minY >= field.maxY - 1
+        }
+
+        var description: String {
+            func span(_ rect: CGRect?) -> String { rect.map { "\(Int($0.minY)) to \(Int($0.maxY))" } ?? "missing" }
+            return "bars to \(Int(top)), card \(span(card)), field \(span(field)) in \(span(viewport)), Answer \(span(answer)), "
+                + "keyboard from \(keyboard.map { "\(Int($0))" } ?? "nowhere")\(focused ? "" : ", not focused")"
+        }
     }
 
     private static func fits(_ state: String) {

@@ -104,6 +104,9 @@ public struct RemoteHostFailure: Hashable, Sendable, Codable {
         }
     }
 
+    /// Whether the host reads as away and coming back. A refusal, or a workspace too large to send, says what it is instead.
+    public var readsAsAway: Bool { retries && kind != .workspaceTooLarge }
+
     /// Whether the host's other routes would fail the same way, so a round over them stops here.
     public var endsRound: Bool { !retries || kind == .workspaceTooLarge }
 
