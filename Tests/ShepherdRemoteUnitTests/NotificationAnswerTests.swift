@@ -69,6 +69,14 @@ struct NotificationAnswerTests {
         #expect(try answer(.option(1), to: .dialog("d1"), among: [dialog, Self.key]).dialog == "d1", "another question still takes its answer")
     }
 
+    /// The host leaves out dialogs that don't fit a snapshot, and one that isn't there could be a hook's.
+    @Test func aQuestionTheSnapshotLeftOutIsNotAnsweredUnseen() throws {
+        let thread = NativeThreadSnapshot(piSessionID: "s1", generation: "g1", revision: 1, running: true, supportedActions: [],
+                                          dialogsSupported: true, dialogs: [Self.key], messages: [], provisional: [], clipped: true)
+        #expect(throws: Refusal.unanswerable) { try NotificationAnswer.checkConsent(dialog: "h", in: thread) }
+        try NotificationAnswer.checkConsent(dialog: Self.key.id, in: thread)
+    }
+
     @Test func optionsThatReadTheSameAreToldApartByNumber() throws {
         let deploy = NativeThreadDialog(id: "d", kind: .select, title: "Deploy?", options: ["Deploy\nto staging", "Deploy\nto production"])
         #expect(try answer(.option(2), to: .dialog("d"), among: [deploy]).answer == .select(value: "Deploy\nto production"))

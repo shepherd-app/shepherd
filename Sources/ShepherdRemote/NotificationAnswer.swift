@@ -70,9 +70,10 @@ public enum NotificationAnswer {
     }
 
     /// Throws for a hook's consent: nothing outside its thread shows the whole command, so agreeing to one is done there. A widget or
-    /// Live Activity drawn by an earlier version can still offer it.
+    /// Live Activity drawn by an earlier version can still offer it. A question the snapshot doesn't carry is refused too: the host
+    /// leaves out what doesn't fit, so this can't tell what it asks.
     public static func checkConsent(dialog id: String, in thread: NativeThreadSnapshot) throws {
-        guard !thread.dialogs.contains(where: { $0.id == id && NativeHookPrompt.isConsent($0) }) else { throw Refusal.unanswerable }
+        guard let dialog = thread.dialogs.first(where: { $0.id == id }), !NativeHookPrompt.isConsent(dialog) else { throw Refusal.unanswerable }
     }
 
     private static func question(_ asked: Asked, in thread: NativeThreadSnapshot) throws -> NativeQuestionPrompt {

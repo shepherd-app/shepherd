@@ -3,6 +3,7 @@ import UserNotifications
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdUI
 
 /// Run with run-push.sh: injected HTTP, memory credentials, no APNs or permission requests.
 @main
@@ -313,6 +314,8 @@ extension PushTests {
         let refused = NotificationAnswer.Refusal.unanswerable.message
         let byPush = await reply(NativeHookAsk.allow, to: push(dialog: "d5", alert: "A hook")), byGlance = await glance(NativeHookAsk.allow, dialog: "d5")
         assert(byPush == refused && byGlance == refused && fleet.answers["d5"] == nil, "a hook is never approved outside its thread")
+        let unseen = await glance(NativeHookAsk.allow, dialog: "d7")
+        assert(unseen == refused && fleet.answers["d7"] == nil, "a question the host left out of the snapshot is not answered unseen")
         let beside = await glance("payment_id", dialog: "d6")
         assert(beside == nil && fleet.answers["d6"] == .select(value: "payment_id"), "the question beside it still takes its answer: \(beside ?? "")")
         let kept = PushActions.failure(failure!, text: " order_id ", thread: "thread:x")
