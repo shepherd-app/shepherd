@@ -207,8 +207,8 @@ final class GlanceBridge {
         switch command {
         case .answer(let host, let agent, let dialogID, let session, let option, let confirms):
             let answer: NativeDialogAnswer = confirms ? .confirm(value: option == "Yes") : .select(value: option)
-            try await send(host: host, agent: agent, .answer(expectedSessionID: session.piSessionID, generation: session.generation,
-                                                             operationID: UUID(), dialogID: dialogID, answer: answer))
+            try await Self.answer(answer, dialogID: dialogID, session: session, host: host, agent: agent, hosts: hosts)
+            if hosts.foreground { Task { await feed.refresh() } }
             await settle("\(host)/\(agent)", as: .running, dialogID: dialogID)
         case .stop(let host, let agent, let session):
             try await send(host: host, agent: agent, .abort(expectedSessionID: session.piSessionID, generation: session.generation,
@@ -245,6 +245,23 @@ final class GlanceBridge {
             } else {
                 await follow.update(content)
             }
+        }
+    }
+
+    /// Answers from a widget or a Live Activity, which may have been drawn before a question was known to belong in its thread.
+    static func answer(_ answer: NativeDialogAnswer, dialogID: String, session: SHGlance.Session, host: String, agent: String,
+                       hosts: MobileHosts) async throws {
+        guard let id = UUID(uuidString: host) else { throw GlanceFailure("That host is no longer on this device.") }
+        let agentID = AgentID(rawValue: agent)
+        try await hosts.withClient(id) { client in
+            guard case .snapshot(let thread) = try await client.nativeThread(agentID: agentID, request: .snapshot()) else {
+                throw GlanceFailure("Open Shepherd to answer this one.")
+            }
+            do { try NotificationAnswer.checkConsent(dialog: dialogID, in: thread) }
+            catch let refusal as NotificationAnswer.Refusal { throw GlanceFailure(refusal.message) }
+            let result = try await client.nativeThread(agentID: agentID, request: .answer(
+                expectedSessionID: session.piSessionID, generation: session.generation, operationID: UUID(), dialogID: dialogID, answer: answer))
+            if case .failure(_, let message) = result { throw GlanceFailure(message) }
         }
     }
 

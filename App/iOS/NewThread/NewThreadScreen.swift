@@ -307,18 +307,10 @@ private struct NewThreadForm: View {
             ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
     }
 
+    /// The harness's mark before the model. The row's 44pt and wider inset, where a thread's pill uses 42 and 4.
     private func modelChipLabel(level: Bool) -> some View {
-        HStack(spacing: SH.Space.xs) {
-            if let harness = model.selectedHarness { SHComposerHarnessMark(id: harness.rawValue) }
-            Text(modelTitle).lineLimit(1).truncationMode(.middle)
-            if level { Text(model.thinking.title).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
-            SHChipChevron()
-        }
-        .font(.shSans(SHTouchComposerMetrics.chipSize))
-        .foregroundStyle(Color.sh.textSecondary)
-        .padding(.horizontal, SH.Space.m)
-        .frame(minHeight: SH.Height.touch)
-        .contentShape(Rectangle())
+        SHTouchModelChipLabel(model: modelTitle, harness: model.selectedHarness?.rawValue, thinking: level ? model.thinking.title : nil,
+                              padding: SH.Space.m, minHeight: SH.Height.touch)
     }
 
     private func open(_ panel: NewThreadModel.Panel) {
