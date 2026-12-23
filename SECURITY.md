@@ -69,7 +69,8 @@ described here, or a way around the protection it states.
   threads work in, never your repo, so Muse Code loads none of a repo's MCP servers, hooks or skills itself.
   Each message names the repo to work in.
 - That folder is read-only, and a thread gets no tools while it holds anything Shepherd didn't put there. Its
-  `.agents/memory` is a link to the repo's, so Muse Code's project notes are read from and kept in your repo.
+  `.agents/memory` is a link to the repo's. Muse Code's memory tools don't follow it, so a thread is told to keep
+  project notes in the repo's `.agents/memory` as ordinary files.
 
 ### The local extension socket
 

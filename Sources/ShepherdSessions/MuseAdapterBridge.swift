@@ -161,14 +161,12 @@ final class MuseBridge {
         }
         let folder = destination.workspace.map { MuseTools.folder($0, in: configuration.home) }
         var opening = configuration
-        if let folder {
-            // A moved thread's notes stay with the folder its session started in, so name where the link leads.
-            let link = folder.appendingPathComponent(MuseTools.memoryPath).path
-            let memory = (try? FileManager.default.destinationOfSymbolicLink(atPath: link))
-                ?? (configuration.cwd as NSString).appendingPathComponent(MuseTools.memoryPath)
+        if folder != nil {
+            let memory = (configuration.cwd as NSString).appendingPathComponent(MuseTools.memoryPath)
             opening.instruct("Your working folder is \(configuration.cwd). Relative paths and shell commands start there. "
                 + "Where Muse Code names another folder as the workspace root, it means this one. "
-                + "Project memory is kept in \(memory); make that folder before the first project note if it isn’t there.")
+                + "Project memory is kept in \(memory). Your memory tools can’t reach it from here, so read and write project notes "
+                + "there as files, making the folder before the first one if it isn’t there.")
         }
         var config = opening.config
         let previous = channel

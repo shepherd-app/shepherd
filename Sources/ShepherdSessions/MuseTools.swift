@@ -18,8 +18,9 @@ enum MuseTools {
         home.appendingPathComponent("workspaces", isDirectory: true).appendingPathComponent(name, isDirectory: true)
     }
 
-    /// Makes what's missing of the folder and locks it: a session in it can write there without asking. Project memory
-    /// links to the thread's folder, so notes are read from and kept in the repo. Throws when the folder can't be made;
+    /// Makes what's missing of the folder and locks it: a session in it can write there without asking. `.agents/memory`
+    /// links to the thread's folder's; Muse Code 1.5's memory tools don't follow a link, so the thread is told to keep
+    /// project notes there as files. Throws when the folder can't be made;
     /// `problem` says it holds something Shepherd didn't put there, so it mustn't be trusted.
     static func workspace(_ name: String, in home: URL, cwd: String) throws -> (folder: URL, problem: String?) {
         let manager = FileManager.default, folder = Self.folder(name, in: home), all = folder.deletingLastPathComponent()

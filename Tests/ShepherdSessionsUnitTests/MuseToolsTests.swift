@@ -81,7 +81,7 @@ struct MuseToolsTests {
         #expect(try started(fixture) == folder.path)
         #expect(folder.path.hasPrefix(fixture.directory.path + "/workspaces/") && folder.lastPathComponent.count == 16)
         #expect(try prompt(fixture, "session/start").contains("Your working folder is /fixture."))
-        #expect(try prompt(fixture, "session/start").contains("Project memory is kept in /fixture/.agents/memory;"))
+        #expect(try prompt(fixture, "session/start").contains("Project memory is kept in /fixture/.agents/memory."))
         try bridge.receiveHost(["type": "prompt", "message": "Hello", "id": "prompt"])
         #expect(try fixture.params("turn/start")["workspaceRoots"] as? [String] == ["/fixture"])
 
@@ -162,7 +162,7 @@ struct MuseToolsTests {
         #expect(bridge.configuration.hostTools)
         #expect(try link(folder) == "/fixture/.agents/memory")
         #expect(!FileManager.default.fileExists(atPath: self.folder(fixture, "/fixture/moved").path))
-        #expect(try prompt(fixture, "session/resume").contains("Project memory is kept in /fixture/.agents/memory;"))
+        #expect(try prompt(fixture, "session/resume").contains("Project memory is kept in /fixture/moved/.agents/memory."))
         try bridge.receiveHost(["type": "new_session", "id": "new"])
         #expect(try started(fixture) == self.folder(fixture, "/fixture/moved").path)
     }
