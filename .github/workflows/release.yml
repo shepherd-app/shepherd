@@ -539,6 +539,8 @@ jobs:
             echo "::error::Under 20 GB free for the persistent build; clear build-ios/ in the workspace."
             exit 1
           fi
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp/" >> "$GITHUB_ENV"
 
       # The release Mac keeps its workspace (the Mac build's build/ and .build/ among it), so checkout
       # must not git clean there; a hosted VM is fresh and may.
@@ -605,6 +607,7 @@ jobs:
           SHEPHERD_SENTRY_DSN: ${{ vars.SHEPHERD_IOS_SENTRY_DSN }}
         run: |
           xcodebuild archive \
+            -packageCachePath "$PWD/.build/swiftpm-cache" \
             -project Shepherd.xcodeproj \
             -scheme "$SCHEME" \
             -configuration "$CONFIGURATION" \
