@@ -157,11 +157,11 @@ public enum AgentBanners {
     /// A question the thread asks (a pi dialog, `Agent.waitingOn`): its title as the body and
     /// the dock's choices as actions. An automation's run asks as "Automation question".
     public static func question(_ prompt: NativeQuestionPrompt?, asked: String, title: String, target: BannerTarget,
-                         automation: Bool) -> AgentBanner {
+                         automation: Bool, answerable: Bool = true) -> AgentBanner {
         AgentBanner(identifier: identifier("question", target), target: target, title: title,
                     subtitle: automation ? "Automation question" : "Question",
                     body: quote(prompt?.question) ?? quote(asked) ?? asked, level: .active,
-                    actions: prompt.map(answers) ?? [.open], group: group(target), question: prompt?.id)
+                    actions: answerable ? prompt.map(answers) ?? [.open] : [.open], group: group(target), question: prompt?.id)
     }
 
     /// The thread waits on you with no question to show (an asking tool that opened no dialog).

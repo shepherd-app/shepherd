@@ -184,6 +184,13 @@ struct AgentBannersTests {
         #expect(unread.subtitle == "Automation question")
     }
 
+    /// Agreeing to a hook is done in its thread, where its whole command shows.
+    @Test @MainActor func aHooksConsentOnlyOpens() {
+        let ask = NativeThreadDialog(id: "h", kind: .select, title: NativeHookAsk.title, options: [NativeHookAsk.deny, NativeHookAsk.allow])
+        let banner = ThreadBanners.question([ask], asked: ask.title, title: "Triage", target: .agent(AgentID()), automation: false)
+        #expect(banner.actions == [.open])
+    }
+
     @Test func aHostGoingAwaySaysSoWithRetry() {
         let id = UUID()
         let banner = AgentBanners.hostOffline(name: "orbit", hostID: id)

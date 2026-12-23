@@ -155,8 +155,9 @@ public final class ThreadBanners {
     public static func question(_ dialogs: [NativeThreadDialog], asked: String, title: String, target: BannerTarget,
                                 automation: Bool) -> AgentBanner {
         let dialog = dialogs.first { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == asked } ?? dialogs.first
+        // A hook's consent is given in its thread, where the whole command shows (`NotificationAnswer.request` refuses it here).
         return AgentBanners.question(dialog.map(NativeQuestionPrompt.init(dialog:)), asked: asked, title: title,
-                                     target: target, automation: automation)
+                                     target: target, automation: automation, answerable: dialog.map { !NativeHookPrompt.isConsent($0) } ?? true)
     }
 
     /// The agent is gone: its question's banner goes with it.

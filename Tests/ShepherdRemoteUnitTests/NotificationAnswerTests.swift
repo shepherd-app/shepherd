@@ -57,6 +57,18 @@ struct NotificationAnswerTests {
         #expect(throws: Refusal.answered) { try answer(.words("main"), to: .push(earlier), among: [Self.name]) }
     }
 
+    /// A notification shows a hook's name, not its whole command, so it can't agree to one.
+    @Test(arguments: [
+        NativeThreadDialog(id: "h", kind: .select, title: NativeHookProposal.marker + "\n{", options: [NativeHookProposal.addToMac, NativeHookProposal.notNow]),
+        NativeThreadDialog(id: "h", kind: .select, title: NativeHookAsk.title, options: [NativeHookAsk.deny, NativeHookAsk.allow]),
+    ])
+    func aHooksConsentIsNeverAnsweredFromANotification(dialog: NativeThreadDialog) throws {
+        for given in [NotificationAnswer.Given.option(1), .option(2), .words(NativeHookProposal.addToMac)] {
+            #expect(throws: Refusal.unanswerable) { try answer(given, to: .dialog("h"), among: [dialog]) }
+        }
+        #expect(try answer(.option(1), to: .dialog("d1"), among: [dialog, Self.key]).dialog == "d1", "another question still takes its answer")
+    }
+
     @Test func optionsThatReadTheSameAreToldApartByNumber() throws {
         let deploy = NativeThreadDialog(id: "d", kind: .select, title: "Deploy?", options: ["Deploy\nto staging", "Deploy\nto production"])
         #expect(try answer(.option(2), to: .dialog("d"), among: [deploy]).answer == .select(value: "Deploy\nto production"))

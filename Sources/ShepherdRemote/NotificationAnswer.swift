@@ -63,6 +63,8 @@ public enum NotificationAnswer {
     public static func request(_ given: Given, to asked: Asked, in thread: NativeThreadSnapshot,
                                operationID: UUID = UUID()) throws -> NativeThreadRequest {
         let prompt = try question(asked, in: thread)
+        // A notification can't show a hook's whole command, so agreeing to one is done in its thread.
+        guard !thread.dialogs.contains(where: { $0.id == prompt.id && NativeHookPrompt.isConsent($0) }) else { throw Refusal.unanswerable }
         guard prompt.blocked == nil, let answer = prompt.answer(given).flatMap(prompt.dialogAnswer) else { throw Refusal.unanswerable }
         return .answer(expectedSessionID: thread.piSessionID, generation: thread.generation, operationID: operationID,
                        dialogID: prompt.id, answer: answer)
