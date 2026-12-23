@@ -9,7 +9,7 @@ once it reads the code `good-code`; any other code fails.
 `acp` speaks Agent Client Protocol v1; its keys are `probeHangs` ("yes": `session/new` is never answered),
 `probeFails` ("yes": opening a session fails with -32603, as when agy can't reach its service),
 `signedOut` ("yes": opening a session fails with -32000), `bareResume` ("yes": `session/resume` answers `{}`) and
-`startsServers` ("yes": opening a session starts its stdio MCP servers). A prompt's words choose what its turn does:
+`startsServers` ("yes": opening a session starts its stdio MCP servers) and `name:<model>` (that model's name). A prompt's words choose what its turn does:
 `wait` ends only when cancelled, `tool` does too with a command still running, `background` ends and leaves a command
 running whose shell is gone, `stick` never ends, ignores SIGTERM and leaves a child behind, `die` exits part way. How it
 was ended is recorded as `ended`: `input closed` or `signalled`.
@@ -43,7 +43,8 @@ def send(message):
 
 
 def options(model, level):
-    choices = [{"value": name, "name": name.title()} for name in ("gemini-pro", "gemini-flash")]
+    orders = scenario()
+    choices = [{"value": name, "name": orders.get("name:" + name, name.title())} for name in ("gemini-pro", "gemini-flash")]
     listed = [{"id": "model", "type": "select", "currentValue": model, "options": choices}]
     if model == "gemini-pro":
         levels = [{"value": name, "name": name.title()} for name in ("low", "high")]
