@@ -24,11 +24,20 @@ final class KestrelFeatures {
     let sessionID: String
     let cwd: String
     let environment: [String: String]
-    /// The harness these run for: Muse Code, Codex and Antigravity share them, without Kestrel's gates.
+    /// The harness these run for: Claude Code, Muse Code, Codex and Antigravity share them.
     var harness: String { environment["SHEPHERD_HARNESS_ENGINE"] ?? AgentEngine.kestrel.rawValue }
-    /// Muse Code, Codex and Antigravity are served by an adapter with no gates that hold a run (`HarnessSupport` says
-    /// which hooks that leaves out), which reports the person's messages itself.
-    var adapterWithoutGates: Bool { [.muse, .codex, .antigravity].contains(AgentEngine(rawValue: harness)) }
+    /// Where the harness, or its adapter, can hold a run for the host's answer. `HarnessSupport` says which hooks
+    /// that leaves out.
+    enum Gate { case input, settle, tool }
+    var holds: Set<Gate> {
+        switch AgentEngine(rawValue: harness) {
+        case .muse, .codex, .antigravity: []
+        default: [.input, .settle, .tool]
+        }
+    }
+    /// Muse Code, Codex and Antigravity: an adapter sends the harness's own questions and approvals in a turn that stays
+    /// open on them.
+    var adapterAsks: Bool { [.muse, .codex, .antigravity].contains(AgentEngine(rawValue: harness)) }
     /// How a sentence names it.
     var harnessName: String {
         switch AgentEngine(rawValue: harness) {
@@ -295,12 +304,10 @@ final class KestrelFeatures {
         }
         publishTools()
         publishInstructions()
-        if !adapterWithoutGates {
-            send("set_settle_gate", ["enabled": .bool(true)])
-            send("set_input_gate", ["enabled": .bool(true)])
-            if hooks != nil {
-                send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true), "scriptShell": .bool(true)])
-            }
+        if holds.contains(.settle) { send("set_settle_gate", ["enabled": .bool(true)]) }
+        if holds.contains(.input) { send("set_input_gate", ["enabled": .bool(true)]) }
+        if holds.contains(.tool), hooks != nil {
+            send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true), "scriptShell": .bool(true)])
         }
         goal?.restore()
         hooks?.sessionStart()

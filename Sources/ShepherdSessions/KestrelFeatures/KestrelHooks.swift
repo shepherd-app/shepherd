@@ -574,7 +574,7 @@ final class KestrelHooks {
         fire(.notification, ["reason": .string(reason), "message": .string(message), "notification_type": .string(reason)], name: reason) { [weak self] merged in
             guard let self else { return }
             // An adapter's turn stays open on its question, where a report would steer it: what a hook says waits for the next prompt.
-            self.features.post(merged.rows, deliverAs: self.features.adapterWithoutGates ? "context" : nil)
+            self.features.post(merged.rows, deliverAs: self.features.adapterAsks ? "context" : nil)
         }
     }
 
@@ -583,7 +583,7 @@ final class KestrelHooks {
         case .agentStart:
             ranThisRun = []
         // An adapter's own questions and approvals reach the thread without `openDialog`, which notifies for the rest.
-        case .extensionUIRequest(let request) where features.adapterWithoutGates && OrchestratorTurn.isDialog(request):
+        case .extensionUIRequest(let request) where features.adapterAsks && OrchestratorTurn.isDialog(request):
             notify(reason: "question", message: String((request.title ?? "").split(separator: "\n", maxSplits: 1).first ?? ""))
         case .agentEnd(let messages, _):
             guard let last = messages.last(where: { $0.role == "assistant" }), last.stopReason == "error" else { return }

@@ -46,18 +46,26 @@ public enum HarnessSupport {
         }
     }
 
-    /// The harnesses that run only the hooks the host fires from a thread's own events.
+    /// The harnesses that run some hooks but not those that need a gate on the run.
     private static let partialHooks: Set<String> = ["muse", "codex", "antigravity"]
 
-    /// Whether `harness` runs hooks on `event`. Muse Code, Codex and Antigravity run only the ones the host fires from a
-    /// thread's own events; the rest need gates that hold the run, which their adapters don't have. Claude Code and
-    /// Antigravity compact on their own and never tell the host.
-    public static func runs(_ event: HookEvent, harness id: String) -> Bool {
-        switch event {
-        case .sessionStart, .sessionEnd, .notification: true
-        case .preCompact, .postCompact: id != "claude" && id != "antigravity"
-        default: !partialHooks.contains(id)
+    private static let compaction: Set<HookEvent> = [.preCompact, .postCompact]
+    private static let tools: Set<HookEvent> = [.preToolUse, .permissionRequest, .postToolUse]
+    private static let turns: Set<HookEvent> = [.userPromptSubmit, .stop, .subagentStart, .subagentStop]
+
+    /// What `harness` can't run. A harness this build doesn't know runs everything.
+    private static func skipped(harness id: String) -> Set<HookEvent> {
+        switch id {
+        case "muse", "codex": tools.union(turns)
+        case "antigravity": tools.union(turns).union(compaction)
+        case "claude": compaction
+        default: []
         }
+    }
+
+    /// Whether `harness` runs hooks on `event`.
+    public static func runs(_ event: HookEvent, harness id: String) -> Bool {
+        !skipped(harness: id).contains(event)
     }
 
     /// Which hooks the harnesses that are on leave out, for Settings ▸ Hooks; nil when they run them all.
