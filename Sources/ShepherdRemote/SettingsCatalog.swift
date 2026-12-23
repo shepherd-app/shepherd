@@ -398,11 +398,11 @@ public enum SettingsCatalog {
         if every.isEmpty || sharing == false { return "The settings below change \(host) only." }
         if sharing == nil { return "The settings below change \(host)." }
         if one.isEmpty { return "The settings below change every Mac in \(host)’s fleet." }
-        func named(_ rows: [Row]) -> String {
-            rows.map(\.title).formatted(.list(type: .and)) + (rows.count == 1 ? " changes" : " change")
+        func except(_ rows: [Row]) -> String {
+            "except \(rows.map(\.title).formatted(.list(type: .and))), which \(rows.count == 1 ? "changes" : "change")"
         }
         return every.count <= one.count
-            ? "The settings below change \(host). \(named(every)) every Mac in its fleet."
-            : "The settings below change every Mac in \(host)’s fleet. \(named(one)) \(host) only."
+            ? "The settings below change \(host), \(except(every)) every Mac in its fleet."
+            : "The settings below change every Mac in \(host)’s fleet, \(except(one)) \(host) only."
     }
 }

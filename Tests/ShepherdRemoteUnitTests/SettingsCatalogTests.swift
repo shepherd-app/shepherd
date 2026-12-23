@@ -134,10 +134,10 @@ struct SettingsCatalogTests {
 
     @Test(arguments: [
         ([.newThreads, .smallJobs], "The settings below change every Mac in Studio’s fleet."),
-        ([.queue, .childThreads, .subagentProfiles], "The settings below change Studio. Send queued messages changes every Mac in its fleet."),
+        ([.queue, .childThreads, .subagentProfiles], "The settings below change Studio, except Send queued messages, which changes every Mac in its fleet."),
         ([.configuration, .shepherdTools], "The settings below change Studio only."),
         ([.storage, .newWorktrees, .workDone, .deleting], "The settings below change every Mac in Studio’s fleet."),
-        ([.context, .subagents], "The settings below change Studio. Compact at changes every Mac in its fleet."),
+        ([.context, .subagents], "The settings below change Studio, except Compact at, which changes every Mac in its fleet."),
         ([.slashCommands], "The settings below change Studio only."),
     ] as [([SettingsCatalog.Group], String)])
     func aPageSaysWhichMacItChanges(groups: [SettingsCatalog.Group], line: String) {
