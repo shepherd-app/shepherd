@@ -78,6 +78,16 @@ enum KestrelAsk {
         }
     }
 
+    /// Another harness's own options as the dock shows ask_user's: each label over its description.
+    static func offered(_ options: [[String: Any]]) -> (shown: [String], labels: [String]) {
+        let labels = options.compactMap { option in (option["label"] as? String).map { ($0, option["description"] as? String ?? "") } }
+        let shown = labels.map { label, description in
+            let detail = description.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty ? label : label + "\n" + detail
+        }
+        return (shown.map { $0.count > 512 ? String($0.prefix(512)) + "…" : $0 }, labels.map(\.0))
+    }
+
     private static func json<T: Encodable>(_ value: T) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
