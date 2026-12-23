@@ -347,7 +347,10 @@ struct OnboardingView: View {
     }
 
     private func antigravity(_ row: HostSettings.Harness?) -> AntigravityPresentation {
-        AntigravityPresentation(account: vm.localHost.flatMap { vm.harnessAccountConfig.accounts(on: $0.id, page: .antigravity)?.first }, harness: row)
+        var account = vm.localHost.flatMap { vm.harnessAccountConfig.accounts(on: $0.id, page: .antigravity)?.first }
+        // Setup's one-line row says only the sign-in; Settings has the limits.
+        account?.usage = nil
+        return AntigravityPresentation(account: account, harness: row)
     }
 
     private var antigravityHost: SettingsHost? {

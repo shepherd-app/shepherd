@@ -16,10 +16,19 @@ struct MuseAdapterTests {
             ["SHEPHERD_MUSE_HOME": directory.path, "SHEPHERD_MUSE_BINARY": "/fixture/muse",
              "SHEPHERD_MUSE_SESSION": "thread", "SHEPHERD_MUSE_MODEL": "spark", "SHEPHERD_MUSE_THINKING": "high"]
         }
-        deinit { try? FileManager.default.removeItem(at: directory) }
+        deinit {
+            // Muse Code's folders are left read-only, which nothing can delete from.
+            for case let url as URL in FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) ?? .init() {
+                if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+                }
+            }
+            try? FileManager.default.removeItem(at: directory)
+        }
 
-        func open(_ extra: [String: String] = [:], savedMode: String? = nil, ready: (MuseBridge) throws -> Void = { _ in }) throws -> MuseBridge {
-            let config = try MuseConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture")
+        func open(_ extra: [String: String] = [:], cwd: String = "/fixture", savedMode: String? = nil,
+                  ready: (MuseBridge) throws -> Void = { _ in }) throws -> MuseBridge {
+            let config = try MuseConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: cwd)
             let bridge = try MuseBridge(configuration: config, host: { [unowned self] in host.append($0) },
                                         server: { [unowned self] in server.append($0) })
             try bridge.initialize()

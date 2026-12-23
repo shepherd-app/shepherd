@@ -803,6 +803,46 @@ struct PushNotificationsTests {
         #expect(sent.current.sorted() == ["a", "b"], "left on screen by someone who walked away")
     }
 
+    /// A loop's pick is a question: using the Mac again doesn't drop it, nor does the loop's other news; picking does.
+    @Test func aLoopsPickWaitsForTheMacToGoIdleUntilItIsPicked() throws {
+        let (dir, file, queue) = try scratch("push.json")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pushes = PushNotifications(file: file, queue: queue)
+        let sent = Locked<[String]>([]), idle = Locked<TimeInterval>(0), clock = Locked<TimeInterval>(1000), waits = Locked(true)
+        try queue.sync {
+            try pushes.register(RemotePushRegistration(id: UUID().uuidString, sendToken: String(repeating: "b", count: 64),
+                                                       preferences: RemotePushPreferences(awayOnly: true)))
+            pushes.idleSeconds = { idle.current }
+            pushes.now = { Date(timeIntervalSince1970: clock.current) }
+            pushes.pickWaits = { _ in { waits.current } }
+            pushes.transport = { request, finished in
+                let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]) ?? [:]
+                sent.withValue { $0.append(body["subtitle"] as? String ?? "") }
+                finished(202)
+                return {}
+            }
+        }
+        /// What the phone hears once the Mac, used again after the alerts, has sat idle.
+        func heard(_ kinds: [AutomationNotifyKind], picked: Bool = false) -> [String] {
+            let loop = AutomationID(rawValue: UUID().uuidString)
+            sent.withValue { $0 = [] }
+            idle.withValue { $0 = 0 }
+            waits.withValue { $0 = true }
+            queue.sync { for kind in kinds { pushes.sendLoop(loop, kind: kind, title: "Checkout latency", preview: "") } }
+            #expect(sent.current.isEmpty, "the Mac is in use")
+            waits.withValue { $0 = !picked }
+            clock.withValue { $0 += 300 }
+            idle.withValue { $0 = 130 }
+            queue.sync { pushes.flushHeld() }
+            queue.sync {}
+            return sent.current
+        }
+        #expect(heard([.pick]) == ["Pick waits on you"])
+        #expect(heard([.pick, .digest]) == ["Pick waits on you"], "the digest had its banner on the Mac")
+        #expect(heard([.pick], picked: true).isEmpty)
+        #expect(heard([.goalMet]).isEmpty, "finished work had its banner too")
+    }
+
     @Test func revokedRelaySlotsAreReclaimedButStaleResponsesAndOtherFailuresAreRetained() throws {
         let (dir, file, queue) = try scratch("push.json")
         defer { try? FileManager.default.removeItem(at: dir) }

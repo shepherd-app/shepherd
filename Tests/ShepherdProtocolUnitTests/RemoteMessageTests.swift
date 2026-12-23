@@ -439,7 +439,14 @@ enum RemoteSamples {
                     HostProviderStatus(id: "acme", name: "Acme", badge: "Subscription", auth: .notSignedIn,
                                        signIn: HostProviderSignIn(id: "acme", name: "Acme", oauth: "Acme account", apiKey: "Acme key", keyForm: false))]),
         .extensions(hostExtensions),
+        .providers([observed]),
     ]
+    static let observed: HostProviderStatus = {
+        var status = HostProviderStatus(id: "google", name: "Google", badge: "Subscription", auth: .signedIn, detail: "1.6.3",
+                                        usage: [HostUsageWindow(name: "Gemini models · Week", usedPercent: 12.5, resetsAt: 1_800_000_000)])
+        status.usageObservedAt = 1_799_999_000
+        return status
+    }()
     static let hostExtensions = [
         HostExtension(id: "your-extensions/added/acme-login", name: "acme-login", subtitle: "Added from https://github.com/acme/pi-login · Signs in to Acme",
                       on: true, added: true, support: .partly, supportDetail: "Registered, but Shepherd can’t show: shortcut ctrl+x."),
@@ -961,7 +968,7 @@ struct RemoteRequestTests {
     /// An older client's `changes*` reads name no folder: the agent's own.
     @Test func olderProviderAndSignInPayloadsNeedNoDiscoveryFields() throws {
         let provider = try JSONDecoder().decode(HostProviderStatus.self, from: Data(#"{"id":"acme","name":"Acme","badge":"Subscription","auth":"notSignedIn","accounts":0}"#.utf8))
-        #expect(provider.signIn == nil)
+        #expect(provider.signIn == nil && provider.usage == nil && provider.usageObservedAt == nil)
         let progress = try JSONDecoder().decode(HostSignInProgress.self, from: Data(#"{"id":"00000000-0000-0000-0000-00000000000A","phase":"waiting","name":"Acme","wantsCode":true}"#.utf8))
         #expect(progress.prompt == nil && progress.wantsCode)
         let action = try JSONDecoder().decode(HostSignInAction.self, from: Data(#"{"complete":{"_0":"legacy-code"}}"#.utf8))

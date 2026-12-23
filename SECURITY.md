@@ -65,8 +65,12 @@ described here, or a way around the protection it states.
 - Ordinary threads run with full access, and restricted ones ask you first, as for Codex above. A helper
   that can edit has the full access of the Muse Code thread that started it.
 - Muse Code starts no MCP server, Shepherd's own tools included, in a folder it isn't told to trust. The one
-  Shepherd tells it to trust is an empty folder of Shepherd's, `<support>/muse/workspace`, never your
-  repo, so Muse Code loads none of a repo's MCP servers, hooks or skills itself. Each message names the repo to work in.
+  Shepherd tells it to trust is a folder of Shepherd's, `<support>/muse/workspaces/<id>`, one for each folder
+  threads work in, never your repo, so Muse Code loads none of a repo's MCP servers, hooks or skills itself.
+  Each message names the repo to work in.
+- That folder is read-only, and a thread gets no tools while it holds anything Shepherd didn't put there. Its
+  `.agents/memory` is a link to the repo's. Muse Code's memory tools don't follow it, so a thread is told to keep
+  project notes in the repo's `.agents/memory` as ordinary files.
 
 ### The local extension socket
 

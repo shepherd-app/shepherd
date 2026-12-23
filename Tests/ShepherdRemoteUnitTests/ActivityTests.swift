@@ -216,14 +216,14 @@ struct ActivityTests {
         #expect(nativeTurnChanges([write]) == nil)
     }
 
-    /// While a call runs the line is live: it says what that call is doing, which step it is, and its elapsed time counts from
-    /// the stretch's start.
+    /// While a call runs the line is live: it says what that call is doing, and its elapsed time counts from the stretch's
+    /// start.
     @Test func theRunningCallMakesTheWholeLineLive() {
         let bursts = nativeActivityBursts([call("bash", ["command": "git commit -m x"], start: 500, end: 900),
                                            call("bash", ["command": "git push origin main"], output: "a\nb", status: "running", start: 1_000)])
         #expect(bursts.map(\.state) == [.running])
         let live = bursts[0]
-        #expect((live.label, live.meta, live.startedAt, live.tail) == ("Pushing", "git push origin main · step 2", 500, ["a", "b"]))
+        #expect((live.label, live.meta, live.startedAt, live.tail) == ("Pushing", "git push origin main", 500, ["a", "b"]))
         #expect(!live.expandable)
         let alone = nativeActivityBurst([call("bash", ["command": "ls"], status: "running", start: 1_000)])
         #expect(alone.meta == "ls" && alone.startedAt == 1_000)
@@ -652,8 +652,8 @@ struct TurnPresentationTests {
         #expect(!presentation.betweenTools, "the running call is what moves")
     }
 
-    /// ActivityHeadlines › B: a phase is one line. While a call runs its line is the live one, naming that call and its step; once
-    /// the stretch ends each phase is its recap, with the failure the work went on from counted.
+    /// ActivityHeadlines › B: a phase is one line. While a call runs its line is the live one, naming that call; once the stretch
+    /// ends each phase is its recap, with the failure the work went on from counted.
     @Test func aPhaseIsOneLiveLineThenItsRecap() {
         let messages = [tool("read", "a"), tool("read", "b"), tool("edit", "c"),
                         F.tool("bash", args: #"{"command":"swift test"}"#, output: "Command exited with code 1", error: true, id: "e-t", callID: "t"),
@@ -662,7 +662,7 @@ struct TurnPresentationTests {
         #expect(kinds(presentation) == ["lines:2+1+3"])
         guard case .activity(_, let bursts)? = presentation.items.first else { Issue.record("no lines"); return }
         #expect(bursts.map(\.label) == ["Explored 2 files", "Edited c.swift", "Running"] && bursts.map(\.state) == [.done, .done, .running])
-        #expect(bursts[2].meta.hasSuffix("step 3"))
+        #expect(bursts[2].meta == "ls")
         let finished = nativeTurnPresentation(Array(messages.dropLast()) + [F.assistant("Done.")], live: false)
         guard case .activity(_, let recap)? = finished.items.first else { Issue.record("no lines"); return }
         #expect(recap.map(\.label) == ["Explored 2 files", "Edited c.swift", "Ran a command"])
