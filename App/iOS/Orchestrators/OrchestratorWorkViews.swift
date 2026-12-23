@@ -122,7 +122,7 @@ struct OrchestratorEvidenceHeader: View {
             if let row {
                 HStack(spacing: SH.Space.s) {
                     OrchestratorToneDot(row.tone)
-                    Text(row.heading).font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textSecondary)
+                    Text(row.heading(names: ModelNames.shared.lookup)).font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textSecondary)
                 }
                 Text(row.title).font(.sh(.title, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
                     .accessibilityAddTraits(.isHeader)
