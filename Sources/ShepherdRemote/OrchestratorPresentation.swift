@@ -5,16 +5,15 @@ import ShepherdProtocol
 // What a lead's rows, its team's work and its work events say: one derivation from the host's read for the Mac's
 // Orchestrators and the iPhone's and iPad's. The views both draw (a row, an event, each tone's color) are ShepherdSidebar's `OrchestratorWorkViews`.
 
-/// How work stands, as a color: red is failure only; amber is work a person should look at or that hasn't started.
+/// How work stands, as a color. Amber is work a person should look at, failed work with it, or that hasn't started.
 public enum OrchestratorTone: Equatable, Sendable {
-    case working, attention, done, failed, stopped
+    case working, attention, done, stopped
 
     public init(_ phase: OrchestratorAssignment.Phase) {
         switch phase {
         case .running, .reported: self = .working
-        case .queued, .waiting, .stopping, .unknown: self = .attention
+        case .queued, .waiting, .stopping, .unknown, .failed: self = .attention
         case .verified: self = .done
-        case .failed: self = .failed
         case .stopped: self = .stopped
         }
     }

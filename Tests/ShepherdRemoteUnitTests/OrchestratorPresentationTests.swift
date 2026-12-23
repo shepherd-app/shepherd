@@ -123,11 +123,11 @@ struct OrchestratorPresentationTests {
         #expect(OrchestratorWork(nil).groups.isEmpty)
     }
 
-    /// Red is failure only (DESIGN.md); work nobody has started, or nobody can vouch for, is amber.
+    /// Work nobody has started, that failed, or that nobody can vouch for is amber, as the Mac draws it.
     @Test(arguments: [(OrchestratorAssignment.Phase.queued, OrchestratorTone.attention), (.waiting, .attention), (.running, .working),
-                      (.reported, .working), (.verified, .done), (.failed, .failed), (.stopping, .attention), (.stopped, .stopped),
+                      (.reported, .working), (.verified, .done), (.failed, .attention), (.stopping, .attention), (.stopped, .stopped),
                       (.unknown, .attention)])
-    func eachPhaseHasOneToneAndOnlyFailureIsRed(phase: OrchestratorAssignment.Phase, tone: OrchestratorTone) {
+    func eachPhaseHasOneTone(phase: OrchestratorAssignment.Phase, tone: OrchestratorTone) {
         #expect(OrchestratorTone(phase) == tone)
     }
 

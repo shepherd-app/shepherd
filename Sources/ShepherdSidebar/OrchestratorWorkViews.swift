@@ -12,7 +12,6 @@ extension OrchestratorTone {
         case .working: Color.sh.running
         case .attention: Color.sh.lantern
         case .done: Color.sh.done
-        case .failed: Color.sh.failed
         case .stopped: Color.sh.textTertiary
         }
     }
@@ -97,7 +96,7 @@ public struct OrchestratorEntryView: View {
                     .font(.sh(.caption)).lineLimit(open == nil ? nil : 3).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(failed ? Color.sh.failed : Color.sh.textSecondary)
+            .foregroundStyle(failed ? Color.sh.lantern : Color.sh.textSecondary)
             .shTouchTarget(height: SH.Space.xl)
             .background(selected ? Color.sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: SH.Radius.m)))
     }
