@@ -26,7 +26,7 @@ struct AgentModelGroups: View {
             SettingsCatalogGroup(.newThreads) { row in
                 switch row {
                 case .model:
-                    SettingsRow(row, hint: settings.defaultModel.isEmpty ? piDefaultModel : nil) {
+                    SettingsRow(row, hint: settings.defaultModel.isEmpty ? piDefaultModel.map { ModelNames.shared.name(of: $0) ?? $0 } : nil) {
                         HarnessModelField(title: row.label, selection: $settings.defaultModel,
                                           resetTitle: row.unsetTitle, onChoose: settings.preferNewThreadModel)
                     }
