@@ -183,7 +183,7 @@ jobs:
           resolve() {
             xcodebuild -project Shepherd.xcodeproj -scheme "$SCHEME" -configuration "$CONFIGURATION" \
               -destination 'platform=macOS,arch=arm64' -derivedDataPath build \
-              -onlyUsePackageVersionsFromResolvedFile -resolvePackageDependencies || return $?
+              -packageCachePath "$PWD/.build/swiftpm-cache" -onlyUsePackageVersionsFromResolvedFile -resolvePackageDependencies || return $?
             echo "Swift package resolution: ${SECONDS}s"
           }
           resolver=
@@ -261,6 +261,7 @@ jobs:
             -configuration "$CONFIGURATION" \
             -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath build \
+            -packageCachePath "$PWD/.build/swiftpm-cache" \
             -onlyUsePackageVersionsFromResolvedFile \
             -showBuildTimingSummary \
             ARCHS=arm64 \
