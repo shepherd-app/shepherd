@@ -24,6 +24,10 @@ struct AdapterGates {
         return (words(steers: true), words(steers: false))
     }
 
+    /// A helper's results, which ride with what sends a run back. They go to the model as a report, never as part of the
+    /// person's words that carry the run on.
+    static func isHelperReport(_ row: Frame) -> Bool { row["customType"] as? String == "shepherd-child" }
+
     var isEmpty: Bool { held.isEmpty }
     /// When the oldest gate runs out of time, for an owner with a loop of its own.
     var deadline: Date? { held.values.map(\.expires).min() }

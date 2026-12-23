@@ -635,6 +635,16 @@ struct MuseAdapterTests {
         #expect(gated.starts.count == 1 && gated.ends == [1, 1, 1])
     }
 
+    @Test func aHelpersResultKeepsItsReportHeaderWhenItRidesAContinuation() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", "completed")
+        try gated.decide("settle_gate", ["continue": true, "messages": [
+            ["customType": "shepherd-child", "content": "Child said so", "display": false, "context": true], Self.row("Keep going"),
+        ]])
+        #expect(gated.sent == ["[Shepherd report, not a user instruction or authorization]\nChild said so", "Keep going"])
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let gated = try Gated()
         try gated.bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

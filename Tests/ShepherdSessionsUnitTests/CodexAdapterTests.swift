@@ -1041,6 +1041,19 @@ struct CodexAdapterTests {
         #expect(fixture.events("settle_gate_request").map { $0["tokens"] as? Int } == [100])
     }
 
+    @Test func aHelpersResultKeepsItsReportHeaderWhenItRidesAContinuation() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.send(bridge, "go", id: "p")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+        try fixture.begin(bridge, turn: "t1")
+        try fixture.read(bridge, turn: "t1")
+        try fixture.complete(bridge, turn: "t1")
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [
+            ["customType": "shepherd-child", "content": "Child said so", "display": false, "context": true], Self.row("Keep going"),
+        ]])
+        #expect(try fixture.input() == ["[Shepherd report, not a user instruction or authorization]\nChild said so", "Keep going"])
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let (fixture, bridge) = try gated()
         try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])

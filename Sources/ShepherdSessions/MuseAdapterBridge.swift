@@ -481,8 +481,9 @@ final class MuseBridge {
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [MuseFrame] ?? []
             try say(rows)
-            let back = Self.contextText(rows).joined(separator: "\n")
+            let back = Self.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
             if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
+                keepForModel(rows.filter(AdapterGates.isHelperReport))
                 try submit(["type": "custom_message", "content": back, "message": back, Self.carried: true,
                             "streamingBehavior": "steer"], selection: nil)
                 return try drain()

@@ -748,9 +748,10 @@ final class AntigravityBridge {
             let timedOut = answer["timedOut"] as? Bool == true
             let rows = timedOut ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [AntigravityFrame] ?? []
             try say(rows)
-            let back = Self.contextText(rows).joined(separator: "\n")
+            let back = Self.contextText(rows.filter { !AdapterGates.isHelperReport($0) }).joined(separator: "\n")
             if outcome == "completed", answer["continue"] as? Bool == true, !back.isEmpty {
                 lastReason = "end_turn"
+                keepForModel(rows.filter(AdapterGates.isHelperReport))
                 try send(["type": "custom_message", "message": back, Self.carried: true], answered: true)
                 return try flushSteers()
             }

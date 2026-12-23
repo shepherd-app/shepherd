@@ -762,6 +762,16 @@ struct AntigravityAdapterTests {
         #expect(fixture.prompts.map { $0.joined().contains(KestrelFeatures.goalWithdrawn) } == [true, false])
     }
 
+    @Test func aHelpersResultKeepsItsReportHeaderWhenItRidesAContinuation() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [
+            ["customType": "shepherd-child", "content": "Child said so", "display": false, "context": true], Self.row("Keep going"),
+        ]])
+        #expect(fixture.prompts.last == ["[Shepherd report, not a user instruction or authorization]\nChild said so", "Keep going"])
+    }
+
     @Test func theHostsCommandsAreListedWithTheSkills() throws {
         let (fixture, bridge) = try gated()
         try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])
