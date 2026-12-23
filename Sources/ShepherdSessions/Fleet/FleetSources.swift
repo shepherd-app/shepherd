@@ -214,6 +214,7 @@ enum FleetTreeDigest {
 /// digest. The state sorts after the files, so it reaches a Mac after them. A skill that is already
 /// there is updated in place, file by file; its files are read when it is used, not when pi starts.
 final class FleetSkillsSource: FleetUnitSource {
+    let describesTrees = true
     private let store: SkillsStore
     private let hasher = FleetFileHasher()
     private var fleetValue: (String) -> Data? = { _ in nil }
@@ -399,6 +400,7 @@ final class FleetSkillsSource: FleetUnitSource {
 /// copy. Credentials an extension needs belong in pi's `auth.json`, which slice 2c syncs; nothing
 /// here reads a Keychain.
 final class FleetExtensionsSource: FleetUnitSource {
+    let describesTrees = true
     private let imports: YourPiImport
     private let root: URL
     private let hasher = FleetFileHasher()

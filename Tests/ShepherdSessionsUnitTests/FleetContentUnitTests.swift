@@ -411,6 +411,24 @@ struct FleetContentUnitTests {
         #expect(receiver.materializer.scan(name: "Mac studio").isEmpty)
     }
 
+    /// The other Macs leave an extension off until its digest matches its files, so an edit sends both at once.
+    @Test func anEditToASyncedExtensionSendsItsDigestWithItsFiles() throws {
+        let receiver = try Receiver()
+        defer { try? FileManager.default.removeItem(at: receiver.dir) }
+        let sender = try Sender(dir: receiver.dir)
+        sender.blob(FleetUnit.extensionFile("paths/acme/index.ts"), "v1\n")
+        sender.value(FleetUnit.extensionMeta("paths/acme"), Self.extensionMeta(["index.ts": "v1\n"]))
+        sender.deliver(to: receiver, blobs: [sender.hash("v1\n")])
+        _ = receiver.materializer.materialize(name: "Mac studio")
+        #expect(receiver.materializer.scan(name: "Mac studio").isEmpty)
+
+        try Data("version 2\n".utf8).write(to: receiver.file("paths/acme/index.ts"))
+        let ops = receiver.materializer.scan(name: "Mac studio")
+        #expect(ops.map(\.unit) == [FleetUnit.extensionFile("paths/acme/index.ts"), FleetUnit.extensionMeta("paths/acme")])
+        #expect(ops.last?.change == .value(String(decoding: Self.extensionMeta(["index.ts": "version 2\n"]), as: UTF8.self)))
+        #expect(receiver.materializer.scan(name: "Mac studio").isEmpty)
+    }
+
     @Test func aSkillIsNotWhereTheAgentReadsUntilEveryOneOfItsFilesIsHere() throws {
         let receiver = try Receiver()
         defer { try? FileManager.default.removeItem(at: receiver.dir) }
