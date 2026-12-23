@@ -138,9 +138,10 @@ public protocol AgentHarness: Sendable {
     /// Whether another harness's conversation reaches its model as text in one message, which has to fit: a longer one is
     /// compacted before the thread moves here.
     var takesHistoryAsText: Bool { get }
-    /// The conversation it was handed for `sessionID` and hasn't got through to its model yet, and
-    /// whether that model refused its last turn as too long, so its own session is no use either.
-    func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool)
+    /// The conversation it was handed for `sessionID` and hasn't got through to its model yet,
+    /// whether that model refused its last turn as too long, so its own session is no use either, and whether the harness
+    /// starts over with all of the conversation anyway (its session may or may not have taken what it was handed).
+    func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool)
     /// Whether its threads can have a goal. A thread whose goal is working never moves to one that can't.
     var keepsGoals: Bool { get }
 }
@@ -160,7 +161,7 @@ extension AgentHarness {
     public func transcript(sessionID: String, cwd: String) -> URL? { nil }
     public var continuesInterruptedTurns: Bool { true }
     public var takesHistoryAsText: Bool { false }
-    public func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool) { (0, false) }
+    public func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) { (0, false, false) }
     public var keepsGoals: Bool { true }
 }
 

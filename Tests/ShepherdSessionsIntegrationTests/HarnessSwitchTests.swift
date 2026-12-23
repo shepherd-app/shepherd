@@ -225,8 +225,9 @@ struct HarnessSwitchEngineTests {
     }
 
     /// A conversation too long for the harness it moves to is compacted by pi first. When pi can't, the thread stays, whole.
-    @Test(arguments: [true, false])
-    func aConversationTooLongForTheNextHarnessIsCompactedFirst(compacts: Bool) async throws {
+    /// Picking its own harness meanwhile calls the move off.
+    @Test(arguments: [(true, false), (false, false), (true, true)])
+    func aConversationTooLongForTheNextHarnessIsCompactedFirst(compacts: Bool, calledOff: Bool) async throws {
         let host = try await HandOff.hostWithPi()
         defer { host.stop() }
         let server = host.host.server, settings = server.pi.files.settings
@@ -248,13 +249,19 @@ struct HarnessSwitchEngineTests {
         _ = try await thread.send("and this", from: s)
         s = try await thread.settled("pi's next reply") { $0.messages.filter { $0.role == "user" }.count == 2 && $0.messages.last?.role == "assistant" }
 
+        // A Stop before the move holds nothing back that is sent during it.
+        _ = try await thread.request(.abort(expectedSessionID: s.piSessionID, generation: s.generation, operationID: UUID()))
         // The pick is taken at once: compacting outlasts a client's wait.
         #expect(try await HandOff.pick("codex:openai/gpt-fixture", thread, s).failureCode == nil)
         // One sent meanwhile goes with the thread, or stays with it, and is answered once either way.
+        if calledOff { #expect(try await HandOff.pick("fixture/fixture", thread, s).failureCode == nil) }
         if compacts { _ = try await thread.send("sent meanwhile", from: s) }
         func engine() -> AgentEngine? { server.state.agents.first { $0.id == thread.agent.id }?.engine }
         func given() -> String { codex.requests("thread/inject_items").map { String(describing: $0) }.joined() }
-        if compacts {
+        if calledOff {
+            s = try await thread.settled("pi's reply to it") { $0.messages.filter { $0.role == "user" }.count == 3 && $0.messages.last?.role == "assistant" }
+            #expect(engine() == nil && given().isEmpty && !s.messages.contains(where: HandOff.isSwitch))
+        } else if compacts {
             s = try await HandOff.snapshot(thread, "the thread on Codex") { $0.messages.contains(where: HandOff.isSwitch) && !$0.running }
             #expect(engine() == .codex)
             #expect(s.messages.contains { $0.blocks.first?.text == long }, "the thread still shows all of it")

@@ -9480,6 +9480,11 @@ public final class SessionServer: @unchecked Sendable {
             state.tabs[index].layout = state.tabs[index].layout.updatingLeaf(paneID) { $0.sessionID = sessionID }
         }, didCommit: { before in
             let previous = before.tabs.first(where: { $0.id == tabID })?.layout.leaf(withID: paneID)?.sessionID
+            // Started only to compact before its thread moves: what was sent meanwhile is for the harness it moves to.
+            if let sessionID, let agent = self.agentID(forSession: sessionID), self.harnessSwitches[agent]?.startsToCompact == true {
+                self.sessions[sessionID]?.thread?.heldForHandOff = true
+                self.sessions[sessionID]?.thread?.handOffBegan = true
+            }
             // A pi started again in place of one that stopped takes over the
             // opening prompt that one never read.
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {

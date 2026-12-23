@@ -85,7 +85,9 @@ struct HarnessHistoryTests {
         let pi: [String: Any] = ["messages": talk + [summary], "context": [summary, text("user", "kept", 3)], "whole": true]
         let again = try #require(HarnessHistory.handover(pi, after: 9))
         #expect(words(again.context) == ["so far", "kept"] && again.whole && again.messages.isEmpty)
-        let kestrel: [String: Any] = ["messages": talk + [summary, text("user", "four", 5)], "whole": true]
+        // A hook's row the model never had is not one of those it kept.
+        let hook: [String: Any] = ["role": "custom", "customType": "shepherd.hook", "content": "ran", "details": ["kind": "ran"], "timestamp": 3.5]
+        let kestrel: [String: Any] = ["messages": talk + [hook, summary, text("user", "four", 5)], "whole": true]
         #expect(words(HarnessHistory.handover(kestrel, after: 4)?.context) == ["so far", long, "four"])
 
         let data = try JSONSerialization.data(withJSONObject: seed), held = try JSONSerialization.data(withJSONObject: talk[2])

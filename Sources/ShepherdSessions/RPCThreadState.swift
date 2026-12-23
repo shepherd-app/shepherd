@@ -1613,6 +1613,7 @@ final class RPCThreadState {
             session.request(.setThinkingLevel(level: level), completion: settleSetting)
         case .goal(_, _, _, let action, let expectedID, let expectedRevision, let expectedState):
             guard goalsEnabled && goalsAvailable else { completion(.failure(code: "unsupported", message: "Enable Goals in Settings > Experiments.")); return }
+            guard !handOffBegan else { completion(Self.goalWhileMoving); return }
             guard action.isValid else { completion(.failure(code: "invalid", message: "A goal needs text up to 32768 characters.")); return }
             if action == .pause || action == .resume || action == .confirm {
                 guard let goal, expectedID == goal.id, expectedRevision == goal.revision, expectedState == goal.state else {

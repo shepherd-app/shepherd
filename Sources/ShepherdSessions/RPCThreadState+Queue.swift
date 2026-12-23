@@ -185,6 +185,16 @@ extension RPCThreadState {
 
     // MARK: - Sending
 
+    static let goalWhileMoving = NativeThreadResult.failure(code: "busy", message: "The thread is moving to another harness. Set the goal when it has moved.")
+
+    /// A new message ends a Stop or a failed turn's pause, on the harness the thread is moving to.
+    private func resumeForHandOff() {
+        paused = false
+        stopRequested = false
+        runFailed = false
+        queueNotice = nil
+    }
+
     /// A new message: to pi now when it is idle, else into the queue (or steered in). `alone`
     /// keeps a queued message from being joined with others (`QueueItem.goesAlone`). `context`
     /// is a fenced design view record that goes to pi ahead of the message (`QueueItem.context`).
@@ -206,6 +216,7 @@ extension RPCThreadState {
         }
         if images.isEmpty, context == nil, text == "/goal" || text.hasPrefix("/goal "),
            commands?.contains(where: { $0.name == "goal" }) == true {
+            if handOffBegan { completion(Self.goalWhileMoving); return }
             let commandDone = beginCommandWindow(for: text)
             let word = text.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
             // Every other argument resumes a goal or sets one.
@@ -225,7 +236,8 @@ extension RPCThreadState {
             restartRequestID = nil
             recoveryResumePending = false
         }
-        // A thread changing harness takes its next message along.
+        // A thread changing harness takes its next message along, to run there as it would have here.
+        let resumesMoved = handOffBegan && !running && (fromPerson || items.isEmpty)
         guard piBusy || handOffBegan else {
             recoveryAttempts = 0
             restartRequestID = nil
@@ -259,6 +271,7 @@ extension RPCThreadState {
         }
         if preparedItem == nil {
             var candidate = checkpointForInput(item, pending: false)
+            if resumesMoved { candidate.paused = false }
             if delivery == .steer {
                 if canSteerNow { NativeQueueRules.steer([id], in: &candidate.items) }
                 else { NativeQueueRules.move(id, toQueuedIndex: waitingHeadIndex, in: &candidate.items) }
@@ -283,6 +296,7 @@ extension RPCThreadState {
         if delivery == .interrupt { interruptGoal() }
         let resumes = fromPerson || items.isEmpty
         items.append(item)
+        if resumesMoved { resumeForHandOff() }
         if delivery == .interrupt {
             // It is first in the queue for as long as pi takes to stop; the plan says how.
             interrupt([id], operationID: id, completion: completion)
@@ -513,7 +527,14 @@ extension RPCThreadState {
     /// Send now: pi is idle, or settled with its turn's end still being recorded (these go the
     /// moment it is), else a steer.
     func sendQueuedNow(_ ids: [UUID], operationID: UUID, completion: @escaping (NativeThreadResult) -> Void) {
-        if handOffBegan, !running { return perform(.steer(ids: ids), operationID: operationID, completion: completion) }
+        if handOffBegan, !running {
+            guard items.contains(where: { ids.contains($0.entry.id) && $0.entry.state == .queued }) else {
+                completion(.failure(code: "queue_item_unavailable", message: "That message is no longer queued."))
+                return
+            }
+            resumeForHandOff()
+            return perform(.steer(ids: ids), operationID: operationID, completion: completion)
+        }
         if settleCapture != nil, !running, dispatches.isEmpty {
             let chosen = ids.filter { id in items.contains { $0.entry.id == id && $0.entry.state == .queued } }
             guard !chosen.isEmpty else {

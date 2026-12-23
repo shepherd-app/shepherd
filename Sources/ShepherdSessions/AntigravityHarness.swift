@@ -15,7 +15,7 @@ struct AntigravityHarness: AgentHarness {
     /// The adapter has no restart recovery.
     var continuesInterruptedTurns: Bool { false }
     var takesHistoryAsText: Bool { true }
-    func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool) {
+    func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
         HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).acp.json"))
     }
     var keepsGoals: Bool { false }
