@@ -50,6 +50,48 @@ struct BoundedCommandTests {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    @Test func concurrentLaunchesShareOneCatalogQueryUntilInputsChange() async throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let home = PiHome(directory: dir, engine: PiEngine(command: [], packageDirectory: nil, version: nil,
+                                                         node: .executable("/usr/bin/false")))
+        let calls = dir.appendingPathComponent("queries")
+        let settings = dir.appendingPathComponent("settings.json")
+        try FileManager.default.createDirectory(at: home.launcher.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        echo query >> queries
+        printf 'provider model context thinking\\nfixture model 64K no\\n'
+        """
+        try script.write(to: home.launcher, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home.launcher.path)
+        let catalog = PiModelCatalog(home: home, timeout: 5) {
+            if !FileManager.default.fileExists(atPath: settings.path) { try? Data("{}".utf8).write(to: settings) }
+            return true
+        }
+        await withTaskGroup(of: [String].self) { group in
+            for _ in 0..<8 { group.addTask { catalog.modelIDs() } }
+            for await ids in group { #expect(ids == ["fixture/model"]) }
+        }
+        #expect(try String(contentsOf: calls, encoding: .utf8) == "query\n")
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("models.json"))
+        #expect(catalog.modelIDs() == ["fixture/model"])
+        catalog.invalidate()
+        #expect(catalog.modelIDs() == ["fixture/model"])
+        #expect(try String(contentsOf: calls, encoding: .utf8) == "query\nquery\nquery\n")
+
+        try "#!/bin/sh\necho failed >> queries\nexit 1\n".write(to: home.launcher, atomically: false, encoding: .utf8)
+        catalog.invalidate()
+        await withTaskGroup(of: [String].self) { group in
+            for _ in 0..<8 { group.addTask { catalog.modelIDs() } }
+            for await ids in group { #expect(ids.isEmpty) }
+        }
+        #expect(try String(contentsOf: calls, encoding: .utf8) == "query\nquery\nquery\nfailed\n")
+        catalog.invalidate()
+        #expect(catalog.modelIDs().isEmpty)
+        #expect(try String(contentsOf: calls, encoding: .utf8) == "query\nquery\nquery\nfailed\nfailed\n")
+    }
+
     @Test func catalogDrainsStderrAndReturnsTheRealListing() throws {
         let dir = try makeScratchDirectory()
         defer { cleanup(dir) }

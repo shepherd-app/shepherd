@@ -31,7 +31,7 @@ package enum KestrelBridge {
 
     /// Only the named Kestrel reader may add a second account. Pi resolves its own credentials.
     package static func keyProviders(arguments: [String], visionModel: String?) -> Set<String> {
-        let known: Set<String> = ["anthropic", "deepseek", "kimi", "openai-api"]
+        let known: Set<String> = ["anthropic", "deepseek", "kimi", "openai-api", "opencode-go"]
         if arguments == ["--list-models"] { return known }
         guard let index = arguments.firstIndex(of: "--provider"), index + 1 < arguments.count,
               !arguments.contains("--base-url"), !arguments.contains("--api-key") else { return [] }
@@ -47,7 +47,7 @@ package enum KestrelBridge {
         var result = environment.filter { key, _ in
             // Gemini still needs the project id, which isn't an account credential.
             if key == "GOOGLE_CLOUD_PROJECT" { return true }
-            return !["CLOUDSDK_", "GOOGLE_", "KESTREL_", "HARNESS_", "OPENAI_", "ANTHROPIC_", "DEEPSEEK_", "KIMI_", "GEMINI_", "XDG_"]
+            return !["CLOUDSDK_", "GOOGLE_", "KESTREL_", "HARNESS_", "OPENAI_", "ANTHROPIC_", "DEEPSEEK_", "KIMI_", "OPENCODE_", "GEMINI_", "XDG_"]
                 .contains(where: key.hasPrefix)
         }
         let path = home.appendingPathComponent("account-home", isDirectory: true).path
