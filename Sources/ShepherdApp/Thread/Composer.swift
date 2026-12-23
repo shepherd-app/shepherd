@@ -1707,11 +1707,8 @@ struct ComposerControls: View, Equatable {
     /// The boards' `.plus`: a 30pt round button before the words.
     @ViewBuilder private var attachButton: some View {
         if model.canAttach {
-            Button(action: actions.attach) { Image(systemName: "plus").font(.system(size: SHComposerMetrics.sendGlyph + 2)) }
-                .buttonStyle(.shIcon(size: SHComposerMetrics.actionSize, round: true))
+            SHComposerAttachButton(help: "Attach images (drop or paste also works), up to \(NativeImage.maxPerSend)", action: actions.attach)
                 .disabled(model.attachFull)
-                .help("Attach images (drop or paste also works), up to \(NativeImage.maxPerSend)")
-                .accessibilityLabel("Attach file")
         }
     }
 
@@ -1829,28 +1826,18 @@ struct ComposerControls: View, Equatable {
     /// the Send menu. There is no second Stop.
     private var primary: some View {
         let sendMenu = model.sendMenu
-        return HStack(spacing: SH.Space.s) {
-            ZStack {
-                if model.busy {
-                    SHBusyLabel(model.waitLabel)
-                        .frame(height: SHComposerMetrics.actionSize)
-                        .accessibilityLabel(model.startingShown ? "Starting the agent" : "Waiting for the agent")
-                        .shTransition(.content)
-                } else {
-                    SHComposerActionButton(model.stops ? .stop : .send, ringed: model.sendRinged, enabled: model.actionEnabled,
-                                           action: model.stops ? actions.stop : actions.send)
-                    .help(model.actionHelp)
-                    .background { if let dismissal, model.sendRinged { ComposerMenuRegion(dismissal: dismissal) } }
-                    .overlay { if sendMenu { SecondaryClick(action: actions.sendMenu) } }
-                    .simultaneousGesture(LongPressGesture(minimumDuration: AppLayout.sendHoldDelay / .seconds(1)).onEnded { _ in
-                        guard sendMenu else { return }
-                        actions.holdSend()
-                    }, isEnabled: sendMenu)
-                    .shTransition(.content)
-                }
-            }
+        return SHComposerActionSlot(busy: model.busy ? model.waitLabel : nil,
+                                    busyAccessibility: model.startingShown ? "Starting the agent" : "Waiting for the agent") {
+            SHComposerActionButton(model.stops ? .stop : .send, ringed: model.sendRinged, enabled: model.actionEnabled,
+                                   action: model.stops ? actions.stop : actions.send)
+            .help(model.actionHelp)
+            .background { if let dismissal, model.sendRinged { ComposerMenuRegion(dismissal: dismissal) } }
+            .overlay { if sendMenu { SecondaryClick(action: actions.sendMenu) } }
+            .simultaneousGesture(LongPressGesture(minimumDuration: AppLayout.sendHoldDelay / .seconds(1)).onEnded { _ in
+                guard sendMenu else { return }
+                actions.holdSend()
+            }, isEnabled: sendMenu)
         }
-        .shAnimation(.content, value: model.busy)
     }
 }
 

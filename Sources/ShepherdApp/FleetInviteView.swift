@@ -41,7 +41,7 @@ struct FleetInviteView: View {
                 }
                 .padding(SH.Space.s)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
+                .fleetCard()
                 .padding(.top, SH.Space.l)
             }
             HStack(spacing: SH.Space.xxl) {

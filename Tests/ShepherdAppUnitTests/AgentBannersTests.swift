@@ -184,6 +184,20 @@ struct AgentBannersTests {
         #expect(unread.subtitle == "Loop question")
     }
 
+    /// Agreeing to a hook is done in its thread, where its whole command shows.
+    @Test @MainActor func aHooksConsentOnlyOpens() {
+        let ask = NativeThreadDialog(id: "h", kind: .select, title: NativeHookAsk.title, options: [NativeHookAsk.deny, NativeHookAsk.allow])
+        let banner = ThreadBanners.question([ask], asked: ask.title, title: "Triage", target: .agent(AgentID()), automation: false)
+        #expect(banner.actions == [.open])
+        // A card that can't be read, and a thread that couldn't be.
+        let title = NativeHookProposal.marker + "\n{"
+        let malformed = NativeThreadDialog(id: "h", kind: .select, title: title, options: [NativeHookProposal.addToMac, NativeHookProposal.notNow])
+        for dialogs in [[malformed], []] {
+            let banner = ThreadBanners.question(dialogs, asked: title, title: "Triage", target: .agent(AgentID()), automation: false)
+            #expect(banner.actions == [.open] && banner.body == "A hook is waiting on you")
+        }
+    }
+
     @Test func aHostGoingAwaySaysSoWithRetry() {
         let id = UUID()
         let banner = AgentBanners.hostOffline(name: "orbit", hostID: id)
