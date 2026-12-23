@@ -184,6 +184,9 @@ struct SidebarItem: View, Equatable {
         .accessibilityValue(row.contextDescription)
         .accessibilityAddTraits(row.selected || cursor == row.id ? .isSelected : [])
         .modifier(SentFoldAction(fold: row.fold) { SidebarThreads.of(hosts).toggleFold($0) })
+        .accessibilityActions {
+            if phone, let thread = row.threadRef { ThreadRowAccessibilityActions(thread: thread, hosts: hosts, navigator: navigator) }
+        }
         .contextMenu { PadSidebarRowMenu(row: row) }
     }
 
@@ -264,8 +267,13 @@ struct SidebarItem: View, Equatable {
     }
 }
 
-private extension SidebarActivityItem {
-    var isDoneHeader: Bool {
+extension SidebarActivityItem {
+    /// The thread the element draws, if it is a thread's row.
+    var threadRef: AgentRef? {
+        if case .row(let row) = self { row.threadRef } else { nil }
+    }
+
+    fileprivate var isDoneHeader: Bool {
         if case .header(.done, _, _) = self { true } else { false }
     }
 }

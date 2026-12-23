@@ -11,6 +11,8 @@ import ShepherdRemote
 struct DiffScreen: View {
     let ref: AgentRef
     let path: String
+    /// Above the fold in iPhone Duo's laptop pose (DuoLaptopChangesDiff): its title and buttons take the thread's bar.
+    var embedded = false
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @FocusState private var commentFocused: Bool
@@ -72,7 +74,7 @@ struct DiffScreen: View {
         .modifier(DuoColumnHead(shown: verticalBars, leading: leading) {
             DiffTitle(summary: summary, position: position, count: store.entries.count, alignment: leading ? .leading : .center)
         })
-        .toolbar(verticalBars ? .automatic : .hidden, for: .tabBar)
+        .toolbar(verticalBars || embedded ? .automatic : .hidden, for: .tabBar)
         .navigationTitle(summary?.name ?? reviewPathParts(path).name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: verticalBars ? .title : nil)

@@ -16,7 +16,8 @@ import ShepherdRemote
 /// and the terminal (Terminal/): `watchesTerminals` for what its terminals run. The thread's
 /// menu (`ThreadOptionsItems`) lists the side pane's tabs: on regular width they open in the
 /// pane beside the thread (`ThreadWithSidePane`), on a phone each is pushed. In iPhone Duo's
-/// laptop pose the thread is an arrangement, the composer under the fold (`ThreadArrangement`).
+/// laptop pose the thread is an arrangement, the composer under the fold (`ThreadArrangement`)
+/// and the transcript, Changes or the terminal above it.
 struct ThreadScreen: View {
     let ref: AgentRef
     @Environment(MobileHosts.self) private var hosts
@@ -78,6 +79,9 @@ struct ThreadScreen: View {
         let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported),
                                           awaitsHistory: awaitsHistory(host: host, agent: agent, supported: supported))
         let arranged = navigator.sidePane.arranged == ref
+        // A file open in the arrangement's Changes: its bar takes the thread's (DuoLaptopChangesDiff).
+        let openDiff = arranged && navigator.sidePane.arrangedTab == .changes ? navigator.sidePane.arrangedDiff : nil
+        let reviewing = arranged && navigator.sidePane.arrangedTab == .changes
         // The laptop arrangement's bar names the thread alone, beside its capsule (DuoLaptop).
         // A thread another thread started names it in its title, a link where a host of this device has it (SubThreadPhone, SubThreadPad).
         let parent: ThreadTitle.Parent? = arranged ? nil : agent?.startedBy.map { started in
@@ -91,9 +95,9 @@ struct ThreadScreen: View {
         // Where the bars run down the side on regular width (iPhone Duo open), the title heads the
         // thread's column, level with the side pane's tabs (DuoOpenThread, DuoOpenSidePane); else
         // it is the bar's.
-        let inlineTitle = verticalBars && sizeClass == .regular
+        let inlineTitle = verticalBars && sizeClass == .regular && openDiff == nil
         // On the Duo's outer display the title is in the column too, centred over it: the system centres the bar's on more.
-        let closedTitle = verticalBars && sizeClass == .compact
+        let closedTitle = verticalBars && sizeClass == .compact && openDiff == nil
         // The sidebar card away (the thread alone, or the pane open beside it on the Duo): the thread's own bar offers it back, as the
         // thread is the detail's root. A thread pushed over another screen has Back there instead.
         // The side pane open beside the thread on an iPad: the bar's right side belongs to the pane's card, so the thread's buttons move.
@@ -108,12 +112,12 @@ struct ThreadScreen: View {
         let docksDetails = showsDetails && width >= MobileLayout.detailsDockWidth
         Group {
             if arranged {
-                // The laptop pose (DuoLaptop): the transcript, or the terminal, above the fold; the composer under it.
+                // The laptop pose (DuoLaptop): the transcript, Changes or the terminal above the fold; the composer under it.
                 ThreadArrangement {
-                    if navigator.sidePane.arrangedTerminal {
-                        TerminalScreen(ref: ref, embedded: true)
-                    } else {
-                        transcript
+                    switch navigator.sidePane.arrangedTab {
+                    case .transcript: transcript
+                    case .changes: ArrangedChanges(ref: ref)
+                    case .terminal: TerminalScreen(ref: ref, embedded: true)
                     }
                 } composer: { room in
                     if agent != nil { composer(verticalBars: verticalBars, room: room) }
@@ -183,12 +187,12 @@ struct ThreadScreen: View {
         // where the bars run down the side (iPhone Duo closed) the tab bar stays (DuoClosedThreadMenu).
         .toolbar(verticalBars ? .automatic : .hidden, for: .tabBar)
         // A thread kept mounted behind the selected one gives none: the bar would go on naming it to VoiceOver.
-        .navigationTitle(detailActive ? agent?.name ?? "Thread" : "")
+        .navigationTitle(detailActive ? openDiff.map { reviewPathParts(navigator.diffReached(ref, from: $0)).name } ?? agent?.name ?? "Thread" : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: verticalBars ? .title : nil)
         .toolbar {
             // A thread kept mounted behind the selected one adds nothing to the bar.
-            if detailActive {
+            if detailActive && openDiff == nil {
                 if !verticalBars {
                     ToolbarItem(placement: .principal) { Group {
                         // Beside the side pane, the title keeps to the thread's column (`ThreadWithSidePane`), and the column's own
@@ -228,7 +232,11 @@ struct ThreadScreen: View {
                     // The system's ••• menu, so it overflows with the bar's items where the bar runs
                     // down the side (iPhone Duo).
                     if agent != nil {
-                        ToolbarOverflowMenu { ThreadOptionsItems(ref: ref, store: store, branch: branch, enabled: key.session != nil) { navigator.present(.review(.branch(ref))) } }
+                        ToolbarOverflowMenu {
+                            // Changes above the fold has no bar of its own: its options head the thread's menu.
+                            if reviewing { ArrangedReviewOptions(ref: ref) }
+                            ThreadOptionsItems(ref: ref, store: store, branch: branch, enabled: key.session != nil) { navigator.present(.review(.branch(ref))) }
+                        }
                     }
                 }
             }
@@ -278,8 +286,8 @@ struct ThreadScreen: View {
                                          verticalBars: Bool) -> some View {
         if arranged {
             // What sits above the composer in the laptop pose (DuoLaptop's capsule).
-            ThreadArrangedPicker(showsTerminal: navigator.sidePane.arrangedTerminal) {
-                navigator.sidePane.arrangedTerminal = $0
+            ThreadArrangedPicker(selection: navigator.sidePane.arrangedTab) {
+                navigator.sidePane.arrangedTab = $0
             }
         } else if sizeClass == .regular {
             // The side pane's one button, lit while it is open (DuoOpenSidePane).
@@ -1091,18 +1099,59 @@ private struct ThreadSidePaneButton: View {
     }
 }
 
-/// The laptop pose's capsule (DuoLaptop): the transcript or the terminal above the composer.
+/// The laptop pose's capsule (DuoLaptop, DuoLaptopChanges): the transcript, Changes or the terminal above the composer.
 private struct ThreadArrangedPicker: View {
-    let showsTerminal: Bool
-    let choose: (Bool) -> Void
+    let selection: ArrangedTab
+    let choose: (ArrangedTab) -> Void
 
     var body: some View {
-        Button("Transcript", systemImage: "text.alignleft") { choose(false) }
-            .tint(showsTerminal ? Color.sh.textTertiary : Color.sh.textPrimary)
-            .accessibilityAddTraits(showsTerminal ? [] : .isSelected)
-        Button("Terminal", systemImage: "apple.terminal") { choose(true) }
-            .tint(showsTerminal ? Color.sh.textPrimary : Color.sh.textTertiary)
-            .accessibilityAddTraits(showsTerminal ? .isSelected : [])
+        item(.transcript, "Transcript", systemImage: "text.alignleft")
+        item(.changes, PadSidePaneTab.changes.title, systemImage: PadSidePaneTab.changes.systemImage)
+        item(.terminal, "Terminal", systemImage: "apple.terminal")
+    }
+
+    private func item(_ tab: ArrangedTab, _ title: String, systemImage: String) -> some View {
+        Button { choose(tab) } label: {
+            Image(systemName: systemImage)
+                .accessibilityLabel(title)
+                .padding(SH.Space.s)
+                .background(selection == tab ? Color.sh.bgSelected : .clear, in: Capsule())
+        }
+            .tint(selection == tab ? Color.sh.lantern : nil)
+            .accessibilityAddTraits(selection == tab ? .isSelected : [])
+    }
+}
+
+/// The review's options in the thread's ••• menu while the arrangement shows Changes.
+private struct ArrangedReviewOptions: View {
+    let ref: AgentRef
+    @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileNavigator.self) private var navigator
+
+    var body: some View {
+        let commits = CommitHooks.available(host: hosts.host(ref.host))
+        Section {
+            ReviewOptionsItems(store: ReviewStores.shared.store(for: ref),
+                               askAgentToCommit: commits ? { navigator.finishArrangedReview(ref, hosts: hosts) } : nil)
+        }
+    }
+}
+
+/// Changes above the fold (DuoLaptopChanges): today's list, and a file's diff over it until Back. The list stays mounted under the
+/// diff, so it keeps its place.
+private struct ArrangedChanges: View {
+    let ref: AgentRef
+    @Environment(MobileNavigator.self) private var navigator
+
+    var body: some View {
+        let diff = navigator.sidePane.arrangedDiff
+        ZStack {
+            ChangesScreen(ref: ref, embedded: true)
+                .opacity(diff == nil ? 1 : 0)
+                .allowsHitTesting(diff == nil)
+                .accessibilityHidden(diff != nil)
+            if let diff { DiffScreen(ref: ref, path: diff, embedded: true) }
+        }
     }
 }
 

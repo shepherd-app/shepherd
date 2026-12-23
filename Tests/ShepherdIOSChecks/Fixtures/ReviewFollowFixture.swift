@@ -250,6 +250,19 @@ import UIKit
         folding.adopt(.pad)
         check(folding.sidePane.isOpen && store.currentFile == store.selection?.fileID, "unfolding keeps the file Next file reached, and its half-written comment")
 
+        // The laptop pose keeps that file above the fold, shut and opened again too.
+        let laptop = MobileNavigator()
+        laptop.adopt(.pad)
+        laptop.open(.thread(ref))
+        laptop.poseLaptop(true)
+        laptop.open(.review(.diff(ref, path: refund)))
+        laptop.reviewPresentation.state(for: ref).step = .init(path: refund, fileID: ledger)
+        laptop.adopt(.phone)
+        check(laptop.homePath.last == .review(.diff(ref, path: refund)) && laptop.diffReached(ref, from: refund) == ledger,
+              "shutting from the laptop pose keeps the file Next file reached")
+        laptop.adopt(.pad)
+        check(laptop.sidePane.arrangedDiff == refund && laptop.diffReached(ref, from: refund) == ledger, "and opening again puts it back above the fold")
+
         // Send takes the saved comments, not the words still being written.
         let sent = await store.sendComments(hosts: app.hosts)
         check(sent && store.comments.isEmpty, "Send sends the saved comments")

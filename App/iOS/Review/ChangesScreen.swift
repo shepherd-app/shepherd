@@ -10,6 +10,9 @@ import ShepherdRemote
 /// its next turn or commit on the host.
 struct ChangesScreen: View {
     let ref: AgentRef
+    /// Above the fold in iPhone Duo's laptop pose (DuoLaptopChanges): the thread's bar stays, so the head is the column's own
+    /// and the options are in the thread's menu.
+    var embedded = false
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.dismiss) private var dismiss
@@ -80,25 +83,11 @@ struct ChangesScreen: View {
                 if sent { finishReview() }
             }
         }
-        .modifier(DuoColumnHead(shown: verticalBars, leading: inline) {
-            ChangesTitle(store: store, pickBase: { presentation.pickingBase = true }, alignment: inline ? .leading : .center)
+        .modifier(DuoColumnHead(shown: verticalBars || embedded, leading: inline || embedded, underBar: embedded) {
+            ChangesTitle(store: store, pickBase: { presentation.pickingBase = true }, alignment: inline || embedded ? .leading : .center)
         })
-        .toolbar(verticalBars ? .automatic : .hidden, for: .tabBar)
-        .navigationTitle("Changes")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(removing: verticalBars ? .title : nil)
-        .toolbar {
-            if !verticalBars {
-                ToolbarItem(placement: .principal) { Group {
-                    ChangesTitle(store: store) { presentation.pickingBase = true }
-                }.shBarTitleType() }
-            }
-            // The system's ••• menu, which overflows with the bar where it runs down the side.
-            ToolbarOverflowMenu {
-                ReviewOptionsItems(store: store,
-                                   askAgentToCommit: CommitHooks.available(host: host) ? finishReview : nil)
-            }
-        }
+        .modifier(ChangesBar(store: store, presentation: presentation, host: host, verticalBars: verticalBars, embedded: embedded,
+                             finishReview: finishReview))
         .sheet(isPresented: Binding(get: { presentation.pickingBase }, set: { presentation.pickingBase = $0 })) {
             ChangesBasePicker(store: store) { presentation.pickingBase = false }
         }
@@ -108,7 +97,11 @@ struct ChangesScreen: View {
     }
 
     private func finishReview() {
-        if !navigator.finishQueuedReview(ref, hosts: hosts) { dismiss() }
+        if embedded {
+            navigator.finishArrangedReview(ref, hosts: hosts)
+        } else if !navigator.finishQueuedReview(ref, hosts: hosts) {
+            dismiss()
+        }
     }
 
     /// A comment in the list opens its file's diff with its line selected; with no file here to open, it is edited in the list.
@@ -116,6 +109,40 @@ struct ChangesScreen: View {
         store.select(fileID: comment.fileID, lineID: comment.lineID)
         guard store.entry(comment.fileID) != nil else { return }
         navigator.open(.review(.diff(ref, path: comment.filePath)))
+    }
+}
+
+/// The pushed screen's own bar: its title and ••• menu.
+private struct ChangesBar: ViewModifier {
+    let store: ReviewStore
+    let presentation: ReviewPresentation
+    let host: MobileHost?
+    let verticalBars: Bool
+    let embedded: Bool
+    let finishReview: () -> Void
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content
+                .toolbar(verticalBars ? .automatic : .hidden, for: .tabBar)
+                .navigationTitle("Changes")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(removing: verticalBars ? .title : nil)
+                .toolbar {
+                    if !verticalBars {
+                        ToolbarItem(placement: .principal) { Group {
+                            ChangesTitle(store: store) { presentation.pickingBase = true }
+                        }.shBarTitleType() }
+                    }
+                    // The system's ••• menu, which overflows with the bar where it runs down the side.
+                    ToolbarOverflowMenu {
+                        ReviewOptionsItems(store: store,
+                                           askAgentToCommit: CommitHooks.available(host: host) ? finishReview : nil)
+                    }
+                }
+        }
     }
 }
 
@@ -136,6 +163,8 @@ struct ReviewActionBar: View {
                 SHBanner(.failed, title: "Couldn't send the review", message: error) {
                     Button("Dismiss") { store.actionError = nil }.buttonStyle(.sh(.ghost, size: .s))
                 }
+                // Its tint is see-through, and it floats over the list.
+                .background(Color.sh.bgWindow, in: RoundedRectangle(cornerRadius: SH.Radius.m))
                 .padding(.horizontal, MobileLayout.gutter)
             }
             ReviewCopyNotice(store: store)

@@ -136,7 +136,7 @@ struct MobileCommandTarget {
         withSHAnimation(.pane) {
             // The laptop arrangement has no split view; leave it as Back would.
             let show = navigator.sidePane.arranged != nil || navigator.padColumns == .detailOnly
-            navigator.sidePane.arranged = nil
+            navigator.leaveArrangement()
             navigator.padColumns = show ? .all : .detailOnly
         }
     }
@@ -146,7 +146,7 @@ struct MobileCommandTarget {
         let pane = navigator.sidePane
         withSHAnimation(.pane) {
             let show = pane.arranged != nil || !pane.isOpen
-            pane.arranged = nil
+            navigator.leaveArrangement(showingPane: show)
             pane.isOpen = show
         }
     }
@@ -156,7 +156,7 @@ struct MobileCommandTarget {
         let pane = navigator.sidePane
         withSHAnimation(.pane) {
             if pane.arranged == ref {
-                pane.arrangedTerminal.toggle()
+                pane.arrangedTab = pane.arrangedTab == .terminal ? .transcript : .terminal
             } else if pane.isOpen && pane.tab == .terminal {
                 pane.isOpen = false
             } else {

@@ -66,9 +66,16 @@ struct UsageLimitHostTests {
             ThreadHosting.Defaults(model: "anthropic/claude-fixture-4", thinking: .medium, serviceTier: .standard,
                                    worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
         }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        // Its own conversation for each thread, as pi has: two that fail in the same millisecond are otherwise one failure.
+        try Data(#"{"sessionIdFromArgs": true}"#.utf8).write(to: host.dir.appendingPathComponent("stub-pi-startup.json"))
         let pi = host.server.pi
+        try FileManager.default.createDirectory(at: pi.files.directory, withIntermediateDirectories: true)
+        // The home is the whole process's: an earlier test's switch would still be moments ago.
+        for name in ["auth.json", PiAccounts.fileName] {
+            let file = pi.files.directory.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        }
         if accounts {
-            try FileManager.default.createDirectory(at: pi.files.directory, withIntermediateDirectories: true)
             let auth = PiSettingsFile(url: pi.files.directory.appendingPathComponent("auth.json"))
             let saved = PiAccounts(home: pi.files)
             _ = try auth.update { $0["anthropic"] = ["type": "oauth", "refresh": "A1"]; return [] }

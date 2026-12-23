@@ -28,18 +28,36 @@ final class SidePaneState {
     /// transcript above the composer, until Back. Nil otherwise.
     var arranged: AgentRef? {
         willSet { if newValue != arranged { arrangementWillChange?() } }
-        didSet { if oldValue != nil, arranged == nil { arrangementEnded?() } }
+        didSet {
+            // Another thread's diff is not this one's.
+            if oldValue != arranged { arrangedDiff = nil }
+            if oldValue != nil, arranged == nil { arrangementEnded?() }
+        }
     }
     /// Entering or leaving the arrangement rebuilds the thread (`MobileNavigator.keepComposerFocus`).
     @ObservationIgnored var arrangementWillChange: (() -> Void)?
     @ObservationIgnored var arrangementEnded: (() -> Void)?
-    /// The arrangement shows the thread's terminal above the composer instead of its transcript.
-    var arrangedTerminal = false
+    /// What the arrangement's switch holds above the composer. Leaving Changes there leaves them as hiding the pane on them does.
+    var arrangedTab: ArrangedTab = .transcript {
+        didSet {
+            guard oldValue == .changes, arrangedTab != .changes else { return }
+            arrangedDiff = nil
+            if arranged != nil { leftChanges?() }
+        }
+    }
+    /// The file whose diff was opened over the arrangement's Changes (Next file moves on from it, `ReviewPresentation.step`); nil
+    /// shows the list.
+    var arrangedDiff: String?
 
     func show(_ tab: PadSidePaneTab) {
         if self.tab != tab { self.tab = tab }
         if !isOpen { isOpen = true }
     }
+}
+
+/// The laptop arrangement's switch (DuoLaptop, DuoLaptopChanges).
+enum ArrangedTab: Equatable {
+    case transcript, changes, terminal
 }
 
 struct SidePaneDestination: View {
