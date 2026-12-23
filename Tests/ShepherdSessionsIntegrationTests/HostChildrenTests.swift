@@ -209,8 +209,8 @@ struct HostChildrenTests {
         let setup = Self.json(["command": adapter.path, "binary": "/fixture/claude", "home": dir.path, "tools": ClaudeHarness.helperTools] as [String: Any])
         let parent = try await RealPi.launch(engine: engine, nativeChildren: true, environment: ["SHEPHERD_CLAUDE_CHILD": setup])
         defer { parent.stop() }
-        // Nightly ships no default profiles: a read-only one, as the profile form saves it.
-        let agents = parent.project.deletingLastPathComponent().appendingPathComponent("support/agents", isDirectory: true)
+        // No default profiles ship: a space's own read-only one, as the profile form saves it.
+        let agents = parent.project.appendingPathComponent(".shepherd/agents", isDirectory: true)
         try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
         var profile = SubagentProfileText("---\nname: reader\ndescription: Read only\n---\nInspect and report.\n")
         profile.set("tools", list: ["read", "grep", "find", "ls"])
