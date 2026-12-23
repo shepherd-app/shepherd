@@ -21,14 +21,22 @@ public struct UsageHost: Identifiable, Sendable {
     public let capabilities: Set<String>
     /// Its threads as last pushed, for the line that says they aren't counted.
     public let threads: Int?
+    /// Changes when the client hears that the Mac's accounts or connection did.
+    public let revision: String
 
-    public init(id: UUID, name: String, client: (any UsageClient)?, capabilities: Set<String>, threads: Int? = nil) {
+    public init(id: UUID, name: String, client: (any UsageClient)?, capabilities: Set<String>, threads: Int? = nil,
+                revision: String = "") {
         self.id = id
         self.name = name
         self.client = client
         self.capabilities = capabilities
         self.threads = threads
+        self.revision = revision
     }
+
+    /// The page asks again when this changes: a Mac connects, leaves, changes what it serves or says its accounts did
+    /// (a harness's limits reach the host after its first answer).
+    public var askKey: String { "\(id)|\(client != nil)|\(capabilities.count)|\(name)|\(revision)" }
 
     var answers: Bool { client != nil && capabilities.contains(RemoteProtocol.usageDashboardCapability) }
 }

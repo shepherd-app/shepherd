@@ -167,6 +167,13 @@ struct UsagePresentationTests {
         #expect(limits.windows.map(\.name) == ["5-hour", "Week"] && limits.windows.map(\.percent) == ["20%", "90%"])
     }
 
+    /// The page asks a Mac again once it says its accounts changed: the first answer can come before the limits do.
+    @Test func aMacsAccountsChangingAsksItAgain() {
+        let id = UUID()
+        func host(_ revision: String) -> UsageHost { UsageHost(id: id, name: "Mac", client: nil, capabilities: [], revision: revision) }
+        #expect(host("1").askKey == host("1").askKey && host("1").askKey != host("2").askKey)
+    }
+
     /// A price goes to one Mac, and the fleet's sync takes it to the others: the Mac the page is narrowed to, else the first that
     /// answers; one that fails passes it on.
     @MainActor @Test func aPriceGoesToOneMacForTheFleetToShare() async throws {
