@@ -28,6 +28,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 import uuid
 
 state = os.environ["STUB_CODEX_STATE"]
@@ -100,6 +101,8 @@ def item(method, thread, turn, value):
 
 running = None
 crashing = False
+# Set once a goal's text says how the pass that carries it on should go.
+goal_ends = None
 commands = {}
 approving = None
 asking = None
@@ -235,6 +238,10 @@ for line in sys.stdin:
         thread, turn = params["threadId"], str(uuid.uuid4())
         keep(thread)
         text = ([part["text"] for part in params["input"] if part.get("type") == "text"] or [""])[-1]
+        for part in params["input"]:
+            said = part.get("text", "")
+            if "SHEPHERD_GOAL_CURRENT_DATA" in said:
+                goal_ends = next((end for end in ("finish", "fail") if end + " on the next pass" in said), None)
         answer({"turn": {"id": turn, "status": "inProgress"}})
         note("turn/started", threadId=thread, turn={"id": turn, "status": "inProgress"})
         if "lost" in text:
@@ -248,6 +255,18 @@ for line in sys.stdin:
         if "background" in text:
             run_command(thread, turn)
             reply(thread, turn, "Reply to " + text)
+            continue
+        if text.startswith("Continue work on the entire current goal") and goal_ends:
+            if goal_ends == "fail":
+                turn_frame(thread, turn, "failed", {"message": "scripted"})
+                continue
+            arguments = {"outcome": "met", "summary": "done"}
+            result = mcp("tools/call", {"name": "goal_finish", "arguments": arguments})
+            item("item/completed", thread, turn, {"type": "mcpToolCall", "id": "m-" + turn, "server": "shepherd",
+                                                  "tool": "goal_finish", "arguments": arguments, "status": "completed",
+                                                  "result": result, "error": None})
+            goal_ends = None
+            reply(thread, turn, "Finished the goal")
             continue
         if text.startswith("call "):
             _, name, arguments = text.split(" ", 2)
@@ -278,6 +297,9 @@ for line in sys.stdin:
             send({"id": "approval", "method": "item/commandExecution/requestApproval", "params": {
                 "threadId": thread, "turnId": turn, "itemId": "i-" + turn, "command": "git commit"}})
             continue
+        # Long enough for the host to see a helper running.
+        if "take a moment" in text:
+            time.sleep(2)
         message = "a-" + turn
         note("item/agentMessage/delta", threadId=thread, turnId=turn, itemId=message, delta="Reply to ")
         if "hang" in text:

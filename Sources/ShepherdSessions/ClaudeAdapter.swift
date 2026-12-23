@@ -56,9 +56,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     private let lock = NSLock()
     private let writes = DispatchQueue(label: "shepherd.claude.stdin")
     private var commands = [Frame]()
-    private var toolGate = false, toolResults = false, inputGate = false, settleGate = false
-    private let gateTimeout: TimeInterval
-    private var gates = [String: (type: String, resume: (Frame) -> Void)]()
+    private var gates: AdapterGates
     private var busy: Bool { process != nil || !gates.isEmpty }
     private var failed = false
     private var now: Double { Date().timeIntervalSince1970 * 1000 }
@@ -83,7 +81,7 @@ final class ClaudeAdapter: @unchecked Sendable {
 
     init(_ arguments: [String], account: ClaudeAccount? = nil, relay: ClaudeToolRelay = .shared, skillRoots: [URL] = [],
          gateTimeout: TimeInterval = TimeInterval(KestrelLaunch.hostToolTimeout)) throws {
-        self.gateTimeout = gateTimeout
+        gates = AdapterGates(timeout: gateTimeout)
         self.account = account
         self.relay = relay
         guard arguments.count.isMultiple(of: 2) else { throw CocoaError(.fileReadCorruptFile) }
@@ -182,15 +180,9 @@ final class ClaudeAdapter: @unchecked Sendable {
             relay.emit(result)
         }
         switch type {
-        case "set_tool_gate":
-            toolGate = command["enabled"] as? Bool == true
-            toolResults = toolGate && command["results"] as? Bool == true
-            reply()
-        case "set_input_gate": inputGate = command["enabled"] as? Bool == true; reply()
-        case "set_settle_gate": settleGate = command["enabled"] as? Bool == true; reply()
+        case "set_tool_gate", "set_input_gate", "set_settle_gate": _ = gates.enable(command); reply()
         case "tool_gate_response", "tool_result_response", "input_gate_response", "settle_gate_response":
-            guard let id = command["id"] as? String, gates[id]?.type == type else { return }
-            gates.removeValue(forKey: id)?.resume(command)
+            try gates.take(answer: command)?(command)
         case "register_tools": relay.register(command["tools"] as? [Frame] ?? []); reply()
         case "set_hidden_tools": relay.hide(command["names"] as? [String] ?? []); reply()
         case "tool_response": relay.answer(command); reply()
@@ -302,10 +294,10 @@ final class ClaudeAdapter: @unchecked Sendable {
                     stop(); reply(error: "Could not start Claude Code. Check the installation and sign-in in Settings.")
                 }
             }
-            if type == "prompt", inputGate {
+            if type == "prompt", gates.input {
                 ask("input_gate", ["text": command["message"] as? String ?? "", "isStreaming": false]) { [self] answer in
                     // The prompt still runs, as the person sent it, and the thread says its hooks added nothing.
-                    start(answer["timedOut"] as? Bool == true ? ["messages": [timeoutNote("before this message ran")]] : answer)
+                    start(answer["timedOut"] as? Bool == true ? ["messages": [gates.timeoutNote("before this message ran")]] : answer)
                 }
             } else { start([:]) }
         default: if command["id"] != nil { reply(error: "Claude Code does not support this command.") }
@@ -349,13 +341,12 @@ final class ClaudeAdapter: @unchecked Sendable {
         unread += steers.compactMap { (($0.message["content"] as? [Frame])?.first?["text"]) as? String }
         steers.removeAll()
         endRetry(success: false)
-        let waiting = gates.values
-        gates.removeAll()
+        let waiting = gates.takeAll()
         closeInput()
         relay.cancelAll()
         // A pending input or terminal error has no live CLI to finish the turn.
         if process == nil {
-            for gate in waiting { gate.resume(["action": "handled"]) }
+            for resume in waiting { try? resume(["action": "handled"]) }
             return
         }
         guard let process, process.isRunning else { return }
@@ -467,13 +458,13 @@ final class ClaudeAdapter: @unchecked Sendable {
             lock.withLock {
                 if !finished { try? failure(aborted ? "Stopped." : "Claude Code stopped before finishing. Check your sign-in, then send your message again.") }
                 closeInput()
-                gates.removeAll()
+                _ = gates.takeAll()
                 relay.cancelAll()
                 process = nil
                 // Stop doesn't run on cancellation or failure. Let the host pause any active goal.
-                if settleGate, aborted || failed || !finished {
+                if gates.settle, aborted || failed || !finished {
                     ask("settle_gate", ["outcome": aborted ? "aborted" : "error"]) { [self] answer in
-                        try? appendRows(answer["timedOut"] as? Bool == true ? [timeoutNote("before the turn ended")] : answer["messages"] as? [Frame] ?? [])
+                        try? appendRows(answer["timedOut"] as? Bool == true ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [Frame] ?? [])
                         endTurn()
                     }
                 } else { endTurn() }
@@ -666,27 +657,13 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// Both the host reader and the timeout take the continuation under `lock`. Neither reader
     /// waits for the other; late answers (including those from an earlier turn) have no owner.
     private func ask(_ kind: String, _ fields: Frame, resume: @escaping (Frame) -> Void) {
-        let id = UUID().uuidString
-        gates[id] = (kind + "_response", resume)
-        relay.emit(fields.merging(["type": kind + "_request", "id": id]) { $1 })
-        DispatchQueue.global().asyncAfter(deadline: .now() + gateTimeout) { [weak self] in
+        let (id, request) = gates.ask(kind, fields, resume: resume)
+        relay.emit(request)
+        DispatchQueue.global().asyncAfter(deadline: .now() + gates.timeout) { [weak self] in
             guard let self else { return }
             // No answer is never a decision: each gate says what it does without one (`timedOut`).
-            self.lock.withLock { self.gates.removeValue(forKey: id)?.resume(["timedOut": true]) }
+            self.lock.withLock { try? self.gates.take(id)?(["timedOut": true]) }
         }
-    }
-
-    /// A thread note for a hook that never answered, so its silence isn't mistaken for a decision.
-    private func timeoutNote(_ what: String) -> Frame {
-        ["customType": "shepherd.hook.timeout", "context": false, "display": true,
-         "content": "Shepherd's hooks didn't answer \(what) within \(gateLimit)."]
-    }
-
-    /// "5 minutes", "2 hours" or "7 days".
-    private var gateLimit: String {
-        let minutes = max(1, Int((gateTimeout / 60).rounded()))
-        let (count, unit) = minutes < 120 ? (minutes, "minute") : minutes < 48 * 60 ? (minutes / 60, "hour") : (minutes / 1440, "day")
-        return "\(count) \(unit)\(count == 1 ? "" : "s")"
     }
 
     private func hookMatchers() -> Frame {
@@ -695,13 +672,18 @@ final class ClaudeAdapter: @unchecked Sendable {
         // first. If Claude Code's limit hits anyway, it blocks a PreToolUse call itself; `onFailure: block` also blocks
         // the call when the callback fails rather than letting it through.
         func register(_ name: String) {
-            var matcher: Frame = ["hookCallbackIds": [name], "timeout": ceil(gateTimeout) + 60]
+            var matcher: Frame = ["hookCallbackIds": [name], "timeout": ceil(gates.timeout) + 60]
             if name == "PreToolUse" { matcher["onFailure"] = "block" }
             hooks[name] = [matcher]
         }
-        if toolGate { register("PreToolUse") }
-        if toolResults { register("PostToolUse") }
-        if settleGate { register("Stop") }
+        if gates.tool { register("PreToolUse") }
+        if gates.results { register("PostToolUse") }
+        if gates.settle {
+            register("Stop")
+            // For the host's hooks, which every thread with a settle gate has.
+            register("PreCompact")
+            register("PostCompact")
+        }
         return hooks
     }
 
@@ -734,10 +716,16 @@ final class ClaudeAdapter: @unchecked Sendable {
             writes.async { try? writer.write(contentsOf: data + Data([10])) }
         }
         guard let hook = request["input"] as? Frame, let name = hook["hook_event_name"] as? String else { return answer() }
-        if name == "Stop", settleGate {
+        if name == "PreCompact" || name == "PostCompact" {
+            // Told to the host for its hooks alone: they can't stop a compaction, so nothing waits.
+            relay.emit(["type": "compaction_hook_request", "id": id, "phase": name == "PreCompact" ? "start" : "end",
+                        "trigger": hook["trigger"] as? String ?? "auto"])
+            return answer()
+        }
+        if name == "Stop", gates.settle {
             ask("settle_gate", ["outcome": "completed"]) { [self] result in
                 // Without an answer the turn ends as it would have, and the thread says a goal or hook may not have run.
-                let rows = result["timedOut"] as? Bool == true ? [timeoutNote("before the turn ended")] : result["messages"] as? [Frame] ?? []
+                let rows = result["timedOut"] as? Bool == true ? [gates.timeoutNote("before the turn ended")] : result["messages"] as? [Frame] ?? []
                 do { try appendRows(rows) } catch { stop(); return }
                 let reason = Self.contextText(rows)
                 // The host limits how often hooks and goals send Claude back. These rows are in the thread,
@@ -753,13 +741,13 @@ final class ClaudeAdapter: @unchecked Sendable {
         let agent = HookMatcher.claudeToAgent.first { $0.key == tool }?.value ?? tool
         var fields: Frame = ["toolName": agent, "toolCallId": call, "arguments": hook["tool_input"] as? Frame ?? [:]]
         switch name {
-        case "PreToolUse" where toolGate:
+        case "PreToolUse" where gates.tool:
             ask("tool_gate", fields) { [self] result in
                 var output: Frame = ["hookEventName": name]
                 if result["timedOut"] as? Bool == true {
                     // A permission hook that can't answer must not read as permission.
                     output["permissionDecision"] = "deny"
-                    output["permissionDecisionReason"] = "Shepherd's hooks didn't answer within \(gateLimit), so this call was blocked. Try again."
+                    output["permissionDecisionReason"] = "Shepherd's hooks didn't answer within \(gates.limit), so this call was blocked. Try again."
                 } else if result["action"] as? String == "deny" {
                     output["permissionDecision"] = "deny"
                     output["permissionDecisionReason"] = result["reason"] as? String ?? "A hook denied this call."
@@ -769,7 +757,7 @@ final class ClaudeAdapter: @unchecked Sendable {
                 } else { return answer() }
                 answer(["hookSpecificOutput": output])
             }
-        case "PostToolUse" where toolResults:
+        case "PostToolUse" where gates.results:
             let value = hook["tool_response"] ?? ""
             let json = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
             fields["content"] = value as? String ?? json.map { String(decoding: $0, as: UTF8.self) } ?? ""
@@ -777,7 +765,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             ask("tool_result", fields) { [self] result in
                 if result["timedOut"] as? Bool == true {
                     // Unreviewed output must not pass as reviewed: say so in what Claude reads.
-                    let note = timeoutNote("about this tool's result")["content"] as? String ?? ""
+                    let note = gates.timeoutNote("about this tool's result")["content"] as? String ?? ""
                     let original = fields["content"] as? String ?? ""
                     return answer(["hookSpecificOutput": ["hookEventName": name, "updatedToolOutput": note + " It wasn't reviewed.\n\n" + original]])
                 }

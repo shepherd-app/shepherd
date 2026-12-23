@@ -60,9 +60,9 @@ struct AntigravityHarnessTests {
         #expect(try JSONDecoder().decode(HostSettings.Harness.self, from: old).installed == nil)
     }
 
-    @Test func aMoveToItCarriesNoGoalAndNoTurnHeldPartWay() {
+    @Test func aMoveToItCarriesAGoalAndNoTurnHeldPartWay() {
         let harness: any AgentHarness = make(Self.ready)
-        #expect(!harness.keepsGoals && !harness.continuesInterruptedTurns)
+        #expect(harness.keepsGoals && !harness.continuesInterruptedTurns)
     }
 
     @Test func aModelNeedsGooglesPrefixASafeIdAndAUsableAgy() throws {

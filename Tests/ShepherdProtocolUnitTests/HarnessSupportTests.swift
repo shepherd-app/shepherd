@@ -22,14 +22,10 @@ struct HarnessSupportTests {
         let claude = HostSettings.Harness(id: "claude", name: "Claude Code", note: "", on: true)
         #expect(HarnessSupport.missing(harness: claude.id).isEmpty)
         #expect(HarnessSupport.note(.hooks, among: [claude]) == nil)
-        // Claude Code compacts on its own, and the page says so.
-        let gap = "On Claude Code, compaction hooks don’t run."
-        #expect(HarnessSupport.hooksGap(among: [claude]) == gap)
+        #expect(HarnessSupport.hooksGap(among: [claude]) == nil)
         #expect(HarnessSupport.pageFootnote(harness: claude)
-            == "Claude Code uses Shepherd’s instructions, skills, tools and MCP servers. " + gap)
-        for event in HookEvent.allCases {
-            #expect(HarnessSupport.runs(event, harness: claude.id) == ![.preCompact, .postCompact].contains(event))
-        }
+            == "Claude Code uses Shepherd’s instructions, skills, tools and MCP servers.")
+        #expect(HookEvent.allCases.allSatisfy { HarnessSupport.runs($0, harness: claude.id) })
     }
 
     @Test func noNoteWhileEveryHarnessThatIsOnRunsTheFeature() {
@@ -40,21 +36,19 @@ struct HarnessSupportTests {
         }
     }
 
-    @Test func museSaysWhichHooksDoNotRun() {
-        let muse = HostSettings.Harness(id: "muse", name: "Muse Code", note: "1.5.1", on: true)
-        #expect(HarnessSupport.missing(.hooks, harness: "muse"))
-        #expect(!HarnessSupport.missing(.subagentProfiles, harness: "muse"))
-        #expect(HarnessSupport.note(.hooks, among: [muse]) == "Partly on Muse Code")
-        let said = "On Muse Code, only thread start, thread end, compaction and notification hooks run. "
-            + "Hooks on messages, tools, stopping and subagents don’t run, so they block nothing there."
-        #expect(HarnessSupport.hooksGap(among: [muse]) == said)
-        #expect(HarnessSupport.gapSentence(harness: muse) == said + " Goals aren’t on Muse Code yet.")
-        #expect(HarnessSupport.missing(.goals, harness: "muse"))
-        #expect(!HarnessSupport.missing(.goals, harness: "kestrel"))
+    /// Muse Code and Codex hold a run for every hook but those around a tool.
+    @Test(arguments: [("muse", "Muse Code"), ("codex", "Codex")])
+    func museAndCodexLackOnlyToolHooks(_ id: String, _ name: String) {
+        let harness = HostSettings.Harness(id: id, name: name, note: "", on: true)
+        #expect(HarnessSupport.missing(harness: id) == [.hooks])
+        #expect(HarnessSupport.note(.hooks, among: [harness]) == "Partly on \(name)")
+        #expect(HarnessSupport.note(.goals, among: [harness]) == nil)
+        let said = "On \(name), hooks before and after tools don’t run, so they block nothing there."
+        #expect(HarnessSupport.hooksGap(among: [harness]) == said)
+        #expect(HarnessSupport.gapSentence(harness: harness) == said)
         #expect(HarnessSupport.hooksGap(among: rows(kestrel: true)) == nil)
         for event in HookEvent.allCases {
-            #expect(HarnessSupport.runs(event, harness: "muse")
-                == [.sessionStart, .sessionEnd, .preCompact, .postCompact, .notification].contains(event))
+            #expect(HarnessSupport.runs(event, harness: id) == ![.preToolUse, .permissionRequest, .postToolUse].contains(event))
             #expect(HarnessSupport.runs(event, harness: "kestrel"))
         }
     }
@@ -64,16 +58,9 @@ struct HarnessSupportTests {
         var codex = HostSettings.Harness(id: "codex", name: "Codex", note: "0.154.0", on: true, installed: true)
         let both = [codex, muse]
         #expect(HarnessSupport.note(.hooks, among: both) == "Partly on Codex or Muse Code")
-        #expect(HarnessSupport.note(.goals, among: both) == "Not on Codex or Muse Code yet")
         let gaps = both.compactMap { HarnessSupport.hooksGap(among: [$0]) }
         #expect(gaps.map { $0.prefix(while: { $0 != "," }) } == ["On Codex", "On Muse Code"])
         #expect(HarnessSupport.hooksGap(among: both) == gaps.joined(separator: " "))
-        #expect(HarnessSupport.gapSentence(harness: codex)?.hasSuffix("Goals aren’t on Codex yet.") == true)
-        // Codex tells the host when it compacts, as Muse Code does.
-        for event in HookEvent.allCases {
-            #expect(HarnessSupport.runs(event, harness: "codex")
-                == [.sessionStart, .sessionEnd, .preCompact, .postCompact, .notification].contains(event))
-        }
         codex.on = false
         #expect(HarnessSupport.note(.hooks, among: [codex, muse]) == "Partly on Muse Code")
     }
@@ -88,19 +75,19 @@ struct HarnessSupportTests {
     @Test func antigravityLacksWhatMuseDoesAndCompactionHooks() {
         let muse = HostSettings.Harness(id: "muse", name: "Muse Code", note: "1.5.1", on: true)
         let antigravity = HostSettings.Harness(id: "antigravity", name: "Antigravity", note: "1.6.2", on: true)
-        #expect(HarnessSupport.missing(harness: "antigravity") == [.hooks, .goals])
+        #expect(HarnessSupport.missing(harness: "antigravity") == [.hooks])
         #expect(HarnessSupport.note(.hooks, among: [antigravity]) == "Partly on Antigravity")
         #expect(HarnessSupport.note(.hooks, among: [muse, antigravity]) == "Partly on Muse Code or Antigravity")
-        #expect(HarnessSupport.note(.goals, among: [muse, antigravity]) == "Not on Muse Code or Antigravity yet")
+        #expect(HarnessSupport.note(.goals, among: [muse, antigravity]) == nil)
         let gaps = [muse, antigravity].compactMap { HarnessSupport.hooksGap(among: [$0]) }
         #expect(gaps.map { $0.prefix(while: { $0 != "," }) } == ["On Muse Code", "On Antigravity"])
         #expect(HarnessSupport.hooksGap(among: [muse, antigravity]) == gaps.joined(separator: " "))
         // Antigravity compacts on its own, and the page says so.
-        let said = "On Antigravity, only thread start, thread end and notification hooks run. "
-            + "Hooks on messages, tools, stopping, compaction and subagents don’t run, so they block nothing there."
-        #expect(HarnessSupport.gapSentence(harness: antigravity) == said + " Goals aren’t on Antigravity yet.")
+        let said = "On Antigravity, hooks before and after tools and on compaction don’t run, so they block nothing there."
+        #expect(HarnessSupport.gapSentence(harness: antigravity) == said)
         for event in HookEvent.allCases {
-            #expect(HarnessSupport.runs(event, harness: antigravity.id) == [.sessionStart, .sessionEnd, .notification].contains(event))
+            #expect(HarnessSupport.runs(event, harness: antigravity.id)
+                == ![.preToolUse, .permissionRequest, .postToolUse, .preCompact, .postCompact].contains(event))
         }
     }
 

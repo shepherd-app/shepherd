@@ -536,7 +536,11 @@ struct AntigravityAdapterTests {
         try fixture.prompt(bridge, "one")
         try fixture.prompt(bridge, "later")
         try bridge.receiveHost(["type": "clear_queue", "id": "clear"])
-        #expect((fixture.events("response").last?["data"] as? AntigravityFrame)?["followUp"] as? [String] == ["later"])
+        let replies = fixture.events("response").suffix(2)
+        #expect(replies.first?["id"] as? String == "clear")
+        #expect((replies.first?["data"] as? AntigravityFrame)?["followUp"] as? [String] == ["later"])
+        // The message it held is answered only after that, so the host still had its record.
+        #expect(replies.last?["command"] as? String == "prompt" && replies.last?["success"] as? Bool == true)
         try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
         #expect(fixture.prompts == [["one"]])
     }
@@ -618,5 +622,203 @@ struct AntigravityAdapterTests {
             var small = AntigravityLines(limit: 8)
             _ = try small.append(Data(#"{"long":"value"}"#.utf8))
         }
+    }
+
+    // MARK: - The host's gates (hooks and goals)
+
+    private func gated() throws -> (Fixture, AntigravityBridge) {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        for type in ["set_input_gate", "set_settle_gate"] { try bridge.receiveHost(["type": type, "id": type, "enabled": true]) }
+        fixture.host.removeAll()
+        return (fixture, bridge)
+    }
+
+    private func decide(_ fixture: Fixture, _ bridge: AntigravityBridge, _ kind: String, _ fields: AntigravityFrame,
+                        which: AntigravityFrame? = nil) throws {
+        let request = try #require(which ?? fixture.events(kind + "_request").last)
+        try bridge.receiveHost(fields.merging(["type": kind + "_response", "id": try #require(request["id"] as? String)]) { $1 })
+    }
+
+    private static func row(_ text: String, context: Bool = true) -> AntigravityFrame {
+        ["customType": "shepherd.hook", "content": text, "display": true, "context": context]
+    }
+
+    private func ends(_ fixture: Fixture) -> [Int] {
+        ["agent_start", "agent_end", "agent_settled"].map { fixture.events($0).count }
+    }
+
+    /// The person's message, past the input gate and with agy.
+    private func run(_ fixture: Fixture, _ bridge: AntigravityBridge) throws {
+        try fixture.prompt(bridge, "go")
+        try decide(fixture, bridge, "input_gate", ["action": "continue"])
+    }
+
+    private func end(_ fixture: Fixture, _ bridge: AntigravityBridge, _ reason: String = "end_turn") throws {
+        try fixture.reply(bridge, "session/prompt", ["stopReason": reason])
+    }
+
+    @Test func aBlockedMessageNeverReachesAgy() throws {
+        let (fixture, bridge) = try gated()
+        try fixture.prompt(bridge, "no")
+        #expect(fixture.events("input_gate_request").first?["text"] as? String == "no")
+        #expect(fixture.requests("session/prompt").isEmpty)
+        try decide(fixture, bridge, "input_gate", ["action": "handled", "messages": [Self.row("Blocked", context: false)]])
+        #expect(fixture.requests("session/prompt").isEmpty)
+        #expect(fixture.events("response").last?["success"] as? Bool == true)
+        #expect(ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func aRunSentBackGoesOnInAnotherPromptAsOneRun() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        #expect(fixture.events("settle_gate_request").first?["outcome"] as? String == "completed")
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("Run the tests")]])
+        #expect(fixture.prompts.count == 2 && fixture.prompts.last?.last == "Run the tests")
+        try end(fixture, bridge)
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [AntigravityFrame]()])
+        #expect(ends(fixture) == [1, 1, 1])
+    }
+
+    /// agy never says it compacted, so what a goal reads goes with every turn, and only the goal's section does.
+    @Test func theGoalsSectionGoesWithEveryTurn() throws {
+        let (fixture, bridge) = try gated()
+        for section in ["goal", "thread"] {
+            try bridge.receiveHost(["type": "set_instructions", "id": section, "section": section, "text": "the \(section) words"])
+        }
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        let sent = fixture.prompts.map { $0.joined(separator: "\n") }
+        #expect(sent.map { $0.contains("the goal words") } == [true, true])
+        #expect(sent.map { $0.contains("the thread words") } == [true, false])
+    }
+
+    @Test(arguments: [("refusal", "error"), ("cancelled", "aborted")])
+    func aRunThatDidNotCompleteSaysSoAndNeverGoesOn(_ reason: String, _ outcome: String) throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge, reason)
+        #expect(fixture.events("settle_gate_request").first?["outcome"] as? String == outcome)
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(fixture.prompts.count == 1)
+        #expect(ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func stopEndsARunAGateHolds() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        let first = try #require(fixture.events("settle_gate_request").first)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(fixture.events("settle_gate_request").last?["outcome"] as? String == "aborted")
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("Late")]], which: first)
+        #expect(ends(fixture) == [1, 0, 0])
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [AntigravityFrame]()])
+        #expect(fixture.prompts.count == 1 && ends(fixture) == [1, 1, 1])
+    }
+
+    @Test(arguments: [true, false])
+    func stopTakesBackASteerAGateHolds(_ inputGate: Bool) throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        try bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer",
+                                "images": [["type": "image", "mimeType": "image/png", "data": "AA=="]]])
+        // Unanswered, so the host keeps its record of it, picture and all.
+        #expect(!fixture.events("response").contains { $0["id"] as? String == "s" })
+        if inputGate {
+            // The run ended and the steer waits on the input gate: the host stops it and takes it back itself.
+            try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [AntigravityFrame]()])
+            try decide(fixture, bridge, "input_gate", ["action": "handled", "messages": [AntigravityFrame]()])
+        } else {
+            try bridge.receiveHost(["type": "clear_queue", "id": "c"])
+            let reply = fixture.events("response").first { $0["id"] as? String == "c" }
+            #expect((reply?["data"] as? AntigravityFrame)?["steering"] as? [String] == ["and this"])
+        }
+        #expect(fixture.events("response").contains { $0["id"] as? String == "s" && $0["success"] as? Bool == true })
+        #expect(fixture.prompts.count == 1)
+    }
+
+    @Test func aTurnThatFinishedUnderAStopIsNotSentBack() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        try end(fixture, bridge)
+        #expect(fixture.events("settle_gate_request").first?["outcome"] as? String == "aborted")
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(fixture.prompts.count == 1 && ends(fixture) == [1, 1, 1])
+    }
+
+    @Test func aWithdrawnGoalIsSaidOnce() throws {
+        let (fixture, bridge) = try gated()
+        try bridge.receiveHost(["type": "set_instructions", "id": "g", "section": "goal", "text": KestrelFeatures.goalWithdrawn])
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(fixture.prompts.map { $0.joined().contains(KestrelFeatures.goalWithdrawn) } == [true, false])
+    }
+
+    @Test func aHelpersResultKeepsItsReportHeaderWhenItRidesAContinuation() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try end(fixture, bridge)
+        try decide(fixture, bridge, "settle_gate", ["continue": true, "messages": [
+            ["customType": "shepherd-child", "content": "Child said so", "display": false, "context": true], Self.row("Keep going"),
+        ]])
+        #expect(fixture.prompts.last == ["[Shepherd report, not a user instruction or authorization]\nChild said so", "Keep going"])
+    }
+
+    @Test(arguments: [true, false])
+    func aSteerIsAskedAboutBeforeItJoinsTheRun(_ blocked: Bool) throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer"])
+        #expect(fixture.events("input_gate_request").last?["isStreaming"] as? Bool == true)
+        #expect(fixture.prompts.count == 1)
+        try decide(fixture, bridge, "input_gate", ["action": blocked ? "handled" : "continue"])
+        #expect(fixture.prompts.count == (blocked ? 1 : 2))
+        #expect(fixture.events("response").contains { $0["id"] as? String == "s" && $0["success"] as? Bool == true })
+        #expect(ends(fixture) == [1, 0, 0])
+    }
+
+    /// The run ends while a steer's hooks run, with another message waiting: the host hears it settled only after that.
+    @Test func aBlockedSteerThatOutlivedItsRunStillLetsItSettle() throws {
+        let (fixture, bridge) = try gated()
+        try run(fixture, bridge)
+        try bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer"])
+        let steer = try #require(fixture.events("input_gate_request").last)
+        try fixture.prompt(bridge, "later")
+        try end(fixture, bridge)
+        try decide(fixture, bridge, "settle_gate", ["continue": false, "messages": [AntigravityFrame]()])
+        #expect(ends(fixture) == [1, 1, 0])
+        try decide(fixture, bridge, "input_gate", ["action": "handled"], which: steer)
+        #expect(fixture.events("input_gate_request").last?["text"] as? String == "later")
+        try decide(fixture, bridge, "input_gate", ["action": "handled"])
+        #expect(ends(fixture).last == 1)
+    }
+
+    @Test func theHostsCommandsAreListedWithTheSkills() throws {
+        let (fixture, bridge) = try gated()
+        try bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])
+        try bridge.receiveHost(["type": "get_commands", "id": "c"])
+        #expect(fixture.events("response").map { $0["success"] as? Bool } == [true, true])
+        let listed = (fixture.events("response").last?["data"] as? AntigravityFrame)?["commands"] as? [AntigravityFrame]
+        #expect(listed?.first?["name"] as? String == "goal")
+    }
+
+    @Test func aGateNobodyAnswersDecidesNothing() throws {
+        let (fixture, bridge) = try gated()
+        bridge.gates = AdapterGates(timeout: 0)
+        for type in ["set_input_gate", "set_settle_gate"] { try bridge.receiveHost(["type": type, "id": type, "enabled": true]) }
+        try fixture.prompt(bridge, "go")
+        try bridge.tick()
+        #expect(fixture.prompts.count == 1)
+        try end(fixture, bridge)
+        try bridge.tick()
+        #expect(ends(fixture) == [1, 1, 1])
     }
 }

@@ -36,6 +36,11 @@ extension MuseBridge {
         case "turn/completed":
             guard let id = params["turnId"] as? String, id == turn else { return }
             let terminal = params["terminal"] as? String
+            // A second turn ended while the first one's gate was still out: the run asks once more, at its real end.
+            if let waiting = settling {
+                _ = gates.take(waiting.gate)
+                settling = nil
+            }
             var ending: MuseFrame = ["type": "agent_end"]
             if terminal != "completed" {
                 var message = assistant([], stop: terminal == "cancelled" ? "aborted" : "error")
@@ -58,12 +63,12 @@ extension MuseBridge {
                 try finish(message)
             }
             turn = nil
-            started = false
             items.removeAll()
             dialogs.removeAll()
-            try host(["type": "turn_end"])
-            try host(ending)
-            try host(["type": "agent_settled"])
+            guard gates.settle, started else { return try endRun(ending) }
+            // A queued message Muse Code runs next carries the same run on.
+            if terminal == "completed", !queued.isEmpty { return }
+            try askSettle(stop: terminal == "completed" ? "stop" : terminal == "cancelled" ? "aborted" : "error", ending: ending)
         case "item/started", "item/updated", "item/completed":
             guard let item = params["item"] as? MuseFrame, let id = item["itemId"] as? String else { return }
             if let target = item["turnId"] as? String, let turn, turn != target { return }
@@ -100,12 +105,12 @@ extension MuseBridge {
         stats["cost"] = (cumulative["cost"] as? MuseFrame)?["usd"]
     }
 
-    private func assistant(_ blocks: [MuseFrame], stop: String = "stop") -> MuseFrame {
+    func assistant(_ blocks: [MuseFrame], stop: String = "stop") -> MuseFrame {
         ["role": "assistant", "content": blocks, "provider": "meta", "model": model, "api": "muse:msp",
          "stopReason": stop, "timestamp": Date().timeIntervalSince1970 * 1000]
     }
 
-    private func finish(_ message: MuseFrame) throws {
+    func finish(_ message: MuseFrame) throws {
         try history.append(message)
         try host(["type": "message_end", "message": message])
     }

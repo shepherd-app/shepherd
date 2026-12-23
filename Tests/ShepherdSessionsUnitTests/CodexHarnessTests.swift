@@ -53,9 +53,9 @@ struct CodexHarnessTests {
         }
     }
 
-    @Test func aMoveToItCarriesNoGoalAndNoTurnHeldPartWay() {
+    @Test func aMoveToItCarriesAGoalAndNoTurnHeldPartWay() {
         let harness: any AgentHarness = make(Self.ready)
-        #expect(!harness.keepsGoals && !harness.continuesInterruptedTurns)
+        #expect(harness.keepsGoals && !harness.continuesInterruptedTurns)
     }
 
     @Test func versionsAreReadFromCodexsLineAndComparedAsNumbers() {
@@ -114,12 +114,12 @@ struct CodexHarnessTests {
         }
         var agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
         agent.serviceTier = .fast
-        let env = try command(agent)
+        let env = try command(agent, ["SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "1"])
         #expect(env["SHEPHERD_CODEX_BINARY"] == "/fixture/bin/codex")
         #expect(env["SHEPHERD_CODEX_MODEL"] == "gpt-fixture")
         #expect(env["SHEPHERD_CODEX_SERVICE_TIER"] == "fast")
         #expect(env["SHEPHERD_HARNESS_ENGINE"] == "codex")
-        #expect(env["SHEPHERD_GOALS_ENABLED"] == "0")
+        #expect(env["SHEPHERD_EXT_GOAL"] == "1" && env["SHEPHERD_GOALS_ENABLED"] == "1", "the host runs its goal")
         #expect(try command(agent, model: nil)["SHEPHERD_CODEX_MODEL"] == nil, "Codex picks its own default")
         #expect(try access(agent) == "full")
         #expect(try access(agent) == "full", "a resumed thread has the same access")

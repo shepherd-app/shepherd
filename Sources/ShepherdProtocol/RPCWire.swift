@@ -1011,7 +1011,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     /// `aborted`, `cancelled` or `timeout`.
     case toolCancel(id: String, reason: String?)
     /// Kestrel asks the host before a step goes on (`<kind>_request`: `tool_gate`, `tool_result`, `settle_gate`,
-    /// `input_gate`), or for a remote MCP server's sign-in (`mcp_credential`); the host answers with `RPCCommand.harness("<kind>_response", …)` under the same id. `fields` is the
+    /// `input_gate`), or for a remote MCP server's sign-in (`mcp_credential`); Claude Code's adapter also tells of a compaction
+    /// this way (`compaction_hook`), which nothing answers. The host answers with `RPCCommand.harness("<kind>_response", …)` under the same id. `fields` is the
     /// whole record.
     case harnessRequest(kind: String, id: String, fields: JSONValue)
     /// A run is held before its next model request (`RPCCommand.holdAtBoundary`): everything before it has been sent.
@@ -1138,7 +1139,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case "tool_cancel":
             self = .toolCancel(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                reason: try? c.decodeIfPresent(String.self, forKey: .reason))
-        case "tool_gate_request", "tool_result_request", "settle_gate_request", "input_gate_request", "mcp_credential_request":
+        case "tool_gate_request", "tool_result_request", "settle_gate_request", "input_gate_request", "mcp_credential_request",
+             "compaction_hook_request":
             self = .harnessRequest(kind: String(type.dropLast("_request".count)),
                                    id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                    fields: (try? JSONValue(from: decoder)) ?? .object([:]))
