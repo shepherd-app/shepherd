@@ -153,12 +153,12 @@ struct SettingsSearchTests {
     @Test func searchFollowsTheSwitchesOnThisMac() {
         let off = SettingsCatalog.Shown(designTool: false, computerUse: false, nativeSubagents: false)
         let on = SettingsCatalog.Shown(designTool: true, computerUse: true, nativeSubagents: true)
-        for (query, section) in [("design_get", SettingsSection.tools), ("computer use", .tools), ("concurrency", .pi)] {
+        for (query, section) in [("design_get", SettingsSection.tools), ("computer use", .tools)] {
             #expect(section.matches(for: query, shown: off).isEmpty, "\(query)")
         }
         #expect(SettingsSection.tools.matches(for: "computer use", shown: on) == ["Computer use"])
         #expect(SettingsSection.tools.matches(for: "design_get", shown: on) == ["Design references"])
-        #expect(SettingsSection.pi.matches(for: "concurrency", shown: on) == ["Run at most"])
+        #expect(SettingsSection.pi.matches(for: "concurrency", shown: on).isEmpty, "how many helpers run has no limit to set")
     }
 
     @Test func experimentsFindsEveryRowItsPageDraws() {

@@ -120,7 +120,6 @@ struct UserTurn: View, Equatable {
                                 CaptureCardHead(capture: capture, refs: bubble.imageRefs)
                             }
                         } else {
-                        // An Orchestrator's transcript records how many images a message carried, and no pictures.
                         SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
                                      timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
                             if let command = bubble.command {

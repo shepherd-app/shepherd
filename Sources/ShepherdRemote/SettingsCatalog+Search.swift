@@ -137,7 +137,7 @@ extension SettingsCatalog {
             [.row("Suggested instructions", ["lessons", "learned"]), .row("Waiting"), .row("Learn from", ["threads", "loops", "automations"]),
              .row("Can suggest for"), .row("Instruction files"), .row("Design tool", ["designs", "boards", "mockups"]), .row("Goals"),
              .row(projectsExperiment, ["coordinate", "project work", "new project"]),
-             .row(orchestratorsExperiment, ["team", "engineers", "manage", "lead", "delegate", "orchestrator"]),
+             .row(orchestratorsExperiment, ["team", "subthreads", "manage", "dispatch", "delegate", "orchestrator"]),
              .row("Thread groups", ["sidebar", "group threads"]),
              .row("Computer use", ["apps", "click", "type", "control", "desktop", "permissions"]),
              .row("Allowed apps", ["accessibility", "screen recording", "permissions"]),
