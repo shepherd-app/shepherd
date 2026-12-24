@@ -280,6 +280,7 @@ struct SidebarProjectMenu: View {
         // Finder and Terminal reach This Mac's folders only.
         if project.space != nil, !project.missing {
             Button("Rename Space…") { vm.spaceRenameTarget = project.space }
+            SpaceIconMenu(vm: vm, space: project.space)
             Button("Add Child Space…") {
                 vm.addingChildProject = vm.childProjectModel(path: project.path, name: project.name)
             }

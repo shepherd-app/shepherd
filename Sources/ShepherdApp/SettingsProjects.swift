@@ -1,6 +1,7 @@
 import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
+import ShepherdCore
 
 struct ProjectsSettings: View {
     let vm: ShepherdViewModel
@@ -13,12 +14,16 @@ struct ProjectsSettings: View {
     var body: some View {
         Group {
             if let project = model.selected {
+                let icon = vm.spaceIcon(host: UUID(uuidString: project.host.id)) { $0.id == project.project.projectID }
                 ProjectSettingsDetail(model: model, project: project, cookies: vm.projectCookies, cookieScope: vm.cookieScope(for: project),
                                       hooks: vm.hooks,
                                       openHooks: {
                                           vm.hooks.spaceFilter = nil
                                           vm.settingsSection = .hooks
                                       },
+                                      icon: icon?.facts,
+                                      chooseIcon: { if let icon { vm.chooseSpaceIcon(icon.target) } },
+                                      resetIcon: { if let icon { Task { await vm.resetSpaceIcon(icon.target) } } },
                                       rename: project.project.projectID != nil ? { vm.spaceRenameTarget = project.project.projectID } : nil,
                                       remove: project.project.projectID != nil ? { vm.requestSpaceDelete(project.project.projectID) } : nil,
                                       harnesses: vm.settings.harnessRows)
@@ -36,8 +41,9 @@ struct ProjectsSettings: View {
         }
     }
 
-    /// What a row offers besides opening: in its context menu and, the same, to VoiceOver.
-    @ViewBuilder private func rowActions(_ row: ProjectsRow) -> some View {
+    /// What a row offers besides opening: in its context menu and, the same, to VoiceOver. The icon's entries differ:
+    /// a submenu among the accessibility actions stops the row's own press from opening the space.
+    @ViewBuilder private func rowActions<Icon: View>(_ row: ProjectsRow, @ViewBuilder icon: () -> Icon) -> some View {
         if row.children > 0 {
             Button(model.collapsed.contains(row.id) ? "Expand" : "Collapse") { model.collapsed.formSymmetricDifference([row.id]) }
         }
@@ -46,7 +52,18 @@ struct ProjectsSettings: View {
         }
         if row.project.projectID != nil {
             Button("Rename Space…") { vm.spaceRenameTarget = row.project.projectID }
+            icon()
             Button("Remove Space…", role: .destructive) { vm.requestSpaceDelete(row.project.projectID) }
+        }
+    }
+
+    /// Space Icon's entries without their submenu.
+    @ViewBuilder private func iconActions(_ space: SpaceID?) -> some View {
+        if let space, let icon = vm.spaceIcon(host: nil, where: { $0.id == space }) {
+            Button("Choose Icon Image…") { vm.chooseSpaceIcon(icon.target) }
+            if icon.facts.chosen {
+                Button("Use Project’s Icon") { Task { await vm.resetSpaceIcon(icon.target) } }
+            }
         }
     }
 
@@ -75,7 +92,9 @@ struct ProjectsSettings: View {
                 }
                 ForEach(model.visible) { row in
                     SpaceListRow(row: row, collapsed: model.collapsed.contains(row.id), open: { Task { await model.open(row) } }) {
-                        rowActions(row)
+                        rowActions(row) { SpaceIconMenu(vm: vm, space: row.project.projectID) }
+                    } accessibility: {
+                        rowActions(row) { iconActions(row.project.projectID) }
                     }
                     .equatable()
                 }
@@ -86,11 +105,12 @@ struct ProjectsSettings: View {
 }
 
 /// One space in the list. Compares by what it draws, so a change redraws its own row and no other.
-private struct SpaceListRow<Actions: View>: View, Equatable {
+private struct SpaceListRow<Actions: View, Spoken: View>: View, Equatable {
     let row: ProjectsRow
     let collapsed: Bool
     let open: () -> Void
     @ViewBuilder let actions: Actions
+    @ViewBuilder let accessibility: Spoken
 
     nonisolated static func == (a: SpaceListRow, b: SpaceListRow) -> Bool { a.row == b.row && a.collapsed == b.collapsed }
 
@@ -114,6 +134,6 @@ private struct SpaceListRow<Actions: View>: View, Equatable {
         .buttonStyle(.plain)
         .accessibilityLabel(row.isSubproject ? "Open \(row.project.name) under \(row.parentName ?? "")" : "Open \(row.project.name)")
         .contextMenu { actions }
-        .accessibilityActions { actions }
+        .accessibilityActions { accessibility }
     }
 }

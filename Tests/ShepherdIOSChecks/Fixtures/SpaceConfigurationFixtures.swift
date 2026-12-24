@@ -15,7 +15,11 @@ extension FixtureCatalog {
         let mcp = ProjectFile(path: ".shepherd/mcp.json", category: .mcp, exists: true)
         let skill = ProjectResource(kind: .skill, name: "checkout-review", description: "Review checkout changes.", path: ".shepherd/skills/checkout-review/SKILL.md")
         let inherited = ProjectResource(kind: .skill, name: "release-notes", description: "Draft notes from the changelog.", path: ".shepherd/skills/release-notes/SKILL.md")
-        let host = FixtureHostData(id: FixtureData.studio, name: "acme-studio", state: ShepherdState(spaces: [space]), reply: { request in
+        // The space's icon was chosen, so its row offers the project's own again.
+        var state = ShepherdState(spaces: [space])
+        state.sidebarIcons = [space.id.rawValue: HomeFixtureData.logo]
+        state.chosenSpaceIcons = [space.id.rawValue]
+        let host = FixtureHostData(id: FixtureData.studio, name: "acme-studio", state: state, reply: { request in
             guard case .projects(let id, let action) = request else { return nil }
             let result: RemoteProjectsResult
             switch action {
@@ -44,8 +48,50 @@ extension FixtureCatalog {
         func routes(_ section: SpaceConfigurationSection? = nil) -> [MobileRoute] {
             [.settings(.root), .settings(.spaces), .settings(.spaceConfiguration(host: host.id, directory: root, name: name, section: section))]
         }
+        let menu = "Choose an icon for acme-web"
+        // The Icon row ends the page, below the fold on a phone, and a lazy page makes it only once it scrolls there.
+        @MainActor func showIconRow() async {
+            SidebarAutomationsCheck.enableAccessibility()
+            await FixtureCheck.wait("the loaded space", seconds: 8) { TriggerFlowCheck.element("Skills", prefix: true) != nil }
+            await TriggerFlowCheck.scrollDown(holding: nil)
+            await FixtureCheck.wait("the Icon row's menu", seconds: 8) { TriggerFlowCheck.element(menu) != nil }
+        }
+        /// How many controllers are presented over the app's windows.
+        @MainActor func presented() -> Int {
+            (FixtureWindows.shared.primary?.windows ?? []).reduce(0) { count, window in
+                var top = window.rootViewController, count = count
+                while let next = top?.presentedViewController { (top, count) = (next, count + 1) }
+                return count
+            }
+        }
         return [
             FixtureScreen(name: "space-configuration", hosts: [host], routes: routes(), tab: .settings),
+            FixtureScreen(name: "space-configuration-icon", hosts: [host], routes: routes(), tab: .settings, prepare: { _ in
+                await showIconRow()
+            }),
+            // The Mac drops with the photo chooser up: the chooser goes, the row stays off, and nothing reopens.
+            FixtureScreen(name: "space-configuration-icon-offline", hosts: [host], routes: routes(), tab: .settings, prepare: { app in
+                await showIconRow()
+                let before = presented()
+                await TriggerFlowCheck.pick("Photos", in: menu)
+                await FixtureCheck.wait("the photo chooser", seconds: 8) { presented() > before }
+                app.hosts.setForeground(false)
+                @MainActor func rowOff() -> Bool {
+                    TriggerFlowCheck.element(menu)?.accessibilityTraits.contains(.notEnabled) == true
+                        && TriggerFlowCheck.element("Reconnect to save changes.") != nil
+                }
+                await FixtureCheck.wait("the chooser gone and the Icon row off with its reason", seconds: 8) { presented() == before && rowOff() }
+                app.hosts.setForeground(true)
+                await FixtureCheck.wait("the Icon row on again", seconds: 8) {
+                    TriggerFlowCheck.element(menu)?.accessibilityTraits.contains(.notEnabled) == false
+                }
+                try? await Task.sleep(for: .seconds(1))
+                guard presented() == before else { FixtureCheck.fail("The photo chooser reopened by itself") }
+                app.hosts.setForeground(false)
+                await FixtureCheck.wait("the Icon row off again", seconds: 8) { rowOff() }
+                await TriggerFlowCheck.scrollDown(holding: nil)
+                FixtureCheck.report("FIXTURE CHECK ok: the Icon row stays through a disconnect and no chooser reopens")
+            }),
             FixtureScreen(name: "space-configuration-skills", hosts: [host], routes: routes(.skills), tab: .settings),
             FixtureScreen(name: "space-configuration-mcp", hosts: [host], routes: routes(.mcp), tab: .settings, prepare: { _ in
                 SidebarAutomationsCheck.enableAccessibility()

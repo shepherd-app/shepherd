@@ -75,7 +75,7 @@ public enum MobileRoute: Hashable, Codable, Sendable {
         case .padDesign(let route): route.host
         case .projects(let route): route.host
         case .forge(let route): route.host
-        case .settings(.spaceConfiguration(let host, _, _, _)): host
+        case .settings(.spaceConfiguration(let host, _, _, _, _)): host
         case .home, .newThread, .search, .settings: nil
         }
     }
@@ -329,7 +329,8 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     case space(String)
     /// Rename, hide, reorder and remove the host's spaces (`spaces.lifecycle.v1`). Opened from Spaces.
     case organizeSpaces
-    case spaceConfiguration(host: UUID, directory: String, name: String, section: SpaceConfigurationSection? = nil)
+    /// `space` is the one its icon belongs to: `directory` has its links resolved, so it may not be the space's own path.
+    case spaceConfiguration(host: UUID, directory: String, name: String, section: SpaceConfigurationSection? = nil, space: SpaceID? = nil)
     /// The root instructions every session Shepherd starts reads.
     case instructions
     /// One root instruction file in the editor.

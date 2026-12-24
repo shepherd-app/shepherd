@@ -15,6 +15,7 @@ extension MobileLayout {
     static let settingsCardRadius: CGFloat = SH.Radius.xxl
     /// A row: 52pt at least, 16pt in at the sides, 10pt above and below its text.
     static let settingsRowHeight: CGFloat = 52
+    static let settingsSpaceIcon: CGFloat = 24
     static let settingsRowInset: CGFloat = SH.Space.xl
     static let settingsRowPadding: CGFloat = SH.Space.m + SH.Space.xxs
     /// The column a row's leading glyph sits in, and that glyph.
