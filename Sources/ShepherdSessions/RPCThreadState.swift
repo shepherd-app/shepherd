@@ -1327,7 +1327,7 @@ final class RPCThreadState {
         stoppedCalls.insert(id)
         runningTools.remove(id)
         commandEnded(id)
-        endDiagnostic("tool:" + id)
+        diagnosticTimings["tool:" + id] = nil // It never reported back, so it has no duration.
         askingCalls.removeAll { $0.id == id }
         if fileCalls.remove(id) != nil { onTurnEvent?(.callEnded(id: id, ok: false)) }
         live[index].value.status = "aborted"
