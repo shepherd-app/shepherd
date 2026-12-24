@@ -308,6 +308,7 @@ extension RPCThreadState {
             paused = false
             queueNotice = nil
         }
+        if settleCapture != nil, !running, dispatches.isEmpty, paused, !resumes { aloneAfterCapture.append(id) }
         // After the resume above: a goal does not step aside for a paused queue.
         yieldGoalToQueue()
         // Only a running pi can take a steer: one of our prompts still on its way has not
@@ -644,7 +645,14 @@ extension RPCThreadState {
         guard workAdmission(), !heldForHandOff else { return }
         guard startingQueueChild == nil, !items.contains(where: { unknownQueueChildren.contains($0.entry.id) }) else { return }
         releaseLapsedHolds()
-        guard !piBusy, !paused, session.isAlive, isServable, dialogs.isEmpty else { return }
+        guard !piBusy, session.isAlive, isServable, dialogs.isEmpty else { return }
+        while !aloneAfterCapture.isEmpty {
+            let id = aloneAfterCapture.removeFirst()
+            guard paused, items.contains(where: { $0.entry.id == id && $0.entry.state == .queued }) else { continue }
+            deliver(count: 1, only: id)
+            return
+        }
+        guard !paused else { return }
         // An interrupt's messages are an explicit send: an editor open on another one doesn't hold them.
         if let ids = interrupting {
             guard !interruptAbortPending else { return }
@@ -690,12 +698,12 @@ extension RPCThreadState {
                 expiresAt: expiresAt, completion: completion)
     }
 
-    /// Hands the first `count` queued items to pi as one prompt.
-    private func deliver(count: Int, delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
+    /// Hands the first `count` queued items (of the one `only` names, where given) to pi as one prompt.
+    private func deliver(count: Int, only: UUID? = nil, delivery: RPCStreamingBehavior = .followUp, expiresAt: Double? = nil,
                          completion: @escaping () -> Void = {}) {
         var batch: [QueueItem] = []
         var bytes = 0
-        for item in items.filter({ $0.entry.state == .queued }).prefix(count) {
+        for item in items.filter({ $0.entry.state == .queued && (only == nil || $0.entry.id == only) }).prefix(count) {
             let size = item.images.reduce(0) { $0 + $1.data.count }
             if !batch.isEmpty, bytes + size > Self.imageBytesLimit { break }
             bytes += size
@@ -1276,6 +1284,7 @@ extension RPCThreadState {
         let pending = preparingPrompts
         preparingPrompts.removeAll()
         sendAfterCapture = nil
+        aloneAfterCapture = []
         if !pending.isEmpty { discardPreparedTurn?() }
         for (id, completion) in pending {
             dropDispatch(id)
@@ -1303,6 +1312,7 @@ extension RPCThreadState {
         recoveryFence = nil
         // Stop wins over an interrupt under way: its messages stay queued, and the queue waits.
         interrupting = nil
+        aloneAfterCapture = []
         // A settle or a released editor can arrive before clear_queue answers.
         paused = true
         queueNotice = nil
@@ -1532,6 +1542,7 @@ extension RPCThreadState {
         cancelPreparingPrompts()
         interrupting = nil
         settleCapture = nil
+        aloneAfterCapture = []
         discardPreparedTurn?()
         for dispatch in dispatches { live.removeAll { $0.kind == .pending(dispatch.id) } }
         dispatches.removeAll()
