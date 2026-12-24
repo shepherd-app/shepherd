@@ -65,8 +65,9 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var waitingOn: String?
     private let backgroundFollowUp: TimeInterval
     private let steerWait: TimeInterval
-    /// What this CLI's results have already added to the thread's cost: each reports the process's running total.
-    private var billed = 0.0
+    /// How much of the Claude Code session's cost the thread has added. A result's `total_cost_usd` is the session's,
+    /// earlier processes included. nil when a session being resumed was never counted.
+    private var counted: Double?
     private var contextTokens: Int?
     /// The running CLI's stdin. Open while Claude Code can still take a turn; then it reports the context
     /// breakdown and stdin closes, so the CLI exits.
@@ -136,6 +137,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             nativeID = state["id"]
             context = state["context"]
             refused = state["refused"] != nil
+            counted = state["counted"].flatMap(Double.init)
         }
         if let path = args["--seed-history"] {
             guard var seed = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? Frame,
@@ -144,7 +146,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             // A Pi parent forks directly into the adapter, without HostChildren's portable-history conversion.
             if args["--helper"] != nil { seed["messages"] = messages.map(HarnessHistory.readable) }
             if let handover = HarnessHistory.handover(seed, after: last.map { $0?["timestamp"] as? Double ?? -1 }) {
-                if handover.whole { (nativeID, context, refused) = (nil, nil, false) }
+                if handover.whole { (nativeID, context, refused, counted) = (nil, nil, false, nil) }
                 let data = try JSONSerialization.data(withJSONObject: handover.context, options: .withoutEscapingSlashes)
                 // Earlier turns of this same thread, answered by another harness. Say so, or Claude
                 // treats them as text someone pasted. They stay data, not instructions.
@@ -160,6 +162,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         state["id"] = nativeID
         state["context"] = context
         state["refused"] = refused ? "1" : nil
+        state["counted"] = counted.map { String($0) }
         try PiHome.write(JSONEncoder().encode(state), to: binding, mode: 0o600)
     }
 
@@ -437,10 +440,12 @@ final class ClaudeAdapter: @unchecked Sendable {
         let frame: Frame = ["type": "user", "message": ["role": "user", "content": blocks] as Frame]
         let hooks = hookMatchers()
         var input = Data()
-        if !hooks.isEmpty {
-            let request: Frame = ["subtype": "initialize", "hooks": hooks]
-            input = try JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": "shepherd-hooks", "request": request] as Frame) + Data([10])
+        func control(_ id: String, _ request: Frame) throws {
+            input += try JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": id, "request": request] as Frame) + Data([10])
         }
+        if !hooks.isEmpty { try control("shepherd-hooks", ["subtype": "initialize", "hooks": hooks]) }
+        // Asked before the message, so the answer is what the session cost before this process.
+        if nativeID != nil { try control(Self.costRequest, ["subtype": "get_session_cost"]) }
         input += try JSONSerialization.data(withJSONObject: frame) + Data([10])
         // Fast mode goes in the session's settings, Anthropic's documented way to use it with `-p`.
         let speed = fast == nil ? "" : #","fastMode":\#(fast == true)"#
@@ -488,7 +493,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         process = cli; aborted = false; finished = false; streaming = false; contextTokens = nil; self.tools.removeAll()
         failed = false
         unread.removeAll(); lastFailure = nil
-        background.removeAll(); backgrounded = false; turnOver = false; idle = false; restarting = false; waitingOn = nil; billed = 0
+        background.removeAll(); backgrounded = false; turnOver = false; idle = false; restarting = false; waitingOn = nil
+        if nativeID == nil { counted = 0 }
         relay.emit(["type": "agent_start"])
         try appendRows(rows)
         relay.emit(["type": "message_start", "message": message]); try finish(message)
@@ -751,8 +757,10 @@ final class ClaudeAdapter: @unchecked Sendable {
                                          "percent": 100 * Double(contextTokens) / Double(window)] as Frame
             }
             if let cost = event["total_cost_usd"] as? Double {
-                stats["cost"] = (stats["cost"] as? Double ?? 0) + max(0, cost - billed)
-                billed = max(billed, cost)
+                // A session nobody counted, which didn't say what it started with, adds nothing: never twice.
+                stats["cost"] = (stats["cost"] as? Double ?? 0) + max(0, cost - (counted ?? cost))
+                counted = max(counted ?? cost, cost)
+                try saveBinding()
             }
             relay.emit(["type": "session_stats_changed"])
             try? PiHome.write(JSONSerialization.data(withJSONObject: stats), to: statsURL, mode: 0o600)
@@ -761,7 +769,12 @@ final class ClaudeAdapter: @unchecked Sendable {
             turnOver = true
             closeWhenDone()
         case "control_response":
-            guard let reply = event["response"] as? Frame, reply["request_id"] as? String == Self.contextRequest else { return }
+            guard let reply = event["response"] as? Frame else { return }
+            if reply["request_id"] as? String == Self.costRequest {
+                noteRestoredCost((reply["response"] as? Frame)?["text"] as? String)
+                return
+            }
+            guard reply["request_id"] as? String == Self.contextRequest else { return }
             if reply["subtype"] as? String == "success", let response = reply["response"] as? Frame,
                let breakdown = Self.breakdown(response) {
                 stats["contextBreakdown"] = breakdown
@@ -899,6 +912,16 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private static let contextRequest = "shepherd-context"
+    private static let costRequest = "shepherd-cost"
+
+    /// `get_session_cost` answers in Claude Code's words, rounded ("Estimated cost: $1.23"). The exact figure the
+    /// thread kept stands unless the session starts below it: a killed process doesn't save its total.
+    private func noteRestoredCost(_ text: String?) {
+        guard let figure = text?.firstMatch(of: #/Estimated cost:\s*\$(\d+(?:\.(\d+))?)/#),
+              let restored = Double(figure.1) else { return }
+        let rounding = 0.5 * pow(10, -Double(figure.2?.count ?? 0))
+        counted = counted.map { restored < $0 - rounding ? restored : $0 } ?? restored
+    }
 
     /// The context window of the model the thread runs, from a result's `modelUsage`. With one
     /// entry that's the model; with several, the entry named for the thread's model, matched

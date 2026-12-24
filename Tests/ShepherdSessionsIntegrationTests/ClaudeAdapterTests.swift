@@ -843,6 +843,91 @@ struct ClaudeAdapterTests {
         #expect(try binding()["id"] == nil && binding()["refused"] == nil)
     }
 
+    /// A resumed session's `total_cost_usd` includes what it cost before, so the thread adds only what it hasn't
+    /// counted. `get_session_cost` says, rounded, what the process starts with.
+    @Test(arguments: [
+        // saved thread cost, how much of the session it counted, what the CLI says it starts with, result, thread cost
+        CostCase("an earlier total nobody kept", thread: 5, counted: nil, says: "$4.0000", total: 5, expected: 6),
+        CostCase("an exact total behind a rounded one", thread: 1.23456, counted: "1.23456", says: "$1.23", total: 1.5, expected: 1.5),
+        CostCase("a stopped turn never counted", thread: 3, counted: "3", says: "$3.5000", total: 4, expected: 4),
+        CostCase("a killed process that didn't save its total", thread: 3, counted: "3", says: "$2.0000", total: 2.5, expected: 3.5),
+        CostCase("no answer about a total nobody kept", thread: 5, counted: nil, says: nil, total: 9, expected: 5),
+        CostCase("no answer about a kept total", thread: 4, counted: "4", says: nil, total: 4.5, expected: 4.5),
+    ])
+    func aResumedSessionAddsOnlyWhatTheThreadHasNotCounted(_ c: CostCase) async throws {
+        let answer = c.says.map { #"{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-cost","response":{"text":"Estimated cost:        \#($0)\nTotal duration (API):  0s"}}}"# }
+            ?? #"{"type":"control_response","response":{"subtype":"error","request_id":"shepherd-cost","error":"unknown"}}"#
+        let root = try scratch.make()
+        let id = "12345678-1234-4123-8123-123456789103"
+        var binding = ["id": id]
+        binding["counted"] = c.counted
+        try JSONEncoder().encode(binding).write(to: root.appendingPathComponent("native.json"))
+        try JSONSerialization.data(withJSONObject: ["cost": c.thread]).write(to: root.appendingPathComponent("usage.json"))
+        try answer.write(to: root.appendingPathComponent("answer"), atomically: true, encoding: .utf8)
+        let f = try GateFixture(root, script: #"""
+        record
+        cat answer; echo
+        record
+        echo '{"type":"result","is_error":false,"total_cost_usd":\#(c.total)}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("agent_settled")
+        #expect(try f.read("received").first?["request"] as? [String: String] == ["subtype": "get_session_cost"])
+        try f.adapter.receive(["type": "get_session_stats"])
+        let cost = try #require((try f.events("response").last?["data"] as? Frame)?["cost"] as? Double)
+        #expect(abs(cost - c.expected) < 0.000001, "\(cost)")
+    }
+
+    struct CostCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let thread: Double, counted: String?, says: String?, total: Double, expected: Double
+
+        init(_ name: String, thread: Double, counted: String?, says: String?, total: Double, expected: Double) {
+            (testDescription, self.thread, self.counted, self.says, self.total, self.expected) = (name, thread, counted, says, total, expected)
+        }
+    }
+
+    /// A handover that replaces the conversation starts a new Claude Code session, which counts from nothing; one
+    /// that only adds what another harness answered resumes the old session.
+    @Test(arguments: [true, false])
+    func aHandedOverThreadAddsOnlyWhatClaudeCodeAdds(whole: Bool) async throws {
+        let root = try scratch.make()
+        try JSONEncoder().encode(["id": "12345678-1234-4123-8123-123456789104", "counted": "2"]).write(to: root.appendingPathComponent("native.json"))
+        try JSONSerialization.data(withJSONObject: ["cost": 7]).write(to: root.appendingPathComponent("usage.json"))
+        try Data((#"{"role":"user","content":[{"type":"text","text":"here"}],"timestamp":0.5}"# + "\n").utf8)
+            .write(to: root.appendingPathComponent("messages.jsonl"))
+        try #"{"version":1,"messages":[{"role":"user","content":[{"type":"text","text":"elsewhere"}],"timestamp":1}],"context":[],"whole":\#(whole)}"#
+            .write(to: root.appendingPathComponent("handoff.json"), atomically: true, encoding: .utf8)
+        let cli = root.appendingPathComponent("fixture-cli")
+        try PiHome.write(Data(#"""
+        #!/bin/sh
+        IFS= read -r request
+        case "$request" in *get_session_cost*)
+            echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-cost","response":{"text":"Estimated cost: $2.00"}}}'
+            IFS= read -r request ;;
+        esac
+        case " $* " in *" --resume "*) echo '{"type":"result","is_error":false,"total_cost_usd":3}' ;;
+        *) echo '{"type":"result","is_error":false,"total_cost_usd":1}' ;;
+        esac
+        """#.utf8), to: cli, mode: 0o700)
+        let frames = Locked<[Data]>([])
+        let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", root.appendingPathComponent("messages.jsonl").path,
+                                         "--instructions", cli.path, "--executable", cli.path, "--workspace", root.path,
+                                         "--tools", "Read", "--mcp-config", root.appendingPathComponent("mcp.json").path,
+                                         "--seed-history", root.appendingPathComponent("handoff.json").path],
+                                        relay: ClaudeToolRelay { data in frames.withValue { $0.append(data) } })
+        try adapter.receive(["type": "prompt", "message": "go on"])
+        try await eventually("Claude Code settled") {
+            frames.withValue { $0.contains { String(decoding: $0, as: UTF8.self).contains("agent_settled") } }
+        }
+        try adapter.receive(["type": "get_session_stats"])
+        let last = try #require(frames.withValue { $0.last })
+        let stats = try #require((JSONSerialization.jsonObject(with: last) as? Frame)?["data"] as? Frame)
+        #expect(stats["cost"] as? Double == 8, "one more either way")
+    }
+
     @Test func nativeResumeCarriesPriorTurnsOnceAndAccumulatesThreadStats() async throws {
         let root = try scratch.make()
         let cli = root.appendingPathComponent("fixture-cli")
@@ -855,8 +940,13 @@ struct ClaudeAdapterTests {
         test -z "${SHEPHERD_SOCKET-}${SHEPHERD_AGENT_ID-}"
         case " $* " in *" --strict-mcp-config "*) ;; *) exit 1 ;; esac
         IFS= read -r request
+        total=0.03
         if test -f sent; then
             case " $* " in *" --resume 12345678-1234-4123-8123-123456789101 "*) ;; *) exit 2 ;; esac
+            case "$request" in *get_session_cost*) ;; *) exit 5 ;; esac
+            echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-cost","response":{"text":"Estimated cost:        $0.0300"}}}'
+            IFS= read -r request
+            total=0.06
             case "$request" in *"previous text"*) exit 3 ;; esac
         else
             case "$request" in *"previous text"*) ;; *) exit 4 ;; esac
@@ -867,7 +957,7 @@ struct ClaudeAdapterTests {
         echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call1","content":"Instructions"}]}}'
         echo '{"type":"stream_event","event":{"index":0,"delta":{"type":"text_delta","text":"answer"}}}'
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"answer"}],"usage":{"input_tokens":5,"cache_read_input_tokens":4,"output_tokens":2}}}'
-        echo '{"type":"result","is_error":false,"total_cost_usd":0.03,"modelUsage":{"sonnet":{"contextWindow":200000}},"usage":{"input_tokens":11,"output_tokens":2,"cache_read_input_tokens":4}}'
+        echo '{"type":"result","is_error":false,"total_cost_usd":'"$total"',"modelUsage":{"sonnet":{"contextWindow":200000}},"usage":{"input_tokens":11,"output_tokens":2,"cache_read_input_tokens":4}}'
         """#
         try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
         let args = ["--model", "sonnet", "--session", file.path, "--seed-history", seed.path,
