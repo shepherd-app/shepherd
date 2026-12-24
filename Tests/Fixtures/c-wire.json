@@ -1830,6 +1830,7 @@
             "native.revisions.v1",
             "agent.worktree.record.v1",
             "agent.worktree.move.v1",
+            "spaces.icon.v1",
             "native.fleetDigest.v1",
             "files.write.v1",
             "files.create.v1",
