@@ -12,6 +12,17 @@ public enum RemoteHostClientError: LocalizedError, CustomStringConvertible, Send
     case disconnected
     case timeout
 
+    static let connectionClosedBeforeSend = Self.rejected(code: "not_sent", message: "Connection closed before the request was sent")
+
+    /// The connection closed under the request: the host said nothing about it.
+    var isLostConnection: Bool {
+        switch (self, Self.connectionClosedBeforeSend) {
+        case (.disconnected, _): true
+        case (.rejected(let code, let message), .rejected(let closed, let words)): code == closed && message == words
+        default: false
+        }
+    }
+
     public var errorDescription: String? {
         // Screens show localizedDescription; without one the system says "The operation couldn’t be completed".
         switch self {
@@ -1659,7 +1670,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                         return
                     }
                     guard self.isOpen, connectionGeneration == nil || self.connectionGeneration == connectionGeneration else {
-                        continuation.resume(throwing: RemoteHostClientError.rejected(code: "not_sent", message: "Connection closed before the request was sent"))
+                        continuation.resume(throwing: RemoteHostClientError.connectionClosedBeforeSend)
                         return
                     }
                     let id = self.nextRequestID

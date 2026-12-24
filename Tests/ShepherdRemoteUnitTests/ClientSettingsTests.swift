@@ -122,6 +122,8 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
     func showPrompt(_ prompt: HostSignInPrompt) { lock.withLock { pendingPrompt = prompt } }
     var refuses = false
     var drops = false
+    /// What a read throws while the connection drops.
+    var lost = RemoteHostClientError.disconnected
     var requests: [String] { lock.withLock { log } }
     /// The server's JSON as the host holds it, for `mcpEntry`.
     var entryJSON = "{}"
@@ -142,7 +144,8 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
             defer { nextRead = nil }
             return nextRead
         }
-        if refuses { throw RemoteHostClientError.disconnected }
+        if drops { throw lost }
+        if refuses { throw RemoteHostClientError.rejected(code: "inventory_failed", message: "The host said no.") }
         let result: RemoteHostInventoryResult = lock.withLock {
             log.append("inventory.\(request)")
             switch request {
@@ -484,6 +487,22 @@ struct ClientSettingsTests {
         await config.refresh(.kestrel, on: host)
         #expect(config.problems[host.id] == nil)
         #expect(config.kestrel[host.id]?.first?.id == "openai")
+    }
+
+    @Test(arguments: [RemoteHostClientError.disconnected, .connectionClosedBeforeSend])
+    func aReadTheConnectionDroppedUnderIsNoProblem(error: RemoteHostClientError) async {
+        let client = FakeConfigClient(), config = ClientHostConfig()
+        let host = SettingsHost(id: UUID(), name: "Studio", client: client,
+                                capabilities: [RemoteProtocol.hostInventoryCapability, RemoteProtocol.harnessAccountsCapability])
+        await config.refresh(.codex, on: host)
+        await config.refresh(.providers, on: host)
+        client.drops = true
+        client.lost = error
+        await config.refresh(.codex, on: host)
+        await config.refresh(.providers, on: host)
+        await config.refresh(.claude, on: host)
+        #expect(config.problems[host.id] == nil)
+        #expect(config.providers[host.id]?.first?.id == "anthropic")
     }
 
     @Test(arguments: [false, true])

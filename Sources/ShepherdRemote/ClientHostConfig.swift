@@ -268,6 +268,8 @@ public final class ClientHostConfig {
         } catch {
             guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             if let readID, accountRead[page]?[host.id] != readID { return }
+            // The page asked by itself and says the Mac is offline; it reads again once it's back.
+            if (error as? RemoteHostClientError)?.isLostConnection == true { return }
             problems[host.id] = settingsProblem(error)
         }
     }
