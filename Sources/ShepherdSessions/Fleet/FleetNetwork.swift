@@ -24,16 +24,26 @@ struct FleetNetwork: Sendable {
 /// The system configuration's notice that an interface's address changed (Wi-Fi to Ethernet, a VPN or Tailscale coming up, a new lease).
 private final class InterfaceWatcher: @unchecked Sendable {
     private let queue = DispatchQueue(label: "shepherd.fleet.network")
-    private let onChange: @Sendable () -> Void
     private var store: SCDynamicStore?
 
+    /// What the store's callback calls: the store owns it, so a notice already on its way when the watcher is stopped and
+    /// dropped reads nothing of the watcher's.
+    private final class Target {
+        let onChange: @Sendable () -> Void
+        init(_ onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
+    }
+
     init(_ onChange: @escaping @Sendable () -> Void) {
-        self.onChange = onChange
-        var context = SCDynamicStoreContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+        let target = Unmanaged.passRetained(Target(onChange))
+        var context = SCDynamicStoreContext(version: 0, info: target.toOpaque(), retain: nil,
+                                            release: { Unmanaged<Target>.fromOpaque($0).release() }, copyDescription: nil)
         guard let store = SCDynamicStoreCreate(nil, "Shepherd Fleet" as CFString, { _, _, info in
             guard let info else { return }
-            Unmanaged<InterfaceWatcher>.fromOpaque(info).takeUnretainedValue().onChange()
-        }, &context) else { return }
+            Unmanaged<Target>.fromOpaque(info).takeUnretainedValue().onChange()
+        }, &context) else {
+            target.release()
+            return
+        }
         let keys = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"] as CFArray
         let patterns = ["State:/Network/Interface/.*/IPv4", "State:/Network/Interface/.*/IPv6", "State:/Network/Interface/.*/Link"] as CFArray
         guard SCDynamicStoreSetNotificationKeys(store, keys, patterns), SCDynamicStoreSetDispatchQueue(store, queue) else { return }

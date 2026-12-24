@@ -13607,7 +13607,11 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// Server queue only, even to look: it brings the thread's delivery up to date and caches it.
     func rpcThread(forAgent agentID: AgentID) -> RPCThreadState? {
+        #if DEBUG
+        dispatchPrecondition(condition: .onQueue(queue))
+        #endif
         guard let agent = store.state.agents.first(where: { $0.id == agentID }),
               let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
               let paneID = agent.paneID, let sessionID = tab.layout.leaf(withID: paneID)?.sessionID else { return nil }

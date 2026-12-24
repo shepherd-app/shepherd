@@ -57,6 +57,13 @@ final class FleetFSEvents {
         }
     }
 
+    #if DEBUG
+    /// Tests: run in the stream's callback, with the paths it was told, before it looks at its owner and once it is done,
+    /// so a test can stop the stream while a callback is on its way. Set before `start`: the stream takes its own copy,
+    /// so its delivery queue reads nothing that can still change.
+    var beforeCallback: (@Sendable ([String]) -> Void)?
+    var afterCallback: (@Sendable ([String]) -> Void)?
+    #endif
     /// Tests: events are received and thrown away, the way a dropped one is, so a test can make an index drift.
     var isDropping: Bool {
         get { lock.withLock { dropping } }
@@ -119,21 +126,30 @@ final class FleetFSEvents {
             timer.activate()
             rootTimer = timer
         }
-        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+        let target = Unmanaged.passRetained(Target(self))
+        var context = FSEventStreamContext(version: 0, info: target.toOpaque(), retain: nil,
+                                           release: { Unmanaged<Target>.fromOpaque($0!).release() }, copyDescription: nil)
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, ids in
             guard let info else { return }
-            let owner = Unmanaged<FleetFSEvents>.fromOpaque(info).takeUnretainedValue()
             let names = unsafeBitCast(paths, to: CFArray.self) as? [String] ?? []
+            let target = Unmanaged<Target>.fromOpaque(info).takeUnretainedValue()
+            #if DEBUG
+            target.beforeCallback?(names)
+            defer { target.afterCallback?(names) }
+            #endif
             var events: [Event] = []
             events.reserveCapacity(count)
             for index in 0..<min(count, names.count) { events.append(Event(path: names[index], flags: flags[index], id: ids[index])) }
-            let kept = events.filter { !owner.isExcluded($0.path) }
+            let kept = events.filter { !FleetFSEvents.isExcluded($0.path, root: target.root, names: target.excludedDirectoryNames) }
             guard !kept.isEmpty else { return }
-            owner.queue.async { owner.deliver(kept) }
+            target.queue.async { target.owner?.deliver(kept) }
         }
         let options = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes
         guard let stream = FSEventStreamCreate(nil, callback, &context, [root] as CFArray, since ?? FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
-                                               latency, FSEventStreamCreateFlags(options)) else { return false }
+                                               latency, FSEventStreamCreateFlags(options)) else {
+            target.release()
+            return false
+        }
         let exclusions = Self.streamExclusions(root: root).filter(isExcluded)
         if !exclusions.isEmpty, !FSEventStreamSetExclusionPaths(stream, exclusions as CFArray) {
             ShepherdLog.warning("file events: build folders under \(root) could not be excluded")
@@ -146,6 +162,27 @@ final class FleetFSEvents {
         }
         self.stream = stream
         return true
+    }
+
+    /// What the stream's callback works from: the stream owns it, so a callback already on its way when the stream is
+    /// stopped and its owner dropped reads nothing of the owner's, and delivers to no one.
+    private final class Target {
+        let root: String
+        let queue: DispatchQueue
+        let excludedDirectoryNames: Set<String>
+        weak var owner: FleetFSEvents?
+        #if DEBUG
+        let beforeCallback: (@Sendable ([String]) -> Void)?
+        let afterCallback: (@Sendable ([String]) -> Void)?
+        #endif
+
+        init(_ owner: FleetFSEvents) {
+            (root, queue, excludedDirectoryNames) = (owner.root, owner.queue, owner.excludedDirectoryNames)
+            self.owner = owner
+            #if DEBUG
+            (beforeCallback, afterCallback) = (owner.beforeCallback, owner.afterCallback)
+            #endif
+        }
     }
 
     private func isExcluded(_ path: String) -> Bool {

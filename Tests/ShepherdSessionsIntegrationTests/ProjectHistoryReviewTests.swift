@@ -258,8 +258,13 @@ struct ProjectHistoryReviewTests {
             taskID = try #require(assigned.tasks.first?.id)
             worker = try #require(assigned.tasks.first?.workerAgentID)
             try await eventually("worker settles") { rig.host.server.state.projects[0].tasks.first { $0.id == taskID }?.phase == .settled }
-            let thread = try #require(rig.agents.current[worker]?.server.rpcThread(forAgent: worker))
-            let scope = ProjectChildScope(key: .init(ownerID: rig.host.server.state.projects[0].ownerID, projectID: p.id, operationID: operation), workerAgentID: worker, sessionID: try #require(thread.piSessionID), generation: thread.generation, epoch: rig.host.server.state.projects[0].tasks[0].childScopeEpoch ?? 0)
+            let server = try #require(rig.agents.current[worker]?.server)
+            // The thread is the server queue's, and so is the lookup that finds it.
+            let (session, generation) = try await server.enqueue { [worker] in
+                let thread = try #require(server.rpcThread(forAgent: worker))
+                return (try #require(thread.piSessionID), thread.generation)
+            }
+            let scope = ProjectChildScope(key: .init(ownerID: rig.host.server.state.projects[0].ownerID, projectID: p.id, operationID: operation), workerAgentID: worker, sessionID: session, generation: generation, epoch: rig.host.server.state.projects[0].tasks[0].childScopeEpoch ?? 0)
             if i == 0 { oldScope = scope }
             let counts = try await rig.host.server.enqueue { (rig.host.server.projectChildClosed.count, rig.host.server.projectChildStopped.count, rig.host.server.currentProjectChildScope.count) }
             #expect(counts.0 <= Project.retainedMessages && counts.1 <= Project.retainedMessages && counts.2 == 0)
