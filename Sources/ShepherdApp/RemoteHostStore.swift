@@ -1062,15 +1062,13 @@ final class RemoteHostStore {
         return try await client(hostID).listDir(path: path)
     }
 
-    /// The host's pi model ids and default (remote model picker).
+    /// The host's pi model ids and default (remote model picker). A harness it couldn't read keeps what it listed before.
     func listModels(hostID: UUID, retryFailed: Bool = false) async throws -> ModelListing {
         let client = try client(hostID)
         let listing = try await client.listModels(retryFailed: retryFailed)
         // A connection replaced since may be to another Mac.
-        if let connection = allConnections.first(where: { $0.id == hostID }), connection.client === client {
-            knownListings.learn(listing, of: listingKey(connection))
-        }
-        return listing
+        guard let connection = allConnections.first(where: { $0.id == hostID }), connection.client === client else { return listing }
+        return knownListings.learn(listing, of: listingKey(connection))
     }
 
     /// The models a host last listed, in this launch or an earlier one, so a picker opens on them while `listModels` asks

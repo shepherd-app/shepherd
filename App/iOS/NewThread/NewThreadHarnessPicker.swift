@@ -109,6 +109,8 @@ final class MobileHarnessPicker {
     private(set) var sections: [SHHarnessModelSection] = []
     private(set) var empty: SHHarnessEmpty?
     private(set) var signIn: String?
+    /// The harness showing lists what it had: its list couldn't be read just now.
+    private(set) var failure: SHHarnessEmpty?
     private(set) var loading = true
     @ObservationIgnored private(set) var picker: HarnessModelPicker?
     @ObservationIgnored private(set) var current: String?
@@ -144,7 +146,7 @@ final class MobileHarnessPicker {
 
     /// Asks for the list that couldn't be read again: its page says it is loading until `ask`, which updates the models, ends.
     func retry(_ ask: @MainActor () async -> Void) async {
-        guard empty?.retries == true, !retrying else { return }
+        guard empty?.retries == true || failure != nil, !retrying else { return }
         attempt += 1
         let mine = attempt
         retrying = true
@@ -177,7 +179,7 @@ final class MobileHarnessPicker {
 
     private func rebuild() {
         guard let picker else {
-            (rail, sections, empty, signIn, loading) = ([], [], nil, nil, true)
+            (rail, sections, empty, signIn, failure, loading) = ([], [], nil, nil, nil, true)
             return
         }
         loading = false
@@ -191,6 +193,12 @@ final class MobileHarnessPicker {
                 SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
                                   name: AgentEngine.parse($0.id).model, spoken: $0.name)
             })
+        }
+        if case .harness(let engine) = tab, picker.failedBeside(engine) {
+            failure = SHHarnessEmpty(title: picker.name(of: engine), message: HarnessModelPicker.failedMessage,
+                                     action: HarnessModelPicker.retryTitle, retries: true, busy: retrying)
+        } else {
+            failure = nil
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {
             let name = picker.name(of: engine)
@@ -245,7 +253,7 @@ struct HarnessModelPopover: View {
     var body: some View {
         SHHarnessModelPicker(
             query: $picker.query, rail: rail, tab: picker.query.isEmpty ? picker.tabID : nil, sections: picker.sections,
-            empty: picker.empty, signIn: picker.signIn, loading: picker.loading,
+            empty: picker.empty, signIn: picker.signIn, failure: picker.failure, loading: picker.loading,
             thinking: settings.thinking, currentThinking: settings.currentThinking,
             speeds: settings.speeds, currentSpeed: settings.currentSpeed,
             modelEnabled: modelEnabled, thinkingEnabled: settings.enabled, speedEnabled: settings.enabled,
@@ -394,6 +402,7 @@ struct HarnessModelSheet: View {
                     } else if let empty = picker.query.isEmpty ? picker.empty : nil {
                         emptyCard(empty)
                     } else {
+                        if picker.query.isEmpty, let failure = picker.failure { failureRow(failure) }
                         if picker.tabID == "recent" && picker.query.isEmpty {
                             // Keep Recent separate from the lazy provider list. A current model can
                             // appear in both; reusing its provider row loses the source subtitle.
@@ -466,6 +475,26 @@ struct HarnessModelSheet: View {
         .disabled(!modelEnabled)
         .accessibilityLabel(row.spoken + (source.map { ", \($0)" } ?? "") + (row.fast ? ", offers Fast" : "") + (row.note.map { ", \($0)" } ?? ""))
         .accessibilityAddTraits(row.isCurrent ? .isSelected : [])
+    }
+
+    /// The list couldn't be read again: over the models it had.
+    private func failureRow(_ failure: SHHarnessEmpty) -> some View {
+        Group {
+            if failure.busy {
+                SHBusyLabel("Loading models…").frame(maxWidth: .infinity, alignment: .leading).shOnLongWait()
+            } else {
+                HStack(spacing: SH.Space.m) {
+                    Text(failure.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(failure.action) { Task { await picker.retry(retry) } }
+                        .foregroundStyle(Color.sh.lanternText)
+                        .frame(minHeight: SH.Height.touch)
+                }
+            }
+        }
+        .padding(.horizontal, SH.Space.l)
+        .frame(minHeight: MobileLayout.modelSheetRowHeight)
     }
 
     private func emptyCard(_ empty: SHHarnessEmpty) -> some View {

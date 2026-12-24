@@ -334,11 +334,15 @@ final class ComposerStates {
         return cached.listing
     }
 
-    func setModels(_ listing: ModelListing, host: UUID, session: UUID?) {
-        guard !forgottenHosts.contains(host) else { return }
-        known.learn(listing, of: host)
-        guard !listing.isMissingAHarness else { return }
+    /// Keeps the host's answer and returns what to show for it (`KnownModels.learn`). One it couldn't wholly read is asked
+    /// for again rather than cached.
+    @discardableResult
+    func setModels(_ answer: ModelListing, host: UUID, session: UUID?) -> ModelListing {
+        guard !forgottenHosts.contains(host) else { return answer }
+        let listing = known.learn(answer, of: host)
+        guard !answer.isMissingAHarness, answer.failedHarnesses == nil else { return listing }
         models[host] = (session, listing)
+        return listing
     }
 
     /// The host's catalog for this connection, asked when not yet known; nil while the host is
@@ -370,7 +374,6 @@ final class ComposerStates {
         defer { if asking[id]?.answer == answer { asking[id] = nil } }
         let listing = try await answer.value
         guard host.modelCatalogID == session, host.connectedClient === client else { throw CancellationError() }
-        setModels(listing, host: id, session: session)
-        return listing
+        return setModels(listing, host: id, session: session)
     }
 }

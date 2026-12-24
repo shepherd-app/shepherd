@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 
 /// What each Mac last answered, kept on this device so a page opens on it at once, after a relaunch too, while the Mac is asked
@@ -88,13 +89,16 @@ public final class KnownModels {
         return listings[host] ?? kept[host]
     }
 
-    public func learn(_ listing: ModelListing, of host: UUID) {
+    /// Keeps what the Mac answered and returns it, with the models a harness that couldn't be read listed before
+    /// (`ModelListing.keeping`): what to show in its place.
+    @discardableResult
+    public func learn(_ answer: ModelListing, of host: UUID) -> ModelListing {
         let last = self[host]
-        guard last != listing else { return }
-        // A harness that couldn't be read just now doesn't cost the models it listed before.
-        if let last, listing.failedEngines.contains(where: { !last.models(of: $0).models.isEmpty }) { return }
+        let listing = last.map(answer.keeping) ?? answer
+        guard last != listing else { return listing }
         listings[host] = listing
         cache.save(listing, for: host)
+        return listing
     }
 
     public func forget(_ host: UUID) {
@@ -107,5 +111,46 @@ public final class KnownModels {
     private func recall(_ host: UUID) {
         read.insert(host)
         kept[host] = cache.load(host)
+    }
+}
+
+extension ModelListing {
+    /// This answer with the models `last` listed for each harness that couldn't be read just now: a failed read doesn't cost
+    /// what was known. The failure stays said. A harness that answered with none is signed out, and keeps none.
+    func keeping(_ last: ModelListing) -> ModelListing {
+        var listing = self
+        for engine in failedEngines where enabledHarnesses?.contains(engine.rawValue) != false {
+            func isOfEngine(_ id: String) -> Bool { AgentEngine.parse(id).engine == engine }
+            let kept: [String]
+            if engine == .pi {
+                kept = last.models
+                guard !kept.isEmpty else { continue }
+                listing.models = kept
+                if let offered = listing.newThreadModels { listing.newThreadModels = kept + offered.filter { !isOfEngine($0) } }
+            } else {
+                kept = (last.newThreadModels ?? []).filter(isOfEngine)
+                guard !kept.isEmpty else { continue }
+                listing.newThreadModels = (listing.newThreadModels ?? listing.models).filter { !isOfEngine($0) } + kept
+            }
+            func merged<Value>(_ mine: [String: Value]?, _ theirs: [String: Value]?) -> [String: Value]? {
+                var result = mine ?? [:]
+                for id in kept { result[id] = theirs?[id] }
+                return mine == nil && result.isEmpty ? nil : result
+            }
+            func merged(_ mine: [String]?, _ theirs: [String]?) -> [String]? {
+                guard mine != nil || theirs != nil else { return nil }
+                return (mine ?? []).filter { !kept.contains($0) } + (theirs ?? []).filter(kept.contains)
+            }
+            listing.thinkingLevels = merged(listing.thinkingLevels, last.thinkingLevels)
+            listing.serviceTiers = merged(listing.serviceTiers, last.serviceTiers)
+            listing.contexts = merged(listing.contexts, last.contexts)
+            listing.names = merged(listing.names, last.names)
+            listing.withoutThinking = merged(listing.withoutThinking, last.withoutThinking)
+            listing.withoutImages = merged(listing.withoutImages, last.withoutImages)
+            if let usual = last.defaultModel, kept.contains(usual), engine == .pi || listing.defaultModel == nil {
+                listing.defaultModel = usual
+            }
+        }
+        return listing
     }
 }

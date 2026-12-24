@@ -149,6 +149,9 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// Whether `engine` has no model to offer because its list couldn't be read: its page offers to try again, not to sign in.
     public func failedToLoad(_ engine: AgentEngine) -> Bool { failed.contains(engine) && !offersModels(engine) }
 
+    /// Whether `engine`'s list couldn't be read while it still lists what it had: the list says so, with Try again.
+    public func failedBeside(_ engine: AgentEngine) -> Bool { failed.contains(engine) && offersModels(engine) }
+
     /// Each word typed appears in the model's id (without its harness) or its name, ignoring case: ids join words with
     /// hyphens, people type spaces.
     private static func words(_ query: String) -> [String] { query.lowercased().split(separator: " ").map(String.init) }

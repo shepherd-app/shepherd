@@ -34,13 +34,31 @@ struct ModelListingCacheTests {
         var failed = Self.listing
         failed.newThreadModels = ["acme/large"]
         failed.failedHarnesses = ["kestrel"]
-        known.learn(failed, of: host)
-        #expect(known[host] == Self.listing)
+        var said = Self.listing
+        said.failedHarnesses = ["kestrel"]
+        #expect(known.learn(failed, of: host) == said, "the models stay, and so does the failure")
+        #expect(known[host] == said)
 
         var signedOut = failed
         signedOut.failedHarnesses = nil
         known.learn(signedOut, of: host)
         #expect(known[host] == signedOut, "signed out is an answer")
+    }
+
+    @Test func aPiThatCouldNotBeReadKeepsItsModelsBesideTheOthersNewOnes() {
+        let known = KnownModels(), host = UUID()
+        known.learn(Self.listing, of: host)
+        let failed = ModelListing(models: [], defaultModel: "kestrel:acme/next", newThreadModels: ["kestrel:acme/next"],
+                                  enabledHarnesses: ["pi", "kestrel"], failedHarnesses: ["pi"])
+        let kept = known.learn(failed, of: host)
+        #expect(kept.models == ["acme/large"])
+        #expect(kept.newThreadModels == ["acme/large", "kestrel:acme/next"])
+        #expect(kept.defaultModel == "acme/large" && kept.contexts == ["acme/large": "200K"])
+        #expect(kept.withoutThinking == ["acme/large"] && kept.names == ["acme/large": "Acme Large 2"])
+        #expect(known.learn(failed, of: host) == kept, "reading it again changes nothing")
+
+        let off = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["kestrel"], failedHarnesses: ["pi"])
+        #expect(known.learn(off, of: host) == off, "a harness switched off keeps nothing")
     }
 
     @Test func anUnreadableFileIsNothing() throws {

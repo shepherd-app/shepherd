@@ -10,12 +10,19 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 
-/// New thread's open picker against what its Mac lists: a Mac that comes back, and one that is forgotten. Each scenario runs in its own process for the accessibility tree (`ControlPress`).
+/// New thread's open picker against what its Mac lists: a Mac that comes back, one that is forgotten, and a list that
+/// can't be read. Each scenario runs in its own process for the accessibility tree (`ControlPress`).
 @Suite("The model picker keeps up with its Mac", .integrationTimeLimit)
 struct ModelPickerKeptModelsTests {
     @Test func anotherMacThatComesBackFillsTheOpenPicker() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.reconnectAndForget() }
+        }
+    }
+
+    @Test func aListThatCannotBeReadKeepsTheModelsAndOffersToTryAgain() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.failedReads() }
         }
     }
 
@@ -73,5 +80,65 @@ struct ModelPickerKeptModelsTests {
         vm.newThread.prompt = "Plan a checkout"
         try await eventuallyOnMain("the draft to be sendable") { !vm.newThread.loadingDefaults }
         #expect(vm.newThread.blocker(vm) == nil, "\(vm.newThread.blocker(vm) ?? "")")
+    }
+
+    /// Kestrel that lists a model until told it can't be read.
+    private final class BrokenKestrel: AgentHarness, Sendable {
+        let id = AgentEngine.kestrel, name = "Kestrel", note = "Experimental"
+        let broken = Locked(false)
+        struct Unreadable: Error {}
+
+        func models() throws -> ModelListing {
+            if broken.current { throw Unreadable() }
+            return ModelListing(models: ["acme/large"], defaultModel: "acme/large")
+        }
+        func listingFailed(_ error: any Error) -> Bool { true }
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            SessionCommand(argv: ["/bin/sh", "-c", "sleep 30"], env: [:])
+        }
+    }
+
+    @MainActor private static func failedReads() async throws {
+        AccessibilityNode.enable()
+        try StubPi.installAsEngine()
+        let piBroken = Locked(false)
+        let app = try AppHarness(modelCatalog: {
+            piBroken.current ? ModelListing(models: [], defaultModel: nil, failedHarnesses: ["pi"]) : ScratchServer.standInModels
+        })
+        defer { app.stop() }
+        app.settings.harnesses = ["pi": true, "kestrel": true]
+        let kestrel = BrokenKestrel()
+        app.server.harnesses[.kestrel] = kestrel
+        let vm = try await app.start(with: Fixture.state(spaces: [], agents: []))
+        app.server.setHarnesses(app.settings.harnesses)
+        try await eventuallyOnMain("both harnesses' models") {
+            vm.remoteHosts.knownModels(hostID: nil)?.newThreadModels == ["stub/model-a", "stub/model-b", "kestrel:acme/large"]
+        }
+
+        // A host that has started again has no list of its own to fall back on.
+        kestrel.broken.withValue { $0 = true }
+        piBroken.withValue { $0 = true }
+        app.server.invalidateHarnessModels(.kestrel)
+        _ = try await vm.remoteHosts.listModels(hostID: #require(vm.localHost).id)
+        let known = try #require(vm.remoteHosts.knownModels(hostID: nil))
+        #expect(known.newThreadModels == ["stub/model-a", "stub/model-b", "kestrel:acme/large"])
+        #expect(known.failedEngines == [.pi, .kestrel])
+
+        vm.openNewThread()
+        vm.newThread.setModel("kestrel:acme/large")
+        let window = try await openPicker(vm)
+        defer { window.close() }
+        let failure = "Couldn't load models, Try again"
+        try await eventuallyOnMain("the saved model with the failure beside it") {
+            said(window).contains(failure) && said(window).contains("acme/large")
+        }
+        #expect(!said(window).contains("Sign in to use"))
+
+        kestrel.broken.withValue { $0 = false }
+        piBroken.withValue { $0 = false }
+        try window.press(failure)
+        try await eventuallyOnMain("the failure to clear", timeout: .seconds(30)) { !said(window).contains(failure) }
+        #expect(said(window).contains("acme/large"))
     }
 }

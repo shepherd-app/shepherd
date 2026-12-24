@@ -109,6 +109,8 @@ final class HarnessPickerState {
     private(set) var sections: [SHHarnessModelSection] = []
     private(set) var empty: SHHarnessEmpty?
     private(set) var signIn: String?
+    /// The harness showing lists what it had: its list couldn't be read just now.
+    private(set) var failure: SHHarnessEmpty?
     private(set) var loading = true
     @ObservationIgnored private(set) var picker: HarnessModelPicker?
     @ObservationIgnored private var recent: [String] = []
@@ -161,7 +163,7 @@ final class HarnessPickerState {
 
     /// Asks for the list that couldn't be read again: its page says it is loading until `ask`, which updates the picker, ends.
     func retry(_ ask: @MainActor () async -> Void) async {
-        guard empty?.retries == true, !retrying else { return }
+        guard empty?.retries == true || failure != nil, !retrying else { return }
         attempt += 1
         let mine = attempt
         retrying = true
@@ -193,7 +195,7 @@ final class HarnessPickerState {
 
     private func rebuild() {
         guard let picker else {
-            (rail, sections, empty, signIn, loading) = ([], [], nil, nil, true)
+            (rail, sections, empty, signIn, failure, loading) = ([], [], nil, nil, nil, true)
             return
         }
         loading = false
@@ -205,6 +207,12 @@ final class HarnessPickerState {
                 SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
                                   name: AgentEngine.parse($0.id).model, spoken: $0.name)
             })
+        }
+        if case .harness(let engine) = tab, picker.failedBeside(engine) {
+            failure = SHHarnessEmpty(title: picker.name(of: engine), message: HarnessModelPicker.failedMessage,
+                                     action: HarnessModelPicker.retryTitle, retries: true, busy: retrying)
+        } else {
+            failure = nil
         }
         if case .harness(let engine) = tab, !picker.offersModels(engine) {
             let name = picker.name(of: engine)
@@ -260,7 +268,7 @@ struct HarnessPicker: View, Equatable {
     var body: some View {
         SHHarnessModelPicker(
             query: $state.query, rail: rail, tab: state.query.isEmpty ? HarnessPickerState.id(state.tab) : nil,
-            sections: state.sections, empty: state.empty, signIn: state.signIn, loading: state.loading,
+            sections: state.sections, empty: state.empty, signIn: state.signIn, failure: state.failure, loading: state.loading,
             thinking: thinking, currentThinking: currentThinking, speeds: speeds, currentSpeed: currentSpeed,
             modelEnabled: modelEnabled, thinkingEnabled: thinkingEnabled, speedEnabled: speedEnabled,
             shortcut: resetTitle == nil ? KeybindingsStore.shared.display(.modelPicker) : nil, maxHeight: maxHeight,

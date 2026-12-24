@@ -161,6 +161,8 @@ struct SHHarnessListItem: Identifiable, Equatable {
         case header(String)
         case model(SHHarnessModelRow)
         case signIn(String)
+        /// The list couldn't be read again: what it says, over the models it had.
+        case failure(SHHarnessEmpty)
     }
 
     let id: String
@@ -188,6 +190,8 @@ public struct SHHarnessModelPicker: View {
     let empty: SHHarnessEmpty?
     /// The list's last row (a harness's models, no search): "Sign in to another provider…".
     let signIn: String?
+    /// The harness showing lists what it had, since it couldn't be read just now.
+    let failure: SHHarnessEmpty?
     let loading: Bool
     let thinking: [SHThinkingOption]
     let currentThinking: String?
@@ -221,10 +225,11 @@ public struct SHHarnessModelPicker: View {
 
     static let settingsID = "#settings"
     static let signInID = "#sign-in"
+    static let failureID = "#failure"
     static let loadingID = "#loading"
 
     public init(query: Binding<String>, rail: [SHHarnessRailItem], tab: String?, sections: [SHHarnessModelSection],
-                empty: SHHarnessEmpty? = nil, signIn: String? = nil, loading: Bool = false,
+                empty: SHHarnessEmpty? = nil, signIn: String? = nil, failure: SHHarnessEmpty? = nil, loading: Bool = false,
                 thinking: [SHThinkingOption], currentThinking: String?, speeds: [SHSpeedOption], currentSpeed: String,
                 modelEnabled: Bool = true, thinkingEnabled: Bool = true, speedEnabled: Bool = true,
                 shortcut: String? = nil, maxHeight: CGFloat? = nil,
@@ -237,6 +242,7 @@ public struct SHHarnessModelPicker: View {
         self.sections = sections
         self.empty = empty
         self.signIn = signIn
+        self.failure = failure
         self.loading = loading
         self.thinking = thinking
         self.currentThinking = currentThinking
@@ -254,11 +260,14 @@ public struct SHHarnessModelPicker: View {
         self.chooseSpeed = chooseSpeed
         self.close = close
         self.retry = retry
-        items = Self.items(sections, signIn: query.wrappedValue.isEmpty ? signIn : nil, recent: tab == "recent")
+        items = Self.items(sections, signIn: query.wrappedValue.isEmpty ? signIn : nil,
+                           failure: query.wrappedValue.isEmpty ? failure : nil, recent: tab == "recent")
     }
 
-    static func items(_ sections: [SHHarnessModelSection], signIn: String?, recent: Bool = false) -> [SHHarnessListItem] {
+    static func items(_ sections: [SHHarnessModelSection], signIn: String?, failure: SHHarnessEmpty? = nil,
+                      recent: Bool = false) -> [SHHarnessListItem] {
         var items: [SHHarnessListItem] = []
+        if let failure { items.append(SHHarnessListItem(id: failureID, kind: .failure(failure))) }
         for section in sections where !section.rows.isEmpty {
             if !recent { items.append(SHHarnessListItem(id: "#" + section.id, kind: .header(section.title))) }
             for row in section.rows {
@@ -284,7 +293,8 @@ public struct SHHarnessModelPicker: View {
         if query.isEmpty, let current = items.first(where: { if case .model(let row) = $0.kind { row.isCurrent } else { false } }) {
             return current.id
         }
-        return stops.first
+        // A failure above the models is stepped to, not opened on.
+        return stops.first { $0 != Self.failureID } ?? stops.first
     }
 
     /// The lit row.
@@ -302,7 +312,7 @@ public struct SHHarnessModelPicker: View {
 
     public var body: some View {
         let sh = Color.sh
-        let _ = actions.update(chooseModel: chooseModel, openSettings: openSettings, modelEnabled: modelEnabled)
+        let _ = actions.update(chooseModel: chooseModel, openSettings: openSettings, retry: retry, modelEnabled: modelEnabled)
         VStack(spacing: 0) {
             searchRow
             VStack(spacing: 0) {
@@ -477,6 +487,7 @@ public struct SHHarnessModelPicker: View {
         switch items.first(where: { $0.id == stop })?.kind {
         case .model(let row): return row.spokenLabel(source: items.first { $0.id == stop }?.source)
         case .signIn(let title): return title
+        case .failure(let failure): return failure.message + ", " + failure.action
         case .header, nil: return nil
         }
     }
@@ -596,9 +607,12 @@ public struct SHHarnessModelPicker: View {
 @MainActor final class SHHarnessPickerActions {
     private var chooseModel: (String) -> Void = { _ in }
     private var openSettings: () -> Void = {}
+    private var retry: () -> Void = {}
     private var modelEnabled = true
 
-    func update(chooseModel: @escaping (String) -> Void, openSettings: @escaping () -> Void, modelEnabled: Bool) {
+    func update(chooseModel: @escaping (String) -> Void, openSettings: @escaping () -> Void, retry: @escaping () -> Void = {},
+                modelEnabled: Bool) {
+        self.retry = retry
         self.chooseModel = chooseModel
         self.openSettings = openSettings
         self.modelEnabled = modelEnabled
@@ -609,6 +623,7 @@ public struct SHHarnessModelPicker: View {
         case .header: break
         case .model(let row): if modelEnabled { chooseModel(row.id) }
         case .signIn: openSettings()
+        case .failure(let failure): if !failure.busy { retry() }
         }
     }
 }
@@ -797,6 +812,21 @@ struct SHHarnessListRow: View, Equatable {
                         .accessibilityHidden(true)
                 }
                 .accessibilityLabel(title)
+            case .failure(let failure):
+                SHMenuRow(highlighted: highlighted, padding: EdgeInsets(top: 0, leading: SH.Space.m, bottom: 0, trailing: SH.Space.m),
+                          height: M.rowHeight, highlight: sh.bgSelected, radius: M.rowRadius, action: choose, onHover: hover) {
+                    #if os(macOS)
+                    Color.clear.frame(width: M.checkWidth)
+                    #endif
+                    if failure.busy {
+                        SHBusyLabel("Loading models…").shOnLongWait().frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(failure.message).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(failure.action).font(.sh(.ui, weight: .medium)).foregroundStyle(sh.lanternText).fixedSize()
+                    }
+                }
+                .accessibilityLabel(failure.busy ? "Loading models" : failure.message + ", " + failure.action)
             }
         }
     }
