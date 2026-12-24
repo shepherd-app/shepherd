@@ -201,13 +201,14 @@ struct CodexDialogTests {
         let (fixture, bridge) = try open(kind)
         try ask(bridge, "item/tool/requestUserInput", Self.object(question))
         #expect(card(fixture)?["method"] as? String == "select")
-        #expect(card(fixture)?["message"] as? String == "One: first")
-        try choose(fixture, bridge, "Two")
+        #expect(card(fixture)?["message"] == nil)
+        #expect(card(fixture)?["options"] as? [String] == ["One\nfirst", "Two"])
+        try choose(fixture, bridge, "One\nfirst")
         #expect(card(fixture)?["method"] as? String == "input")
-        #expect(card(fixture)?["options"] as? [String] == ["Because"])
+        #expect(card(fixture)?["options"] as? [String] == ["Because"] && card(fixture)?["placeholder"] as? String == KestrelAsk.freeAnswer)
         try choose(fixture, bridge, "my own words")
         try choose(fixture, bridge, "Fixture")
-        #expect(result(fixture) == ["answers": ["a": ["answers": ["Two"]], "b": ["answers": ["my own words"]],
+        #expect(result(fixture) == ["answers": ["a": ["answers": ["One"]], "b": ["answers": ["my own words"]],
                                                  "c": ["answers": ["Fixture"]]]] as NSDictionary)
     }
 

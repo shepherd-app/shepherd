@@ -204,7 +204,7 @@ struct ActivityHeadlineTests {
         let done = NativeActivityCall(bash("ls", "d", start: 0, end: 500))
         let live = nativeActivityBursts([done, running])[0]
         #expect(live.state == .running && live.label == "Rendering the iPad Overview")
-        #expect(live.meta == "scripts/run-simulator.sh --platform ipad home-fleet · step 2")
+        #expect(live.meta == "scripts/run-simulator.sh --platform ipad home-fleet")
         #expect(nativeActivityBurst([NativeActivityCall(bash("ls", "x", status: "running"))]).label == "Running", "no description: today's words")
     }
 

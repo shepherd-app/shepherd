@@ -901,7 +901,7 @@ public struct NativeActivityBurst: Equatable, Sendable, Identifiable {
     public var thoughtCount: Int { thoughts.count { $0.counts } }
     /// The headline: the agent's description, else "Explored 7 files", "Edited A.swift and 2 more", "Running tests".
     public var label: String
-    /// "6 files · 4 thoughts · 48s", "+24 −31 · 5 thoughts · 1m 40s"; for a running line, the call's command or path and its step.
+    /// "6 files · 4 thoughts · 48s", "+24 −31 · 5 thoughts · 1m 40s"; for a running line, the call's command or path.
     public var meta: String
     /// What an edit phase changed, drawn in the diff colours in place of the leading "+24 −31" of `meta`; nil for any other line.
     public var diff: NativeActivityDiff?
@@ -1073,12 +1073,10 @@ public func nativeActivityBurst(_ calls: [NativeActivityCall], thoughts: [Native
     var diff: NativeActivityDiff?
     switch state {
     case .running:
-        let index = running ?? 0
-        let call = calls[index]
+        let call = calls[running ?? 0]
         kind = call.kind
         label = call.description ?? nativeRunningLabel(call)
         meta = call.name == "read_skill" ? [] : [call.detail]
-        if calls.count > 1 { meta.append("step \(index + 1)") }
     case .failed:
         label = described(calls).map(nativePastTense) ?? failedLabel(last)
         if last.kind == .run {
