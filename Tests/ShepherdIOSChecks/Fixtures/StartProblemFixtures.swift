@@ -30,6 +30,8 @@ extension FixtureCatalog {
             screen("start-problem-stopped", NativeStartProblem(kind: .stopped, signal: 9, lines: ["FATAL ERROR: Reached heap limit Allocation failed"])),
             screen("start-problem-new-conversation", NativeStartProblem(kind: .resumedAsNew)),
             screen("start-problem-folder-missing", NativeStartProblem(kind: .folderMissing)),
+            screen("start-problem-no-harness", NativeStartProblem(kind: .harnessMissing,
+                                                                  lines: ["Install Claude Code in Settings → Claude Code to resume this thread."])),
             screen("start-problem-old-host", NativeStartProblem(kind: .stopped, signal: 9), restart: false),
             screen("start-problem-not-signed-in", NativeStartProblem(kind: .notSignedIn)),
             screen("start-problem-restarting", NativeStartProblem(kind: .stopped, signal: 9)) { _, store in store.restartRequested() },

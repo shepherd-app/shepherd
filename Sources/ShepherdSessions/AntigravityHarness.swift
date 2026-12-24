@@ -122,7 +122,9 @@ struct AntigravityHarness: AgentHarness {
         sections.append(KestrelLaunch.subagentRules(launch.toolEnvironment))
         let prompt = sections.filter { !$0.isEmpty }.joined(separator: "\n\n")
         if !prompt.isEmpty {
-            let file = KestrelSessionFile.promptURL(sessionID: session, home: home)
+            guard let file = KestrelSessionFile.promptURL(sessionID: session, home: home) else {
+                throw Problem(description: "This thread's conversation id can't name a file.")
+            }
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             try PiHome.write(Data(prompt.utf8), to: file, mode: 0o600)

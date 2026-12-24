@@ -5,7 +5,12 @@ import ShepherdProtocol
 /// An agent, or an automation's run, that couldn't start.
 public struct AgentStartFailure: Error, CustomStringConvertible {
     public let message: String
-    public init(message: String) { self.message = message }
+    /// What a thread that keeps its place with this shows (`SessionServer.keepRefusedStart`).
+    public let kind: NativeStartProblem.Kind
+    public init(message: String, kind: NativeStartProblem.Kind = .refused) {
+        self.message = message
+        self.kind = kind
+    }
     public var description: String { message }
 }
 

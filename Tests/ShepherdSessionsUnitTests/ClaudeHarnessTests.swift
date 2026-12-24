@@ -13,6 +13,42 @@ struct ClaudeHarnessTests {
         #expect(listing.names == [id: "Other name", "claude:" + id: "Opus 5.6"])
     }
 
+    private struct NoKeys: ClaudeAPIKeyStore {
+        func read() -> String? { nil }
+        func write(_ key: String?) {}
+    }
+
+    @Test func aThreadsTemporaryFolderIsOutsideTheDataFolder() throws {
+        let support = try makeScratchDirectory("claude-environment")
+        defer { try? FileManager.default.removeItem(at: support) }
+        let root = support.appendingPathComponent("ClaudeCode")
+        let outside = try makeScratchDirectory("claude-temporary")
+        defer { try? FileManager.default.removeItem(at: outside) }
+        let temporary = outside.appendingPathComponent("tmp", isDirectory: true)
+        let account = ClaudeAccount(executable: root, root: root, keys: NoKeys(), temporary: temporary)
+        #expect(try account.isolatedEnvironment() == [
+            "HOME": root.path, "CLAUDE_CONFIG_DIR": root.appendingPathComponent("config").path,
+            "TMPDIR": temporary.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+            "DISABLE_UPDATES": "1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+        ])
+        let made = try FileManager.default.attributesOfItem(atPath: temporary.path)
+        #expect(made[.posixPermissions] as? Int == 0o700)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("tmp").path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: temporary.path)
+        #expect(throws: (any Error).self, "a folder others can open is refused") { try account.isolatedEnvironment() }
+
+        // The folder a thread really gets: asked of macOS, not created here.
+        let main = try ClaudeAccount.temporaryDirectory(edition: .main)
+        let nightly = try ClaudeAccount.temporaryDirectory(edition: .nightly)
+        #expect(main != nightly && main.deletingLastPathComponent() == nightly.deletingLastPathComponent())
+        for folder in [main, nightly] {
+            #expect(folder.path.contains("/var/folders/"))
+            #expect(!folder.path.contains("Application Support"))
+            #expect(folder.path.utf8.count <= 70, "room below it for a Unix socket path")
+        }
+    }
+
     @Test func noFallbackToPersonalCLIOrPiProvider() throws {
         let root = try makeScratchDirectory("missing-claude")
         defer { try? FileManager.default.removeItem(at: root) }

@@ -840,7 +840,10 @@ extension SessionServer {
         var restored = false
         if plan.wasRunning {
             // pi's own session names its model; another harness is started on the one it ran.
-            if case .served = await startForHandOff(agentID, model: plan.from == .pi ? nil : plan.previousModel) { restored = true }
+            switch await startForHandOff(agentID, model: plan.from == .pi ? nil : plan.previousModel) {
+            case .served: restored = true
+            case .failed(let why): await keepRefusedStart(agentID, error: AgentStartFailure(message: why), silentOnly: true)
+            }
         }
         if restored, let goal = plan.goal { await resumeCarriedGoal(agentID, goal) }
         await enqueueValue {

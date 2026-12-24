@@ -31,16 +31,15 @@ struct HarnessInstallationCard: View {
         if let row = settings.harnessRows.first(where: { $0.id == id }) {
             SettingsGroup(title: "") {
                 SettingsRow(title: row.name, subtitle: state.version.map { "\($0) installed on this Mac" } ?? state.detail(for: id), problem: state.error) {
-                    HStack(spacing: SH.Space.m) {
-                        if state.busy { SHBusyLabel("Managing \(row.name)…") }
-                        if state.version != nil {
-                            SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { settings.harnesses[id] = $0 }))
-                        } else if manager.canInstall(id) {
-                            Button("Install") { manager.install(id) }
-                                .buttonStyle(.sh(.bold, size: .s)).accessibilityLabel("Install \(row.name)")
-                        } else if !state.busy {
-                            Button("Try again") { manager.refresh() }.buttonStyle(.sh(.secondary, size: .s))
-                        }
+                    if state.version != nil {
+                        SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { settings.harnesses[id] = $0 }))
+                    } else if let busy = state.busyTitle(row.name) {
+                        SHBusyLabel(busy).frame(minHeight: SH.Height.controlS)
+                    } else if manager.canInstall(id) {
+                        Button("Install") { manager.install(id) }
+                            .buttonStyle(.sh(.bold, size: .s)).accessibilityLabel("Install \(row.name)")
+                    } else {
+                        Button("Try again") { manager.refresh() }.buttonStyle(.sh(.secondary, size: .s))
                     }
                 }
                 if let installed = state.version {
@@ -48,24 +47,30 @@ struct HarnessInstallationCard: View {
                     let status = update.map { "Version \($0) available" }
                         ?? (state.available == installed && state.error == nil ? "Up to date" : "Updates")
                     SettingsRow(title: status) {
-                        Menu("Manage installation") {
-                            if let update {
-                                Button("Update to \(update)") { manager.install(id) }
+                        HStack(spacing: 0) {
+                            if let busy = state.busyTitle(row.name) {
+                                SHBusyLabel(busy).frame(minHeight: SH.Height.controlS)
+                            } else {
+                                Menu("Manage installation") {
+                                    if let update {
+                                        Button("Update to \(update)") { manager.install(id) }
+                                    }
+                                    Button("Check for updates") { manager.refresh() }
+                                    if let notes = state.notes, !notes.isEmpty {
+                                        Button("Release notes") { showingNotes = true }
+                                    }
+                                    Divider()
+                                    if state.available == installed {
+                                        Button("Reinstall") { manager.install(id) }
+                                    }
+                                    if let previous = state.previous {
+                                        Button("Roll back to \(previous)") { manager.rollback(id) }
+                                    }
+                                    Button("Uninstall…", role: .destructive) { confirming = true }
+                                }
+                                .menuStyle(.button).buttonStyle(.sh(.secondary, size: .s)).fixedSize()
                             }
-                            Button("Check for updates") { manager.refresh() }
-                            if let notes = state.notes, !notes.isEmpty {
-                                Button("Release notes") { showingNotes = true }
-                            }
-                            Divider()
-                            if state.available == installed {
-                                Button("Reinstall") { manager.install(id) }
-                            }
-                            if let previous = state.previous {
-                                Button("Roll back to \(previous)") { manager.rollback(id) }
-                            }
-                            Button("Uninstall…", role: .destructive) { confirming = true }
                         }
-                        .menuStyle(.button).buttonStyle(.sh(.secondary, size: .s)).fixedSize()
                         .popover(isPresented: $showingNotes) {
                             ScrollView {
                                 Text(verbatim: state.notes ?? "").textSelection(.enabled).font(.sh(.ui))

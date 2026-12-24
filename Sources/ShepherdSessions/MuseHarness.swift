@@ -147,39 +147,127 @@ struct MuseHarness: AgentHarness {
         return SessionCommand(argv: [executable.path, "--muse-rpc"], env: env)
     }
 
-    func models() throws -> ModelListing {
+    func models() throws -> ModelListing { try models(revised: nil) }
+
+    func models(revised: @escaping @Sendable (ModelListing) -> Void) throws -> ModelListing { try models(revised: Optional(revised)) }
+
+    private func models(revised: (@Sendable (ModelListing) -> Void)?) throws -> ModelListing {
         guard let binary else { return ModelListing(models: [], defaultModel: nil) }
         if MuseAccounts.supportsApp(Bundle.main.bundleIdentifier) { try MuseDistribution.verify(binary) }
-        return try Self.catalog(binary: binary, home: home, environment: environment())
+        return try Self.catalog(binary: binary, home: home, environment: environment(), revised: revised)
     }
 
-    /// A model list can be cached by Muse even when signed out. Never treat it as proof of login.
-    static func catalog(binary: URL, home: URL, environment: [String: String]) throws -> ModelListing {
-        var pending = Data(), initialized = false, listing: ModelListing?
-        let hello = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"shepherd","version":"1"}}}"#
-        _ = try BoundedCommand.run([binary.path, "serve", "--disable-shell", "--disable-write", "--no-session-log"],
-            directory: home, directoryFD: nil, environment: environment, input: Data((hello + "\n").utf8),
-            timeout: 10, outputLimit: 2 << 20, exchange: { chunk in
-                pending.append(chunk)
-                var reply = Data()
-                while let end = pending.firstIndex(of: 10) {
-                    let line = pending[..<end]
-                    pending.removeSubrange(...end)
-                    guard let frame = try JSONSerialization.jsonObject(with: line) as? [String: Any], let id = frame["id"] as? Int else { continue }
-                    guard let result = frame["result"] as? [String: Any] else { return nil }
-                    if id == 1 && !initialized {
-                        initialized = true
-                        reply.append(Data((#"{"jsonrpc":"2.0","method":"initialized"}"# + "\n" +
-                            #"{"jsonrpc":"2.0","id":2,"method":"model/list","params":{}}"# + "\n").utf8))
-                    } else if id == 2 && initialized, let rows = result["models"] as? [[String: Any]] {
-                        listing = Self.listing(rows)
+    /// Signed out, or refused by Meta, is an empty list (`catalog`), so whatever is thrown leaves Muse possibly signed in.
+    func listingFailed(_ error: any Error) -> Bool { true }
+    var retriesFailedListing: Bool { true }
+
+    /// Asks `muse serve` whether it is signed in, then for its models: it lists what it saved even when signed out, and none
+    /// where it couldn't fetch any. A login or key Meta refuses still reads as signed in; with no saved list, only Muse's log
+    /// tells that from the other failures, and it lists none as signed out does. Muse answers with a saved list at once and
+    /// fetches the current one behind it, so with `revised` it is kept `refreshWait` longer and asked once more, after the
+    /// caller has the first answer.
+    static func catalog(binary: URL, home: URL, environment: [String: String], refreshWait: Duration = .seconds(3),
+                        revised: (@Sendable (ModelListing) -> Void)? = nil) throws -> ModelListing {
+        let first = FirstListing()
+        @Sendable func ask() {
+            do {
+                try converse(binary: binary, home: home, environment: environment, refreshWait: revised == nil ? nil : refreshWait,
+                             answered: { first.give(.success($0)) }, revised: revised)
+                first.give(.failure(Problem(description: "Muse Code didn't return its models.")))
+            } catch { first.give(.failure(error)) }
+        }
+        if revised == nil { ask() } else { Thread.detachNewThread { ask() } }
+        return try first.wait()
+    }
+
+    /// One `muse serve`. Never pass it `--no-session-log`: Muse then saves no list, and lists none until one is saved.
+    private static func converse(binary: URL, home: URL, environment: [String: String], refreshWait: Duration?,
+                                 answered: @escaping (ModelListing) -> Void, revised: ((ModelListing) -> Void)?) throws {
+        let hello = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"shepherd","version":"1"},"capabilities":{"experimentalApi":true}}}"#
+        func request(_ id: Int, _ method: String) -> Data {
+            Data((#"{"jsonrpc":"2.0","id":\#(id),"method":"\#(method)","params":{}}"# + "\n").utf8)
+        }
+        // A list not yet saved is fetched before it is answered, so this waits on the network.
+        let timeout: TimeInterval = 30
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        var pending = Data(), expected = 1, saved: ModelListing?, askAgain: ContinuousClock.Instant?, empty = false
+        let exchange: (Data) throws -> Data? = { chunk in
+            pending.append(chunk)
+            var reply = Data()
+            while let end = pending.firstIndex(of: 10) {
+                let line = pending[..<end]
+                pending.removeSubrange(...end)
+                guard let frame = try JSONSerialization.jsonObject(with: line) as? [String: Any], frame["method"] == nil,
+                      frame["id"] as? Int == expected else { continue }
+                let result = frame["result"] as? [String: Any]
+                expected += 1
+                switch expected - 1 {
+                case 1:
+                    guard result != nil else { return nil }
+                    reply.append(Data((#"{"jsonrpc":"2.0","method":"initialized"}"# + "\n").utf8))
+                    reply.append(request(2, "account/read"))
+                case 2:
+                    if result?["state"] as? String == "loggedOut" {
+                        answered(ModelListing(models: [], defaultModel: nil))
                         return nil
                     }
+                    reply.append(request(3, "model/list"))
+                case 3:
+                    guard let rows = result?["models"] as? [[String: Any]] else { return nil }
+                    let found = Self.listing(rows)
+                    guard !found.models.isEmpty else {
+                        empty = true
+                        return nil
+                    }
+                    answered(found)
+                    guard let refreshWait else { return nil }
+                    saved = found
+                    askAgain = .now + refreshWait
+                default:
+                    if let rows = result?["models"] as? [[String: Any]] {
+                        let found = Self.listing(rows)
+                        if !found.models.isEmpty, found != saved { revised?(found) }
+                    }
+                    return nil
                 }
-                return reply
-            })
-        guard let listing else { throw Problem(description: "Muse Code didn't return its models.") }
-        return listing
+            }
+            return reply
+        }
+        // Only the streaming mode can send on a timer, and it leaves the deadline to its owner.
+        let timer: (() throws -> Data)? = refreshWait == nil ? nil : {
+            guard ContinuousClock.now < deadline else { throw Problem(description: "Muse Code didn't answer in time.") }
+            guard let due = askAgain, ContinuousClock.now >= due else { return Data() }
+            askAgain = nil
+            return request(4, "model/list")
+        }
+        let ran = try BoundedCommand.run([binary.path, "serve", "--disable-shell", "--disable-write"], directory: home, directoryFD: nil,
+                                         environment: environment, input: Data((hello + "\n").utf8), timeout: timeout,
+                                         outputLimit: 2 << 20, exchange: exchange, streamInput: timer)
+        guard empty else { return }
+        guard String(decoding: ran.errors, as: UTF8.self).contains("model-catalog fetch rejected the credential") else {
+            throw Problem(description: "Muse Code has no models to list yet.")
+        }
+        answered(ModelListing(models: [], defaultModel: nil))
+    }
+
+    /// The first thing an ask said, for a caller that doesn't wait for the rest.
+    private final class FirstListing: @unchecked Sendable {
+        private let lock = NSLock()
+        private let given = DispatchSemaphore(value: 0)
+        private var result: Result<ModelListing, any Error>?
+
+        func give(_ next: Result<ModelListing, any Error>) {
+            lock.withLock {
+                guard result == nil else { return }
+                result = next
+                given.signal()
+            }
+        }
+
+        func wait() throws -> ModelListing {
+            given.wait()
+            return try lock.withLock { result! }.get()
+        }
     }
 
     /// Every thread on this Mac that a person can watch, one another thread started and a design's included. Work that

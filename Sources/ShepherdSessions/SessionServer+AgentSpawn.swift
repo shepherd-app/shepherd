@@ -59,7 +59,7 @@ extension SessionServer {
     /// Respawns an agent's pi into its own pane after a launch, and binds it there. Nil, with
     /// nothing spawned, when its pane no longer holds it or is already bound to a live session,
     /// when `startNewAgent` or another respawn is still starting it, or when `stillWanted` says no. A folder that is gone keeps the agent's place with a start
-    /// problem. `spawn.cwd` is ignored: the pane's folder is the agent's.
+    /// problem, as does a start that throws (`keepRefusedStart`). `spawn.cwd` is ignored: the pane's folder is the agent's.
     @MainActor
     public func respawnAgent(_ spawn: AgentSpawn) async throws -> SessionInfo? {
         let agentID = spawn.agent.id, state = self.state
@@ -86,7 +86,17 @@ extension SessionServer {
             let leaf = self.state.tabs.first(where: { $0.id == tab.id })?.layout.leaf(withID: paneID)
             return leaf?.agentID == agentID && leaf?.cwd == pane.cwd && leaf?.sessionID == pane.sessionID && wanted()
         }
-        guard let info = try await spawnAgent(spawn) else { return nil }
+        let started: SessionInfo?
+        do {
+            started = try await spawnAgent(spawn)
+        } catch let refused as AgentSpawnRefused {
+            throw refused
+        } catch {
+            // A hand-off's own start is undone by the move.
+            if !spawn.handOff { await keepRefusedStart(agentID, error: error) }
+            throw error
+        }
+        guard let info = started else { return nil }
         do {
             try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
         } catch {
@@ -128,7 +138,7 @@ extension SessionServer {
             let id = agent.engine ?? .pi
             guard runtimes.active(id.rawValue) != nil else {
                 let name = harnessName(id)
-                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.")
+                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.", kind: .harnessMissing)
             }
         }
         if agent.engine == .codex, let harness = harnesses[.codex] as? CodexHarness {

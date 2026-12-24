@@ -104,6 +104,8 @@ extension NativeStartProblem {
         case .folderMissing: "This thread's folder is missing."
         case .exited: "\(name) exited while starting (\(ended ?? "signal"))."
         case .stopped: "The agent stopped unexpectedly" + (ended.map { " (\($0))" } ?? "") + "."
+        // The host's own sentence.
+        case .harnessMissing, .refused: lines.first ?? "\(name) couldn't start."
         }
     }
 
@@ -155,6 +157,8 @@ extension NativeStartProblem {
                 + (host.map { ", on \($0)." } ?? ".")
         case .exited: retryAgain
         case .stopped: retryAgain + " Its conversation is saved."
+        // The title says what to do.
+        case .harnessMissing, .refused: ""
         }
     }
 
@@ -173,6 +177,8 @@ extension NativeStartProblem {
 
     /// The banner's message: the advice, then pi's own lines.
     public func message(host: String? = nil, retryHere: Bool? = nil) -> String {
-        ([advice(host: host, retryHere: retryHere)] + (lines.isEmpty ? [] : [lines.joined(separator: "\n")])).joined(separator: "\n\n")
+        // A start the host refused has its first line as the title.
+        let said = kind == .harnessMissing || kind == .refused ? Array(lines.dropFirst()) : lines
+        return [advice(host: host, retryHere: retryHere), said.joined(separator: "\n")].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 }

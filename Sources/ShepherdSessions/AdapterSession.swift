@@ -26,6 +26,7 @@ enum AdapterSession {
         if threadRules { sections.append(KestrelLaunch.threadRules) }
         let prompt = sections.filter { !$0.isEmpty }.joined(separator: "\n\n")
         guard !prompt.isEmpty else { return nil }
+        guard SkillsStore.isName(session) else { throw PiHomeError("Not a valid session id: \(session)") }
         let file = home.appendingPathComponent("prompts/\(session).md")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try PiHome.write(Data(prompt.utf8), to: file, mode: 0o600)

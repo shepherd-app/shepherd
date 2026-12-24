@@ -235,6 +235,7 @@ enum HarnessHistory {
 
     /// Writes `seed` where the harness reads it at its next start: `<directory>/<session>.json`, the person's alone.
     static func writeSeed(_ seed: Data, directory: URL, sessionID: String) throws -> URL {
+        guard SkillsStore.isName(sessionID) else { throw PiHomeError("Not a valid session id: \(sessionID)") }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent(sessionID + ".json")
         try PiHome.write(seed, to: url, mode: 0o600)

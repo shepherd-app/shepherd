@@ -4,14 +4,20 @@ import ShepherdProtocol
 import ShepherdSessions
 
 struct HarnessInstallState: Equatable {
+    enum Activity: String { case installing = "Installing", updating = "Updating", removing = "Removing", rollingBack = "Rolling back" }
+
     var version: String?
     var previous: String?
     var available: String?
     var bytes: Int?
     var notes: String?
-    var busy = false
+    var activity: Activity?
     var error: String?
     var automatic = true
+    var busy: Bool { activity != nil }
+
+    /// The words that stand where the button was while the installation changes.
+    func busyTitle(_ name: String) -> String? { activity.map { "\($0.rawValue) \(name)…" } }
 }
 
 @MainActor @Observable final class HarnessManager {
@@ -182,7 +188,7 @@ struct HarnessInstallState: Equatable {
     func install(_ id: String) {
         if id == "muse", directMuse, state(id).version == nil {
             if !installOrder.contains(id) { installOrder.append(id) }
-            perform(id) {
+            perform(id, .installing) {
                 let release = try await self.installer.museRelease()
                 try await self.installer.install(release)
                 self.releases[id] = release
@@ -194,7 +200,7 @@ struct HarnessInstallState: Equatable {
         }
         if Self.updatesByClick(id), state(id).version == nil {
             if !installOrder.contains(id) { installOrder.append(id) }
-            perform(id) { try await self.installLatest(id) }
+            perform(id, .installing) { try await self.installLatest(id) }
             return
         }
         guard let version = state(id).available else { refresh(); return }
@@ -204,10 +210,12 @@ struct HarnessInstallState: Equatable {
         }
         // Requests can finish in a different order from the clicks.
         if state(id).version == nil, !installOrder.contains(id) { installOrder.append(id) }
+        // Reinstall offers the version already on disk.
+        let activity: HarnessInstallState.Activity = [nil, version].contains(state(id).version) ? .installing : .updating
         if Self.updatesByClick(id) {
-            perform(id) { try await self.installLatest(id) }
+            perform(id, activity) { try await self.installLatest(id) }
         } else if let release = releases[id] {
-            perform(id) { try await self.installer.install(release) }
+            perform(id, activity) { try await self.installer.install(release) }
         }
     }
 
@@ -234,20 +242,20 @@ struct HarnessInstallState: Equatable {
     }
 
     func rollback(_ id: String) {
-        perform(id) {
+        perform(id, .rollingBack) {
             try await self.installer.rollback(id)
             self.setAutomatic(false, for: id)
         }
     }
 
-    func uninstall(_ id: String) { perform(id) { try await self.installer.uninstall(id) } }
+    func uninstall(_ id: String) { perform(id, .removing) { try await self.installer.uninstall(id) } }
 
-    private func perform(_ id: String, _ operation: @escaping @MainActor () async throws -> Void) {
+    private func perform(_ id: String, _ activity: HarnessInstallState.Activity, _ operation: @escaping @MainActor () async throws -> Void) {
         guard let before = states[id], !before.busy else { return }
-        states[id]?.busy = true
+        states[id]?.activity = activity
         states[id]?.error = nil
         Task {
-            defer { states[id]?.busy = false }
+            defer { states[id]?.activity = nil }
             do {
                 try await operation()
                 readInstallation(id)

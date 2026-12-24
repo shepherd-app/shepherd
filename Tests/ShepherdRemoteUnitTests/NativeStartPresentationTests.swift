@@ -55,10 +55,24 @@ struct NativeStartPresentationTests {
     }
 
     @Test func everyKindHasATitleAndAdvice() {
-        for kind in NativeStartProblem.Kind.allCases {
+        // A start the host refused says the host's own sentence, with no advice of this client's (below).
+        for kind in NativeStartProblem.Kind.allCases where kind != .harnessMissing && kind != .refused {
             let problem = NativeStartProblem(kind: kind)
             #expect(!problem.title.isEmpty && !problem.advice().isEmpty && !problem.advice(host: "orbit").isEmpty)
         }
+    }
+
+    @Test(arguments: [NativeStartProblem.Kind.harnessMissing, .refused])
+    func aStartTheHostRefusedSaysTheHostsSentenceAndOffersRetry(_ kind: NativeStartProblem.Kind) throws {
+        let sentence = "Install Claude Code in Settings → Claude Code to resume this thread."
+        let problem = NativeStartProblem(kind: kind, lines: [sentence])
+        for host in [nil, "orbit"] {
+            let banner = try #require(NativeStartBanner(problem: problem, restart: nil, offered: true, live: true, host: host ?? "", engine: .claude))
+            #expect(banner.title == sentence && banner.message.isEmpty && banner.actions == [.retry])
+            #expect(problem.message(host: host).isEmpty)
+        }
+        #expect(problem.title == sentence)
+        #expect(NativeStartProblem(kind: kind).title(for: .claude) == "Claude Code couldn't start.")
     }
 
     // MARK: Retry from a phone or tablet

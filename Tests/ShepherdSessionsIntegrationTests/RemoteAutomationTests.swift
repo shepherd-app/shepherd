@@ -149,6 +149,46 @@ struct RemoteAutomationTests {
         #expect(h.remote.server.state.automations == [h.automation])
     }
 
+    /// A loop's id names its folder, so the host takes only a plain name.
+    @Test(arguments: ["", ".", "..", "../decoy", "a/b", "/decoy", "x\0y", "x\u{600}/..", "/\u{301}"])
+    func theHostRefusesAnIdThatCannotNameAFolder(_ raw: String) async throws {
+        let h = try await Host()
+        defer { h.stop() }
+        let client = try await h.remote.raw()
+        var draft = Self.draft
+        draft.cwd = h.folder.path
+
+        try client.send(.automation(id: 7, automationID: AutomationID(rawValue: raw), request: .create(draft: draft)))
+
+        guard case .error(7, let code, _) = try await client.next() else { Issue.record("expected an error"); return }
+        #expect(code == "invalid_automation")
+        #expect(h.seen.current.isEmpty)
+        #expect(h.remote.server.state.automations == [h.automation])
+    }
+
+    /// A state file that already holds such an id still loads, and deleting the loop takes it off the list without removing a folder.
+    @Test func deletingASavedLoopWithABadIdRemovesNoFolder() async throws {
+        let h = try await Host()
+        defer { h.stop() }
+        // `loops/../decoy` is a folder of the host's own temporary directory.
+        let decoy = h.remote.host.dir.appendingPathComponent("decoy/keep")
+        try FileManager.default.createDirectory(at: decoy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: decoy)
+        try FileManager.default.createDirectory(at: h.remote.host.dir.appendingPathComponent("loops"), withIntermediateDirectories: true)
+        var bad = h.automation
+        bad.id = AutomationID(rawValue: "../decoy")
+        try await h.remote.host.seed(ShepherdState(spaces: [h.runSpace], automations: [bad]))
+        #expect(h.remote.server.state.automations == [bad])
+        let client = try await h.remote.typed()
+        defer { client.disconnect() }
+
+        try await client.automation(bad.id, request: .delete)
+        h.remote.server.loopStore.flush()
+
+        #expect(h.remote.server.state.automations.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: decoy.path))
+    }
+
     @Test func aHostWithoutTheAppRefusesChangesButStillReadsRuns() async throws {
         let h = try await Host()
         defer { h.stop() }

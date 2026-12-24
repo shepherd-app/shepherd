@@ -73,6 +73,11 @@ struct ManagedOnboardingFlowTests {
         try await eventuallyOnMain("install action") { window.element("Install \(name)") != nil }
         #expect((google.requests + npm.requests).isEmpty && isOn() == false, "nothing asks its maker before the click")
         try window.press("Install \(name)")
+        // Read before the install's task has run: the button has given way to what it is doing.
+        window.layout()
+        #expect(manager.state(id).activity == .installing)
+        #expect(window.element("Install \(name)") == nil)
+        #expect(window.elements().contains { [$0.label, $0.value].contains("Installing \(name)…") })
         try await eventuallyOnMain("\(name) installed", timeout: .seconds(30)) {
             window.layout()
             return manager.state(id).version == first && vm.onboarding.signInHarness == id
@@ -84,9 +89,11 @@ struct ManagedOnboardingFlowTests {
         try await eventuallyOnMain("the update offered") { manager.state(id).available == second }
         #expect(manager.state(id).version == first, "an update stays a click")
         manager.install(id)
+        #expect(manager.state(id).activity == .updating)
         try await eventuallyOnMain("updated") { manager.state(id).version == second && !manager.state(id).busy }
         #expect(manager.state(id).previous == first)
         manager.rollback(id)
+        #expect(manager.state(id).activity == .rollingBack)
         try await eventuallyOnMain("rolled back") { manager.state(id).version == first && !manager.state(id).busy }
 
         publish(third, altered: true)
@@ -94,6 +101,7 @@ struct ManagedOnboardingFlowTests {
         try await eventuallyOnMain("refused") { manager.state(id).error != nil }
         #expect(manager.state(id).version == first && isOn() == true)
         manager.uninstall(id)
+        #expect(manager.state(id).activity == .removing)
         try await eventuallyOnMain("removed") { manager.state(id).version == nil && !manager.state(id).busy }
         #expect(isOn() == false && manager.canInstall(id) && manager.installOrder.isEmpty)
     }

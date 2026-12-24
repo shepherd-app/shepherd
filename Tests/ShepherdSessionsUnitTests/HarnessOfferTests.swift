@@ -16,6 +16,14 @@ struct HarnessOfferTests {
         var asks = 0
         var signedOut = true
         var forgotten = 0
+        var retries = false
+        var retriesFailedListing: Bool { retries }
+        var revised: (@Sendable (ModelListing) -> Void)?
+
+        func models(revised: @escaping @Sendable (ModelListing) -> Void) throws -> ModelListing {
+            self.revised = revised
+            return try models()
+        }
 
         func listingFailed(_ error: any Error) -> Bool { !signedOut }
         func forgetFailedListing() { forgotten += 1 }
@@ -98,6 +106,111 @@ struct HarnessOfferTests {
         harness.listed = nil
         now += 61
         #expect(ids() == ["acme/large"], "a good list is not replaced by stand-ins")
+    }
+
+    /// The waits a `HarnessOffer` asked for, run by the test instead of the clock.
+    private final class Waits: @unchecked Sendable {
+        private let lock = NSLock()
+        private var queued: [(TimeInterval, @Sendable () -> Void)] = []
+        private(set) var delays: [TimeInterval] = []
+        var pending: Int { lock.withLock { queued.count } }
+        func add(_ delay: TimeInterval, _ work: @escaping @Sendable () -> Void) {
+            lock.withLock { queued.append((delay, work)); delays.append(delay) }
+        }
+        func elapse() { lock.withLock { queued.isEmpty ? nil : queued.removeFirst() }?.1() }
+    }
+
+    private func retryingOffer(_ waits: Waits) -> HarnessOffer {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/harness-offer")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere), retryDelays: [2, 5],
+                                 after: { waits.add($0, $1) })
+        _ = offer.set(["kestrel": true])
+        return offer
+    }
+
+    @Test func aListThatCouldNotBeHadIsAskedForAgainWithoutAnyoneAsking() {
+        let waits = Waits(), offer = retryingOffer(waits), harness = Flaky()
+        let now = Date(timeIntervalSince1970: 0)
+        harness.retries = true
+        harness.signedOut = false
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        offer.modelsChanged = { told.withLock { $0 += 1 } }
+
+        #expect(offer.offer(of: harness, clock: { now }).failed)
+        #expect(offer.offer(of: harness, clock: { now }).failed && waits.pending == 1, "one wait at a time")
+        waits.elapse()
+        #expect(harness.asks == 2 && harness.forgotten == 1 && waits.delays == [2, 5])
+        harness.listed = ModelListing(models: ["acme/large"], defaultModel: "acme/large")
+        waits.elapse()
+        #expect(told.withLock { $0 } == 1, "whoever holds the failure is told")
+        let found = offer.offer(of: harness, clock: { now })
+        #expect(!found.failed && found.listing.models == ["acme/large"] && harness.asks == 3 && waits.pending == 0)
+    }
+
+    @Test func theAsksOnItsOwnStopAfterAWhileAndStartOverOnAChange() {
+        let waits = Waits(), offer = retryingOffer(waits), harness = Flaky()
+        let now = Date(timeIntervalSince1970: 0)
+        harness.retries = true
+        harness.signedOut = false
+
+        _ = offer.offer(of: harness, clock: { now })
+        waits.elapse()
+        waits.elapse()
+        #expect(harness.asks == 3 && waits.pending == 0, "no more than the waits it was given")
+
+        offer.invalidate(.kestrel)
+        _ = offer.offer(of: harness, clock: { now })
+        #expect(waits.pending == 1, "an account change starts them over")
+        offer.invalidate(.kestrel)
+        waits.elapse()
+        #expect(harness.asks == 4, "a wait from before the change asks nothing")
+
+        _ = offer.offer(of: harness, clock: { now })
+        _ = offer.set(["kestrel": false])
+        waits.elapse()
+        #expect(harness.asks == 5, "a harness turned off is left alone")
+    }
+
+    @Test func signedOutAndHarnessesThatDoNotRetryAreNotAskedAgain() {
+        let waits = Waits(), offer = retryingOffer(waits), harness = Flaky()
+        harness.retries = true
+        _ = offer.offer(of: harness)
+        #expect(waits.pending == 0, "signed out")
+        offer.invalidate(.kestrel)
+        harness.retries = false
+        harness.signedOut = false
+        #expect(offer.offer(of: harness).failed && waits.pending == 0)
+    }
+
+    @Test func aNewerListBehindAnAnswerReplacesItAndSaysSo() {
+        let waits = Waits(), offer = retryingOffer(waits), harness = Flaky()
+        let old = ModelListing(models: ["acme/old"], defaultModel: "acme/old")
+        let new = ModelListing(models: ["acme/new"], defaultModel: "acme/new")
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        offer.modelsChanged = { told.withLock { $0 += 1 } }
+        harness.listed = old
+
+        #expect(offer.models(of: harness).models == ["acme/old"])
+        harness.revised?(new)
+        #expect(offer.models(of: harness).models == ["acme/new"] && harness.asks == 1 && told.withLock { $0 } == 1)
+        harness.revised?(new)
+        #expect(told.withLock { $0 } == 1, "the same list is no change")
+
+        offer.invalidate(.kestrel)
+        harness.listed = ModelListing(models: [], defaultModel: nil)
+        #expect(offer.models(of: harness).models.isEmpty)
+        let stale = harness.revised
+        offer.invalidate(.kestrel)
+        stale?(new)
+        #expect(offer.models(of: harness).models.isEmpty, "an answer from before an account change is dropped")
+    }
+
+    @Test func claudeAndKestrelAsksThatFailAreNotReadAsSignedOut() {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/harness-offer")
+        let harnesses: [any AgentHarness] = [ClaudeHarness(support: nowhere), KestrelHarness(KestrelEngine(command: ["/nonexistent"], home: nowhere))]
+        for harness in harnesses {
+            #expect(harness.listingFailed(CocoaError(.fileReadUnknown)) && harness.retriesFailedListing)
+        }
     }
 
     /// A picker never waits for a list the host already has: past its minute the old one is given and the harness asked again.

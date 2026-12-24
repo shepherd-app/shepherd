@@ -137,7 +137,10 @@ agent's own harness: while the agent exists, any exit keeps the agent and its th
 and waits for Retry. Only deleting an agent retires it. A stop Shepherd asks for
 (`stopKeepingAgent`, a move, `killSession` of an agent's own harness) is marked as one, so its thread
 shows no problem. Any other exit after it served is an unexpected stop; one before it served is a
-start problem. Anything that retires idle agents must stop the harness the same marked way.
+start problem. Anything that retires idle agents must stop the harness the same marked way, and
+start it again. A respawn that throws is a start problem too (`keepRefusedStart`), never left
+"starting"; a thread waiting only for its harness starts once that is installed, and a thread's
+engine is not replaced while its replacement's harness is missing.
 
 ## A tool connection speaks only for its own live agent
 

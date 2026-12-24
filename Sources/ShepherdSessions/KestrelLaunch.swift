@@ -330,9 +330,11 @@ public enum KestrelLaunch {
                         ? "Use the computer use tools to operate Mac apps, not shell commands, AppleScript or scripts." : ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
         var file: String?
         if !prompt.isEmpty {
-            let prompts = engine.home.appendingPathComponent("prompts", isDirectory: true)
-            try FileManager.default.createDirectory(at: prompts, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            let url = prompts.appendingPathComponent(sessionID + ".md")
+            guard let url = KestrelSessionFile.promptURL(sessionID: sessionID, home: engine.home) else {
+                throw KestrelSessionFile.Failure("This thread's conversation id can't name a file.")
+            }
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
             try PiHome.write(Data(prompt.utf8), to: url, mode: 0o600)
             file = url.path
         }

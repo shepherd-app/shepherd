@@ -459,6 +459,19 @@ struct ThreadPreviewTests {
         }
     }
 
+    /// The thread's harness isn't installed: the host's sentence, and Retry.
+    func threadCannotStartNoHarness() async throws {
+        let fixture = ThreadFixture(Self.cannotStart(NativeStartProblem(kind: .harnessMissing, lines: [
+            "Install Claude Code in Settings → Claude Code to resume this thread.",
+        ])))
+        defer { fixture.store.stop() }
+        try await Preview.render("thread-cannot-start-no-harness", size: CGSize(width: 1180, height: 600), ready: {
+            fixture.store.startProblem != nil
+        }) {
+            fixture.thread()
+        }
+    }
+
     /// A remote viewer's banner: no actions, and it says to retry on the host.
     func threadCannotStartRemote() async throws {
         let fixture = ThreadFixture(Self.cannotStart(NativeStartProblem(kind: .exited, exitCode: 1, lines: [

@@ -18,6 +18,63 @@ struct LoopStoreTests {
         LoopCycle(number: number, startedAt: Double(number), phase: phase)
     }
 
+    /// Every file under `root`, with its bytes.
+    static func tree(_ root: URL) throws -> [String: Data] {
+        var files: [String: Data] = [:]
+        for name in try FileManager.default.subpathsOfDirectory(atPath: root.path) {
+            files[name] = FileManager.default.contents(atPath: root.appendingPathComponent(name).path) ?? Data()
+        }
+        return files
+    }
+
+    /// An id is whatever a client or a saved state says. One that can't name a folder of its own has no files: nothing is read,
+    /// written or removed for it. The support folder sits two folders down the temporary one, so even `../..` stays in it.
+    @Test(arguments: ["", ".", "..", "../..", "../decoy", "a/b", "/decoy", "x\0y", ".hidden", "digests.json",
+                      "x\u{600}/..", "x\u{600}/../other", "/\u{301}", ".\u{301}", "dige\u{17F}ts.json"])
+    func anIdThatIsNotAFolderNameTouchesNoFile(_ raw: String) throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let support = dir.appendingPathComponent("outer/decoy/support", isDirectory: true)
+        for path in ["keep", "../keep", "decoy/keep", "inbox/old.txt", "loops/digests.json", "loops/other/cycles.json",
+                     "loops/a/b/keep", "cycles.json", "journal.jsonl"] {
+            let url = support.appendingPathComponent(path).standardizedFileURL
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("keep \(path)".utf8).write(to: url)
+        }
+        // Old enough that reading the inbox would clear it out.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)],
+                                              ofItemAtPath: support.appendingPathComponent("inbox/old.txt").path)
+        let before = try Self.tree(dir)
+        let store = Self.store(support)
+        let id = AutomationID(rawValue: raw)
+
+        #expect((try? store.cycles(id))?.isEmpty != false)
+        #expect(throws: LoopStore.Damaged.self) { try store.saveCycle(id, Self.cycle(1)) }
+        store.append(id, LoopJournalEntry(at: 1, kind: .note, text: "note"))
+        store.appendReading(id, LoopReading(at: 1, value: 1))
+        #expect(throws: (any Error).self) { try store.addSignal(id, name: "s", text: "t") }
+        #expect(store.inbox(id).isEmpty)
+        #expect(store.journal(id, limit: 10).entries.isEmpty)
+        #expect(store.problem(id) != nil)
+        store.remove(id)
+        store.flush()
+
+        #expect(try Self.tree(dir) == before)
+    }
+
+    @Test func aPlainNameThatIsNotAUUIDHasItsOwnFolder() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = Self.store(dir)
+        let id = AutomationID(rawValue: "Checkout latency v1.2")
+        try store.saveCycle(id, Self.cycle(1))
+        store.flush()
+        #expect(try Self.store(dir).cycles(id).map(\.number) == [1])
+        store.remove(id)
+        store.flush()
+        #expect(!FileManager.default.fileExists(atPath: store.directory.appendingPathComponent(id.rawValue).path))
+    }
+
     @Test func cyclesPersistAndKeepTheNewestFifty() throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
