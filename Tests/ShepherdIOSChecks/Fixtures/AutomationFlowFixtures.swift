@@ -30,12 +30,13 @@ extension FixtureCatalog {
             FixtureScreen(name: "automation-detail-triggered-lower", hosts: AutomationsFixtureData.triggeredFleet(),
                           routes: [.home(.automations), .automations(.detail(host: loop.host, automation: loop.automation))],
                           prepare: { app in await settle(app); await TriggerFlowCheck.scrollDown(holding: "Dismiss:") }),
-            // pr-loop's two run threads folded under one row, opened (iPad: run with --sidebar over a thread).
+            // pr-loop's two run threads folded under one row, opened. The second reads the sidebar's row, so it shows the
+            // sidebar, which an upright iPad keeps away; a phone layout has none and verify.py leaves it out there.
             FixtureScreen(name: "home-run-groups", hosts: AutomationsFixtureData.triggeredFleet(),
                           prepare: { app in await openGroup(app); await TriggerFlowCheck.scrollDown(holding: "pr-loop") }),
             FixtureScreen(name: "sidebar-run-groups", hosts: AutomationsFixtureData.triggeredFleet(),
                           routes: [.thread(FixtureData.ref(FixtureData.preview))],
-                          prepare: { app in await openGroup(app); await RunGroupCheck.run(app) }),
+                          prepare: { app in await openGroup(app); app.navigator.padColumns = .all; await RunGroupCheck.run(app) }),
         ]
     }
 }

@@ -53,6 +53,8 @@ previews in both appearances. Name a test as a sentence of the behavior
 | `Shepherd.xcodeproj`, `App/AppIcon.icon` | the Mac and iOS app builds |
 | `Extensions`, `scripts` | the Node or Python tests |
 
+Screens whose checks read the sidebar render only where there is one (iPad, the open and book Duo), and the run names what it left out.
+
 It prints what it left out. `--full` adds every Duo pose, iPad landscape and the default motion flows in both appearances; `--platforms`,
 `--screens` and `--flows` choose by hand; `--no-simulator` stays on the Mac. Logs, screenshots and recordings are in `.build/verify/`.
 A pass means the screen rendered and its fixture checks held, so open the screenshots. It does not replace [feature acceptance](#feature-acceptance).

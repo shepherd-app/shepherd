@@ -136,6 +136,22 @@ class PlanTests(unittest.TestCase):
         self.assertFalse([c for c in checks if "windows-fold" in c.command])
         self.assertTrue(any("windows-fold" in note for note in notes), notes)
 
+    def test_screens_that_read_the_sidebar_render_only_where_there_is_one(self):
+        screens = ["home", *verify.SIDEBAR_SCREENS]
+        checks, notes = verify.plan(["App/iOS/Home/HomeView.swift"], screens=screens, full=True)
+        renders = {c.id: set(c.command) & set(screens) for c in checks if "/screens" in c.id}
+        for check in ("ipad/screens", "ipad/screens-landscape", "duo/screens-open", "duo/screens-book"):
+            self.assertEqual(renders[check], set(screens), check)
+        for check in ("iphone/screens", "duo/screens-closed"):
+            self.assertEqual(renders[check], {"home"}, check)
+        for where in ("iPhone", "a closed Duo"):
+            self.assertTrue(any(f"not rendered on {where}: sidebar-run-groups" in note for note in notes), notes)
+
+    def test_a_sidebar_screen_alone_plans_no_render_on_a_phone(self):
+        checks, notes = verify.plan([], screens=["sidebar-run-groups"], platforms=("iphone",))
+        self.assertFalse([c for c in checks if "/screens" in c.id])
+        self.assertTrue(any("sidebar-run-groups" in note for note in notes), notes)
+
     def test_an_unknown_screen_is_refused(self):
         with self.assertRaises(SystemExit):
             verify.plan(["App/iOS/Home/HomeView.swift"], screens=["nope"])
