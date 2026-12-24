@@ -48,11 +48,18 @@ extension FixtureCatalog {
         func routes(_ section: SpaceConfigurationSection? = nil) -> [MobileRoute] {
             [.settings(.root), .settings(.spaces), .settings(.spaceConfiguration(host: host.id, directory: root, name: name, section: section))]
         }
+        let menu = "Choose an icon for acme-web"
+        // The Icon row ends the page, below the fold on a phone, and a lazy page makes it only once it scrolls there.
+        @MainActor func showIconRow() async {
+            SidebarAutomationsCheck.enableAccessibility()
+            await FixtureCheck.wait("the loaded space", seconds: 8) { TriggerFlowCheck.element("Skills", prefix: true) != nil }
+            await TriggerFlowCheck.scrollDown(holding: nil)
+            await FixtureCheck.wait("the Icon row's menu", seconds: 8) { TriggerFlowCheck.element(menu) != nil }
+        }
         return [
             FixtureScreen(name: "space-configuration", hosts: [host], routes: routes(), tab: .settings),
             FixtureScreen(name: "space-configuration-icon", hosts: [host], routes: routes(), tab: .settings, prepare: { _ in
-                SidebarAutomationsCheck.enableAccessibility()
-                await FixtureCheck.wait("the Icon row's menu", seconds: 8) { TriggerFlowCheck.element("Choose an icon for acme-web") != nil }
+                await showIconRow()
             }),
             FixtureScreen(name: "space-configuration-skills", hosts: [host], routes: routes(.skills), tab: .settings),
             FixtureScreen(name: "space-configuration-mcp", hosts: [host], routes: routes(.mcp), tab: .settings, prepare: { _ in
