@@ -528,6 +528,8 @@ final class NewThreadState {
             let saved = model
             Task {
                 async let models = Self.listing(on: picked, vm)
+                // With no list yet the models wait for This Mac's host; the space's model is asked of it once it answers.
+                if self.listing == nil { _ = await models }
                 var spaceModel: String?
                 if picked == nil, let space, let owner = vm.localHost, !edited.model {
                     spaceModel = try? await vm.remoteHosts.creationOptions(hostID: owner.id, spaceID: space, cwd: nil, fetchFirst: false).spaceModel

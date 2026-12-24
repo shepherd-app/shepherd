@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -171,12 +172,27 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The models the workspace's pi offers: the host's, or what it last said while it can't answer. With neither, Codex's and
-    /// Antigravity's lists failed too: nothing says they are signed out.
+    /// The models the workspace's pi offers: the host's, or what it last said while it can't answer. With nothing saved it
+    /// waits for This Mac's host to connect, so a picker says it is loading rather than that nothing is signed in. A connected
+    /// host that fails the ask failed every harness's list: nothing says they are signed out.
     func modelListing() async -> ModelListing {
-        let unanswered = ModelListing(models: [], defaultModel: nil, failedHarnesses: [AgentEngine.codex, .antigravity].map(\.rawValue))
+        while remoteHosts.knownModels(hostID: nil) == nil, localHost?.phase != .connected, !Task.isCancelled {
+            await localModelsMoved()
+        }
+        let unanswered = ModelListing(models: [], defaultModel: nil, failedHarnesses: harnessesOn.map(\.id.rawValue))
         if let host = localHost, let listing = try? await remoteHosts.listModels(hostID: host.id) { return listing }
         return remoteHosts.knownModels(hostID: nil) ?? unanswered
+    }
+
+    /// Returns once This Mac's host or its saved models change, or the task is cancelled.
+    private func localModelsMoved() async {
+        let (changes, moved) = AsyncStream<Void>.makeStream()
+        withObservationTracking {
+            _ = (localHost?.phase, remoteHosts.knownModels(hostID: nil))
+        } onChange: {
+            moved.finish()
+        }
+        for await _ in changes {}
     }
 
     /// A picker's Try again: has a host (nil: This Mac's) ask the harnesses it couldn't read again. Its listing, read next,
