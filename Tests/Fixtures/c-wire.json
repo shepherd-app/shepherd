@@ -1927,6 +1927,7 @@
             "pullrequest.link.v1",
             "branch.status.v1",
             "hostSettings.subThreads.v1",
+            "usage.dashboard.v1",
             "local.v1",
             "changes.writes.v1"
           ],
