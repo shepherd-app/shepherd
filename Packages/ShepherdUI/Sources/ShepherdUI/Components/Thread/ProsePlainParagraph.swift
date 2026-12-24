@@ -40,6 +40,8 @@ private struct SHPlainParagraphLabel: NSViewRepresentable {
     func makeNSView(context: Context) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: "")
         label.isSelectable = true
+        // Without it, the field editor a click brings resets the label to the system font, one line height and no line-break strategy.
+        label.allowsEditingTextAttributes = true
         label.drawsBackground = false
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return label
