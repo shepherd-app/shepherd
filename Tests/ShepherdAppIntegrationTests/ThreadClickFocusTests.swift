@@ -113,6 +113,107 @@ struct ThreadClickFocusTests {
         #expect(input.focusRequest == 1)
     }
 
+    /// The composer claims the keyboard from inside SwiftUI's update (`applyFocus`). Taken there from a clicked
+    /// label's field editor, as a reply's text is in an app linked against the 26 SDK, the reply's words stay blank.
+    @Test func theComposerTakesTheKeyboardFromAClickedLabelAfterTheUpdate() async throws {
+        let screen = OffscreenWindow(size: CGSize(width: 400, height: 300))
+        defer { screen.close() }
+        let label = NSTextField(labelWithString: "A reply to read")
+        label.isSelectable = true
+        label.frame = NSRect(x: 0, y: 100, width: 200, height: 40)
+        let composer = ComposerTextField.Field(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        composer.cell = ComposerTextField.Cell(textCell: "")
+        composer.isEditable = true
+        screen.host.addSubview(label)
+        screen.host.addSubview(composer)
+        label.selectText(nil)
+        let editor = try #require(label.currentEditor(), "the click's field editor")
+        #expect(screen.window.firstResponder === editor)
+
+        composer.wantsFocus = true
+        composer.applyFocus()
+
+        #expect(screen.window.firstResponder === editor, "still the label's while the update runs")
+        try await eventuallyOnMain("the composer has the keyboard") { screen.window.firstResponder === composer.editor }
+    }
+
+    /// A field taking the keyboard selects all of its words, so the next keystroke would replace the draft. The composer
+    /// takes it back after a click on a reply's text (a clicked label), and after anything else that left it.
+    @Test(arguments: ["label", "nothing"])
+    func theComposerTakesTheKeyboardBackWithTheSelectionItLeft(_ holder: String) async throws {
+        let screen = OffscreenWindow(size: CGSize(width: 400, height: 300))
+        defer { screen.close() }
+        let label = NSTextField(labelWithString: "A reply to read")
+        label.isSelectable = true
+        label.frame = NSRect(x: 0, y: 100, width: 200, height: 40)
+        let composer = Self.composer(holding: "hello world")
+        screen.host.addSubview(label)
+        screen.host.addSubview(composer)
+        composer.wantsFocus = true
+        composer.applyFocus()
+        try #require(screen.window.firstResponder === composer.editor)
+        composer.editor.setSelectedRange(NSRange(location: 2, length: 3))
+
+        if holder == "label" { label.selectText(nil) } else { screen.window.makeFirstResponder(nil) }
+        try #require(screen.window.firstResponder !== composer.editor)
+        composer.applyFocus()
+
+        try await eventuallyOnMain("the composer has the keyboard") { screen.window.firstResponder === composer.editor }
+        #expect(composer.editor.selectedRange() == NSRange(location: 2, length: 3))
+    }
+
+    /// A draft the composer never had the keyboard for, or one put in its place since, is taken at its end.
+    @Test(arguments: ["restored", "replaced"])
+    func theComposerTakesADraftItHasNoSelectionInAtItsEnd(_ route: String) async throws {
+        let model = Draft()
+        if route == "restored" { model.text = "hello world" }
+        let screen = OffscreenWindow(size: CGSize(width: 400, height: 300), DraftComposer(model: model))
+        defer { screen.close() }
+        var found: ComposerTextField.Field?
+        try await eventuallyOnMain("the composer") {
+            screen.layout()
+            found = Self.view(in: screen.host) { $0 is ComposerTextField.Field } as? ComposerTextField.Field
+            return found != nil
+        }
+        let composer = try #require(found)
+        if route == "replaced" {
+            model.focused = true
+            try await eventuallyOnMain("the keyboard") { screen.window.firstResponder === composer.editor }
+            composer.editor.insertText("a first draft, longer than the next", replacementRange: NSRange(location: NSNotFound, length: 0))
+            composer.editor.setSelectedRange(NSRange(location: 2, length: 3))
+            screen.window.makeFirstResponder(nil)
+            try await eventuallyOnMain("the field knows") { !model.focused }
+            model.text = "hello world"
+            try await eventuallyOnMain("the new draft") { screen.layout(); return composer.stringValue == "hello world" }
+        }
+
+        model.focused = true
+
+        try await eventuallyOnMain("the keyboard") { screen.window.firstResponder === composer.editor }
+        #expect(composer.editor.selectedRange() == NSRange(location: 11, length: 0))
+    }
+
+    @Observable final class Draft {
+        var text = ""
+        var focused = false
+    }
+
+    private struct DraftComposer: View {
+        @Bindable var model: Draft
+
+        var body: some View {
+            ComposerTextField(text: $model.text, placeholder: "Message", label: "Message", focus: $model.focused, attach: { _ in })
+        }
+    }
+
+    private static func composer(holding draft: String) -> ComposerTextField.Field {
+        let composer = ComposerTextField.Field(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        composer.cell = ComposerTextField.Cell(textCell: "")
+        composer.isEditable = true
+        composer.setDraft(draft)
+        return composer
+    }
+
     /// Gives `view` the keyboard as a plain click does: a text field taking it any other way selects all of its text.
     @discardableResult
     private static func click(_ view: NSView, in window: NSWindow) -> Bool {

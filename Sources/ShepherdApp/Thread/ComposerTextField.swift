@@ -153,6 +153,7 @@ struct ComposerTextField: NSViewRepresentable {
         if replaced {
             field.setDraft(text)
             field.invalidateSize()
+            field.leftSelection = nil
             if field.currentEditor() != nil {
                 field.editor.setSelectedRange(NSRange(location: field.editor.textStorage?.length ?? 0, length: 0))
                 context.coordinator.readSelection(field)
@@ -242,6 +243,7 @@ struct ComposerTextField: NSViewRepresentable {
 
         override init(frame: NSRect) {
             super.init(frame: frame)
+            editor.leaving = { [weak self] in self?.keepSelection() }
             NotificationCenter.default.addObserver(self, selector: #selector(storageProcessed(_:)),
                                                    name: NSTextStorage.didProcessEditingNotification, object: editor.textStorage)
         }
@@ -449,6 +451,20 @@ struct ComposerTextField: NSViewRepresentable {
         override func viewDidUnhide() { super.viewDidUnhide(); applyStyle() }
         var updating = false
         var publishingEdit = false
+        /// The selection, in the draft's offsets, when the editor last gave up the keyboard.
+        var leftSelection: NSRange?
+        private func keepSelection() {
+            leftSelection = SHSkillChips.draftRange(editor.selectedRange(), in: editor.textStorage ?? attributedStringValue)
+        }
+        /// A field taking the keyboard selects all of its words, which the next keystroke would replace: put the
+        /// selection back where it was left, or the caret at the end of a draft it has none for.
+        private func takeKeyboard() {
+            guard window?.makeFirstResponder(self) == true, currentEditor() != nil else { return }
+            let length = editor.textStorage?.length ?? 0
+            let left = leftSelection.map(editorRange) ?? NSRange(location: length, length: 0)
+            let start = min(left.location, length)
+            editor.setSelectedRange(NSRange(location: start, length: min(left.length, length - start)))
+        }
         var wantsFocus = false
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); applyStyle(); applyFocus() }
         /// An assistive client (dictation, AX scripting) writing AXValue bypasses the field editor,
@@ -465,8 +481,20 @@ struct ComposerTextField: NSViewRepresentable {
         }
         func applyFocus() {
             guard let window else { return }
-            if wantsFocus, currentEditor() == nil { window.makeFirstResponder(self) }
-            else if !wantsFocus, window.firstResponder === editor { window.makeFirstResponder(nil) }
+            if wantsFocus, currentEditor() == nil {
+                // Linked against the 26 SDK, a clicked reply is a label under a field editor, and taking the keyboard
+                // from that editor inside SwiftUI's update leaves its words undrawn for good. Take it on the next turn.
+                if let text = window.firstResponder as? NSText, !text.isEditable {
+                    RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self, self.wantsFocus, self.currentEditor() == nil else { return }
+                            self.takeKeyboard()
+                        }
+                    }
+                } else {
+                    takeKeyboard()
+                }
+            } else if !wantsFocus, window.firstResponder === editor { window.makeFirstResponder(nil) }
         }
     }
 
@@ -514,12 +542,15 @@ struct ComposerTextField: NSViewRepresentable {
         var changedSelection: (() -> Void)?
         var changedText: (() -> Void)?
         var changedFocus: ((Bool) -> Void)?
+        /// Called before the editor gives up the keyboard: its selection is reset once editing ends.
+        var leaving: (() -> Void)?
         override func becomeFirstResponder() -> Bool {
             let accepted = super.becomeFirstResponder()
             if accepted { changedFocus?(true) }
             return accepted
         }
         override func resignFirstResponder() -> Bool {
+            leaving?()
             let accepted = super.resignFirstResponder()
             if accepted { changedFocus?(false) }
             return accepted
