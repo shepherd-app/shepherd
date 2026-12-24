@@ -1237,11 +1237,13 @@ struct Composer: View, Equatable {
     private func openSettings() {
         guard menu != .settings else { menu = nil; return }
         if let known = pickerContext?.known(modelHostID) {
-            if harnessListingSource != nil {
-                if known != harnessListing { harnessListing = known }
-            } else if projectSend != nil, catalog == nil {
+            if harnessListingSource != nil, known != harnessListing { harnessListing = known }
+            // A Project's reasoning levels come from its catalog, so a pick listed before that is read needs them too.
+            if projectSend != nil, catalog == nil {
                 // An Orchestrator's lead: its own catalog is This Mac's.
-                catalog = ModelCatalog(known.entries, levels: known.thinkingLevels, serviceTiers: known.serviceTiers)
+                let listing = harnessListingSource == nil ? known : known.everyHarness
+                catalog = ModelCatalog(listing.entries, levels: listing.thinkingLevels, serviceTiers: listing.serviceTiers,
+                                       hostTakesAllLevels: projectSource?.allLevels ?? true)
             }
         }
         picker.open(pickerModels(catalog, harnessListing), recent: RecentModels.load(modelDefaults).map(\.id), current: pickerCurrent)
