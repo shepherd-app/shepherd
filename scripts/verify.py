@@ -368,6 +368,18 @@ def stop(process: subprocess.Popen) -> None:
         process.kill()
 
 
+# Swift Testing's closing line. It prints test arguments too, and one can hold a whole summary line of another run.
+SUMMARY = re.compile(r'[✔✘\U000F0000-\U0010FFFF] +Test run with (\d+) tests?(?: in \d+ suites?)?'
+                     r' (?:passed|failed) after [\d.]+ seconds?(?: with [^"\n]*)?\.')
+
+
+def ran_nothing(text: str) -> bool:
+    """Whether the run matched no test: by the runner's summary when the log ends with one, else by any mention."""
+    if summary := SUMMARY.fullmatch(text.rstrip().rpartition("\n")[2]):
+        return summary[1] == "0"
+    return "Test run with 0 tests" in text
+
+
 def run(check: Check, log: Path) -> tuple[str, str]:
     """Run one check: (passed | failed | not run, why)."""
     command = list(check.command)
@@ -415,7 +427,7 @@ def run(check: Check, log: Path) -> tuple[str, str]:
         load = os.getloadavg()[0]
         return "failed", f"exit {process.returncode}" + (f", load {load:.0f}: may be the machine" if machine_queue.overloaded() else "")
     # A filter that matches nothing exits 0.
-    if check.id.startswith("mac/") and re.search(r"Test run with 0 tests", text):
+    if check.id.startswith("mac/") and ran_nothing(text):
         return "failed", "no tests ran"
     return "passed", ""
 
