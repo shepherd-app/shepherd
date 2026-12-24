@@ -27,6 +27,10 @@ def ids(paths, **options):
     return [check.id for check in verify.plan(paths, **options)[0]]
 
 
+def suite_names(test_filter):
+    return re.fullmatch(r"\[\./\]\(\?:([\w|]+)\)\(\?:/\|\$\)", test_filter)[1].split("|")
+
+
 class PlanTests(unittest.TestCase):
     def test_docs_build_nothing(self):
         self.assertEqual(ids(["docs/testing.md"]), ["python/doc_links"])
@@ -95,7 +99,7 @@ class PlanTests(unittest.TestCase):
 
     def test_an_extension_file_runs_the_suites_for_its_part_and_its_type(self):
         checks, notes = verify.plan(["Sources/ShepherdSessions/SessionServer+Loops.swift"])
-        chosen = next(c for c in checks if c.id == "mac/ShepherdSessionsIntegrationTests").command[-1].split("|")
+        chosen = suite_names(next(c for c in checks if c.id == "mac/ShepherdSessionsIntegrationTests").command[-1])
         self.assertIn("LoopCycleServerTests", chosen)
         self.assertEqual(len(chosen), verify.MATCHED_SUITES)
         self.assertTrue(any(note.startswith("ShepherdSessionsIntegrationTests:") for note in notes), notes)
@@ -103,6 +107,42 @@ class PlanTests(unittest.TestCase):
     def test_a_changed_suite_runs_even_when_no_source_did(self):
         [check] = verify.plan(["Tests/ShepherdSessionsIntegrationTests/HarnessSwitchTests.swift"])[0]
         self.assertIn("HarnessSwitchTests", check.command[-1])
+
+    def test_a_suite_filter_matches_that_suite_and_not_a_name_that_ends_in_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            tests = Path(root) / "Tests/ShepherdPreviewTests"
+            tests.mkdir(parents=True)
+            (tests / "PreviewTests.swift").write_text("struct PreviewTests {}\nstruct RowTests {}\n")
+            [check] = verify.plan(["Tests/ShepherdPreviewTests/PreviewTests.swift"], root=Path(root))[0]
+        test_filter = check.command[-1]
+        for test_id in ("ShepherdPreviewTests.PreviewTests",
+                        "ShepherdPreviewTests.PreviewTests/draws()/PreviewTests.swift:1:2",
+                        "ShepherdPreviewTests.PreviewTests/draws(dark:)/PreviewTests+Surfaces.swift:1:2",
+                        "ShepherdPreviewTests.PreviewTests/Nested/draws()/PreviewTests.swift:1:2",
+                        "ShepherdPreviewTests.Outer/RowTests/draws()/Outer.swift:1:2"):
+            with self.subTest(runs=test_id):
+                self.assertRegex(test_id, test_filter)
+        for test_id in ("ShepherdPreviewTests.AgentsPreviewTests/draws()/PreviewTests.swift:1:2",
+                        "ShepherdPreviewTests.ThreadRowTests/draws()/RowTests.swift:1:2",
+                        "ShepherdPreviewTests.PreviewTestsMore/draws()/PreviewTests.swift:1:2"):
+            with self.subTest(skips=test_id):
+                self.assertNotRegex(test_id, test_filter)
+
+    def test_a_mention_picks_the_suite_it_is_in_and_a_shared_helper_picks_them_all(self):
+        with tempfile.TemporaryDirectory() as root:
+            tests = Path(root) / "Tests/ShepherdSessionsIntegrationTests"
+            tests.mkdir(parents=True)
+            (tests / "SwitchTests.swift").write_text(
+                "struct SwitchTests {\n    let a = Other()\n}\n\n"
+                "@MainActor struct SwitchEngineTests {}\n\n"
+                "@Suite(\"With a goal\")\nstruct SwitchGoalTests {\n    func f() {\n        _ = Widget()\n    }\n}\n\n"
+                "private func helper() -> Gadget {\n    Gadget()\n}\n")
+
+            def matched(name):
+                return verify.matching_suites(Path(root), "ShepherdSessionsIntegrationTests", {name})
+
+            self.assertEqual(matched("Widget"), ["SwitchGoalTests"])
+            self.assertEqual(matched("Gadget"), ["SwitchTests", "SwitchEngineTests", "SwitchGoalTests"])
 
     def test_what_nothing_covers_is_reported(self):
         self.assertIn("Resources/unknown.bin", " ".join(verify.plan(["Resources/unknown.bin"])[1]))
