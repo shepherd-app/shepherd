@@ -23,6 +23,11 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
         /// pi stopped on its own after it served (a crash, a signal, or an exit Shepherd didn't
         /// ask for). The conversation is saved; Retry starts pi again.
         case stopped
+        /// The thread's harness isn't installed, so the host started nothing and starts it once it is. `lines` is what the
+        /// host says to do.
+        case harnessMissing
+        /// The host started nothing for another reason (a sign-in, a harness that can't run). `lines` is why.
+        case refused
 
         /// A cause a newer host names reads as `exited`, whose lines still say why.
         public init(from decoder: Decoder) throws {

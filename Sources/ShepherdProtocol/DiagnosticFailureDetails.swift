@@ -47,7 +47,7 @@ public struct DiagnosticFailureDetails: Equatable, Sendable {
         self.startupLocation = location
         self.startupKind = startupKind
         switch startupKind {
-        case .homeUnsafe, .folderMissing: startupStage = .preflight
+        case .homeUnsafe, .folderMissing, .harnessMissing, .refused: startupStage = .preflight
         case .engineMissing: startupStage = .launch
         case .notSignedIn, .extensionFailed: startupStage = .initialization
         case .resumedAsNew: startupStage = .resume

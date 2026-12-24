@@ -52,6 +52,23 @@ struct ThreadHostingTests {
         #expect(!h.server.state.agents.contains { $0.id == id })
     }
 
+    /// The conversation a new thread resumes names files in a harness's home.
+    @Test func aConversationIdThatIsAPathStartsNoThread() async throws {
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let space = Space(name: "acme-web", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let client = try await connect(path, token)
+        defer { client.disconnect() }
+
+        var start = RemoteThreadStart(spaceID: space.id, cwd: space.path, agentID: AgentID())
+        start.piSessionID = "../../decoy"
+        await #expect { _ = try await client.startThread(start) } throws: {
+            if case RemoteHostClientError.rejected("invalid", _) = $0 { true } else { false }
+        }
+        #expect(h.server.state.agents.isEmpty)
+    }
+
     /// Another Mac starts a thread with no space here: an empty space id, as This Mac's own No space, in a folder of its own.
     @Test func aClientStartsAThreadWithNoSpace() async throws {
         try StubPi.installAsEngine()

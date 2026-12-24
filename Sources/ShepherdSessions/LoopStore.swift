@@ -17,6 +17,9 @@ import ShepherdRemote
 /// and the file is only ever appended to while one is there (no pin, delete or compaction rewrites it).
 /// Digests are rebuilt from the journal, so a damaged digests file is simply replaced.
 ///
+/// An automation's id is whatever a client or a saved state says, so one that can't name a folder (`isFolderID`) has no files:
+/// nothing is read, written or removed for it.
+///
 /// Confined to the server queue; full-file writes go to disk off it, in order (`writes`).
 final class LoopStore: @unchecked Sendable {
     static let cycleLimit = 50
@@ -109,18 +112,27 @@ final class LoopStore: @unchecked Sendable {
         writes.sync {}
     }
 
-    private func folder(_ id: AutomationID) -> URL {
-        directory.appendingPathComponent(id.rawValue, isDirectory: true)
+    /// Whether `id` can name a loop's own folder: a plain name, and not the digests file's.
+    static func isFolderID(_ id: AutomationID) -> Bool {
+        SkillsStore.isName(id.rawValue) && id.rawValue.folding(options: .caseInsensitive, locale: nil) != digestsName
     }
 
-    private func file(_ id: AutomationID, _ name: String) -> URL {
-        folder(id).appendingPathComponent(name)
+    private static let digestsName = "digests.json"
+    private static let unnamed = "The loop's id can't name a folder, so Shepherd keeps no files for it."
+
+    private func folder(_ id: AutomationID) -> URL? {
+        Self.isFolderID(id) ? directory.appendingPathComponent(id.rawValue, isDirectory: true) : nil
+    }
+
+    private func file(_ id: AutomationID, _ name: String) -> URL? {
+        folder(id)?.appendingPathComponent(name)
     }
 
     // MARK: Problems
 
     /// Why part of this loop's files can't be read, in words to show a person; nil when all read.
     func problem(_ id: AutomationID) -> String? {
+        guard Self.isFolderID(id) else { return Self.unnamed }
         var loop = load(id)
         _ = refreshCycles(id, &loop)
         loops[id] = loop
@@ -130,7 +142,7 @@ final class LoopStore: @unchecked Sendable {
                 + "Fix the JSON, restore a backup, or move the file aside to start with no cycles; Shepherd checks again on its own.")
         }
         for (count, name) in [(loop.journalSkipped, "journal"), (loop.readingsSkipped, "readings")] where count > 0 {
-            parts.append("\(count) line\(count == 1 ? "" : "s") of the loop's \(name) (\(file(id, "\(name).jsonl").path)) couldn't be read and "
+            parts.append("\(count) line\(count == 1 ? "" : "s") of the loop's \(name) (\(file(id, "\(name).jsonl")?.path ?? name)) couldn't be read and "
                 + "\(count == 1 ? "was" : "were") skipped; Shepherd leaves the file as it is and only adds to it.")
         }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
@@ -154,6 +166,7 @@ final class LoopStore: @unchecked Sendable {
     /// Adds or replaces `cycle` (by id), keeping the newest `cycleLimit`. Re-reads the file first:
     /// a file that went bad while the host ran is refused, never written over.
     func saveCycle(_ id: AutomationID, _ cycle: LoopCycle) throws(Damaged) {
+        guard Self.isFolderID(id) else { throw Damaged(description: Self.unnamed) }
         var loop = load(id)
         guard refreshCycles(id, &loop, reading: true) else {
             loops[id] = loop
@@ -178,7 +191,7 @@ final class LoopStore: @unchecked Sendable {
         // A save checks the file for damage, except while this store's own write of it is on its way: the writer checks it then,
         // before it replaces it (`writerDamage`).
         guard loop.cyclesDamage != nil || (reading && lock.withLock({ cyclesWrites[id, default: 0] == 0 })) else { return true }
-        let url = file(id, "cycles.json")
+        guard let url = file(id, "cycles.json") else { return true }
         switch PersistedFile<CyclesFile>.load(from: url) {
         case .loaded(let file):
             // Healthy, memory is ahead of the disk (a write may not have landed): the read only checks for damage.
@@ -202,8 +215,8 @@ final class LoopStore: @unchecked Sendable {
     }
 
     private func writeCycles(_ id: AutomationID, _ cycles: [LoopCycle]) {
-        let url = file(id, "cycles.json")
-        let folder = folder(id)
+        guard let folder = folder(id) else { return }
+        let url = folder.appendingPathComponent("cycles.json")
         lock.withLock { cyclesWrites[id, default: 0] += 1 }
         writes.async { [self] in
             defer { lock.withLock { cyclesWrites[id, default: 1] -= 1; if cyclesWrites[id] == 0 { cyclesWrites[id] = nil } } }
@@ -242,15 +255,17 @@ final class LoopStore: @unchecked Sendable {
     /// Adds an entry. Past `journalLimit` (and its slack) the journal keeps the newest entries plus
     /// every lesson and pinned entry, unless a line can't be read: then it only grows.
     func append(_ id: AutomationID, _ entry: LoopJournalEntry) {
+        guard let folder = folder(id) else { return }
+        let url = folder.appendingPathComponent("journal.jsonl")
         var loop = load(id)
         loop.journal.append(entry)
         if loop.journal.count > Self.journalLimit + Self.journalSlack, loop.journalSkipped == 0 {
             loop.journal = Self.retained(loop.journal)
             loops[id] = loop
-            rewriteLines(loop.journal, to: file(id, "journal.jsonl"), in: folder(id))
+            rewriteLines(loop.journal, to: url, in: folder)
         } else {
             loops[id] = loop
-            appendLine(entry, to: file(id, "journal.jsonl"), in: folder(id))
+            appendLine(entry, to: url, in: folder)
         }
         changed(id, nil)
     }
@@ -288,9 +303,9 @@ final class LoopStore: @unchecked Sendable {
         guard loop.journalSkipped == 0 else { throw Damaged(description: problem(id) ?? "The loop's journal can't be read.") }
         let before = loop.journal
         guard change(&loop.journal) else { return false }
-        guard loop.journal != before else { return true }
+        guard loop.journal != before, let folder = folder(id) else { return true }
         loops[id] = loop
-        rewriteLines(loop.journal, to: file(id, "journal.jsonl"), in: folder(id))
+        rewriteLines(loop.journal, to: folder.appendingPathComponent("journal.jsonl"), in: folder)
         changed(id, nil)
         return true
     }
@@ -307,6 +322,8 @@ final class LoopStore: @unchecked Sendable {
     /// Adds a reading. Once a day, readings older than `readingDetail` are thinned to one a day
     /// (the last of each), unless a line can't be read: then the file only grows.
     func appendReading(_ id: AutomationID, _ reading: LoopReading) {
+        guard let folder = folder(id) else { return }
+        let url = folder.appendingPathComponent("readings.jsonl")
         var loop = load(id)
         loop.readings.append(reading)
         let today = Self.day(now(), calendar: calendar)
@@ -316,13 +333,13 @@ final class LoopStore: @unchecked Sendable {
             if thinned.count != loop.readings.count {
                 loop.readings = thinned
                 loops[id] = loop
-                rewriteLines(thinned, to: file(id, "readings.jsonl"), in: folder(id))
+                rewriteLines(thinned, to: url, in: folder)
                 changed(id, nil)
                 return
             }
         }
         loops[id] = loop
-        appendLine(reading, to: file(id, "readings.jsonl"), in: folder(id))
+        appendLine(reading, to: url, in: folder)
         changed(id, nil)
     }
 
@@ -342,7 +359,7 @@ final class LoopStore: @unchecked Sendable {
     /// Saves a signal for the next Suggest, cut to `inboxBytes`. Returns its file.
     @discardableResult
     func addSignal(_ id: AutomationID, name: String, text: String) throws -> URL {
-        let inbox = folder(id).appendingPathComponent("inbox", isDirectory: true)
+        guard let inbox = folder(id)?.appendingPathComponent("inbox", isDirectory: true) else { throw Damaged(description: Self.unnamed) }
         try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
         let slug = String(name.lowercased().unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" })
             .split(separator: "-").joined(separator: "-").prefix(40)
@@ -357,7 +374,7 @@ final class LoopStore: @unchecked Sendable {
     /// The newest signals (at most `inboxLimit`, `inboxBytes` in all), newest first. Removes
     /// files older than `inboxLifetime`.
     func inbox(_ id: AutomationID) -> [Signal] {
-        let inbox = folder(id).appendingPathComponent("inbox", isDirectory: true)
+        guard let inbox = folder(id)?.appendingPathComponent("inbox", isDirectory: true) else { return [] }
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: inbox.path) else { return [] }
         var files: [(url: URL, at: Date)] = []
@@ -396,7 +413,7 @@ final class LoopStore: @unchecked Sendable {
         digests.sort { $0.day < $1.day }
         if digests.count > Self.digestDays { digests.removeFirst(digests.count - Self.digestDays) }
         self.digests = digests
-        let url = directory.appendingPathComponent("digests.json"), folder = directory
+        let url = directory.appendingPathComponent(Self.digestsName), folder = directory
         writes.async { Self.write(DigestsFile(digests: digests), to: url, in: folder) }
     }
 
@@ -404,7 +421,7 @@ final class LoopStore: @unchecked Sendable {
         if let digests { return digests }
         // Rebuilt from the journal when damaged, so damage reads as none.
         var read: [LoopDigest] = []
-        if case .loaded(let file) = PersistedFile<DigestsFile>.load(from: directory.appendingPathComponent("digests.json")) { read = file.digests }
+        if case .loaded(let file) = PersistedFile<DigestsFile>.load(from: directory.appendingPathComponent(Self.digestsName)) { read = file.digests }
         digests = read
         return read
     }
@@ -415,7 +432,7 @@ final class LoopStore: @unchecked Sendable {
     func remove(_ id: AutomationID) {
         loops[id] = nil
         lock.withLock { writerDamage[id] = nil }
-        let folder = folder(id)
+        guard let folder = folder(id) else { return }
         writes.async {
             do { try FileManager.default.removeItem(at: folder) } catch CocoaError.fileNoSuchFile {} catch {
                 ShepherdLog.warning("loop files not removed: \(folder.path): \(error)")
@@ -430,8 +447,10 @@ final class LoopStore: @unchecked Sendable {
         var loop = Loop()
         _ = refreshCycles(id, &loop, reading: true)
         loop.cyclesRead = true
-        (loop.journal, loop.journalSkipped) = Self.lines(LoopJournalEntry.self, at: file(id, "journal.jsonl"))
-        (loop.readings, loop.readingsSkipped) = Self.lines(LoopReading.self, at: file(id, "readings.jsonl"))
+        if let folder = folder(id) {
+            (loop.journal, loop.journalSkipped) = Self.lines(LoopJournalEntry.self, at: folder.appendingPathComponent("journal.jsonl"))
+            (loop.readings, loop.readingsSkipped) = Self.lines(LoopReading.self, at: folder.appendingPathComponent("readings.jsonl"))
+        }
         loops[id] = loop
         return loop
     }

@@ -109,6 +109,7 @@ extension ThreadPreviewTests {
         case threadCannotStartExtension
         case threadCannotStartResumedAsNew
         case threadCannotStartRemote
+        case threadCannotStartNoHarness
         case threadStoppedUnexpectedly
         case threadStoppedUnexpectedlyRemote
         case threadStoppedMidTurn
@@ -245,6 +246,7 @@ extension ThreadPreviewTests {
         case .threadCannotStartExtension: try await threadCannotStartExtension()
         case .threadCannotStartResumedAsNew: try await threadCannotStartResumedAsNew()
         case .threadCannotStartRemote: try await threadCannotStartRemote()
+        case .threadCannotStartNoHarness: try await threadCannotStartNoHarness()
         case .threadStoppedUnexpectedly: try await threadStoppedUnexpectedly()
         case .threadStoppedUnexpectedlyRemote: try await threadStoppedUnexpectedlyRemote()
         case .threadStoppedMidTurn: try await threadStoppedMidTurn()

@@ -116,6 +116,11 @@ public protocol AgentHarness: Sendable {
     /// may start a process or ask a provider): never called on the server queue or main. Empty when it has none; throws
     /// when it couldn't find out (`HarnessModelsUnlisted` when it still has something to offer).
     func models() throws -> ModelListing
+    /// `models()`, for a harness that may have a newer list just behind its answer: `revised` is then given it, later and
+    /// from another thread.
+    func models(revised: @escaping @Sendable (ModelListing) -> Void) throws -> ModelListing
+    /// Whether an ask that failed and left nothing to show is made again without anyone asking.
+    var retriesFailedListing: Bool { get }
     /// Whether `error`, which `models()` threw, leaves the harness possibly signed in: its pickers then offer to ask again,
     /// not to sign in.
     func listingFailed(_ error: any Error) -> Bool
@@ -157,6 +162,8 @@ struct HarnessModelsUnlisted: Error, CustomStringConvertible {
 extension AgentHarness {
     public func listingFailed(_ error: any Error) -> Bool { false }
     public func forgetFailedListing() {}
+    public func models(revised: @escaping @Sendable (ModelListing) -> Void) throws -> ModelListing { try models() }
+    public var retriesFailedListing: Bool { false }
     public func check(model: String) throws {}
     public func relaunches(from current: String?, to model: String) -> Bool { false }
     public func transcript(sessionID: String, cwd: String) -> URL? { nil }
@@ -183,6 +190,9 @@ public struct KestrelHarness: AgentHarness {
     public var id: AgentEngine { .kestrel }
     public var name: String { "Kestrel" }
     public var note: String { KestrelEngine.version }
+    /// Signed out is an empty list, so whatever `models()` throws leaves Kestrel possibly signed in.
+    public func listingFailed(_ error: any Error) -> Bool { true }
+    public var retriesFailedListing: Bool { true }
 
     /// What Kestrel's own `--list-models` prints: the models of each provider signed in or keyed on this Mac.
     public func models() throws -> ModelListing {
@@ -272,6 +282,12 @@ final class HarnessOffer: @unchecked Sendable {
     private var asking: [AgentEngine: NSLock] = [:]
     private var refreshing: Set<AgentEngine> = []
     private var toldOfModels: (@Sendable () -> Void)?
+    /// How long to wait before each ask made on its own after a failed one (`AgentHarness.retriesFailedListing`).
+    private let retryDelays: [TimeInterval]
+    private let after: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
+    private var retried: [AgentEngine: Int] = [:]
+    /// The version each harness's pending wait was made under.
+    private var waiting: [AgentEngine: Int] = [:]
 
     /// Runs when asking a harness again found its models had changed, whoever asked: what clients hold is then old.
     var modelsChanged: (@Sendable () -> Void)? {
@@ -312,7 +328,12 @@ final class HarnessOffer: @unchecked Sendable {
     let runtimes: HarnessRuntimeStore?
     private let downloadedRuntime: HarnessRuntimeStore
 
-    init(pi: PiSetup) {
+    init(pi: PiSetup, retryDelays: [TimeInterval] = [2, 5, 15, 30, 60],
+         after: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = {
+             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
+         }) {
+        self.retryDelays = retryDelays
+        self.after = after
         #if SHEPHERD_MANAGED_ENGINES
         runtimes = pi.engine.managedRoot.map(HarnessRuntimeStore.init(root:))
         #else
@@ -370,6 +391,7 @@ final class HarnessOffer: @unchecked Sendable {
             generation += 1
             versions[id, default: 0] += 1
             cache[id] = nil
+            retried[id] = nil
         }
     }
 
@@ -421,7 +443,7 @@ final class HarnessOffer: @unchecked Sendable {
         if let cached, cached.runtime == runtime, clock() < cached.until { return (cached.listing, cached.failed) }
         let listing: ModelListing, lifetime: TimeInterval, failed: Bool
         do {
-            listing = try harness.models()
+            listing = try harness.models { [weak self] in self?.revise(harness, to: $0, runtime: runtime, version: request) }
             lifetime = 60
             failed = false
         } catch {
@@ -435,16 +457,58 @@ final class HarnessOffer: @unchecked Sendable {
         }
         // Counted from the answer: a failure can take longer to arrive than it is kept.
         let until = clock().addingTimeInterval(lifetime)
+        var wait: TimeInterval?
         let changed = lock.withLock { () -> Bool in
             guard versions[harness.id, default: 0] == request else { return false }
             let last = cache[harness.id]
             cache[harness.id] = (runtime, until, listing, failed)
+            let count = retried[harness.id, default: 0]
+            if !failed {
+                retried[harness.id] = nil
+            } else if harness.retriesFailedListing, waiting[harness.id] != request, count < retryDelays.count {
+                waiting[harness.id] = request
+                retried[harness.id] = count + 1
+                wait = retryDelays[count]
+            }
             guard let last, last.listing != listing || last.failed != failed else { return false }
             generation += 1
             return true
         }
         if changed { modelsChanged?() }
+        if let wait {
+            nonisolated(unsafe) let clock = clock
+            after(wait) { [weak self] in self?.askAgain(harness, version: request, clock: clock) }
+        }
         return (listing, failed)
+    }
+
+    /// The wait after a failed ask is over: ask again, unless something else has since.
+    private func askAgain(_ harness: any AgentHarness, version: Int, clock: @escaping () -> Date) {
+        let still = lock.withLock { () -> Bool in
+            if waiting[harness.id] == version { waiting[harness.id] = nil }
+            return versions[harness.id, default: 0] == version && cache[harness.id]?.failed == true
+        }
+        guard still, isOn(harness.id) else { return }
+        lock.withLock { cache[harness.id]?.until = .distantPast }
+        harness.forgetFailedListing()
+        _ = offer(of: harness, clock: clock)
+    }
+
+    /// The list behind the one `harness` answered with (`AgentHarness.models(revised:)`).
+    private func revise(_ harness: any AgentHarness, to listing: ModelListing, runtime: URL?, version: Int) {
+        // Held until the answer it revises is kept.
+        guard let turn = lock.withLock({ asking[harness.id] }) else { return }
+        turn.lock()
+        let changed = lock.withLock { () -> Bool in
+            guard versions[harness.id, default: 0] == version, var entry = cache[harness.id],
+                  entry.runtime == runtime, !entry.failed, entry.listing != listing else { return false }
+            entry.listing = listing
+            cache[harness.id] = entry
+            generation += 1
+            return true
+        }
+        turn.unlock()
+        if changed { modelsChanged?() }
     }
 
     private func refresh(_ harness: any AgentHarness, clock: @escaping () -> Date) {

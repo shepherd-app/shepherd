@@ -26,6 +26,10 @@ public struct ClaudeHarness: AgentHarness {
         runtimes = HarnessRuntimeStore(root: support.appendingPathComponent("harnesses"))
     }
 
+    /// Signed out is an empty list, so whatever `models()` throws leaves Claude Code possibly signed in.
+    public func listingFailed(_ error: any Error) -> Bool { true }
+    public var retriesFailedListing: Bool { true }
+
     public func models() throws -> ModelListing {
         guard let executable, try ClaudeAccount(executable: executable, root: home).signedIn() else {
             return ModelListing(models: [], defaultModel: nil)

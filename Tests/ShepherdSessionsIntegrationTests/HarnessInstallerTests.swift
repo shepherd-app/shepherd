@@ -241,9 +241,12 @@ struct HarnessInstallerTests {
         echo '{"jsonrpc":"2.0","id":1,"result":{"schema":{"version":1}}}'
         IFS= read -r ready
         case "$ready" in *'"method":"initialized"'*) ;; *) exit 2 ;; esac
+        IFS= read -r account
+        case "$account" in *'"method":"account/read"'*) ;; *) exit 3 ;; esac
+        echo '{"jsonrpc":"2.0","id":2,"result":{"state":"accountLogin"}}'
         IFS= read -r query
-        case "$query" in *'"method":"model/list"'*) ;; *) exit 3 ;; esac
-        echo '{"jsonrpc":"2.0","id":2,"result":{"models":[{"modelId":"fixture","isDefault":true}]}}'
+        case "$query" in *'"method":"model/list"'*) ;; *) exit 4 ;; esac
+        echo '{"jsonrpc":"2.0","id":3,"result":{"models":[{"modelId":"fixture","isDefault":true}]}}'
         """#
         try Data(script.utf8).write(to: fixture)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.path)

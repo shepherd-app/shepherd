@@ -42,8 +42,9 @@ public enum KestrelSessionFile {
     }
 
     /// The instructions file a launch writes for the thread (`KestrelLaunch.command`).
-    static func promptURL(sessionID: String, home: URL) -> URL {
-        home.appendingPathComponent("prompts", isDirectory: true).appendingPathComponent(sessionID + ".md")
+    static func promptURL(sessionID: String, home: URL) -> URL? {
+        guard SkillsStore.isName(sessionID) else { return nil }
+        return home.appendingPathComponent("prompts", isDirectory: true).appendingPathComponent(sessionID + ".md")
     }
 
     // MARK: Reading
@@ -224,7 +225,8 @@ public enum KestrelSessionFile {
 
     /// Removes what a launch of `sessionID` wrote beside its conversation: the instructions it started with (`prompts/<id>.md`).
     static func removeLaunchFiles(sessionID: String, home: URL) {
-        try? FileManager.default.removeItem(at: promptURL(sessionID: sessionID, home: home))
+        guard let url = promptURL(sessionID: sessionID, home: home) else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
     // MARK: Another Mac

@@ -42,6 +42,15 @@ The app sets these and never reads them from the user's environment.
   Never put an MCP OAuth token in an argument or in the environment: Kestrel asks the host for it on
   each request.
 
+**Claude Code threads** (`Shepherd --claude-rpc`, and the `claude` it starts)
+
+- `HOME` is `<support>/ClaudeCode` and `CLAUDE_CONFIG_DIR` is `<support>/ClaudeCode/config`: sign-in and
+  saved sessions depend on both.
+- `TMPDIR` is `sh-claude` (`sh-claude-nightly` for Shepherd Nightly) in macOS's per-user temporary folder,
+  mode 0700, made when needed. It is outside the support directory because agents delete scratch copies
+  there recursively. `SHEPHERD_SUPPORT_DIR` doesn't move it, and the host's own `TMPDIR` is ignored.
+  Shepherd leaves an older `<support>/ClaudeCode/tmp` alone.
+
 **Antigravity threads** (`Shepherd --antigravity-rpc`, which starts from an empty environment)
 
 - `SHEPHERD_ANTIGRAVITY_BINARY`, `_HOME` (`<support>/antigravity`), `_SESSION`, `_MODEL`, `_THINKING`:

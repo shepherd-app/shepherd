@@ -75,7 +75,8 @@ struct ClaudeAccountTests {
         let executable = host.dir.appendingPathComponent("fixture-claude")
         try Self.fixture.write(to: executable, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
-        let account = ClaudeAccount(executable: executable, root: host.dir.appendingPathComponent("ClaudeCode"), keys: Keys())
+        let account = ClaudeAccount(executable: executable, root: host.dir.appendingPathComponent("ClaudeCode"), keys: Keys(),
+                                    temporary: host.dir.appendingPathComponent("claude-tmp"))
         let store = ClaudeAccountStore(resolve: { account }, validate: { key in
             guard key == "fixture-good" else { throw RemoteCreateAgentError("fixture-invalid") }
         })

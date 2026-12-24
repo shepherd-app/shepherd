@@ -1017,9 +1017,17 @@ public final class SkillsStore: @unchecked Sendable {
         return found
     }
 
+    /// Whether `name` is one plain path segment: never empty, hidden, `.`, `..` or a path.
+    static func isName(_ name: String) -> Bool {
+        // Bytes, as the file system reads them: a String's characters can hide a "/" inside a cluster.
+        let bytes = name.utf8
+        return !bytes.isEmpty && bytes.first != UInt8(ascii: ".") && !bytes.contains(UInt8(ascii: "/")) && !bytes.contains(0)
+            && bytes.count <= 255
+    }
+
     /// A name that stays one folder inside the skills directory.
     private static func check(_ name: String) throws {
-        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("\0"), name.count <= 255 else {
+        guard isName(name) else {
             throw StoreError.invalidFiles("“\(name)” isn't a skill's name.")
         }
     }

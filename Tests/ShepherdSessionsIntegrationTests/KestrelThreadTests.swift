@@ -23,7 +23,7 @@ struct KestrelThreadTests {
         try "Repository rule.".write(to: kestrel.project.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
         let thread = try await kestrel.startThread()
         _ = try await thread.ready()
-        let url = KestrelSessionFile.promptURL(sessionID: thread.agent.effectivePiSessionID, home: kestrel.engine.home)
+        let url = try #require(KestrelSessionFile.promptURL(sessionID: thread.agent.effectivePiSessionID, home: kestrel.engine.home))
         let prompt = try String(contentsOf: url, encoding: .utf8)
         #expect(prompt.contains("Shared host rule."))
         #expect(prompt.contains("Repository rule."))

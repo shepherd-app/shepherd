@@ -65,6 +65,7 @@ extension SessionServer {
         switch action {
         case .create(let draft):
             guard index == nil else { throw LogicalProjectsError("conflict", "Loop ID already exists.") }
+            guard LoopStore.isFolderID(id) else { throw LogicalProjectsError("invalid_automation", Self.unnamedLoopID) }
             let fields = try Self.validatedAutomation(draft).get()
             var automation = Automation(id: id, name: fields.name, prompt: fields.prompt,
                                         cwd: fields.cwd, enabled: draft.enabled, projectID: projectID)

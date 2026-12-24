@@ -428,7 +428,8 @@ struct Composer: View, Equatable {
             }
             OrchestratorStoppedBanner()
             if let problem = store.startProblem, !(hidesNotSignedIn && problem.kind == .notSignedIn) {
-                SHBanner(.failed, title: problem.title(for: harness), message: problem.message(host: restartPi == nil ? store.hostName ?? "the host" : nil)) {
+                let message = problem.message(host: restartPi == nil ? store.hostName ?? "the host" : nil)
+                SHBanner(.failed, title: problem.title(for: harness), message: message.isEmpty ? nil : message) {
                     // Retry opens Locate Folder… while the folder is still gone (`retryAgentStart`).
                     ForEach(problem.actions(canRestart: restartPi != nil, canLocateFolder: true), id: \.self) { action in
                         switch action {

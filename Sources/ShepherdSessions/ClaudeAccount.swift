@@ -11,6 +11,7 @@ public struct ClaudeAccount: Sendable {
     private let keys: any ClaudeAPIKeyStore
     private let managed: Bool
     private let person: @Sendable () -> ClaudePerson?
+    private let temporary: URL?
 
     public init(executable: URL, root: URL) {
         self.executable = executable
@@ -18,15 +19,17 @@ public struct ClaudeAccount: Sendable {
         keys = ClaudeKeychain(root: root)
         managed = true
         person = { ClaudePerson.current }
+        temporary = nil
     }
 
     package init(executable: URL, root: URL, keys: any ClaudeAPIKeyStore,
-                 person: @escaping @Sendable () -> ClaudePerson? = { nil }) {
+                 person: @escaping @Sendable () -> ClaudePerson? = { nil }, temporary: URL? = nil) {
         self.executable = executable
         self.root = root
         self.keys = keys
         managed = false
         self.person = person
+        self.temporary = temporary
     }
 
     // Recheck the code identity before providing credentials, including after a rollback.
@@ -72,9 +75,21 @@ public struct ClaudeAccount: Sendable {
     package func hasKey() throws -> Bool { try keys.read() != nil }
     package func saveKey(_ value: String?) throws { try keys.write(value); ClaudeHarness.invalidateModels() }
 
+    /// A thread's TMPDIR. Agents make scratch copies there and delete them recursively, so it is never under the support
+    /// folder. macOS is asked for the per-user folder because a host started from an agent's shell inherits that agent's
+    /// TMPDIR. The name is short because Unix socket paths hold 103 bytes.
+    static func temporaryDirectory(edition: ShepherdEdition = .current) throws -> URL {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        let size = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+        guard size > 0, size <= buffer.count else { throw Failure.unavailable }
+        let base = String(decoding: buffer.prefix(size - 1).map(UInt8.init(bitPattern:)), as: UTF8.self)
+        return URL(fileURLWithPath: base, isDirectory: true)
+            .appendingPathComponent(edition == .nightly ? "sh-claude-nightly" : "sh-claude", isDirectory: true)
+    }
+
     func isolatedEnvironment() throws -> [String: String] {
         let config = root.appendingPathComponent("config", isDirectory: true)
-        let temporary = root.appendingPathComponent("tmp", isDirectory: true)
+        let temporary = try self.temporary ?? Self.temporaryDirectory()
         guard root.isFileURL else { throw Failure.unavailable }
         for directory in [root, config, temporary] {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

@@ -558,7 +558,7 @@ struct NativeThreadWireTests {
     }
 
     @Test func startProblemSpellingsAreStable() {
-        #expect(NativeStartProblem.Kind.allCases.map(\.rawValue) == ["notSignedIn", "extensionFailed", "engineMissing", "homeUnsafe", "resumedAsNew", "folderMissing", "exited", "stopped"])
+        #expect(NativeStartProblem.Kind.allCases.map(\.rawValue) == ["notSignedIn", "extensionFailed", "engineMissing", "homeUnsafe", "resumedAsNew", "folderMissing", "exited", "stopped", "harnessMissing", "refused"])
     }
 
     /// Hosts and clients of different versions compare these; they must never be renamed.

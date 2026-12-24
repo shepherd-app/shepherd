@@ -1771,6 +1771,7 @@ public final class SessionServer: @unchecked Sendable {
         invalidateHarnessModels(.codex)
         invalidateHarnessModels(.antigravity)
         settingsChanged(.harnessAccounts)
+        startThreadsAwaitingHarness()
         // Each says so again once the new one has been verified.
         refreshCodex()
         refreshAntigravity()
@@ -5517,6 +5518,8 @@ public final class SessionServer: @unchecked Sendable {
         return .dirListing(id: id, path: resolved, parent: parent, dirs: names)
     }
 
+    static let unnamedLoopID = "A loop's id must be a plain name, not a path."
+
     /// A remote client managing an automation. Everything but reading its runs goes through
     /// `onAutomationRequest`, the handler an agent's `automation_*` tools reach, so a remote
     /// change follows the same rules as a local one.
@@ -5607,6 +5610,7 @@ public final class SessionServer: @unchecked Sendable {
             case .failure(let error): return fail(error.code, error.message)
             }
             if case .create = request {
+                guard LoopStore.isFolderID(automationID) else { return fail("invalid_automation", Self.unnamedLoopID) }
                 var automation = Automation(id: automationID, name: fields.name, prompt: fields.prompt, cwd: fields.cwd,
                                             enabled: draft.enabled)
                 if let settings = draft.appliedSettings {
@@ -6441,6 +6445,11 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func remoteCreateAgent(id: Int, request: RemoteCreateAgentRequest, client: ExtensionConnection) {
+        // Both name files in the harnesses' homes.
+        guard [request.agentID?.rawValue, request.piSessionID].allSatisfy({ $0.map(SkillsStore.isName) ?? true }) else {
+            send(.error(id: id, code: "invalid", message: "A thread's id and its conversation's must be plain names, not paths."), to: client)
+            return
+        }
         guard let handler = onRemoteCreateAgent else {
             send(.error(id: id, code: "unsupported", message: "host cannot create agents (no GUI)"), to: client)
             return
@@ -8347,6 +8356,66 @@ public final class SessionServer: @unchecked Sendable {
 
     static let automationEngineLimit = Duration.seconds(30)
 
+    /// A thread whose engine couldn't be started keeps its place as one whose engine stopped does: its snapshot says why,
+    /// never "starting" for ever, and Retry (or its harness's install) starts it. `silentOnly` leaves a problem already there.
+    @MainActor
+    func keepRefusedStart(_ agentID: AgentID, error: Error, silentOnly: Bool = false) async {
+        let failure = error as? AgentStartFailure
+        let problem = NativeStartProblem(kind: failure?.kind ?? .refused, lines: [failure?.message ?? String(describing: error)])
+        // The workspace's own short holds pass by themselves: a thread with no engine is asked again at its next read.
+        let passing = error is ProjectFileError || error is SessionServerError
+        let unbound = await enqueueValue { () -> (tab: TabID, pane: PaneID, session: SessionID)? in
+            guard let agent = self.store.state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
+                  let leaf = self.store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: paneID) else { return nil }
+            // An engine still running keeps the pane: a hand-off gives up on a slow start without stopping it.
+            if let sessionID = leaf.sessionID, self.sessions[sessionID]?.isAlive == true { return nil }
+            if let sessionID = leaf.sessionID, let kept = self.keptStarts[sessionID] {
+                guard !silentOnly || kept.problem == nil || kept.retrying else { return nil }
+                self.keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: kept.openingPrompts)
+                self.recordAgentFailure(agentID: agentID, problem.title)
+                self.sendToLocalApps(.agentStartProblem(agentID: agentID, problem: problem))
+                self.fleet?.dispatch.agentStopped(agentID, problem: problem)
+                self.threadRevised(sessionID: sessionID)
+                return nil
+            }
+            guard !passing else { return nil }
+            // No engine ever ran: the pane holds an id of its own for the problem, as for a pi that exited.
+            let sessionID = SessionID()
+            self.keptStarts[sessionID] = KeptStart(problem: problem)
+            return (agent.tabID, paneID, sessionID)
+        }
+        guard let unbound else { return }
+        do {
+            try await updatePaneSession(tabID: unbound.tab, paneID: unbound.pane, sessionID: unbound.session)
+            await enqueueValue { self.fleet?.dispatch.agentStopped(agentID, problem: problem) }
+        } catch {
+            ShepherdLog.warning("couldn't keep why \(agentID) didn't start: \(error)")
+            await enqueueValue { self.keptStarts[unbound.session] = nil }
+        }
+    }
+
+    /// Threads waiting only for a harness that is installed now start, as Retry starts them.
+    private func startThreadsAwaitingHarness() {
+        queue.async {
+            guard let demand = self.onNativeThreadDemand else { return }
+            for (sessionID, kept) in self.keptStarts where !kept.retrying && kept.problem?.kind == .harnessMissing {
+                guard let agentID = self.agentID(forSession: sessionID),
+                      let agent = self.store.state.agents.first(where: { $0.id == agentID }), agent.coordinatorFor == nil,
+                      self.harnessIsInstalled(agent.engine ?? .pi) else { continue }
+                self.keptStarts[sessionID]?.retrying = true
+                self.startProblemCleared(kept, sessionID: sessionID)
+                self.threadRevised(sessionID: sessionID)
+                self.hopToMain { demand(agentID) }
+            }
+        }
+    }
+
+    /// False for a harness Shepherd downloads and hasn't: nothing can start on it.
+    private func harnessIsInstalled(_ engine: AgentEngine) -> Bool {
+        guard let store = harnessOffer.runtimeStore(for: engine) else { return true }
+        return store.active(engine.rawValue) != nil
+    }
+
     /// Server queue: what a thread's engine needs before an automation's message can reach it.
     private func automationEngine(_ agentID: AgentID) -> AutomationEngine {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }), agent.runsOnPi, agent.coordinatorFor == nil,
@@ -9208,7 +9277,7 @@ public final class SessionServer: @unchecked Sendable {
     /// conversation the user was last working in rather than the original one.
     private func applyAgentSession(agentID: AgentID, piSessionID: String) {
         let trimmed = piSessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard SkillsStore.isName(trimmed) else { return }
         let owner = rpcThread(forAgent: agentID)
         let generation = owner?.generation
         let observedSession = owner?.piSessionID
@@ -14109,7 +14178,7 @@ extension SessionServer {
     }
 
     /// Server queue: whether stopping this agent's engine now would lose or interrupt nothing.
-    private func canRefreshEngine(_ id: SessionID, idleFor: Duration) -> Bool {
+    func canRefreshEngine(_ id: SessionID, idleFor: Duration) -> Bool {
         guard case .rpc(let session, let thread)? = sessions[id], session.isAlive, session.handoffBlocker == nil,
               let agentID = agentID(forSession: id), let agent = store.state.agents.first(where: { $0.id == agentID }),
               agent.status == .idle || agent.status == .done, !store.state.isProjectCoordinator(agentID), !store.state.isProjectWorker(agentID),
@@ -14117,6 +14186,8 @@ extension SessionServer {
               thread.handoffBlocker == nil, !thread.piBusy, thread.retry == nil, thread.items.isEmpty, thread.dialogs.isEmpty,
               thread.goal?.isActive != true, !thread.subagents.contains(where: { !$0.isTerminal || $0.needsAttention }),
               thread.lastEventAt.duration(to: .now) >= idleFor,
+              // Its replacement must be able to start: until then the engine it has goes on.
+              harnessIsInstalled(agent.engine ?? .pi),
               !clients.values.contains(where: { $0.watchedThreads.contains(agentID) }) else { return false }
         return true
     }
@@ -14146,9 +14217,18 @@ extension SessionServer {
             pending.dispatched = saved.dispatched
             peerDeliveries[saved.id] = pending
         }
-        for kept in held.kept { keptStarts[kept.session] = KeptStart(problem: kept.problem, openingPrompts: kept.openingPrompts) }
         retiredRPCSessions = held.retired
-        waitingForPi = held.waitingForEngine
+        for kept in held.kept {
+            // A stop the build before never followed with a start would read as starting for ever: the thread is one with
+            // no engine, which its next read starts.
+            if kept.problem == nil, let agent = agentID(forSession: kept.session), !held.moves.contains(where: { $0.agentID == agent }) {
+                retiredRPCSessions[kept.session] = nil
+                if !kept.openingPrompts.isEmpty { waitingForPi[agent, default: []] += kept.openingPrompts }
+                continue
+            }
+            keptStarts[kept.session] = KeptStart(problem: kept.problem, openingPrompts: kept.openingPrompts)
+        }
+        waitingForPi.merge(held.waitingForEngine) { $1 + $0 }
         for move in held.moves {
             guard let thread = rpcThread(forAgent: move.agentID) else { continue }
             let pending = HarnessSwitchPending(operationID: move.operationID, target: move.target, model: move.model, source: thread)

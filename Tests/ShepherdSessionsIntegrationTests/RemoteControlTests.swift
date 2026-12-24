@@ -296,6 +296,22 @@ struct RemoteControlTests {
         #expect(seen.current == nil, "nothing was made")
     }
 
+    /// A thread's id names files on the host, so it must be a plain name.
+    @Test func aNewThreadsIdMustBeAPlainName() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let space = Fixture.space()
+        try await r.host.seed(ShepherdState(spaces: [space]))
+        let reached = Locked(false)
+        r.server.onRemoteCreateAgent = { request, done in reached.withValue { $0 = true }; done(.success(request.agentID ?? AgentID())) }
+        let client = try await r.raw()
+
+        try client.send(.createAgent(id: 1, spaceID: space.id, cwd: nil, model: nil, thinking: nil, initialPrompt: "hi",
+                                     agentID: AgentID(rawValue: "../decoy")))
+        guard case .error(1, "invalid", _) = try await client.next() else { Issue.record("expected the thread id refused"); return }
+        #expect(!reached.current)
+    }
+
     @Test func createAgentIsRejectedWithoutAHandlerOrForAnUnknownSpace() async throws {
         let r = try RemoteHost()
         defer { r.stop() }

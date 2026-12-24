@@ -327,8 +327,8 @@ struct OnboardingView: View {
                                 SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { vm.settings.harnesses[row.id] = $0 }))
                             } else if state.version != nil {
                                 Text("Installed").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
-                            } else if state.busy {
-                                SHBusyLabel("Preparing \(row.name)…")
+                            } else if let busy = state.busyTitle(row.name) {
+                                SHBusyLabel(busy)
                             } else if !manager.canInstall(row.id) {
                                 Button("Try again") { manager.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                     .accessibilityLabel("Check for \(row.name) again")

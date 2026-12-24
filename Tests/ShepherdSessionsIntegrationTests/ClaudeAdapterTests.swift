@@ -27,7 +27,8 @@ struct ClaudeAdapterTests {
         read -r never
         """#.write(to: cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
-        let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys())
+        let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys(),
+                                    temporary: root.appendingPathComponent("tmp"))
         let models = try account.availableModels()
         // Rows are named by the model they run; `default` only picks the first row.
         #expect(models == [.init(id: "claude-opus-5-6", effortLevels: ["low", "max"], name: "Opus 5.6"),
@@ -71,7 +72,8 @@ struct ClaudeAdapterTests {
         let file = root.appendingPathComponent("messages.jsonl")
         let frames = Locked<[Data]>([])
         let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
-        let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys())
+        let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys(),
+                                    temporary: root.appendingPathComponent("tmp"))
         let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", file.path, "--instructions", cli.path,
                                          "--executable", cli.path, "--workspace", project.path, "--tools", "default",
                                          "--mcp-config", root.appendingPathComponent("mcp.json").path, "--fast-mode", "on"],

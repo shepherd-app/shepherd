@@ -189,6 +189,63 @@ extension SettingsPreviewTests {
         }
     }
 
+    /// A harness page's installation card and setup's row as an install, update or removal runs, fails and rests.
+    /// A download's check holds the installer until the pictures are taken, so what queues behind it stays busy.
+    @Test(arguments: ["idle", "installing", "updating", "removing", "failed"])
+    func harnessInstallation(_ state: String) async throws {
+        let workspace = try PreviewWorkspace(), npm = try CodexReleaseServer(), google = try AntigravityReleaseServer()
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal(); workspace.stop(); npm.stop(); google.stop() }
+        npm.publish("0.155.0", sha512: state == "failed" ? Data(count: 64) : nil)
+        google.publish("1.6.3")
+        let root = workspace.dir.appendingPathComponent("harnesses"), folder = root.appendingPathComponent("codex")
+        if state != "installing" && state != "failed" {
+            let binary = folder.appendingPathComponent("versions/0.154.0/bin/codex")
+            try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("#!/bin/sh\n".utf8).write(to: binary)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            try Data(#"{"active":"0.154.0"}"#.utf8).write(to: folder.appendingPathComponent("current.json"))
+        }
+        let installer = HarnessInstaller(root: root, catalog: root, key: Data(),
+                                         antigravity: .init(base: google.base, verify: { _ in gate.wait() }),
+                                         codex: .init(base: npm.base, verify: { _ in gate.wait() }))
+        let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: workspace.defaults,
+                                     installer: installer) { _, _ in }
+        let settings = workspace.vm.settings
+        settings.harnessManager = manager
+        manager.refresh()
+        if state != "installing" && state != "failed" {
+            try await eventuallyOnMain("the latest release") { manager.state("codex").available == "0.155.0" }
+        }
+        switch state {
+        case "installing", "updating": manager.install("codex")
+        case "removing":
+            let release = try await installer.antigravityRelease()
+            Task { try await installer.installAntigravity(release) }
+            try await eventuallyOnMain("the installer to be held") { google.requests.contains { $0.hasSuffix(".tar.gz") } }
+            manager.uninstall("codex")
+        case "failed":
+            manager.install("codex")
+            try await eventuallyOnMain("the refusal") { manager.state("codex").error != nil }
+        default: break
+        }
+        #expect(manager.state("codex").busy == ["installing", "updating", "removing"].contains(state))
+        try await Preview.render("harness-install-\(state)", size: CGSize(width: 740, height: 260)) {
+            SettingsPage(title: "Codex") { HarnessInstallationCard(manager: manager, settings: settings, id: "codex") }
+                .padding(AppLayout.settingsWideSides)
+                .frame(width: 740, height: 260, alignment: .topLeading)
+                .background(Color.sh.bgWindow)
+        }
+        if ["idle", "installing", "failed"].contains(state) {
+            let model = workspace.vm.onboarding
+            model.begin(managedPiInstalled: false)
+            while model.step < .harnesses { model.next() }
+            try await Preview.render("harness-install-setup-\(state)", size: CGSize(width: 760, height: 620)) {
+                OnboardingView(vm: workspace.vm)
+            }
+        }
+    }
+
     /// Signing in to Antigravity: on this Mac, whose browser agy opens, then from another Mac, with the code Google shows.
     @Test(arguments: [false, true])
     func antigravitySignIn(code: Bool) async throws {

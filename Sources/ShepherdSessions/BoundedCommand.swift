@@ -168,7 +168,8 @@ public enum BoundedCommand {
             let ready = poll(&fds, nfds_t(fds.count), interval)
             if ready < 0 { if errno == EINTR { continue }; throw Failure.io(errno) }
             if fds[3].revents != 0 { while Darwin.read(wakeFD, &buffer, buffer.count) > 0 {} }
-            for i in 0..<2 where fds[i].revents != 0 {
+            // Errors first: what was logged before a reply is then in hand when the exchange reads it.
+            for i in [1, 0] where fds[i].revents != 0 {
                 let count = Darwin.read(fds[i].fd, &buffer, buffer.count)
                 if count > 0 {
                     if i == 0 {
