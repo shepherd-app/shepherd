@@ -390,7 +390,7 @@ struct HarnessModelSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if picker.loading {
-                        SHBusyLabel("Loading models…").padding(.horizontal, SH.Space.s)
+                        SHBusyLabel("Loading models…").padding(.horizontal, SH.Space.s).shOnLongWait()
                     } else if let empty = picker.query.isEmpty ? picker.empty : nil {
                         emptyCard(empty)
                     } else {
@@ -471,7 +471,7 @@ struct HarnessModelSheet: View {
     private func emptyCard(_ empty: SHHarnessEmpty) -> some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
             if empty.busy {
-                SHBusyLabel("Loading models…").frame(minHeight: SH.Height.touch)
+                SHBusyLabel("Loading models…").frame(minHeight: SH.Height.touch).shOnLongWait()
             } else {
                 Text(empty.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
