@@ -76,6 +76,8 @@ FULL_CONFIGS = {"iphone": ("iphone",), "ipad": ("ipad-landscape", "ipad-portrait
 TYPE = re.compile(r"^(?:(?:public|package|internal|open|final|nonisolated|indirect|@\w+(?:\([^)]*\))?)\s+)*"
                   r"(?:struct|class|enum|actor|protocol)\s+(\w+)", re.M)
 SUITE = re.compile(r"\b(?:struct|class|enum|actor|extension)\s+(\w+Tests)\b")
+# A suite declared at the left margin, down to the brace that closes it there.
+SUITE_BODY = re.compile(r"^(?![ \t/])[^\n]*?" + SUITE.pattern + r"(?:[^\n]*\{\}$|.*?^\})", re.M | re.S)
 SCREEN = re.compile(r'FixtureScreen\(name: "([\w-]+)"')
 
 
@@ -101,14 +103,21 @@ def read(root: Path, path: str) -> str:
 
 
 def matching_suites(root: Path, target: str, types: set[str]) -> list[str]:
-    """The target's suites that mention a type the change declares, most mentions first."""
+    """The target's suites that mention a type the change declares, most mentions first. A mention outside every
+    suite, as in a shared helper, counts for each suite in the file."""
     counts: collections.Counter[str] = collections.Counter()
     if types:
         pattern = re.compile(r"\b(?:" + "|".join(sorted(map(re.escape, types))) + r")\b")
         for file in sorted((root / "Tests" / target).rglob("*.swift")):
             text = file.read_text(errors="replace")
-            if (found := len(pattern.findall(text))) and (suite := SUITE.search(text)):
-                counts[suite[1]] += found
+            bodies = list(SUITE_BODY.finditer(text))
+            for body in bodies:
+                if found := len(pattern.findall(body[0])):
+                    counts[body[1]] += found
+            if found := len(pattern.findall(SUITE_BODY.sub("", text))):
+                # A suite nested in a namespace has no body at the margin.
+                for suite in dict.fromkeys([body[1] for body in bodies] or SUITE.findall(text)):
+                    counts[suite] += found
     return [name for name, _ in counts.most_common()]
 
 
@@ -120,6 +129,12 @@ def suites_named_for(root: Path, target: str, parts: set[str]) -> list[str]:
     pattern = re.compile("(?:" + "|".join(map(re.escape, stems)) + ")(?![a-z])")
     return sorted({suite for file in (root / "Tests" / target).rglob("*.swift")
                    for suite in SUITE.findall(file.read_text(errors="replace")) if pattern.match(suite)})
+
+
+def suite_filter(suites: list[str]) -> str:
+    """Matches these suites and what is nested in them. An ID is Module.Suite/test()/File.swift:1:2, and the module
+    ShepherdPreviewTests ends in the name of its suite PreviewTests."""
+    return r"[./](?:" + "|".join(suites) + r")(?:/|$)"
 
 
 def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None = None, screens: list[str] | None = None,
@@ -237,7 +252,7 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
         chosen = sorted(suites[target] | set(matched[:MATCHED_SUITES]))
         if chosen:
             env = {"SHEPHERD_PREVIEW_DIR": str(OUT / "shots/mac")} if target.endswith("PreviewTests") else {}
-            checks.append(Check("mac/" + target, python("scripts/check.py", target, "|".join(chosen)), env=env))
+            checks.append(Check("mac/" + target, python("scripts/check.py", target, suite_filter(chosen)), env=env))
 
     if mac_app:
         checks.append(Check("mac/app", ["xcodebuild", "-project", "Shepherd.xcodeproj", "-scheme", "Shepherd (Dev)",
