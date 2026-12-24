@@ -708,6 +708,12 @@ struct Composer: View, Equatable {
             // An open pick was relative to the old harness. Reopen on the one the host now serves.
             if menu == .settings { menu = nil }
         }
+        // The answer to opening the picker can be the host's last one, with the harnesses' new one behind it.
+        .onChange(of: menu == .settings && harnessListingSource != nil ? pickerContext?.known(modelHostID) : nil) { _, known in
+            guard let known, known != harnessListing else { return }
+            harnessListing = known
+            picker.update(pickerModels(catalog, known), current: pickerCurrent)
+        }
         .onChange(of: pickerCurrent) { _, current in
             if menu == .settings { picker.update(pickerModels(catalog, harnessListing), current: current) }
         }
@@ -1230,6 +1236,16 @@ struct Composer: View, Equatable {
     /// thread, opening on the thread's.
     private func openSettings() {
         guard menu != .settings else { menu = nil; return }
+        if let known = pickerContext?.known(modelHostID) {
+            if harnessListingSource != nil, known != harnessListing { harnessListing = known }
+            // A Project's reasoning levels come from its catalog, so a pick listed before that is read needs them too.
+            if projectSend != nil, catalog == nil {
+                // An Orchestrator's lead: its own catalog is This Mac's.
+                let listing = harnessListingSource == nil ? known : known.everyHarness
+                catalog = ModelCatalog(listing.entries, levels: listing.thinkingLevels, serviceTiers: listing.serviceTiers,
+                                       hostTakesAllLevels: projectSource?.allLevels ?? true)
+            }
+        }
         picker.open(pickerModels(catalog, harnessListing), recent: RecentModels.load(modelDefaults).map(\.id), current: pickerCurrent)
         dismissCommands()
         menu = .settings
@@ -1298,7 +1314,7 @@ struct Composer: View, Equatable {
             let generation = projectModelRead
             guard source.home != nil else { return }
             if let read = harnessListingSource {
-                let listing = await read() ?? ModelListing(models: [], defaultModel: nil)
+                let listing = await read() ?? pickerContext?.known(modelHostID) ?? ModelListing(models: [], defaultModel: nil)
                 let loaded = await ModelCatalog.derive(listing.everyHarness, hostTakesAllLevels: source.allLevels)
                 guard !Task.isCancelled, generation == projectModelRead else { return }
                 adoptModels(loaded, listing)
@@ -1313,7 +1329,8 @@ struct Composer: View, Equatable {
         } else {
             await ModelCatalog.loadLocal(from: PiSetup.app.catalog)
         }
-        adoptModels(loaded, await harnessListingSource?())
+        guard let harnessListingSource else { return adoptModels(loaded, nil) }
+        adoptModels(loaded, await harnessListingSource() ?? pickerContext?.known(modelHostID))
     }
 
     private func adoptModels(_ loaded: ModelCatalog, _ listing: ModelListing?) {

@@ -115,7 +115,7 @@ struct HarnessAccountSettings: View {
                         accounts(rows, on: target)
                             .disabled(config.busy.contains(target.id))
                     } else if config.problems[target.id] == nil {
-                        Text("Reading \(name) accounts…").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+                        Text("Reading \(name) accounts…").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary).shOnLongWait()
                     } else {
                         Button("Try again") { Task { await config.refresh(inventory, on: target) } }
                     }
@@ -123,6 +123,8 @@ struct HarnessAccountSettings: View {
             } else {
                 let problem = remote ? "Reconnect to that Mac to manage its \(name) accounts." : "Waiting for Shepherd’s background service…"
                 SHInlineProblem(problem).accessibilityLabel(Text(problem))
+                // What that Mac listed before stays, with nothing to change it by, while it reconnects.
+                if let target, let rows = config.accounts(on: target, page: inventory) { accounts(rows, on: target).disabled(true) }
             }
             if !remote, let row = vm.settings.harnessRows.first(where: { $0.id == engine.rawValue }), let footnote = HarnessSupport.gapSentence(harness: row) {
                 SettingsNote(text: footnote).padding(.horizontal, SH.Space.xs)

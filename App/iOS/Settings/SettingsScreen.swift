@@ -53,7 +53,7 @@ extension SettingsStore {
             case .muse: showsMuse
             case .codex: showsCodex
             case .antigravity: showsAntigravity
-            case .kestrel: showsHarnesses && (settings.map { $0.harnesses.isEmpty || $0.harnesses.contains { $0.id == "kestrel" } } ?? true)
+            case .kestrel: showsHarnesses && (knownHarnesses.isEmpty || harness("kestrel") != nil)
             default: true
             }
         }
@@ -86,7 +86,7 @@ private struct SettingsList: View {
                 if !pad { SettingsHeading("Settings") }
                 SHTouchSearchField("Search settings", text: $selection.searchQuery, focus: $searching)
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    SettingsSearchResults(hits: hits, harnesses: store.settings?.harnesses ?? [], pad: pad, selection: selection) { page, row in
+                    SettingsSearchResults(hits: hits, harnesses: store.knownHarnesses, pad: pad, selection: selection) { page, row in
                         if pad { selection.select(page, row: row) } else { navigator.open(.settings(page.route)) }
                     }
                 } else {

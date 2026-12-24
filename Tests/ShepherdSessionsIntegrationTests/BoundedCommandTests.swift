@@ -102,6 +102,7 @@ struct BoundedCommandTests {
         try FileManager.default.copyItem(at: executable, to: home.launcher)
         let catalog = PiModelCatalog(home: home, timeout: 5, ready: { true })
         #expect(catalog.modelIDs() == ["fixture/model"])
+        #expect(catalog.listing().failedHarnesses == nil)
     }
 
     @Test(arguments: ["hang", "closedPipes", "leaderExit"])
@@ -118,6 +119,8 @@ struct BoundedCommandTests {
         let catalog = PiModelCatalog(home: home, timeout: 1, ready: { true })
         let clock = ContinuousClock(), start = ContinuousClock.now
         #expect(catalog.entriesOrConfigured().map(\.id) == ["fallback/configured"])
+        // A pi that exits cleanly has answered; one that doesn't finish has not.
+        if mode != "leaderExit" { #expect(catalog.listing().failedHarnesses == ["pi"], "a list pi couldn't give is not a sign-out") }
         #expect(clock.now - start < .seconds(6))
         let owned = pids(dir)
         #expect(owned.count == 2)

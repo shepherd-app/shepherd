@@ -178,9 +178,11 @@ private struct ModelCatalogLoader: View {
         let host = store.mobileHost(id)
         Color.clear.frame(height: 0)
             .task(id: host?.modelCatalogID) {
+                let known = ComposerStates.shared.known[id]
+                if let known { listing = known }
                 let loaded = await ModelCatalog.listing(of: host)
                 guard !Task.isCancelled else { return }
-                listing = loaded ?? ModelListing(models: [], defaultModel: nil)
+                listing = loaded ?? known ?? ModelListing(models: [], defaultModel: nil)
             }
             .id(id)
     }

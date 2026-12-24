@@ -53,6 +53,8 @@ public final class PiModelCatalog: @unchecked Sendable {
     private var generation = 0
     private let loading = NSLock()
     private var failure: (inputs: String, version: Int, retry: ContinuousClock.Instant)?
+    /// Whether the last look couldn't ask pi: an empty catalog then says nothing about who is signed in.
+    private var unread = false
     private var refreshTimer: DispatchSourceTimer?
 
     public convenience init(home: PiHome, ready: @escaping @Sendable () -> Bool) {
@@ -98,6 +100,7 @@ public final class PiModelCatalog: @unchecked Sendable {
             return tiers.isEmpty ? nil : (entry.id, tiers.map(\.rawValue))
         }
         listing.serviceTiers = tiers.isEmpty ? nil : Dictionary(tiers, uniquingKeysWith: { first, _ in first })
+        if lock.withLock({ unread }) { listing.failedHarnesses = [AgentEngine.pi.rawValue] }
         return listing
     }
 
@@ -118,16 +121,23 @@ public final class PiModelCatalog: @unchecked Sendable {
     /// Blocking, like `modelIDs()`.
     public func entries() -> [Entry] {
         guard available else { return [] }
-        if let kept = lock.withLock({ cached }), kept.fingerprint == changeKey { return kept.entries }
+        if let kept = lock.withLock({ answered(changeKey) }) { return kept }
 
         loading.lock()
         defer { loading.unlock() }
-        let (snapshot, version) = lock.withLock { (cached, generation) }
-        if let snapshot, snapshot.fingerprint == changeKey { return snapshot.entries }
-        guard available, ready() else { return [] }
+        let (snapshot, version) = lock.withLock { (answered(changeKey), generation) }
+        if let snapshot { return snapshot }
+        guard available else { return [] }
+        guard ready() else {
+            lock.withLock { unread = true }
+            return []
+        }
         // Preparing a new home can create settings. Use the files pi will actually see.
         let inputs = changeKey
-        if let failure, failure.inputs == inputs, failure.version == version, .now < failure.retry { return [] }
+        if let failure, failure.inputs == inputs, failure.version == version, .now < failure.retry {
+            lock.withLock { unread = true }
+            return []
+        }
         let line = PiLaunch.listModels(home: files)
         // Both commands are synchronous in the pinned engine and flush before EOF shuts pi down.
         // The state identifies pi's automatic default when settings don't pin one. No prompt runs.
@@ -135,9 +145,11 @@ public final class PiModelCatalog: @unchecked Sendable {
         guard let result = try? BoundedCommand.run(line.argv, environment: environment, input: input, timeout: timeout, outputLimit: 8 << 20),
               result.status == 0 else {
             failure = (inputs, version, .now + .seconds(1))
+            lock.withLock { unread = true }
             return []
         }
         failure = nil
+        lock.withLock { unread = false }
 
         let output = String(decoding: result.output, as: UTF8.self)
         let entries = Self.parseEntries(output)
@@ -148,6 +160,13 @@ public final class PiModelCatalog: @unchecked Sendable {
             }
         }
         return entries
+    }
+
+    /// The kept answer for these files. Called under `lock`.
+    private func answered(_ key: String) -> [Entry]? {
+        guard let cached, cached.fingerprint == key else { return nil }
+        unread = false
+        return cached.entries
     }
 
     /// Fetches pi.dev's newer catalog into the home's `models-store.json`

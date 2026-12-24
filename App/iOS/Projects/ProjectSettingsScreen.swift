@@ -72,7 +72,7 @@ struct ProjectSettingsScreen: View {
             hostOptions = await model.hostOptions(ref.home)
         }
         .task(id: host?.modelCatalogID) {
-            models = nil
+            models = host.flatMap { ComposerStates.shared.known[$0.id] }
             guard let host, let listing = await ComposerStates.shared.listing(for: host), !Task.isCancelled else { return }
             models = listing
         }

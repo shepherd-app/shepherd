@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -101,6 +102,18 @@ extension ShepherdViewModel {
         }
     }
 
+    /// Keeps every Mac's accounts between launches. The background host here has a new id each launch.
+    func keepAccounts(in cache: AccountListingCache) {
+        harnessAccountConfig.keep(in: cache) { [weak self] id in id == self?.localHost?.id ? RemoteHostStore.thisMacListing : id }
+    }
+
+    /// Reads a connected Mac's accounts ahead of its harness pages. This Mac's Pi page has its own (`piAuth`).
+    func readAccountsAhead(on hostID: UUID) {
+        guard let connection = remoteHosts.allConnections.first(where: { $0.id == hostID }), let client = connection.settingsClient else { return }
+        harnessAccountConfig.readAccountsAhead(on: SettingsHost(id: hostID, name: connection.config.name, client: client, capabilities: connection.capabilities),
+                                               pi: !connection.isLocalHost)
+    }
+
     /// A Settings page's data changed on the host: the page reads it again.
     func localHostSettingsChanged(_ page: RemoteSettingsPage) async {
         switch page {
@@ -159,12 +172,27 @@ extension ShepherdViewModel {
         }
     }
 
-    /// The models the workspace's pi offers: the host's. With no answer, Codex's and Antigravity's lists failed too:
-    /// nothing says they are signed out.
+    /// The models the workspace's pi offers: the host's, or what it last said while it can't answer. With nothing saved it
+    /// waits for This Mac's host to connect, so a picker says it is loading rather than that nothing is signed in. A connected
+    /// host that fails the ask failed every harness's list: nothing says they are signed out.
     func modelListing() async -> ModelListing {
-        let unanswered = ModelListing(models: [], defaultModel: nil, failedHarnesses: [AgentEngine.codex, .antigravity].map(\.rawValue))
-        guard let host = localHost else { return unanswered }
-        return (try? await remoteHosts.listModels(hostID: host.id)) ?? unanswered
+        while remoteHosts.knownModels(hostID: nil) == nil, localHost?.phase != .connected, !Task.isCancelled {
+            await localModelsMoved()
+        }
+        let unanswered = ModelListing(models: [], defaultModel: nil, failedHarnesses: harnessesOn.map(\.id.rawValue))
+        if let host = localHost, let listing = try? await remoteHosts.listModels(hostID: host.id) { return listing }
+        return remoteHosts.knownModels(hostID: nil) ?? unanswered
+    }
+
+    /// Returns once This Mac's host or its saved models change, or the task is cancelled.
+    private func localModelsMoved() async {
+        let (changes, moved) = AsyncStream<Void>.makeStream()
+        withObservationTracking {
+            _ = (localHost?.phase, remoteHosts.knownModels(hostID: nil))
+        } onChange: {
+            moved.finish()
+        }
+        for await _ in changes {}
     }
 
     /// A picker's Try again: has a host (nil: This Mac's) ask the harnesses it couldn't read again. Its listing, read next,
@@ -172,6 +200,14 @@ extension ShepherdViewModel {
     func retryFailedModels(hostID: UUID?) async {
         guard let id = hostID ?? localHost?.id else { return }
         _ = try? await remoteHosts.listModels(hostID: id, retryFailed: true)
+    }
+
+    /// A Mac was forgotten: nothing stays pointed at it. Its accounts page shows This Mac's, and a New thread draft moves to a
+    /// place that is still there.
+    func hostWasRemoved(_ hostID: UUID) {
+        harnessAccountConfig.remove(host: hostID)
+        if harnessSettingsHostID == hostID { harnessSettingsHostID = nil }
+        if newThread.place?.host == hostID, destination == .newThread { newThread.prepare(for: self) }
     }
 
     /// A thread's requests: to the host that runs it.

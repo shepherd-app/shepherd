@@ -107,7 +107,12 @@ struct HarnessPickerPreviewTests {
         let asking: Task<Void, Never>? = page == "retrying" ? Task { await state.retry { try? await Task.sleep(for: .seconds(600)) } } : nil
         defer { asking?.cancel() }
         if asking != nil { try await eventuallyOnMain("the page to say it is loading") { state.empty?.busy == true } }
-        try await Preview.render("harness-picker-antigravity" + (page == "models" ? "" : "-" + page), size: CGSize(width: 600, height: 470)) {
+        // The busy words show only once the wait is long enough to notice (`shOnLongWait`), counted from each window's first frame.
+        var shown: ContinuousClock.Instant?
+        let noticed: @MainActor () -> Bool = { page != "retrying" || shown.map { ContinuousClock.now - $0 > .seconds(3) } == true }
+        try await Preview.render("harness-picker-antigravity" + (page == "models" ? "" : "-" + page), size: CGSize(width: 600, height: 470),
+                                 ready: noticed) {
+            let _ = { shown = .now }()
             HarnessPicker(state: state, thinking: Self.levels(["low", "medium", "high"]), currentThinking: "high",
                           speeds: Self.speeds, currentSpeed: "standard", choose: { _ in }, chooseThinking: { _ in },
                           chooseSpeed: { _ in }, openSettings: { _ in }, close: {})
@@ -139,13 +144,13 @@ struct HarnessPickerPreviewTests {
     }
 
     /// Codex beside pi: its models, then signed out, with none and the way to sign in, then
-    /// with its list not read. A Codex that is missing or too old
+    /// with its list not read, with none and with the models it had. A Codex that is missing or too old
     /// is not offered at all (`settings-codex-missing`, `settings-codex-old`).
-    @Test(arguments: ["on", "signed-out", "failed"])
+    @Test(arguments: ["on", "signed-out", "failed", "failed-kept"])
     func codexRail(_ state: String) async throws {
-        let codex = state == "on" ? [("codex:openai/gpt-6", "400K", true), ("codex:openai/gpt-6-mini", "400K", false)] : []
+        let codex = ["on", "failed-kept"].contains(state) ? [("codex:openai/gpt-6", "400K", true), ("codex:openai/gpt-6-mini", "400K", false)] : []
         let models = HarnessModelPicker(entries: (codex + Self.pi).map { .init(id: $0.0, context: $0.1, fast: $0.2) },
-                                        on: [.init(.pi), .init(id: .codex, name: "Codex")], failed: state == "failed" ? [.codex] : [])
+                                        on: [.init(.pi), .init(id: .codex, name: "Codex")], failed: state.hasPrefix("failed") ? [.codex] : [])
         let picker = HarnessPickerState(models, recent: [], current: codex.first?.0 ?? Self.pi[0].0)
         picker.choose(tab: "harness:codex")
         try await Preview.render("harness-picker-codex-\(state)", size: CGSize(width: 600, height: 470)) {

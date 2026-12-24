@@ -74,6 +74,39 @@ public struct SettingsHost: Identifiable, Sendable {
     }
 }
 
+extension SettingsHost {
+    /// The Mac the harness pages show: the first known to serve its settings, connected or not, so one that is reconnecting keeps
+    /// its own harnesses and accounts rather than showing the next Mac's.
+    public static func kept(in hosts: [SettingsHost]) -> SettingsHost? {
+        hosts.first { $0.supports(.hostSettings) } ?? hosts.first
+    }
+}
+
+/// What a Mac last said it runs, kept on this device between launches.
+public struct KnownHarnesses: Codable, Equatable, Sendable {
+    public var capabilities: Set<String>
+    public var harnesses: [HostSettings.Harness]
+
+    public init(capabilities: Set<String> = [], harnesses: [HostSettings.Harness] = []) {
+        self.capabilities = capabilities
+        self.harnesses = harnesses
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        capabilities = try values.decodeIfPresent(Set<String>.self, forKey: .capabilities) ?? []
+        harnesses = try values.decodeIfPresent([HostSettings.Harness].self, forKey: .harnesses) ?? []
+    }
+}
+
+public typealias HarnessListingCache = HostListingCache<KnownHarnesses>
+
+extension HarnessListingCache {
+    public static var standard: Self {
+        Self(directory: URL.cachesDirectory.appending(path: "harness-listings", directoryHint: .isDirectory))
+    }
+}
+
 /// A host's answer as words for the screen: its own reason, else that it didn't answer.
 public func settingsProblem(_ error: Error) -> String {
     if case RemoteHostClientError.rejected(_, let message) = error { return message }
@@ -100,11 +133,70 @@ public final class ClientHostSettings {
     /// Each host's model catalog, once read (`loadModels`).
     private var catalogs: [UUID: [String]] = [:]
     @ObservationIgnored private var forgotten: Set<UUID> = []
+    /// Heard this launch; `kept` is what the files held, read on first use.
+    private var heard: [UUID: KnownHarnesses] = [:]
+    @ObservationIgnored private var kept: [UUID: KnownHarnesses?] = [:]
+    @ObservationIgnored private var cache = HarnessListingCache.none
 
     public func forget(host: UUID) {
         forgotten.insert(host)
         loaded[host] = nil
         catalogs[host] = nil
+        heard[host] = nil
+        kept[host] = nil
+        cache.forget(host)
+    }
+
+    /// Keeps each Mac's harnesses in `cache` between launches.
+    public func keep(in cache: HarnessListingCache) {
+        self.cache = cache
+        kept = [:]
+    }
+
+    /// A host's harnesses: as it answers now, else as it last did, in this launch or an earlier one.
+    public func harnesses(of host: SettingsHost) -> [HostSettings.Harness] {
+        guard !forgotten.contains(host.id) else { return [] }
+        return settings(of: host)?.harnesses ?? known(host.id)?.harnesses ?? []
+    }
+
+    /// What `host` offered when it last connected, for a launch that has not heard from it yet.
+    public func capabilities(last host: UUID) -> Set<String> { known(host)?.capabilities ?? [] }
+
+    public func remember(capabilities: Set<String>, of host: UUID) {
+        learn(host) { $0.capabilities = capabilities }
+    }
+
+    /// Harnesses read some other way than `refresh`.
+    public func remember(harnesses: [HostSettings.Harness], of host: UUID) {
+        guard !forgotten.contains(host) else { return }
+        if case .loaded(var settings)? = loaded[host], settings.harnesses != harnesses {
+            settings.harnesses = harnesses
+            loaded[host] = .loaded(settings)
+        }
+        learn(host) { $0.harnesses = harnesses }
+    }
+
+    private func known(_ host: UUID) -> KnownHarnesses? {
+        if let value = heard[host] { return value }
+        if let value = kept[host] { return value }
+        let value = cache.load(host)
+        kept[host] = .some(value)
+        return value
+    }
+
+    private func learn(_ host: UUID, _ edit: (inout KnownHarnesses) -> Void) {
+        guard !forgotten.contains(host) else { return }
+        let last = known(host)
+        var next = last ?? KnownHarnesses()
+        edit(&next)
+        guard next != last else { return }
+        heard[host] = next
+        cache.save(next, for: host)
+    }
+
+    private func adopt(_ settings: HostSettings, of host: UUID) {
+        loaded[host] = .loaded(settings)
+        learn(host) { $0.harnesses = settings.harnesses }
     }
 
     /// The models a host's model menus offer, with `current` kept even when the catalog lacks it.
@@ -143,7 +235,7 @@ public final class ClientHostSettings {
         do {
             let settings = try await client.hostSettings(.fetch)
             guard !forgotten.contains(host.id) else { return }
-            loaded[host.id] = .loaded(settings)
+            adopt(settings, of: host.id)
         } catch {
             guard !forgotten.contains(host.id) else { return }
             loaded[host.id] = .failed(settingsProblem(error))
@@ -178,7 +270,7 @@ public final class ClientHostSettings {
         if let needed = change.capability, !host.serves(needed) { return false }
         guard !forgotten.contains(host.id), case .loaded(var settings)? = loaded[host.id] else { return false }
         settings.apply(change)
-        loaded[host.id] = .loaded(settings)
+        adopt(settings, of: host.id)
         problem = nil
         return true
     }
@@ -188,7 +280,7 @@ public final class ClientHostSettings {
         do {
             let settings = try await client.hostSettings(.change(change))
             guard !forgotten.contains(host.id) else { return }
-            loaded[host.id] = .loaded(settings)
+            adopt(settings, of: host.id)
         } catch {
             guard !forgotten.contains(host.id) else { return }
             problem = settingsProblem(error)

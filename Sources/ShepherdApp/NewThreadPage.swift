@@ -171,8 +171,13 @@ struct NewThreadPage: View {
         }
         .onChange(of: draft.focusRequest, initial: true) { composing = true }
         .onChange(of: vm.harnessAccountsRevision) { _, _ in
-            guard draft.place?.host == nil, !draft.loadingDefaults, !draft.starting else { return }
-            draft.prepare(for: vm)
+            guard !draft.loadingDefaults, !draft.starting else { return }
+            draft.modelsChanged(vm)
+        }
+        // A Mac that reconnected may list other models than before.
+        .onChange(of: draft.knownModels(vm)) { _, _ in
+            guard !draft.loadingDefaults, !draft.starting else { return }
+            draft.modelsChanged(vm)
         }
         // Choose Space… (⌥⌘P) and Choose Model… (⇧⌘M): each opens its menu, whose search takes the
         // keyboard, or closes it when it is already open.

@@ -105,8 +105,11 @@ public struct ShepherdMacApp: App {
                 let service = status.map { _ in BackgroundService.app(bundleIdentifier: Bundle.main.bundleIdentifier ?? "") }
                 // App-side diagnostics only; the host's server metrics aren't reported to the app (#561 Q5).
                 ShepherdDiagnostics.shared.start(settings: .shared)
-                let vm = ShepherdViewModel(firstLaunchWelcome: true, browserData: .persistent,
+                let listings = ShepherdPaths.supportDirectory().appendingPathComponent("model-listings", isDirectory: true)
+                let vm = ShepherdViewModel(remoteHosts: RemoteHostStore(models: ModelListingCache(directory: listings)),
+                                           firstLaunchWelcome: true, browserData: .persistent,
                                            longDraftsFile: ShepherdPaths.supportDirectory().appendingPathComponent("long-drafts.json"))
+                vm.keepAccounts(in: AccountListingCache(directory: ShepherdPaths.supportDirectory().appendingPathComponent("account-listings", isDirectory: true)))
                 vm.keepUnsavedFiles(in: UnsavedFiles.defaultFile)
                 vm.connectLocalHost(socket: BackgroundHostClient.socketPath())
                 HarnessManager.shared?.start()

@@ -354,7 +354,8 @@ final class NewDesignState {
         if !edited.model { model = vm.settings.defaultModel(piHome: vm.pi.home) ?? "" }
         if !edited.thinking { thinking = vm.settings.defaultThinking }
         harnessesOn = vm.harnessesOn
-        guard listing == nil, !loadingDefaults else { return }
+        guard catalog == nil, !loadingDefaults else { return }
+        if listing == nil { listing = vm.remoteHosts.knownModels(hostID: nil)?.forNewThreads }
         loadingDefaults = true
         Task {
             defer { loadingDefaults = false }

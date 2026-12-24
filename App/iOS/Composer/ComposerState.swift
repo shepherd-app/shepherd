@@ -303,6 +303,11 @@ final class ComposerStates {
     /// Each host's model catalog, keyed by connection and invalidated by a harness change.
     private var models: [UUID: (session: UUID?, listing: ModelListing)] = [:]
     private var forgottenHosts: Set<UUID> = []
+    /// What each host last listed, in an earlier connection or launch too: a picker's first frame, while `listing` asks.
+    private(set) var known = KnownModels()
+
+    /// The shipped app keeps the listings on disk; a fixture keeps them in memory.
+    func keep(in cache: ModelListingCache) { known = KnownModels(cache: cache) }
 
     func state(for ref: AgentRef) -> ComposerState {
         if forgottenHosts.contains(ref.host) { return ComposerState() }
@@ -321,6 +326,7 @@ final class ComposerStates {
         for (ref, state) in states where ref.host == host { state.forget() }
         states = states.filter { $0.key.host != host }
         models[host] = nil
+        known.forget(host)
     }
 
     func models(host: UUID, session: UUID?) -> ModelListing? {
@@ -328,9 +334,15 @@ final class ComposerStates {
         return cached.listing
     }
 
-    func setModels(_ listing: ModelListing, host: UUID, session: UUID?) {
-        guard !forgottenHosts.contains(host), !listing.isMissingAHarness else { return }
+    /// Keeps the host's answer and returns what to show for it (`KnownModels.learn`). One it couldn't wholly read is asked
+    /// for again rather than cached.
+    @discardableResult
+    func setModels(_ answer: ModelListing, host: UUID, session: UUID?) -> ModelListing {
+        guard !forgottenHosts.contains(host) else { return answer }
+        let listing = known.learn(answer, of: host)
+        guard !answer.isMissingAHarness, answer.failedHarnesses == nil else { return listing }
         models[host] = (session, listing)
+        return listing
     }
 
     /// The host's catalog for this connection, asked when not yet known; nil while the host is
@@ -343,11 +355,25 @@ final class ComposerStates {
     /// A picker's Try again: the catalog, with the harnesses the host couldn't read asked again; nil as `listing` is.
     func retryListing(for host: MobileHost) async -> ModelListing? { await ask(host, retryFailed: true) }
 
-    private func ask(_ host: MobileHost, retryFailed: Bool) async -> ModelListing? {
-        let session = host.modelCatalogID
-        guard let client = host.connectedClient, let listing = try? await client.listModels(retryFailed: retryFailed) else { return nil }
-        guard host.modelCatalogID == session, host.connectedClient === client else { return nil }
-        setModels(listing, host: host.id, session: session)
-        return listing
+    private func ask(_ host: MobileHost, retryFailed: Bool) async -> ModelListing? { try? await read(host, retryFailed: retryFailed) }
+
+    private var asking: [UUID: (session: UUID?, answer: Task<ModelListing, any Error>)] = [:]
+
+    /// Asks the host, once for everyone waiting on the same connection's catalog; throws where it can't answer, or the catalog
+    /// changed meanwhile.
+    func read(_ host: MobileHost, retryFailed: Bool = false) async throws -> ModelListing {
+        let session = host.modelCatalogID, id = host.id
+        guard let client = host.connectedClient else { throw RemoteHostClientError.disconnected }
+        let answer: Task<ModelListing, any Error>
+        if !retryFailed, let asked = asking[id], asked.session == session {
+            answer = asked.answer
+        } else {
+            answer = Task { try await client.listModels(retryFailed: retryFailed) }
+            asking[id] = (session, answer)
+        }
+        defer { if asking[id]?.answer == answer { asking[id] = nil } }
+        let listing = try await answer.value
+        guard host.modelCatalogID == session, host.connectedClient === client else { throw CancellationError() }
+        return setModels(listing, host: id, session: session)
     }
 }

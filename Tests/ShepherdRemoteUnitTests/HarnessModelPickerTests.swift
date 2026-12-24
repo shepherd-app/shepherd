@@ -69,6 +69,8 @@ struct HarnessModelPickerTests {
         // Models it does have are shown, whatever failed.
         listing.newThreadModels = ["acme/pi", "antigravity:google/gemini-pro"]
         #expect(!Picker(listing: listing.forNewThreads).failedToLoad(.antigravity))
+        #expect(Picker(listing: listing.forNewThreads).failedBeside(.antigravity) && !picker.failedBeside(.antigravity))
+        #expect(!Picker(listing: listing.forNewThreads).failedBeside(.pi))
     }
 
     /// Subagent, title and picture fields hide Antigravity with this on every client.

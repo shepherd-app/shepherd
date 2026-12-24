@@ -34,7 +34,7 @@ public struct MCPEditor: Equatable, Sendable {
 @MainActor
 @Observable
 public final class ClientHostConfig {
-    public enum Page: String, Hashable, Sendable {
+    public enum Page: String, Hashable, Sendable, CaseIterable {
         case mcp, subagents, providers, extensions, kestrel, muse, claude, codex, antigravity
 
         public static func accounts(for engine: AgentEngine) -> Self {
@@ -69,8 +69,122 @@ public final class ClientHostConfig {
     public var claude: [UUID: [HostProviderStatus]] { accounts[.claude] ?? [:] }
     public var codex: [UUID: [HostProviderStatus]] { accounts[.codex] ?? [:] }
     public var antigravity: [UUID: [HostProviderStatus]] { accounts[.antigravity] ?? [:] }
-    public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? {
-        page == .providers ? providers[host.id] : accounts[page]?[host.id]
+    /// A page's accounts as the host last listed them, in this launch or an earlier one; nil when it never has.
+    public func accounts(on host: SettingsHost, page: Page) -> [HostProviderStatus]? { accounts(on: host.id, page: page) }
+
+    public func accounts(on host: UUID, page: Page) -> [HostProviderStatus]? {
+        (page == .providers ? providers[host] : accounts[page]?[host]) ?? saved(host)[page.rawValue]
+    }
+
+    /// Read on first use, so nothing waits on the files at launch. Not observed: every save follows a change to the live rows.
+    @ObservationIgnored private var saved: [UUID: [String: [HostProviderStatus]]] = [:]
+    @ObservationIgnored private var cache = AccountListingCache.none
+    @ObservationIgnored private var savedAs: (UUID) -> UUID = { $0 }
+
+    /// Keeps accounts in `cache` between launches, each host under the id `savedAs` gives it.
+    public func keep(in cache: AccountListingCache, savedAs: @escaping (UUID) -> UUID = { $0 }) {
+        self.cache = cache
+        self.savedAs = savedAs
+        saved = [:]
+    }
+
+    /// The host left this device's list: what it answered goes too. It may be added again (`forget` is for good).
+    public func remove(host: UUID) {
+        ahead.removeValue(forKey: host)?.task.cancel()
+        saved[host] = nil
+        cache.forget(savedAs(host))
+        mcp[host] = nil
+        profiles[host] = nil
+        providers[host] = nil
+        for page in Page.allCases {
+            accounts[page]?[host] = nil
+            accountRead[page]?[host] = nil
+        }
+        extensions[host] = nil
+        signIns[host] = nil
+        loginPage[host] = nil
+        harnessLoginProvider[host] = nil
+        problems[host] = nil
+    }
+
+    private func saved(_ host: UUID) -> [String: [HostProviderStatus]] {
+        if let rows = saved[host] { return rows }
+        guard !forgotten.contains(host) else { return [:] }
+        let rows = cache.load(savedAs(host)) ?? [:]
+        saved[host] = rows
+        return rows
+    }
+
+    /// A sign-in under way or a failed read is this moment's, not what the next launch opens on: that account keeps what it said before.
+    private func save(_ rows: [HostProviderStatus], page: Page, on host: UUID) {
+        var pages = saved(host)
+        let before = pages[page.rawValue]
+        let kept = rows.compactMap { row in
+            row.problem == nil && row.auth != .signingIn ? row : before?.first { $0.id == row.id }
+        }
+        guard before != kept, !kept.isEmpty || rows.isEmpty else { return }
+        pages[page.rawValue] = kept
+        saved[host] = pages
+        cache.save(pages, for: savedAs(host))
+    }
+
+    /// The harnesses `readAccountsAhead` found on a host, for whoever lists them.
+    @ObservationIgnored public var heardHarnesses: ((UUID, [HostSettings.Harness]) -> Void)?
+
+    /// Reads the accounts of the host's harnesses ahead of their pages: as it connects, and each time it says they changed. One read of
+    /// a host at a time, since each starts its harnesses there; asked again meanwhile, it reads once more after. A failure is left for
+    /// the page to say. `pi` is false where another store shows Pi's.
+    @discardableResult
+    public func readAccountsAhead(on host: SettingsHost, pi: Bool = true) -> Task<Void, Never>? {
+        guard canRead(host), host.supports(.harnessAccounts), host.supports(.hostSettings), host.client != nil, !forgotten.contains(host.id) else { return nil }
+        if let running = ahead[host.id] {
+            ahead[host.id]?.again = (host, pi)
+            return running.task
+        }
+        let task = Task { [weak self] in
+            var next: (host: SettingsHost, pi: Bool)? = (host, pi)
+            while let (host, pi) = next, !Task.isCancelled {
+                await self?.readAccounts(of: host, pi: pi)
+                guard !Task.isCancelled else { return }
+                next = self?.ahead[host.id]?.again
+                self?.ahead[host.id]?.again = nil
+            }
+            if !Task.isCancelled { self?.ahead[host.id] = nil }
+        }
+        ahead[host.id] = (task, nil)
+        return task
+    }
+
+    @ObservationIgnored private var ahead: [UUID: (task: Task<Void, Never>, again: (SettingsHost, Bool)?)] = [:]
+
+    private func readAccounts(of host: SettingsHost, pi: Bool) async {
+        guard let client = host.client, let harnesses = try? await client.hostSettings(.fetch).harnesses else { return }
+        guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
+        heardHarnesses?(host.id, harnesses)
+        for harness in harnesses where harness.on && harness.installed != false {
+            guard !Task.isCancelled else { return }
+            let page: Page
+            if harness.id == AgentEngine.pi.rawValue, pi { page = .providers }
+            else if let own = Page(rawValue: harness.id), own.harness != nil { page = own }
+            else { continue }
+            // The page is open and reading its own.
+            guard accountRead[page]?[host.id] == nil else { continue }
+            let readID = UUID()
+            accountRead[page, default: [:]][host.id] = readID
+            let request: RemoteHostInventoryRequest = page == .providers ? .providers : .harnessAccounts(harness: page.rawValue)
+            let result = try? await client.hostInventory(request)
+            // Anything newer (the page's own read, a sign-in or out) took the mark.
+            guard !Task.isCancelled, accountRead[page]?[host.id] == readID else { continue }
+            accountRead[page]?[host.id] = nil
+            guard case .providers(let rows)? = result else { continue }
+            if page == .providers { setProviders(rows, on: host) } else { updateAccounts(rows, page: page, on: host) }
+        }
+    }
+
+    private func setProviders(_ rows: [HostProviderStatus], on host: SettingsHost) {
+        accountRead[.providers]?[host.id] = nil
+        providers[host.id] = rows
+        save(rows, page: .providers, on: host.id)
     }
     public private(set) var extensions: [UUID: [HostExtension]] = [:]
     /// The sign-in a host runs for this client, while it shows.
@@ -102,18 +216,7 @@ public final class ClientHostConfig {
 
     public func forget(host: UUID) {
         forgotten.insert(host)
-        mcp[host] = nil
-        profiles[host] = nil
-        providers[host] = nil
-        for page in [Page.kestrel, .muse, .claude, .codex, .antigravity] {
-            accounts[page]?[host] = nil
-            accountRead[page]?[host] = nil
-        }
-        extensions[host] = nil
-        signIns[host] = nil
-        loginPage[host] = nil
-        harnessLoginProvider[host] = nil
-        problems[host] = nil
+        remove(host: host)
     }
 
     /// The host takes changes here; an older one is read-only.
@@ -138,6 +241,8 @@ public final class ClientHostConfig {
             accountRead[page, default: [:]][host.id] = readID
             if accounts[page]?[host.id] == nil { problems[host.id] = nil }
         } else { readID = nil }
+        // However it ends, a read that is over doesn't hold off the next one.
+        defer { if let readID, accountRead[page]?[host.id] == readID { accountRead[page]?[host.id] = nil } }
         let request: RemoteHostInventoryRequest = switch page {
         case .kestrel, .muse, .claude, .codex, .antigravity: .harnessAccounts(harness: page.rawValue)
         case .mcp: .mcp
@@ -156,13 +261,15 @@ public final class ClientHostConfig {
             switch result {
             case .mcp(let value): mcp[host.id] = value
             case .subagents(let value): profiles[host.id] = value
-            case .providers(let value): providers[host.id] = value
+            case .providers(let value): setProviders(value, on: host)
             case .extensions(let value): extensions[host.id] = value
             case .subagent: break
             }
         } catch {
             guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
             if let readID, accountRead[page]?[host.id] != readID { return }
+            // The page asked by itself and says the Mac is offline; it reads again once it's back.
+            if (error as? RemoteHostClientError)?.isLostConnection == true { return }
             problems[host.id] = settingsProblem(error)
         }
     }
@@ -171,6 +278,7 @@ public final class ClientHostConfig {
     private func updateAccounts(_ rows: [HostProviderStatus], page: Page, on host: SettingsHost) {
         accountRead[page]?[host.id] = nil
         accounts[page, default: [:]][host.id] = rows
+        save(rows, page: page, on: host.id)
         if progress(on: host, page: page)?.phase == .done, let provider = harnessLoginProvider[host.id],
            !rows.contains(where: { $0.id == provider && $0.isSignedIn }) {
             clearSignIn(on: host)
@@ -253,7 +361,7 @@ public final class ClientHostConfig {
             switch result {
             case .mcp(let value): mcp[host.id] = value
             case .subagents(let value): profiles[host.id] = value
-            case .providers(let value): providers[host.id] = value
+            case .providers(let value): setProviders(value, on: host)
             case .extensions(let value): extensions[host.id] = value
             case .signIn(let value):
                 if let page { loginPage[host.id] = page }
@@ -292,7 +400,7 @@ public final class ClientHostConfig {
     private func refreshProvidersQuietly(on host: SettingsHost) async {
         guard canRead(host), let client = host.client else { return }
         if let result = try? await client.hostInventory(.providers), case .providers(let value) = result, !forgotten.contains(host.id) {
-            providers[host.id] = value
+            setProviders(value, on: host)
         }
     }
 
