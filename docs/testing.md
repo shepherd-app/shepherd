@@ -87,7 +87,10 @@ dependencies; `swift test --filter` builds every test target, about twice the CP
 lock, so builds from several worktrees queue; a whole integration or preview suite (no filter) also
 queues while it runs. When no file has changed since the target last built, it skips the build and the
 queue (`--rebuild` builds anyway). It runs at most 4 integration or preview tests at once, or one unit
-test per core; Swift Testing's default is no limit. With under 40 GB free, a build first removes build
+test per core; Swift Testing's default is no limit. With the display off AppKit animations never
+advance and those suites hang, so while `ShepherdPreviewTests` or `ShepherdAppIntegrationTests` runs on a
+Mac (not on CI) it keeps the display on with `caffeinate`; `swift test` and `validate.py` do not.
+With under 40 GB free, a build first removes build
 output from worktrees unused for 2 hours (`scripts/build_storage.py`, `--dry-run` to look): `.build/out`
 and Xcode's derived data folders inside `.build`, never source or anything open. It prints errors, failures and the summary
 (`--verbose` for everything). Validate once edits settle, and check that the summary counts the tests

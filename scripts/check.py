@@ -17,6 +17,9 @@ When no file has changed since the target last built, the tests run at once, wit
 Swift Testing's own default is no limit, which times tests out on a busy Mac. SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH
 overrides it.
 
+With the display off, AppKit animations never advance and a suite that draws windows hangs, so on a Mac
+(not on CI) /usr/bin/caffeinate keeps the display on for as long as such a suite runs.
+
 The tiers are CI's (docs/testing.md#ci). `fast` is every `*UnitTests` target; `slow` is every
 `*IntegrationTests` and `*PreviewTests` target. `--tier` runs a tier's targets one after another and exits
 non-zero if any failed; it takes no filter. The Python tests (`Tests/Release`), the Node tests
@@ -55,6 +58,8 @@ EVENT_START = re.compile("^[\U000F0000-\U0010FFFF]|^\\d{4}-\\d\\d-\\d\\dT")  # o
 TEST_NOISE = re.compile(r"^\d{4}-\d\d-\d\dT.*\[(DEBUG|INFO)\]|(started|passed after [0-9.]+ seconds?|skipped.*)\.?\s*$|Testing Library Version|Target Platform")
 SOURCE_FRAME = re.compile(r"^ *\d* \| ")
 WIDTH = "SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH"
+DRAWS_WINDOWS = {"ShepherdAppIntegrationTests", "ShepherdPreviewTests"}
+CAFFEINATE = "/usr/bin/caffeinate"
 
 
 def select_xcode():
@@ -129,6 +134,29 @@ def build(target, verbose):
     return result.returncode
 
 
+def keep_display_on(target, suite):
+    """Holds the display on until the process `suite` ends, even if this script is killed first.
+    Returns the caffeinate process, or None when the target needs none or it can't run."""
+    if target not in DRAWS_WINDOWS or sys.platform != "darwin" or os.environ.get("CI"):
+        return None
+    # -u turns on a display that is off, which -d alone does not, and lasts 5 s unless -t says longer.
+    command = [CAFFEINATE, "-d", "-u", "-t", "14400", "-w", str(suite)]
+    try:
+        awake = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        failure = error.strerror
+    else:
+        try:
+            failure = f"caffeinate exited {awake.wait(0.2)}"
+        except subprocess.TimeoutExpired:
+            print(f"Keeping the display on while {target} runs (caffeinate)", flush=True)
+            return awake
+        if not awake.returncode:  # the suite had already ended
+            return None
+    print(f"Cannot keep the display on ({failure}): {target} may hang if the display is off", flush=True)
+    return None
+
+
 def run(target, test_filter, extra, verbose):
     toolchain = Path(subprocess.run(["xcrun", "--find", "swift"], capture_output=True, text=True,
                                     check=True).stdout.strip()).parents[1]
@@ -147,6 +175,7 @@ def run(target, test_filter, extra, verbose):
     env.setdefault(WIDTH, "4" if HEAVY.search(target) else str(os.cpu_count() or 8))
     process = subprocess.Popen(command + extra, cwd=ROOT, env=env, text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    awake = keep_display_on(target, process.pid)
     event = ""
     for line in itertools.chain(process.stdout, ["\U000F0000\n"]):  # sentinel flushes the last event
         line = ANSI.sub("", line)
@@ -155,7 +184,11 @@ def run(target, test_filter, extra, verbose):
                 print(event, end="", flush=True)
             event = ""
         event += line
-    return process.wait()
+    status = process.wait()
+    if awake:
+        awake.terminate()
+        awake.wait()
+    return status
 
 
 def tier_targets(tier):
