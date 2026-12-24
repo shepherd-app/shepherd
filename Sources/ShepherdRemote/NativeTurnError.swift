@@ -156,6 +156,12 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
             message = [.text("The sign-in to \(providerName ?? "the provider") expired or was revoked. Sign in again to continue.")]
         }
         if message.isEmpty { message = [.text("The request failed.")] }
+        // A harness's own process leaving mid-turn is no failed request: the card says that it stopped.
+        if let died = text.wholeMatch(of: #/(Claude Code|Codex) stopped unexpectedly\. Retry to resume the conversation\./#) {
+            title = "\(died.1) stopped unexpectedly"
+            retryTitle = title
+            message = [.text("Retry to resume the conversation.")]
+        }
         self.message = message
         self.chips = chips
         let sourceParts = [model, providerName].compactMap { $0 }

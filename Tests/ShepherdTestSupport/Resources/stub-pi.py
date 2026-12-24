@@ -66,7 +66,7 @@
   "question" a turn like pi's with an extension's ask tool: the user message, a call to
            `ask_user`, which asks a select (two options, the first "(Recommended)") and waits
            for the answer, the call's result, then "Going with <answer>". Persisted like
-           "tools:N" ($STUB_PI_MESSAGES_FILE). "question-timeout" asks with a 150 ms timeout
+           "tools:N" ($STUB_PI_MESSAGES_FILE). "question-several" takes several answers. "question-timeout" asks with a 150 ms timeout
            and goes on unanswered when it passes, as pi does. Each question has its own id.
   "fill"   appends 120 history messages, then agent_start/agent_end
   "newsession" switches sessionId, then agent_start/agent_end
@@ -185,6 +185,7 @@ Startup, like a pi that takes a while to boot (or fails to), before stdin is rea
   $STUB_PI_METADATA_GATE  hold get_session_stats until this file exists (up to 60 s)
   $STUB_PI_STARTUP_NEW_SESSION  write pi's warning (in chalk's yellow) that it found no session
                           with the `--session-id` it was given and creates one, then go on
+  $STUB_PI_STARTUP_CARD   open a select extension_ui_request before the gate, as an extension's startup dialog
   $STUB_PI_STARTUP_EXIT   exit with this code instead of serving
   $STUB_PI_STARTUP_STDERR what it writes to stderr before that exit (default
                           "stub-pi: failed to start"), as pi's own error would be
@@ -1335,6 +1336,9 @@ def question_turn(prompt):
                "title": "How should I handle Orbit's uncommitted edits?",
                "options": ["Compare, keep what's unique, then go through GitHub (Recommended)\nNew branch and PR for anything not merged.",
                            "Leave Orbit alone"]}
+    if prompt == "question-several":
+        # A harness adapter's question that takes several answers.
+        request.update(title="Which checks?", options=["Unit\nFast.", "Lint", "Docs"], multiple={"maximum": 2})
     timeout = 0.15 if prompt.startswith("question-timeout") else 30.0
     if prompt.startswith("question-timeout"):
         # Model a host timer delayed behind the history refresh, without blocking test queues.
@@ -1344,6 +1348,8 @@ def question_turn(prompt):
     response = QUESTION["response"] or {}
     QUESTION["id"] = None
     answer = response.get("value") if not response.get("cancelled") else None
+    if response.get("values"):
+        answer = "picked " + json.dumps(response["values"])
     output = answer or "(no answer)"
     emit({"type": "tool_execution_end", "toolCallId": call, "toolName": "ask_user",
           "result": {"content": [{"type": "text", "text": output}], "details": {}}, "isError": False})
@@ -1699,6 +1705,9 @@ def startup():
     code = os.environ.get("STUB_PI_STARTUP_EXIT") or config.get("exit")
     new_session = os.environ.get("STUB_PI_STARTUP_NEW_SESSION") or config.get("newSession")
     message = os.environ.get("STUB_PI_STARTUP_STDERR") or config.get("stderr") or "stub-pi: failed to start"
+    if os.environ.get("STUB_PI_STARTUP_CARD"):
+        emit({"type": "extension_ui_request", "id": "uuid-startup", "method": "select", "title": "Trust this folder?",
+              "options": ["Yes", "No"]})
     if delay:
         time.sleep(float(delay))
     if gate and os.environ.get("STUB_PI_STARTUP_BUSY"):
@@ -2177,7 +2186,7 @@ for raw in sys.stdin.buffer:
             emit({"type": "agent_start"})
             emit({"type": "extension_ui_request", "id": "uuid-3", "method": "select",
                   "title": "Pick one", "options": ["Allow", "Deny"]})
-        elif message in ("question", "question-timeout", "question-timeout-late-host"):
+        elif message in ("question", "question-several", "question-timeout", "question-timeout-late-host"):
             turn_thread = threading.Thread(target=question_turn, args=(message,), daemon=True)
             turn_thread.start()
         elif message in ("boundary-row", "boundary-hidden", "entry-custom", "entry-usage", "entry-compaction", "malformed-record"):

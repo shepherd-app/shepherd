@@ -9,10 +9,15 @@ final class AntigravityAccountStore {
     private var last: HostProviderStatus?
     private var signingIn: (attempt: AntigravityAccount.Attempt, task: Task<Void, Never>)?
     var didChange: () -> Void = {}
+    /// The limits alone changed: nothing about the models did.
+    var usageDidChange: () -> Void = {}
 
     init(account: AntigravityAccount) { self.account = account }
 
-    static func app() -> AntigravityAccountStore { AntigravityAccountStore(account: AntigravityAccount()) }
+    static func app() -> AntigravityAccountStore {
+        let home = ShepherdPaths.supportDirectory().appendingPathComponent("antigravity", isDirectory: true)
+        return AntigravityAccountStore(account: AntigravityAccount(home: home))
+    }
 
     func inventory() async -> [HostProviderStatus] { [await read(force: false)] }
 
@@ -77,16 +82,28 @@ final class AntigravityAccountStore {
         return run.progress
     }
 
-    /// Says accounts changed when the answer did, or when the person asked to look again.
+    /// Says accounts changed when the answer did, or when the person asked to look again. The row carries the limits
+    /// last heard; agy is asked for newer ones behind it.
     private func read(force: Bool) async -> HostProviderStatus {
         let account = account
         let row = await Task.detached(priority: .userInitiated) { account.read(force: force) }.value
-        let changed = last.map { $0 != row } ?? false
-        last = row
+        var accountRow = row
+        accountRow.usage = nil
+        accountRow.usageObservedAt = nil
+        let changed = last.map { $0 != accountRow } ?? false
+        last = accountRow
         if force || changed {
             await Task.detached(priority: .userInitiated) { account.forgetModels() }.value
             didChange()
         }
+        if row.auth == .signedIn { refreshUsage() }
         return row
+    }
+
+    private func refreshUsage() {
+        let account = account
+        Task { [weak self] in
+            if await Task.detached(priority: .utility, operation: { account.refreshUsage() }).value { self?.usageDidChange() }
+        }
     }
 }

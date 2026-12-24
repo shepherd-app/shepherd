@@ -146,7 +146,7 @@ extension SettingsPreviewTests {
     }
 
     /// Settings ▸ Antigravity: before it is installed, then as the installed one stands. 1.6.3 is Google's latest, on loopback.
-    @Test(arguments: ["not-installed", "too-old", "signed-out", "on", "another-mac"])
+    @Test(arguments: ["not-installed", "too-old", "signed-out", "on", "usage", "another-mac"])
     func antigravity(_ state: String) async throws {
         let workspace = try PreviewWorkspace(), google = try AntigravityReleaseServer()
         defer { workspace.stop(); google.stop() }
@@ -166,9 +166,17 @@ extension SettingsPreviewTests {
         if state != "not-installed" { try await eventuallyOnMain("the latest release") { manager.state("antigravity").available == "1.6.3" } }
         let ready = state != "not-installed" && state != "too-old", another = state == "another-mac"
         let problem = ready ? nil : state == "too-old" ? "Antigravity 1.4.8 is too old. Update it to 1.6.1 or later." : AntigravityPresentation.notInstalled
-        let account = HostProviderStatus(id: "google", name: "Google", badge: "Subscription",
-                                         auth: state == "on" ? .signedIn : .notSignedIn, detail: ready ? "1.6.2" : nil, problem: problem)
-        let harness = HostSettings.Harness(id: "antigravity", name: "Antigravity", note: "1.6.2", on: state == "on", installed: ready)
+        let on = state == "on" || state == "usage", now = Date().timeIntervalSince1970
+        var account = HostProviderStatus(id: "google", name: "Google", badge: "Subscription",
+                                         auth: on ? .signedIn : .notSignedIn, detail: ready ? "1.6.2" : nil, problem: problem)
+        if state == "usage" {
+            account.usageObservedAt = now
+            account.usage = [.init(name: "Gemini models · 5-hour", usedPercent: 38, resetsAt: now + 3600),
+                             .init(name: "Gemini models · Week", usedPercent: 16, resetsAt: now + 172800),
+                             .init(name: "Claude and GPT models · 5-hour", usedPercent: 4, resetsAt: now + 7200),
+                             .init(name: "Claude and GPT models · Week", usedPercent: 71, resetsAt: now + 259200)]
+        }
+        let harness = HostSettings.Harness(id: "antigravity", name: "Antigravity", note: "1.6.2", on: on, installed: ready)
         try await Preview.render("settings-antigravity-\(state)", size: CGSize(width: 740, height: 560)) {
             SettingsPage(title: another ? "Antigravity on Studio" : "Antigravity") {
                 if !another { HarnessInstallationCard(manager: manager, settings: settings, id: "antigravity") }

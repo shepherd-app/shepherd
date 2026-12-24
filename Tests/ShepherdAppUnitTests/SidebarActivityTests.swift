@@ -151,6 +151,14 @@ struct SidebarActivityTests {
         #expect(lists.done.first?.accessory == .age(since: Date(timeIntervalSince1970: 1)))
     }
 
+    @Test(arguments: [(true, "stopped"), (false, "can't start")])
+    func aRowSaysWhetherItsHarnessHadServed(died: Bool, word: String) {
+        let agent = Fixture.agent("worker", in: Fixture.space("workspace")).agent
+        let row = SidebarDerivation.lists(SidebarSource(local: ShepherdState(agents: [agent]), cannotStart: [agent.id],
+                                                        stoppedUnexpectedly: died ? [agent.id] : [])).recents.first
+        #expect(row?.accessory == .text(word, tone: .failed))
+    }
+
     @Test(arguments: [
         ("running", nil, true), ("pending", nil, true), ("needsReply", nil, true),
         ("future-state", nil, true), ("running", true, false),

@@ -475,10 +475,10 @@ struct AutomationEditorSheet: View {
     /// The longest Every the stepper offers: a day.
     static let maximumMinutes = 1440
 
-    /// "Runs on gpt-5 (the default in Settings ▸ Agents)"; with no default anywhere, pi's own pick, named as such.
+    /// "Runs on gpt-5 (the default in Settings ▸ Models)"; with no default anywhere, pi's own pick, named as such.
     static func modelLine(_ model: String?, names: ModelNameLookup = .none) -> String {
-        guard let model else { return "Runs on whatever model Shepherd’s pi picks. Set a default in Settings ▸ Agents." }
-        return "Runs on \(names.name(of: model) ?? model) (the default in Settings ▸ Agents)"
+        guard let model else { return "Runs on whatever model Shepherd’s pi picks. Set a default in Settings ▸ Models." }
+        return "Runs on \(names.name(of: model) ?? model) (the default in Settings ▸ Models)"
     }
 
     private func load(threadsOnly: Bool = false) {

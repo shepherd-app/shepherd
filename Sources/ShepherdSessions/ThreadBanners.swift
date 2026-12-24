@@ -48,6 +48,8 @@ public final class ThreadBanners {
     private var swept = false
     /// Each thread's goal state as last reported, so meeting it posts once.
     private var goalStates: [AgentID: String] = [:]
+    /// Whether the goals already waiting at the first look have been taken as posted (`takeWaitingGoalsAsPosted`).
+    private var tookWaitingGoals = false
     /// The "Goal met" banner being worded.
     private var goalReports: [AgentID: UUID] = [:]
     /// Threads whose next finished turn "Goal met" already stands for.
@@ -206,6 +208,7 @@ public final class ThreadBanners {
     /// seen on any device.
     public func questions() {
         let state = state()
+        takeWaitingGoalsAsPosted(state)
         let threads = state.agents.filter { Self.notifiesAsThread($0.id, in: state) }
         for agent in threads { noteGoal(agent, posting: true) }
         guard !sink.quiet() else { return }
@@ -231,6 +234,16 @@ public final class ThreadBanners {
         sink.remove(gone.map { AgentBanners.identifier("question", .agent($0)) })
         for id in statusUp where !live.contains(id) { takeDownStatus(id) }
         goalStates = goalStates.filter { live.contains($0.key) }
+    }
+
+    /// A goal already waiting at the first look was posted when it stopped: a restart, which restores its wait, is no
+    /// new question.
+    private func takeWaitingGoalsAsPosted(_ state: ShepherdState) {
+        guard !tookWaitingGoals else { return }
+        tookWaitingGoals = true
+        for agent in state.agents where agent.goalWaitingOn != nil && agent.waitingOn == agent.goalWaitingOn {
+            _ = asks.update(agent.id, waitingOn: agent.waitingOn)
+        }
     }
 
     /// The first time, any thread may have a banner from before this launch: a seen or working one's goes
@@ -325,6 +338,7 @@ extension ThreadBanners {
         guard let server else { return }
         var statuses = Dictionary(server.state.agents.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
         for agent in server.state.agents { goalStates[agent.id] = agent.goalState }
+        takeWaitingGoalsAsPosted(server.state)
         // The build before this one posted these; a question opening during the switch is not among them.
         for (id, question) in server.adoptedQuestions { _ = asks.update(id, waitingOn: question) }
         let (onStatus, onState, onNotify) = (server.onAgentStatus, server.onStateChanged, server.onNotify)

@@ -21,7 +21,7 @@ struct AppSettingsTests {
         #expect(settings.defaultModel(piHome: home) == "openai-codex/gpt-6-astra", "pi's own default when Settings names none")
         settings.defaultModel = "anthropic/claude-opus-4-5"
         #expect(settings.defaultModel(piHome: home) == "anthropic/claude-opus-4-5", "Settings ▸ Agents outranks pi's")
-        #expect(AutomationEditorSheet.modelLine("anthropic/claude-opus-4-5") == "Runs on anthropic/claude-opus-4-5 (the default in Settings ▸ Agents)")
+        #expect(AutomationEditorSheet.modelLine("anthropic/claude-opus-4-5") == "Runs on anthropic/claude-opus-4-5 (the default in Settings ▸ Models)")
     }
 
     /// The terminal font list comes from the font registry (no font is loaded for it): every Mac has Menlo, a

@@ -228,6 +228,7 @@ enum HarnessHistory {
     }
 
     private static func reachesModel(role: String?, customType: String?, kind: String?, event: String?) -> Bool {
+        if role == "custom", customType == ToolHookRewrite.customType { return false }
         guard role == "custom", customType == "shepherd.hook" else { return true }
         return kind == "context" || (kind == "sentBack" && event != "PostToolUse")
     }

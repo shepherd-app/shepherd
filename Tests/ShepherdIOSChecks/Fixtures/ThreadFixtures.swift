@@ -91,6 +91,21 @@ extension FixtureCatalog {
             FixtureScreen(name: "goal-dock", hosts: ThreadFixtures.refunds(ThreadFixtures.hosts(running: ThreadFixtures.goalDock())), routes: [.thread(running)]),
             // MobileQuestion, iPadQuestion: numbered answers, Recommended, one chosen on iPad.
             FixtureScreen(name: "question", hosts: ThreadFixtures.hosts(), routes: [.thread(dock)]),
+            // The same card for a question that takes several answers, two of them picked.
+            FixtureScreen(name: "question-several", hosts: ThreadFixtures.hosts(dock: ThreadFixtures.several()), routes: [.thread(dock)],
+                          prepare: { app in
+                              // A draft set before the question arrives is dropped with the questions that are gone.
+                              await FixtureCheck.wait("the question", seconds: 20) { !app.threads.store(for: dock).dialogs.isEmpty }
+                              var draft = NativeQuestionDraft(NativeQuestionPrompt(dialog: ThreadFixtures.severalDialog))
+                              draft.picks.several = [1, 2]
+                              ComposerStates.shared.state(for: dock).questionDrafts["fixture-session:fixture-generation:d-several"] = draft
+                          }),
+            // Ten options that take several answers: the line saying so stays in the card's foot, with Answer, without scrolling.
+            FixtureScreen(name: "question-several-long", hosts: ThreadFixtures.hosts(dock: ThreadFixtures.severalLong()), routes: [.thread(dock)],
+                          prepare: { _ in
+                              SidebarAutomationsCheck.enableAccessibility()
+                              await ThreadFixtures.checkSeveralHint()
+                          }),
             FixtureScreen(name: "question-confirm", hosts: ThreadFixtures.hosts(dock: ThreadFixtures.confirm()), routes: [.thread(dock)]),
             FixtureScreen(name: "question-input", hosts: ThreadFixtures.hosts(dock: ThreadFixtures.input()), routes: [.thread(dock)]),
             FixtureScreen(name: "question-project-input", hosts: ThreadFixtures.hosts(dock: ThreadFixtures.projectInput()), routes: [.thread(dock)]),
@@ -855,6 +870,35 @@ enum ThreadFixtures {
             "Compare, keep what's unique, then go through GitHub (Recommended)\nNew branch and PR for anything not merged. Nothing on Orbit is overwritten.",
             "Leave Orbit alone and deploy from a clean checkout\nOrbit keeps its edits. The deploy uses a fresh clone.",
         ]))
+    }
+
+    static let severalDialog = NativeThreadDialog(id: "d-several", kind: .input, title: "Which checks should run before the deploy?", options: [
+        "Unit tests (Recommended)\nEvery package, about two minutes.", "Lint\nFormatting and the manifest rules.",
+        "Smoke test\nStarts the stack on a scratch host.",
+    ], placeholder: "Say anything", multiple: NativeQuestionSelection(allowsText: true))
+
+    static func several() -> NativeThreadSnapshot { asking(severalDialog) }
+
+    static func severalLong() -> NativeThreadSnapshot {
+        asking(NativeThreadDialog(id: "d-several-long", kind: .input, title: "Which checks should run before the deploy?", options: (1...10).map {
+            "Check \($0)\n" + ($0 == 2 ? "Starts the stack on a scratch host, seeds a week of made-up orders, replays every webhook twice and compares the totals before tearing it all down." : "Short line \($0).")
+        }, placeholder: "Say anything", multiple: NativeQuestionSelection(allowsText: true)))
+    }
+
+    /// The hint is drawn in the foot, level with Answer or just above it, outside the scrolling rows.
+    @MainActor static func checkSeveralHint() async {
+        func frames() -> (hint: CGRect, answer: CGRect)? {
+            let elements = SidebarAutomationsCheck.all
+            guard let hint = elements.first(where: { $0.accessibilityLabel == "You can pick several" })?.accessibilityFrame,
+                  let answer = elements.first(where: { $0.accessibilityLabel == "Answer" && $0.accessibilityTraits.contains(.button) })?.accessibilityFrame
+            else { return nil }
+            return (hint, answer)
+        }
+        await FixtureCheck.wait("the question's foot", seconds: 20) { frames() != nil }
+        try? await Task.sleep(for: .seconds(1))
+        let found = frames()
+        let inFoot = found.map { $0.hint.height > 0 && $0.hint.maxY >= $0.answer.minY - SH.Space.xl && $0.hint.maxY <= $0.answer.maxY } ?? false
+        FixtureCheck.check(inFoot, "the several-picks line is in the foot with Answer (\(found.map { "hint \($0.hint), Answer \($0.answer)" } ?? "not found"))")
     }
 
     /// A question too tall for half a display: long details and five two-line answers, or your own.

@@ -731,17 +731,25 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
         }
-        if store.state.agents.contains(where: { $0.waitingOn != nil }) {
+        // A goal a restart restored waits with nothing running, so an update loses none of it.
+        let boundAgents = Set(sessions.keys.compactMap { recoveryAgentID(sessionID: $0) })
+        let dormant = dormantGoalAgents
+        if store.state.agents.contains(where: { $0.waitingOn != nil && !dormant.contains($0.id) }) {
             return "Answer or stop agents waiting for input before updating. Pending questions cannot be restored safely."
         }
         // A recorded active agent without a live thread cannot be checkpointed here.
-        let boundAgents = Set(sessions.keys.compactMap { recoveryAgentID(sessionID: $0) })
         if store.state.agents.contains(where: { agent in
-            (agent.status == .working || agent.status == .blocked) && !boundAgents.contains(agent.id)
+            (agent.status == .working || agent.status == .blocked) && !boundAgents.contains(agent.id) && !dormant.contains(agent.id)
         }) {
             return "Wait for active agents to reconnect or stop them before updating."
         }
         return nil
+    }
+
+    /// Server queue: agents whose goal waits on the person while no thread of theirs is here, as a restart restores them.
+    var dormantGoalAgents: Set<AgentID> {
+        let bound = Set(sessions.keys.compactMap { recoveryAgentID(sessionID: $0) })
+        return Set(store.state.agents.filter { $0.goalWaitingOn != nil && !bound.contains($0.id) }.map(\.id))
     }
 
     private func checkpointHostUpdate() -> Bool {
@@ -1147,6 +1155,8 @@ public final class SessionServer: @unchecked Sendable {
     /// The names Settings ▸ Pi ▸ Slash commands turned off, left out of every thread's `/` menu.
     private var hiddenSlashCommands: Set<String> = []
     private var goalsEnabled = false
+    /// The setting was applied and is off, so a launch keeps no goal mark.
+    private var goalsSetOff = false
     /// Settings ▸ Experiments ▸ Goals, as this server serves it (queue).
     var goalsServed: Bool { goalsEnabled }
     /// Every command pi has listed on this host since the app started (a name once, the last listing
@@ -2715,9 +2725,24 @@ public final class SessionServer: @unchecked Sendable {
 
     public func setGoalsEnabled(_ enabled: Bool) {
         queue.async {
-            guard self.goalsEnabled != enabled else { return }
-            self.goalsEnabled = enabled
-            for session in self.sessions.values { session.thread?.setGoalsEnabled(enabled) }
+            self.goalsSetOff = !enabled
+            if self.goalsEnabled != enabled {
+                self.goalsEnabled = enabled
+                for session in self.sessions.values { session.thread?.setGoalsEnabled(enabled) }
+            }
+            // Threads nobody has opened since a launch have no controller to say their goal is gone.
+            guard !enabled, self.store.state.agents.contains(where: { $0.goalState != nil }) else { return }
+            // A goal a restart restored has no thread to clear its wait, or one still starting that has not reported it.
+            for agent in self.store.state.agents { self.endRestoredGoalWait(agent.id) }
+            self.store.updateLive { state in
+                for index in state.agents.indices {
+                    state.agents[index].goalState = nil
+                    state.agents[index].goalWaitingOn = nil
+                }
+            }
+            self.scheduleRemoteState()
+            let state = self.store.state
+            self.hopToMain { [weak self] in self?.onStateChanged?(state) }
         }
     }
 
@@ -3017,7 +3042,16 @@ public final class SessionServer: @unchecked Sendable {
         let runAgents = Self.automationRunAgentIDs(in: store.state)
         let staleDesigns = Self.designsNeedReconciling(in: store.state, missing: missingDesigns, removedAgents: runAgents)
             || Self.designAgentsNeedSettling(in: store.state, missing: missingDesigns)
-        if !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
+        // A restart pauses a working goal (the harness does, when its thread next starts), so the mark says so now.
+        let goalsOff = goalsSetOff
+        func restored(_ goal: String?) -> String? {
+            if goalsOff { return nil }
+            return goal == NativeGoalState.working.rawValue || goal == NativeGoalState.checking.rawValue ? NativeGoalState.paused.rawValue : goal
+        }
+        // A goal that waited on the person still does: it reads Needs you before its thread is opened.
+        func waits(_ agent: Agent) -> Bool { restored(agent.goalState) == NativeGoalState.needsYou.rawValue && agent.movedTo == nil }
+        let staleGoals = store.state.agents.contains { restored($0.goalState) != $0.goalState || waits($0) }
+        if staleGoals || !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
             || !runAgents.isEmpty || staleDesigns || !store.state.projects.isEmpty || !store.state.projectExecutions.isEmpty
             || store.state.agents.contains(where: { $0.coordinatorFor != nil }) {
             var restartWakes = Set<ProjectID>()
@@ -3026,8 +3060,14 @@ public final class SessionServer: @unchecked Sendable {
                     for id in stale {
                         if let i = state.agents.firstIndex(where: { $0.id == id }) {
                             state.agents[i].status = .idle
-                            state.agents[i].goalState = nil
                         }
+                    }
+                    for i in state.agents.indices {
+                        state.agents[i].goalState = restored(state.agents[i].goalState)
+                        guard waits(state.agents[i]) else { state.agents[i].goalWaitingOn = nil; continue }
+                        state.agents[i].status = .blocked
+                        state.agents[i].waitingOn = state.agents[i].goalWaitingOn
+                            ?? NativeGoal(id: "", text: "", state: .needsYou).metaLabel
                     }
                     // Inspector tabs are session-scoped UI: their viewer
                     // processes died with the previous run, so restoring
@@ -6907,6 +6947,14 @@ public final class SessionServer: @unchecked Sendable {
         return pair[0]
     }
 
+    /// Whose goal the thread `sessionID` reports: its pane's agent, or the one it was launched for while no pane holds it
+    /// yet. A respawned thread can say its goal before it is bound, and says it only once.
+    private func goalAgent(forSession sessionID: SessionID) -> AgentID? {
+        if let bound = agentID(forSession: sessionID) { return bound }
+        guard case .rpc(let session, _)? = sessions[sessionID], session.isAlive else { return nil }
+        return session.launchAgentID
+    }
+
     /// Server queue: whether `sessionID` is `agentID`'s live process, as `isPiProcess` asks of a pid: the session bound to
     /// its thread, or one launched for it that no thread holds yet.
     private func hostToolsBindingLive(agentID: AgentID, sessionID: SessionID) -> Bool {
@@ -8873,7 +8921,33 @@ public final class SessionServer: @unchecked Sendable {
         ShepherdLog.warning("agent \(agentID): thread serves running (rpc=\(thread.running) retryDispatch=\(thread.retryDispatch != nil) doneHeld=\(thread.doneHeld) piBusy=\(thread.piBusy) settleCapture=\(thread.settleCapture != nil)) but its status is \(status.rawValue) for \(thread.runDisagreement.seconds())s; pi last spoke \(thread.secondsSinceLastEvent)s ago")
     }
 
-    private func applyAgentStatus(agentID: AgentID, status: AgentStatus) {
+    /// Server queue: the status an open card gives a thread. An approval, a question or a hook's ask waits on the person
+    /// whether or not a run is on, else its run says. A harness other than pi has no status extension, so its runs come
+    /// here too; pi's extension reports its own, but hears nothing of a card no asking tool opened (a hook's ask).
+    /// `running` is the run state just reported; without it only a card has changed, and only one that was up counts.
+    /// A card that came and went on a thread that has run nothing leaves it idle, not finished.
+    private func applyHarnessStatus(agentID: AgentID, thread: RPCThreadState, running: Bool? = nil) {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }) else { return }
+        if RPCThreadState.question(in: thread.dialogs) != nil {
+            if !thread.running, agent.status == .done || agent.status == .idle {
+                restedUnderCard[agentID] = (thread.turnSequence, agent.status)
+            }
+            applyAgentStatus(agentID: agentID, status: .blocked)
+        } else if running != nil || agent.status == .blocked {
+            let rested = restedUnderCard.removeValue(forKey: agentID)
+            let running = running ?? thread.running
+            // No run since the card went up: the thread is as it was, not finished anew.
+            if !running, let rested, rested.turn == thread.turnSequence {
+                applyAgentStatus(agentID: agentID, status: rested.status, restoring: true)
+            } else {
+                let rest: AgentStatus = thread.turnSequence > 0 ? .done : .idle
+                applyAgentStatus(agentID: agentID, status: running ? .working : rest)
+            }
+        }
+    }
+
+    /// `restoring`: the thread goes back to where it rested, which is no new completion and moves nothing in Recents.
+    private func applyAgentStatus(agentID: AgentID, status: AgentStatus, restoring: Bool = false) {
         let thread = rpcThread(forAgent: agentID)
         // A turn began after the helpers ended: its own settle is judged from here.
         if status == .working, thread?.hasUnfinishedSubagents != true { helperHolds.withLock { $0[agentID] = nil } }
@@ -8914,14 +8988,14 @@ public final class SessionServer: @unchecked Sendable {
             // Two reports a turn: kept in memory, never validated or written on their own. A turn
             // starting or ending moves the agent up Recents; nothing else a turn reports does.
             let before = store.state
-            let moved = AgentStatus.movesRecents(from: current, to: status)
+            let moved = !restoring && AgentStatus.movesRecents(from: current, to: status)
             let now = Self.nowMilliseconds()
             store.updateLive {
                 $0.agents[index].status = status
                 if moved { $0.agents[index].lastActiveAt = now }
                 // Each completion names itself by its time, always past the one before (even within a
                 // millisecond, or with the clock set back), so it is never mistaken for one already seen.
-                if status == .done { $0.agents[index].completedAt = max(now, ($0.agents[index].completedAt ?? 0) + 1) }
+                if status == .done, !restoring { $0.agents[index].completedAt = max(now, ($0.agents[index].completedAt ?? 0) + 1) }
             }
             runLog.record(from: before, to: store.state)
             observeLoops(from: before, to: store.state)
@@ -8935,10 +9009,26 @@ public final class SessionServer: @unchecked Sendable {
         let committedState = store.state
         scheduleRemoteState()
         // A dispatched thread that settled has a result to send back.
-        fleet?.dispatch.agentStatusChanged(agentID, status)
+        if !restoring { fleet?.dispatch.agentStatusChanged(agentID, status) }
         hopToMain { [weak self] in
             self?.onAgentStatus?(agentID, status, failure)
             self?.onStateChanged?(committedState)
+        }
+    }
+
+    /// Server queue: where each thread rested when a card went up outside a run (its turn count and status).
+    private var restedUnderCard: [AgentID: (turn: Int, status: AgentStatus)] = [:]
+
+    /// Server queue: a goal that no longer waits, with no question open, takes its thread out of Needs you.
+    private func endRestoredGoalWait(_ agentID: AgentID) {
+        guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }),
+              store.state.agents[index].goalWaitingOn != nil,
+              RPCThreadState.question(in: rpcThread(forAgent: agentID)?.dialogs ?? []) == nil else { return }
+        // A thread's status report may have moved it on already: its words still go.
+        store.updateLive {
+            if $0.agents[index].status == .blocked { $0.agents[index].status = .idle }
+            $0.agents[index].waitingOn = nil
+            $0.agents[index].waitingReason = nil
         }
     }
 
@@ -12022,8 +12112,21 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 server.drawQuestionPictures(specs, folders: folders, done: done)
             }
+            thread.onGoalAbsent = { [weak serverWeak] in
+                guard let server = serverWeak, let agentID = server.goalAgent(forSession: sid),
+                      let index = server.store.state.agents.firstIndex(where: { $0.id == agentID }),
+                      server.store.state.agents[index].goalState != nil else { return }
+                server.endRestoredGoalWait(agentID)
+                server.store.updateLive {
+                    $0.agents[index].goalState = nil
+                    $0.agents[index].goalWaitingOn = nil
+                }
+                let state = server.store.state
+                server.scheduleRemoteState()
+                server.hopToMain { [weak server] in server?.onStateChanged?(state) }
+            }
             thread.onGoalChanged = { [weak serverWeak, weak thread] goal in
-                guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
+                guard let server = serverWeak, let agentID = server.goalAgent(forSession: sid),
                       let index = server.store.state.agents.firstIndex(where: { $0.id == agentID }) else { return }
                 let agent = server.store.state.agents[index]
                 let previous = agent.goalState
@@ -12034,12 +12137,18 @@ public final class SessionServer: @unchecked Sendable {
                     server.applyAgentName(agentID: agentID, name: NewAgentConfig.provisionalName(for: goal.text),
                                           sessionID: nil, provisional: true)
                 }
-                server.store.updateLive { $0.agents[index].goalState = goal?.state.rawValue }
+                server.store.updateLive {
+                    $0.agents[index].goalState = goal?.state.rawValue
+                    $0.agents[index].goalWaitingOn = goal?.state == .needsYou ? goal?.metaLabel : nil
+                }
                 let question = RPCThreadState.question(in: thread?.dialogs ?? [])
                 // An open dialog already published its own title and short reason.
                 if question == nil { server.applyAgentQuestion(agentID: agentID, question: nil) }
-                server.applyAgentStatus(agentID: agentID, status: goal?.state == .needsYou || question != nil ? .blocked
-                                       : thread?.running == true ? .working : .done)
+                // A thread no pane holds yet is still starting: only a goal that waits on the person says anything of its status.
+                if server.agentID(forSession: sid) != nil || goal?.state == .needsYou {
+                    server.applyAgentStatus(agentID: agentID, status: goal?.state == .needsYou || question != nil ? .blocked
+                                           : thread?.running == true ? .working : .done)
+                }
                 let state = server.store.state
                 server.scheduleRemoteState()
                 // The goal's banners are its watcher's (`ThreadBanners`), from this state.
@@ -12062,6 +12171,7 @@ public final class SessionServer: @unchecked Sendable {
             thread.onQuestionChanged = { [weak serverWeak] question in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
                 server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason, dialogID: question?.id)
+                if let thread = server.rpcThread(forAgent: agentID) { server.applyHarnessStatus(agentID: agentID, thread: thread) }
                 server.projectWorkerQuestion(agentID: agentID, title: question?.title)
                 if let thread = server.rpcThread(forAgent: agentID) { server.executionQuestion(agentID: agentID, thread: thread) }
             }
@@ -12096,13 +12206,9 @@ public final class SessionServer: @unchecked Sendable {
                     }
                 })
                 // What pi's Shepherd extensions do (questions, goals, hooks, titles), the host does for it over its RPC.
-                let adapter = ["SHEPHERD_MUSE_HOME": AgentEngine.muse, "SHEPHERD_CODEX_HOME": .codex, "SHEPHERD_ANTIGRAVITY_HOME": .antigravity]
-                    .first { params.env?[$0.key] != nil }?.value
-                let stateDirectory = adapterHome(of: adapter)
-                    ?? kestrelStateDirectory
                 let sessionID = store.state.agents.first { $0.id == agent }?.effectivePiSessionID ?? sid.rawValue
                 let features = KestrelFeatures(agentID: agent, sessionID: sessionID, cwd: params.cwd, environment: params.env ?? [:],
-                                               userHome: pi.userHome, stateDirectory: stateDirectory, queue: sessionQueue)
+                                               userHome: pi.userHome, stateDirectory: kestrelStateDirectory, queue: sessionQueue)
                 features.session = session
                 features.thread = thread
                 features.namer?.generateExternal = { [pi, kestrelEngine, cwd = params.cwd, weak session] choice, prompt, finish in
@@ -12305,16 +12411,16 @@ public final class SessionServer: @unchecked Sendable {
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
                 server.harnessBoundaryHeld(agentID: agentID, thread: thread)
             }
-            // A thread on a harness other than pi has no status or namer extension: its status is its engine's runs, and
-            // one started empty wears its first message until it is renamed (`AgentHarness`).
+            // A thread on a harness other than pi has no status or namer extension: its status is its engine's runs and
+            // the questions it has open (`applyHarnessStatus`), and one started empty wears its first message until it is renamed (`AgentHarness`).
             thread.onSettingChanged = { [weak serverWeak] model, thinking in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
                 server.rememberHarnessSetting(agentID: agentID, model: model, thinking: thinking)
             }
-            thread.onRunState = { [weak serverWeak] running in
-                guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
+            thread.onRunState = { [weak serverWeak, weak thread] running in
+                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
                       server.store.state.agents.first(where: { $0.id == agentID })?.runsOnPi == false else { return }
-                server.applyAgentStatus(agentID: agentID, status: running ? .working : .done)
+                server.applyHarnessStatus(agentID: agentID, thread: thread, running: running)
             }
             thread.onTurnEvent = { [weak serverWeak] event in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
@@ -12823,6 +12929,11 @@ public final class SessionServer: @unchecked Sendable {
                 settleAgentAfterExit(agent, problem: problem)
             } else {
                 ShepherdLog.warning("rpc session \(sessionID) stopped before it served; its agent stays: \(problem.map { "\($0.kind.rawValue) \($0.lines.last ?? "")" } ?? "requested")")
+                // A card pi opened before it served can take no answer now. A goal's wait is not a card's, and stays.
+                if let agent, isStarted, !handingOff.contains(agent),
+                   store.state.agents.contains(where: { $0.id == agent && $0.status == .blocked && $0.goalWaitingOn == nil }) {
+                    settleAgentAfterExit(agent, problem: problem)
+                }
             }
             if let problem, let agent {
                 fleet?.dispatch.agentStopped(agent, problem: problem)
@@ -12879,7 +12990,7 @@ public final class SessionServer: @unchecked Sendable {
     /// automation run is over (failed, with why). Written as `applyAgentStatus` writes a status, but
     /// past its held done (the dead thread still reads running) and its goal rule (idle becomes
     /// working for an active goal).
-    private func settleAgentAfterExit(_ agentID: AgentID, problem: NativeStartProblem) {
+    private func settleAgentAfterExit(_ agentID: AgentID, problem: NativeStartProblem?) {
         applyAgentQuestion(agentID: agentID, question: nil)
         var changed = false
         if let index = store.state.agents.firstIndex(where: { $0.id == agentID }), store.state.agents[index].status != .idle {
@@ -12895,7 +13006,7 @@ public final class SessionServer: @unchecked Sendable {
             changed = true
         }
         // A Project task's run follows the task, not the worker's pi.
-        if !store.state.isProjectWorker(agentID), runLog.agentStopped(agentID, failure: problem.title) { changed = true }
+        if let problem, !store.state.isProjectWorker(agentID), runLog.agentStopped(agentID, failure: problem.title) { changed = true }
         guard changed else { return }
         let committedState = store.state
         scheduleRemoteState()
@@ -13121,8 +13232,9 @@ public final class SessionServer: @unchecked Sendable {
         for (sessionID, session) in sessions {
             if let thread = session.thread, let id = agentID(forSession: sessionID) { threads[id] = thread }
         }
+        let dormant = dormantGoalAgents
         return store.state.agents.first { agent in
-            guard agent.id != asking else { return false }
+            guard agent.id != asking, !dormant.contains(agent.id) else { return false }
             if agent.status == .blocked { return true }
             guard agent.status == .working, parkedForUpdate[agent.id] == nil else { return false }
             guard let thread = threads[agent.id] else { return true }

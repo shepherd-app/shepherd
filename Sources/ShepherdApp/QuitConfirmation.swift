@@ -24,9 +24,12 @@ struct QuitPrompt: Equatable {
     /// The first `listLimit` of them, in the workspace's order.
     let rows: [Row]
 
-    /// Nil when no agent is working or waiting on an answer.
+    /// Nil when no agent is working or waiting on an answer. A stopped goal's wait alone is not counted: nothing runs
+    /// for it, and a restart keeps it.
     init?(agents: [Agent]) {
-        let busy = agents.filter { $0.status == .working || $0.status == .blocked }
+        let busy = agents.filter {
+            $0.status == .working || $0.status == .blocked && !($0.goalWaitingOn != nil && $0.waitingOn == $0.goalWaitingOn)
+        }
         guard !busy.isEmpty else { return nil }
         count = busy.count
         rows = busy.prefix(Self.listLimit).map { Row(id: $0.id, name: $0.name, state: AgentState($0.status)) }

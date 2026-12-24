@@ -64,7 +64,7 @@ public enum NotificationAnswer {
                                operationID: UUID = UUID()) throws -> NativeThreadRequest {
         let prompt = try question(asked, in: thread)
         try checkConsent(dialog: prompt.id, in: thread)
-        guard prompt.blocked == nil, let answer = prompt.answer(given).flatMap(prompt.dialogAnswer) else { throw Refusal.unanswerable }
+        guard prompt.blocked == nil, prompt.multiple == nil, let answer = prompt.answer(given).flatMap(prompt.dialogAnswer) else { throw Refusal.unanswerable }
         return .answer(expectedSessionID: thread.piSessionID, generation: thread.generation, operationID: operationID,
                        dialogID: prompt.id, answer: answer)
     }

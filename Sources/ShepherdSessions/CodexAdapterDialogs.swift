@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 
 /// A question `codex app-server` is waiting on, and the card that asks the person.
 struct CodexQuestion {
@@ -27,14 +28,18 @@ struct CodexQuestion {
 
 /// One field of an MCP form the thread's cards can ask.
 struct CodexField {
-    enum Kind { case text, number, integer, choice([(label: String, value: String)]), flag }
+    enum Kind {
+        case text, number, integer, choice([(label: String, value: String)]), flag
+        /// Several of the choices, within the bounds.
+        case list([(label: String, value: String)], minimum: Int?, maximum: Int?)
+    }
     let name: String
     let label: String
     let detail: String
     let required: Bool
     let kind: Kind
 
-    /// Nil when the cards cannot ask this form: a list, a nested object, too much of either.
+    /// Nil when the cards cannot ask this form: a list of free values, a nested object, too much of either.
     static func fields(_ schema: Any?) -> [CodexField]? {
         guard let schema = schema as? CodexFrame, let properties = schema["properties"] as? CodexFrame,
               properties.count <= 16 else { return nil }
@@ -61,9 +66,27 @@ struct CodexField {
                 } else {
                     kind = .text
                 }
+            case "array":
+                guard let items = property["items"] as? CodexFrame else { return nil }
+                let choices: [(label: String, value: String)]
+                if let options = items["anyOf"] as? [CodexFrame] {
+                    choices = options.compactMap { option in
+                        (option["const"] as? String).map { (label: option["title"] as? String ?? $0, value: $0) }
+                    }
+                    guard choices.count == options.count else { return nil }
+                } else if let values = items["enum"] as? [String] {
+                    choices = values.map { (label: $0, value: $0) }
+                } else {
+                    return nil
+                }
+                kind = .list(choices, minimum: property["minItems"] as? Int, maximum: property["maxItems"] as? Int)
             default: return nil
             }
-            if case .choice(let choices) = kind,
+            let listed: [(label: String, value: String)]? = switch kind {
+            case .choice(let choices), .list(let choices, _, _): choices
+            default: nil
+            }
+            if let choices = listed,
                choices.isEmpty || choices.count > 32 || choices.contains(where: { $0.label.count > 512 }) || Set(choices.map { $0.label }).count != choices.count { return nil }
             fields.append(CodexField(name: name, label: property["title"] as? String ?? name,
                                      detail: property["description"] as? String ?? "", required: required.contains(name), kind: kind))
@@ -192,9 +215,9 @@ extension CodexBridge {
         }
     }
 
-    private static let titleLimit = 1_000, messageLimit = 8_000
+    static let titleLimit = 1_000, messageLimit = 8_000
     /// Whether a card shows `message` whole, within the host's own limit too.
-    private static func fits(_ message: String) -> Bool { message.count <= messageLimit && message.utf8.count <= 4 * messageLimit }
+    static func fits(_ message: String) -> Bool { message.count <= messageLimit && message.utf8.count <= 4 * messageLimit }
 
     private func ask(_ id: Any, _ params: CodexFrame, over: Bool) throws {
         let none: CodexFrame = ["answers": CodexFrame()]
@@ -286,6 +309,13 @@ extension CodexBridge {
             case .flag:
                 card["method"] = "select"
                 card["options"] = ["Yes", "No"]
+            case .list(let choices, let minimum, let maximum):
+                card["method"] = "select"
+                card["options"] = choices.map { $0.label }
+                var bounds = CodexFrame()
+                bounds["minimum"] = minimum
+                bounds["maximum"] = maximum
+                card["multiple"] = bounds
             case .text: card["placeholder"] = field.required ? "Enter a value" : "Optional"
             case .number, .integer: card["placeholder"] = field.required ? "Enter a number" : "Optional number"
             }
@@ -312,7 +342,10 @@ extension CodexBridge {
     func answer(_ frame: CodexFrame) throws {
         guard let id = frame["id"] as? String, let index = questions.firstIndex(where: { $0.dialog == id }) else { return }
         var question = questions.remove(at: index)
-        let value = frame["cancelled"] as? Bool == true ? nil : frame["value"] as? String
+        let cancelled = frame["cancelled"] as? Bool == true
+        let picks = cancelled ? nil : frame["values"] as? [String]
+        // One pick of a list comes as a value, as any pick does.
+        let value = cancelled ? nil : frame["value"] as? String ?? picks?.first
         switch question.kind {
         case .approval(let allow, let reject):
             try reply(question.request, value == "Allow once" ? allow : reject)
@@ -346,6 +379,11 @@ extension CodexBridge {
                 case .flag: values[field.name] = value == "Yes"
                 case .choice(let choices):
                     if let choice = choices.first(where: { $0.label == value }) { values[field.name] = choice.value }
+                case .list(let choices, let minimum, let maximum):
+                    let labels = picks ?? [value]
+                    let chosen = labels.compactMap { label in choices.first { $0.label == label }?.value }
+                    if chosen.count == labels.count,
+                       NativeQuestionSelection(minimum: minimum, maximum: maximum).takes(chosen.count) { values[field.name] = chosen }
                 }
             }
             question.kind = .form(server: server, message: message, fields: fields, values: values)

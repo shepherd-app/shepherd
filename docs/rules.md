@@ -103,8 +103,10 @@ escalates to SIGKILL.
 
 - The server applies extension status reports unconditionally (`canTransition` allows
   `done → working`) and logs table violations.
-- `SessionServer.start()` resets every persisted status to `idle`. `Agent.lastFailure` (a failed
-  turn's error, or why the harness couldn't start or stopped) survives it.
+- `SessionServer.start()` resets every persisted status to `idle`, except a goal that needs you: with goals
+  on it starts `blocked` again, its reason (`Agent.goalWaitingOn`, persisted) as `waitingOn`. `Agent.lastFailure` (a failed
+  turn's error, or why the harness couldn't start or stopped) survives it. So does
+  `Agent.goalState`, the sidebar's goal mark, with a working goal read as paused; goals off clears it.
 - Startup reconciliation drops shell tabs, `inspectorFor` tabs, review leaves and automation runs,
   and settles design agents into the designs space. Never keep a run agent across a server start.
 - A server start is the host's start: login, a drain, Quit and Stop Agents, a crash, or the launch
@@ -183,6 +185,8 @@ persisted, with no sidebar rows; a subagent's question goes to its parent, never
   opens a browser), and never write under `~/.gemini`, `~/.antigravity` or a repository's `.agents`.
   Sign-in is agy's own `agy login`, run only when the person presses Sign in: on the host's Mac agy opens the browser,
   elsewhere `--no-browser` gives a page and takes its code. Pass on only an `accounts.google.com` address.
+- The account's limits are `agy usage --json`'s answer (`AntigravityUsage`): at most once a minute, behind the last
+  answer, never on main or the server queue, and forgotten on sign-out or another sign-in.
 - Always set `AGY_CLI_DISABLE_AUTO_UPDATE=true`, or agy replaces the managed copy by itself.
 - Run it only after Google's signature (team `EQHXZ8M8AV`) and the minimum version pass. Never log its
   stderr or show its error text: either can hold secrets.

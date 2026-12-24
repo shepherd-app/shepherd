@@ -90,6 +90,8 @@ struct RPCWireTests {
 
     @Test func aHeldBoundaryDecodes() throws {
         #expect(try Self.event(#"{"type":"boundary_held"}"#) == .boundaryHeld)
+        #expect(try Self.event(#"{"type":"background_wait","on":"Render"}"#) == .backgroundWait(on: "Render"))
+        #expect(try Self.event(#"{"type":"background_wait"}"#) == .backgroundWait(on: nil))
     }
 
     @Test func aHostToolsRequestAndItsCancelDecode() throws {

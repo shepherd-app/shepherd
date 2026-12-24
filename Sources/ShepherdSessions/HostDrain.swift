@@ -83,7 +83,13 @@ public final class HostDrain {
         // ponytail: polls every few seconds; a state observer if exits need to be prompter.
         task = Task { [weak self] in
             while let self, !Task.isCancelled {
-                if self.server.quietForDrain {
+                var quiet = self.server.quietForDrain
+                // The server queue is asked only when a restored goal may be what holds: a drain must end while that queue is busy.
+                if !quiet, self.server.state.agents.contains(where: { $0.goalWaitingOn != nil }) {
+                    let dormant = await self.server.enqueueValue { [server = self.server] in server.dormantGoalAgents }
+                    quiet = self.server.quietForDrain(ignoring: dormant)
+                }
+                if quiet {
                     ShepherdLog.info("host drained")
                     return self.exit()
                 }
@@ -100,9 +106,14 @@ public final class HostDrain {
 
 extension SessionServer {
     /// No agent working (unless parked at a boundary for the update), blocked or starting: what a draining host waits for.
-    @MainActor var quietForDrain: Bool {
+    @MainActor var quietForDrain: Bool { quietForDrain(ignoring: []) }
+
+    /// `dormant`: agents a restored goal keeps blocked with nothing running (`dormantGoalAgents`).
+    @MainActor func quietForDrain(ignoring dormant: Set<AgentID>) -> Bool {
         spawningAgents == 0 && startingAutomationRuns.isEmpty
-            && !state.agents.contains { $0.status == .working && !parkedAgents.contains($0.id) || $0.status == .blocked }
+            && !state.agents.contains {
+                $0.status == .working && !parkedAgents.contains($0.id) || $0.status == .blocked && !dormant.contains($0.id)
+            }
     }
 }
 

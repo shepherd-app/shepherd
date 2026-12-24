@@ -253,7 +253,7 @@ enum FixtureData {
 /// Every screen, by track. A track edits only its own file's list.
 @MainActor enum FixtureCatalog {
     static var all: [FixtureScreen] {
-        home + thread + context + newThread + subagents + review + changes + commit + search + settings + hooks + apps + automations + automationFlow + loops + windows + terminal + clientState + duo + chrome + fleetScreens + checkoutNotice + goal
+        home + thread + context + newThread + subagents + review + changes + commit + search + settings + hooks + apps + automations + automationFlow + loops + windows + terminal + clientState + duo + chrome + fleetScreens + checkoutNotice + goal + longFailure
             + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + threadFlows + paneContent + capture + sidebarReal + launchLeftovers + threadImages + questionPictures + dictation + sideChat + usage
     }
 

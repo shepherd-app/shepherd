@@ -55,7 +55,7 @@ final class MuseToolChannel {
         return true
     }
 
-    private static func descends(_ pid: pid_t, from ancestor: pid_t, within depth: Int) -> Bool {
+    static func descends(_ pid: pid_t, from ancestor: pid_t, within depth: Int) -> Bool {
         var current = pid
         for _ in 0..<depth {
             var info = proc_bsdinfo()

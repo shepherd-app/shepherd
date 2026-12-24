@@ -60,8 +60,6 @@ struct MuseHarness: AgentHarness {
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
         HarnessHistory.pending("handoff", in: home.appendingPathComponent("sessions/\(sessionID).msp.json"))
     }
-    var keepsGoals: Bool { false }
-
     struct Problem: LocalizedError, CustomStringConvertible {
         let description: String
         var errorDescription: String? { description }
@@ -117,9 +115,6 @@ struct MuseHarness: AgentHarness {
         var env = Self.environment(home: home, inherited: ProcessInfo.processInfo.environment)
         env.merge(launch.toolEnvironment) { $1 }
         env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
-        // A goal runs on a gate the Muse adapter doesn't have, so its threads get no goal controller.
-        env[GoalExtension.environmentKey] = nil
-        env["SHEPHERD_GOALS_ENABLED"] = "0"
         env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue
         env["SHEPHERD_DEFER_TOOLS"] = nil
         env["SHEPHERD_SOCKET"] = launch.socketPath
@@ -187,10 +182,12 @@ struct MuseHarness: AgentHarness {
         return listing
     }
 
-    static func fullAccess(for agent: Agent, environment: [String: String]) -> Bool {
+    /// Every thread on this Mac that a person can watch, one another thread started and a design's included. Work that
+    /// runs unattended or comes from another Mac asks first, and so does a thread it starts, or one whose starter isn't known.
+    static func fullAccess(for agent: Agent, environment: [String: String] = [:]) -> Bool {
         agent.sideChatOf == nil && agent.coordinatorFor == nil && agent.projectWorkerFor == nil
-            && agent.executionFor == nil && agent.automationOrigin == nil && agent.startedBy == nil
-            && agent.dispatchedFrom == nil && agent.designID == nil
+            && agent.executionFor == nil && agent.automationOrigin == nil && agent.dispatchedFrom == nil
+            && (agent.startedBy == nil || agent.startedBy?.asksFirst == false)
             && environment["SHEPHERD_AUTOMATION"] == nil && environment["SHEPHERD_LOOP_STEP"] == nil
     }
 

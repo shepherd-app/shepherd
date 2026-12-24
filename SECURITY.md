@@ -52,13 +52,43 @@ described here, or a way around the protection it states.
   may read, change and run anything you can, with network access and your SSH agent (`SSH_AUTH_SOCK`).
   On a managed Mac, Codex may give such a thread less access than Shepherd asked for. Shepherd then shows
   a notice in the thread, and still allows whatever Codex asks for without asking you.
-- Restricted threads (automations, loop steps, threads started by another thread or Mac, Project and
-  design threads) use Codex's workspace sandbox with network off, and ask you before going past it.
+- Restricted threads (automations, loop steps, threads sent from another Mac, Project threads, and any
+  thread one of these starts) use Codex's workspace sandbox with network off, and ask you before going past it.
   Side chats are read-only. Helpers are read-only or limited to the workspace, are never given full
   access, and never ask: what would need approval is refused. None of these is given your SSH agent.
 - The project's own `.codex` configuration, hooks and rules are not loaded by Codex
   (the folder is marked untrusted). Shepherd's own hooks still follow the settings above.
+- Hooks before and after tools don't run in Codex threads, so they block nothing there.
 - Questions meant for you are still shown.
+
+### Muse Code threads
+
+- Ordinary threads run with full access, and restricted ones ask you first, as for Codex above. A helper
+  that can edit has the full access of the Muse Code thread that started it.
+- Muse Code starts no MCP server, Shepherd's own tools included, in a folder it isn't told to trust. The one
+  Shepherd tells it to trust is a folder of Shepherd's, `<support>/muse/workspaces/<id>`, one for each folder
+  threads work in, never your repo, so Muse Code loads none of a repo's MCP servers, hooks or skills itself.
+  Each message names the repo to work in.
+- That folder is read-only, and a thread gets no tools while it holds anything Shepherd didn't put there. Its
+  `.agents/memory` is a link to the repo's. Muse Code's memory tools don't follow it, so a thread is told to keep
+  project notes in the repo's `.agents/memory` as ordinary files.
+- Shepherd's hook before and after tools is passed to `muse serve` on its command line, in place of
+  any hooks in Muse Code's own settings, so a command that writes those settings can't change it.
+
+### Hooks in Muse Code threads
+
+The hook it is given runs Shepherd's own executable, which hands the call to the thread's adapter
+over a private socket in `/tmp` (mode `0600`); your hooks then run in Shepherd, as for every other
+harness. The socket takes only this app's own code started below that harness. Its path is in
+arguments other processes can read, and is no secret: a thread's own command can run the same helper
+and so have your hooks run on input it made up, but its answer reaches only that command, never a
+real call. A call the helper can't ask about is blocked. Muse Code lets a call run when a hook
+fails in other ways (it is killed, or can't start), so these hooks are weaker there than on pi.
+A command the thread runs, as your user, can kill it. When it goes while Shepherd is deciding, the
+thread says the call may have run unchecked; one ended before it reaches Shepherd shows nothing.
+Hooks see the text `monitor` runs and `bash_input` types as `bash` commands. Typed text arrives as
+the model sends it, so a command split over several writes is seen in pieces.
+Helpers run no hooks.
 
 ### The local extension socket
 

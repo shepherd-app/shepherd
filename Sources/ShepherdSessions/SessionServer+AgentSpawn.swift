@@ -76,6 +76,8 @@ extension SessionServer {
         var spawn = spawn
         spawn.agent = agent
         spawn.cwd = AgentLaunch.resolvedCwd(pane.cwd)
+        // A scheduled run's engine starting again is still unattended, so it still asks first.
+        if Self.automationRunAgentIDs(in: state).contains(agentID) { spawn.isAutomation = true }
         if spawn.problem == nil, !Self.folderExists(pane.cwd) { spawn.problem = PiHomeProblem("folder missing: \(pane.cwd)") }
         if let bound = pane.sessionID, await sessionInfo(sessionID: bound)?.isAlive == true { return nil }
         // Read just before pi spawns: the pane still holds the agent, and nothing bound it meanwhile.

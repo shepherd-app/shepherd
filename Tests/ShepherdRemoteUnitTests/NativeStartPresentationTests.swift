@@ -326,4 +326,10 @@ struct NativeStartRestartTests {
         #expect(NativeStartBanner(store: store, offered: true, connected: false, host: "orbit")?.inProgress != true,
                 "an offline thread does not say it is starting")
     }
+
+    /// A harness that had served and then died is not one that can't start.
+    @Test(arguments: NativeStartProblem.Kind.allCases)
+    func theThreadHeaderSaysStoppedOnlyForOneThatHadServed(kind: NativeStartProblem.Kind) {
+        #expect(NativeStartProblem(kind: kind).statusLabel == (kind == .stopped ? "Stopped" : "Can't start"))
+    }
 }

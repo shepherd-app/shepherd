@@ -193,4 +193,43 @@ struct ThreadBannersTests {
         }
         #expect(s.posted.current.count == 1, "one question posts once")
     }
+
+    /// A card answered with no run on leaves a finished thread finished as before: no newer completion, so one already
+    /// seen stays seen, and no climb up Recents.
+    @Test func aCardOutsideARunLeavesAFinishedThreadAsItWas() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let ready = try await s.pi.ready()
+        _ = try await s.pi.send("hello", from: ready)
+        _ = try await s.pi.snapshot("the turn to settle") { !$0.running && $0.messages.count > ready.messages.count }
+        try await s.report(.working)
+        try await s.report(.done)
+        let before = try #require(s.pi.server.state.agents.first)
+        try await s.pi.thread { thread in
+            thread.handle(.extensionUIRequest(RPCExtensionUIRequest(id: "outside", method: "select", title: "Pick", options: ["Allow"])))
+        }
+        try await eventually("Needs you") { s.pi.server.state.agents.first?.status == .blocked }
+        let asked = try await s.pi.snapshot("the card") { !$0.dialogs.isEmpty }
+        _ = try await s.pi.request(.answer(expectedSessionID: asked.piSessionID, generation: asked.generation,
+                                           operationID: UUID(), dialogID: asked.dialogs[0].id, answer: .select(value: "Allow")))
+        try await eventually("out of Needs you") { s.pi.server.state.agents.first?.status != .blocked }
+        let after = try #require(s.pi.server.state.agents.first)
+        #expect(after.status == .done)
+        #expect(after.completedAt == before.completedAt && after.lastActiveAt == before.lastActiveAt)
+    }
+
+    /// No asking tool opens a hook's card, so pi's status extension reports nothing of it: the open card itself puts
+    /// the thread in Needs you, and answering it takes it out.
+    @Test func anOpenCardPutsAPiThreadInNeedsYouAndAnAnswerTakesItOut() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let ready = try await s.pi.ready()
+        _ = try await s.pi.send("select", from: ready)
+        let asked = try await s.pi.snapshot("the card") { !$0.dialogs.isEmpty }
+        try await eventually("Needs you") { s.pi.server.state.agents.first?.status == .blocked }
+        _ = try await s.pi.request(.answer(expectedSessionID: asked.piSessionID, generation: asked.generation,
+                                           operationID: UUID(), dialogID: asked.dialogs[0].id, answer: .select(value: "Allow")))
+        _ = try await s.pi.snapshot("the answered card") { $0.dialogs.isEmpty }
+        try await eventually("out of Needs you") { s.pi.server.state.agents.first?.status != .blocked }
+    }
 }

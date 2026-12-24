@@ -498,7 +498,9 @@ public struct SHActivityCalls<Menu: View>: View {
     public var body: some View {
         // Geist Mono advances 0.6em: the column fits the longest kind, never less than 32pt and
         // never more than its cap (a longer name truncates).
-        let longest = min(steps.compactMap { if case .call(let row) = $0 { row.label.count } else { nil } }.max() ?? 0, SHThreadMetrics.callLabelMaxCharacters)
+        // A row with no detail needs no column: its words take the line.
+        let longest = min(steps.compactMap { if case .call(let row) = $0, !row.detail.isEmpty { row.label.count } else { nil } }.max() ?? 0,
+                          SHThreadMetrics.callLabelMaxCharacters)
         let labelWidth = max(SHThreadMetrics.callLabelWidth, (CGFloat(longest) * 11 * 0.6 * ThemeStore.shared.textScale).rounded(.up))
         SHActivityRail {
             VStack(alignment: .leading, spacing: SHThreadMetrics.callRowGap) {
@@ -566,7 +568,9 @@ private struct SHActivityCallRowView<Menu: View>: View {
         if let diff = row.diff, !row.failed {
             SHDiffStat(added: diff.added, removed: diff.removed, font: .sh(.ui, weight: .regular), hidesZero: true).fixedSize()
         } else if let stat = row.stat {
-            Text(stat).font(.sh(.ui, weight: .regular)).foregroundStyle(row.failed && !row.settled ? sh.failed : sh.textTertiary).lineLimit(1).fixedSize()
+            // A failure's reason is a sentence: it truncates rather than widen the thread.
+            Text(stat).font(.sh(.ui, weight: .regular)).foregroundStyle(row.failed && !row.settled ? sh.failed : sh.textTertiary).lineLimit(1)
+                .fixedSize(horizontal: !row.failed, vertical: false)
         }
     }
     #endif
@@ -579,7 +583,7 @@ private struct SHActivityCallRowView<Menu: View>: View {
                 // The board's `.tl` (GXExpanded): the verb in words, the path or command in mono, then what came of it.
                 HStack(spacing: SH.Space.s) {
                     // A tool's own name can be long: a verb keeps its words; a name past the cap truncates there, and reads before the detail.
-                    let longName = row.label.count > SHThreadMetrics.callLabelMaxCharacters
+                    let longName = row.label.count > SHThreadMetrics.callLabelMaxCharacters && !row.detail.isEmpty
                     Text(row.label).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textSecondary).lineLimit(1)
                         .fixedSize(horizontal: !longName, vertical: false)
                         .frame(maxWidth: longName ? SHThreadMetrics.callVerbMaxWidth * ThemeStore.shared.textScale : nil, alignment: .leading)
@@ -596,7 +600,7 @@ private struct SHActivityCallRowView<Menu: View>: View {
                 .padding(.vertical, SHThreadMetrics.callRowPress)
                 #else
                 HStack(spacing: 10) {
-                    Text(row.label).foregroundStyle(sh.textTertiary).lineLimit(1).frame(width: labelWidth, alignment: .leading)
+                    Text(row.label).foregroundStyle(sh.textTertiary).lineLimit(1).frame(width: row.detail.isEmpty ? nil : labelWidth, alignment: .leading)
                     Text(row.detail).foregroundStyle(sh.textSecondary).lineLimit(1)
                         .truncationMode(row.isPath ? .head : .tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -605,7 +609,9 @@ private struct SHActivityCallRowView<Menu: View>: View {
                         SHDiffStat(added: diff.added, removed: diff.removed, hidesZero: true)
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { statWidth = $0 }
                     } else if let stat = row.stat {
-                        Text(stat).foregroundStyle(row.failed && !row.settled ? sh.failed : sh.textTertiary).lineLimit(1).fixedSize().monospacedDigit()
+                        // A failure's reason is a sentence: it truncates rather than widen the thread.
+                        Text(stat).foregroundStyle(row.failed && !row.settled ? sh.failed : sh.textTertiary).lineLimit(1)
+                            .fixedSize(horizontal: !row.failed, vertical: false).monospacedDigit()
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { statWidth = $0 }
                     }
                 }

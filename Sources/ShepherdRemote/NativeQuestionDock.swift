@@ -53,6 +53,8 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
     /// An input that offers choices (`project_question`): its options are buttons and a last field
     /// takes the person's own words. Both answer the input with a string.
     public var allowsText = false
+    /// Set when several options can be picked: rows toggle, and words go beside the picks.
+    public var multiple: NativeQuestionSelection?
 
     /// Options at most this long, two of them with nothing under their titles, sit side by side.
     public static let shortOption = 24
@@ -101,7 +103,28 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
             options = []
             kind = .open
         }
+        if let several = dialog.multiple, !options.isEmpty, dialog.kind == .select || dialog.kind == .input {
+            multiple = several
+            kind = .choice
+            allowsText = dialog.kind == .input && several.allowsText == true
+        }
         multiline = reply == .editor
+    }
+
+    /// The line that says several can be picked, within the asker's bounds; nil for one answer.
+    public var selectionHint: String? {
+        guard let multiple else { return nil }
+        let least = max(multiple.minimum ?? 1, 1), most = min(multiple.maximum ?? options.count, options.count)
+        if least > 1, least == most { return "Pick \(least)" }
+        if least > 1 { return most < options.count ? "Pick \(least) to \(most)" : "Pick at least \(least)" }
+        return most < options.count ? "Pick up to \(most)" : "You can pick several"
+    }
+
+    public static let timeoutNotice = "The agent may stop waiting for this answer"
+
+    /// The card's one line: why it cannot be answered here, that it may time out, or how many can be picked.
+    public var notice: String? {
+        blocked ?? (mayTimeOut ? Self.timeoutNotice : selectionHint)
     }
 
     /// Agents write paragraphs: the first is the question, the rest its details.
@@ -148,10 +171,13 @@ public struct NativeQuestionPicks: Equatable, Sendable {
 
     /// An option's number.
     public var picked: Int?
+    /// The options' numbers, where several can be picked.
+    public var several: Set<Int>
     /// An open question's text.
     public var text: String
 
-    public init(picked: Int? = nil, text: String = "") {
+    public init(picked: Int? = nil, text: String = "", several: Set<Int> = []) {
+        self.several = several
         self.picked = picked
         self.text = text
     }
@@ -175,6 +201,17 @@ extension NativeQuestionPicks {
     }
 }
 
+extension NativeQuestionPrompt {
+    /// `picks` with `number` picked or unpicked: a pick past the asker's maximum does nothing.
+    public func toggled(_ number: Int, in picks: NativeQuestionPicks) -> NativeQuestionPicks {
+        var next = picks
+        if next.several.remove(number) == nil, next.several.count < (multiple?.maximum ?? options.count) {
+            next.several.insert(number)
+        }
+        return next
+    }
+}
+
 /// What is half chosen for one question: kept outside the panel, so hiding it or building the screen again keeps it.
 public struct NativeQuestionDraft: Equatable, Sendable {
     public var picks: NativeQuestionPicks
@@ -193,6 +230,8 @@ public enum NativeQuestionAnswer: Equatable, Sendable {
     case option(NativeQuestionOption)
     /// The person's own words, in an open question's field.
     case words(String)
+    /// Several options exactly as offered, and the person's words beside them where the asker takes them.
+    case options([NativeQuestionOption], words: String?)
     /// No answer: the asker hears the person didn't answer (pi's dialog, cancelled).
     case skip
 }
@@ -202,6 +241,12 @@ extension NativeQuestionPrompt {
     /// empty, or a question that cannot be answered here.
     public func answer(_ picks: NativeQuestionPicks) -> NativeQuestionAnswer? {
         guard blocked == nil else { return nil }
+        if let multiple {
+            let text = allowsText ? picks.text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            let chosen = options.filter { picks.several.contains($0.number) }
+            if chosen.isEmpty { return text.isEmpty ? nil : .words(text) }
+            return multiple.takes(chosen.count) ? .options(chosen, words: text.isEmpty ? nil : text) : nil
+        }
         // Typed words win over a pick (the field clears the pick as it is typed in).
         if allowsText {
             let text = picks.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -225,6 +270,8 @@ extension NativeQuestionPrompt {
         case (.input, .words(let text)): return .input(value: text)
         case (.input, .option(let option)) where allowsText: return .input(value: option.value)
         case (.editor, .words(let text)): return .editor(value: text)
+        case (.select, .options(let chosen, let text)), (.input, .options(let chosen, let text)):
+            return multiple == nil ? nil : .choices(values: chosen.map(\.value), text: text)
         default: return nil
         }
     }
@@ -244,6 +291,8 @@ public enum NativeQuestionKey: Equatable, Sendable {
 public enum NativeQuestionKeyAction: Equatable, Sendable {
     /// Pick that option (moving the pick).
     case pick(Int)
+    /// Pick or unpick that option, where several can be picked.
+    case toggle(Int)
     /// Pick and answer at once: a yes or a no.
     case pickAndAnswer(Int)
     /// The number after the options, where the asker takes words: its field takes the keyboard.
@@ -269,7 +318,9 @@ extension NativeQuestionPrompt {
             return enabled && answer(picks) != nil ? .answer : .pass
         case .number(let number):
             guard !editing, enabled, blocked == nil else { return .pass }
-            if options.contains(where: { $0.number == number }) { return kind == .yesNo ? .pickAndAnswer(number) : .pick(number) }
+            if options.contains(where: { $0.number == number }) {
+                return multiple != nil ? .toggle(number) : kind == .yesNo ? .pickAndAnswer(number) : .pick(number)
+            }
             return allowsText && number == options.count + 1 ? .type : .pass
         }
     }

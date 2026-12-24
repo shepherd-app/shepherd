@@ -56,7 +56,8 @@ struct QuestionDock: View {
         self.answer = answer
         self.setHidden = setHidden
         let picks = picks ?? NativeQuestionPicks(prompt)
-        _selection = State(initialValue: SHQuestionDockSelection(picked: picks.picked, text: picks.text, looking: looking))
+        _selection = State(initialValue: SHQuestionDockSelection(picked: picks.picked, text: picks.text, looking: looking,
+                                                                 several: picks.several))
         _preselected = State(initialValue: picks.picked)
         if let pictures { _pictures = State(initialValue: pictures) }
     }
@@ -121,7 +122,8 @@ struct QuestionDock: View {
             if hidden { setHidden(false) }
             // An open question's field claims the keyboard itself (`FieldClaim`).
             guard prompt.kind != .open else { return }
-            if selection.picked == nil { selection.picked = prompt.options.first?.number }
+            // Where several can be picked, ↩ waits for the person's own.
+            if selection.picked == nil, prompt.multiple == nil { selection.picked = prompt.options.first?.number }
         }
         .onDisappear {
             keys.watch(false)
@@ -149,6 +151,8 @@ struct QuestionDock: View {
             selection.picked = number
             // Looking closer, the picked option is the one shown.
             if selection.looking != nil { selection.looking = number }
+        case .toggle(let number):
+            selection.several = prompt.toggled(number, in: Self.picks(selection)).several
         case .pickAndAnswer(let number):
             selection.picked = number
             send(selection)
@@ -173,7 +177,7 @@ struct QuestionDock: View {
     }
 
     static func picks(_ selection: SHQuestionDockSelection) -> NativeQuestionPicks {
-        NativeQuestionPicks(picked: selection.picked, text: selection.text)
+        NativeQuestionPicks(picked: selection.picked, text: selection.text, several: selection.several)
     }
 
     /// Each option's picture as the dock draws it, by number.
@@ -213,11 +217,10 @@ struct QuestionDock: View {
                                      opensBoard: option.picture?.design != nil && option.picture?.board != nil)
             },
             placeholder: prompt.placeholder, multiline: prompt.multiline,
-            notice: prompt.blocked ?? (prompt.mayTimeOut ? timeoutNotice : nil), showsAnswer: prompt.showsAnswer,
-            allowsText: prompt.allowsText)
+            notice: prompt.notice, showsAnswer: prompt.showsAnswer,
+            allowsText: prompt.allowsText,
+            maximumPicks: prompt.multiple.map { $0.maximum ?? prompt.options.count })
     }
-
-    static let timeoutNotice = "The agent may stop waiting for this answer"
 }
 
 // MARK: Keys

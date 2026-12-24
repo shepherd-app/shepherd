@@ -98,7 +98,8 @@ struct HarnessPickerPreviewTests {
     func antigravity(_ page: String) async throws {
         // agy reports no context sizes.
         let gemini = page == "models" ? ["antigravity:google/gemini-4-pro", "antigravity:google/gemini-4-flash"] : []
-        let models = HarnessModelPicker(entries: gemini.map { HarnessModelPicker.Entry(id: $0) }
+        let names = ["antigravity:google/gemini-4-pro": "Gemini 4 Pro", "antigravity:google/gemini-4-flash": "Gemini 4 Flash"]
+        let models = HarnessModelPicker(entries: gemini.map { HarnessModelPicker.Entry(id: $0, name: names[$0]) }
                                             + Self.pi.map { HarnessModelPicker.Entry(id: $0.0, context: $0.1, fast: $0.2) },
                                         on: [.init(.pi), .init(.antigravity)],
                                         failed: ["failed", "retrying"].contains(page) ? [.antigravity] : [])

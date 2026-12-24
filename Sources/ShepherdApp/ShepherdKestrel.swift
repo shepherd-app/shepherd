@@ -8,6 +8,7 @@ import ShepherdSessions
 public typealias ShepherdToolServer = ShepherdSessions.ShepherdToolServer
 public typealias ShepherdClaude = ShepherdSessions.ClaudeHarness
 public typealias ThreadMCP = ShepherdSessions.ThreadMCP
+public typealias ShepherdToolHook = ShepherdSessions.ShepherdToolHook
 
 public enum ShepherdAntigravity {
     public static func main() -> Never {

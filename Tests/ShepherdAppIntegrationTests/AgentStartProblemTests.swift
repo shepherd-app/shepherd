@@ -132,7 +132,7 @@ struct AgentStartProblemTests {
     }
 
     /// A pi killed from outside while it works keeps the thread: the pane, the draft nobody sent
-    /// and the queued follow-up all wait. The thread says it stopped, the row reads "can't start",
+    /// and the queued follow-up all wait. The thread says it stopped, the row reads "stopped",
     /// and Retry starts pi on the same conversation with the queue paused.
     @Test func aServedAgentWhosePiStopsOnItsOwnKeepsItsThreadDraftAndQueueUntilRetry() async throws {
         try StubPi.installAsEngine()
@@ -170,7 +170,7 @@ struct AgentStartProblemTests {
         #expect(store.loadError == nil && !store.ready && !store.acceptsSend)
         #expect(vm.state.agents.contains { $0.id == id } && server.state.agents.contains { $0.id == id })
         let row = try #require(vm.sidebarLists.recents.first { $0.id == .local(id) })
-        #expect(row.leading == .dot(.failed) && row.accessory == .text("can't start", tone: .failed))
+        #expect(row.leading == .dot(.failed) && row.accessory == .text("stopped", tone: .failed))
         #expect(vm.sidebarLists.working.isEmpty)
         #expect(store.draft == "also check the logs", "the draft nobody sent stays")
         #expect(launches() == launched, "nothing starts pi again on its own")

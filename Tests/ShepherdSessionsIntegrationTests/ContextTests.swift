@@ -46,7 +46,7 @@ struct ContextTests {
         #expect(try await compact(agent, from: snapshot) == .failure(code: "unsupported", message: "Antigravity compacts on its own."))
         #expect(agent.stdin("compact").isEmpty)
         let goal = try await agent.send("/goal ship it", from: snapshot)
-        #expect(goal == .failure(code: "unsupported", message: "Goals don’t work on Antigravity yet. Send your message without /goal."))
+        #expect(goal == .failure(code: "unsupported", message: "Goals don’t work in this Antigravity thread. Send your message without /goal."))
         #expect(!agent.stdin("prompt").contains { $0["message"] as? String == "/goal ship it" })
     }
 
@@ -58,7 +58,7 @@ struct ContextTests {
         let agent = try await PiAgent.launch(on: host, env: ["SHEPHERD_HARNESS_ENGINE": "muse"])
         let snapshot = try await agent.ready()
         let result = try await agent.send("/goal ship it", from: snapshot)
-        #expect(result == .failure(code: "unsupported", message: "Goals don’t work on Muse Code yet. Send your message without /goal."))
+        #expect(result == .failure(code: "unsupported", message: "Goals don’t work in this Muse Code thread. Send your message without /goal."))
         #expect(!agent.stdin("prompt").contains { $0["message"] as? String == "/goal ship it" })
     }
 

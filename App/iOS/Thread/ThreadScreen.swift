@@ -973,7 +973,7 @@ struct ThreadTitle: View {
         @MainActor init(store: NativeThreadStore, agent: Agent?, away: Bool = false) {
             if away { state = .idle; label = "Offline" }
             else if store.loadError != nil { state = .failed; label = "Error" }
-            else if store.startProblem != nil { state = .failed; label = "Can't start" }
+            else if let problem = store.startProblem { state = .failed; label = problem.statusLabel }
             else if !store.dialogs.isEmpty { state = .attention; label = AgentState.attention.label }
             else if store.running { state = .running; label = AgentState.running.label }
             else if store.lastTurnFailed { state = .failed; label = AgentState.failed.label }

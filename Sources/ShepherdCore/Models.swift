@@ -267,8 +267,12 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// tier ignores it (`ServiceTierSupport`). Decodes `.standard` from older state files, and is
     /// written only when it isn't.
     public var serviceTier: ServiceTier
-    /// Live goal projection for sidebar badges. The durable record belongs to the pi session.
+    /// Goal projection for sidebar badges, kept so a thread nobody has opened since a restart has its mark. The durable
+    /// record belongs to the harness's session.
     public var goalState: String?
+    /// The words of a goal that waits on the person (`NativeGoal.metaLabel`), kept beside `goalState` so a restarted host
+    /// still says why the thread needs them: `waitingOn` is never written. Nil unless the goal needs them.
+    public var goalWaitingOn: String? = nil
     /// Why the agent's last run ended badly: the failed turn's error, why pi couldn't start, or why it stopped.
     /// Set by the host and kept in state.json (unlike `status`, which a relaunch resets to idle),
     /// so a relaunch can still show the row as failed. Cleared when pi next serves the thread or a
@@ -390,7 +394,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
         case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
-        case designGrants, serviceTier, goalState, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
+        case designGrants, serviceTier, goalState, goalWaitingOn, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
     }
 
     public init(from decoder: Decoder) throws {
@@ -433,6 +437,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         // as Standard, which sends nothing.
         serviceTier = ((try? c.decodeIfPresent(ServiceTier.self, forKey: .serviceTier)) ?? nil) ?? .standard
         goalState = try c.decodeIfPresent(String.self, forKey: .goalState)
+        goalWaitingOn = try c.decodeIfPresent(String.self, forKey: .goalWaitingOn)
         // Absent before failures outlived a relaunch.
         lastFailure = try c.decodeIfPresent(String.self, forKey: .lastFailure)
         automationOrigin = try? c.decodeIfPresent(AutomationOrigin.self, forKey: .automationOrigin)
@@ -480,6 +485,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         if !designGrants.isEmpty { try c.encode(designGrants, forKey: .designGrants) }
         if serviceTier != .standard { try c.encode(serviceTier, forKey: .serviceTier) }
         try c.encodeIfPresent(goalState, forKey: .goalState)
+        try c.encodeIfPresent(goalWaitingOn, forKey: .goalWaitingOn)
         try c.encodeIfPresent(lastFailure, forKey: .lastFailure)
         try c.encodeIfPresent(automationOrigin, forKey: .automationOrigin)
         try c.encodeIfPresent(completedAt, forKey: .completedAt)
@@ -874,7 +880,7 @@ extension ShepherdState {
     /// The state as state.json keeps it: without what only a running host knows (the question
     /// each agent waits on and its short reason, and each design's board count).
     public var persisted: ShepherdState {
-        let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil || $0.goalState != nil })
+        let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil })
         let counted = designs.contains(where: { $0.boardCount != nil })
         guard waiting || counted || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil || chosenSpaceIcons != nil else { return self }
         var state = self
@@ -885,7 +891,6 @@ extension ShepherdState {
         for index in state.agents.indices {
             state.agents[index].waitingOn = nil
             state.agents[index].waitingReason = nil
-            state.agents[index].goalState = nil
         }
         for index in state.designs.indices {
             state.designs[index].boardCount = nil

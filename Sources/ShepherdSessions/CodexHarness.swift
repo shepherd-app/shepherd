@@ -57,8 +57,6 @@ struct CodexHarness: AgentHarness {
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool) {
         HarnessHistory.pending("pending", in: home.appendingPathComponent("sessions/\(sessionID).codex.json"))
     }
-    var keepsGoals: Bool { false }
-
     var note: String {
         switch discovery.snapshot {
         case nil: "Checking"
@@ -126,9 +124,6 @@ struct CodexHarness: AgentHarness {
         env.merge(launch.toolEnvironment) { $1 }
         for key in Self.withheld { env[key] = nil }
         env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
-        // A goal runs on a gate the adapter doesn't have, so its threads get no goal controller.
-        env[GoalExtension.environmentKey] = nil
-        env["SHEPHERD_GOALS_ENABLED"] = "0"
         env["SHEPHERD_HARNESS_ENGINE"] = id.rawValue
         env["SHEPHERD_DEFER_TOOLS"] = nil
         env["SHEPHERD_SOCKET"] = launch.socketPath

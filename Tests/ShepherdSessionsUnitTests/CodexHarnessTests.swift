@@ -53,9 +53,9 @@ struct CodexHarnessTests {
         }
     }
 
-    @Test func aMoveToItCarriesNoGoalAndNoTurnHeldPartWay() {
+    @Test func aMoveToItCarriesAGoalAndNoTurnHeldPartWay() {
         let harness: any AgentHarness = make(Self.ready)
-        #expect(!harness.keepsGoals && !harness.continuesInterruptedTurns)
+        #expect(harness.keepsGoals && !harness.continuesInterruptedTurns)
     }
 
     @Test func versionsAreReadFromCodexsLineAndComparedAsNumbers() {
@@ -114,17 +114,19 @@ struct CodexHarnessTests {
         }
         var agent = Agent(name: "Test", spaceID: SpaceID(), tabID: TabID())
         agent.serviceTier = .fast
-        let env = try command(agent)
+        let env = try command(agent, ["SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "1"])
         #expect(env["SHEPHERD_CODEX_BINARY"] == "/fixture/bin/codex")
         #expect(env["SHEPHERD_CODEX_MODEL"] == "gpt-fixture")
         #expect(env["SHEPHERD_CODEX_SERVICE_TIER"] == "fast")
         #expect(env["SHEPHERD_HARNESS_ENGINE"] == "codex")
-        #expect(env["SHEPHERD_GOALS_ENABLED"] == "0")
+        #expect(env["SHEPHERD_EXT_GOAL"] == "1" && env["SHEPHERD_GOALS_ENABLED"] == "1", "the host runs its goal")
         #expect(try command(agent, model: nil)["SHEPHERD_CODEX_MODEL"] == nil, "Codex picks its own default")
         #expect(try access(agent) == "full")
         #expect(try access(agent) == "full", "a resumed thread has the same access")
         for key in ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOP_STEP"] { #expect(try access(agent, [key: "1"]) == "restricted") }
-        agent.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Parent", at: 0, depth: 1)
+        agent.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Parent", at: 0, depth: 1, asksFirst: false)
+        #expect(try access(agent) == "full")
+        agent.startedBy?.asksFirst = true
         #expect(try access(agent) == "restricted")
         agent.startedBy = nil
         agent.coordinatorFor = ProjectID()
@@ -157,7 +159,7 @@ struct CodexHarnessTests {
         #expect(try connections(agent, [:]) == [:], "absent stays absent")
         var sideChat = agent, started = agent
         sideChat.sideChatOf = AgentID()
-        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Parent", at: 0, depth: 1)
+        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Parent", at: 0, depth: 1, asksFirst: true)
         for restricted in [sideChat, started] { #expect(try connections(restricted, shell) == proxies) }
     }
 

@@ -45,6 +45,19 @@ struct ModelListingCacheTests {
         #expect(known[host] == signedOut, "signed out is an answer")
     }
 
+    @Test func aListSavedWithoutNamesPicksThemUpFromTheNextAnswer() throws {
+        let root = try makeScratchDirectory("mlc")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ModelListingCache(directory: root), host = UUID()
+        var nameless = Self.listing
+        nameless.names = nil
+        KnownModels(cache: cache).learn(nameless, of: host)
+        cache.flush()
+        KnownModels(cache: cache).learn(Self.listing, of: host)
+        cache.flush()
+        #expect(KnownModels(cache: cache)[host]?.names == ["acme/large": "Acme Large 2"])
+    }
+
     @Test func aPiThatCouldNotBeReadKeepsItsModelsBesideTheOthersNewOnes() {
         let known = KnownModels(), host = UUID()
         known.learn(Self.listing, of: host)

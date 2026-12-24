@@ -415,6 +415,37 @@ struct NativeThreadTests {
         try await eventually("the answered question to clear") { h.server.state.agents.first?.waitingOn == nil }
     }
 
+    /// Another harness has no status extension, so the host reads "needs you" from the card itself: the sidebar, the
+    /// phone's list and Needs you all follow the agent's status.
+    @Test(arguments: [AgentEngine.claude, .codex, .muse, .antigravity, .kestrel])
+    func anotherHarnesssCardMarksItsThreadAsNeedingYou(engine: AgentEngine) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: engine)
+        _ = try await pi.send("ask", from: try await pi.ready())
+        let asked = try await pi.snapshot("the card") { !$0.dialogs.isEmpty }
+        try await eventually("the thread to need the person") { h.server.state.agents.first?.status == .blocked }
+        _ = try await pi.request(.answer(expectedSessionID: asked.piSessionID, generation: asked.generation, operationID: UUID(),
+                                         dialogID: "uuid-2", answer: .confirm(value: true)))
+        try await eventually("the answered thread to need nobody") { h.server.state.agents.first?.status == .done }
+    }
+
+    /// A card can be up with no run on (a command that asks). Answering it must not call a thread that never ran
+    /// finished.
+    @Test func aCardAnsweredWithNoRunLeavesAThreadThatNeverRanIdle() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, engine: .claude)
+        _ = try await pi.ready()
+        let question = RPCExtensionUIRequest(id: "q", method: "confirm", title: "Allow this?")
+        try await pi.thread { $0.handle(.extensionUIRequest(question)); $0.commit() }
+        try await eventually("the thread to need the person") { h.server.state.agents.first?.status == .blocked }
+        try await pi.thread { $0.withdrawDialog(id: "q") }
+        try await eventually("the card to be gone") { h.server.state.agents.first?.status != .blocked }
+        #expect(h.server.state.agents.first?.status == .idle)
+        #expect(h.server.state.agents.first?.completedAt == nil)
+    }
+
     /// An asking tool's `short` rides with its question as the agent's live `waitingReason`:
     /// broadcast, never written to state.json, and cleared with the answer. A question asked
     /// without one carries none, so the sidebar cuts the question instead.

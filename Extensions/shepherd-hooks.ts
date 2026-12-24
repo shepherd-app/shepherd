@@ -24,6 +24,7 @@ const STOP_SEND_BACK_LIMIT = 3;
 const MAX_TIMEOUT_S = 600;
 const CHILDREN_EVENT = "shepherd:children:v1";
 const MARKER = "shepherd.hook.proposal";
+const REWRITE = "shepherd.hook.rewrite";
 const EDITED = "Added in Settings";
 
 // MARK: Identity
@@ -654,7 +655,7 @@ export default function shepherdHooks(pi) {
         choice = await ctx.ui.select(title, ["Deny", "Allow once"], { signal: ctx.signal });
       }
       const allowed = choice === "Allow once";
-      post([...r.rows, message("asked", "PreToolUse", ask.hook, { content: `A hook asked before ${detail}: ${allowed ? "allowed once" : "denied"}`, detail: ask.detail, meta: ask.meta, lines: ask.reason ? [ask.reason] : [] })]);
+      post([...r.rows, message("asked", "PreToolUse", ask.hook, { content: `A hook asked before ${clip(call, 80)}: ${allowed ? "allowed once" : "denied"}`, detail: ask.detail, meta: ask.meta, lines: ask.reason ? [ask.reason] : [] })]);
       if (!allowed) return { block: true, reason: canAsk ? "The person denied this call after a hook asked." : "A hook asked for the person's approval and no one can answer here." };
       return { block: false };
     }
@@ -671,9 +672,9 @@ export default function shepherdHooks(pi) {
 
   // Shepherd's own rows reach the model only when they carry what the agent should read.
   pi.on("context", safe((event) => {
-    if (!event.messages.some((m) => m.customType === "shepherd.hook")) return undefined;
-    return { messages: event.messages.filter((m) => m.customType !== "shepherd.hook"
-      || m.details?.kind === "context" || (m.details?.kind === "sentBack" && m.details?.event !== "PostToolUse")) };
+    if (!event.messages.some((m) => m.customType === "shepherd.hook" || m.customType === REWRITE)) return undefined;
+    return { messages: event.messages.filter((m) => m.customType !== REWRITE && (m.customType !== "shepherd.hook"
+      || m.details?.kind === "context" || (m.details?.kind === "sentBack" && m.details?.event !== "PostToolUse"))) };
   }));
 
   pi.on("session_start", safe(async (event, ctx) => {
@@ -706,17 +707,25 @@ export default function shepherdHooks(pi) {
     const full = fullName(name);
     const detail = toolDetail(name, event.input);
     const r = await fire("PreToolUse", ctx, { tool_name: PI_TO_CLAUDE[name] ?? full ?? name, tool_input: claudeInput(event.input), tool_use_id: event.toolCallId }, { name, full, detail });
-    const verdict = await permit(r, ctx, detail, toolCall(name, event.input));
-    if (verdict.block) return { block: true, reason: verdict.reason };
+    // What runs if the call is allowed, which is what the person is asked about.
+    let next;
     if (r.updatedInput && event.input && typeof event.input === "object") {
       // Merged over the call's input; a Claude Code `file_path` goes back to the agent's `path`.
-      const next = { ...r.updatedInput };
+      next = { ...r.updatedInput };
       if ("path" in event.input && !("file_path" in event.input) && "file_path" in next) {
         if (next.file_path !== event.input.path) next.path = next.file_path;
         delete next.file_path;
       }
-      Object.assign(event.input, next);
     }
+    const verdict = await permit(r, ctx, detail, toolCall(name, next ? { ...event.input, ...next } : event.input));
+    if (verdict.block) return { block: true, reason: verdict.reason };
+    if (next && !r.stop && canonical({ ...event.input, ...next }) !== canonical(event.input)) {
+      // The call's row keeps the model's arguments, so the thread says what runs instead (`ToolHookRewrite`).
+      const input = { ...event.input, ...next };
+      const text = input.command ?? input.chars ?? canonical(input);
+      post([{ customType: REWRITE, display: true, content: `A hook changed this call to: ${String(text).slice(0, 2_000)}`, details: {} }]);
+    }
+    if (next) Object.assign(event.input, next);
     if (r.stop) return { block: true, reason: r.stopReason || "A hook stopped the agent.", terminate: true };
     return undefined;
   }));

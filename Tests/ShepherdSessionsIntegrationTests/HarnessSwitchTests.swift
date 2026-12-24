@@ -642,7 +642,7 @@ enum HandOff {
         } catch {
             let rows: [NativeThreadMessage] = (last?.messages ?? []) + (last?.provisional ?? [])
             let texts = rows.map { "\($0.role)[\($0.status ?? "-")]: \($0.blocks.map(\.text).joined(separator: " | "))" }
-            Issue.record(Comment(rawValue: "last seen: running \(last?.running ?? false), queue \(String(describing: last?.queue)), \(texts)"))
+            Issue.record(Comment(rawValue: "last seen: goal \(String(describing: last?.goal)), running \(last?.running ?? false), queue \(String(describing: last?.queue)), \(texts)"))
             throw error
         }
         return try #require(match)

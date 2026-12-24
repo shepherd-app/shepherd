@@ -33,6 +33,8 @@ public extension ProjectDecision {
     /// card can't take.
     func request(_ answer: NativeQuestionAnswer) -> ProjectRuntimeRequest? {
         switch answer {
+        // A coordinator's decision has one answer.
+        case .options: return nil
         case .option(let option):
             guard options.indices.contains(option.number - 1) else { return nil }
             return .answerDecision(operationID: UUID(), decisionID: id, option: options[option.number - 1].label)

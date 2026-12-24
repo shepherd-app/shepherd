@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
@@ -14,6 +15,8 @@ final class KestrelGoal {
     static let limit: TimeInterval = 24 * 3600
     static let limitReason = "24h limit reached"
     static let pausedReason = "paused by you · the clock stops"
+    /// What a goal says when its run was cut off before it could settle.
+    static let cutShortReason = "work stopped before it finished"
     static let restartReason = "paused when shepherd restarted · the clock stops"
     static let maxIdleRuns = 3
     static let commandDescription = "Turn on Goal: your next message runs until it's done. /goal <task> starts one now; pause, resume, off"
@@ -122,7 +125,10 @@ final class KestrelGoal {
             instructions = reminder
             features.setGoalReminder(reminder)
         }
-        let line: [String]? = enabled ? ["SHEPHERD_GOAL:" + (goal.flatMap { try? String(decoding: JSONEncoder().encode($0), as: UTF8.self) } ?? "null")] : nil
+        var shown = goal
+        // An adapter counts a pass's tokens where its harness reports them, which may be never.
+        shown?.countMayBeMissing = features.adapterAsks ? true : nil
+        let line: [String]? = enabled ? ["SHEPHERD_GOAL:" + (shown.flatMap { try? String(decoding: JSONEncoder().encode($0), as: UTF8.self) } ?? "null")] : nil
         features.ui(RPCExtensionUIRequest(id: "goal-widget", method: "setWidget", widgetKey: "shepherd.goal", widgetLines: line))
     }
 
@@ -131,16 +137,24 @@ final class KestrelGoal {
         var kept = goal
         kept?.runningSince = nil
         do {
-            try Self.write(kept, to: file)
+            try Self.write(kept, engine: features.harness, to: file)
         } catch {
             ShepherdLog.warning("kestrel goal for \(features.agentID) not saved: \(error)")
         }
         publish()
     }
 
-    private struct Record: Codable {
+    struct Record: Codable {
         var version = 1
         var goal: NativeGoal?
+        /// The harness it was written for; nil from a build that didn't say.
+        var engine: String?
+
+        /// Builds that gave adapters no goals left the goal of a thread they moved to one in place, so an adapter
+        /// takes only its own. The file stays: the harness that wrote it still finds it.
+        func isLeftBehind(on harness: String) -> Bool {
+            [.muse, .codex, .antigravity].contains(AgentEngine(rawValue: harness)) && engine != harness
+        }
     }
 
     // The store, which a move to another harness reads and writes too (`SessionServer+HarnessSwitch`).
@@ -149,16 +163,19 @@ final class KestrelGoal {
         stateDirectory.appendingPathComponent("goals", isDirectory: true).appendingPathComponent(sessionID + ".json")
     }
 
+    static func record(_ file: URL) -> Record? {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Record.self, from: $0) }
+    }
+
     static func read(_ file: URL) -> NativeGoal? {
-        guard let data = try? Data(contentsOf: file), let record = try? JSONDecoder().decode(Record.self, from: data),
-              let goal = record.goal, goal.isValid else { return nil }
+        guard let goal = record(file)?.goal, goal.isValid else { return nil }
         return goal
     }
 
-    static func write(_ goal: NativeGoal?, to file: URL) throws {
+    static func write(_ goal: NativeGoal?, engine: String? = nil, to file: URL) throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(Record(goal: goal)).write(to: file, options: .atomic)
+        try JSONEncoder().encode(Record(goal: goal, engine: engine)).write(to: file, options: .atomic)
     }
 
     private func transition(_ state: NativeGoalState, reason: String? = nil, summary: String? = nil, deadline kept: Double? = nil) {
@@ -188,6 +205,15 @@ final class KestrelGoal {
         goal?.tokensUsed += tokens
         tick()
         if announce { publish() }
+    }
+
+    /// A whole pass's tokens, told as it ends: the goal it worked on has them even when that pass finished it.
+    func spend(_ tokens: Int) {
+        // A pass that was already running when the goal was set isn't the goal's: its first pass follows.
+        guard enabled, tokens > 0, !pendingKickoff, goal != nil, goal?.id == workOwner else { return }
+        goal?.tokensUsed += tokens
+        save()
+        publish()
     }
 
     private func timeNote() -> String {
@@ -402,7 +428,11 @@ final class KestrelGoal {
     func restore() {
         stopClock(); cancelRest(); pendingKickoff = false
         goal = nil; yielding = false; workOwner = nil; assistantTokens = 0; idleRuns = 0; questions.removeAll()
-        if var saved = Self.read(file) {
+        var record = Self.record(file)
+        if record?.isLeftBehind(on: features.harness) == true { record = nil }
+        // A restart pauses a goal and a clear forgets it: the conversation may still hold what was said of one.
+        if let record, record.goal?.state != .ready { features.goalWasSaid() }
+        if var saved = record?.goal, saved.isValid {
             saved.runningSince = nil
             saved.restingUntil = nil
             saved.waitingFor = nil
@@ -500,7 +530,7 @@ final class KestrelGoal {
             startClock()
         case .agentSettled:
             questions.removeAll()
-            if active, !boundaryVisited, !pendingKickoff { transition(.needsYou, reason: "work stopped before it finished") }
+            if active, !boundaryVisited, !pendingKickoff { transition(.needsYou, reason: Self.cutShortReason) }
             workOwner = nil
             stopClock()
             if resting { scheduleRest() }

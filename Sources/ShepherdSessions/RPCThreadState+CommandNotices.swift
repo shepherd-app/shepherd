@@ -149,10 +149,12 @@ extension RPCThreadState {
         guard event == "command" else { return }
         let prefix = "command:"
         let name = path.flatMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
-        record(level: .error, text: name.map { "/\($0) failed: \(error)" } ?? error)
+        // A goal's refusals are whole sentences, and the host's own command names are nothing the person typed.
+        let shown = name.flatMap { $0 == "goal" || $0.hasPrefix("shepherd-") ? nil : $0 }
+        record(level: .error, text: shown.map { "/\($0) failed: \(error)" } ?? error)
     }
 
-    private func record(level: NoticeLevel, text: String) {
+    private func record(level: NoticeLevel, text: String, kept: Bool = false) {
         let text = Self.stripANSI(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let notice = CommandNotice(id: UUID(), level: level, text: Self.clippedText(text, limit: Self.noticeBytes),
@@ -164,6 +166,7 @@ extension RPCThreadState {
             live.removeAll { if case .notice(let id) = $0.kind { dropped.contains(id) } else { false } }
         }
         live.append(LiveItem(kind: .notice(notice.id), value: Self.message(notice), raw: nil, ended: true))
+        if kept { keepOriginChange(.notice(notice)) }
     }
 
     /// A notice's row: "n:<id>". An info one is a plain note (role "custom", as a displayed
@@ -192,8 +195,9 @@ extension RPCThreadState {
     }
 
     /// A notice the host says in the thread, where the user is looking (a hand-off that could not start).
-    func recordHostNotice(_ text: String, level: NoticeLevel = .error) {
-        record(level: level, text: text)
+    /// `kept` writes it with the thread's record, so it is still there after the next restart.
+    func recordHostNotice(_ text: String, level: NoticeLevel = .error, kept: Bool = false) {
+        record(level: level, text: text, kept: kept)
         commit()
     }
 }

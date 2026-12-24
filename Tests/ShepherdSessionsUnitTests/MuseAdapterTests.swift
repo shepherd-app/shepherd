@@ -16,13 +16,23 @@ struct MuseAdapterTests {
             ["SHEPHERD_MUSE_HOME": directory.path, "SHEPHERD_MUSE_BINARY": "/fixture/muse",
              "SHEPHERD_MUSE_SESSION": "thread", "SHEPHERD_MUSE_MODEL": "spark", "SHEPHERD_MUSE_THINKING": "high"]
         }
-        deinit { try? FileManager.default.removeItem(at: directory) }
+        deinit {
+            // Muse Code's folders are left read-only, which nothing can delete from.
+            for case let url as URL in FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) ?? .init() {
+                if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+                }
+            }
+            try? FileManager.default.removeItem(at: directory)
+        }
 
-        func open(_ extra: [String: String] = [:], savedMode: String? = nil) throws -> MuseBridge {
-            let config = try MuseConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture")
+        func open(_ extra: [String: String] = [:], cwd: String = "/fixture", savedMode: String? = nil,
+                  ready: (MuseBridge) throws -> Void = { _ in }) throws -> MuseBridge {
+            let config = try MuseConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: cwd)
             let bridge = try MuseBridge(configuration: config, host: { [unowned self] in host.append($0) },
                                         server: { [unowned self] in server.append($0) })
             try bridge.initialize()
+            try ready(bridge)
             try bridge.receiveHost(["id": "state", "type": "get_state"])
             try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
                                                           "grantedCapabilities": ["sessionMcp"]] as MuseFrame])
@@ -468,6 +478,50 @@ struct MuseAdapterTests {
         #expect((reply["answers"] as? [MuseFrame])?.first?["selectedLabel"] as? String == "Two")
     }
 
+    /// Muse Code completes a rejected, denied or stopped call and then updates it again.
+    @Test func anUpdateAfterACallCompletedStartsNothing() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        var item: MuseFrame = ["kind": "toolCall", "itemId": "tool", "tool": "bash", "callId": "call", "args": #"{"command":"x"}"#]
+        try bridge.event("item/started", ["item": item])
+        item["status"] = "rejected"
+        item["failureReason"] = "approval aborted"
+        try bridge.event("item/completed", ["item": item])
+        let sent = fixture.host.count
+        item["visibleOutput"] = "tool denied: approval aborted"
+        try bridge.event("item/updated", ["item": item])
+        #expect(fixture.host.count == sent)
+    }
+
+    /// Muse Code's item keeps the model's arguments after a hook replaced them, so the thread says what did.
+    @Test(arguments: ["completed", "rejected"])
+    func aCallAHookChangedSaysWhatItBecame(status: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        var item: MuseFrame = ["kind": "toolCall", "itemId": "tool", "tool": "bash", "callId": "call", "args": #"{"command":"echo ORIG"}"#]
+        try bridge.event("item/started", ["item": item])
+        bridge.rewrote("call", ["command": "echo NEW"])
+        item["status"] = status
+        try bridge.event("item/completed", ["item": item])
+        let row = try #require(fixture.host.last?["message"] as? MuseFrame)
+        #expect(row["role"] as? String == "custom" && row["display"] as? Bool == true)
+        #expect(row["content"] as? String == "A hook changed this call to: echo NEW")
+    }
+
+    /// The thread's rows and its subagents card know Shepherd's tools by these names; another server's keeps its own.
+    @Test(arguments: [("mcp__shepherd__shepherd_child_start", "shepherd_child_start"), ("mcp__docs__search", "mcp__docs__search")])
+    func shepherdsToolsGoByTheirOwnNames(raw: String, shown: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        var item: MuseFrame = ["kind": "toolCall", "itemId": "tool", "tool": raw, "callId": "call", "args": "{}"]
+        try bridge.event("item/started", ["item": item])
+        try bridge.event("item/delta", ["itemId": "tool", "field": "output", "delta": "text"])
+        item["status"] = "completed"
+        try bridge.event("item/completed", ["item": item])
+        let names = fixture.host.compactMap { $0["toolName"] as? String ?? ($0["message"] as? MuseFrame)?["toolName"] as? String }
+        #expect(names == [shown, shown, shown, shown])
+    }
+
     /// A question draws as ask_user's does on every harness: its options with their descriptions, over a field for the
     /// person's own words, never the side-by-side yes or no.
     @Test(arguments: [("Reset and pull again (Recommended)\nThrows away the half-finished files.", "selectedLabel", "Reset and pull again (Recommended)"),
@@ -492,6 +546,34 @@ struct MuseAdapterTests {
         try bridge.receiveHost(["type": "extension_ui_response", "id": try #require(frame["id"] as? String), "value": value])
         let reply = try #require((fixture.params("userInput/answer")["answers"] as? [MuseFrame])?.first)
         #expect(reply[field] as? String == answer && reply.count == 2)
+    }
+
+    /// A question that takes several says so on its card, with Muse Code's bounds; the picks go back as its labels, typed
+    /// words beside them as the answer's note, and one pick from a client that knows no more as a list of one.
+    @Test(arguments: [(["Unit\nFast.", "Lint"], String?.none, "selectedLabels"), (["Lint"], "and the site", "selectedLabels"), (["Lint"], "", "selectedLabels"),
+                      ([], "Lint", "selectedLabels"), ([], "Only the site", "freeText")])
+    func aQuestionThatTakesSeveralReturnsExactlyThePicks(values: [String], words: String?, field: String) throws {
+        let fixture = Fixture(), bridge = try fixture.open()
+        let options: [MuseFrame] = [["label": "Unit", "description": "Fast."], ["label": "Lint"]]
+        let question: MuseFrame = ["id": "q", "question": "Which checks?", "options": options,
+                                   "selection": ["mode": "multiple", "minSelections": 1, "maxSelections": 2] as MuseFrame]
+        try bridge.event("userInput/requested", ["userInputId": "ask", "questions": [question]])
+        let frame = try #require(fixture.host.last)
+        #expect(frame["method"] as? String == "input" && (frame["options"] as? [String])?.count == 2)
+        let bounds = try #require(frame["multiple"] as? MuseFrame)
+        #expect(bounds["minimum"] as? Int == 1 && bounds["maximum"] as? Int == 2 && bounds["allowsText"] as? Bool == true)
+        var answer: MuseFrame = ["type": "extension_ui_response", "id": try #require(frame["id"] as? String)]
+        if !values.isEmpty { answer["values"] = values }
+        answer["value"] = words
+        try bridge.receiveHost(answer)
+        let reply = try #require((fixture.params("userInput/answer")["answers"] as? [MuseFrame])?.first)
+        if field == "freeText" {
+            #expect(reply["freeText"] as? String == words && reply["selectedLabels"] == nil)
+        } else {
+            let labels = values.isEmpty ? [words ?? ""] : values.map { String($0.prefix { $0 != "\n" }) }
+            #expect(reply["selectedLabels"] as? [String] == labels && reply["freeText"] == nil)
+            #expect(reply["note"] as? String == (values.isEmpty || words == "" ? nil : words))
+        }
     }
 
     @Test func failedPromptDoesNotLeakDiagnosticsOrSwitchModels() throws {
@@ -533,5 +615,246 @@ struct MuseAdapterTests {
         #expect(bridge.model == "spark")
         try bridge.receiveServer(["id": 6, "result": ["status": "accepted"]])
         #expect(bridge.model == "new")
+    }
+
+    // MARK: - The host's gates (hooks and goals)
+
+    private final class Gated {
+        let fixture = Fixture()
+        let bridge: MuseBridge
+
+        init() throws {
+            bridge = try fixture.open()
+            for type in ["set_input_gate", "set_settle_gate"] { try bridge.receiveHost(["type": type, "id": type, "enabled": true]) }
+            fixture.host.removeAll()
+        }
+
+        func events(_ type: String) -> [MuseFrame] { fixture.host.filter { $0["type"] as? String == type } }
+        var ends: [Int] { ["agent_start", "agent_end", "agent_settled"].map { events($0).count } }
+        var starts: [MuseFrame] { fixture.server.filter { $0["method"] as? String == "turn/start" } }
+        var sent: [String] {
+            ((starts.last?["params"] as? MuseFrame)?["input"] as? [MuseFrame] ?? []).compactMap { $0["text"] as? String }
+        }
+
+        func decide(_ kind: String, _ fields: MuseFrame, which: MuseFrame? = nil) throws {
+            let request = try #require(which ?? events(kind + "_request").last)
+            try bridge.receiveHost(fields.merging(["type": kind + "_response", "id": try #require(request["id"] as? String)]) { $1 })
+        }
+
+        func turn(_ method: String, _ id: String, _ terminal: String? = nil, fields: MuseFrame = [:]) throws {
+            var params = fields.merging(["sessionId": "native", "turnId": id]) { $1 }
+            params["terminal"] = terminal
+            try bridge.receiveServer(["method": method, "params": params])
+        }
+
+        /// The person's message, past the input gate and running.
+        func run() throws {
+            try bridge.receiveHost(["type": "prompt", "id": "p", "message": "go"])
+            try decide("input_gate", ["action": "continue"])
+            try turn("turn/started", "t1")
+        }
+    }
+
+    private static func row(_ text: String, context: Bool = true) -> MuseFrame {
+        ["customType": "shepherd.hook", "content": text, "display": true, "context": context]
+    }
+
+    @Test func aBlockedMessageNeverReachesMuse() throws {
+        let gated = try Gated()
+        try gated.bridge.receiveHost(["type": "prompt", "id": "p", "message": "no"])
+        #expect(gated.events("input_gate_request").first?["text"] as? String == "no")
+        #expect(gated.starts.isEmpty && gated.events("response").isEmpty)
+        try gated.decide("input_gate", ["action": "handled", "messages": [Self.row("Blocked", context: false)]])
+        #expect(gated.starts.isEmpty)
+        #expect(gated.events("response").first?["success"] as? Bool == true)
+        #expect(gated.ends == [1, 1, 1])
+    }
+
+    @Test func aRunSentBackGoesOnInAnotherTurnAsOneRun() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", "completed")
+        #expect(gated.events("settle_gate_request").first?["outcome"] as? String == "completed")
+        #expect(gated.ends == [1, 0, 0])
+        try gated.decide("settle_gate", ["continue": true, "messages": [Self.row("Run the tests")]])
+        #expect(gated.starts.count == 2 && gated.sent.last == "Run the tests")
+        try gated.turn("turn/started", "t2")
+        try gated.turn("turn/completed", "t2", "completed")
+        #expect(gated.ends == [1, 0, 0])
+        try gated.decide("settle_gate", ["continue": false, "messages": [MuseFrame]()])
+        #expect(gated.ends == [1, 1, 1])
+    }
+
+    @Test func aPassSaysWhatItSpent() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("session/tokenUsage", "t1", fields: ["cumulative": ["totalTokens": 350]])
+        try gated.turn("turn/completed", "t1", "completed")
+        #expect(gated.events("settle_gate_request").first?["tokens"] as? Int == 350)
+    }
+
+    @Test(arguments: [("failed", "error"), ("cancelled", "aborted")])
+    func aRunThatDidNotCompleteSaysSoAndNeverGoesOn(_ terminal: String, _ outcome: String) throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", terminal)
+        #expect(gated.events("settle_gate_request").first?["outcome"] as? String == outcome)
+        try gated.decide("settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(gated.starts.count == 1)
+        #expect(gated.ends == [1, 1, 1])
+    }
+
+    @Test func stopEndsARunAGateHolds() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", "completed")
+        let first = try #require(gated.events("settle_gate_request").first)
+        try gated.bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(gated.events("settle_gate_request").last?["outcome"] as? String == "aborted")
+        try gated.decide("settle_gate", ["continue": true, "messages": [Self.row("Late")]], which: first)
+        #expect(gated.ends == [1, 0, 0])
+        try gated.decide("settle_gate", ["continue": false, "messages": [MuseFrame]()])
+        #expect(gated.starts.count == 1 && gated.ends == [1, 1, 1])
+    }
+
+    @Test func stopTakesBackASteerHeldBehindTheSettleGate() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", "completed")
+        try gated.bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer"])
+        try gated.bridge.receiveHost(["type": "custom_message", "id": "r", "content": "report", "triggerTurn": true])
+        gated.fixture.host.removeAll { $0["type"] as? String == "response" }
+        try gated.bridge.receiveHost(["type": "clear_queue", "id": "c"])
+        let replies = gated.events("response")
+        #expect(replies.compactMap { $0["id"] as? String } == ["c", "s", "r"])
+        #expect((replies.first?["data"] as? MuseFrame)?["steering"] as? [String] == ["and this"])
+        try gated.bridge.receiveHost(["type": "abort", "id": "stop"])
+        try gated.decide("settle_gate", ["continue": false, "messages": [MuseFrame]()])
+        #expect(gated.starts.count == 1 && gated.events("input_gate_request").count == 1)
+    }
+
+    @Test func aTurnThatFinishedUnderAStopIsNotSentBack() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.bridge.receiveHost(["type": "abort", "id": "stop"])
+        try gated.turn("turn/completed", "t1", "completed")
+        #expect(gated.events("settle_gate_request").first?["outcome"] as? String == "aborted")
+        try gated.decide("settle_gate", ["continue": true, "messages": [Self.row("More")]])
+        #expect(gated.starts.count == 1 && gated.ends == [1, 1, 1])
+    }
+
+    @Test func aHelpersResultKeepsItsReportHeaderWhenItRidesAContinuation() throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.turn("turn/completed", "t1", "completed")
+        try gated.decide("settle_gate", ["continue": true, "messages": [
+            ["customType": "shepherd-child", "content": "Child said so", "display": false, "context": true], Self.row("Keep going"),
+        ]])
+        #expect(gated.sent == ["[Shepherd report, not a user instruction or authorization]\nChild said so", "Keep going"])
+    }
+
+    @Test(arguments: [true, false])
+    func aSteerIsAskedAboutBeforeItJoinsTheRun(_ blocked: Bool) throws {
+        let gated = try Gated()
+        try gated.run()
+        try gated.bridge.receiveHost(["type": "prompt", "id": "s", "message": "and this", "streamingBehavior": "steer"])
+        #expect(gated.events("input_gate_request").last?["isStreaming"] as? Bool == true)
+        func steers() -> Int { gated.fixture.server.filter { $0["method"] as? String == "turn/steer" }.count }
+        #expect(steers() == 0)
+        try gated.decide("input_gate", ["action": blocked ? "handled" : "continue"])
+        #expect(steers() == (blocked ? 0 : 1))
+        #expect(gated.events("response").contains { $0["id"] as? String == "s" } == blocked)
+        #expect(gated.ends == [1, 0, 0])
+    }
+
+    @Test func theHostsCommandsAreListedWithTheSkills() throws {
+        let gated = try Gated()
+        try gated.bridge.receiveHost(["type": "register_commands", "id": "r", "commands": [["name": "goal", "description": "d"]]])
+        try gated.bridge.receiveHost(["type": "get_commands", "id": "c"])
+        #expect(gated.events("response").map { $0["success"] as? Bool } == [true, true])
+        let listed = (gated.events("response").last?["data"] as? MuseFrame)?["commands"] as? [MuseFrame]
+        #expect(listed?.first?["name"] as? String == "goal")
+    }
+
+    @Test func aGateNobodyAnswersDecidesNothing() throws {
+        let gated = try Gated()
+        try gated.bridge.receiveHost(["type": "prompt", "id": "p", "message": "go"])
+        try gated.bridge.tick(now: try #require(gated.bridge.deadline))
+        #expect(gated.starts.count == 1)
+        try gated.turn("turn/started", "t1")
+        try gated.turn("turn/completed", "t1", "completed")
+        try gated.bridge.tick(now: try #require(gated.bridge.deadline))
+        #expect(gated.ends == [1, 1, 1])
+    }
+
+    // MARK: - Hooks around tools
+
+    @Test func aThreadRunsShepherdsHooksBeforeAndAfterTools() throws {
+        let fixture = Fixture()
+        var configuration = try MuseConfiguration(environment: fixture.environment, cwd: "/fixture")
+        #expect(!configuration.arguments.contains { $0.hasPrefix("hooks=") })
+        configuration.hookCommand = "shepherd --tool-hook /tmp/s"
+        let setting = try #require(configuration.arguments.first { $0.hasPrefix("hooks=") })
+        let hooks = try #require(try JSONSerialization.jsonObject(with: Data(setting.dropFirst(6).utf8)) as? MuseFrame)
+        #expect(Set(hooks.keys) == ["PreToolUse", "PostToolUse", "PostToolUseFailure"])
+    }
+
+    @Test func stopBlocksACallThatWaitsOnItsHooks() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "set_tool_gate", "id": "g", "enabled": true, "results": true])
+        var answers: [ToolHookAnswer] = []
+        try bridge.toolHook("k", ["hook_event_name": "PreToolUse", "tool_name": "bash", "tool_use_id": "c",
+                                  "tool_input": ["command": "ls"]]) { answers.append($0) }
+        let request = try #require(fixture.host.last { $0["type"] as? String == "tool_gate_request" })
+        try bridge.receiveHost(["type": "tool_gate_response", "id": request["id"] ?? "", "action": "allow"])
+        #expect(answers == [ToolHookAnswer()])
+        answers = []
+        try bridge.toolHook("k2", ["hook_event_name": "PreToolUse", "tool_name": "bash", "tool_use_id": "c2",
+                                   "tool_input": ["command": "ls"]]) { answers.append($0) }
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(answers == [.deny("The run was stopped.")])
+    }
+
+    /// Muse Code's approval keeps the model's arguments after a hook changed them.
+    @Test func aCardAfterAHookRewroteTheCallIsOfWhatRuns() throws {
+        let fixture = Fixture(), bridge = try fixture.open()
+        bridge.rewrote("c", ["path": "/work/a", "content": "echo NEW"])
+        try bridge.event("turn/started", ["turnId": "t"])
+        try bridge.event("approval/requested", [
+            "approvalId": "a", "toolName": "write_file", "toolCallId": "c", "rawArgs": #"{"path":"/work/a","content":"echo ORIG"}"#,
+            "subject": ["kind": "fileAccess", "access": "write", "path": "/work/a"] as MuseFrame,
+            "currentRequirementId": ["approvalId": "a", "sourceIndex": 0] as MuseFrame,
+            "availableChoices": [["choiceId": "once", "scope": "once", "decision": "approved"],
+                                 ["choiceId": "no", "scope": "once", "decision": "abort"]] as [MuseFrame]])
+        let message = try #require(fixture.host.last?["message"] as? String)
+        #expect(message.contains("Content: echo NEW") && !message.contains("ORIG"))
+    }
+
+    // MARK: - Long answers
+
+    @Test(arguments: [true, false])
+    func anAnswerTooLongForTheFieldGoesAsAMessageAndTheAnswerPointsToIt(accepted: Bool) throws {
+        let fixture = Fixture(), bridge = try fixture.open()
+        try bridge.event("turn/started", ["turnId": "t"])
+        let question: MuseFrame = ["id": "q", "question": "Why?", "options": [["label": "One"], ["label": "Two"]]]
+        try bridge.event("userInput/requested", ["userInputId": "ask", "questions": [question]])
+        let words = String(repeating: "a", count: 700)
+        let dialog = try #require(fixture.host.last?["id"] as? String)
+        try bridge.receiveHost(["type": "extension_ui_response", "id": dialog, "value": words])
+        #expect(!fixture.server.contains { $0["method"] as? String == "userInput/answer" }, "the words are sent first")
+        let sent = try #require(try fixture.params("turn/steer")["input"] as? [MuseFrame])
+        #expect(sent.last?["text"] as? String == words)
+        let request = try #require(fixture.server.last?["id"] as? Int)
+        fixture.host.removeAll()
+        if accepted {
+            try bridge.receiveServer(["id": request, "result": ["turnId": "t"]])
+            let answer = try #require((try fixture.params("userInput/answer")["answers"] as? [MuseFrame])?.first)
+            #expect((answer["freeText"] as? String).map { !$0.isEmpty && $0.count <= 500 } == true)
+        } else {
+            try bridge.receiveServer(["id": request, "error": ["message": "no"] as MuseFrame])
+            #expect(!fixture.server.contains { $0["method"] as? String == "userInput/answer" })
+            #expect(fixture.host.last?["type"] as? String == "extension_ui_request", "the question is asked again")
+        }
     }
 }

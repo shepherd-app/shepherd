@@ -182,6 +182,31 @@ struct AutomationHostingTests {
         #expect(runs.count == 2 && runs.last?.agentID == next && runs.last?.result == .running)
     }
 
+    /// Without `SHEPHERD_AUTOMATION` a Muse, Codex or Antigravity run would start again with full access.
+    @Test func aScheduledRunWhoseEngineStartsAgainIsStillUnattended() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let automation = Automation(name: "watch CI", prompt: "Watch CI", cwd: h.dir.path, enabled: true)
+        try await h.server.addAutomation(automation)
+        serve(h)
+        await h.server.autoStartAutomations()
+        let run = try #require(h.server.state.automations.first?.agentID)
+        let agent = try #require(h.server.state.agents.first { $0.id == run })
+        let session = try #require(paneSession(agent, on: h))
+        try await eventually("the run's thread to serve", timeout: .seconds(20)) { @Sendable in await h.server.threadServes(sessionID: session) }
+        let pid = try await h.server.enqueue { @Sendable in try #require(h.server.rpcThread(forAgent: run)).session.processIdentifier }
+        #expect(kill(pid, SIGKILL) == 0)
+        try await eventually("the engine to stop") { @Sendable in await h.server.sessionInfo(sessionID: session)?.isAlive != true }
+
+        let cwd = h.dir.path
+        _ = try await h.server.respawnAgent(AgentSpawn(agent: agent, cwd: cwd, settings: AgentLaunchSettings()))
+        try await eventuallyOnMain("the run's engine to launch again") {
+            StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == run.rawValue }.count == 2
+        }
+        #expect(launch(of: run)?.env["SHEPHERD_AUTOMATION"] == "1")
+    }
+
     /// With the run history unreadable no run can be recorded, and the live count that gates the next
     /// one comes from it: launch, Run now and a triggered run all refuse, and the file stays as it was.
     @Test func aDamagedRunHistoryStartsNothingUntilItIsRepaired() async throws {

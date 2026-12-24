@@ -86,6 +86,65 @@ struct ThreadEventTests {
         }
     }
 
+    /// Whatever the harness left out, a settled thread has nothing running: a call with no end reads stopped.
+    @Test func aSettledThreadHasNothingRunning() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        try await t.feed(#"{"type":"agent_start"}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"render","toolName":"bash","args":{"command":"sh render.sh"}}"#,
+                         #"{"type":"message_start","message":{"role":"assistant","content":[{"type":"text","text":"half"}],"timestamp":5000}}"#,
+                         #"{"type":"agent_end"}"#, #"{"type":"agent_settled"}"#)
+        try await t.historySettled()
+        let snapshot = try await t.snapshot()
+        #expect(!snapshot.running)
+        #expect(snapshot.provisional.first { $0.toolCallID == "render" }?.status == "aborted")
+        #expect(!snapshot.provisional.contains { $0.status == "running" || $0.status == "streaming" })
+    }
+
+    /// A reply over with work still in the background is not a finished thread: it runs, and says what it waits for.
+    @Test func aThreadWaitingOnBackgroundWorkSaysSoAndRuns() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        try await t.feed(#"{"type":"agent_start"}"#)
+        let waiting = try await t.feedThenSnapshot(#"{"type":"background_wait","on":"Render the page"}"#)
+        #expect(waiting.running && waiting.backgroundWork == "Render the page")
+        let since = try #require(waiting.backgroundSince)
+        // The work changes while the wait goes on: its clock doesn't start again.
+        let less = try await t.feedThenSnapshot(#"{"type":"background_wait","on":"Render"}"#)
+        #expect(less.backgroundWork == "Render" && less.backgroundSince == since)
+        let after = try await t.feedThenSnapshot(#"{"type":"background_wait"}"#)
+        #expect(after.running && after.backgroundWork == nil && after.backgroundSince == nil)
+    }
+
+    /// Claude Code's adapter records a call it never heard back from before the turn ends.
+    @Test func aCallRecordedAsStoppedEndsAtOnce() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        try await t.feed(#"{"type":"agent_start"}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"render","toolName":"bash","args":{}}"#)
+        let snapshot = try await t.feedThenSnapshot(#"{"type":"message_end","message":{"role":"toolResult","toolCallId":"render","toolName":"bash","content":[],"isError":true,"stopReason":"aborted","timestamp":6000}}"#)
+        #expect(snapshot.messages.filter { $0.toolCallID == "render" }.map(\.status) == [])
+        #expect(snapshot.provisional.filter { $0.toolCallID == "render" }.map(\.status) == ["aborted"])
+    }
+
+    /// An older build handed over a settled thread with a row still running; reading it heals it.
+    @Test func aHandedOverSettledThreadHasNothingRunning() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        try await t.feed(#"{"type":"agent_start"}"#,
+                         #"{"type":"tool_execution_start","toolCallId":"render","toolName":"bash","args":{}}"#)
+        t.queue.sync {
+            var saved = t.state.handoff
+            saved.running = false
+            t.state.adopt(saved)
+        }
+        #expect(try await t.snapshot().provisional.filter { $0.toolCallID == "render" }.map(\.status) == ["aborted"])
+    }
+
     /// A snapshot catches retry A while the status is Done; A fails and clears without starting pi; a snapshot a minute later catches
     /// retry B. The host was idle between them, so B is a new disagreement and must not warn at once.
     @Test func aSecondRetryCaughtAfterAGapDoesNotWarnTheRunDisagreement() throws {

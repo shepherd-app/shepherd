@@ -1428,6 +1428,7 @@ extension SessionServer {
         switch answer {
         case .select(let text), .input(let text), .editor(let text): value = String(text.prefix(500))
         case .confirm(let yes): value = yes ? "Yes" : "No"
+        case .choices(let values, let text): value = String((values + [text].compactMap { $0 }).joined(separator: ", ").prefix(500))
         case .cancel: return nil
         }
         return NativeRedaction.projectData("\(String((question ?? "The question").prefix(300))) → \(value)")

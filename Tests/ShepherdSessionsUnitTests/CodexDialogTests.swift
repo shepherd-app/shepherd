@@ -258,6 +258,22 @@ struct CodexDialogTests {
         #expect(result(fixture)?["action"] as? String == "decline")
     }
 
+    /// An MCP form's list of named choices is picked together; one pick from a client that knows no more is a list of one.
+    @Test(arguments: [true, false]) func aFormsListIsPickedTogether(many: Bool) throws {
+        let (fixture, bridge) = try open(.full)
+        try ask(bridge, "mcpServer/elicitation/request", Self.object(
+            #"{"serverName":"docs","mode":"form","message":"Pick","requestedSchema":{"type":"object","required":["checks"],"properties":{"checks":{"type":"array","maxItems":2,"items":{"anyOf":[{"const":"u","title":"Unit"},{"const":"l","title":"Lint"}]}}}}}"#))
+        let shown = try #require(card(fixture))
+        #expect(shown["method"] as? String == "select" && shown["options"] as? [String] == ["Unit", "Lint"])
+        #expect((shown["multiple"] as? CodexFrame)?["maximum"] as? Int == 2)
+        if many {
+            try bridge.receiveHost(["type": "extension_ui_response", "id": try #require(shown["id"] as? String), "values": ["Unit", "Lint"]])
+        } else {
+            try choose(fixture, bridge, "Lint")
+        }
+        #expect((result(fixture)?["content"] as? CodexFrame)?["checks"] as? [String] == (many ? ["u", "l"] : ["l"]))
+    }
+
     @Test func anAddressIsShownInFullAndAnsweredByThePerson() throws {
         let (fixture, bridge) = try open(.full)
         let address = "https://example.invalid/authorize?state=abc"
