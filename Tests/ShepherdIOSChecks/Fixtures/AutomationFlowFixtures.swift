@@ -146,8 +146,12 @@ final class TriggerFlowHost: @unchecked Sendable {
         await press("Edit")
         await FixtureCheck.wait("the editor", seconds: 5) { app.navigator.presented != nil }
         try? await Task.sleep(for: .seconds(1))
+        let name = element("Loop name")?.accessibilityFrame ?? .null
+        guard let editor = scrollViews().last(where: { frame(of: $0).contains(CGPoint(x: name.midX, y: name.midY)) })
+        else { return check(false, "the editor's list") }
+        await reveal("Repeats", in: editor)
         await choose("Daily", in: "Repeats")
-        scroll(holding: "Repeats")
+        await reveal("Speed", in: editor)
         await choose("Fast", in: "Speed")
         await press("Save")
         await FixtureCheck.wait("the edit to be saved and the editor to close", seconds: 8) { accepted() == 5 && app.navigator.presented == nil }
@@ -211,6 +215,26 @@ final class TriggerFlowHost: @unchecked Sendable {
         check(pressed, "picked \"\(option)\" in \(picker)'s menu")
         await FixtureCheck.wait("\(picker) to read \(option)", seconds: 5) { element("\(picker), \(option)") != nil }
         try? await Task.sleep(for: .milliseconds(800))
+    }
+
+    /// Scrolls `list` down until the control read as `label` (prefix) is inside what it shows, as swipes would: a short
+    /// display's form has not made its lower rows yet. Fails when the list ends without showing it or cannot be scrolled.
+    static func reveal(_ label: String, in list: UIScrollView) async {
+        func shown() -> Bool {
+            guard let row = element(label, prefix: true)?.accessibilityFrame else { return false }
+            return frame(of: list, list.bounds.inset(by: list.adjustedContentInset)).contains(CGPoint(x: row.midX, y: row.midY))
+        }
+        for _ in 0..<20 where !shown() {
+            let end = list.contentSize.height - list.bounds.height + list.adjustedContentInset.bottom
+            guard list.isScrollEnabled, list.contentOffset.y < end else { break }
+            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: min(end, list.contentOffset.y + list.bounds.height / 3)), animated: false)
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        check(shown(), "scrolled to \"\(label)\"")
+    }
+
+    static func frame(of view: UIView, _ rect: CGRect? = nil) -> CGRect {
+        UIAccessibility.convertToScreenCoordinates(rect ?? view.bounds, in: view)
     }
 
     /// Scrolls the list holding the control read as `label` (prefix) toward its end, as a swipe would: a form's lower
