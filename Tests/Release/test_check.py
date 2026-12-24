@@ -5,6 +5,7 @@ A wrong skip tests old code and calls it passing.
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import signal
@@ -132,12 +133,15 @@ class WidthTests(unittest.TestCase):
 
         class Process:
             stdout = ()
-            pid = 0
+            pid = returncode = 0
 
             def __init__(self, command, env, **_):
                 seen.update(env)
 
-            def wait(self):
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
                 return 0
 
         with patch.dict(os.environ, environment), patch.object(check.subprocess, "Popen", Process), \
@@ -255,6 +259,201 @@ class DisplayProcessTests(unittest.TestCase):
         self.assertTrue(self.alive(pid), "the suite is still running")
         os.kill(suite, signal.SIGKILL)
         self.eventually(lambda: not self.alive(pid))
+
+
+# Stands in for swiftpm-testing-helper: each suite has one test, which "renders" a picture and notes where it ran.
+FAKE_HELPER = r"""
+import json, os, re, sys, time
+from pathlib import Path
+arguments = sys.argv[1:]
+value = lambda flag: [arguments[i + 1] for i, word in enumerate(arguments) if word == flag]
+tests = [f"AtlasPreviewTests.Suite{number}/draws()" for number in range(10)]
+if "--list-tests" in arguments:
+    print("\n".join(tests))
+    sys.exit()
+chosen = [test for test in tests if all(re.search(x, test) for x in value("--filter"))
+          and not any(re.search(x, test) for x in value("--skip"))]
+root = Path(os.environ["ATLAS_ROOT"])
+(root / f"pid-{os.getpid()}").write_text("")
+with open(value("--event-stream-output-path")[0], "w") as events:
+    def event(kind, test, at):
+        print(json.dumps({"kind": "event", "payload": {"kind": kind, "testID": test + "/Atlas.swift:1:1",
+                                                       "instant": {"absolute": at}}}), file=events, flush=True)
+    for test in chosen:
+        event("testStarted", test, 1)
+        name = test.split(".")[1].split("/")[0]
+        if name == os.environ.get("ATLAS_HANG"):
+            time.sleep(60)
+        if name == os.environ.get("ATLAS_EXIT"):
+            sys.exit(0)
+        Path(os.environ["SHEPHERD_PREVIEW_DIR"], name + ".png").write_text(name)
+        with (root / "ran").open("a") as ran:
+            where = [os.getpid(), os.environ.get("CFFIXED_USER_HOME"), os.environ["SHEPHERD_PREVIEW_DIR"]]
+            print(json.dumps([name, *where]), file=ran)
+        event("testEnded", test, 3)
+failed = os.environ.get("ATLAS_FAIL") in [test.split(".")[1].split("/")[0] for test in chosen]
+outcome = "failed" if failed else "passed"
+if os.environ.get("ATLAS_MUTE") in [test.split(".")[1].split("/")[0] for test in chosen]:
+    sys.exit(0)
+print(f"* Test run with {len(chosen)} tests in {len(chosen)} suites {outcome} after 0.1 seconds.", flush=True)
+sys.exit(int(failed))
+"""
+
+
+class SplitTests(unittest.TestCase):
+    """Real processes running the stand-in helper."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        helper = self.root / "libexec/swift/pm/swiftpm-testing-helper"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(f"#!{sys.executable}\n{FAKE_HELPER}")
+        helper.chmod(0o755)
+        real = subprocess.run
+
+        def run(command, *arguments, **options):
+            if command[0] == "xcrun":
+                return subprocess.CompletedProcess(command, 0, f"{self.root}/bin/swift\n", "")
+            return real(command, *arguments, **options)
+
+        for patcher in (patch.object(check, "ROOT", self.root), patch.object(check, "BUILD", self.root / ".build"),
+                        patch.object(check.subprocess, "run", run), patch.object(check, "process_count", lambda: 3),
+                        patch.object(check, "DRAWS_WINDOWS", set()), patch.object(check, "SAMPLE", "/usr/bin/true"),
+                        patch.dict(os.environ, ATLAS_ROOT=str(self.root), SHEPHERD_PREVIEW_DIR=str(self.root / "pictures"))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop("SHEPHERD_LIVE_MODEL", None)
+        (self.root / "pictures").mkdir()
+
+    def run_previews(self, test_filter=None):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            shards = check.split("AtlasPreviewTests", test_filter, [])
+            status = check.run_split("AtlasPreviewTests", test_filter, *shards, False)
+        return status, output.getvalue()
+
+    def ran(self):
+        return [json.loads(line) for line in (self.root / "ran").read_text().splitlines()]
+
+    def test_every_suite_runs_once_apart_from_the_others_and_the_results_are_merged(self):
+        status, output = self.run_previews()
+        self.assertEqual(status, 0)
+        ran = self.ran()
+        self.assertEqual(sorted(entry[0] for entry in ran), [f"Suite{number}" for number in range(10)])
+        processes = {entry[1] for entry in ran}
+        self.assertEqual(len(processes), 3)
+        for column in (2, 3):  # home and preview folder
+            self.assertEqual(len({entry[column] for entry in ran}), 3)
+        self.assertEqual(sorted(path.name for path in (self.root / "pictures").iterdir()),
+                         [f"Suite{number}.png" for number in range(10)])
+        self.assertIn("Test run with 10 tests in 10 suites passed after", output.splitlines()[-1])
+        self.assertEqual(check.recorded_durations("AtlasPreviewTests")["AtlasPreviewTests.Suite0/draws()"], {"own": 2, "seconds": 2})
+
+    def test_one_failing_process_fails_the_run(self):
+        with patch.dict(os.environ, ATLAS_FAIL="Suite4"):
+            status, output = self.run_previews()
+        self.assertEqual(status, 1)
+        self.assertEqual(len(self.ran()), 10)
+        self.assertIn("Test run with 10 tests in 10 suites failed after", output.splitlines()[-1])
+
+    def test_a_filter_narrows_every_process(self):
+        status, output = self.run_previews("Suite[0-8]/")
+        self.assertEqual((status, sorted(entry[0] for entry in self.ran())), (0, [f"Suite{number}" for number in range(9)]))
+        self.assertIn("Running 9 suites of AtlasPreviewTests in 3 processes", output)
+
+    def test_a_process_that_exits_0_partway_fails_a_filtered_run(self):
+        with patch.dict(os.environ, ATLAS_EXIT="Suite4"):
+            status, output = self.run_previews("Suite[0-8]/")
+        self.assertEqual(status, 1)
+        self.assertIn("AtlasPreviewTests.Suite4/draws() did not finish", output)
+        self.assertIn("1 of 3 processes ended without Swift Testing's summary", output)
+        self.assertIn(" failed after", output.splitlines()[-1])
+
+    def test_a_process_with_no_summary_fails_a_filtered_run(self):
+        with patch.dict(os.environ, ATLAS_MUTE="Suite4"):
+            status, output = self.run_previews("Suite[0-8]/")
+        self.assertEqual(status, 1)
+        self.assertIn("1 of 3 processes ended without Swift Testing's summary", output)
+
+    def test_memory_is_judged_once_the_suite_lane_is_held(self):
+        for test_filter in (None, "Suite"):
+            with self.subTest(test_filter):
+                short, ran = [], []
+
+                @contextlib.contextmanager
+                def lane(*_):
+                    short.append(True)  # it ran short while this run waited
+                    yield
+
+                with patch.object(check, "build_if_changed", lambda *_: 0), patch.object(check, "stage_engine", lambda: 0), \
+                        patch.object(check.machine_queue, "lane", lane), \
+                        patch.object(check, "process_count", lambda: 1 if short else 3), \
+                        patch.object(check, "run", lambda *_: ran.append("one") or 0), \
+                        patch.object(check, "run_split", lambda *_: ran.append("split") or 0):
+                    check.build_and_run("AtlasPreviewTests", test_filter, [], False, False, False)
+                self.assertEqual(ran, ["one"])
+
+    def test_only_a_large_preview_run_is_split(self):
+        def split(target="AtlasPreviewTests", test_filter=None, extra=()):
+            return check.split(target, test_filter, list(extra))
+
+        self.assertIsNotNone(split())
+        self.assertIsNone(split(test_filter="Suite[0-6]/"))
+        self.assertIsNone(split(target="AtlasIntegrationTests"))
+        self.assertIsNone(split(extra=["--no-parallel"]))
+        with patch.dict(os.environ):
+            del os.environ["SHEPHERD_PREVIEW_DIR"]
+            self.assertIsNone(split())
+        with patch.object(check, "process_count", lambda: 1):
+            self.assertIsNone(split())
+
+    def test_a_silent_process_alone_is_stopped_and_its_tests_named(self):
+        with patch.object(check, "SILENCE_LIMIT", 1), patch.dict(os.environ, ATLAS_HANG="Suite4"):
+            status, output = self.run_previews()
+        self.assertEqual(status, 1)
+        self.assertIn("still running: AtlasPreviewTests.Suite4/draws()", output)
+        self.assertEqual(output.count("stopping it"), 1)
+        others = {entry[0] for entry in self.ran()}
+        self.assertGreaterEqual(len(others), 6, "the other two processes finished")
+        self.assertNotIn("Suite4", others)
+
+    def test_an_interrupt_stops_every_process(self):
+        program = ("import os, sys; sys.path.insert(0, sys.argv[1]); import check; from pathlib import Path\n"
+                   "check.ROOT = Path(sys.argv[2]); check.BUILD = check.ROOT / '.build'; check.DRAWS_WINDOWS = set()\n"
+                   "check.helper = lambda target: ([str(check.ROOT / 'libexec/swift/pm/swiftpm-testing-helper')], dict(os.environ))\n"
+                   "shards = [[f'AtlasPreviewTests.Suite{n}' for n in range(10) if n % 3 == i] for i in range(3)]\n"
+                   "check.run_split('AtlasPreviewTests', 'Suite[012]/', shards, [], False)")
+        environment = dict(os.environ, ATLAS_HANG="Suite0")
+        for number in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(number):
+                for old in self.root.glob("pid-*"):
+                    old.unlink()
+                script = subprocess.Popen([sys.executable, "-c", program, str(Path(check.__file__).parent), str(self.root)],
+                                          env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.addCleanup(script.kill)
+                deadline = time.monotonic() + 20
+                while len(list(self.root.glob("pid-*"))) < 3:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.05)
+                script.send_signal(number)
+                script.wait(20)
+                for path in self.root.glob("pid-*"):
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(path.name.removeprefix("pid-")), 0)
+
+
+class ProcessCountTests(unittest.TestCase):
+    def test_a_small_or_short_of_memory_mac_uses_fewer(self):
+        def count(cores, gigabytes, short=False):
+            pages = {"SC_PAGE_SIZE": 1, "SC_PHYS_PAGES": gigabytes * 2**30}
+            with patch.object(check.os, "cpu_count", lambda: cores), patch.object(check.os, "sysconf", pages.get), \
+                    patch.object(check.machine_queue, "short_of_memory", lambda: short):
+                return check.process_count()
+
+        self.assertEqual([count(16, 48), count(12, 64), count(10, 24), count(8, 16), count(16, 8), count(16, 48, short=True)],
+                         [3, 3, 2, 1, 1, 1])
 
 
 if __name__ == "__main__":
