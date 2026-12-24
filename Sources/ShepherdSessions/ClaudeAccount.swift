@@ -10,19 +10,23 @@ public struct ClaudeAccount: Sendable {
     private let root: URL
     private let keys: any ClaudeAPIKeyStore
     private let managed: Bool
+    private let person: @Sendable () -> ClaudePerson?
 
     public init(executable: URL, root: URL) {
         self.executable = executable
         self.root = root
         keys = ClaudeKeychain(root: root)
         managed = true
+        person = { ClaudePerson.current }
     }
 
-    package init(executable: URL, root: URL, keys: any ClaudeAPIKeyStore) {
+    package init(executable: URL, root: URL, keys: any ClaudeAPIKeyStore,
+                 person: @escaping @Sendable () -> ClaudePerson? = { nil }) {
         self.executable = executable
         self.root = root
         self.keys = keys
         managed = false
+        self.person = person
     }
 
     // Recheck the code identity before providing credentials, including after a rollback.
@@ -40,6 +44,15 @@ public struct ClaudeAccount: Sendable {
         try checkRuntime()
         var env = try isolatedEnvironment()
         env["ANTHROPIC_API_KEY"] = try keys.read()
+        return env
+    }
+
+    /// A thread's turn, the one launch that runs the person's commands.
+    package func threadEnvironment() throws -> [String: String] {
+        var env = try environment()
+        if let person = person() {
+            env["CLAUDE_CODE_SHELL_PREFIX"] = try ClaudeCommandShell.prefix(root: root, person: person)
+        }
         return env
     }
 

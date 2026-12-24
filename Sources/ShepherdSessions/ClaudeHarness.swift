@@ -125,7 +125,8 @@ public struct ClaudeHarness: AgentHarness {
             throw AgentStartFailure(message: "Sign in to Claude Code or add an API key in Settings ▸ Claude Code, then retry.")
         }
         // Do not put a key into SessionCommand: that also feeds the host's tool environment.
-        return try command(for: agent, cwd: cwd, launch: launch, executable: executable, environment: account.isolatedEnvironment())
+        let environment = try account.isolatedEnvironment().merging(ClaudeCommandShell.hostLocations) { $1 }
+        return try command(for: agent, cwd: cwd, launch: launch, executable: executable, environment: environment)
     }
 
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch, executable: URL,
@@ -209,7 +210,7 @@ public struct ClaudeHarness: AgentHarness {
         guard let executable, let app = Bundle.main.executablePath else { throw AgentStartFailure(message: "Install Claude Code first.") }
         try check(model: run.model)
         let account = ClaudeAccount(executable: executable, root: home)
-        var env = try account.isolatedEnvironment()
+        var env = try account.isolatedEnvironment().merging(ClaudeCommandShell.hostLocations) { $1 }
         guard run.extensions.isEmpty else { throw AgentStartFailure(message: "Claude Code helpers cannot load Pi extensions.") }
         env["SHEPHERD_CHILD"] = "1"
         env[KestrelLaunch.hostToolsKey] = "1"
