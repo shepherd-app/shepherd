@@ -7,9 +7,11 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -130,6 +132,7 @@ class WidthTests(unittest.TestCase):
 
         class Process:
             stdout = ()
+            pid = 0
 
             def __init__(self, command, env, **_):
                 seen.update(env)
@@ -147,6 +150,111 @@ class WidthTests(unittest.TestCase):
         self.assertEqual(self.width("AtlasPreviewTests"), "4")
         self.assertEqual(self.width("AtlasUnitTests"), str(os.cpu_count()))
         self.assertEqual(self.width("AtlasIntegrationTests", **{check.WIDTH: "1"}), "1")
+
+
+class DisplayTests(unittest.TestCase):
+    def ask(self, target, platform="darwin", ci="", popen=None):
+        """The commands one request starts, and what it prints."""
+        started, output = [], io.StringIO()
+
+        class Awake:
+            def __init__(self, command, **_):
+                started.append(command)
+
+            def wait(self, timeout):
+                raise subprocess.TimeoutExpired("caffeinate", timeout)
+
+        with patch.dict(os.environ, CI=ci), patch.object(check.sys, "platform", platform), \
+                patch.object(check.subprocess, "Popen", popen or Awake), contextlib.redirect_stdout(output):
+            check.keep_display_on(target, 42)
+        return started, output.getvalue().splitlines()
+
+    def test_only_a_suite_that_draws_windows_on_a_mac_outside_ci_keeps_the_display_on(self):
+        for target in ("ShepherdPreviewTests", "ShepherdAppIntegrationTests"):
+            started, printed = self.ask(target)
+            self.assertEqual(started, [[check.CAFFEINATE, "-d", "-u", "-t", "14400", "-w", "42"]])
+            self.assertEqual(len(printed), 1)
+        for request in ({"target": "ShepherdSessionsIntegrationTests"}, {"target": "ShepherdAppUnitTests"},
+                        {"target": "ShepherdPreviewTests", "platform": "linux"}, {"target": "ShepherdPreviewTests", "ci": "true"}):
+            self.assertEqual(self.ask(**request), ([], []), request)
+
+    def test_a_caffeinate_that_cannot_start_is_one_line_and_no_failure(self):
+        def missing(*_, **__):
+            raise FileNotFoundError(2, "No such file or directory")
+
+        _, printed = self.ask("ShepherdPreviewTests", popen=missing)
+        self.assertEqual(len(printed), 1)
+        self.assertIn("Cannot keep the display on", printed[0])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "caffeinate is macOS's")
+class DisplayProcessTests(unittest.TestCase):
+    """Real processes. The stand-in caffeinate swaps -d -u for -i, so these never light a screen."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.caffeinate = self.script("caffeinate", f'echo "$$ $*" > "{self.root}/awake"\nshift 2\nexec /usr/bin/caffeinate -i "$@"')
+        environment = patch.dict(os.environ, CI="")
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def script(self, name, body):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+        return str(path)
+
+    def alive(self, pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def eventually(self, condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+
+    def started(self):
+        """The caffeinate's pid and arguments, once it has started."""
+        record = self.root / "awake"
+        self.eventually(lambda: record.exists() and record.read_text().endswith("\n"))
+        pid, *arguments = record.read_text().split()
+        return int(pid), arguments
+
+    def test_it_is_tied_to_the_suite_and_gone_when_the_run_returns(self):
+        self.script("libexec/swift/pm/swiftpm-testing-helper", f'echo $$ > "{self.root}/suite"\nsleep 1')
+        xcrun = lambda *_, **__: subprocess.CompletedProcess([], 0, f"{self.root}/bin/swift\n", "")
+        with patch.object(check, "CAFFEINATE", self.caffeinate), patch.object(check.subprocess, "run", xcrun), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.run("ShepherdPreviewTests", None, [], False), 0)
+        pid, arguments = self.started()
+        self.assertEqual(arguments[-1], (self.root / "suite").read_text().strip())
+        self.assertFalse(self.alive(pid))
+
+    def test_a_killed_script_leaves_it_only_as_long_as_the_suite(self):
+        program = ("import subprocess, sys, time; sys.path.insert(0, sys.argv[1]); import check; check.CAFFEINATE = sys.argv[2]\n"
+                   "suite = subprocess.Popen(['/bin/sleep', '60'], stdout=subprocess.DEVNULL)\n"
+                   "check.keep_display_on('ShepherdPreviewTests', suite.pid); print(suite.pid, flush=True); time.sleep(60)")
+        script = subprocess.Popen([sys.executable, "-c", program, str(Path(check.__file__).parent), self.caffeinate],
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(script.stdout.close)
+        self.addCleanup(script.wait)
+        self.addCleanup(script.kill)
+        script.stdout.readline()  # "Keeping the display on"
+        suite = int(script.stdout.readline())
+        self.addCleanup(lambda: self.alive(suite) and os.kill(suite, signal.SIGKILL))
+        pid, _ = self.started()
+        script.kill()
+        script.wait()
+        self.assertTrue(self.alive(pid), "the suite is still running")
+        os.kill(suite, signal.SIGKILL)
+        self.eventually(lambda: not self.alive(pid))
 
 
 if __name__ == "__main__":
