@@ -688,6 +688,8 @@ final class ClaudeAdapter: @unchecked Sendable {
             relay.emit(["type": "message_update", "assistantMessageEvent": change])
         case "assistant":
             guard let message = event["message"] as? Frame, let content = message["content"] as? [Frame] else { return }
+            // A command Claude Code answers itself is never echoed: its answer is the sign it read it.
+            if event["local_command_outcome"] != nil, steers.first?.sent.hasPrefix("/") == true { try readSteer() }
             if let speed = (message["usage"] as? Frame)?["speed"] as? String { speeds.insert(speed) }
             var blocks = [Frame]()
             for item in content {

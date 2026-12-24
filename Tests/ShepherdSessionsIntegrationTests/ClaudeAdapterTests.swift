@@ -479,6 +479,32 @@ struct ClaudeAdapterTests {
         #expect(try f.events("agent_start").count == 1)
     }
 
+    /// Claude Code answers a command it refuses without ever echoing it (2.1.354, `local_command_outcome`).
+    @Test func aCommandClaudeCodeRefusesIsReadOnce() async throws {
+        let f = try GateFixture(scratch.make(), steerWait: 0.2, script: #"""
+        if [ -f once ]; then exit 7; fi
+        touch once
+        record
+        record
+        echo '{"type":"result","is_error":false,"num_turns":1}'
+        echo '{"type":"system","subtype":"init"}'
+        echo '{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"/compact isn'\''t available in this environment."}]},"local_command_outcome":{"kind":"unavailable_headless"}}'
+        echo '{"type":"result","is_error":false,"num_turns":0}'
+        echo '{"type":"system","subtype":"session_state_changed","state":"idle"}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try f.adapter.receive(["type": "prompt", "message": "/compact", "streamingBehavior": "steer"])
+        try await f.event("agent_settled")
+        let rows = try f.read("messages.jsonl")
+        #expect(rows.compactMap { ($0["content"] as? [Frame])?.first?["text"] as? String }
+            == ["go", "/compact", "/compact isn't available in this environment."])
+        #expect(!rows.contains { $0["errorMessage"] != nil })
+        #expect(try f.events("queue_update").last?["steering"] as? [String] == [])
+        #expect(try f.events("agent_start").count == 1)
+    }
+
     @Test func steeringLandsMidTurnAndFollowUpsRunAfter() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         case "$*" in *--replay-user-messages*) ;; *) exit 4 ;; esac
