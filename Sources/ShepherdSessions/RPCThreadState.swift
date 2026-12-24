@@ -713,6 +713,9 @@ final class RPCThreadState {
     var settleCapture: UUID?
     var preparingPrompts: [UUID: (NativeThreadResult) -> Void] = [:]
     var sendAfterCapture: [UUID]?
+    /// Another agent's messages that arrived while a stopped turn's end was being recorded. Each runs on its own once it
+    /// is, as one arriving a moment later does, and the queue stays paused.
+    var aloneAfterCapture: [UUID] = []
     /// Messages an interrupt (`NativeThreadDelivery.interrupt`) is stopping pi for, first in the
     /// queue and sent the moment pi is idle (`RPCThreadState+Interrupt.swift`).
     var interrupting: [UUID]?

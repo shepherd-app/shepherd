@@ -845,6 +845,38 @@ struct QueueTests {
         #expect(prompts(pi) == ["tools:1 build", "tools:0 from a peer"])
     }
 
+    /// The same message arriving while the stopped turn's end is still being recorded (its Changes) waits for that, then
+    /// runs on its own too.
+    @Test func anotherAgentsMessageDuringAStoppedTurnsRecordingRunsOnItsOwnAfterIt() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let running = try await startRun(pi)
+        let recorded = Locked<(() -> Void)?>(nil)
+        try await pi.thread { thread in thread.captureSettledTurn = { done in recorded.withValue { $0 = done } } }
+        let waiting = UUID()
+        _ = try await pi.send("tools:0 waiting", operationID: waiting, from: running)
+        _ = try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+        _ = try await pi.snapshot("the stop") { !$0.running && $0.queue?.paused == true }
+        try await h.server.enqueue {
+            h.server.answerHarnessCoordination(targetAgentID: pi.agent.id,
+                                               request: AgentCoordinationRequest(operation: .steer, text: "tools:0 from a peer")) { _ in }
+        }
+        _ = try await pi.snapshot("the message to wait for the recording") { $0.queue?.items.count == 2 }
+        #expect(prompts(pi) == ["tools:1 build"])
+        let finish = try #require(recorded.withValue { $0 })
+        try await pi.thread { thread in
+            thread.captureSettledTurn = nil
+            finish()
+        }
+        let answered = try await pi.snapshot("the other agent's turn to end") { s in
+            !s.running && s.messages.contains { $0.role == "user" && $0.blocks.contains { $0.text == "tools:0 from a peer" } }
+        }
+        #expect(answered.queue?.paused == true)
+        #expect(answered.queue?.items.map(\.id) == [waiting])
+        #expect(prompts(pi) == ["tools:1 build", "tools:0 from a peer"])
+    }
+
     /// Agents follow the host's mode (Settings) until they choose their own.
     @Test func theHostDefaultModeAppliesUntilAnAgentChoosesItsOwn() async throws {
         let h = try ScratchServer.fresh()
