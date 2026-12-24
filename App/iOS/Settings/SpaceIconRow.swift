@@ -6,6 +6,7 @@ import ShepherdRemote
 import ShepherdUI
 
 /// A space's icon: what the sidebar draws, and where to choose another. Absent on a host that can't save one.
+/// A host that is away keeps the row and its chooser's host view, with the choosing off.
 struct SpaceIconRow: View {
     let store: SettingsStore
     let hostID: UUID
@@ -19,7 +20,7 @@ struct SpaceIconRow: View {
     @State private var problem: String?
 
     var body: some View {
-        if let host = store.hosts.first(where: { $0.id == hostID }), host.serves(RemoteProtocol.spaceIconCapability),
+        if let host = store.hosts.first(where: { $0.id == hostID }), host.capabilities.contains(RemoteProtocol.spaceIconCapability),
            let state = store.mobileHost(hostID)?.state, let icon = SpaceIconFacts(in: state, where: { row in space.map { row.id == $0 } ?? (row.path == directory) }) {
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 SHListCard {
@@ -27,9 +28,15 @@ struct SpaceIconRow: View {
                         SHSpaceIcon(space: icon.name, png: icon.png, size: MobileLayout.settingsSpaceIcon)
                             .accessibilityHidden(true)
                         menu(icon)
+                            .disabled(busy || !host.isConnected)
+                            .opacity(host.isConnected ? 1 : SHListMetrics.dimmedOpacity)
                     }
                 }
-                if let problem { SettingsFootnote(problem, tone: .failed) }
+                if !host.isConnected {
+                    SettingsFootnote("Reconnect to save changes.")
+                } else if let problem {
+                    SettingsFootnote(problem, tone: .failed)
+                }
             }
             .photosPicker(isPresented: $choosingPhotos, selection: $items, maxSelectionCount: 1, matching: .images)
             .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.image]) { result in
@@ -39,6 +46,9 @@ struct SpaceIconRow: View {
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     return try? Data(contentsOf: url)
                 }
+            }
+            .onChange(of: host.isConnected) { _, connected in
+                if !connected { (choosingPhotos, choosingFiles) = (false, false) }
             }
             .onChange(of: items) { _, picked in
                 guard let item = picked.first else { return }
@@ -60,7 +70,6 @@ struct SpaceIconRow: View {
             SettingsMenuLabel("Choose")
                 .frame(minHeight: SH.Height.touch)
         }
-        .disabled(busy)
         .accessibilityLabel("Choose an icon for \(icon.name)")
     }
 

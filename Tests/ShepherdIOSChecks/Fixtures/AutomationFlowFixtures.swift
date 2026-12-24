@@ -192,6 +192,13 @@ final class TriggerFlowHost: @unchecked Sendable {
     /// no accessibility activation in the simulator, so the item's own UIAction (the handler a tap runs) is performed,
     /// then the menu is escaped as VoiceOver's two-finger scrub does.
     static func choose(_ option: String, in picker: String) async {
+        await pick(option, in: picker)
+        await FixtureCheck.wait("\(picker) to read \(option)", seconds: 5) { element("\(picker), \(option)") != nil }
+        try? await Task.sleep(for: .milliseconds(800))
+    }
+
+    /// Opens the menu read as `picker` and takes its `option`.
+    static func pick(_ option: String, in picker: String) async {
         await press(picker, prefix: true)
         await FixtureCheck.wait("\(picker)'s menu", seconds: 5) { A.all.contains { $0.accessibilityLabel == option && $0 is UIView } }
         try? await Task.sleep(for: .milliseconds(500))
@@ -208,8 +215,6 @@ final class TriggerFlowHost: @unchecked Sendable {
             _ = container?.accessibilityPerformEscape()
         }
         check(pressed, "picked \"\(option)\" in \(picker)'s menu")
-        await FixtureCheck.wait("\(picker) to read \(option)", seconds: 5) { element("\(picker), \(option)") != nil }
-        try? await Task.sleep(for: .milliseconds(800))
     }
 
     /// Scrolls the list holding the control read as `label` (prefix) toward its end, as a swipe would: a form's lower
