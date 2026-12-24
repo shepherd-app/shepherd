@@ -27,7 +27,8 @@
 # FIXTURE_WAIT_STEPS=<n> gives each screen n waits of 0.2 s to become ready (default 300, one minute); raise it on a loaded machine.
 #
 # --platform renders on the newest installed runtime that has the device (scripts/simulator_device.py).
-# Builds and the simulator wait their turn in scripts/machine_queue.py's lanes. scripts/verify.py picks screens and runs this for a change.
+# Builds and the device wait their turn in scripts/machine_queue.py's lanes, one run per device. scripts/verify.py picks screens and runs
+# this for a change.
 # Screens: any name in Tests/ShepherdIOSChecks/Fixtures (home, thread, question, newthread, …), or "all" (not tail-frames).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -52,7 +53,7 @@ while [[ $# -gt 0 ]]; do
         --sidebar) sidebar=shown; shift ;;
         -w) windows=true; shift ;;
         --list) list=1; shift ;;
-        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
         *) screens+=("$1"); shift ;;
     esac
 done
@@ -60,9 +61,9 @@ if [[ -n "$list" ]]; then
     grep -ho 'FixtureScreen(name: "[^"]*"' Tests/ShepherdIOSChecks/Fixtures/*.swift | sed 's/.*"\(.*\)"/\1/'
     exit 0
 fi
-[[ -n "$out" && ${#screens[@]} -gt 0 ]] || { sed -n '2,31p' "$0"; exit 64; }
+[[ -n "$out" && ${#screens[@]} -gt 0 ]] || { sed -n '2,32p' "$0"; exit 64; }
 # Exactly one of -d (a device you own) and --platform (a device the script owns for the run).
-if [[ -n "$device" && -n "$platform" ]] || [[ -z "$device" && -z "$platform" ]]; then sed -n '2,31p' "$0"; exit 64; fi
+if [[ -n "$device" && -n "$platform" ]] || [[ -z "$device" && -z "$platform" ]]; then sed -n '2,32p' "$0"; exit 64; fi
 [[ -z "$app" || "$windows" == false ]] || { echo "-a cannot be used with -w"; exit 64; }
 case "$platform" in ""|iphone|ipad|duo) ;; *) echo "bad platform $platform (iphone, ipad or duo)"; exit 64 ;; esac
 case "$pose" in ""|closed|book|open) ;; *) echo "bad pose $pose (closed, book or open)"; exit 64 ;; esac
@@ -187,9 +188,13 @@ if [[ -n "$pose" ]]; then
     [[ "$pose" == closed ]] && display=1 || display=3
 fi
 
-# One simulator on the machine at a time, from here until this script exits.
-exec 9>>"$(python3 scripts/machine_queue.py path simulator)"
-python3 scripts/machine_queue.py hold 9 simulator "run-simulator.sh ${screens[*]}"
+# One run per device, from here until this script exits. A device of your own (-d) takes every device's lane.
+case "$name" in
+    "Shepherd Verify "*) lane_device=${name#Shepherd Verify } ;;
+    *) lane_device=$platform ;; # --set's device; empty with -d
+esac
+lanes=$(python3 scripts/machine_queue.py take "run-simulator.sh ${screens[*]}" $lane_device)
+eval "$lanes"
 
 state=$("${simctl[@]}" list devices -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next((x.get('state','') for v in d.values() for x in v if x['udid']=='$device'), ''))")
 [[ "$state" == Booted ]] || booted_by_us=true

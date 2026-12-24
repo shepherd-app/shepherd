@@ -22,8 +22,9 @@
 #                    (scripts/simulator_device.py); not run when no installed runtime has it. Shut down afterwards when this run booted it
 #   --report         print findings but exit 0
 #
-# Needs Xcode 27.1 or newer (DEVELOPER_DIR=…): the iPhone Duo simulator and its poses are in its runtimes. Builds and the simulator wait
-# their turn in scripts/machine_queue.py's lanes; scripts/verify.py picks flows and runs this for a change. Exit 1 when any flow has a finding.
+# Needs Xcode 27.1 or newer (DEVELOPER_DIR=…): the iPhone Duo simulator and its poses are in its runtimes. Builds and the devices wait
+# their turn in scripts/machine_queue.py's lanes, one run per device; scripts/verify.py picks flows and runs this for a change. Exit 1 when
+# any flow has a finding.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
@@ -40,8 +41,8 @@ while [[ $# -gt 0 ]]; do
         -d) udid=$2; shift 2 ;;
         -D) force_display=$2; shift 2 ;;
         --report) report=true; shift ;;
-        -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
-        *) sed -n '2,27p' "$0"; exit 64 ;;
+        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+        *) sed -n '2,28p' "$0"; exit 64 ;;
     esac
 done
 case "$schemes" in both) schemes=(light dark) ;; light|dark) schemes=("$schemes") ;; *) echo "bad scheme $schemes"; exit 64 ;; esac
@@ -139,9 +140,11 @@ pose_watch() { # run directory, device
     done
 }
 
-# One simulator on the machine at a time, from here until this script exits.
-exec 9>>"$(python3 scripts/machine_queue.py path simulator)"
-python3 scripts/machine_queue.py hold 9 simulator "run-ui-flows.sh ${configs[*]}"
+# One run per device, from here until this script exits: each platform's lane, or every lane for a device of your own (-d).
+lane_devices=$(printf '%s\n' "${configs[@]%%-*}" | sort -u)
+[[ -z "$udid" ]] || lane_devices=""
+lanes=$(python3 scripts/machine_queue.py take "run-ui-flows.sh ${configs[*]}" $lane_devices)
+eval "$lanes"
 
 status=0
 summary=()

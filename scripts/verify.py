@@ -9,9 +9,10 @@
 
     --platforms iphone,ipad,duo   --screens home,thread   --flows TapOpenThread   --base <ref>   --again
 
-The plan runs one check at a time. Builds and simulators take scripts/machine_queue.py's lanes, so any number of agents
-can run this at once and the machine does two builds and one simulator. A check that passed is not run again until a file
-changes, so a run that was interrupted (or timed out waiting for its turn) carries on where it stopped: start it again.
+The plan runs one check at a time, its devices in turn. Builds and simulators take scripts/machine_queue.py's lanes, so
+any number of agents can run this at once and the machine does two builds and one run per simulator device. A check that
+passed is not run again until a file changes, so a run that was interrupted (or timed out waiting for its turn) carries on
+where it stopped: start it again.
 
 Results, logs and screenshots are in .build/verify/. Exit 0: everything planned passed. 1: something failed.
 3: nothing failed, but something could not run. Screenshots prove a screen rendered, not that it looks right: open them.

@@ -73,10 +73,17 @@ It prints what it left out; `--plan` only prints the plan and `--failed` reruns 
 `--screens` and `--flows` choose by hand; `--no-simulator` stays on the Mac. Logs, screenshots and recordings are in `.build/verify/`.
 A pass means the screen rendered and its fixture checks held, so open the screenshots. It does not replace [feature acceptance](#feature-acceptance).
 
-**Sharing the machine.** `scripts/machine_queue.py` allows two heavy builds (one on a Mac with fewer than 12 cores) and one simulator at a time across
-every checkout, runs them at low priority on part of the cores, and waits up to two minutes when macOS is short of memory. `check.py`, `verify.py` and the simulator scripts take
-their turn by themselves; wrap anything else: `scripts/machine_queue.py run build -- xcodebuild …`. A run can wait a while for its turn,
-so give it a terminal or a long timeout. If it is cut off, start it again: checks that passed on the same files are kept.
+**Sharing the machine.** `scripts/machine_queue.py` allows two heavy builds (one on a Mac with fewer than 12 cores) and one run per simulator device
+across every checkout, runs them at low priority on part of the cores, and waits up to two minutes when macOS is short of memory. `check.py`,
+`verify.py` and the simulator scripts take their turn by themselves; wrap anything else: `scripts/machine_queue.py run build -- xcodebuild …`.
+A run can wait a while for its turn, so give it a terminal or a long timeout. If it is cut off, start it again: checks that passed on the same files are kept.
+
+The iPhone, iPad and Duo each have their own lane, so runs on different devices go at once; `scripts/machine_queue.py status` lists them. Flows
+on more than one platform take each of those lanes. A run that names no device, or a device of your own (`-d`), takes all three, and a Mac with less
+than 32 GB always does. One `verify.py` still runs its own devices in turn. A checkout from before these lanes takes every device and never overlaps a
+newer run; a newer run that arrives while one waits lets it go first. Wrap another simulator command in the lane of the device it uses:
+`scripts/machine_queue.py run simulator:ipad -- …`. Flows measure dropped frames, so rerun a timing finding seen on a loaded machine.
+Two runs from one checkout share its `.build`: run them one after the other, or from separate checkouts.
 
 ## Local validation
 
