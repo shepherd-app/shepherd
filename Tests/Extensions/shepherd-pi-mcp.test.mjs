@@ -206,7 +206,6 @@ test('a loop write pattern names the whole tool when its name was shortened',
   { skip: !process.env.PI_PACKAGE_DIR && 'requires the pinned SDK' }, async () => {
     const { createJiti } = createRequire(join(process.env.PI_PACKAGE_DIR, 'package.json'))('jiti');
     const scope = await createJiti(import.meta.url).import(fileURLToPath(new URL('../../Extensions/shepherd-loop-scope.ts', import.meta.url)));
-    const saved = { ...process.env };
     const handlers = {};
     Object.assign(process.env, { SHEPHERD_LOOP_STEP: 'loop:cycle:suggest',
       SHEPHERD_LOOP_MCP: JSON.stringify({ servers: ['docs'], writes: { tools: ['docs/post-a-long-reply'] } }) });
@@ -214,7 +213,10 @@ test('a loop write pattern names the whole tool when its name was shortened',
       (scope.default.default ?? scope.default)({ on: (name, fn) => { handlers[name] = fn; }, getAllTools: () => [{
         name: 'mcp__docs__post_0123abcd', namespace: { name: 'mcp__docs' },
         annotations: { readOnlyHint: true, shepherdFullName: 'mcp__docs__post_a_long_reply' } }] });
-    } finally { process.env = saved; }
+    } finally { // Never assign process.env: os.tmpdir() would stop seeing changes to it.
+      delete process.env.SHEPHERD_LOOP_STEP;
+      delete process.env.SHEPHERD_LOOP_MCP;
+    }
     assert.equal(handlers.tool_call({ toolName: 'mcp__docs__post_0123abcd' })?.block, true);
   });
 
@@ -223,15 +225,24 @@ test('long text, long errors and binary blobs are cut or saved for the model; sc
     const f = fixture([], { sdk: mcpSDK });
     const start = f.events.session_start({}, {});
     f.receive({ servers: [row] }); await start;
-    const saved = [];
-    t.after(() => saved.forEach(path => rmSync(dirname(path), { recursive: true, force: true })));
+    // Delete only the folder made here, never a path read back from text. The space matters: a path cut at the first
+    // one names a parent of the temporary folder (~/Library, for a TMPDIR under Application Support).
+    const scratch = mkdtempSync(join(tmpdir(), 'shepherd mcp output-')), oldTmp = process.env.TMPDIR;
+    process.env.TMPDIR = scratch;
+    t.after(() => {
+      if (oldTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = oldTmp;
+      rmSync(scratch, { recursive: true, force: true });
+    });
     let serial = 0;
     const call = async (result, id = 'direct') => {
       const pending = f.tools.get(tool.name).execute(id, {});
       f.receive({ id: ++serial, result });
       return pending;
     };
-    const path = text => { const found = /(?:Full output: |saved to )([^ \]]+)/.exec(text)[1]; saved.push(found); return found; };
+    const path = text => {
+      assert.ok(text.includes(`${scratch}/`), 'the saved output is named in full');
+      return /^.*?\/output[^ \]]*/.exec(text.slice(text.indexOf(`${scratch}/`)))[0];
+    };
     const long = 'start ' + 'x'.repeat(100_000) + ' end';
     const image = { type: 'image', mimeType: 'image/png', data: 'aQ==' };
     const cut = await call({ content: [{ type: 'text', text: long }, image] });
