@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
@@ -86,6 +87,61 @@ extension SettingsPreviewTests {
                 .padding(AppLayout.settingsWideSides)
                 .frame(width: 740, height: AppLayout.settingsModalHeight, alignment: .topLeading)
                 .background(Color.sh.bgWindow)
+        }
+    }
+
+    /// A harness page while its Mac can't be reached (another Mac's), or before This Mac's host answers: the accounts it
+    /// listed before stay, with nothing to change them by.
+    @Test(arguments: ["codex", "antigravity"], ["another-mac", "this-mac"])
+    func accountsAway(_ harness: String, _ mac: String) async throws {
+        let workspace = try PreviewWorkspace()
+        let google = try AntigravityReleaseServer(), npm = try CodexReleaseServer()
+        defer { workspace.stop(); google.stop(); npm.stop() }
+        let vm = workspace.vm, codex = harness == "codex"
+        npm.publish("0.154.0")
+        google.publish("1.6.2")
+        let cache = AccountListingCache(directory: workspace.dir.appendingPathComponent("accounts"))
+        let page: ClientHostConfig.Page = codex ? .codex : .antigravity
+        let rows = codex
+            ? [HostProviderStatus(id: "openai", name: "ChatGPT", badge: "Subscription", auth: .signedIn, detail: "ChatGPT Plus"),
+               HostProviderStatus(id: "openai-api", name: "OpenAI", badge: "API key", auth: .notSignedIn)]
+            : [HostProviderStatus(id: "google", name: "Google", badge: "Subscription", auth: .signedIn, detail: "1.6.2")]
+        if mac == "this-mac" {
+            vm.connectLocalHost(socket: workspace.dir.appendingPathComponent("none.sock").path)
+            cache.save([page.rawValue: rows], for: RemoteHostStore.thisMacListing)
+            // Shepherd's installed copy, read from disk.
+            let root = workspace.dir.appendingPathComponent("harnesses"), folder = root.appendingPathComponent(harness)
+            let version = codex ? "0.154.0" : "1.6.2", tree = folder.appendingPathComponent("versions/\(version)")
+            if codex {
+                let binary = tree.appendingPathComponent("bin/codex")
+                try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("#!/bin/sh\n".utf8).write(to: binary)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+            } else {
+                _ = try StubAgy(in: tree, version: version)
+            }
+            try Data(#"{"active":"\#(version)"}"#.utf8).write(to: folder.appendingPathComponent("current.json"))
+            let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: workspace.defaults,
+                                         installer: HarnessInstaller(root: root, catalog: root, key: Data(),
+                                                                     antigravity: .init(base: google.base, verify: { _ in }),
+                                                                     codex: .init(base: npm.base, verify: { _ in }))) { _, _ in }
+            vm.settings.harnessManager = manager
+            manager.refresh()
+            try await eventuallyOnMain("the latest release") { manager.state(harness).available != nil }
+        } else {
+            let id = vm.remoteHosts.addHost(name: "Studio", host: "127.0.0.1", port: 9, token: "t")
+            cache.save([page.rawValue: rows], for: id)
+            vm.harnessSettingsHostID = id
+        }
+        cache.flush()
+        vm.keepAccounts(in: cache)
+        try await Preview.render("settings-\(harness)-away-\(mac)", size: CGSize(width: 740, height: 620)) {
+            Group {
+                if codex { HarnessAccountSettings(vm: vm, engine: .codex) } else { AntigravitySettings(vm: vm) }
+            }
+            .padding(AppLayout.settingsWideSides)
+            .frame(width: 740, height: 620, alignment: .topLeading)
+            .background(Color.sh.bgWindow)
         }
     }
 
