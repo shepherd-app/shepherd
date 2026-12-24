@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -407,14 +408,296 @@ class QueueTests(unittest.TestCase):
             with machine_queue.lane("simulator", "a flow"):
                 pass
 
-    def test_only_our_booted_devices_are_shut_down(self):
-        devices = [{"name": "Shepherd Verify ipad", "udid": "ours", "state": "Booted"},
+    def test_only_the_devices_just_taken_are_shut_down(self):
+        devices = [{"name": "Shepherd Verify ipad", "udid": "ipad", "state": "Booted"},
+                   {"name": "Shepherd Verify iphone", "udid": "iphone", "state": "Booted"},
                    {"name": "Shepherd Verify duo", "udid": "off", "state": "Shutdown"},
                    {"name": "iPhone 18 Pro", "udid": "theirs", "state": "Booted"}]
-        with patch.object(machine_queue, "simulators", return_value=devices), patch.object(machine_queue.subprocess, "run") as run:
-            machine_queue.shut_down_leftovers()
-        self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["ours"])
+        for taken, shut in ((("ipad",), ["ipad"]), (machine_queue.DEVICES, ["ipad", "iphone"])):
+            with patch.object(machine_queue, "simulators", return_value=devices), patch.object(machine_queue.subprocess, "run") as run:
+                machine_queue.shut_down_leftovers(taken)
+            self.assertEqual([call.args[0][-1] for call in run.call_args_list], shut)
 
+
+def locked(path):
+    with path.open("a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+class SimulatorLaneTests(unittest.TestCase):
+    """The simulator's lanes, in a scratch queue folder with no simulator listed."""
+
+    setUp = QueueTests.setUp
+    child = QueueTests.child
+    STUBS = (f"import sys; sys.path.insert(0, {str(ROOT / 'scripts')!r}); import fcntl, machine_queue as q\n"
+             "q.short_of_memory = lambda: False; q.simulators = lambda: []; q.SIDE_BY_SIDE = True\n")
+
+    def run_on(self, spec, setup=""):
+        """Another process that takes the lane and keeps it until its stdin closes."""
+        body = self.STUBS + setup + f"with q.lane({spec!r}, {spec!r}):\n print('running', flush=True); sys.stdin.read()"
+        process = self.child([sys.executable, "-c", body], stdin=subprocess.PIPE)
+        self.addCleanup(process.stdin.close)
+        return process
+
+    def older_checkout(self):
+        """What a checkout from before there were device lanes does: one exclusive lock on the simulator file."""
+        body = self.STUBS + ("f = open(q.lock_path('simulator'), 'a'); print('asking', flush=True)\n"
+                             "fcntl.flock(f, fcntl.LOCK_EX); q.claim(q.owner_path('simulator'), 'an older run', 1)\n"
+                             "print('running', flush=True); sys.stdin.read()")
+        process = self.child([sys.executable, "-c", body], stdin=subprocess.PIPE)
+        self.addCleanup(process.stdin.close)
+        self.assertEqual(process.stdout.readline(), "asking\n")
+        return process
+
+    def line(self, process):
+        """The next line, or "" once a run that never says it is killed: a lane that never comes must not hang the tests."""
+        watchdog = threading.Timer(30, process.kill)
+        watchdog.start()
+        try:
+            return process.stdout.readline()
+        finally:
+            watchdog.cancel()
+
+    def assert_runs(self, process):
+        while (line := self.line(process)) != "running\n":
+            self.assertRegex(line, "^(Waiting for|Got) the ")
+
+    def assert_waits(self, process):
+        self.assertRegex(self.line(process), "^Waiting for the ")
+
+    def finish(self, process):
+        process.stdin.close()
+        self.assertEqual(process.wait(timeout=30), 0)
+
+    def test_different_devices_run_together_and_one_device_runs_once(self):
+        phone, pad = self.run_on("simulator:iphone"), self.run_on("simulator:ipad")
+        self.assert_runs(phone)
+        self.assert_runs(pad)
+        again = self.run_on("simulator:iphone")
+        self.assert_waits(again)
+        self.finish(phone)
+        self.assert_runs(again)
+
+    def test_a_run_that_names_several_devices_or_none_waits_for_them(self):
+        for spec in ("simulator", "simulator:duo,iphone"):
+            with self.subTest(spec):
+                phone = self.run_on("simulator:iphone")
+                self.assert_runs(phone)
+                both = self.run_on(spec)
+                self.assert_waits(both)
+                self.finish(phone)
+                self.assert_runs(both)
+                after = self.run_on("simulator:duo")
+                self.assert_waits(after)
+                self.finish(both)
+                self.assert_runs(after)
+                self.finish(after)
+
+    def test_devices_are_always_taken_in_one_order(self):
+        self.assertEqual(machine_queue.parse("simulator:duo,iphone"), ("simulator", ("iphone", "duo")))
+        self.assertEqual(machine_queue.parse("simulator"), ("simulator", machine_queue.DEVICES))
+        with self.assertRaises(SystemExit):
+            machine_queue.parse("simulator:watch")
+        self.assertEqual(set(simulator_device.PREFERRED), set(machine_queue.DEVICES))
+
+    def test_a_small_mac_runs_one_simulator_at_a_time(self):
+        with patch.object(machine_queue, "SIDE_BY_SIDE", False):
+            self.assertEqual(machine_queue.parse("simulator:ipad"), ("simulator", machine_queue.DEVICES))
+
+    def test_an_older_checkout_and_a_new_run_never_overlap(self):
+        older = self.older_checkout()
+        self.assert_runs(older)
+        phone = self.run_on("simulator:iphone")
+        self.assert_waits(phone)
+        self.finish(older)
+        self.assert_runs(phone)
+        self.assertIn("simulator:iphone (pid ", machine_queue.owner("simulator"))
+        later = self.older_checkout()
+        time.sleep(0.3)
+        self.assertTrue(locked(machine_queue.lock_path("simulator")))
+        self.finish(phone)
+        self.assert_runs(later)
+
+    def test_a_waiting_older_checkout_goes_before_runs_that_come_after_it(self):
+        phone = self.run_on("simulator:iphone")
+        self.assert_runs(phone)
+        older = self.older_checkout()
+        time.sleep(0.3)  # from saying so to being in the kernel's line
+        pad = self.run_on("simulator:ipad")
+        self.assert_waits(pad)
+        self.finish(phone)
+        self.assert_runs(older)
+        self.finish(older)
+        self.assert_runs(pad)
+
+    def test_runs_that_waited_for_an_older_checkout_then_go_together(self):
+        older = self.older_checkout()
+        self.assert_runs(older)
+        # As when an older run that came after them has the simulator: nothing to give way to, so they block on it.
+        later = "q.older_runs = lambda: set()\n"
+        phone, pad = self.run_on("simulator:iphone", later), self.run_on("simulator:ipad", later)
+        self.assert_waits(phone)
+        self.assert_waits(pad)
+        time.sleep(0.3)
+        self.finish(older)
+        self.assert_runs(phone)
+        self.assert_runs(pad)
+
+    def test_a_run_that_gave_way_keeps_its_place_before_older_runs_that_came_after_it(self):
+        phone = self.run_on("simulator:iphone")
+        self.assert_runs(phone)
+        first = self.older_checkout()
+        time.sleep(0.3)
+        pad = self.run_on("simulator:ipad")
+        self.assert_waits(pad)
+        self.finish(phone)
+        self.assert_runs(first)
+        time.sleep(1.5)  # the new run joins the kernel's line while the first one has the simulator
+        later = self.older_checkout()
+        time.sleep(0.3)
+        self.finish(first)
+        self.assert_runs(pad)
+        self.finish(pad)
+        self.assert_runs(later)
+
+    def test_one_descriptor_with_no_device_takes_every_device(self):
+        queue = f"'{sys.executable}' '{QUEUE}'"
+        script = f'exec 9>>"$({queue} path simulator)"; {queue} hold 9 simulator "a flow"; echo running; read -r'
+        with self.stubbed_xcrun() as environment:
+            shell = self.child(["bash", "-c", script], stdin=subprocess.PIPE, env=environment)
+            self.addCleanup(shell.stdin.close)
+            self.assert_runs(shell)
+            phone = self.run_on("simulator:iphone")
+            self.assert_waits(phone)
+            shell.kill()
+            self.assert_runs(phone)
+
+    @contextlib.contextmanager
+    def stubbed_xcrun(self):
+        tool = self.directory / "xcrun"
+        tool.write_text('#!/bin/bash\necho \'{"devices": {}}\'\n')
+        tool.chmod(0o755)
+        yield dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}")
+
+    def test_a_shell_takes_its_devices_until_it_ends(self):
+        queue = f"'{sys.executable}' '{QUEUE}'"
+        script = f'set -e; lanes=$({queue} take "a \'quoted\' flow" iphone duo); eval "$lanes"; echo running; read -r'
+        with self.stubbed_xcrun() as environment:
+            shell = self.child(["bash", "-c", script], stdin=subprocess.PIPE, env=environment)
+            self.addCleanup(shell.stdin.close)
+            self.assert_runs(shell)
+        self.assertEqual([locked(machine_queue.device_path(d)) for d in machine_queue.DEVICES],
+                         [machine_queue.SIDE_BY_SIDE is True, not machine_queue.SIDE_BY_SIDE, True])
+        self.assertTrue(locked(machine_queue.lock_path("simulator")))
+        shell.kill()
+        shell.wait()
+        self.assertFalse(any(locked(machine_queue.device_path(d)) for d in machine_queue.DEVICES))
+        self.assertFalse(locked(machine_queue.lock_path("simulator")))
+
+    def test_an_inner_run_cannot_add_devices_to_what_is_held(self):
+        with patch.object(machine_queue, "simulators", return_value=[]), patch.object(machine_queue, "SIDE_BY_SIDE", True):
+            with machine_queue.lane("simulator:iphone", "outer"):
+                with machine_queue.lane("simulator:iphone", "inner"):
+                    pass
+                with self.assertRaises(SystemExit), machine_queue.lane("simulator:ipad", "inner"):
+                    pass
+            self.assertEqual(machine_queue.held(), set())
+            with machine_queue.lane("simulator", "outer"), machine_queue.lane("simulator:ipad", "inner"):
+                pass
+
+    def test_status_shows_each_devices_lane(self):
+        def status():
+            out = io.StringIO()
+            with patch.object(machine_queue, "simulators", return_value=[]), contextlib.redirect_stdout(out):
+                machine_queue.status()
+            return out.getvalue()
+
+        phone = self.run_on("simulator:iphone")
+        self.assert_runs(phone)
+        self.assertRegex(status(), r"(?m)^iphone +simulator:iphone \(pid .*\nipad +(free|simulator)")
+        self.assertRegex(status(), r"(?m)^duo +")
+        self.finish(phone)
+        self.assertRegex(status(), r"(?m)^iphone +free\nipad +free\nduo +free$")
+        older = self.older_checkout()
+        self.assert_runs(older)
+        self.assertRegex(status(), r"(?m)^simulator +every device: an older run \(pid ")
+
+
+class SimulatorScriptTests(unittest.TestCase):
+    """The scripts themselves, with every Apple tool stubbed: which device lanes each holds while it uses a simulator."""
+
+    XCRUN = """#!/usr/bin/env python3
+import fcntl, json, os, sys
+sys.path.insert(0, os.environ["STUB_SCRIPTS"])
+import machine_queue as q
+arguments = sys.argv[1:]
+def held(path):
+    with path.open("a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+if arguments[:3] == ["simctl", "list", "devices"]:
+    kind = "iPad-Pro-13-inch-M5-16GB" if os.environ["STUB_DEVICE"].endswith("ipad") else "iPhone-18-Pro"
+    device = {"name": os.environ["STUB_DEVICE"], "udid": "UDID", "state": "Shutdown", "isAvailable": True,
+              "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType." + kind}
+    print(json.dumps({"devices": {"rt": [device]}}))
+elif arguments[:3] == ["simctl", "list", "runtimes"]:
+    types = [{"identifier": "com.apple.CoreSimulator.SimDeviceType." + kind} for kind in ("iPhone-18-Pro", "iPad-Pro-13-inch-M5-16GB")]
+    print(json.dumps({"runtimes": [{"identifier": "rt", "version": "27.0", "isAvailable": True, "supportedDeviceTypes": types}]}))
+elif arguments[:2] == ["simctl", "install"]:
+    with open(os.environ["STUB_LOG"], "a") as log:
+        log.write(" ".join(d for d in q.DEVICES if held(q.device_path(d))) + "\\n")
+elif arguments[:2] == ["simctl", "io"]:
+    print("Recording started", flush=True)
+elif arguments[:2] == ["simctl", "launch"]:
+    print("FIXTURE READY home")
+"""
+
+    def held_while_installing(self, script, device, arguments):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            tools = {"xcrun": self.XCRUN, "xcodebuild": "#!/bin/bash\n", "codesign": "#!/bin/bash\n",
+                     "swiftc": '#!/bin/bash\nshift $(($# - 1)); mkdir -p "${1%/*}"; printf "#!/bin/bash\\n" >"$1"; chmod +x "$1"\n',
+                     # `run build` would share this checkout's packages: only run its command.
+                     "python3": f'#!/bin/bash\n[[ "$2 $3" == "run build" ]] && {{ shift 4; exec "$@"; }}\nexec \'{sys.executable}\' "$@"\n'}
+            for name, body in tools.items():
+                (scratch / name).write_text(body)
+                (scratch / name).chmod(0o755)
+            environment = dict(os.environ, PATH=f"{scratch}:{os.environ['PATH']}", SHEPHERD_QUEUE_DIR=folder, TMPDIR=folder,
+                               STUB_SCRIPTS=str(ROOT / "scripts"), STUB_LOG=str(scratch / "held"), STUB_DEVICE=device,
+                               SHEPHERD_UI_FLOWS_DERIVED_DATA=str(scratch / "derived"))
+            environment.pop("SHEPHERD_QUEUE_HELD", None)
+            environment.pop("SHEPHERD_SIMULATOR_SET", None)
+            command = ["bash", str(ROOT / verify.IOS / script), *arguments, "-o", str(scratch / "out"), "-p", folder, "-a", folder]
+            result = subprocess.run(command + (["home"] if script == "run-simulator.sh" else []),
+                                    env=environment, capture_output=True, text=True, timeout=120)
+            self.assertTrue((scratch / "held").exists(), result.stdout + result.stderr)
+            return set((scratch / "held").read_text().splitlines())
+
+    def setUp(self):
+        if not machine_queue.SIDE_BY_SIDE:
+            self.skipTest("this Mac runs one simulator at a time")
+
+    def test_renders_take_the_lane_of_the_device_they_draw_on(self):
+        renders = lambda device: self.held_while_installing("run-simulator.sh", device, ["-d", "UDID", "-s", "light"])
+        self.assertEqual(renders("Shepherd Verify ipad"), {"ipad"})
+        self.assertEqual(renders("iPhone 18 Pro"), {"iphone ipad duo"})
+        self.assertEqual(self.held_while_installing("run-simulator.sh", "Shepherd Verify iphone", ["--platform", "iphone", "-s", "light"]),
+                         {"iphone"})
+
+    def test_flows_take_the_lanes_of_their_platforms(self):
+        flows = lambda *arguments, device="iphone": self.held_while_installing(
+            "run-ui-flows.sh", f"Shepherd Verify {device}", [*arguments, "-s", "light"])
+        self.assertEqual(flows("-c", "iphone"), {"iphone"})
+        self.assertEqual(flows("-c", "iphone,ipad-landscape"), {"iphone ipad"})
+        self.assertEqual(flows("-c", "duo-open,ipad-landscape,ipad-portrait", device="ipad"), {"ipad duo"})
+        self.assertEqual(flows("-c", "iphone", "-d", "UDID"), {"iphone ipad duo"})
 
 if __name__ == "__main__":
     unittest.main()
