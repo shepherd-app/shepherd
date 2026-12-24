@@ -57,10 +57,13 @@ final class FleetFSEvents {
         }
     }
 
+    #if DEBUG
     /// Tests: run in the stream's callback, with the paths it was told, before it looks at its owner and once it is done,
-    /// so a test can stop the stream while a callback is on its way.
-    nonisolated(unsafe) static var beforeCallback: (([String]) -> Void)?
-    nonisolated(unsafe) static var afterCallback: (([String]) -> Void)?
+    /// so a test can stop the stream while a callback is on its way. Set before `start`: the stream takes its own copy,
+    /// so its delivery queue reads nothing that can still change.
+    var beforeCallback: (@Sendable ([String]) -> Void)?
+    var afterCallback: (@Sendable ([String]) -> Void)?
+    #endif
     /// Tests: events are received and thrown away, the way a dropped one is, so a test can make an index drift.
     var isDropping: Bool {
         get { lock.withLock { dropping } }
@@ -129,9 +132,11 @@ final class FleetFSEvents {
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, ids in
             guard let info else { return }
             let names = unsafeBitCast(paths, to: CFArray.self) as? [String] ?? []
-            FleetFSEvents.beforeCallback?(names)
-            defer { FleetFSEvents.afterCallback?(names) }
             let target = Unmanaged<Target>.fromOpaque(info).takeUnretainedValue()
+            #if DEBUG
+            target.beforeCallback?(names)
+            defer { target.afterCallback?(names) }
+            #endif
             var events: [Event] = []
             events.reserveCapacity(count)
             for index in 0..<min(count, names.count) { events.append(Event(path: names[index], flags: flags[index], id: ids[index])) }
@@ -166,10 +171,17 @@ final class FleetFSEvents {
         let queue: DispatchQueue
         let excludedDirectoryNames: Set<String>
         weak var owner: FleetFSEvents?
+        #if DEBUG
+        let beforeCallback: (@Sendable ([String]) -> Void)?
+        let afterCallback: (@Sendable ([String]) -> Void)?
+        #endif
 
         init(_ owner: FleetFSEvents) {
             (root, queue, excludedDirectoryNames) = (owner.root, owner.queue, owner.excludedDirectoryNames)
             self.owner = owner
+            #if DEBUG
+            (beforeCallback, afterCallback) = (owner.beforeCallback, owner.afterCallback)
+            #endif
         }
     }
 
