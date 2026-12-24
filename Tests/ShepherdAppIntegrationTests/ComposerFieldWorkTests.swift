@@ -30,6 +30,27 @@ struct ComposerFieldWorkTests {
         #expect(thread.store.draft.hasSuffix("dog.\nhello"))
     }
 
+    /// With a chip in the draft, AppKit copying the editor's words back to the cell compares them all, words and
+    /// attributes: a keystroke asks for no such copy.
+    @Test func aKeystrokeInADraftWithAChipCopiesNothingBackToTheCell() async throws {
+        let thread = ComposerThread(focused: true, animated: false)
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        thread.store.draft = "/skill:debug " + String(repeating: "The quick brown fox jumps over the lazy dog.\n", count: 1_500)
+        try await thread.settle()
+        let editor = try #require(thread.focusedEditor as? ComposerTextField.Editor)
+        #expect(editor.textStorage?.attribute(.attachment, at: 0, effectiveRange: nil) is SHSkillChipAttachment)
+
+        for letter in "hello" {
+            SHRenderProbe.start()
+            thread.type(String(letter))
+            try await thread.settle()
+            let counts = SHRenderProbe.stop()
+            #expect(counts["text.composerFieldCarried", default: 0] == 0, "\"\(letter)\": \(counts)")
+        }
+        #expect(thread.store.draft.hasSuffix("dog.\nhello"))
+    }
+
     /// A keystroke in a long draft lays out the draft's first lines, not the draft: the field is as tall as
     /// its eight lines need.
     @Test func aKeystrokeMeasuresOnlyTheFirstLines() async throws {
