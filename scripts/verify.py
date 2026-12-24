@@ -9,10 +9,14 @@
 
     --platforms iphone,ipad,duo   --screens home,thread   --flows TapOpenThread   --base <ref>   --again
 
-The plan runs one check at a time, its devices in turn. Builds and simulators take scripts/machine_queue.py's lanes, so
-any number of agents can run this at once and the machine does two builds and one run per simulator device. A check that
-passed is not run again until a file changes, so a run that was interrupted (or timed out waiting for its turn) carries on
-where it stopped: start it again.
+The iOS checks run beside the others, each side one check at a time; on a small or overloaded Mac, or with --serial,
+everything runs one at a time. Builds and simulators take scripts/machine_queue.py's lanes, so any number of agents can
+run this at once and the machine does two builds and one run per simulator device.
+
+A check that passed is not run again while everything it can read is unchanged: its modules and their dependencies (from
+Package.swift and the Xcode project), its tests and the files they name, its scripts, the toolchain and the environment.
+A file that can't be placed counts for every check. So a run that was interrupted (or timed out waiting for its turn)
+carries on where it stopped: start it again. Only this checkout's passes count, and --again reruns them all.
 
 Results, logs and screenshots are in .build/verify/. Exit 0: everything planned passed. 1: something failed.
 3: nothing failed, but something could not run. Screenshots prove a screen rendered, not that it looks right: open them.
@@ -347,6 +351,267 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
     return checks, notes
 
 
+# What a check can read is worked out by leaving out what it provably cannot, so a file nobody placed counts for every check.
+# A string literal, and the call that joins it onto a URL when there is one.
+SWIFT_LITERAL = re.compile(r'''((?:appendingPathComponent\(|appending\((?:path|component): *|\.appending\()\s*)?"((?:[^"\\\n]|\\.)*)"''')
+SCRIPT_PATH = re.compile(r"(?:App|Sources|Tests|Packages|Vendor|Extensions|docs|scripts)(?:/[\w+.*-]+)+")
+RUN_SH_MODULES = re.compile(r"^for module in ([\w ]+); do", re.M)
+# Variables that change what a build or test does; the queue's own only change how long it waits.
+ENVIRONMENT = re.compile(r"(?:SHEPHERD_(?!QUEUE_)|FIXTURE_|FLOW_|SWT_|SIMCTL_CHILD_|AG_|PI_|NODE)\w*"
+                         r"|DEVELOPER_DIR|SDKROOT|TOOLCHAINS|MACOSX_DEPLOYMENT_TARGET|CI|LANG|LC_ALL|TZ")
+
+
+def output(*command: str, cwd: Path = ROOT) -> str:
+    return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True, timeout=300).stdout
+
+
+@dataclass
+class Graph:
+    """The local Swift targets, and the products Xcode targets link."""
+    folders: dict[str, str]  # target -> its folder, ending in "/"
+    needs: dict[str, set[str]]  # target -> local targets and products it depends on
+    products: dict[str, set[str]]
+    xcode: dict[str, set[str]]  # Xcode target -> products it and the targets it depends on link
+    xcode_sources: set[str]  # files under Sources the Xcode project compiles itself
+
+    def closure(self, names) -> set[str]:
+        found: set[str] = set()
+        queue = list(names)
+        while queue:
+            name = queue.pop()
+            for target in self.products.get(name, {name}):
+                if target in self.folders and target not in found:
+                    found.add(target)
+                    queue += self.needs[target]
+        return found
+
+
+def graph(root: Path = ROOT) -> Graph:
+    folders, needs, products = {}, {}, {}
+    packages = [""]
+    while packages:
+        prefix = packages.pop(0)
+        package = json.loads(output("swift", "package", "dump-package", "--package-path", str(root / prefix), cwd=root))
+        for target in package["targets"]:
+            name = target["name"]
+            default = f"{'Tests' if target['type'] == 'test' else 'Sources'}/{name}"
+            folders[name] = f"{prefix}{target.get('path') or default}/"
+            needs[name] = {value[0] for dependency in target["dependencies"] for value in dependency.values()}
+        for product in package["products"]:
+            products[product["name"]] = set(product["targets"])
+        for dependency in package["dependencies"]:
+            for local in dependency.get("fileSystem", []):
+                folder = os.path.relpath(os.path.realpath(local["path"]), os.path.realpath(root))
+                if not folder.startswith(("Vendor", "..")):  # vendored code always counts
+                    packages.append(folder + "/")
+    project = json.loads(output("plutil", "-convert", "json", "-o", "-", "Shepherd.xcodeproj/project.pbxproj", cwd=root))["objects"]
+    natives = {key: value for key, value in project.items() if value["isa"] == "PBXNativeTarget"}
+
+    def linked(key: str, seen: set[str]) -> set[str]:
+        target = natives[key]
+        seen.add(key)
+        found = {project[p].get("productName", "") for p in target.get("packageProductDependencies", [])}
+        for dependency in target.get("dependencies", []):
+            if (other := project[dependency].get("target")) in natives and other not in seen:
+                found |= linked(other, seen)
+        return found
+
+    return Graph(folders, needs, products, {value["name"]: linked(key, set()) for key, value in natives.items()},
+                 {value["path"] for value in project.values() if value["isa"] == "PBXFileReference" and value.get("path", "").startswith("Sources/")})
+
+
+def toolchain_environment() -> str:
+    """What a result depends on outside the checkout: the Xcodes a check may use, macOS, Python and the environment."""
+    before = os.environ.get("DEVELOPER_DIR")
+    with contextlib.suppress(OSError):
+        check_py.select_xcode()  # the one check.py builds with
+    chosen = os.environ.get("DEVELOPER_DIR", "")
+    if before is None:
+        os.environ.pop("DEVELOPER_DIR", None)
+    folders = {before or output("xcode-select", "-p").strip(), chosen}
+    xcodes = []
+    for folder in sorted(filter(None, folders)):
+        version = Path(folder).parent / "version.plist"  # an update keeps the path
+        xcodes.append((folder, version.read_bytes().hex() if version.exists() else ""))
+    return json.dumps([xcodes, os.uname().release, os.uname().version, sys.version,
+                       sorted((name, value) for name, value in os.environ.items() if ENVIRONMENT.fullmatch(name))])
+
+
+def tree_entries(state: str) -> dict[str, str]:
+    """path -> "mode blob" for every file of a tree() snapshot."""
+    entries = {}
+    for record in git("ls-tree", "-r", "-z", "--full-tree", state).split("\0"):
+        if record:
+            meta, path = record.split("\t", 1)
+            mode, _, blob = meta.split(" ")
+            entries[path] = f"{mode} {blob}"
+    return entries
+
+
+class Inputs:
+    """The files each check can read, and a digest of them."""
+
+    def __init__(self, checks: list[Check], entries: dict[str, str], shared: Graph | None, environment: str,
+                 root: Path = ROOT, runtimes: str = ""):
+        self.checks = {check.id: check for check in checks}
+        self.entries, self.graph, self.environment, self.root, self.runtimes = entries, shared, environment, root, runtimes
+        self.folders = {"/".join(parts[:count]) for parts in (path.split("/") for path in entries) for count in range(1, len(parts))}
+        self.cache: dict[str, set[str]] = {}
+
+    def resolve(self, candidate: str) -> str | None:
+        candidate = candidate.rstrip("/")
+        return candidate if candidate in self.entries or candidate in self.folders else None
+
+    def script_references(self, command: list[str]) -> set[str]:
+        """The paths a check's shell scripts name, and the scripts those run."""
+        found: set[str] = set()
+        queue = [argument for argument in command if argument.endswith(".sh")]
+        while queue:
+            for token in SCRIPT_PATH.findall(read(self.root, queue.pop())):
+                parts = token.split("/")
+                glob = next((index for index, part in enumerate(parts) if "*" in part), len(parts))
+                if (path := self.resolve("/".join(parts[:glob]))) and path not in found:
+                    found.add(path)
+                    if path.endswith(".sh"):
+                        queue.append(path)
+        return found
+
+    def literal_references(self, paths) -> set[str]:
+        """The files and folders that string literals in these Swift files name, from the root or from Tests/.
+
+        A lone folder name ("docs", "Sources") is mostly fixture data, so it counts only where it is joined onto a path,
+        in a file that can reach the checkout: one that uses #filePath, or a type declared in one that does."""
+        texts = {path: read(self.root, path) for path in paths}
+        rooted = {name for text in texts.values() if "#filePath" in text for name in TYPE.findall(text)}
+        reaches = re.compile("#filePath" + "".join(rf"|\b{re.escape(name)}\." for name in sorted(rooted)))
+        found = set()
+        for text in texts.values():
+            lone = bool(reaches.search(text))
+            for join, written in SWIFT_LITERAL.findall(text):
+                fixed = written.split("\\(")[0]
+                literal = re.sub(r"^(?:\.\.?/)+", "", fixed).strip("/")
+                if literal in ("", ".", ".."):
+                    continue
+                joined = lone and (join or fixed != written or written.startswith("../"))
+                for candidate in (literal, "Tests/" + literal):
+                    if (path := self.resolve(candidate)) and (joined or "/" in literal or path in self.entries):
+                        found.add(path)
+        return found
+
+    def files(self, id: str) -> set[str]:
+        if id not in self.cache:
+            found = self.own_files(id)
+            for need in self.checks[id].needs:
+                if need in self.checks:
+                    found |= self.files(need)
+            self.cache[id] = found
+        return set(self.cache[id])
+
+    def own_files(self, id: str) -> set[str]:
+        kind = id.split("/")[0]
+        shared = self.graph
+        everything = set(self.entries)
+        if shared is None:
+            return everything
+        mac_app_folders = {"App", "Shepherd.xcodeproj"}  # nothing `swift build` compiles
+        excluded_tops = {"docs", ".github"}
+        excluded = ["Tests/Release/", f"{IOS}/"]
+        referenced: set[str] = set()
+        if id.startswith("mac/") and id != "mac/app":
+            closure = shared.closure([id[4:]])
+            if id[4:] not in closure:
+                return everything
+            excluded_tops |= mac_app_folders
+        elif id == "node/stage":
+            closure = set()
+            excluded_tops |= mac_app_folders
+        elif id == "ios/logic":
+            modules = RUN_SH_MODULES.search(read(self.root, f"{IOS}/run.sh"))
+            if not modules:
+                return everything
+            closure = shared.closure(modules[1].split())
+            excluded_tops |= mac_app_folders
+        elif id == "mac/app":
+            closure = shared.closure(set().union(*shared.xcode.values()))
+        elif kind in ("ios", "flows", *PLATFORMS):
+            if not shared.xcode.get("Shepherd iOS"):
+                return everything
+            closure = shared.closure(shared.xcode["Shepherd iOS"])
+            referenced |= shared.xcode_sources
+        else:  # Python and Node tests can read anything, as can a check this doesn't know
+            return everything
+
+        referenced |= self.script_references(self.checks[id].command)
+        included = tuple(shared.folders[target] for target in closure)
+        outside = tuple(folder for target, folder in shared.folders.items()
+                        if target not in closure and not (included and folder.startswith(included)))
+        # Swift the check runs can open files by name: tests, their helpers, and the sources a script compiles.
+        tests = tuple(folder for folder in included if folder.startswith("Tests/"))
+        compiled = tuple(ref for ref in referenced if ref.startswith(f"{IOS}/"))
+        readers = [path for path in self.entries if path.endswith((".swift", ".c"))
+                   and ((tests and path.startswith(tests)) or path in compiled or path.startswith(tuple(ref + "/" for ref in compiled) or ("\0",)))]
+        referenced |= self.literal_references(readers)
+        named = tuple(path + "/" for path in referenced)
+
+        def can_read(path: str) -> bool:
+            if path in referenced or (named and path.startswith(named)) or (included and path.startswith(included)):
+                return True
+            top, slash, _ = path.partition("/")
+            if not slash:
+                return not path.endswith(".md")
+            return top not in excluded_tops and not path.startswith((*excluded, *outside))
+
+        found = {path for path in self.entries if can_read(path)}
+        # A symlink inside a module (the bundled extensions) reads as what it points to.
+        for path in [p for p in found if self.entries[p].startswith("120000")]:
+            with contextlib.suppress(OSError):
+                target = os.path.relpath((self.root / path).resolve(), self.root.resolve())
+                found |= {other for other in self.entries if other == target or other.startswith(target + "/")}
+        return found
+
+    def digest(self, id: str) -> str:
+        digest = hashlib.sha256(self.environment.encode())
+        if id.split("/")[0] in ("flows", *PLATFORMS):
+            digest.update(self.runtimes.encode())
+        for path in sorted(self.files(id)):
+            digest.update(f"{path}\0{self.entries[path]}\0".encode(errors="surrogateescape"))
+        return digest.hexdigest()
+
+
+def inputs_now(checks: list[Check], state: str) -> Inputs:
+    try:
+        shared = graph()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"Couldn't read the package graph, so every file counts for every check: {error}", flush=True)
+        shared = None
+    runtimes = ""
+    if any(check.id.split("/")[0] in ("flows", *PLATFORMS) for check in checks):
+        with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+            listing = json.loads(output("xcrun", "simctl", "list", "runtimes", "-j"))["runtimes"]
+            runtimes = json.dumps(sorted((r["identifier"], r.get("buildversion", "")) for r in listing))
+    return Inputs(checks, tree_entries(state), shared, toolchain_environment(), runtimes=runtimes)
+
+
+# A build is a step, not evidence: it is incremental, and what needs it must see its own products.
+STEPS = ("ios/build", "ios/fixture", "node/stage")
+
+
+def command_key(check: Check) -> str:
+    return hashlib.sha256(json.dumps([check.command, check.env], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def to_reuse(checks: list[Check], results: dict, digests: dict[str, str], root: Path = ROOT) -> set[str]:
+    """The checks whose last pass still stands. A step stands only when everything that needs it does too."""
+    reused: set[str] = set()
+    for check in reversed(checks):  # what needs a check comes after it
+        last = results.get(check.id, {})
+        fresh = (last.get("status") == "passed" and last.get("key") == command_key(check) and last.get("root") == str(root)
+                 and last.get("inputs") == digests[check.id])
+        if fresh and (check.id not in STEPS or all(other.id in reused for other in checks if check.id in other.needs)):
+            reused.add(check.id)
+    return reused
+
+
 def git(*arguments: str, **options) -> str:
     return subprocess.run(["git", *arguments], cwd=ROOT, check=True, capture_output=True, text=True, **options).stdout
 
@@ -380,18 +645,21 @@ def descendants(pid: int) -> list[int]:
     return found
 
 
-def stop(process: subprocess.Popen) -> None:
-    """End a check and what it started. bash runs its cleanup trap once its own foreground command has ended."""
-    for pid in descendants(process.pid):
+def stop(*processes: subprocess.Popen) -> None:
+    """End checks and what they started. bash runs its cleanup trap once its own foreground command has ended."""
+    for process in processes:
+        for pid in descendants(process.pid):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        process.terminate()
+    deadline = time.monotonic() + 60
+    for process in processes:
         try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    process.terminate()
-    try:
-        process.wait(60)
-    except subprocess.TimeoutExpired:
-        process.kill()
+            process.wait(max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            process.kill()
 
 
 # Swift Testing's closing line. It prints test arguments too, and one can hold a whole summary line of another run.
@@ -406,56 +674,168 @@ def ran_nothing(text: str) -> bool:
     return "Test run with 0 tests" in text
 
 
-def run(check: Check, log: Path) -> tuple[str, str]:
-    """Run one check: (passed | failed | not run, why)."""
-    command = list(check.command)
-    for index, argument in enumerate(command):
-        if argument.startswith("@"):  # the platform's reusable simulator
-            device = subprocess.run(python("scripts/simulator_device.py", "ensure", argument[1:]), cwd=ROOT, capture_output=True, text=True)
-            if device.returncode:
-                return "not run", (device.stderr or device.stdout).strip()
-            command[index] = device.stdout.strip()
-    if any(folder in " ".join(command) for folder in ("ios-dd", "mac-dd")) and shutil.disk_usage(ROOT).free < MIN_FREE_GB << 30:
-        return "not run", f"less than {MIN_FREE_GB} GB free"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    # No new session: a caller that kills this process group must take the check with it.
-    if check.lane:
-        command = python("scripts/machine_queue.py", "run", check.lane, "--", *command)
-    with log.open("w") as output:
-        process = subprocess.Popen(command, cwd=ROOT, env=dict(os.environ, **check.env), text=True, stdin=subprocess.DEVNULL,
-                                   stdout=output, stderr=subprocess.STDOUT)
+class Running:
+    """A check that has been started. poll() gives (passed | failed | not run, why) once there is a result."""
+
+    def __init__(self, check: Check, log: Path):
+        self.check, self.log, self.started = check, log, time.monotonic()
+        self.built = False
+        self.process: subprocess.Popen | None = None
+        self.result: tuple[str, str] | None = None
+        command = list(check.command)
+        for index, argument in enumerate(command):
+            if argument.startswith("@"):  # the platform's reusable simulator
+                device = subprocess.run(python("scripts/simulator_device.py", "ensure", argument[1:]), cwd=ROOT, capture_output=True, text=True)
+                if device.returncode:
+                    self.result = "not run", (device.stderr or device.stdout).strip()
+                    return
+                command[index] = device.stdout.strip()
+        if any(folder in " ".join(command) for folder in ("ios-dd", "mac-dd")) and shutil.disk_usage(ROOT).free < MIN_FREE_GB << 30:
+            self.result = "not run", f"less than {MIN_FREE_GB} GB free"
+            return
+        log.parent.mkdir(parents=True, exist_ok=True)
+        # No new session: a caller that kills this process group must take the check with it.
+        if check.lane:
+            command = python("scripts/machine_queue.py", "run", check.lane, "--", *command)
+        with log.open("w") as output:
+            self.process = subprocess.Popen(command, cwd=ROOT, env=dict(os.environ, **check.env), text=True,
+                                            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
         # Time waiting for a turn is not the check's own: the deadline moves until the log stops saying so.
-        deadline, waiting = time.monotonic() + check.minutes * 60, ""
-        try:
-            while process.poll() is None:
-                last = tail(log, 1)
-                if last.startswith(("Waiting for the ", "Load is ")):
-                    deadline = time.monotonic() + check.minutes * 60
-                    if last != waiting:
-                        print(f"    {last}", flush=True)
-                        waiting = last
-                if time.monotonic() > deadline:
-                    stop(process)
-                    return "failed", f"no result after {check.minutes} min (load {os.getloadavg()[0]:.0f})"
-                time.sleep(1)
-        except BaseException:
-            stop(process)
-            raise
-    text = log.read_text(errors="replace")
+        self.deadline, self.waiting = time.monotonic() + check.minutes * 60, ""
+
+    def poll(self) -> tuple[str, str] | None:
+        if self.result:
+            return self.result
+        if self.process.poll() is None:
+            last = tail(self.log, 1)
+            if last.startswith(("Waiting for the ", "Load is ")):
+                self.deadline = time.monotonic() + self.check.minutes * 60
+                if last != self.waiting:
+                    print(f"    {self.check.id}: {last}", flush=True)
+                    self.waiting = last
+            if time.monotonic() <= self.deadline:
+                return None
+            stop(self.process)
+            self.result = "failed", f"no result after {self.check.minutes} min (load {os.getloadavg()[0]:.0f})"
+        else:
+            self.result = judge(self.check, self.log.read_text(errors="replace"), self.process.returncode)
+        return self.result
+
+    def holds_packages(self) -> bool:
+        """A test target is done with .build's packages once it has built."""
+        if not uses_packages(self.check):
+            return False
+        if not self.check.id.startswith("mac/") or self.check.id == "mac/app":
+            return True
+        if not self.built:
+            with contextlib.suppress(OSError):
+                self.built = bool(re.search(r"^Build complete: |: skipping the build$", self.log.read_text(errors="replace"), re.M))
+        return not self.built
+
+
+def uses_packages(check: Check) -> bool:
+    """Whether it builds from this checkout's .build, where two package builds at once would trip over each other."""
+    return check.id.startswith(("mac/", "flows/")) or check.id == "ios/build"
+
+
+def judge(check: Check, text: str, returncode: int) -> tuple[str, str]:
     if check.id.split("/")[0] in (*PLATFORMS, "flows") and (missing := re.findall(r"^not run: (.*)", text, re.M)):
         # One device's skip must not hide another's failure, or a script that stopped before it reported its results.
         failure = re.search(r"^(?:FAIL|FINDINGS|NOT ANALYZED)\b.*", text, re.M)
         stopped = check.id.startswith("flows/") and not re.search(r"^Results in ", text, re.M)
-        if process.returncode and (failure or stopped):
-            return "failed", f"{failure[0] if failure else f'exit {process.returncode}'}; not run: {', '.join(missing)}"
+        if returncode and (failure or stopped):
+            return "failed", f"{failure[0] if failure else f'exit {returncode}'}; not run: {', '.join(missing)}"
         return "not run", "; ".join(missing)
-    if process.returncode:
+    if returncode:
         load = os.getloadavg()[0]
-        return "failed", f"exit {process.returncode}" + (f", load {load:.0f}: may be the machine" if machine_queue.overloaded() else "")
+        return "failed", f"exit {returncode}" + (f", load {load:.0f}: may be the machine" if machine_queue.overloaded() else "")
     # A filter that matches nothing exits 0.
     if check.id.startswith("mac/") and ran_nothing(text):
         return "failed", "no tests ran"
     return "passed", ""
+
+
+def run(check: Check, log: Path) -> tuple[str, str]:
+    """Run one check to its end."""
+    running = Running(check, log)
+    try:
+        while not (result := running.poll()):
+            time.sleep(1)
+    except BaseException:
+        stop(running.process)
+        raise
+    return result
+
+
+def parallel_capable() -> bool:
+    return machine_queue.SIDE_BY_SIDE and machine_queue.SLOTS["build"] > 1
+
+
+def room_for_two() -> bool:
+    """Whether this Mac can take a second check beside the one running, right now."""
+    return parallel_capable() and not machine_queue.overloaded() and not machine_queue.short_of_memory()
+
+
+def tracks(checks: list[Check], serial: bool) -> list[list[Check]]:
+    """The iOS checks and the rest, which can go side by side. What a check needs is always on its own side."""
+    ios = [check for check in checks if check.id.split("/")[0] in ("ios", "flows", *PLATFORMS)]
+    rest = [check for check in checks if check not in ios]
+    return [rest, ios] if ios and rest and not serial and parallel_capable() else [list(checks)]
+
+
+def log_path(id: str) -> Path:
+    return OUT / "logs" / (re.sub(r"[/,]", "-", id) + ".log")
+
+
+def execute(sides: list[list[Check]], outcome: dict[str, str], finished) -> None:
+    """Run each side in order, the sides together when there is room. `finished(check, status, why, seconds)` records one."""
+    sides = [list(side) for side in sides]
+    running: dict[int, Running] = {}
+    # One place in the build line for build steps in a row, not one each, while only one check can run at a time. What
+    # starts under the hold inherits it, so nothing starts beside a held build and the hold ends before two run.
+    turn, holding = contextlib.ExitStack(), False
+
+    def settle(check: Check, status: str, why: str, seconds: float) -> None:
+        outcome[check.id] = status
+        finished(check, status, why, seconds)
+
+    try:
+        while running or any(sides):
+            for index, side in enumerate(sides):
+                while side and index not in running:
+                    check = side[0]
+                    if check.id in outcome:  # reused
+                        side.pop(0)
+                        continue
+                    if blocked := [need for need in check.needs if not outcome.get(need, "").startswith("passed")]:
+                        side.pop(0)
+                        settle(check, "not run", f"{blocked[0]} did not pass", 0.0)
+                        continue
+                    if running and (holding or not room_for_two()):
+                        break
+                    if uses_packages(check) and any(other.holds_packages() for other in running.values()):
+                        break
+                    side.pop(0)
+                    others = any(other.id not in outcome for rest in sides if rest is not side for other in rest)
+                    hold = check.lane == "build" and not running and not (others and room_for_two())
+                    if holding and not hold:
+                        turn.close()
+                        holding = False
+                    elif hold and not holding and "build" not in machine_queue.held():
+                        turn.enter_context(machine_queue.lane("build", "verify.py"))
+                        holding = True
+                    print(f"  running  {check.id}", flush=True)
+                    running[index] = Running(check, log_path(check.id))
+            for index, started in list(running.items()):
+                if result := started.poll():
+                    del running[index]
+                    settle(started.check, *result, time.monotonic() - started.started)
+            if running:
+                time.sleep(0.5)
+        turn.close()
+    except BaseException:
+        stop(*(started.process for started in running.values() if started.process))
+        raise
 
 
 def tail(log: Path, lines: int) -> str:
@@ -470,6 +850,7 @@ def main() -> int:
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--failed", action="store_true")
     parser.add_argument("--again", action="store_true", help="rerun checks that already passed on these files")
+    parser.add_argument("--serial", action="store_true", help="run one check at a time")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--no-simulator", action="store_true")
     parser.add_argument("--base", default="origin/nightly")
@@ -501,40 +882,42 @@ def main() -> int:
         except (OSError, ValueError):
             results = {}
         state = tree()
+        inputs = inputs_now(checks, state)
+        digests = {check.id: inputs.digest(check.id) for check in checks}
+        reused = set() if args.again else to_reuse(checks, results, digests)
         outcome: dict[str, str] = {}
-        turn = contextlib.ExitStack()  # one place in the build line for build steps in a row, not one each
         for check in checks:
-            if check.lane != "build":
-                turn.close()
-            key = hashlib.sha256(json.dumps([check.command, check.env], sort_keys=True).encode()).hexdigest()[:16]
             last = results.get(check.id, {})
-            same = last.get("key") == key and last.get("status") == "passed"
-            # A build is a step, not evidence: it is incremental, and what needs it must see this tree's.
-            step = check.id in ("mac/app", "ios/build", "ios/fixture", "node/stage")
-            if same and not args.again and (last.get("tree") == state or (args.failed and not step)):
-                outcome[check.id] = "passed" if last.get("tree") == state else "passed earlier, files changed since"
+            if check.id in reused:
+                outcome[check.id] = "passed"
+                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last["at"]))
+                print(f"  reused   {check.id} (passed {when}, nothing it reads has changed)", flush=True)
+            elif (args.failed and not args.again and check.id not in STEPS and last.get("status") == "passed"
+                  and last.get("key") == command_key(check)):
+                outcome[check.id] = "passed earlier, files changed since"
                 print(f"  {outcome[check.id]:8} {check.id} (kept)", flush=True)
-                continue
-            if blocked := [need for need in check.needs if not outcome.get(need, "").startswith("passed")]:
-                status, why, seconds = "not run", f"{blocked[0]} did not pass", 0.0
-            else:
-                print(f"  running  {check.id}", flush=True)
-                if check.lane == "build" and "build" not in machine_queue.held():
-                    turn.enter_context(machine_queue.lane("build", "verify.py"))
-                started = time.monotonic()
-                status, why = run(check, OUT / "logs" / (re.sub(r"[/,]", "-", check.id) + ".log"))
-                seconds = time.monotonic() - started
-            outcome[check.id] = status
+
+        def finished(check: Check, status: str, why: str, seconds: float) -> None:
             print(f"  {status:8} {check.id} ({seconds:.0f}s){': ' + why if why else ''}", flush=True)
             if status == "failed":
-                print("    " + tail(OUT / "logs" / (re.sub(r"[/,]", "-", check.id) + ".log"), 12).replace("\n", "\n    "), flush=True)
-            results[check.id] = {"tree": state, "key": key, "status": status, "why": why, "seconds": round(seconds)}
+                print("    " + tail(log_path(check.id), 12).replace("\n", "\n    "), flush=True)
+            read_then = digests[check.id]
+            # A pass counts later only if what the check reads held still while it ran.
+            if status == "passed" and (now := tree()) != state:
+                after = Inputs(checks, tree_entries(now), inputs.graph, inputs.environment, runtimes=inputs.runtimes)
+                read_then = read_then if after.digest(check.id) == read_then else None
+            results[check.id] = {"tree": state, "key": command_key(check), "root": str(ROOT), "inputs": read_then,
+                                 "at": time.time(), "status": status, "why": why, "seconds": round(seconds)}
             results_file.write_text(json.dumps(results, indent=1))
-        turn.close()
+
+        execute(tracks(checks, args.serial), outcome, finished)
         if tree() != state:
             print("Files changed while this ran: run it again for a result on the current files.")
             return 1
     counts = collections.Counter(outcome.values())
+    if reused:
+        counts = +(counts - collections.Counter(passed=len(reused)))
+        counts["reused"] = len(reused)
     print(f"\n{', '.join(f'{n} {status}' for status, n in counts.items()) or 'Nothing to check'} · tree {state[:10]} · {OUT.relative_to(ROOT)}")
     print(*(f"note: {note}" for note in notes), sep="\n")
     return 1 if counts["failed"] else 3 if counts["not run"] else 0

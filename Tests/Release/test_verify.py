@@ -250,6 +250,265 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.mac_outcome(PRINTED_ARGUMENTS + printed), "failed")
 
 
+def make_check(id, script="true", **options):
+    return verify.Check(id, ["bash", "-c", script], **options)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "reads the package with swift and Xcode")
+class InputsTests(unittest.TestCase):
+    """One file of each kind changes: exactly the checks that can read it lose their pass."""
+
+    MAC = ("ShepherdCoreUnitTests", "ShepherdSpeechUnitTests", "ShepherdUIUnitTests", "ShepherdAppUnitTests")
+    IOS = {"ios/logic", "ios/build", "ios/fixture", "iphone/screens", "flows/iphone"}
+    DEVICES = {"ios/build", "ios/fixture", "iphone/screens", "flows/iphone"}
+    PYTHON = {"python/doc_links", "node/fast"}  # their tests can read any file
+
+    @classmethod
+    def setUpClass(cls):
+        planned = verify.plan(["App/iOS/Home/HomeView.swift", "Shepherd.xcodeproj/project.pbxproj", "Extensions/shepherd-ask.ts", "docs/testing.md"],
+                              platforms=("iphone",), flows=["TapOpenThread"])[0]
+        planned += verify.plan(["Sources/ShepherdCore/Space.swift"])[0]
+        planned += [verify.Check("mac/" + name, [sys.executable, "scripts/check.py", name]) for name in cls.MAC]
+        cls.checks = list({check.id: check for check in planned}.values())
+        cls.graph = verify.graph()
+        cls.entries = verify.tree_entries(verify.tree())
+        names = {"ios/logic", "ios/build", "ios/fixture", "iphone/screens", "flows/iphone", "mac/app", "node/fast", "python/doc_links"}
+        cls.watched = names | {"mac/" + name for name in cls.MAC}
+        cls.everything = cls.watched
+        cls.before = cls.digests(cls.entries)
+
+    @classmethod
+    def digests(cls, entries, environment="toolchain", runtimes="27.0"):
+        inputs = verify.Inputs(cls.checks, entries, cls.graph, environment, runtimes=runtimes)
+        return {id: inputs.digest(id) for id in cls.watched}
+
+    def rerun(self, path, **options):
+        after = self.digests(dict(self.entries, **{path: "100644 changed"}), **options)
+        return {id for id in self.watched if after[id] != self.before[id]}
+
+    def mac(self, *names):
+        return {"mac/" + name for name in names}
+
+    def check_kinds(self, kinds):
+        for path, expected in kinds.items():
+            with self.subTest(path=path):
+                self.assertEqual(self.rerun(path), expected)
+
+    def test_the_plan_has_every_watched_check(self):
+        self.assertEqual(self.watched - {check.id for check in self.checks}, set())
+
+    def test_prose_reruns_only_what_reads_it(self):
+        self.check_kinds({
+            "docs/testing.md": self.PYTHON,
+            "docs/new-note.md": self.PYTHON,
+            "CONTRIBUTING.md": self.PYTHON,
+            ".github/CODEOWNERS": self.PYTHON,
+            "Tests/Release/test_release.py": self.PYTHON,
+        })
+
+    def test_a_module_reruns_what_depends_on_it(self):
+        ios = self.DEVICES
+        self.check_kinds({
+            "Sources/ShepherdCore/Space.swift": self.everything - self.mac("ShepherdUIUnitTests"),
+            "Sources/ShepherdSpeech/New.swift": self.PYTHON | ios | {"mac/app"} | self.mac("ShepherdSpeechUnitTests", "ShepherdAppUnitTests"),
+            # The design rules read the views' sources.
+            "Sources/ShepherdViews/New.swift": self.PYTHON | ios | {"mac/app"} | self.mac("ShepherdUIUnitTests", "ShepherdAppUnitTests"),
+            "Sources/ShepherdApp/New.swift": self.PYTHON | {"mac/app"} | self.mac("ShepherdUIUnitTests", "ShepherdAppUnitTests"),
+            "Packages/ShepherdUI/Sources/ShepherdUI/New.swift": self.PYTHON | ios | {"mac/app"} | self.mac("ShepherdUIUnitTests", "ShepherdAppUnitTests"),
+        })
+
+    def test_the_ios_app_and_its_checks_leave_unrelated_mac_tests_alone(self):
+        readers = self.mac("ShepherdUIUnitTests")  # the design rules scan App/iOS
+        self.check_kinds({
+            "App/iOS/Home/New.swift": self.PYTHON | self.DEVICES | {"mac/app"} | readers,
+            "Shepherd.xcodeproj/project.pbxproj": self.PYTHON | self.DEVICES | {"mac/app"},
+            f"{verify.IOS}/Fixtures/New.swift": self.PYTHON | {"ios/fixture", "iphone/screens", "flows/iphone"},
+            f"{verify.IOS}/UIFlows/ThreadFlows.swift": self.PYTHON | {"flows/iphone"},
+            # run-ui-flows.sh looks through the whole folder to decide whether its fixture app is stale.
+            f"{verify.IOS}/MobileHostsCheck.swift": self.PYTHON | {"ios/logic", "flows/iphone"},
+        })
+
+    def test_tests_and_their_helpers(self):
+        self.check_kinds({
+            "Tests/ShepherdCoreUnitTests/New.swift": self.PYTHON | self.mac("ShepherdCoreUnitTests"),
+            "Tests/ShepherdTestKit/Locked.swift": self.PYTHON | self.mac("ShepherdSpeechUnitTests", "ShepherdAppUnitTests"),
+            "Tests/ShepherdPreviewTests/New.swift": self.PYTHON,
+        })
+
+    def test_what_many_checks_share_or_nobody_placed_reruns_everything(self):
+        for path in ("Package.swift", "Package.resolved", "scripts/check.py", "Vendor/Sentry/Package.swift",
+                     "Resources/unknown.bin", "unknown-file", "Tests/Fixtures/new.json", "Tests/Designs/canvas.json"):
+            with self.subTest(path=path):
+                self.assertEqual(self.rerun(path), self.everything)
+
+    def test_a_bundled_extension_is_read_through_the_modules_link(self):
+        self.assertIn("mac/ShepherdAppUnitTests", self.rerun("Extensions/shepherd-ask.ts"))
+
+    def test_a_deleted_or_added_file_counts(self):
+        entries = dict(self.entries)
+        del entries["Sources/ShepherdCore/" + next(p.name for p in (ROOT / "Sources/ShepherdCore").glob("*.swift"))]
+        self.assertNotEqual(self.digests(entries)["mac/ShepherdCoreUnitTests"], self.before["mac/ShepherdCoreUnitTests"])
+
+    def test_the_toolchain_and_the_simulator_runtimes_count(self):
+        newer = self.digests(self.entries, environment="another Xcode")
+        self.assertEqual({id for id in self.watched if newer[id] != self.before[id]}, self.everything)
+        runtimes = self.digests(self.entries, runtimes="27.1")
+        self.assertEqual({id for id in self.watched if runtimes[id] != self.before[id]}, {"iphone/screens", "flows/iphone"})
+
+    def test_without_the_package_graph_every_file_counts(self):
+        inputs = verify.Inputs(self.checks, self.entries, None, "toolchain")
+        self.assertEqual(inputs.files("mac/ShepherdCoreUnitTests"), set(self.entries))
+
+    def test_the_environment_that_changes_a_result_is_part_of_it(self):
+        before = verify.toolchain_environment()
+        for name, counts in (("SHEPHERD_MANAGED_ENGINES", True), ("SHEPHERD_QUEUE_DIR", False), ("EDITOR", False)):
+            with self.subTest(name=name), patch.dict(os.environ, {name: "x"}):
+                self.assertEqual(verify.toolchain_environment() != before, counts)
+
+
+class ReuseTests(unittest.TestCase):
+    CHECKS = [make_check("ios/build", lane="build"), make_check("ios/fixture", needs=("ios/build",)),
+              make_check("iphone/screens", needs=("ios/fixture",)), make_check("mac/X")]
+
+    def reused(self, **changes):
+        results = {c.id: {"status": "passed", "key": verify.command_key(c), "root": str(ROOT), "inputs": "same"} for c in self.CHECKS}
+        for id, change in changes.items():
+            results[id.replace("_", "/")].update(change)
+        return verify.to_reuse(self.CHECKS, results, {c.id: "same" for c in self.CHECKS})
+
+    def test_a_step_is_rebuilt_when_anything_that_needs_it_runs(self):
+        self.assertEqual(self.reused(), {c.id for c in self.CHECKS})
+        self.assertEqual(self.reused(iphone_screens={"status": "failed"}), {"mac/X"})
+
+    def test_only_a_pass_of_this_command_on_these_files_in_this_checkout_counts(self):
+        for change in ({"status": "failed"}, {"inputs": "other"}, {"inputs": None}, {"root": "/elsewhere"}, {"key": "other"}):
+            with self.subTest(change=change):
+                self.assertNotIn("mac/X", self.reused(mac_X=change))
+
+
+class ExecuteTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+        for stub in (patch.object(verify, "OUT", self.directory), patch.object(verify, "parallel_capable", return_value=True)):
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def execute(self, checks, room=True, serial=False, finished=None):
+        outcome = {}
+        output = io.StringIO()
+        with patch.object(verify, "room_for_two", return_value=room), contextlib.redirect_stdout(output):
+            verify.execute(verify.tracks(checks, serial), outcome, finished or (lambda *_: None))
+        return outcome
+
+    def meet(self, id, mine, theirs):
+        """Passes only when the other check runs while this one does."""
+        return make_check(id, f"cd '{self.directory}'; touch {mine}; for i in $(seq 200); do [ -f {theirs} ] && exit 0; sleep 0.05; done; exit 1")
+
+    def turns(self, id):
+        return make_check(id, f"cd '{self.directory}'; echo in >> log; sleep 0.2; echo out >> log")
+
+    def test_the_ios_checks_run_beside_the_others(self):
+        checks = [self.meet("python/a", "a", "b"), self.meet("iphone/screens", "b", "a")]
+        self.assertEqual(self.execute(checks), {"python/a": "passed", "iphone/screens": "passed"})
+
+    def test_an_overloaded_machine_or_serial_runs_one_at_a_time(self):
+        for options in ({"room": False}, {"serial": True}):
+            with self.subTest(options=options):
+                (self.directory / "log").unlink(missing_ok=True)
+                self.execute([self.turns("python/a"), self.turns("iphone/screens")], **options)
+                self.assertEqual((self.directory / "log").read_text().split(), ["in", "out"] * 2)
+
+    @contextlib.contextmanager
+    def build_lane(self):
+        """A build lane of the test's own, listing each time verify.py takes it."""
+        taken, lane = [], machine_queue.lane
+
+        def counted(spec, what):
+            taken.append(spec)
+            return lane(spec, what)
+
+        with patch.dict(os.environ, {"SHEPHERD_QUEUE_DIR": str(self.directory)}), patch.object(machine_queue, "lane", counted), \
+                patch.object(machine_queue, "short_of_memory", return_value=False):
+            yield taken
+
+    def holding(self, id, lane="build", then="true"):
+        """Notes what it was started holding."""
+        command = f"cd '{self.directory}'; echo {id}:$SHEPHERD_QUEUE_HELD >> held; {then}"
+        return verify.Check(id, ["bash", "-c", command], lane=lane)
+
+    def test_build_steps_one_at_a_time_queue_once_across_both_sides(self):
+        checks = [self.holding("mac/app"), self.holding("ios/logic"), self.holding("ios/build")]
+        with self.build_lane() as taken:
+            self.execute(checks, room=False)
+        self.assertEqual(taken, ["build"])
+        self.assertEqual((self.directory / "held").read_text().split(), ["mac/app:build", "ios/logic:build", "ios/build:build"])
+
+    def test_the_held_lane_is_given_up_before_the_other_side_starts(self):
+        def meet(mine, theirs):
+            return f"touch {mine}; for i in $(seq 200); do [ -f {theirs} ] && exit 0; sleep 0.05; done; exit 1"
+
+        checks = [self.holding("python/first", then="sleep 0.3; touch first"), self.holding("python/second", then=meet("a", "b")),
+                  self.holding("iphone/screens", lane=None, then="[ -f first ] || exit 1; " + meet("b", "a"))]
+        outcome, rooms = {}, iter([False])  # no room for the first check, room from then on
+        with self.build_lane(), patch.object(verify, "room_for_two", lambda: next(rooms, True)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            verify.execute(verify.tracks(checks, False), outcome, lambda *_: None)
+        self.assertEqual(outcome, {check.id: "passed" for check in checks})
+        self.assertEqual(sorted((self.directory / "held").read_text().split()),
+                         ["iphone/screens:", "python/first:build", "python/second:build"])
+
+    def test_a_package_build_waits_for_the_other_sides_build_not_its_tests(self):
+        mac = make_check("mac/X", f"cd '{self.directory}'; sleep 0.3; touch built; echo 'Build complete: X (1s)'; "
+                                  "for i in $(seq 200); do [ -f ios ] && break; sleep 0.05; done; [ -f ios ] && echo 'Test run with 1 test passed'")
+        ios = make_check("ios/build", f"cd '{self.directory}'; [ -f built ] && touch ios")
+        self.assertEqual(self.execute([mac, ios]), {"mac/X": "passed", "ios/build": "passed"})
+
+    def test_a_failure_stays_on_its_own_side(self):
+        checks = [make_check("python/a", "exit 1"), make_check("ios/build", "exit 1"),
+                  make_check("iphone/screens", needs=("ios/build",)), make_check("python/b")]
+        self.assertEqual(self.execute(checks), {"python/a": "failed", "ios/build": "failed", "iphone/screens": "not run", "python/b": "passed"})
+
+    def test_an_interrupt_stops_every_running_check(self):
+        long = make_check("python/long", f"cd '{self.directory}'; trap 'touch stopped; exit 130' TERM; touch up; sleep 60 & wait")
+        quick = make_check("iphone/screens", f"cd '{self.directory}'; for i in $(seq 200); do [ -f up ] && exit 0; sleep 0.05; done; exit 1")
+
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.execute([long, quick], finished=interrupt)
+        self.assertTrue((self.directory / "stopped").exists())
+
+
+@unittest.skipUnless(sys.platform == "darwin", "reads the package with swift and Xcode")
+class MainTests(unittest.TestCase):
+    """verify.py end to end on stand-in checks: a pass is reused until --again, and a failure is not."""
+
+    def test_a_pass_is_reused_and_again_reruns_it(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".build") as scratch:
+            ran = Path(scratch) / "ran"
+            checks = [make_check("python/fake", f"echo run >> '{ran}'"), make_check("python/bad", "exit 1")]
+
+            def main(*arguments):
+                output = io.StringIO()
+                with patch.object(verify, "OUT", Path(scratch)), patch.object(verify, "plan", return_value=(checks, [])), \
+                        patch.object(verify, "changed_paths", return_value=[]), patch.object(sys, "argv", ["verify.py", *arguments]), \
+                        contextlib.redirect_stdout(output):
+                    return verify.main(), output.getvalue()
+
+            self.assertEqual(main()[0], 1)
+            status, output = main()
+            self.assertEqual(status, 1)
+            self.assertRegex(output, r"reused +python/fake \(passed \d{4}-\d\d-\d\d \d\d:\d\d, nothing it reads has changed\)")
+            self.assertIn("running  python/bad", output)
+            self.assertIn("1 reused, 1 failed", output.replace("1 failed, 1 reused", "1 reused, 1 failed"))
+            self.assertEqual(ran.read_text().split(), ["run"])
+            main("--again")
+            self.assertEqual(ran.read_text().split(), ["run", "run"])
+
+
 class FlowScriptTests(unittest.TestCase):
     def test_a_queued_build_says_so_on_the_scripts_own_output(self):
         script = (ROOT / verify.IOS / "run-ui-flows.sh").read_text()

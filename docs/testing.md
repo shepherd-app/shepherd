@@ -52,7 +52,7 @@ covers the overlap or the conflicts you resolved.
 
 ## Verify a change
 
-`scripts/verify.py` turns the diff against `origin/nightly` (uncommitted work included) into checks, and runs them one at a time.
+`scripts/verify.py` turns the diff against `origin/nightly` (uncommitted work included) into checks, and runs them.
 Use it for medium and large changes; a small one needs only its focused tests, its changed screen and a build of
 each client that compiles the code.
 
@@ -73,10 +73,22 @@ It prints what it left out; `--plan` only prints the plan and `--failed` reruns 
 `--screens` and `--flows` choose by hand; `--no-simulator` stays on the Mac. Logs, screenshots and recordings are in `.build/verify/`.
 A pass means the screen rendered and its fixture checks held, so open the screenshots. It does not replace [feature acceptance](#feature-acceptance).
 
+**Kept passes.** A check that passed in this checkout is reported as `reused`, with when it passed, while everything it can read is unchanged.
+That set is what is left after taking out what the check provably cannot read: Swift modules outside its dependency closure (`Package.swift`,
+and for iOS the Xcode project), prose, workflows, release tests, and for `swift build` checks the app folders, unless its tests or scripts name
+them. A file nobody placed counts for every check, as do `scripts`, `Vendor` and the package manifests; Python and Node tests can read anything,
+so any change reruns them. The toolchain, macOS, the simulator runtimes and the `SHEPHERD_*`-style variables count too. A simulator or app
+build is rebuilt whenever something that needs it runs. `--again` reruns everything. A test that lists the checkout by a bare folder name in a
+variable is not seen: write such paths in place.
+
+**Side by side.** The iOS checks run beside the Mac and host checks, one at a time on each side. A package build waits for the other side's,
+because both use `.build`. A Mac with fewer than 12 cores or less than 32 GB, or one that is overloaded or short of memory, runs one check at a
+time, as does `--serial`.
+
 **Sharing the machine.** `scripts/machine_queue.py` allows two heavy builds (one on a Mac with fewer than 12 cores) and one run per simulator device
 across every checkout, runs them at low priority on part of the cores, and waits up to two minutes when macOS is short of memory. `check.py`,
 `verify.py` and the simulator scripts take their turn by themselves; wrap anything else: `scripts/machine_queue.py run build -- xcodebuild …`.
-A run can wait a while for its turn, so give it a terminal or a long timeout. If it is cut off, start it again: checks that passed on the same files are kept.
+A run can wait a while for its turn, so give it a terminal or a long timeout. If it is cut off, start it again: [kept passes](#verify-a-change) are not rerun.
 
 The iPhone, iPad and Duo each have their own lane, so runs on different devices go at once; `scripts/machine_queue.py status` lists them. Flows
 on more than one platform take each of those lanes. A run that names no device, or a device of your own (`-d`), takes all three, and a Mac with less
