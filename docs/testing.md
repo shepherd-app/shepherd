@@ -106,10 +106,15 @@ exercise it.
 
 `scripts/check.py <TestTarget> [filter]` builds only that target (its folder under `Tests/`) and its
 dependencies; `swift test --filter` builds every test target, about twice the CPU. It holds a per-user
-lock, so builds from several worktrees queue; a whole integration or preview suite (no filter) also
-queues while it runs. When no file has changed since the target last built, it skips the build and the
+lock, so builds from several worktrees queue; a whole integration or preview suite (no filter), and a
+split preview run, also queue while they run. When no file has changed since the target last built, it skips the build and the
 queue (`--rebuild` builds anyway). It runs at most 4 integration or preview tests at once, or one unit
-test per core; Swift Testing's default is no limit. With the display off AppKit animations never
+test per core; Swift Testing's default is no limit. A preview run over 8 or more suites splits them
+across up to 3 processes (one on a small or short-of-memory Mac), each with its own home,
+preferences and preview folder, and moves the pictures into `SHEPHERD_PREVIEW_DIR`; helper arguments
+keep it in one process. A test process that prints nothing for 10 minutes is sampled and stopped, and
+the run fails naming the tests it was running. Test durations go to
+`.build/check/<TestTarget>.durations.json`. With the display off AppKit animations never
 advance and those suites hang, so while `ShepherdPreviewTests` or `ShepherdAppIntegrationTests` runs on a
 Mac (not on CI) it keeps the display on with `caffeinate`; `swift test` and `validate.py` do not.
 With under 40 GB free, a build first removes build
@@ -234,7 +239,8 @@ touches the user's support directory, preferences, pi configuration, `~/.agents`
 It cannot interrupt a blocking call, so use async waits, `blocking` for an API that must block, and
 `testHop` for queue-owned state. `@MainActor` suites carry `.mainActorExclusive` instead, never also
 `.timeLimit`, which counts time waiting for the main thread. `.serialized` orders one suite and isolates
-nothing; a target's suites share one process.
+nothing; a target's suites share one process (a large preview run through `check.py` uses several, so
+no suite may depend on another having run).
 
 **Timing-sensitive tests** (`.timingSensitive`) run everywhere, CI included;
 `SHEPHERD_TIMING_TESTS=0` turns them off on a slow machine. Never mark a test timing-sensitive to hide a

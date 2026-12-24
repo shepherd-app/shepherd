@@ -25,6 +25,15 @@ The tiers are CI's (docs/testing.md#ci). `fast` is every `*UnitTests` target; `s
 non-zero if any failed; it takes no filter. The Python tests (`Tests/Release`), the Node tests
 (`scripts/node_tests.py`) and the iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) are the rest of the fast tier.
 
+A preview run (`SHEPHERD_PREVIEW_DIR` set, no helper arguments) over many suites builds once and splits the suites across up
+to 3 processes, fewer on a small Mac or one short of memory: previews take turns for the main thread within one process.
+Each has its own temporary home, preferences and preview folder (its tests make their own scratch directories, as always);
+the pictures are then moved into `SHEPHERD_PREVIEW_DIR`. The run fails if a test ran twice or did not finish, if a process
+ended without Swift Testing's summary or, unfiltered, if a test did not run.
+
+A test process that prints nothing for 10 minutes is sampled and stopped, and the run fails naming the tests it was
+running. Each run records how long its tests took in `.build/check/<TestTarget>.durations.json`.
+
 Builds with the Xcode CI names for its Swift lanes (the `DEVELOPER_DIR` in ci.yml: the first one installed), not whichever
 `xcode-select` has (Swift 6.3 is not CI's compiler; see ci.yml). A `DEVELOPER_DIR` already set wins.
 
@@ -37,11 +46,17 @@ import contextlib
 import fcntl
 import hashlib
 import itertools
+import json
 import os
 from pathlib import Path
+import queue
 import re
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 import build_storage
@@ -60,6 +75,13 @@ SOURCE_FRAME = re.compile(r"^ *\d* \| ")
 WIDTH = "SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH"
 DRAWS_WINDOWS = {"ShepherdAppIntegrationTests", "ShepherdPreviewTests"}
 CAFFEINATE = "/usr/bin/caffeinate"
+SAMPLE = "/usr/bin/sample"
+SILENCE_LIMIT = 600
+CLOSING_WAIT = 5  # for the output of a process that has exited; a child of its own can hold the pipe open for ever
+PROCESSES = 3
+SPLIT_FROM = 8  # suites: below this, starting more processes saves too little
+SOURCE_LOCATION = re.compile(r"/[^/]+\.swift:\d+:\d+$")
+SUMMARY = re.compile(r"^(\S+ +)Test run with (\d+) tests?(?: in (\d+) suites?)? (passed|failed) after [\d.]+ seconds?(?: with (\d+))?", re.M)
 
 
 def select_xcode():
@@ -134,7 +156,7 @@ def build(target, verbose):
     return result.returncode
 
 
-def keep_display_on(target, suite):
+def keep_display_on(target, suite, announce=True):
     """Holds the display on until the process `suite` ends, even if this script is killed first.
     Returns the caffeinate process, or None when the target needs none or it can't run."""
     if target not in DRAWS_WINDOWS or sys.platform != "darwin" or os.environ.get("CI"):
@@ -149,7 +171,8 @@ def keep_display_on(target, suite):
         try:
             failure = f"caffeinate exited {awake.wait(0.2)}"
         except subprocess.TimeoutExpired:
-            print(f"Keeping the display on while {target} runs (caffeinate)", flush=True)
+            if announce:
+                print(f"Keeping the display on while {target} runs (caffeinate)", flush=True)
             return awake
         if not awake.returncode:  # the suite had already ended
             return None
@@ -157,7 +180,8 @@ def keep_display_on(target, suite):
     return None
 
 
-def run(target, test_filter, extra, verbose):
+def helper(target):
+    """The command and environment that run a built test target."""
     toolchain = Path(subprocess.run(["xcrun", "--find", "swift"], capture_output=True, text=True,
                                     check=True).stdout.strip()).parents[1]
     platform = Path(subprocess.run(["xcrun", "--show-sdk-platform-path"], capture_output=True,
@@ -166,28 +190,307 @@ def run(target, test_filter, extra, verbose):
     command = [str(toolchain / "libexec/swift/pm/swiftpm-testing-helper"),
                "--test-bundle-path", str(bundle(target)),
                "--testing-library", "swift-testing"]
-    command += ["--filter", test_filter] if test_filter else []
     env = dict(os.environ, DYLD_FRAMEWORK_PATH=str(platform / "Library/Frameworks"),
                DYLD_LIBRARY_PATH=str(platform / "usr/lib"))
     # AttributeGraph works out how to compare a type in the background and calls its values changed until it knows, so a list's first
     # changes redrew every row on some runs and one on others. Worked out in place, the render counts are the same every run.
     env.setdefault("AG_ASYNC_LAYOUTS", "0")
     env.setdefault(WIDTH, "4" if HEAVY.search(target) else str(os.cpu_count() or 8))
-    process = subprocess.Popen(command + extra, cwd=ROOT, env=env, text=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    awake = keep_display_on(target, process.pid)
-    event = ""
-    for line in itertools.chain(process.stdout, ["\U000F0000\n"]):  # sentinel flushes the last event
+    return command, env
+
+
+class Suite:
+    """One test process: its output, a whole event at a time, and Swift Testing's record of what it ran."""
+
+    def __init__(self, target, command, env, events, output, announce=True):
+        self.events, self.event, self.hung, self.exited = events, "", False, None
+        self.text = []
+        command = command + ["--event-stream-output-path", str(events), "--event-stream-version", "0"]
+        self.process = subprocess.Popen(command, cwd=ROOT, env=env, text=True, errors="replace",
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.heard = time.monotonic()
+        self.awake = keep_display_on(target, self.process.pid, announce)
+        self.reader = threading.Thread(target=self.read, args=(output,), daemon=True)
+        self.reader.start()
+
+    def read(self, output):
+        for line in self.process.stdout:
+            self.heard = time.monotonic()
+            output.put((self, line))
+        if hasattr(self.process.stdout, "close"):
+            self.process.stdout.close()
+        output.put((self, None))
+
+    def take(self, line, verbose):
+        """Holds lines until the next event starts, then prints the finished one unless it is noise."""
         line = ANSI.sub("", line)
-        if event and EVENT_START.match(line):
-            if verbose or "Test run with" in event or not TEST_NOISE.search(event):
-                print(event, end="", flush=True)
-            event = ""
-        event += line
-    status = process.wait()
-    if awake:
-        awake.terminate()
-        awake.wait()
+        if self.event and EVENT_START.match(line):
+            self.flush(verbose)
+        self.event += line
+
+    def flush(self, verbose):
+        if self.event and (verbose or "Test run with" in self.event or not TEST_NOISE.search(self.event)):
+            print(self.event, end="", flush=True)
+        self.text.append(self.event)
+        self.event = ""
+
+    def stop(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        if self.awake:
+            self.awake.terminate()
+            self.awake.wait()
+
+
+def records(events):
+    """The event stream's lines; the last can be half written when the process was stopped."""
+    try:
+        lines = events.read_text(errors="replace").splitlines()
+    except FileNotFoundError:
+        return
+    for line in lines:
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            record = json.loads(line)
+            if record["kind"] == "event":
+                payload = record["payload"]
+                if test := payload.get("testID"):
+                    yield payload["kind"], SOURCE_LOCATION.sub("", test), payload
+
+
+def timings(events):
+    """How long each test function took, the tests that ran or were skipped, and the ones still running.
+    `seconds` includes waiting for the main thread; `own` counts from the previous test's end, if that was later."""
+    started, durations, seen, last = {}, {}, set(), 0.0
+    for kind, test, payload in records(events):
+        if "(" not in test:  # a suite
+            continue
+        if kind == "testStarted":
+            started[test] = payload["instant"]["absolute"]
+        elif kind == "testSkipped":
+            seen.add(test)
+        elif kind == "testEnded" and test in started:
+            end, begin = payload["instant"]["absolute"], started.pop(test)
+            durations[test] = {"seconds": round(end - begin, 3), "own": round(end - max(begin, last), 3)}
+            seen.add(test)
+            last = end
+    return durations, seen, sorted(started)
+
+
+def durations_file(target):
+    return BUILD / "check" / f"{target}.durations.json"
+
+
+def recorded_durations(target):
+    try:
+        return json.loads(durations_file(target).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def record_durations(target, durations):
+    """A filtered run updates only the tests it ran."""
+    if durations:
+        path = durations_file(target)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(f".{os.getpid()}")
+        temporary.write_text(json.dumps({**recorded_durations(target), **durations}, indent=1, sort_keys=True))
+        temporary.replace(path)
+
+
+def report_hang(target, suite):
+    """Says what a silent process was doing, then stops it and nothing else."""
+    pid = suite.process.pid
+    print(f"No output from the {target} process {pid} for {SILENCE_LIMIT / 60:g} min: stopping it", flush=True)
+    for test in timings(suite.events)[2]:
+        print(f"  still running: {test}", flush=True)
+    sample = BUILD / "check" / f"{target}.hang-{pid}.txt"
+    sample.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run([SAMPLE, str(pid), "5", "-file", str(sample)], capture_output=True, timeout=120)
+    if sample.exists():
+        print(f"  sample: {sample}", flush=True)
+    suite.hung = True
+    suite.process.kill()
+
+
+def follow(target, suites, output, verbose):
+    """Prints what the processes say until all have ended, ending any that has gone silent."""
+    open_suites = set(suites)
+    while open_suites:
+        try:
+            suite, line = output.get(timeout=min(1, SILENCE_LIMIT / 10))
+        except queue.Empty:
+            pass
+        else:
+            if suite in open_suites:
+                if line is None:
+                    suite.flush(verbose)
+                    suite.process.wait()
+                    open_suites.remove(suite)
+                else:
+                    suite.take(line, verbose)
+        now = time.monotonic()
+        for suite in list(open_suites):
+            if suite.process.poll() is not None:
+                suite.exited = suite.exited or now
+                if now - max(suite.exited, suite.heard) > CLOSING_WAIT:
+                    suite.flush(verbose)
+                    open_suites.remove(suite)
+            elif not suite.hung and now - suite.heard > SILENCE_LIMIT:
+                report_hang(target, suite)
+
+
+def exit_status(suite):
+    status = suite.process.returncode
+    return 1 if suite.hung else 128 - status if status < 0 else status
+
+
+@contextlib.contextmanager
+def stopping_on_signals(suites):
+    """Ctrl-C or a TERM ends every test process before the script goes."""
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        for suite in suites:
+            suite.stop()
+        signal.signal(signal.SIGTERM, previous)
+
+
+def run(target, test_filter, extra, verbose):
+    command, env = helper(target)
+    command += ["--filter", test_filter] if test_filter else []
+    output, suites = queue.Queue(), []
+    with tempfile.TemporaryDirectory(prefix="shc-") as scratch, stopping_on_signals(suites):
+        events = Path(scratch) / "events.jsonl"
+        suites.append(Suite(target, command + extra, env, events, output))
+        follow(target, suites, output, verbose)
+        record_durations(target, timings(events)[0])
+    return exit_status(suites[0])
+
+
+def process_count():
+    """As many as a Mac has 4 cores and 12 GB for, up to PROCESSES."""
+    if machine_queue.short_of_memory():
+        return 1
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    return max(1, min(PROCESSES, (os.cpu_count() or 4) // 4, round(memory) // 12))
+
+
+def list_tests(target):
+    command, env = helper(target)
+    listed = subprocess.run(command + ["--list-tests"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=SILENCE_LIMIT)
+    return [line for line in listed.stdout.splitlines() if line.startswith(f"{target}.")] if not listed.returncode else []
+
+
+def suite_of(test):
+    return test.split("/")[0]
+
+
+def matching(tests, test_filter):
+    return [test for test in tests if not test_filter or re.search(test_filter, test)]
+
+
+def split(target, test_filter, extra):
+    """The suites each process of a preview run takes, and every test listed; None for a run that stays one process."""
+    if not (target.endswith("PreviewTests") and os.environ.get("SHEPHERD_PREVIEW_DIR")) or extra \
+            or os.environ.get("SHEPHERD_LIVE_MODEL") or (count := process_count()) < 2:
+        return None
+    tests = list_tests(target)
+    try:
+        chosen = matching(tests, test_filter)
+    except re.error:
+        return None
+    if len({suite_of(test) for test in chosen}) < SPLIT_FROM:
+        return None
+    known = recorded_durations(target)
+    typical = sorted(entry["own"] for entry in known.values())[len(known) // 2] if known else 1
+    weights = {suite_of(test): 0 for test in tests}
+    for test in chosen:
+        weights[suite_of(test)] += known.get(test, {}).get("own", typical) + 0.001
+    shards = [[0, []] for _ in range(count)]
+    for name in sorted(weights, key=lambda name: (-weights[name], name)):
+        lightest = min(shards, key=lambda shard: (shard[0], len(shard[1])))
+        lightest[0] += weights[name]
+        lightest[1].append(name)
+    return [sorted(names) for _, names in shards], tests
+
+
+def skip_others(target, shards, index):
+    """A --skip for every other process's suites. Added to --filter it narrows the run; a second --filter would widen it."""
+    others = [name.removeprefix(f"{target}.") for number, names in enumerate(shards) if number != index for name in names]
+    escaped = "|".join(re.sub(r"([\\.^$*+?()\[\]{}|])", r"\\\1", name) for name in others)
+    return ["--skip", f"^{target}\\.(?:{escaped})(?:/|$)"]
+
+
+def merge_pictures(folders, destination):
+    """Moves each process's previews into the run's folder."""
+    moved = set()
+    for folder in folders:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                name = path.relative_to(folder)
+                if name in moved:
+                    print(f"Two suites wrote {name}: one picture replaced the other", flush=True)
+                moved.add(name)
+                (destination / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(path, destination / name)
+
+
+def run_split(target, test_filter, shards, tests, verbose):
+    command, env = helper(target)
+    command += ["--filter", test_filter] if test_filter else []
+    pictures = ROOT / os.environ["SHEPHERD_PREVIEW_DIR"]
+    output, suites, folders = queue.Queue(), [], []
+    started = time.monotonic()
+    print(f"Running {len({suite_of(test) for test in matching(tests, test_filter)})} suites of {target} in {len(shards)} processes", flush=True)
+    # TMPDIR stays: each test process makes its own root in it, and some previews print their paths.
+    with tempfile.TemporaryDirectory(prefix="shc-") as scratch:
+        try:
+            with stopping_on_signals(suites):
+                for index in range(len(shards)):
+                    own = Path(scratch) / str(index)
+                    for name in ("home", "previews"):
+                        (own / name).mkdir(parents=True)
+                    folders.append(own / "previews")
+                    apart = dict(env, HOME=str(own / "home"), CFFIXED_USER_HOME=str(own / "home"), SHEPHERD_PREVIEW_DIR=str(own / "previews"))
+                    suites.append(Suite(target, command + skip_others(target, shards, index), apart,
+                                        own / "events.jsonl", output, announce=not index))
+                follow(target, suites, output, verbose)
+        finally:
+            merge_pictures(folders, pictures)
+        durations, ran, twice, unfinished = {}, set(), set(), set()
+        for suite in suites:
+            took, seen, running = timings(suite.events)
+            durations.update(took)
+            unfinished.update(running)
+            twice |= ran & seen
+            ran |= seen
+    record_durations(target, durations)
+    status = next((code for code in map(exit_status, suites) if code), 0)
+    missing = set() if test_filter else {test for test in tests if "(" in test} - ran
+    for problem, found in (("ran in two processes", twice), ("did not run", missing), ("did not finish", unfinished)):
+        for test in sorted(found):
+            print(f"{test} {problem}", flush=True)
+        status = status or int(bool(found))
+    summaries = [found for suite in suites for found in SUMMARY.findall("".join(suite.text))]
+    if silent := len(suites) - len(summaries):  # exit(0) partway looks like success to everything else
+        print(f"{silent} of {len(suites)} processes ended without Swift Testing's summary", flush=True)
+        status = status or 1
+    if summaries:
+        count, groups, issues = (sum(int(found[index] or 0) for found in summaries) for index in (1, 2, 4))
+        passed = not status
+        symbol = next((found[0] for found in summaries if (found[3] == "passed") == passed), summaries[0][0])
+        print(f"{symbol}Test run with {count} tests in {groups} suites {'passed' if passed else 'failed'} after "
+              f"{time.monotonic() - started:.3f} seconds{f' with {issues} issues' if issues else ''}.", flush=True)
     return status
 
 
@@ -274,11 +577,17 @@ def build_and_run(target, test_filter, extra, build_only, verbose, rebuild):
         return status
     if HEAVY.search(target) and (status := stage_engine()):
         return status
-    if HEAVY.search(target) and test_filter in (None, "", ".*"):
-        with machine_queue.lane("suite", f"the whole {target} suite"):
-            return run(target, test_filter, extra, verbose)
-    return run(target, test_filter, extra, verbose)
+    whole = HEAVY.search(target) and test_filter in (None, "", ".*")
+    if not whole and not split(target, test_filter, extra):
+        return run(target, test_filter, extra, verbose)
+    with machine_queue.lane("suite", f"the whole {target} suite"):
+        # Split once the lane is held: the Mac can run short of memory during the wait.
+        shared = split(target, test_filter, extra)
+        return run_split(target, test_filter, *shared, verbose) if shared else run(target, test_filter, extra, verbose)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
