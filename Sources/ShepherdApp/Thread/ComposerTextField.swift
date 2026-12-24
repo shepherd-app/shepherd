@@ -82,20 +82,35 @@ struct ComposerTextField: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    /// The editor outlives its field (`ComposerCaret.editor`): it lets go of what reaches back into the composer.
+    static func dismantleNSView(_ field: Field, coordinator: Coordinator) {
+        guard field.editor.owner === field else { return }
+        field.editor.attach = nil
+        field.editor.keys = [:]
+        field.editor.referencePaste = nil
+    }
+
     func makeNSView(context: Context) -> Field {
-        let field = Field()
+        // A question takes the field's place in the card: the editor it comes back with is the one it had, with its
+        // selection and undo history.
+        let kept = caret?.editor
+        let field = Field(editor: kept ?? Editor())
+        caret?.editor = field.editor
+        field.editor.owner = field
         field.cell = Cell(textCell: "")
         Self.configureLayout(field)
         field.focusRingType = .none
         field.cell?.allowsUndo = true
-        field.editor.allowsUndo = true
-        field.editor.observeUndo()
-        field.editor.isFieldEditor = true
-        field.editor.isRichText = false
-        field.editor.importsGraphics = false
-        field.editor.isAutomaticSpellingCorrectionEnabled = false
-        field.editor.isAutomaticQuoteSubstitutionEnabled = false
-        field.editor.isAutomaticDashSubstitutionEnabled = false
+        if kept == nil {
+            field.editor.allowsUndo = true
+            field.editor.observeUndo()
+            field.editor.isFieldEditor = true
+            field.editor.isRichText = false
+            field.editor.importsGraphics = false
+            field.editor.isAutomaticSpellingCorrectionEnabled = false
+            field.editor.isAutomaticQuoteSubstitutionEnabled = false
+            field.editor.isAutomaticDashSubstitutionEnabled = false
+        }
         field.editor.changedText = { [weak field, weak coordinator = context.coordinator] in
             guard let field, !field.updating else { return }
             coordinator?.readText(field)
@@ -107,7 +122,8 @@ struct ComposerTextField: NSViewRepresentable {
             if coordinator.parent.focus.wrappedValue != focused { coordinator.parent.focus.wrappedValue = focused }
         }
         field.editor.changedSelection = { [weak field, weak coordinator = context.coordinator] in
-            guard let field, !field.updating else { return }
+            // Ending editing resets the selection after the editor gave up the keyboard: that is not where the person was.
+            guard let field, !field.updating, field.window?.firstResponder === field.editor else { return }
             coordinator?.readSelection(field)
         }
         return field
@@ -143,7 +159,9 @@ struct ComposerTextField: NSViewRepresentable {
         field.editor.keys = keys
         field.editor.referencePaste = referencePaste
         let replaced: Bool
-        if field.trustsPublished {
+        if !field.loaded {
+            replaced = true
+        } else if field.trustsPublished {
             replaced = text != field.published
         } else {
             let shown = field.draftText
@@ -153,19 +171,15 @@ struct ComposerTextField: NSViewRepresentable {
         if replaced {
             field.setDraft(text)
             field.invalidateSize()
-            field.leftSelection = nil
             if field.currentEditor() != nil {
                 field.editor.setSelectedRange(NSRange(location: field.editor.textStorage?.length ?? 0, length: 0))
                 context.coordinator.readSelection(field)
             } else {
-                // The offsets belong to the draft this one replaced.
-                caret?.range = nil
+                // Where an editor coming back to this draft was left; nil for a draft it has no selection for.
+                caret?.range = field.editor.leftSelection
             }
-        } else if field.chipsStyle != field.styleVersion, text.contains(ComposerSkillToken.prefix) {
-            // A new appearance or text size redraws the chips, keeping the caret where it is.
-            let selected = field.editor.selectedRange()
-            field.setDraft(text)
-            if field.currentEditor() != nil { field.editor.setSelectedRange(selected) }
+        } else if field.chipsStyle != field.styleVersion {
+            field.restyle()
         }
         if !replaced, let range = caret?.range {
             let native = field.editorRange(range)
@@ -230,7 +244,7 @@ struct ComposerTextField: NSViewRepresentable {
     }
 
     final class Field: NSTextField {
-        let editor = Editor()
+        let editor: Editor
         private var appliedStyle: Style?
         private var pendingStyle: Style?
 
@@ -241,9 +255,14 @@ struct ComposerTextField: NSViewRepresentable {
         private var storageEdits = 0
         private var publishedEdits = 0
 
-        override init(frame: NSRect) {
-            super.init(frame: frame)
-            editor.leaving = { [weak self] in self?.keepSelection() }
+        override convenience init(frame: NSRect) {
+            self.init(editor: Editor())
+            self.frame = frame
+        }
+
+        init(editor: Editor) {
+            self.editor = editor
+            super.init(frame: .zero)
             NotificationCenter.default.addObserver(self, selector: #selector(storageProcessed(_:)),
                                                    name: NSTextStorage.didProcessEditingNotification, object: editor.textStorage)
         }
@@ -274,6 +293,8 @@ struct ComposerTextField: NSViewRepresentable {
         func publish(_ text: String) {
             if text != published { revision &+= 1 }
             published = text
+            if text != editor.draft { editor.leftChips = nil }
+            editor.draft = text
             publishedEdits = storageEdits
         }
 
@@ -381,6 +402,8 @@ struct ComposerTextField: NSViewRepresentable {
 
         /// Whether `setDraft` last showed the words with their skills as chips. Words typed or pasted in are plain text.
         private(set) var showsChips = false
+        /// Whether `setDraft` has put the draft in this field.
+        private(set) var loaded = false
         /// Bumped with each style applied; `chipsStyle` is the one the chips were drawn in.
         private(set) var styleVersion = 0
         private(set) var chipsStyle = 0
@@ -402,19 +425,60 @@ struct ComposerTextField: NSViewRepresentable {
             return attributes
         }
 
+        /// `words` of a draft with its skills as chips, the field made ready to hold them; nil when they name none.
+        fileprivate func insertable(_ words: String) -> NSAttributedString? {
+            guard let chips = SHSkillChips.attributed(words, tokens: ComposerSkillToken.ranges(in: words), name: ComposerSkillToken.name,
+                                                      attributes: draftAttributes) else { return nil }
+            showsChips = true
+            (cell as? Cell)?.carry(chips, in: editor)
+            return chips
+        }
+
         /// Shows `text`, its skills as inline chips.
         func setDraft(_ text: String) {
             chipsStyle = styleVersion
+            loaded = true
             defer { publish(text) }
-            guard let chips = SHSkillChips.attributed(text, tokens: ComposerSkillToken.ranges(in: text), name: ComposerSkillToken.name,
-                                                      attributes: draftAttributes) else {
+            var tokens = ComposerSkillToken.ranges(in: text)
+            // A token typed by hand is words, not a chip, until the draft is another one.
+            if text == editor.draft, let left = editor.leftChips {
+                tokens = tokens.filter { left.contains(NSRange($0, in: text).location) }
+            }
+            let chips = SHSkillChips.attributed(text, tokens: tokens, name: ComposerSkillToken.name, attributes: draftAttributes)
+            // The selection and the undo history are offsets into the words they were made over.
+            if text != editor.draft { editor.leftSelection = nil }
+            if text != editor.draft || (chips?.string ?? text) != (currentEditor() != nil ? editor.string : editor.leftWords) {
+                editor.forgetHistory()
+            }
+            guard let chips else {
                 showsChips = false
                 stringValue = text
                 return
             }
             showsChips = true
+            // Rich before the editor holds the chips: a plain one ends editing with the bare attachment character.
+            (cell as? Cell)?.carry(chips, in: editor)
             attributedStringValue = chips
             if currentEditor() != nil { editor.textStorage?.setAttributedString(chips) }
+        }
+
+        /// A new appearance or text size redraws the chips and words where they are: the caret, the undo history and
+        /// words that only spell a skill stay as they are.
+        func restyle() {
+            chipsStyle = styleVersion
+            guard showsChips else { return }
+            let editing = currentEditor() != nil
+            guard let words = editing ? editor.textStorage : NSMutableAttributedString(attributedString: attributedStringValue),
+                  let font else { return }
+            words.beginEditing()
+            words.enumerateAttribute(.attachment, in: NSRange(location: 0, length: words.length)) { value, range, _ in
+                guard let chip = value as? SHSkillChipAttachment else { return }
+                words.addAttribute(.attachment, value: SHSkillChipAttachment(token: chip.token, name: ComposerSkillToken.name(chip.token),
+                                                                             font: font, dark: false), range: range)
+            }
+            words.addAttributes(draftAttributes, range: NSRange(location: 0, length: words.length))
+            words.endEditing()
+            if editing { editor.typingAttributes = draftAttributes } else { attributedStringValue = words }
         }
 
         /// Whether dictation's colors are on the words.
@@ -448,22 +512,31 @@ struct ComposerTextField: NSViewRepresentable {
             }
         }
 
+        /// AppKit copies the editor's words back to the cell here, as editing ends and whenever it asks before then.
+        override func validateEditing() {
+            // Only towards rich: as editing ends the editor no longer counts as current, and may already be empty.
+            if let storage = editor.textStorage, storage.containsAttachments(in: NSRange(location: 0, length: storage.length)) {
+                SHRenderProbe.tick("text.composerFieldCarried")
+                (cell as? Cell)?.carry(storage, in: editor)
+            }
+            super.validateEditing()
+        }
         override func viewDidUnhide() { super.viewDidUnhide(); applyStyle() }
+        /// The cell's own measure first copies the editor's words back to the cell, which with chips compares every
+        /// word and attribute on each keystroke. `sizeThatFits` is what places the field.
+        override var intrinsicContentSize: NSSize {
+            guard currentEditor() != nil, showsChips, let height = lastAnswer else { return super.intrinsicContentSize }
+            return NSSize(width: NSView.noIntrinsicMetric, height: height)
+        }
         var updating = false
         var publishingEdit = false
-        /// The selection, in the draft's offsets, when the editor last gave up the keyboard.
-        var leftSelection: NSRange?
-        private func keepSelection() {
-            leftSelection = SHSkillChips.draftRange(editor.selectedRange(), in: editor.textStorage ?? attributedStringValue)
-        }
-        /// A field taking the keyboard selects all of its words, which the next keystroke would replace: put the
-        /// selection back where it was left, or the caret at the end of a draft it has none for.
-        private func takeKeyboard() {
-            guard window?.makeFirstResponder(self) == true, currentEditor() != nil else { return }
-            let length = editor.textStorage?.length ?? 0
-            let left = leftSelection.map(editorRange) ?? NSRange(location: length, length: 0)
-            let start = min(left.location, length)
-            editor.setSelectedRange(NSRange(location: start, length: min(left.length, length - start)))
+        /// Where an editor taking over `words` puts its selection: where it was left, or the caret at the end of a
+        /// draft it has none for. AppKit would select all of them, and the next keystroke would replace them.
+        fileprivate func keptSelection(in words: NSAttributedString) -> NSRange {
+            guard let leftSelection = editor.leftSelection else { return NSRange(location: words.length, length: 0) }
+            let kept = SHSkillChips.fieldRange(leftSelection, in: words)
+            let start = min(kept.location, words.length)
+            return NSRange(location: start, length: min(kept.length, words.length - start))
         }
         var wantsFocus = false
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); applyStyle(); applyFocus() }
@@ -471,7 +544,10 @@ struct ComposerTextField: NSViewRepresentable {
         /// so nothing fires `didChangeText`; publish the new text ourselves.
         override func setAccessibilityValue(_ value: Any?) {
             super.setAccessibilityValue(value)
-            if currentEditor() == nil, let text = value as? String, stringValue != text { stringValue = text }
+            if currentEditor() == nil, let text = value as? String, stringValue != text {
+                stringValue = text
+                editor.forgetHistory()
+            }
             editor.changedText?()
         }
         /// AXConfirm on the field is the Return key: the composer's handler sends or chooses.
@@ -488,11 +564,11 @@ struct ComposerTextField: NSViewRepresentable {
                     RunLoop.main.perform(inModes: [.default]) { [weak self] in
                         MainActor.assumeIsolated {
                             guard let self, self.wantsFocus, self.currentEditor() == nil else { return }
-                            self.takeKeyboard()
+                            window.makeFirstResponder(self)
                         }
                     }
                 } else {
-                    takeKeyboard()
+                    window.makeFirstResponder(self)
                 }
             } else if !wantsFocus, window.firstResponder === editor { window.makeFirstResponder(nil) }
         }
@@ -519,13 +595,57 @@ struct ComposerTextField: NSViewRepresentable {
         }
     }
 
+    /// Loads the field's words into its editor; `Field.validateEditing` is the way back.
     final class Cell: NSTextFieldCell {
         override func fieldEditor(for controlView: NSView) -> NSTextView? { (controlView as? Field)?.editor }
+
+        /// AppKit carries a plain field's words as bare characters, which would leave a skill chip as a U+FFFC
+        /// with no skill. The field is rich only while its words hold a chip.
+        func carry(_ words: NSAttributedString, in editor: NSText) {
+            let rich = words.containsAttachments(in: NSRange(location: 0, length: words.length))
+            if allowsEditingTextAttributes != rich { allowsEditingTextAttributes = rich }
+            if let editor = editor as? NSTextView, editor.isRichText != rich { editor.isRichText = rich }
+        }
+
+        override func select(withFrame rect: NSRect, in controlView: NSView, editor: NSText, delegate: Any?, start: Int, length: Int) {
+            let words = attributedStringValue
+            carry(words, in: editor)
+            let kept = (controlView as? Field)?.keptSelection(in: words) ?? NSRange(location: start, length: length)
+            super.select(withFrame: rect, in: controlView, editor: editor, delegate: delegate, start: kept.location, length: kept.length)
+            space(editor)
+        }
+
+        /// The words AppKit loads from a plain cell carry no line spacing.
+        private func space(_ editor: NSText) {
+            guard let editor = editor as? NSTextView, let paragraph = editor.defaultParagraphStyle, let words = editor.textStorage else { return }
+            words.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: words.length))
+        }
+
+        override func edit(withFrame rect: NSRect, in controlView: NSView, editor: NSText, delegate: Any?, event: NSEvent?) {
+            carry(attributedStringValue, in: editor)
+            super.edit(withFrame: rect, in: controlView, editor: editor, delegate: delegate, event: event)
+            space(editor)
+        }
+    }
+
+    /// AppKit empties a field editor's undo history each time editing begins, so the composer keeps its own:
+    /// only a draft replaced under it forgets (`Editor.forgetHistory`).
+    private final class History: UndoManager {
+        override func removeAllActions() {}
+        func forget() { super.removeAllActions() }
     }
 
     final class Editor: NSTextView {
-        private let edits = UndoManager()
+        private let edits = History()
         override var undoManager: UndoManager? { edits }
+        func forgetHistory() { edits.forget() }
+        /// The draft the words were last read as; the words, and the selection in the draft's offsets, when the
+        /// keyboard last left.
+        var draft = ""
+        private(set) var leftWords = ""
+        var leftSelection: NSRange?
+        /// Where the chips were then, as offsets of the draft; nil once the words have changed.
+        var leftChips: Set<Int>?
         func observeUndo() {
             for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
                 NotificationCenter.default.addObserver(self, selector: #selector(undoChanged), name: name, object: edits)
@@ -533,6 +653,7 @@ struct ComposerTextField: NSViewRepresentable {
         }
         @objc private func undoChanged() { didChangeText() }
         deinit { NotificationCenter.default.removeObserver(self) }
+        weak var owner: Field?
         var attach: (([NSItemProvider]) -> Void)?
         /// Tests supply a named pasteboard; native Paste otherwise uses the system clipboard.
         var pasteboard: () -> NSPasteboard = { .general }
@@ -542,18 +663,131 @@ struct ComposerTextField: NSViewRepresentable {
         var changedSelection: (() -> Void)?
         var changedText: (() -> Void)?
         var changedFocus: ((Bool) -> Void)?
-        /// Called before the editor gives up the keyboard: its selection is reset once editing ends.
-        var leaving: (() -> Void)?
         override func becomeFirstResponder() -> Bool {
             let accepted = super.becomeFirstResponder()
             if accepted { changedFocus?(true) }
             return accepted
         }
         override func resignFirstResponder() -> Bool {
-            leaving?()
+            // Read before editing ends, which empties the editor and resets its selection.
+            if let textStorage {
+                leftWords = string
+                leftSelection = SHSkillChips.draftRange(selectedRange(), in: textStorage)
+                var chips: Set<Int> = []
+                textStorage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: textStorage.length)) { value, range, _ in
+                    if value != nil { chips.insert(SHSkillChips.draftRange(range, in: textStorage).location) }
+                }
+                leftChips = chips
+            }
+            // Typing after the keyboard is back is its own step, not more of the last one.
+            breakUndoCoalescing()
             let accepted = super.resignFirstResponder()
             if accepted { changedFocus?(false) }
             return accepted
+        }
+        /// The skills of the chips AppKit's kill commands took, oldest first. The kill ring is shared by every editor
+        /// and holds only bare attachment characters.
+        private static var killed: [String] = []
+        private var killing = false
+        private var yanking = false
+        private func kill(_ command: () -> Void) {
+            killing = true
+            defer { killing = false }
+            command()
+        }
+        override func deleteToEndOfLine(_ sender: Any?) { kill { super.deleteToEndOfLine(sender) } }
+        override func deleteToEndOfParagraph(_ sender: Any?) { kill { super.deleteToEndOfParagraph(sender) } }
+        override func deleteToBeginningOfLine(_ sender: Any?) { kill { super.deleteToBeginningOfLine(sender) } }
+        override func deleteToBeginningOfParagraph(_ sender: Any?) { kill { super.deleteToBeginningOfParagraph(sender) } }
+        override func yank(_ sender: Any?) {
+            yanking = true
+            defer { yanking = false }
+            super.yank(sender)
+        }
+        /// Puts the words of a draft in place of `range`, their skills as chips and a space kept beside each.
+        private func insert(_ words: String, replacing range: NSRange) -> Bool {
+            guard let textStorage, let chips = owner?.insertable(words) else { return false }
+            let spaces = SHSkillChips.spaces(for: chips.string, replacing: range, in: textStorage)
+            let text = textStorage.string as NSString
+            func isWord(at: Int) -> Bool {
+                at >= 0 && at < text.length && Character(text.substring(with: text.rangeOfComposedCharacterSequence(at: at))).isWhitespace == false
+            }
+            let startsWithChip = chips.attribute(.attachment, at: 0, effectiveRange: nil) != nil
+            let endsWithChip = chips.attribute(.attachment, at: chips.length - 1, effectiveRange: nil) != nil
+            let lead = !spaces.lead.isEmpty || startsWithChip && isWord(at: range.location - 1)
+            let trail = !spaces.trail.isEmpty || endsWithChip && isWord(at: NSMaxRange(range))
+            var attributes = typingAttributes
+            attributes[.attachment] = nil
+            let shown = NSMutableAttributedString(attributedString: chips)
+            if lead { shown.insert(NSAttributedString(string: " ", attributes: attributes), at: 0) }
+            let caret = range.location + shown.length
+            if trail { shown.append(NSAttributedString(string: " ", attributes: attributes)) }
+            // Already spaced: past the typing rule, to AppKit's own.
+            guard super.shouldChangeText(in: range, replacementString: shown.string) else { return false }
+            textStorage.replaceCharacters(in: range, with: shown)
+            setSelectedRange(NSRange(location: caret, length: 0))
+            didChangeText()
+            return true
+        }
+
+        /// A skill chip is a whole word of the draft: a space stays between it and words put against it
+        /// (`SHSkillChips.spaced`, iPhone and iPad's rule too).
+        override func shouldChangeText(in range: NSRange, replacementString: String?) -> Bool {
+            if killing, replacementString?.isEmpty == true {
+                textStorage?.enumerateAttribute(.attachment, in: range) { value, _, _ in
+                    if let chip = value as? SHSkillChipAttachment { Self.killed.append(chip.token) }
+                }
+                Self.killed = Self.killed.suffix(64)
+            }
+            // ⌃Y brings a killed chip back as its bare attachment character: it gets its skill again.
+            if yanking, let words = replacementString, words.contains("\u{FFFC}") {
+                let pieces = words.components(separatedBy: "\u{FFFC}")
+                var tokens = Self.killed.suffix(pieces.count - 1)[...]
+                let draft = pieces.dropFirst().reduce(pieces[0]) { $0 + (tokens.popFirst() ?? "") + $1 }
+                if insert(draft, replacing: range) { return false }
+            }
+            // ⌃T and the case commands rewrite a chip as its bare attachment character, which loses the skill or moves
+            // it into a word: they leave a chip's words alone.
+            if let words = replacementString, words.utf16.count == range.length, words.contains("\u{FFFC}"),
+               !composing, !edits.isUndoing, !edits.isRedoing, textStorage?.containsAttachments(in: range) == true { return false }
+            guard let words = replacementString, !hasMarkedText(), !composing, !edits.isUndoing, !edits.isRedoing,
+                  let textStorage,
+                  let spaced = SHSkillChips.spaced(words, replacing: range, in: textStorage, selection: selectedRange()) else {
+                return super.shouldChangeText(in: range, replacementString: replacementString)
+            }
+            // ⌫ on the space a chip needs changes no words: only the caret moves, and there is nothing to undo.
+            if (textStorage.string as NSString).substring(with: range) != spaced.words {
+                guard super.shouldChangeText(in: range, replacementString: spaced.words) else { return false }
+                var attributes = typingAttributes
+                attributes[.attachment] = nil
+                textStorage.replaceCharacters(in: range, with: NSAttributedString(string: spaced.words, attributes: attributes))
+                setSelectedRange(NSRange(location: spaced.caret, length: 0))
+                didChangeText()
+            } else {
+                setSelectedRange(NSRange(location: spaced.caret, length: 0))
+            }
+            return false
+        }
+        /// An input method composes in the editor's words: the space beside a chip goes in before it starts.
+        private var composing = false
+        override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+            var replaced = replacementRange
+            if !hasMarkedText(), let textStorage {
+                var at = replaced.location == NSNotFound ? self.selectedRange() : replaced
+                let spaces = SHSkillChips.spaces(for: "x", replacing: at, in: textStorage)
+                if !spaces.lead.isEmpty || !spaces.trail.isEmpty {
+                    if !spaces.trail.isEmpty { super.insertText(spaces.trail, replacementRange: NSRange(location: NSMaxRange(at), length: 0)) }
+                    if !spaces.lead.isEmpty {
+                        super.insertText(spaces.lead, replacementRange: NSRange(location: at.location, length: 0))
+                        at.location += 1
+                        if replaced.location != NSNotFound { replaced.location += 1 }
+                    }
+                    setSelectedRange(at)
+                }
+            }
+            composing = true
+            defer { composing = false }
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replaced)
         }
         override func didChangeText() {
             super.didChangeText()
@@ -594,9 +828,29 @@ struct ComposerTextField: NSViewRepresentable {
                 return
             }
             breakUndoCoalescing()
+            // A chip copied from a composer comes back as a chip, so words put against it stay out of its name.
+            if board.availableType(from: [Self.chipType]) != nil, let words = board.string(forType: .string),
+               insert(words, replacing: selectedRange()) {
+                breakUndoCoalescing()
+                return
+            }
             // The untyped reader is the Services entry point, not the selected-text paste path.
             if !super.readSelection(from: board, type: type) { NSSound.beep() }
             breakUndoCoalescing()
+        }
+        /// Marks copied words that held a skill chip.
+        private static let chipType = NSPasteboard.PasteboardType("com.shepherd.composer.skill-chips")
+        /// A copied or dragged chip is its skill's token, never the attachment character.
+        override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
+            guard isRichText else { return super.writablePasteboardTypes }
+            let chips = selectedRanges.contains { textStorage?.containsAttachments(in: $0.rangeValue) == true }
+            return chips ? [.string, Self.chipType] : [.string]
+        }
+        override func writeSelection(to board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+            if type == Self.chipType { return board.setString("", forType: type) }
+            guard isRichText, type == .string, let textStorage else { return super.writeSelection(to: board, type: type) }
+            let selected = selectedRanges.map { SHSkillChips.text(of: textStorage.attributedSubstring(from: $0.rangeValue)) }
+            return board.setString(selected.joined(separator: "\n"), forType: type)
         }
         enum PasteContent: Sendable { case text, picture, both }
         /// What a clipboard holding words, a picture or both is mainly of. A file, words that are no more than a placeholder,
@@ -658,7 +912,9 @@ struct ComposerTextField: NSViewRepresentable {
             return super.validateUserInterfaceItem(item)
         }
         override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-            super.readablePasteboardTypes + NSImage.imageTypes.map { NSPasteboard.PasteboardType($0) } + [.fileURL]
+            // Rich only to carry chips: what comes in is still plain words.
+            (isRichText ? [.string] : super.readablePasteboardTypes)
+                + NSImage.imageTypes.map { NSPasteboard.PasteboardType($0) } + [.fileURL]
         }
     }
 }

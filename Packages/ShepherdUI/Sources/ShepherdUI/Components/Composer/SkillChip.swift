@@ -132,6 +132,60 @@ public enum SHSkillChips {
         return String(decoding: units, as: UTF16.self)
     }
 
+    // MARK: A chip is a whole word
+
+    /// A change to the field's words with the spaces that keep it apart from the chips beside it.
+    public struct Spaced: Equatable, Sendable {
+        /// What goes in where the change asked, its spaces included.
+        public let words: String
+        /// Where the caret lands once `words` is in, in the field's offsets.
+        public let caret: Int
+    }
+
+    /// A chip's token is a word of the draft: words typed, pasted, dictated or closed up against it would join the
+    /// skill's name ("/skill:debugq"), so a space stays between them. For `words` (empty for a deletion) replacing
+    /// `range` of `attributed`, with `selection` as it was before the change: nil when it goes in as it is, else what goes
+    /// in instead and where the caret lands. ⌫ on the space beside a chip moves the caret past it; `words` can then be
+    /// what `range` already holds.
+    public static func spaced(_ words: String, replacing range: NSRange, in attributed: NSAttributedString,
+                              selection: NSRange) -> Spaced? {
+        // A chip coming in (an attachment character) is the field's own.
+        guard !words.contains("\u{FFFC}") else { return nil }
+        let (lead, trail) = spaces(for: words, replacing: range, in: attributed)
+        guard !lead.isEmpty || !trail.isEmpty else { return nil }
+        let caret: Int
+        if words.isEmpty {
+            // ⌫ lands before the space it could not take; a forward delete, after it.
+            let forward = selection == NSRange(location: range.location, length: 0)
+            caret = range.location + (forward ? 1 : 0)
+        } else {
+            caret = range.location + lead.utf16.count + words.utf16.count
+        }
+        return Spaced(words: lead + words + trail, caret: caret)
+    }
+
+    /// The spaces `words` needs before and after it in place of `range` to stay apart from the chips beside it; each is
+    /// " " or empty. An input method asks before it composes, with any letters for `words`.
+    public static func spaces(for words: String, replacing range: NSRange,
+                              in attributed: NSAttributedString) -> (lead: String, trail: String) {
+        let text = attributed.string as NSString
+        guard range.location != NSNotFound, NSMaxRange(range) <= text.length else { return ("", "") }
+        let before = range.location > 0 ? range.location - 1 : nil
+        let after = NSMaxRange(range) < text.length ? NSMaxRange(range) : nil
+        func isChip(_ at: Int?) -> Bool {
+            at.map { attributed.attribute(.attachment, at: $0, effectiveRange: nil) is SHSkillChipAttachment } ?? false
+        }
+        func character(_ at: Int?) -> Character? {
+            at.flatMap { text.substring(with: text.rangeOfComposedCharacterSequence(at: $0)).first }
+        }
+        func joins(_ character: Character?) -> Bool { character.map { !$0.isWhitespace } ?? false }
+        let lead = isChip(before) && joins(words.first ?? character(after)) ? " " : ""
+        var trail = isChip(after) && joins(words.last ?? character(before)) ? " " : ""
+        // A deletion between two chips leaves one space.
+        if words.isEmpty, !lead.isEmpty { trail = "" }
+        return (lead, trail)
+    }
+
     /// A field range as a range of the draft: a chip spans its whole token.
     public static func draftRange(_ range: NSRange, in attributed: NSAttributedString) -> NSRange {
         let start = draftOffset(range.location, in: attributed)

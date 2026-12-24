@@ -282,6 +282,35 @@ struct QueueStackIntegrationTests {
         #expect(thread.composerInset == inset, "the row closes back to its place")
     }
 
+    /// ↩ and Esc in the queue's editor give the keyboard back to the composer, with the caret where it was.
+    @Test(arguments: ["\r", "\u{1B}"])
+    func closingTheEditorGivesTheComposerItsKeyboardBack(_ key: String) async throws {
+        let thread = QueueThread(queue: QueueFixture.messages(Self.texts), draft: "half a thought")
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        let window = thread.window.window
+        func field(in view: NSView) -> ComposerTextField.Field? {
+            (view as? ComposerTextField.Field) ?? view.subviews.lazy.compactMap { field(in: $0) }.first
+        }
+        let composer = try #require(field(in: thread.window.host))
+        #expect(window.makeFirstResponder(composer))
+        composer.editor.setSelectedRange(NSRange(location: 4, length: 0))
+
+        #expect(thread.state.editLast(store: thread.store))
+        try await eventuallyOnMain("the queue's editor to take the keyboard") {
+            (window.firstResponder as? NSTextView).map { $0 !== composer.editor && $0.string == Self.texts[2] } ?? false
+        }
+        let code: UInt16 = key == "\r" ? 36 : 53
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                  windowNumber: window.windowNumber, context: nil, characters: key,
+                                                  charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+        window.sendEvent(event)
+
+        try await eventuallyOnMain("the composer to have the keyboard") { window.firstResponder === composer.editor }
+        #expect(thread.state.editing == nil)
+        #expect(composer.editor.selectedRange() == NSRange(location: 4, length: 0))
+    }
+
     /// A focused message's keys: ⌥↓ moves it, ⌘↩ steers it, ⌫ deletes it with Undo in its place,
     /// and Undo puts it back where it was.
     @Test func aFocusedMessagesKeysReachTheHost() async throws {

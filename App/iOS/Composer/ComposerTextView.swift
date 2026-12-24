@@ -7,6 +7,7 @@ import UIKit
 /// The thread composer's field on iPhone and iPad. A UITextView rather than a TextField so a
 /// skill in the draft ("/skill:debug") shows as one inline chip (`SHSkillChipAttachment`), as the
 /// Mac's field draws it: ⌫ after it takes the whole skill and the caret never lands inside it.
+/// A chip is a whole word: a space stays between it and words put against it (`SHSkillChips.spaced`).
 /// The draft stays plain text. It grows to `SHComposerMetrics.fieldMaxLines` lines, then scrolls.
 struct ComposerTextView: View {
     @Binding var text: String
@@ -89,9 +90,15 @@ struct ComposerTextView: View {
             view.tintColor = UIColor(Color.sh.lantern)
             view.accessibilityLabel = label
             let restyled = coordinator.drawn != Drawn(font: font, dark: dark)
-            if restyled || SHSkillChips.text(of: view.attributedText) != text {
-                // A new appearance or text size redraws the chips where the caret is; new words put it at the end.
-                let caret = restyled && SHSkillChips.text(of: view.attributedText) == text ? view.selectedRange : nil
+            if restyled, coordinator.drawn != nil, SHSkillChips.text(of: view.attributedText) == text {
+                // A new appearance or text size redraws the words where they are, which keeps the caret and undo.
+                coordinator.updating = true
+                restyle(view.textStorage, attributes: coordinator.attributes)
+                coordinator.updating = false
+                coordinator.drawn = Drawn(font: font, dark: dark)
+                coordinator.revision += 1
+                view.invalidateIntrinsicContentSize()
+            } else if restyled || SHSkillChips.text(of: view.attributedText) != text {
                 // Read before the words are set, which moves the caret it records.
                 let kept = coordinator.drawn == nil && restoresCaret ? self.caret?.range : nil
                 coordinator.updating = true
@@ -99,8 +106,10 @@ struct ComposerTextView: View {
                                                               attributes: coordinator.attributes, dark: dark)
                     ?? NSAttributedString(string: text, attributes: coordinator.attributes)
                 let length = view.attributedText.length
-                view.selectedRange = kept.flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? caret ?? NSRange(location: length, length: 0)
-                self.caret?.range = view.selectedRange
+                // The range kept is the draft's; a chip in the field is one of its characters.
+                view.selectedRange = kept.map { SHSkillChips.fieldRange($0, in: view.textStorage) }
+                    .flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? NSRange(location: length, length: 0)
+                coordinator.recordCaret(view)
                 coordinator.updating = false
                 coordinator.drawn = Drawn(font: font, dark: dark)
                 coordinator.revision += 1
@@ -117,20 +126,34 @@ struct ComposerTextView: View {
             }
         }
 
+        /// The words' type and color, and their chips drawn for them.
+        private func restyle(_ storage: NSTextStorage, attributes: [NSAttributedString.Key: Any]) {
+            let whole = NSRange(location: 0, length: storage.length)
+            storage.beginEditing()
+            storage.enumerateAttribute(.attachment, in: whole) { value, range, _ in
+                guard let chip = value as? SHSkillChipAttachment else { return }
+                storage.addAttribute(.attachment, value: SHSkillChipAttachment(token: chip.token, name: ComposerSkillToken.name(chip.token),
+                                                                               font: font, dark: dark), range: range)
+            }
+            storage.addAttributes(attributes, range: whole)
+            storage.endEditing()
+        }
+
         /// Colors the settling words `textTertiary` (the rest as they are) and keeps the caret after the heard words; with
         /// dictation over, every word goes back to its own color.
         private func showDictation(_ view: ComposerPasteTextView, coordinator: Coordinator) {
             coordinator.dictationShown = dictation != nil
-            guard !text.contains(ComposerSkillToken.prefix) else { return }
             let shown = NSMutableAttributedString(attributedString: view.attributedText)
             let whole = NSRange(location: 0, length: shown.length)
             shown.addAttribute(.foregroundColor, value: UIColor(Color.sh.textPrimary), range: whole)
-            if let range = dictation?.settling, NSMaxRange(range) <= shown.length {
+            if let range = dictation?.settling.map({ SHSkillChips.fieldRange($0, in: shown) }), NSMaxRange(range) <= shown.length {
                 shown.addAttribute(.foregroundColor, value: UIColor(Color.sh.textTertiary), range: range)
             }
             coordinator.updating = true
             view.attributedText = shown
-            if let caret = dictation?.caret, caret <= shown.length { view.selectedRange = NSRange(location: caret, length: 0) }
+            if let caret = dictation?.caret {
+                view.selectedRange = SHSkillChips.fieldRange(NSRange(location: caret, length: 0), in: shown)
+            }
             coordinator.updating = false
         }
 
@@ -186,14 +209,40 @@ struct ComposerTextView: View {
                 [.font: parent.font, .foregroundColor: UIColor(Color.sh.textPrimary)]
             }
 
+            /// Typing, pasting, autocorrect and ⌫. A change code makes here, or an input method's (`ComposerPasteTextView`
+            /// spaces those before they compose), goes in as it is, and so does undo's.
+            func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText words: String) -> Bool {
+                guard !updating, view.markedTextRange == nil, (view as? ComposerPasteTextView)?.composing != true,
+                      view.undoManager?.isUndoing != true, view.undoManager?.isRedoing != true,
+                      let spaced = SHSkillChips.spaced(words, replacing: range, in: view.textStorage, selection: view.selectedRange)
+                else { return true }
+                // ⌫ on the space a chip needs changes no words: only the caret moves.
+                if (view.textStorage.string as NSString).substring(with: range) != spaced.words {
+                    updating = true
+                    view.typingAttributes = attributes
+                    (view as? ComposerPasteTextView)?.put(spaced.words, at: range)
+                    updating = false
+                    textViewDidChange(view)
+                }
+                view.selectedRange = NSRange(location: spaced.caret, length: 0)
+                // UIKit need not report a selection code sets.
+                recordCaret(view)
+                return false
+            }
+
             func textViewDidChange(_ view: UITextView) {
                 revision += 1
                 guard !updating else { return }
                 parent.text = SHSkillChips.text(of: view.attributedText)
             }
 
+            /// The caret as a place in the draft, which dictation's words go to: a chip counts its whole token.
+            func recordCaret(_ view: UITextView) {
+                parent.caret?.range = SHSkillChips.draftRange(view.selectedRange, in: view.textStorage)
+            }
+
             func textViewDidChangeSelection(_ view: UITextView) {
-                parent.caret?.range = view.selectedRange
+                recordCaret(view)
                 // Words typed after a chip are words, not another chip.
                 if !updating, view.markedTextRange == nil { view.typingAttributes = attributes }
             }

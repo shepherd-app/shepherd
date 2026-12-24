@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import ShepherdCore
 import ShepherdRemote
+import ShepherdSpeech
 import ShepherdUI
 
 extension FixtureCatalog {
@@ -15,6 +16,9 @@ extension FixtureCatalog {
             // holds a skill chip and is turned to a new width: each look prints its geometry (and saves a PNG when FIXTURE_LOOKS_DIR is set).
             FixtureScreen(name: "composer-field-looks", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.skills()), routes: [.thread(thread)],
                           prepare: ComposerFieldFixture.looks),
+            // Words typed, deleted, composed and dictated against a skill chip: a space stays between them, so none joins its name.
+            FixtureScreen(name: "composer-field-chips", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.skills()), routes: [.thread(thread)],
+                          prepare: ComposerFieldFixture.chips, setup: { DictationFixture.on(.installed(bytes: ParakeetModel.downloadBytes)) }),
         ]
     }
 }
@@ -196,5 +200,129 @@ enum ComposerFieldFixture {
         }
         store.draft = ""
         FixtureCheck.report("FIXTURE CHECK \(failures.isEmpty ? "ok" : "FAILED"): the composer field's height, ceiling and scrolling\(failures.isEmpty ? "" : ": " + failures.joined(separator: "; "))")
+    }
+
+    /// "composer-field-chips".
+    @MainActor static func chips(_ app: MobileApp) async {
+        let store = await ready(app)
+        var failures: [String] = []
+        let token = "/skill:debug"
+        func caret() -> Int { field.selectedRange.location }
+        /// A key as the keyboard delivers it: the delegate is asked first. UIKit does not ask it for a change code makes,
+        /// which `insertText` and `deleteBackward` are.
+        func asks(_ range: NSRange, _ words: String) -> Bool {
+            field.delegate?.textView?(field, shouldChangeTextIn: range, replacementText: words) ?? true
+        }
+        func type(_ words: String) { if asks(field.selectedRange, words) { field.insertText(words) } }
+        func backspace() {
+            var range = field.selectedRange
+            if range.length == 0 {
+                guard range.location > 0 else { return }
+                range = (field.text as NSString).rangeOfComposedCharacterSequence(at: range.location - 1)
+            }
+            if asks(range, "") { field.deleteBackward() }
+        }
+        /// Puts `draft` in the field with the caret (or selection) at `range`, in the field's offsets, where a chip is one.
+        func start(_ draft: String, _ location: Int? = nil, _ length: Int = 0) async {
+            store.draft = ""
+            await settle()
+            store.draft = draft
+            await settle()
+            field.selectedRange = NSRange(location: location ?? (field.text as NSString).length, length: length)
+            await settle()
+        }
+        func expect(_ what: String, _ draft: String, caret expected: Int) async {
+            await settle()
+            let held = store.draft == draft && caret() == expected
+            if !held { failures.append(what) }
+            print("FIXTURE CHECK \(held ? "ok" : "not ok"): \(what): draft \(String(reflecting: store.draft)) caret \(caret())\(held ? "" : ", wanted \(String(reflecting: draft)) caret \(expected)")")
+            fflush(stdout)
+        }
+
+        await start(token + " ")
+        backspace()
+        await expect("⌫ takes a chip's trailing space", token, caret: 1)
+        type("q")
+        await expect("a letter after the chip, its space deleted, stays its own word", token + " q", caret: 3)
+
+        await start(token + " fix", 2)
+        backspace()
+        await expect("⌫ on the space between a chip and a word moves the caret before it", token + " fix", caret: 1)
+
+        await start(token)
+        type("q")
+        await expect("a letter typed directly after a chip", token + " q", caret: 3)
+
+        await start(token, 0)
+        type("q")
+        await expect("a letter typed directly before a chip", "q " + token, caret: 1)
+
+        await start("fix " + token, 4)
+        backspace()
+        await expect("⌫ on the space before a chip moves the caret past it", "fix " + token, caret: 3)
+
+        await start(token + " go fix", 1, 4)
+        backspace()
+        await expect("a selection deleted up against a chip leaves its space", token + " fix", caret: 1)
+
+        await start(token)
+        type("pasted words")
+        await expect("words put in after a chip", token + " pasted words", caret: 14)
+
+        await start(token + " ", 1, 1)
+        type("x")
+        await expect("a letter over the space after a chip", token + " x", caret: 3)
+
+        await start(token)
+        field.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0))
+        await settle()
+        field.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0))
+        field.unmarkText()
+        await expect("an input method composing after a chip", token + " 日本", caret: 4)
+
+        await start(token, 0)
+        field.setMarkedText("にほ", selectedRange: NSRange(location: 2, length: 0))
+        field.unmarkText()
+        await expect("an input method composing before a chip", "にほ " + token, caret: 2)
+
+        await start(token)
+        type("q")
+        await settle()
+        field.undoManager?.undo()
+        await settle()
+        let undone = store.draft == token
+        if !undone { failures.append("undo after a letter typed against a chip") }
+        print("FIXTURE CHECK \(undone ? "ok" : "not ok"): undo takes the letter and its space back out: draft \(String(reflecting: store.draft))")
+        field.undoManager?.redo()
+        await expect("redo puts them back", token + " q", caret: 3)
+
+        // Where the composer records the caret, which is where dictation puts its words: in the draft's offsets, a chip
+        // its whole token.
+        let recorded = app.navigator.composerPresentation.state(for: FixtureData.ref(FixtureData.preview)).caret
+        await start(token + " fix it", 5)
+        let held = recorded.range == NSRange(location: (token + " fix").utf16.count, length: 0)
+        if !held { failures.append("the caret recorded after a chip") }
+        print("FIXTURE CHECK \(held ? "ok" : "not ok"): the caret recorded after a chip is a place in the draft: \(recorded.range.map(NSStringFromRange) ?? "none")")
+
+        // Dictation's caret is a place in the draft too: the field shows it after the heard word, past the chip.
+        let key = MobileDictation.key(FixtureData.ref(FixtureData.preview), window: MobileWindowSeed.lone.id)
+        await start(token + " fix it", 0)
+        MobileDictation.shared.showListening(key, live: DictationLive(start: nil, startedAt: Date(), meter: DictationMeter(),
+            display: DictationDisplay(settling: nil, caret: (token + " fix").utf16.count)))
+        await expect("the caret dictation gives lands after its word", token + " fix it", caret: 5)
+        MobileDictation.shared.cancel()
+
+        // A new appearance redraws the chips where they are: what was typed can still be undone.
+        await start(token)
+        type("q")
+        let appearance = app.appearance.mode
+        app.appearance.mode = appearance == .dark ? .light : .dark
+        try? await Task.sleep(for: .seconds(1))
+        field.undoManager?.undo()
+        await expect("undo after a new appearance", token, caret: 1)
+        app.appearance.mode = appearance
+
+        store.draft = ""
+        FixtureCheck.report("FIXTURE CHECK \(failures.isEmpty ? "ok" : "FAILED"): words stay apart from a skill chip\(failures.isEmpty ? "" : ": " + failures.joined(separator: "; "))")
     }
 }

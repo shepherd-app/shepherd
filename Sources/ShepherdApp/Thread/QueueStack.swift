@@ -507,7 +507,7 @@ struct QueueStackView: View {
         let _ = SHRenderProbe.tick("queue.body")
         let rows = state.rows
         let keys = KeybindingsStore.shared
-        let actions = QueueRowActions(state: state, store: store, running: running)
+        let actions = QueueRowActions(state: state, store: store, running: running, focusComposer: focusComposer)
         SHQueueStack(count: state.count,
                      paused: readOnly ? heldReason : NativeQueueStack.pausedReason(paused: store.queuePaused, notice: store.queueNotice),
                      collapsed: state.collapsed,
@@ -585,6 +585,7 @@ struct QueueRowActions {
     let state: QueueStackState
     let store: NativeThreadStore
     let running: Bool
+    let focusComposer: () -> Void
 
     func steer(_ id: UUID) { state.steer([id], running: running, store: store) }
     func subagent(_ id: UUID) { Task { await store.runQueuedInSubagent(id) } }
@@ -593,8 +594,15 @@ struct QueueRowActions {
     func unsteer(_ id: UUID) { state.unsteer(id, store: store) }
     func move(_ id: UUID, by offset: Int) { state.move(id, by: offset, store: store) }
     func undo(_ id: String) { state.undo(id, store: store) }
-    func save() { state.saveEdit(store: store) }
-    func cancel() { state.cancelEdit(store: store) }
+    /// Closing the editor gives the keyboard back to the composer; blank words keep it open.
+    func save() {
+        state.saveEdit(store: store)
+        if state.editing == nil { focusComposer() }
+    }
+    func cancel() {
+        state.cancelEdit(store: store)
+        focusComposer()
+    }
     func toggleExpanded() { withSHAnimation(.disclosure) { state.toggleExpanded() } }
     func drag(_ id: String, _ translation: CGFloat) { state.drag(id, by: translation) }
     func endDrag(_ id: String, _ translation: CGFloat) { state.endDrag(id, at: translation, store: store) }

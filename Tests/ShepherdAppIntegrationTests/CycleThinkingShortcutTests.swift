@@ -8,7 +8,8 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 
-@Suite("Thinking level shortcuts", .integrationTimeLimit)
+/// Serialized: its processes share the persisted keybindings, which two of them rebind.
+@Suite("Thinking level shortcuts", .integrationTimeLimit, .serialized)
 struct CycleThinkingShortcutIntegrationTests {
     @Test func shiftTabCyclesTheFocusedThreadAndWrapsWithoutChangingItsDraft() async {
         await #expect(processExitsWith: .success) {

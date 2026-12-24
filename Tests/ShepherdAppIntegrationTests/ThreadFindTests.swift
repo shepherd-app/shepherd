@@ -90,6 +90,9 @@ struct ThreadFindTests {
         let workspace = try await Self.workspace()
         defer { workspace.close() }
         let window = workspace.window
+        let composer = try #require(window.window.firstResponder as? ComposerTextField.Editor)
+        composer.insertText("half written message", replacementRange: composer.selectedRange())
+        composer.setSelectedRange(NSRange(location: 5, length: 0))
         let find = try Self.commandF(in: window)
         #expect(!window.window.performKeyEquivalent(with: find), "nothing in the window claims ⌘F over the composer")
         #expect(workspace.menu.press(find))
@@ -105,6 +108,8 @@ struct ThreadFindTests {
             window.layout()
             return window.window.firstResponder is ComposerTextField.Editor
         }
+        // Esc and the bar's X give the field the keyboard the same way, which would select the whole draft.
+        #expect(composer.selectedRange() == NSRange(location: 5, length: 0))
         #expect(!window.window.isKeyWindow, "local key dispatch never takes the user's focus")
     }
 

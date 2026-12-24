@@ -2001,6 +2001,8 @@ func nativeModelCompactName(_ model: String) -> String {
 /// Where the composer field's caret is. Written by the field as the caret moves, read when ⌫ is
 /// pressed and when the field restores its caret, so nothing observes it.
 final class ComposerCaret {
+    /// The field's editor, which outlives the field while a question has the card.
+    var editor: ComposerTextField.Editor?
     /// The selection in UTF-16 offsets of the draft; a chip spans its whole token. Offsets, so a
     /// key never converts to `String.Index` (on a native draft that builds UTF-16 breadcrumbs, O(n)).
     var range: NSRange?

@@ -202,6 +202,47 @@ final class ComposerPasteTextView: UITextView {
     /// Tab with no modifier, on a hardware keyboard: true when it was taken.
     var tab: (() -> Bool)?
 
+    /// Replaces `range` with `words` as an edit undo takes back.
+    func put(_ words: String, at range: NSRange) {
+        guard let start = position(from: beginningOfDocument, offset: range.location),
+              let end = position(from: start, offset: range.length), let target = textRange(from: start, to: end) else { return }
+        replace(target, withText: words)
+    }
+
+    /// An input method is setting its marked text.
+    private(set) var composing = false
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        compose { super.setMarkedText(markedText, selectedRange: selectedRange) }
+    }
+
+    override func setAttributedMarkedText(_ markedText: NSAttributedString?, selectedRange: NSRange) {
+        compose { super.setAttributedMarkedText(markedText, selectedRange: selectedRange) }
+    }
+
+    /// An input method composes in the field's words, which can't change under it: the space beside a skill chip goes
+    /// in before it starts.
+    private func compose(_ set: () -> Void) {
+        let nested = composing
+        composing = true
+        defer { composing = nested }
+        if !nested, markedTextRange == nil {
+            var selection = selectedRange
+            let spaces = SHSkillChips.spaces(for: "x", replacing: selection, in: textStorage)
+            if !spaces.lead.isEmpty || !spaces.trail.isEmpty {
+                // Plain words, never the chip's attributes.
+                typingAttributes[.attachment] = nil
+                if !spaces.trail.isEmpty { put(spaces.trail, at: NSRange(location: NSMaxRange(selection), length: 0)) }
+                if !spaces.lead.isEmpty {
+                    put(spaces.lead, at: NSRange(location: selection.location, length: 0))
+                    selection.location += 1
+                }
+                selectedRange = selection
+            }
+        }
+        set()
+    }
+
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let taken = presses.filter { press in
             guard let key = press.key else { return false }
