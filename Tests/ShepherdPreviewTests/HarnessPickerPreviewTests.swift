@@ -107,7 +107,12 @@ struct HarnessPickerPreviewTests {
         let asking: Task<Void, Never>? = page == "retrying" ? Task { await state.retry { try? await Task.sleep(for: .seconds(600)) } } : nil
         defer { asking?.cancel() }
         if asking != nil { try await eventuallyOnMain("the page to say it is loading") { state.empty?.busy == true } }
-        try await Preview.render("harness-picker-antigravity" + (page == "models" ? "" : "-" + page), size: CGSize(width: 600, height: 470)) {
+        // The busy words show only once the wait is long enough to notice (`shOnLongWait`), counted from each window's first frame.
+        var shown: ContinuousClock.Instant?
+        let noticed: @MainActor () -> Bool = { page != "retrying" || shown.map { ContinuousClock.now - $0 > .seconds(3) } == true }
+        try await Preview.render("harness-picker-antigravity" + (page == "models" ? "" : "-" + page), size: CGSize(width: 600, height: 470),
+                                 ready: noticed) {
+            let _ = { shown = .now }()
             HarnessPicker(state: state, thinking: Self.levels(["low", "medium", "high"]), currentThinking: "high",
                           speeds: Self.speeds, currentSpeed: "standard", choose: { _ in }, chooseThinking: { _ in },
                           chooseSpeed: { _ in }, openSettings: { _ in }, close: {})

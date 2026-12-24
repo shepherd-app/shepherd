@@ -434,6 +434,7 @@ public struct SHHarnessModelPicker: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, SH.Space.m)
                             .frame(height: SHHarnessPickerMetrics.rowHeight)
+                            .shOnLongWait()
                             .id(Self.loadingID)
                     } else if items.isEmpty {
                         Text(emptyText).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
@@ -485,7 +486,7 @@ public struct SHHarnessModelPicker: View {
         let lit = zone == .list && self.lit == Self.settingsID
         return VStack(alignment: .leading, spacing: SH.Space.s) {
             if empty.busy {
-                SHBusyLabel("Loading models…")
+                SHBusyLabel("Loading models…").shOnLongWait()
             } else {
                 Text(empty.message)
                     .font(.shSans(SHHarnessPickerMetrics.messageSize))
