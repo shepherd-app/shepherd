@@ -202,6 +202,14 @@ extension ShepherdViewModel {
         _ = try? await remoteHosts.listModels(hostID: id, retryFailed: true)
     }
 
+    /// A Mac was forgotten: nothing stays pointed at it. Its accounts page shows This Mac's, and a New thread draft moves to a
+    /// place that is still there.
+    func hostWasRemoved(_ hostID: UUID) {
+        harnessAccountConfig.remove(host: hostID)
+        if harnessSettingsHostID == hostID { harnessSettingsHostID = nil }
+        if newThread.place?.host == hostID, destination == .newThread { newThread.prepare(for: self) }
+    }
+
     /// A thread's requests: to the host that runs it.
     func nativeThread(_ id: AgentID, request: NativeThreadRequest) async throws -> NativeThreadResult {
         // Nothing left this device: a send keeps its words and images (`NativeThreadStore.notSentCode`).

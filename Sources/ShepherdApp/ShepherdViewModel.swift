@@ -882,7 +882,7 @@ final class ShepherdViewModel {
         // A host that comes back takes the skill changes it is owed (instructions sync underneath, over the fleet), and the
         // completions seen while it was away.
         hosts.onHarnessAccountsChanged = { [weak self] hostID in self?.readAccountsAhead(on: hostID) }
-        hosts.onHostRemoved = { [weak self] hostID in self?.harnessAccountConfig.remove(host: hostID) }
+        hosts.onHostRemoved = { [weak self] hostID in self?.hostWasRemoved(hostID) }
         hosts.onHostConnected = { [weak self] hostID in
             self?.skillsHostConnected(hostID)
             self?.resendSidebarSeen(to: hostID)

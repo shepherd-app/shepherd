@@ -10,12 +10,12 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 
-/// New thread's open picker against what its Mac lists: a Mac that comes back. Each scenario runs in its own process for the accessibility tree (`ControlPress`).
+/// New thread's open picker against what its Mac lists: a Mac that comes back, and one that is forgotten. Each scenario runs in its own process for the accessibility tree (`ControlPress`).
 @Suite("The model picker keeps up with its Mac", .integrationTimeLimit)
 struct ModelPickerKeptModelsTests {
     @Test func anotherMacThatComesBackFillsTheOpenPicker() async {
         await #expect(processExitsWith: .success) {
-            await recordingErrors { try await Self.reconnect() }
+            await recordingErrors { try await Self.reconnectAndForget() }
         }
     }
 
@@ -35,7 +35,7 @@ struct ModelPickerKeptModelsTests {
         return window
     }
 
-    @MainActor private static func reconnect() async throws {
+    @MainActor private static func reconnectAndForget() async throws {
         AccessibilityNode.enable()
         try StubPi.installAsEngine()
         let listed = Locked(["studio/one"])
@@ -60,5 +60,18 @@ struct ModelPickerKeptModelsTests {
         local.remoteHosts.reconnect(id: connection.id)
         try await eventuallyOnMain("the open picker to list the new model", timeout: .seconds(30)) { said(window).contains("studio/two") }
 
+        // Forgotten, with the draft and its accounts page pointed at it.
+        vm.settingsSection = .codex
+        vm.harnessSettingsHostID = connection.id
+        local.remoteHosts.removeHost(id: connection.id)
+        #expect(vm.harnessSettingsHostID == nil)
+        #expect(vm.newThread.place?.host == nil)
+        try await eventuallyOnMain("This Mac's models") {
+            vm.newThread.listing?.models == ScratchServer.standInModels.models && said(window).contains("stub/model-a")
+        }
+        #expect(!said(window).contains("studio/"))
+        vm.newThread.prompt = "Plan a checkout"
+        try await eventuallyOnMain("the draft to be sendable") { !vm.newThread.loadingDefaults }
+        #expect(vm.newThread.blocker(vm) == nil, "\(vm.newThread.blocker(vm) ?? "")")
     }
 }
