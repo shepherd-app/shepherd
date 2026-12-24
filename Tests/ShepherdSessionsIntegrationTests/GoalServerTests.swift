@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
@@ -141,6 +142,125 @@ struct GoalServerTests {
         _ = try await publish(nil, to: pi)
         #expect(host.server.state.agents.first?.goalState == nil)
         #expect(host.server.state.agents.first?.waitingOn == nil)
+    }
+
+    /// The sidebar's goal mark is there from the first state after a launch, not only once the thread is opened. A
+    /// working goal reads as paused, which is what its harness makes of it when the thread next starts.
+    @Test(arguments: [(NativeGoalState.working, "paused"), (.needsYou, "needsYou"), (.paused, "paused"), (.met, "met")])
+    func aRestartKeepsEveryGoalMarkBeforeItsThreadStarts(state: NativeGoalState, restored: String) async throws {
+        let host = try ScratchServer.fresh()
+        let pi = try await launch(host)
+        _ = try await publish(goal(state), to: pi)
+        try await eventually("the mark") { host.server.state.agents.first?.goalState == state.rawValue }
+        host.stop(keepFiles: true)
+        let next = try ScratchServer(dir: host.dir)
+        defer { next.stop() }
+        #expect(next.server.state.agents.first?.goalState == restored)
+        // One that waited on the person still does, with its words, and holds no update.
+        let waits = state == .needsYou
+        #expect((next.server.state.agents.first?.status == .blocked) == waits)
+        #expect(next.server.state.agents.first?.waitingOn == (waits ? goal(state).metaLabel : nil))
+        #expect(await next.server.hostUpdateBlockReason() == nil)
+        next.server.setGoalsEnabled(false)
+        try await eventually("no mark with goals off") {
+            let agent = next.server.state.agents.first
+            return agent?.goalState == nil && agent?.status != .blocked && agent?.waitingOn == nil
+        }
+    }
+
+    /// A host with no app that starts again watches the restored wait without posting it a second time.
+    @Test func aRestoredGoalPostsNothingFromTheHostThatRestartedIt() async throws {
+        let host = try ScratchServer.fresh()
+        let pi = try await launch(host)
+        _ = try await publish(goal(.needsYou), to: pi)
+        try await eventually("the mark") { host.server.state.agents.first?.goalState == "needsYou" }
+        host.stop(keepFiles: true)
+        let next = try ScratchServer(dir: host.dir)
+        defer { next.stop() }
+        let asked = Locked<[ThreadAnnouncement]>([])
+        let banners = await MainActor.run {
+            var sink = ThreadBanners.Sink(post: { _ in }, remove: { _ in }, isWatching: { _ in true }, notifyOnTurnFinished: { true })
+            sink.announce = { value in asked.withValue { $0.append(value) } }
+            let banners = ThreadBanners(server: next.server, state: { next.server.state }, sink: sink)
+            banners.observeServer()
+            return banners
+        }
+        defer { withExtendedLifetime(banners) {} }
+        try await next.server.addSpace(Space(name: "other", path: host.dir.path))
+        await drainMainQueue()
+        #expect(asked.current.isEmpty)
+    }
+
+    /// A restored goal's thread may hold no goal, and report its status before it says so: the wait's words go all the same.
+    @Test func aRestoredGoalsWaitGoesAfterTheThreadsStatusReport() async throws {
+        let host = try ScratchServer.fresh()
+        let first = try await launch(host)
+        _ = try await publish(goal(.needsYou), to: first)
+        try await eventually("the mark") { host.server.state.agents.first?.goalState == "needsYou" }
+        host.stop(keepFiles: true)
+        let next = try ScratchServer(dir: host.dir)
+        defer { next.stop() }
+        next.server.setGoalsEnabled(true)
+        let agent = try #require(next.server.state.agents.first)
+        #expect(agent.status == .blocked && agent.waitingOn != nil)
+        let client = try ExtensionClient(path: next.socketPath)
+        defer { client.closeConnection() }
+        try client.send(.setAgentStatus(agentID: agent.id, status: .idle))
+        try await eventually("the idle report") { next.server.state.agents.first?.status == .idle }
+        let file = host.dir.appendingPathComponent("goal.json")
+        try Data("null".utf8).write(to: file)
+        _ = try await next.server.createSession(params: CreateSessionParams(cwd: host.dir.path, command: StubPi.command, env: [
+            "SHEPHERD_AGENT_ID": agent.id.rawValue, "STUB_PI_GOAL_FILE": file.path,
+            "SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "1",
+        ], runtime: .rpc))
+        try await eventually("the wait to go") {
+            let agent = next.server.state.agents.first
+            return agent?.goalState == nil && agent?.waitingOn == nil
+        }
+    }
+
+    /// Goals switched off while a restored thread has a pi that has said nothing of its goal yet.
+    @Test func switchingGoalsOffClearsAWaitItsStartingThreadHasNotReported() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        host.server.setGoalsEnabled(true)
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.ready()
+        try await host.server.enqueue {
+            host.server.store.updateLive {
+                $0.agents[0].status = .blocked
+                $0.agents[0].goalState = NativeGoalState.needsYou.rawValue
+                $0.agents[0].goalWaitingOn = "Goal needs you"
+                $0.agents[0].waitingOn = "Goal needs you"
+            }
+        }
+        host.server.setGoalsEnabled(false)
+        try await eventually("the wait to go") {
+            let agent = host.server.state.agents.first
+            return agent?.goalState == nil && agent?.waitingOn == nil && agent?.status != .blocked
+        }
+    }
+
+    /// A respawned thread can report its goal before its pane is bound to it, and reports it only once.
+    @Test(arguments: [NativeGoalState.paused, .needsYou])
+    func aGoalSaidBeforeThePaneIsBoundStillMarksTheThread(state: NativeGoalState) async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        host.server.setGoalsEnabled(true)
+        let space = Space(name: "rpc", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let pane = LeafPane(cwd: host.dir.path)
+        let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let agent = Agent(name: "rpc", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+        try await host.server.addAgent(agent, withTab: tab)
+        let file = host.dir.appendingPathComponent("goal.json")
+        try JSONEncoder().encode(goal(state)).write(to: file)
+        _ = try await host.server.createSession(params: CreateSessionParams(cwd: host.dir.path, command: StubPi.command, env: [
+            "SHEPHERD_AGENT_ID": agent.id.rawValue, "STUB_PI_GOAL_FILE": file.path,
+            "SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "1",
+        ], runtime: .rpc))
+        try await eventually("the unbound thread's mark") { host.server.state.agents.first?.goalState == state.rawValue }
+        #expect(host.server.state.agents.first?.status == (state == .needsYou ? .blocked : .idle))
     }
 
     @Test(arguments: [NativeGoalState.working, .checking])

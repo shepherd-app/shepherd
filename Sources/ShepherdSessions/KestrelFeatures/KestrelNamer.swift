@@ -119,7 +119,7 @@ final class KestrelNamer {
     func observe(_ event: RPCEvent) {
         switch event {
         // An adapter has no input gate. It reports every prompt it accepted, images and long ones included.
-        case .messageEnd(let message) where message.role == "user" && features.adapterWithoutGates:
+        case .messageEnd(let message) where message.role == "user" && !features.holds.contains(.input):
             opening(message.texts.joined(separator: "\n"))
         case .messageEnd(let message) where message.role == "assistant":
             lastFailed = message.stopReason == "error"

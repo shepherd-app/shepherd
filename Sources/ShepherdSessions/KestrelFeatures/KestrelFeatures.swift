@@ -13,6 +13,10 @@ import ShepherdRemote
 final class KestrelFeatures {
     /// Its section of the thread's instructions (deferred tools, the running goal), beside a Project's (`ProjectLiveContext`).
     static let instructionsSection = "thread"
+    /// An adapter's harness takes the goal in a section of its own, which Antigravity is sent again with every turn.
+    static let goalSection = "goal"
+    /// What that section says once no goal runs: an adapter's harness keeps what it was sent in the conversation.
+    static let goalWithdrawn = "No goal is active now. Earlier Shepherd goal instructions in this conversation no longer apply."
     /// A dialog's answer, as `extension_ui_response` carries it.
     enum DialogAnswer: Equatable {
         case value(String)
@@ -24,11 +28,21 @@ final class KestrelFeatures {
     let sessionID: String
     let cwd: String
     let environment: [String: String]
-    /// The harness these run for: Muse Code, Codex and Antigravity share them, without Kestrel's gates.
+    /// The harness these run for: Claude Code, Muse Code, Codex and Antigravity share them.
     var harness: String { environment["SHEPHERD_HARNESS_ENGINE"] ?? AgentEngine.kestrel.rawValue }
-    /// Muse Code, Codex and Antigravity are served by an adapter with no gates that hold a run (`HarnessSupport` says
-    /// which hooks that leaves out), which reports the person's messages itself.
-    var adapterWithoutGates: Bool { [.muse, .codex, .antigravity].contains(AgentEngine(rawValue: harness)) }
+    /// Where the harness, or its adapter, can hold a run for the host's answer. `HarnessSupport` says which hooks
+    /// that leaves out.
+    enum Gate { case input, settle, tool }
+    var holds: Set<Gate> {
+        switch AgentEngine(rawValue: harness) {
+        case .muse: !gated ? [] : toolGated ? [.input, .settle, .tool] : [.input, .settle]
+        case .codex, .antigravity: gated ? [.input, .settle] : []
+        default: [.input, .settle, .tool]
+        }
+    }
+    /// Muse Code, Codex and Antigravity: an adapter sends the harness's own questions and approvals in a turn that stays
+    /// open on them.
+    var adapterAsks: Bool { [.muse, .codex, .antigravity].contains(AgentEngine(rawValue: harness)) }
     /// How a sentence names it.
     var harnessName: String {
         switch AgentEngine(rawValue: harness) {
@@ -80,6 +94,12 @@ final class KestrelFeatures {
     private var carried: Set<String> = []
     private var early: [String: DialogAnswer] = [:]
     private var ended = false
+    /// Counts runs stopped or settled, so a tool hook that outlived its run is told apart.
+    private(set) var runsOver = 0
+    /// False for a thread adopted from a build that gave its adapter no gates, which has none until it restarts.
+    private var gated = true
+    /// False for a Muse Code thread adopted from a build that hooked no tools, whose adapter still doesn't.
+    private var toolGated = true
 
     /// `stateDirectory` keeps what the host remembers of a thread between its launches (a goal).
     init(agentID: AgentID, sessionID: String, cwd: String, environment: [String: String], userHome: String,
@@ -204,6 +224,9 @@ final class KestrelFeatures {
     private var goalReminder = ""
     private var sentHidden: Set<String>?
     private var sentInstructions: String?
+    private var sentGoal: String?
+    /// The conversation may hold a goal's instructions.
+    private var goalSaid = false
 
     /// Shepherd's tools as Kestrel is offered them: deferred ones marked for Codemode (`SHEPHERD_DEFER_TOOLS`), with the
     /// tool that tells a script a deferred tool's arguments.
@@ -247,6 +270,9 @@ final class KestrelFeatures {
 
     /// What the model is not offered now: the deferred tools, and a goal's tools while no goal runs.
     private func publishTools() {
+        // An adapter's harness lists Shepherd's tools once, as it opens, so none is hidden; a goal tool says when
+        // there is no goal.
+        guard !adapterAsks else { return }
         var hidden = Set(deferred.keys)
         if !deferred.isEmpty { hidden.insert(KestrelDeferred.describeTool.name) }
         if goal != nil, !goalToolsShown { hidden.formUnion(KestrelGoal.tools.map(\.name)) }
@@ -267,13 +293,25 @@ final class KestrelFeatures {
         publishInstructions()
     }
 
+    /// A saved goal's conversation may still hold its instructions.
+    func goalWasSaid() { goalSaid = true }
+
     private func publishInstructions() {
+        if adapterAsks { publishGoal() }
         let orchestrator = environment[OrchestratorExtension.environmentKey] == "1" ? OrchestratorExtension.spec.instructions : ""
-        let text = [orchestrator, KestrelDeferred.line(deferred), goalReminder].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let text = [orchestrator, KestrelDeferred.line(deferred), adapterAsks ? "" : goalReminder].filter { !$0.isEmpty }.joined(separator: "\n\n")
         guard text != sentInstructions else { return }
         sentInstructions = text
         // Its own section: the Project's live context is another (`ProjectLiveContext`), so neither overwrites the other.
         send("set_instructions", ["text": .string(text), "section": .string(KestrelFeatures.instructionsSection)])
+    }
+
+    private func publishGoal() {
+        if !goalReminder.isEmpty { goalSaid = true }
+        let text = goalReminder.isEmpty && goalSaid ? Self.goalWithdrawn : goalReminder
+        guard text != sentGoal ?? "" else { return }
+        sentGoal = text
+        send("set_instructions", ["text": .string(text), "section": .string(Self.goalSection)])
     }
 
     /// `describe_tool`: a deferred tool's description and arguments, for a script about to call it.
@@ -296,12 +334,10 @@ final class KestrelFeatures {
         }
         publishTools()
         publishInstructions()
-        if !adapterWithoutGates {
-            send("set_settle_gate", ["enabled": .bool(true)])
-            send("set_input_gate", ["enabled": .bool(true)])
-            if hooks != nil {
-                send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true), "scriptShell": .bool(true)])
-            }
+        if holds.contains(.settle) { send("set_settle_gate", ["enabled": .bool(true)]) }
+        if holds.contains(.input) { send("set_input_gate", ["enabled": .bool(true)]) }
+        if holds.contains(.tool), hooks != nil {
+            send("set_tool_gate", ["enabled": .bool(true), "results": .bool(true), "scriptShell": .bool(true)])
         }
         goal?.restore()
         hooks?.sessionStart()
@@ -337,6 +373,12 @@ final class KestrelFeatures {
         var sentHidden: Set<String>?
         var sentInstructions: String?
         var contextWindow: Int?
+        /// The adapter was given its gates; nil from a build that gave an adapter none.
+        var gated: Bool?
+        /// The adapter hooks tools; nil from a build where none did, false once the thread has said so.
+        var toolGated: Bool?
+        var goalSaid: Bool?
+        var sentGoal: String?
     }
 
     /// Why they can't be handed over right now, nil when they can: a hook, a title or a sign-in this process is answering
@@ -348,10 +390,13 @@ final class KestrelFeatures {
         return calls.keys.contains { id in !dialogs.keys.contains { $0.hasSuffix(id) } } ? "running a tool" : nil
     }
 
+    private var hooksTools: Bool { AgentEngine(rawValue: harness) == .muse }
+
     var handoff: Handoff {
         Handoff(running: running, calls: Array(asked.values), goal: goal?.handoff, hooks: hooks?.handoff, namer: namer?.handoff,
                 goalToolsShown: goalToolsShown, goalReminder: goalReminder, sentHidden: sentHidden, sentInstructions: sentInstructions,
-                contextWindow: contextWindow)
+                contextWindow: contextWindow, gated: gated, toolGated: hooksTools ? toolGated : nil,
+                goalSaid: goalSaid, sentGoal: sentGoal)
     }
 
     /// The questions an adopted thread shows from its first moment, before `adopt`: an answer to one is kept for it.
@@ -365,7 +410,13 @@ final class KestrelFeatures {
         goalReminder = saved.goalReminder
         sentHidden = saved.sentHidden
         sentInstructions = saved.sentInstructions
+        sentGoal = saved.sentGoal
+        goalSaid = saved.goalSaid ?? false
         contextWindow = saved.contextWindow
+        gated = !adapterAsks || saved.gated == true
+        toolGated = !hooksTools || saved.toolGated == true
+        // Once: what is handed on from here says it was told. Later, when the thread reads its pipe again.
+        if hooksTools, saved.toolGated == nil, let hooks { later { hooks.toolsNeedRestart() } }
         if let goal, let kept = saved.goal { goal.adopt(kept) }
         if let hooks, let kept = saved.hooks { hooks.adopt(kept) }
         if let namer, let kept = saved.namer { namer.adopt(kept) }
@@ -376,29 +427,47 @@ final class KestrelFeatures {
 
     /// A request Kestrel waits on the host's answer to (`RPCEvent.harnessRequest`).
     func handle(kind: String, id: String, fields: JSONValue) {
+        if kind == "compaction_hook" {
+            let trigger = fields["trigger"]?.stringValue
+            hooks?.observe(fields["phase"]?.stringValue == "start" ? .compactionStart(reason: trigger)
+                : .compactionEnd(reason: trigger, result: RPCCompactionResult(), aborted: false, willRetry: false, errorMessage: nil))
+            return
+        }
+        // Nothing waits on this one: the call's hook left, so its question goes too.
+        if kind == "tool_gate_lost" {
+            hooks?.lost(fields["toolName"]?.stringValue ?? "", fields["arguments"] ?? .object([:]))
+            let callID = fields["toolCallId"]?.stringValue ?? ""
+            endCalls { $0 == callID }
+            return
+        }
         gates.insert(id)
         switch kind {
         case "tool_gate":
             guard let hooks else { respond("tool_gate", id: id, ["action": .string("allow")]); return }
+            let run = runsOver
             hooks.beforeTool(name: fields["toolName"]?.stringValue ?? "", callID: fields["toolCallId"]?.stringValue ?? "",
                              arguments: fields["arguments"] ?? .object([:])) { [weak self] verdict in
                 var answer: [String: JSONValue] = ["action": .string(verdict.allowed ? "allow" : "deny")]
                 if let reason = verdict.reason { answer["reason"] = .string(reason) }
                 if let arguments = verdict.arguments { answer["arguments"] = arguments }
                 self?.respond("tool_gate", id: id, answer)
-                if verdict.stop { self?.session?.send(.abort) }
+                // A Stop that came too late for its own run must not end the next one.
+                if verdict.stop, self?.runsOver == run { self?.session?.send(.abort) }
             }
         case "tool_result":
             guard let hooks else { respond("tool_result", id: id, [:]); return }
+            let run = runsOver
             hooks.afterTool(name: fields["toolName"]?.stringValue ?? "", callID: fields["toolCallId"]?.stringValue ?? "",
                             arguments: fields["arguments"] ?? .object([:]), content: fields["content"]?.stringValue ?? "",
                             isError: fields["isError"]?.boolValue ?? false) { [weak self] content, stop in
                 self?.respond("tool_result", id: id, content.map { ["content": .string($0)] } ?? [:])
-                if stop { self?.session?.send(.abort) }
+                if stop, self?.runsOver == run { self?.session?.send(.abort) }
             }
         case "settle_gate":
             let outcome = fields["outcome"]?.stringValue ?? "completed"
             // As pi's extensions run in order: the goal first; a hook's Stop only when the goal didn't carry the run on.
+            // An adapter whose messages carry no usage says what the run spent here.
+            if let tokens = fields["tokens"]?.countValue { goal?.spend(tokens) }
             let decision = goal?.beforeSettle(outcome: outcome) ?? KestrelGoal.Settle()
             guard !decision.continues, let hooks else {
                 settle(id, messages: decision.messages, continues: decision.continues)
@@ -501,6 +570,7 @@ final class KestrelFeatures {
             running = true
         case .agentSettled:
             running = false
+            runsOver += 1
             endCalls { _ in true }
         // A Codemode script's calls are named "<the script's call>.<n>" and end with it.
         case .toolExecutionEnd(let id, _, _, _, _):
@@ -516,7 +586,7 @@ final class KestrelFeatures {
     /// A command the thread sends that these features answer instead of Kestrel: a dialog of theirs, a goal command.
     func intercept(_ command: RPCCommand, answer: @escaping (RPCResponse) -> Void) -> Bool {
         switch command {
-        case .extensionUIResponse(let id, let value, let confirmed, let cancelled):
+        case .extensionUIResponse(let id, let value, let confirmed, let cancelled, _):
             guard let reply = dialogs.removeValue(forKey: id) else {
                 guard carried.contains(id) else { return false }
                 early[id] = cancelled == true ? .cancelled : confirmed.map { .confirmed($0) } ?? value.map { .value($0) } ?? .cancelled
@@ -535,6 +605,7 @@ final class KestrelFeatures {
             answer(RPCResponse(command: "prompt", success: true))
             return true
         case .abort:
+            runsOver += 1
             stopHeld()
             return false
         default:

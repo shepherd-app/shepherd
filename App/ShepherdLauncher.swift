@@ -19,6 +19,7 @@ struct ShepherdLauncher {
         if CommandLine.arguments.dropFirst() == ["--codex-rpc"] { ShepherdCodex.main() }
         if CommandLine.arguments.dropFirst() == ["--antigravity-rpc"] { ShepherdAntigravity.main() }
         if ShepherdToolServer.requested { ShepherdToolServer.main() }
+        if ShepherdToolHook.requested { ShepherdToolHook.main() }
         if ThreadMCP.requested { ThreadMCP.main() }
         #if DEBUG
         if CommandLine.arguments.dropFirst() == ["--validate-scroll-stability"] { ThreadScrollValidation.main() }

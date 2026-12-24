@@ -35,7 +35,7 @@ extension RPCThreadState {
         // silence counts from the park's end (`setParkedForUpdate`).
         let quiet = max(lastEventAt, parkEndedAt ?? lastEventAt).duration(to: .now)
         let waitingOnModel = runningTools.isEmpty && dialogs.isEmpty && retry == nil && hookStatus == nil
-            && compactingRun == nil && !stopRequested && stallMessage == nil && !parkedForUpdate
+            && compactingRun == nil && backgroundWork == nil && !stopRequested && stallMessage == nil && !parkedForUpdate
         guard waitingOnModel, quiet >= bound else {
             scheduleStallCheck(after: quiet < bound ? bound - quiet : bound)
             return

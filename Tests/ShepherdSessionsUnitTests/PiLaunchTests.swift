@@ -125,7 +125,7 @@ struct PiLaunchTests {
         }
     }
 
-    @Test(arguments: ["kestrel", "muse"])
+    @Test(arguments: ["kestrel", "muse", "codex", "antigravity"])
     func hookProposalsOfferOnlyTheEventsTheHarnessRuns(_ harness: String) throws {
         let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
             "SHEPHERD_HARNESS_ENGINE": harness, HooksExtension.environmentKey: "/fixture/hooks",
@@ -134,11 +134,11 @@ struct PiLaunchTests {
         let choices = try #require(tool.parameters["properties"]?["event"]?["enum"]?.arrayValue)
         let events = choices.compactMap(\.stringValue)
         #expect(events.contains("SessionStart"))
-        #expect(events.contains("PreToolUse") == (harness == "kestrel"))
-        #expect(events.contains("Stop") == (harness == "kestrel"))
+        #expect(events.contains("PreToolUse") == ["kestrel", "muse"].contains(harness))
+        #expect(events.contains("Stop"))
     }
 
-    @Test(arguments: [("muse", "Muse Code"), ("antigravity", "Antigravity")])
+    @Test(arguments: [("codex", "Codex"), ("antigravity", "Antigravity")])
     func aRefusedHookProposalNamesTheThreadsOwnHarness(_ harness: String, _ name: String) throws {
         let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
             "SHEPHERD_HARNESS_ENGINE": harness, HooksExtension.environmentKey: "/fixture/hooks",
@@ -159,6 +159,21 @@ struct PiLaunchTests {
         #expect(tool.codemode != true)
     }
 
+    @Test(arguments: [("muse", nil, 1), ("codex", nil, 1), ("antigravity", true, 0)] as [(String, Bool?, Int)])
+    func anAdapterThreadAdoptedWithNoGatesIsNamedFromItsMessage(_ harness: String, _ gated: Bool?, _ names: Int) throws {
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
+            "SHEPHERD_HARNESS_ENGINE": harness, "SHEPHERD_NEEDS_NAME": "1", "SHEPHERD_TEXT_GENERATION_MODELS": "pi:anthropic/mini",
+        ], userHome: "/fixture", stateDirectory: URL(fileURLWithPath: "/fixture"), queue: DispatchQueue(label: "fixture"))
+        var asked = 0
+        try #require(features.namer).generateExternal = { _, _, finish in asked += 1; finish(nil) }
+        var saved = features.handoff
+        saved.gated = gated
+        features.adopt(saved)
+        features.observe(.messageEnd(message: RPCMessage(role: "user", content: [.text("Fix a badge")])))
+        #expect(asked == names)
+        #expect(features.handoff.gated == (gated == true))
+    }
+
     @Test func aMuseThreadIsNamedFromItsFirstPrompt() throws {
         let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
             "SHEPHERD_HARNESS_ENGINE": "muse", "SHEPHERD_NEEDS_NAME": "1", "SHEPHERD_TEXT_GENERATION_MODELS": "pi:anthropic/mini",
@@ -167,9 +182,10 @@ struct PiLaunchTests {
         let namer = try #require(features.namer)
         namer.generateExternal = { _, _, finish in asked += 1; finish(nil) }
         #expect(!features.intercept(.prompt(message: "Fix a badge"), answer: { _ in }), "the prompt still goes to Muse Code")
-        #expect(asked == 0, "a prompt Muse Code hasn't accepted names nothing")
+        #expect(asked == 0, "a prompt no hook has passed names nothing")
+        features.handle(kind: "input_gate", id: "first", fields: .object(["text": .string("Fix a badge")]))
         features.observe(.messageEnd(message: RPCMessage(role: "user", content: [.text("Fix a badge"), .image(mimeType: "image/png", data: "iVBORw==")])))
-        features.observe(.messageEnd(message: RPCMessage(role: "user", content: [.text("Then the tests")])))
+        features.handle(kind: "input_gate", id: "second", fields: .object(["text": .string("Then the tests")]))
         #expect(asked == 1)
     }
 

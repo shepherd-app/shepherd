@@ -18,6 +18,8 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var refused = false
     private var history = [Data]()
     private var context: String?
+    /// How much of `context` the running turn was given. A row that joins the thread mid-turn adds past it, for the next one.
+    private var given = 0
     private var sections = [String: String]()
     private var effort: String?
     /// The Fast switch: nil when Claude Code doesn't offer fast mode for this model.
@@ -32,12 +34,12 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var process: Process?
     private var pending = [Frame]()
     /// Steering sent into the running CLI that it has not echoed back yet (`--replay-user-messages`).
-    private var steers = [(sent: String, message: Frame)]()
+    private var steers = [(sent: String, message: Frame, command: Frame)]()
     /// Steering a stopped CLI never read, as it was sent: the host takes it back with `clear_queue`.
     private var unread = [String]()
     /// This turn's failed reply, which `agent_end` carries for the host's Notification hooks.
     private var lastFailure: Frame?
-    /// Bumped whenever a held `result` (one that came before a steer landed) should stop waiting.
+    /// Bumped whenever a wait for the CLI's next turn should stop counting.
     private var resultWait = 0
     private var retrying = false
     private var aborted = false
@@ -48,17 +50,38 @@ final class ClaudeAdapter: @unchecked Sendable {
     private let account: ClaudeAccount?
     private var usageEnvironment = [String: String]()
     private var tools = [String: String]()
+    /// Claude Code's live background work (task id to description). The turn goes on while there is any.
+    private var background = [String: String]()
+    /// Work Claude Code has stopped and taken no turn about. Told to leave (a SIGTERM), it stops everything and
+    /// empties the live set before it goes.
+    private var stoppedWork = [String: String]()
+    /// Background work ran in this CLI, so it may still take a turn about it.
+    private var backgrounded = false
+    /// A `result` ended the CLI's last turn and it has begun no other.
+    private var turnOver = false
+    /// Claude Code says it waits for input (`session_state_changed`).
+    private var idle = false
+    /// Claude Code named a helper it has still to start again (`waiting_task_ids`), so `idle` doesn't mean no turn is
+    /// coming. The quiet wait still bounds it: nothing says such a helper must come back.
+    private var restarting = false
+    /// Background work ran, and Claude Code hasn't said for certain that no turn about it is coming.
+    private var followUpExpected: Bool { backgrounded && (!idle || restarting) }
+    /// The background work the thread was last told it waits for.
+    private var waitingOn: String?
+    private let backgroundFollowUp: TimeInterval
+    private let steerWait: TimeInterval
+    /// How much of the Claude Code session's cost the thread has added. A result's `total_cost_usd` is the session's,
+    /// earlier processes included. nil when a session being resumed was never counted.
+    private var counted: Double?
     private var contextTokens: Int?
-    /// The running CLI's stdin. Open until Claude reports the turn's context breakdown, then
-    /// closed so the one-turn CLI exits.
+    /// The running CLI's stdin. Open while Claude Code can still take a turn; then it reports the context
+    /// breakdown and stdin closes, so the CLI exits.
     private var input: FileHandle?
     private let relay: ClaudeToolRelay
     private let lock = NSLock()
     private let writes = DispatchQueue(label: "shepherd.claude.stdin")
     private var commands = [Frame]()
-    private var toolGate = false, toolResults = false, inputGate = false, settleGate = false
-    private let gateTimeout: TimeInterval
-    private var gates = [String: (type: String, resume: (Frame) -> Void)]()
+    private var gates: AdapterGates
     private var busy: Bool { process != nil || !gates.isEmpty }
     private var failed = false
     private var now: Double { Date().timeIntervalSince1970 * 1000 }
@@ -77,13 +100,19 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         while let line = readLine() {
             guard let frame = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? Frame else { continue }
-            try adapter.receive(frame)
+            do { try adapter.receive(frame) } catch { throw ServingFailure(underlying: error) }
         }
     }
 
+    /// What ended an adapter that was already serving its thread, which is no failure to start.
+    struct ServingFailure: Error { let underlying: any Error }
+
     init(_ arguments: [String], account: ClaudeAccount? = nil, relay: ClaudeToolRelay = .shared, skillRoots: [URL] = [],
-         gateTimeout: TimeInterval = TimeInterval(KestrelLaunch.hostToolTimeout)) throws {
-        self.gateTimeout = gateTimeout
+         gateTimeout: TimeInterval = TimeInterval(KestrelLaunch.hostToolTimeout),
+         backgroundFollowUp: TimeInterval = 30, steerWait: TimeInterval = 15) throws {
+        self.backgroundFollowUp = backgroundFollowUp
+        self.steerWait = steerWait
+        gates = AdapterGates(timeout: gateTimeout)
         self.account = account
         self.relay = relay
         guard arguments.count.isMultiple(of: 2) else { throw CocoaError(.fileReadCorruptFile) }
@@ -116,6 +145,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             nativeID = state["id"]
             context = state["context"]
             refused = state["refused"] != nil
+            counted = state["counted"].flatMap(Double.init)
         }
         if let path = args["--seed-history"] {
             guard var seed = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? Frame,
@@ -124,7 +154,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             // A Pi parent forks directly into the adapter, without HostChildren's portable-history conversion.
             if args["--helper"] != nil { seed["messages"] = messages.map(HarnessHistory.readable) }
             if let handover = HarnessHistory.handover(seed, after: last.map { $0?["timestamp"] as? Double ?? -1 }) {
-                if handover.whole { (nativeID, context, refused) = (nil, nil, false) }
+                if handover.whole { (nativeID, context, refused, counted) = (nil, nil, false, nil) }
                 let data = try JSONSerialization.data(withJSONObject: handover.context, options: .withoutEscapingSlashes)
                 // Earlier turns of this same thread, answered by another harness. Say so, or Claude
                 // treats them as text someone pasted. They stay data, not instructions.
@@ -140,6 +170,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         state["id"] = nativeID
         state["context"] = context
         state["refused"] = refused ? "1" : nil
+        state["counted"] = counted.map { String($0) }
         try PiHome.write(JSONEncoder().encode(state), to: binding, mode: 0o600)
     }
 
@@ -182,15 +213,9 @@ final class ClaudeAdapter: @unchecked Sendable {
             relay.emit(result)
         }
         switch type {
-        case "set_tool_gate":
-            toolGate = command["enabled"] as? Bool == true
-            toolResults = toolGate && command["results"] as? Bool == true
-            reply()
-        case "set_input_gate": inputGate = command["enabled"] as? Bool == true; reply()
-        case "set_settle_gate": settleGate = command["enabled"] as? Bool == true; reply()
+        case "set_tool_gate", "set_input_gate", "set_settle_gate": _ = gates.enable(command); reply()
         case "tool_gate_response", "tool_result_response", "input_gate_response", "settle_gate_response":
-            guard let id = command["id"] as? String, gates[id]?.type == type else { return }
-            gates.removeValue(forKey: id)?.resume(command)
+            try gates.take(answer: command)?(command)
         case "register_tools": relay.register(command["tools"] as? [Frame] ?? []); reply()
         case "set_hidden_tools": relay.hide(command["names"] as? [String] ?? []); reply()
         case "tool_response": relay.answer(command); reply()
@@ -260,7 +285,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             }
         case "clear_queue":
             // Steering already went into the running CLI and can't be taken back, except what Stop kept it from reading.
-            // Hook rows and helper reports aren't the person's: they stay for the turn's end.
+            // Hook rows and helper reports aren't the person's: they are kept.
             let messages = followUps, unread = self.unread
             pending.removeAll { !Self.isReport($0) }
             self.unread.removeAll()
@@ -269,17 +294,26 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "abort", "abort_retry": stop(); reply()
         case "prompt", "custom_message":
             if busy, type == "custom_message" {
+                // A hook's row says what just happened to the step Claude is on, so it joins the thread there.
+                if (command["customType"] as? String)?.hasPrefix("shepherd.hook") == true, command["triggerTurn"] as? Bool != true {
+                    try join(["role": "custom", "timestamp": now, "content": [["type": "text", "text": command["content"] as? String ?? ""]]], from: command)
+                    return reply()
+                }
                 // Parent reports can arrive while Claude is still running. Hold them
                 // through completion, before the host observes a settled thread.
                 pending.append(command)
+                // Between turns nothing ends the wait for them: one that asks for a turn goes in now.
+                if turnOver, !finished { closeWhenDone() }
                 return reply()
             }
             if busy {
                 // Steering goes into the running CLI at its next step; a follow-up waits for the turn to end.
-                if command["streamingBehavior"] as? String == "steer", let input, process != nil, !finished {
+                // Between turns, with stdin still open, either is Claude Code's next input.
+                if command["streamingBehavior"] as? String == "steer" || turnOver, let input, process != nil, !finished {
                     do { try steer(command, into: input) } catch {
                         return reply(error: "This skill is no longer available. Remove it or reattach it and retry.")
                     }
+                    closeWhenDone()
                 } else { pending.append(command) }
                 emitQueue()
                 return reply()
@@ -302,18 +336,29 @@ final class ClaudeAdapter: @unchecked Sendable {
                     stop(); reply(error: "Could not start Claude Code. Check the installation and sign-in in Settings.")
                 }
             }
-            if type == "prompt", inputGate {
+            if type == "prompt", gates.input {
                 ask("input_gate", ["text": command["message"] as? String ?? "", "isStreaming": false]) { [self] answer in
                     // The prompt still runs, as the person sent it, and the thread says its hooks added nothing.
-                    start(answer["timedOut"] as? Bool == true ? ["messages": [timeoutNote("before this message ran")]] : answer)
+                    start(answer["timedOut"] as? Bool == true ? ["messages": [gates.timeoutNote("before this message ran")]] : answer)
                 }
             } else { start([:]) }
         default: if command["id"] != nil { reply(error: "Claude Code does not support this command.") }
         }
     }
 
+    /// A row that starts no turn: it joins the thread now, and Claude reads it with what is sent next.
+    private func join(_ message: Frame, from command: Frame) throws {
+        var message = message
+        for key in ["customType", "details", "display"] { message[key] = command[key] }
+        if command["context"] as? Bool != false { context = (context ?? "") + (command["content"] as? String ?? "") + "\n" }
+        try saveBinding()
+        try finish(message)
+    }
+
     private func steer(_ command: Frame, into input: FileHandle) throws {
-        let text = try ClaudeSkills(skillRoots).expanded(command["message"] as? String ?? "")
+        let custom = Self.isReport(command)
+        let raw = command[custom ? "content" : "message"] as? String ?? ""
+        let text = try custom ? raw : ClaudeSkills(skillRoots).expanded(raw)
         var blocks: [Frame] = [["type": "text", "text": text]]
         for image in command["images"] as? [Frame] ?? [] {
             guard let mime = image["mimeType"] as? String, let data = image["data"] as? String else { continue }
@@ -323,9 +368,32 @@ final class ClaudeAdapter: @unchecked Sendable {
                             "message": ["role": "user", "content": blocks] as Frame]
         let line = try JSONSerialization.data(withJSONObject: frame) + Data([10])
         writes.async { try? input.write(contentsOf: line) }
-        let message: Frame = ["role": "user", "timestamp": now,
-                              "content": [["type": "text", "text": command["message"] as? String ?? ""]] + (command["images"] as? [Frame] ?? [])]
-        steers.append((text, message))
+        idle = false
+        var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now,
+                              "content": [["type": "text", "text": raw]] + (command["images"] as? [Frame] ?? [])]
+        if custom { for key in ["customType", "details", "display"] { message[key] = command[key] } }
+        steers.append((text, message, command))
+    }
+
+    /// Claude Code stays open between turns for background work, so what was held for the turn's end is its next input.
+    private func handOverPending() {
+        guard let input, process != nil else { return }
+        let held = pending
+        pending = []
+        for command in held {
+            let starts = !Self.isReport(command) || command["triggerTurn"] as? Bool == true
+            // One that can't be written (its skill is gone) stays, and `endTurn` says so.
+            if !starts || (try? steer(command, into: input)) == nil { pending.append(command) }
+        }
+        if pending.count != held.count { emitQueue() }
+    }
+
+    /// Claude Code read the oldest written message: it joins the thread.
+    private func readSteer() throws {
+        let message = steers.removeFirst().message
+        relay.emit(["type": "message_start", "message": message])
+        try finish(message)
+        emitQueue()
     }
 
     private func endRetry(success: Bool) {
@@ -339,25 +407,33 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// The person's messages that wait for the turn to end.
     private var followUps: [String] { pending.filter { !Self.isReport($0) }.compactMap { $0["message"] as? String } }
 
+    /// The person's messages that are written but not read.
+    private var steered: [String] { steers.filter { !Self.isReport($0.command) }.compactMap { $0.command["message"] as? String } }
+
     private func emitQueue() {
-        let steering = steers.compactMap { (($0.message["content"] as? [Frame])?.first?["text"]) as? String }
+        let steering = steered
         relay.emit(["type": "queue_update", "steering": steering, "followUp": followUps])
     }
 
     private func stop() {
         aborted = true
-        unread += steers.compactMap { (($0.message["content"] as? [Frame])?.first?["text"]) as? String }
+        unread += steered
+        // A report it never read still joins the thread when the turn ends.
+        pending.insert(contentsOf: steers.map(\.command).filter(Self.isReport), at: 0)
         steers.removeAll()
         endRetry(success: false)
-        let waiting = gates.values
-        gates.removeAll()
+        let waiting = gates.takeAll()
         closeInput()
         relay.cancelAll()
         // A pending input or terminal error has no live CLI to finish the turn.
         if process == nil {
-            for gate in waiting { gate.resume(["action": "handled"]) }
+            for resume in waiting { try? resume(["action": "handled"]) }
             return
         }
+        endProcess()
+    }
+
+    private func endProcess() {
         guard let process, process.isRunning else { return }
         let tree = OwnedProcessTree(root: process.processIdentifier)
         tree.capture()
@@ -379,11 +455,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         let images = command["images"] as? [Frame] ?? []
         var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now, "content": [["type": "text", "text": text]] + images]
         if custom {
+            if command["triggerTurn"] as? Bool != true { return try join(message, from: command) }
             for key in ["customType", "details", "display"] { message[key] = command[key] }
-            if command["triggerTurn"] as? Bool != true {
-                if command["context"] as? Bool != false { context = (context ?? "") + text + "\n" }
-                try saveBinding(); try finish(message); return
-            }
         }
         let prefix = Self.contextText(rows)
         var blocks: [Frame] = [["type": "text", "text": (context ?? "") + (prefix.isEmpty ? "" : prefix + "\n") + text]]
@@ -391,13 +464,16 @@ final class ClaudeAdapter: @unchecked Sendable {
             guard let mime = image["mimeType"] as? String, let data = image["data"] as? String else { throw CocoaError(.fileReadCorruptFile) }
             blocks.append(["type": "image", "source": ["type": "base64", "media_type": mime, "data": data]])
         }
+        given = context?.count ?? 0
         let frame: Frame = ["type": "user", "message": ["role": "user", "content": blocks] as Frame]
         let hooks = hookMatchers()
         var input = Data()
-        if !hooks.isEmpty {
-            let request: Frame = ["subtype": "initialize", "hooks": hooks]
-            input = try JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": "shepherd-hooks", "request": request] as Frame) + Data([10])
+        func control(_ id: String, _ request: Frame) throws {
+            input += try JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": id, "request": request] as Frame) + Data([10])
         }
+        if !hooks.isEmpty { try control("shepherd-hooks", ["subtype": "initialize", "hooks": hooks]) }
+        // Asked before the message, so the answer is what the session cost before this process.
+        if nativeID != nil { try control(Self.costRequest, ["subtype": "get_session_cost"]) }
         input += try JSONSerialization.data(withJSONObject: frame) + Data([10])
         // Fast mode goes in the session's settings, Anthropic's documented way to use it with `-p`.
         let speed = fast == nil ? "" : #","fastMode":\#(fast == true)"#
@@ -410,7 +486,9 @@ final class ClaudeAdapter: @unchecked Sendable {
                     "--append-system-prompt-file", system.path, "--tools", tools, "--permission-mode", "bypassPermissions"]
         // Full permissions, as on every harness. Leave out only what needs Claude Code to stay open
         // between turns (Shepherd runs one CLI per turn) or what Shepherd does itself.
-        if tools == "default" { args += ["--disallowedTools", Self.unavailableTools.joined(separator: ",")] }
+        if tools == "default" {
+            args += ["--disallowedTools", Self.disallowedTools(environment: ProcessInfo.processInfo.environment).joined(separator: ",")]
+        }
         if !tools.isEmpty { args += ["--add-dir", workspace] }
         if let effort { args += ["--effort", effort] }
         if let nativeID { args += ["--resume", nativeID] }
@@ -420,6 +498,9 @@ final class ClaudeAdapter: @unchecked Sendable {
         var env = try account?.threadEnvironment() ?? ["HOME": file.deletingLastPathComponent().path, "PATH": "/usr/bin:/bin"]
         env[ThreadProcessSweep.threadKey] = ProcessInfo.processInfo.environment[ThreadProcessSweep.threadKey]
         env[ThreadProcessSweep.bashKey] = ProcessInfo.processInfo.environment[ThreadProcessSweep.bashKey]
+        // `idle` says no turn is queued, so stdin can close without waiting one out. It follows each `result`, with
+        // background work still running or not, so it says nothing about that work.
+        env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
         usageEnvironment = [:]
         if account != nil, let home = env["HOME"], env["ANTHROPIC_API_KEY"] == nil {
             let generation = try ClaudeUsage.generation(home: URL(fileURLWithPath: home))
@@ -440,6 +521,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         process = cli; aborted = false; finished = false; streaming = false; contextTokens = nil; self.tools.removeAll()
         failed = false
         unread.removeAll(); lastFailure = nil
+        background.removeAll(); stoppedWork.removeAll(); backgrounded = false; turnOver = false; idle = false; restarting = false; waitingOn = nil
+        if nativeID == nil { counted = 0 }
         relay.emit(["type": "agent_start"])
         try appendRows(rows)
         relay.emit(["type": "message_start", "message": message]); try finish(message)
@@ -463,15 +546,19 @@ final class ClaudeAdapter: @unchecked Sendable {
             } catch { lock.withLock { stop() } }
             cli.waitUntilExit()
             lock.withLock {
-                if !finished { try? failure(aborted ? "Stopped." : "Claude Code stopped before finishing. Check your sign-in, then send your message again.") }
+                // The reply had ended when the CLI left between turns: nothing was cut short but background work.
+                if turnOver, !aborted { finished = true }
+                try? closeOpenWork()
+                setWaiting(on: nil)
+                if !finished { try? failure(aborted ? "Stopped." : "Claude Code stopped unexpectedly. Retry to resume the conversation.") }
                 closeInput()
-                gates.removeAll()
+                _ = gates.takeAll()
                 relay.cancelAll()
                 process = nil
                 // Stop doesn't run on cancellation or failure. Let the host pause any active goal.
-                if settleGate, aborted || failed || !finished {
+                if gates.settle, aborted || failed || !finished {
                     ask("settle_gate", ["outcome": aborted ? "aborted" : "error"]) { [self] answer in
-                        try? appendRows(answer["timedOut"] as? Bool == true ? [timeoutNote("before the turn ended")] : answer["messages"] as? [Frame] ?? [])
+                        try? appendRows(answer["timedOut"] as? Bool == true ? [gates.timeoutNote("before the turn ended")] : answer["messages"] as? [Frame] ?? [])
                         endTurn()
                     }
                 } else { endTurn() }
@@ -483,11 +570,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         var ending: Frame = ["type": "agent_end"]
         if let lastFailure { ending["messages"] = [lastFailure] }
         relay.emit(ending)
-        // Anything steered that the CLI never took is still the person's: deliver it as a follow-up.
-        for steer in steers.reversed() {
-            let content = steer.message["content"] as? [Frame] ?? []
-            pending.insert(["type": "prompt", "message": content.first?["text"] as? String ?? "", "images": Array(content.dropFirst())], at: 0)
-        }
+        // Anything written that the CLI never took is still to be delivered: it goes first.
+        pending.insert(contentsOf: steers.map(\.command), at: 0)
         steers.removeAll()
         // After a Stop a report joins the thread but doesn't start a turn.
         if aborted { for i in pending.indices where Self.isReport(pending[i]) { pending[i]["triggerTurn"] = nil } }
@@ -500,9 +584,72 @@ final class ClaudeAdapter: @unchecked Sendable {
         if process == nil { relay.emit(["type": "agent_settled"]) }
     }
 
+    /// The CLI is gone, and with it whatever it still ran. A call with no result is recorded as stopped, and background
+    /// work is named, since the thread may have said it would come back to it.
+    private func closeOpenWork() throws {
+        for (id, name) in tools.sorted(by: { $0.key < $1.key }) {
+            try finish(["role": "toolResult", "toolCallId": id, "toolName": name, "isError": true, "stopReason": "aborted",
+                        "content": [["type": "text", "text": "Claude Code exited before this call finished."]], "timestamp": now])
+        }
+        tools.removeAll()
+        // With its input still open, or after a Stop, it did not leave because the work was over.
+        if input != nil || aborted { background.merge(stoppedWork) { live, _ in live } }
+        stoppedWork.removeAll()
+        guard !background.isEmpty else { return }
+        let names = background.values.sorted().joined(separator: ", ")
+        background.removeAll()
+        try finish(["role": "custom", "customType": "claude-background", "display": true, "timestamp": now,
+                    "content": [["type": "text", "text": "Stopped with Claude Code, unfinished: \(names)"]]])
+    }
+
+    private func setWaiting(on work: String?) {
+        guard waitingOn != work else { return }
+        waitingOn = work
+        var event: Frame = ["type": "background_wait"]
+        event["on"] = work
+        relay.emit(event)
+    }
+
+    /// Between turns, closes stdin only once Claude Code can take no other turn: nothing left in the background,
+    /// every message read, and no turn about background work to come. Claude Code bounds the work itself
+    /// (a background command's time limit), and Stop ends all of it.
+    private func closeWhenDone() {
+        guard turnOver, !finished, !aborted, process != nil else { return }
+        if !background.isEmpty || followUpExpected { handOverPending() }
+        resultWait += 1
+        guard background.isEmpty else { return setWaiting(on: background.values.sorted().joined(separator: ", ")) }
+        if steers.isEmpty, !followUpExpected { return askThenClose() }
+        let wait = resultWait
+        DispatchQueue.global().asyncAfter(deadline: .now() + (steers.isEmpty ? backgroundFollowUp : steerWait)) { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                guard self.resultWait == wait, self.turnOver, !self.finished, !self.aborted, self.process != nil else { return }
+                guard !self.steers.isEmpty else { return self.askThenClose() }
+                // It never took the message. End it before `endTurn` sends it again, so it can't run twice.
+                self.finished = true
+                self.endProcess()
+            }
+        }
+    }
+
+    private func askThenClose() {
+        setWaiting(on: nil)
+        finished = true
+        requestContextBreakdown()
+    }
+
     private func finish(_ message: Frame) throws {
         try append(message)
         relay.emit(["type": "message_end", "message": message])
+    }
+
+    /// A failed call's message without Claude Code's own markup around it: the `<tool_use_error>` tags of a call it
+    /// refused, and the "PreToolUse:Bash hook error: " it puts before a hook's reason.
+    private static func unmarked(_ text: String) -> String {
+        var text = Substring(text)
+        if let hook = text.prefixMatch(of: #/(?:PreToolUse|PostToolUse):\S+ hook error: /#) { text = text[hook.range.upperBound...] }
+        if let tagged = text.wholeMatch(of: #/(?s)<tool_use_error>(.*)</tool_use_error>/#) { text = tagged.1 }
+        return String(text)
     }
 
     private func assistant(_ blocks: [Frame], stop: String = "stop") -> Frame {
@@ -517,6 +664,15 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func consume(_ event: Frame) throws {
+        // Claude Code's own subagents report under the call that started them. Their words and calls aren't the thread's.
+        if event["parent_tool_use_id"] is String, ["assistant", "user", "stream_event"].contains(event["type"] as? String) { return }
+        // A turn begins, whoever started it: a message of the person's, or Claude Code itself.
+        if ["assistant", "stream_event"].contains(event["type"] as? String) || event["isReplay"] as? Bool == true
+            || (event["type"] as? String == "system" && event["subtype"] as? String == "init") {
+            turnOver = false; finished = false; idle = false
+            resultWait += 1
+            setWaiting(on: nil)
+        }
         switch event["type"] as? String {
         case "control_request": hookCallback(event)
         case "rate_limit_event": ClaudeUsage.observe(event, environment: usageEnvironment)
@@ -533,6 +689,24 @@ final class ClaudeAdapter: @unchecked Sendable {
                                 "maxAttempts": event["max_retries"] as? Int ?? 0, "delayMs": event["retry_delay_ms"] as? Double ?? 0]
             if let status = event["error_status"] as? Int { retry["errorMessage"] = "Anthropic returned HTTP \(status)." }
             relay.emit(retry)
+            closeWhenDone()
+        case "system" where event["subtype"] as? String == "session_state_changed":
+            idle = event["state"] as? String == "idle"
+            if idle { closeWhenDone() }
+        case "system" where event["subtype"] as? String == "background_tasks_changed":
+            // The whole live set each time, apart from the helpers it names as still to start again. `ambient` marks
+            // Claude Code's own upkeep, which is nobody's work.
+            guard let tasks = event["tasks"] as? [Frame] else { return }
+            restarting = (event["waiting_task_ids"] as? [String])?.isEmpty == false
+            background = tasks.reduce(into: [:]) { set, task in
+                guard task["ambient"] as? Bool != true, let id = task["task_id"] as? String else { return }
+                set[id] = task["description"] as? String ?? "background task"
+            }
+            if !background.isEmpty { backgrounded = true }
+            idle = false
+            closeWhenDone()
+        case "system" where event["subtype"] as? String == "task_notification" && event["status"] as? String == "stopped":
+            if let id = event["task_id"] as? String, let name = background[id] { stoppedWork[id] = name }
         case "system" where event["subtype"] as? String == "init":
             if let id = event["session_id"] as? String, UUID(uuidString: id) != nil {
                 nativeID = id; try saveBinding()
@@ -548,6 +722,8 @@ final class ClaudeAdapter: @unchecked Sendable {
             relay.emit(["type": "message_update", "assistantMessageEvent": change])
         case "assistant":
             guard let message = event["message"] as? Frame, let content = message["content"] as? [Frame] else { return }
+            // A command Claude Code answers itself is never echoed: its answer is the sign it read it.
+            if event["local_command_outcome"] != nil, steers.first?.sent.hasPrefix("/") == true { try readSteer() }
             if let speed = (message["usage"] as? Frame)?["speed"] as? String { speeds.insert(speed) }
             var blocks = [Frame]()
             for item in content {
@@ -577,13 +753,10 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "user":
             guard let message = event["message"] as? Frame else { return }
             // `--replay-user-messages` echoes what the CLI read from stdin: the turn's prompt, then each steer as it lands.
+            // Messages it read together come as one, a text block each, with a newline after those that others follow.
             if event["isReplay"] as? Bool == true {
-                if let first = steers.first, Self.text(message) == first.sent {
-                    steers.removeFirst()
-                    resultWait += 1
-                    relay.emit(["type": "message_start", "message": first.message])
-                    try finish(first.message)
-                    emitQueue()
+                for text in Self.texts(message) where steers.first.map({ text == $0.sent || text == $0.sent + "\n" }) == true {
+                    try readSteer()
                 }
                 return
             }
@@ -593,6 +766,9 @@ final class ClaudeAdapter: @unchecked Sendable {
                 let failed = block["is_error"] as? Bool ?? false
                 // Claude's image blocks carry a base64 `source`; Shepherd's carry `data` and `mimeType`, as Pi's do.
                 let result = (block["content"] as? [Frame] ?? [["type": "text", "text": block["content"] as? String ?? ""]]).map { item -> Frame in
+                    if failed, item["type"] as? String == "text", let text = item["text"] as? String {
+                        return ["type": "text", "text": Self.unmarked(text)]
+                    }
                     guard item["type"] as? String == "image", let source = item["source"] as? Frame,
                           source["type"] as? String == "base64", let data = source["data"] as? String else { return item }
                     return ["type": "image", "data": data, "mimeType": source["media_type"] as? String ?? "image/png"]
@@ -600,22 +776,6 @@ final class ClaudeAdapter: @unchecked Sendable {
                 relay.emit(["type": "tool_execution_end", "toolCallId": id, "toolName": name, "isError": failed, "result": ["content": result]])
                 try finish(["role": "toolResult", "toolCallId": id, "toolName": name, "content": result, "isError": failed, "timestamp": now])
             }
-        case "result" where !steers.isEmpty && event["is_error"] as? Bool != true:
-            // A steer that arrived as the model finished runs as the CLI's next turn on this same process.
-            // If the CLI hasn't taken it within 15 seconds, end here; `endTurn` sends it as a follow-up.
-            resultWait += 1
-            let wait = resultWait
-            DispatchQueue.global().asyncAfter(deadline: .now() + 15) { [weak self] in
-                guard let self else { return }
-                self.lock.withLock {
-                    guard self.resultWait == wait, !self.aborted, self.process != nil, !self.finished else { return }
-                    let held = self.steers
-                    self.steers.removeAll()
-                    try? self.consume(event)
-                    self.steers = held
-                }
-            }
-            return
         case "result":
             endRetry(success: event["is_error"] as? Bool != true)
             try noteFastMode(event)
@@ -625,7 +785,11 @@ final class ClaudeAdapter: @unchecked Sendable {
                 try saveBinding()
                 try failure("This conversation is too long for Claude Code. Switch the thread to Pi or Kestrel, then back: Shepherd compacts it on the way.")
             } else if failed { try failure("Claude Code couldn't finish this turn. Check the account and its usage limits in Settings.") }
-            else { context = nil; refused = false; try saveBinding() }
+            else {
+                let unread = context?.dropFirst(given) ?? ""
+                (context, given, refused) = (unread.isEmpty ? nil : String(unread), 0, false)
+                try saveBinding()
+            }
             if let usage = event["usage"] as? Frame {
                 let current = Self.tokens(usage)
                 var totals = stats["tokens"] as? [String: Int] ?? [:]
@@ -641,20 +805,34 @@ final class ClaudeAdapter: @unchecked Sendable {
                 stats["contextUsage"] = ["tokens": contextTokens, "contextWindow": window,
                                          "percent": 100 * Double(contextTokens) / Double(window)] as Frame
             }
-            if let cost = event["total_cost_usd"] as? Double { stats["cost"] = (stats["cost"] as? Double ?? 0) + cost }
+            if let cost = event["total_cost_usd"] as? Double {
+                // A session nobody counted, which didn't say what it started with, adds nothing: never twice.
+                stats["cost"] = (stats["cost"] as? Double ?? 0) + max(0, cost - (counted ?? cost))
+                counted = max(counted ?? cost, cost)
+                try saveBinding()
+            }
             relay.emit(["type": "session_stats_changed"])
-            finished = true
             try? PiHome.write(JSONSerialization.data(withJSONObject: stats), to: statsURL, mode: 0o600)
-            requestContextBreakdown()
+            // Claude Code takes another turn for a message it hasn't read and as background work ends, and with
+            // stdin closed none of that turn's hooks or Shepherd's tools could be answered.
+            turnOver = true
+            stoppedWork.removeAll()
+            closeWhenDone()
         case "control_response":
-            guard let reply = event["response"] as? Frame, reply["request_id"] as? String == Self.contextRequest else { return }
+            guard let reply = event["response"] as? Frame else { return }
+            if reply["request_id"] as? String == Self.costRequest {
+                noteRestoredCost((reply["response"] as? Frame)?["text"] as? String)
+                return
+            }
+            guard reply["request_id"] as? String == Self.contextRequest else { return }
             if reply["subtype"] as? String == "success", let response = reply["response"] as? Frame,
                let breakdown = Self.breakdown(response) {
                 stats["contextBreakdown"] = breakdown
                 relay.emit(["type": "session_stats_changed"])
                 try? PiHome.write(JSONSerialization.data(withJSONObject: stats), to: statsURL, mode: 0o600)
             }
-            closeInput()
+            // A turn that began since the question keeps stdin open.
+            if finished { closeInput() }
         default: break
         }
     }
@@ -664,27 +842,13 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// Both the host reader and the timeout take the continuation under `lock`. Neither reader
     /// waits for the other; late answers (including those from an earlier turn) have no owner.
     private func ask(_ kind: String, _ fields: Frame, resume: @escaping (Frame) -> Void) {
-        let id = UUID().uuidString
-        gates[id] = (kind + "_response", resume)
-        relay.emit(fields.merging(["type": kind + "_request", "id": id]) { $1 })
-        DispatchQueue.global().asyncAfter(deadline: .now() + gateTimeout) { [weak self] in
+        let (id, request) = gates.ask(kind, fields, resume: resume)
+        relay.emit(request)
+        DispatchQueue.global().asyncAfter(deadline: .now() + gates.timeout) { [weak self] in
             guard let self else { return }
             // No answer is never a decision: each gate says what it does without one (`timedOut`).
-            self.lock.withLock { self.gates.removeValue(forKey: id)?.resume(["timedOut": true]) }
+            self.lock.withLock { try? self.gates.take(id)?(["timedOut": true]) }
         }
-    }
-
-    /// A thread note for a hook that never answered, so its silence isn't mistaken for a decision.
-    private func timeoutNote(_ what: String) -> Frame {
-        ["customType": "shepherd.hook.timeout", "context": false, "display": true,
-         "content": "Shepherd's hooks didn't answer \(what) within \(gateLimit)."]
-    }
-
-    /// "5 minutes", "2 hours" or "7 days".
-    private var gateLimit: String {
-        let minutes = max(1, Int((gateTimeout / 60).rounded()))
-        let (count, unit) = minutes < 120 ? (minutes, "minute") : minutes < 48 * 60 ? (minutes / 60, "hour") : (minutes / 1440, "day")
-        return "\(count) \(unit)\(count == 1 ? "" : "s")"
     }
 
     private func hookMatchers() -> Frame {
@@ -693,20 +857,25 @@ final class ClaudeAdapter: @unchecked Sendable {
         // first. If Claude Code's limit hits anyway, it blocks a PreToolUse call itself; `onFailure: block` also blocks
         // the call when the callback fails rather than letting it through.
         func register(_ name: String) {
-            var matcher: Frame = ["hookCallbackIds": [name], "timeout": ceil(gateTimeout) + 60]
+            var matcher: Frame = ["hookCallbackIds": [name], "timeout": ceil(gates.timeout) + 60]
             if name == "PreToolUse" { matcher["onFailure"] = "block" }
             hooks[name] = [matcher]
         }
-        if toolGate { register("PreToolUse") }
-        if toolResults { register("PostToolUse") }
-        if settleGate { register("Stop") }
+        if gates.tool { register("PreToolUse") }
+        if gates.results { register("PostToolUse") }
+        if gates.settle {
+            register("Stop")
+            // For the host's hooks, which every thread with a settle gate has.
+            register("PreCompact")
+            register("PostCompact")
+        }
         return hooks
     }
 
-    /// A user message's text as Claude Code echoes it: a string or the first text block.
-    private static func text(_ message: Frame) -> String? {
-        if let text = message["content"] as? String { return text }
-        return (message["content"] as? [Frame])?.first { $0["type"] as? String == "text" }?["text"] as? String
+    /// A user message's texts as Claude Code echoes them: a string or its text blocks.
+    private static func texts(_ message: Frame) -> [String] {
+        if let text = message["content"] as? String { return [text] }
+        return (message["content"] as? [Frame] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
     }
 
     private static func contextText(_ rows: [Frame]) -> String {
@@ -724,7 +893,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func hookCallback(_ event: Frame) {
-        guard !finished, let writer = input, let id = event["request_id"] as? String,
+        guard let writer = input, let id = event["request_id"] as? String,
               let request = event["request"] as? Frame, request["subtype"] as? String == "hook_callback" else { return }
         func answer(_ output: Frame = [:]) {
             let response: Frame = ["subtype": "success", "request_id": id, "response": output]
@@ -732,10 +901,16 @@ final class ClaudeAdapter: @unchecked Sendable {
             writes.async { try? writer.write(contentsOf: data + Data([10])) }
         }
         guard let hook = request["input"] as? Frame, let name = hook["hook_event_name"] as? String else { return answer() }
-        if name == "Stop", settleGate {
+        if name == "PreCompact" || name == "PostCompact" {
+            // Told to the host for its hooks alone: they can't stop a compaction, so nothing waits.
+            relay.emit(["type": "compaction_hook_request", "id": id, "phase": name == "PreCompact" ? "start" : "end",
+                        "trigger": hook["trigger"] as? String ?? "auto"])
+            return answer()
+        }
+        if name == "Stop", gates.settle {
             ask("settle_gate", ["outcome": "completed"]) { [self] result in
                 // Without an answer the turn ends as it would have, and the thread says a goal or hook may not have run.
-                let rows = result["timedOut"] as? Bool == true ? [timeoutNote("before the turn ended")] : result["messages"] as? [Frame] ?? []
+                let rows = result["timedOut"] as? Bool == true ? [gates.timeoutNote("before the turn ended")] : result["messages"] as? [Frame] ?? []
                 do { try appendRows(rows) } catch { stop(); return }
                 let reason = Self.contextText(rows)
                 // The host limits how often hooks and goals send Claude back. These rows are in the thread,
@@ -751,13 +926,13 @@ final class ClaudeAdapter: @unchecked Sendable {
         let agent = HookMatcher.claudeToAgent.first { $0.key == tool }?.value ?? tool
         var fields: Frame = ["toolName": agent, "toolCallId": call, "arguments": hook["tool_input"] as? Frame ?? [:]]
         switch name {
-        case "PreToolUse" where toolGate:
+        case "PreToolUse" where gates.tool:
             ask("tool_gate", fields) { [self] result in
                 var output: Frame = ["hookEventName": name]
                 if result["timedOut"] as? Bool == true {
                     // A permission hook that can't answer must not read as permission.
                     output["permissionDecision"] = "deny"
-                    output["permissionDecisionReason"] = "Shepherd's hooks didn't answer within \(gateLimit), so this call was blocked. Try again."
+                    output["permissionDecisionReason"] = "Shepherd's hooks didn't answer within \(gates.limit), so this call was blocked. Try again."
                 } else if result["action"] as? String == "deny" {
                     output["permissionDecision"] = "deny"
                     output["permissionDecisionReason"] = result["reason"] as? String ?? "A hook denied this call."
@@ -767,7 +942,7 @@ final class ClaudeAdapter: @unchecked Sendable {
                 } else { return answer() }
                 answer(["hookSpecificOutput": output])
             }
-        case "PostToolUse" where toolResults:
+        case "PostToolUse" where gates.results:
             let value = hook["tool_response"] ?? ""
             let json = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
             fields["content"] = value as? String ?? json.map { String(decoding: $0, as: UTF8.self) } ?? ""
@@ -775,7 +950,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             ask("tool_result", fields) { [self] result in
                 if result["timedOut"] as? Bool == true {
                     // Unreviewed output must not pass as reviewed: say so in what Claude reads.
-                    let note = timeoutNote("about this tool's result")["content"] as? String ?? ""
+                    let note = gates.timeoutNote("about this tool's result")["content"] as? String ?? ""
                     let original = fields["content"] as? String ?? ""
                     return answer(["hookSpecificOutput": ["hookEventName": name, "updatedToolOutput": note + " It wasn't reviewed.\n\n" + original]])
                 }
@@ -787,6 +962,16 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private static let contextRequest = "shepherd-context"
+    private static let costRequest = "shepherd-cost"
+
+    /// `get_session_cost` answers in Claude Code's words, rounded ("Estimated cost: $1.23"). The exact figure the
+    /// thread kept stands unless the session starts below it: a killed process doesn't save its total.
+    private func noteRestoredCost(_ text: String?) {
+        guard let figure = text?.firstMatch(of: #/Estimated cost:\s*\$(\d+(?:\.(\d+))?)/#),
+              let restored = Double(figure.1) else { return }
+        let rounding = 0.5 * pow(10, -Double(figure.2?.count ?? 0))
+        counted = counted.map { restored < $0 - rounding ? restored : $0 } ?? restored
+    }
 
     /// The context window of the model the thread runs, from a result's `modelUsage`. With one
     /// entry that's the model; with several, the entry named for the thread's model, matched
@@ -841,6 +1026,11 @@ final class ClaudeAdapter: @unchecked Sendable {
     static let unavailableTools = ["CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",
                                    "PushNotification", "EnterWorktree", "ExitWorktree"]
 
+    /// Claude Code's own subagents don't show in the thread, so one with Shepherd's uses those.
+    static func disallowedTools(environment: [String: String]) -> [String] {
+        unavailableTools + (HostChildren.tools(environment: environment).isEmpty ? [] : ["Task", "Agent", "Workflow", "SendMessage", "ListAgents"])
+    }
+
     /// Asks the finished turn's CLI for its own context breakdown (the Agent SDK's
     /// `get_context_usage`); the CLI exits once stdin closes. Ten seconds at most.
     private func requestContextBreakdown() {
@@ -849,7 +1039,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         writes.async { try? input.write(contentsOf: Data(request.utf8)) }
         DispatchQueue.global().asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self else { return }
-            self.lock.withLock { if self.input === input { self.closeInput() } }
+            self.lock.withLock { if self.input === input, self.finished { self.closeInput() } }
         }
     }
 

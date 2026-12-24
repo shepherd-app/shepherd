@@ -32,6 +32,11 @@ extension RPCThreadState {
         case .confirm(let value):
             record.outcome = .answered
             record.confirmed = value
+        case .choices(let values, let text):
+            // Each picked option by its name, as one pick shows, then the person's words.
+            record.outcome = .answered
+            let names = NativeQuestionOption.options(values).map(\.title) + [text].compactMap { $0 }
+            record.answer = Self.clippedText(names.joined(separator: ", "))
         case .cancel:
             record.outcome = .dismissed
         case nil:

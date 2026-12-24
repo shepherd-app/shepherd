@@ -939,6 +939,29 @@ struct ThreadPreviewTests {
         }
     }
 
+    /// A question that takes several answers on the same card: two rows picked, then nothing picked with the harness's
+    /// bounds in the footer's line.
+    func questionSeveral() async throws {
+        let dialog = NativeThreadDialog(id: "checks", kind: .input, title: "Which checks should run before the merge?", options: [
+            "Unit tests (Recommended)\nEvery package, about two minutes.", "Lint\nFormatting and the design rules.",
+            "Screenshots\nRenders each screen in light and dark.",
+        ], placeholder: "Say anything", multiple: NativeQuestionSelection(allowsText: true))
+        var bounded = dialog
+        bounded.kind = .select
+        bounded.multiple = NativeQuestionSelection(maximum: 2)
+        try await Preview.render("question-several", size: CGSize(width: 782, height: 640)) {
+            VStack(alignment: .leading, spacing: 28) {
+                Self.dock(NativeQuestionPrompt(dialog: dialog), picks: NativeQuestionPicks(several: [1, 2]))
+                Self.dock(NativeQuestionPrompt(dialog: bounded))
+                Spacer(minLength: 0)
+            }
+            .frame(width: 718)
+            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color.sh.bgWindow)
+        }
+    }
+
     /// QuestionStates › Kinds of question from pi: a confirm (a yes or a no, with its message), a
     /// short select side by side, an input and an editor (open questions), and a question that
     /// cannot be answered here.

@@ -28,6 +28,15 @@ struct QuitConfirmationTests {
         #expect(decision == (asks ? .ask(try #require(QuitPrompt(agents: agents))) : .quit))
     }
 
+    /// A goal's wait survives the quit and runs nothing; a question asked on top of it does not.
+    @Test(arguments: [("Goal needs you", false), ("Run the migration?", true)])
+    func aStoppedGoalsWaitAloneLetsAQuitThrough(waitingOn: String, asks: Bool) {
+        var agents = Self.agents([.blocked])
+        agents[0].goalWaitingOn = "Goal needs you"
+        agents[0].waitingOn = waitingOn
+        #expect((QuitPrompt(agents: agents) != nil) == asks)
+    }
+
     enum Outcome { case quit, ask, keepAsking }
 
     /// A log out or shut down quits at once, even with the dialog already up; a second ⌘Q while

@@ -220,6 +220,7 @@ extension RPCThreadState {
             let commandDone = beginCommandWindow(for: text)
             let word = text.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
             // Every other argument resumes a goal or sets one.
+            if word == "pause" { refusedResume = nil }
             let starts = fromPerson && !["", "status", "pause", "clear", "off"].contains(word)
             let endStop: () -> Void = starts ? stopEnder() : {}
             session.request(.prompt(message: text, streamingBehavior: .steer), timeout: Self.promptTimeout) { result in
@@ -319,6 +320,7 @@ extension RPCThreadState {
             if delivery == .steer { NativeQueueRules.move(id, toQueuedIndex: waitingHeadIndex, in: &items) }
             commit()
             completion(.accepted(operationID: id))
+            takeQueuedWhileWaiting()
             return
         }
         NativeQueueRules.steer([id], in: &items)
@@ -430,6 +432,7 @@ extension RPCThreadState {
             remember(removed)
             completion(accepted)
             unyieldGoalIfQueueEmpty()
+            takeQueuedWhileWaiting()
         case .clear:
             var candidate = items
             let removed = NativeQueueRules.remove(items.filter { $0.entry.state == .queued }.map(\.entry.id), from: &candidate)
@@ -645,7 +648,9 @@ extension RPCThreadState {
         guard workAdmission(), !heldForHandOff else { return }
         guard startingQueueChild == nil, !items.contains(where: { unknownQueueChildren.contains($0.entry.id) }) else { return }
         releaseLapsedHolds()
-        guard !piBusy, session.isAlive, isServable, dialogs.isEmpty else { return }
+        // A thread waiting on background work runs, and still takes what is queued.
+        guard !piBusy else { return takeQueuedWhileWaiting() }
+        guard session.isAlive, isServable, dialogs.isEmpty else { return }
         while !aloneAfterCapture.isEmpty {
             let id = aloneAfterCapture.removeFirst()
             guard paused, items.contains(where: { $0.entry.id == id && $0.entry.state == .queued }) else { continue }
@@ -680,7 +685,7 @@ extension RPCThreadState {
 
     /// Called while pi awaits its turn-end extension hook, before it dequeues steering.
     /// The host keeps editing ownership until this point; one host-selected batch goes to pi.
-    func deliverAtBoundary(expiresAt: Double, completion: @escaping () -> Void) {
+    func deliverAtBoundary(expiresAt: Double, commands: Bool = false, completion: @escaping () -> Void) {
         guard workAdmission(), !heldForHandOff, running, !paused, !stopRequested, session.isAlive, isServable,
               dialogs.isEmpty, compactingRun == nil, retry == nil,
               !inputActive, !inputOutcomeUnknown, dispatches.isEmpty, preparingPrompts.isEmpty, recoveryPreparations.isEmpty,
@@ -693,9 +698,16 @@ extension RPCThreadState {
         guard !items.contains(where: { $0.entry.held }) else { completion(); return }
         let queued = items.filter { $0.entry.state == .queued }
         // Commands and templates retain their existing settled-run semantics.
-        guard let first = queued.first, !first.promptText.hasPrefix("/") else { completion(); return }
+        guard let first = queued.first, commands || !first.promptText.hasPrefix("/") else { completion(); return }
         deliver(count: NativeQueueRules.batchCount(queued, mode: effectiveMode), delivery: .steer,
                 expiresAt: expiresAt, completion: completion)
+    }
+
+    /// A thread waiting on background work has finished its reply, so what is queued is its next input.
+    func takeQueuedWhileWaiting() {
+        guard backgroundWork != nil else { return }
+        // No settled run is coming for a command to wait for, and the adapter takes a skill at any time.
+        deliverAtBoundary(expiresAt: Date().timeIntervalSince1970 * 1000 + 10_000, commands: true) {}
     }
 
     /// Hands the first `count` queued items (of the one `only` names, where given) to pi as one prompt.
@@ -910,9 +922,10 @@ extension RPCThreadState {
         guard prompt.hasPrefix("/") else { return nil }
         let name = prompt.dropFirst().prefix { !$0.isWhitespace }
         if name == "shepherd-goal" { return .failure(code: "invalid", message: "This is a host control command. Use /goal.") }
-        // These adapters can't hold a run for a goal; without this, /goal would reach the model as ordinary words.
-        if name == "goal", let harness = usesMuseContext ? "Muse Code" : usesCodexContext ? "Codex" : usesAntigravityContext ? "Antigravity" : nil {
-            return .failure(code: "unsupported", message: "Goals don’t work on \(harness) yet. Send your message without /goal.")
+        // With no goal controller (a side chat, or a thread an update adopted) an adapter would send /goal to the model as words.
+        if name == "goal", !session.hasGoalController,
+           let harness = usesMuseContext ? "Muse Code" : usesCodexContext ? "Codex" : usesAntigravityContext ? "Antigravity" : nil {
+            return .failure(code: "unsupported", message: "Goals don’t work in this \(harness) thread. Send your message without /goal.")
         }
         if name == "goal", !goalsEnabled { return .failure(code: "unsupported", message: "Enable Goals in Settings > Experiments.") }
         if hiddenCommands.contains(String(name)) {
@@ -1299,6 +1312,7 @@ extension RPCThreadState {
         onStopRequested?(explicit)
         refuseDialogs()
         goalYieldGeneration = nil
+        refusedResume = nil
         // pi's abort signal does not reach a nested pre-settlement model call. Cancel the
         // controller first; stdin preserves this command before clear_queue and abort.
         if goal?.isActive == true {

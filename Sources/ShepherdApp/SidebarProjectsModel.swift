@@ -459,6 +459,7 @@ private struct TreeBuilder {
             let live = automation != nil && AutomationRow.isLive(agent, run: run)
             var row = SidebarDerivation.localRow(agent, automation: automation, run: run, needsYou: waiting,
                                                  failed: source.failedTurns.contains(agent.id), cannotStart: source.cannotStart.contains(agent.id),
+                                                 stoppedUnexpectedly: source.stoppedUnexpectedly.contains(agent.id),
                                                  notSignedIn: notSignedIn,
                                                  since: source.statusSince[agent.id])
             row.context = .init(space: projects[.local(project)]?.name, engine: (agent.engine ?? .pi).rawValue,

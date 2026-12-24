@@ -34,6 +34,48 @@ struct QuestionDockIntegrationTests {
         try await thread.waitForTheComposer()
     }
 
+    @Test func severalRowsToggleByTheirNumbersAndReturnAnswersThemAll() async throws {
+        let thread = try await QuestionThread()
+        defer { thread.close() }
+        let keys = try await thread.ask("question-several")
+
+        #expect(keys.handle(thread.key("↩", keyCode: 36)) == false, "nothing picked")
+        #expect(keys.handle(thread.key("1", keyCode: 18)))
+        #expect(keys.handle(thread.key("2", keyCode: 19)))
+        #expect(keys.handle(thread.key("3", keyCode: 20)), "past the maximum of two: taken, and nothing changes")
+        #expect(keys.handle(thread.key("1", keyCode: 18)), "again unpicks")
+        #expect(keys.handle(thread.key("3", keyCode: 20)))
+        #expect(thread.responses.isEmpty, "a pick is not an answer")
+        #expect(keys.handle(thread.key("↩", keyCode: 36)))
+
+        #expect(try await thread.response()["values"] as? [String] == ["Lint", "Docs"])
+        try await thread.waitForTheComposer()
+    }
+
+    /// VoiceOver hears which rows are picked.
+    @Test func eachPickedRowSaysSo() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await QuestionDockIntegrationTests.rowsSayThePicks() }
+        }
+    }
+
+    static func rowsSayThePicks() async throws {
+        AccessibilityNode.enable()
+        let thread = try await QuestionThread()
+        defer { thread.close() }
+        _ = try await thread.ask("question-several")
+        let window = thread.window
+        func selected() -> [String] {
+            ["Unit", "Lint", "Docs"].filter { label in
+                window.controls().contains { $0.role == ControlRole.button && $0.label == label && $0.isSelected }
+            }
+        }
+        for label in ["Unit", "Docs"] { _ = try ControlPress.press(label, under: window.host) }
+        try await eventuallyOnMain("two rows picked") { window.layout(); return selected() == ["Unit", "Docs"] }
+        _ = try ControlPress.press("Unit", under: window.host)
+        try await eventuallyOnMain("one unpicked") { window.layout(); return selected() == ["Docs"] }
+    }
+
     @Test(arguments: [(key: "1", keyCode: UInt16(18), confirmed: true), (key: "2", keyCode: UInt16(19), confirmed: false)])
     func aConfirmAnswersAsItsNumberIsPressed(key: String, keyCode: UInt16, confirmed: Bool) async throws {
         let thread = try await QuestionThread()

@@ -11,6 +11,56 @@ struct QuestionDockTests {
                                                      "Leave Orbit alone\nDeploy from a clean checkout.",
                                                      "Discard the edits"])
 
+    // MARK: Several answers
+
+    static func several(_ kind: NativeThreadDialog.Kind = .input, minimum: Int? = nil, maximum: Int? = nil,
+                        words: Bool? = true) -> NativeQuestionPrompt {
+        NativeQuestionPrompt(dialog: NativeThreadDialog(
+            id: "m", kind: kind, title: "Which checks?", options: ["Unit (Recommended)\nFast.", "Lint", "Docs"],
+            multiple: NativeQuestionSelection(minimum: minimum, maximum: maximum, allowsText: words)))
+    }
+
+    @Test func severalPicksToggleAndAnswerTogetherWithTheWordsBesideThem() {
+        let prompt = Self.several()
+        #expect(prompt.kind == .choice && prompt.allowsText && prompt.showsAnswer)
+        #expect(prompt.selectionHint == "You can pick several" && prompt.notice == prompt.selectionHint)
+        #expect(prompt.action(for: .number(2), picks: NativeQuestionPicks(prompt), hidden: false, editing: false) == .toggle(2))
+        var picks = NativeQuestionPicks(prompt)
+        #expect(picks.several.isEmpty && prompt.answer(picks) == nil, "nothing is preselected, the recommended one neither")
+        for number in [1, 3, 2, 3] { picks = prompt.toggled(number, in: picks) }
+        #expect(picks.several == [1, 2])
+        let both = prompt.answer(picks).flatMap(prompt.dialogAnswer)
+        #expect(both == .choices(values: ["Unit (Recommended)\nFast.", "Lint"], text: nil))
+        var typed = picks
+        typed.text = " and the site "
+        typed = NativeQuestionPicks.exclusive(picks, typed)
+        #expect(typed.several == [1, 2], "words go beside the picks")
+        #expect(prompt.answer(typed).flatMap(prompt.dialogAnswer)
+            == .choices(values: ["Unit (Recommended)\nFast.", "Lint"], text: "and the site"))
+        typed.several = []
+        #expect(prompt.answer(typed).flatMap(prompt.dialogAnswer) == .input(value: "and the site"))
+    }
+
+    @Test func theAskersBoundsHoldAndItsLineSaysThem() {
+        let bounded = Self.several(.select, minimum: 2, maximum: 2, words: nil)
+        #expect(bounded.selectionHint == "Pick 2" && !bounded.allowsText)
+        var picks = bounded.toggled(1, in: NativeQuestionPicks(bounded))
+        #expect(bounded.answer(picks) == nil, "below the minimum")
+        picks = bounded.toggled(3, in: bounded.toggled(2, in: picks))
+        #expect(picks.several == [1, 2], "a pick past the maximum does nothing")
+        #expect(bounded.answer(picks) != nil)
+        #expect(Self.several(maximum: 2).selectionHint == "Pick up to 2")
+        #expect(Self.several(minimum: 2).selectionHint == "Pick at least 2")
+        #expect(Self.several(minimum: 1, maximum: 3).selectionHint == "You can pick several")
+    }
+
+    /// Two short rows are a yes or a no only where one answers.
+    @Test func twoShortRowsThatCanBothBePickedStayRows() {
+        let prompt = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "m", kind: .select, title: "Which?", options: ["A", "B"],
+                                                                     multiple: NativeQuestionSelection()))
+        #expect(prompt.kind == .choice && prompt.showsAnswer)
+    }
+
     // MARK: Kinds
 
     @Test(arguments: [

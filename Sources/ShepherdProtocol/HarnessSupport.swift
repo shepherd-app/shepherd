@@ -27,14 +27,9 @@ public enum HarnessJob: String, CaseIterable, Sendable {
 /// Which harness lacks which Shepherd feature: the one place Settings asks, on the Mac, iPhone and iPad. Until a harness
 /// reports its own capabilities (on `AgentHarness` and `HostSettings.Harness`), this list is it.
 public enum HarnessSupport {
-    /// Kestrel and Claude Code share the host's hooks, goals and subagents. As with Pi, neither lacks a feature.
-    /// A harness this build doesn't know is assumed to have them, so Settings never names one it can't speak for.
+    /// Every harness shares the host's goals and subagents, and its hooks but for the events `skipped` names. A harness this build doesn't know is assumed to have them, so Settings never names one it can't speak for.
     public static func missing(_ feature: HarnessFeature, harness id: String) -> Bool {
-        switch (id, feature) {
-        case ("muse", .hooks), ("muse", .goals), ("codex", .hooks), ("codex", .goals),
-             ("antigravity", .hooks), ("antigravity", .goals): true
-        default: false
-        }
+        feature == .hooks && partialHooks.contains(id)
     }
 
     /// Whether the host can have `harness` do `job`. Unlike a feature, one this build doesn't know can't: each needs a way to
@@ -46,18 +41,24 @@ public enum HarnessSupport {
         }
     }
 
-    /// The harnesses that run only the hooks the host fires from a thread's own events.
-    private static let partialHooks: Set<String> = ["muse", "codex", "antigravity"]
+    /// The harnesses that run some hooks but not all of them.
+    private static let partialHooks: Set<String> = ["codex", "antigravity"]
 
-    /// Whether `harness` runs hooks on `event`. Muse Code, Codex and Antigravity run only the ones the host fires from a
-    /// thread's own events; the rest need gates that hold the run, which their adapters don't have. Claude Code and
-    /// Antigravity compact on their own and never tell the host.
-    public static func runs(_ event: HookEvent, harness id: String) -> Bool {
-        switch event {
-        case .sessionStart, .sessionEnd, .notification: true
-        case .preCompact, .postCompact: id != "claude" && id != "antigravity"
-        default: !partialHooks.contains(id)
+    private static let compaction: Set<HookEvent> = [.preCompact, .postCompact]
+    private static let tools: Set<HookEvent> = [.preToolUse, .permissionRequest, .postToolUse]
+
+    /// What `harness` can't run. A harness this build doesn't know runs everything.
+    private static func skipped(harness id: String) -> Set<HookEvent> {
+        switch id {
+        case "codex": tools
+        case "antigravity": tools.union(compaction)
+        default: []
         }
+    }
+
+    /// Whether `harness` runs hooks on `event`.
+    public static func runs(_ event: HookEvent, harness id: String) -> Bool {
+        !skipped(harness: id).contains(event)
     }
 
     /// Which hooks the harnesses that are on leave out, for Settings ▸ Hooks; nil when they run them all.
@@ -68,13 +69,9 @@ public enum HarnessSupport {
 
     private static func hooksGap(_ harness: HostSettings.Harness) -> String? {
         switch harness.id {
-        case "muse", "codex":
-            "On \(harness.name), only thread start, thread end, compaction and notification hooks run. "
-                + "Hooks on messages, tools, stopping and subagents don’t run, so they block nothing there."
+        case "codex": "On \(harness.name), hooks before and after tools don’t run, so they block nothing there."
         case "antigravity":
-            "On \(harness.name), only thread start, thread end and notification hooks run. "
-                + "Hooks on messages, tools, stopping, compaction and subagents don’t run, so they block nothing there."
-        case "claude": "On \(harness.name), compaction hooks don’t run."
+            "On \(harness.name), hooks before and after tools and on compaction don’t run, so they block nothing there."
         default: nil
         }
     }
@@ -90,11 +87,11 @@ public enum HarnessSupport {
     }
 
     /// "Not on Kestrel yet" (or "Not on Kestrel or Codex yet") while a harness that lacks `feature` is on; nil otherwise.
-    /// Muse Code, Codex and Antigravity run some hooks, so theirs reads "Partly on Muse Code".
+    /// Hooks are only ever partly missing, so theirs reads "Partly on Codex".
     public static func note(_ feature: HarnessFeature, among harnesses: [HostSettings.Harness]) -> String? {
         let names = lacking(feature, among: harnesses)
         guard !names.isEmpty else { return nil }
-        if feature == .hooks, harnesses.allSatisfy({ !$0.on || !missing(.hooks, harness: $0.id) || partialHooks.contains($0.id) }) {
+        if feature == .hooks {
             return "Partly on \(names.formatted(.list(type: .or)))"
         }
         return "Not on \(names.formatted(.list(type: .or))) yet"

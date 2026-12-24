@@ -251,6 +251,8 @@ final class ShepherdViewModel {
     /// Agents whose pi stopped (before it served or on its own after), waiting for Retry: their sidebar row reads "can't
     /// start". Ephemeral: a relaunch starts every pi again.
     var cannotStart: Set<AgentID> = []
+    /// Of those, the ones that stopped on their own after serving: their row reads "stopped".
+    var stoppedUnexpectedly: Set<AgentID> = []
     /// This Mac's agents whose pi can't start because nothing signs in for their model: the
     /// provider it needs (nil when pi names none), and when it stopped.
     var notSignedIn: [AgentID: NotSignedIn] = [:]
@@ -1339,6 +1341,10 @@ final class ShepherdViewModel {
         let waiting = stopped && problem != nil
         if waiting != cannotStart.contains(agentID) {
             if waiting { cannotStart.insert(agentID) } else { cannotStart.remove(agentID) }
+        }
+        let died = waiting && problem?.kind == .stopped
+        if died != stoppedUnexpectedly.contains(agentID) {
+            if died { stoppedUnexpectedly.insert(agentID) } else { stoppedUnexpectedly.remove(agentID) }
         }
         noteSignIn(agentID, problem: stopped ? problem : nil)
         if stopped, let problem, problem.kind == .extensionFailed { switchOffFailedExtensions(agentID, problem: problem) }

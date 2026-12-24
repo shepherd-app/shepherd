@@ -31,6 +31,8 @@ public struct NativeGoal: Codable, Hashable, Sendable, Identifiable {
     public var restingUntil: Double?
     /// What a resting goal waits for, one short line ("CI on #482").
     public var waitingFor: String?
+    /// True on a harness that may never say what it spent: no count shows rather than 0.
+    public var countMayBeMissing: Bool?
 
     public init(id: String, revision: Int = 1, text: String, state: NativeGoalState,
                 elapsedSeconds: Double = 0, tokensUsed: Int = 0,
@@ -77,10 +79,10 @@ public struct NativeGoal: Codable, Hashable, Sendable, Identifiable {
     public var metaLabel: String {
         switch state {
         case .ready: "your next message becomes the goal"
-        case .paused: "by you · " + tokenLabel
+        case .paused: tokenLabel.isEmpty ? "by you" : "by you · " + tokenLabel
         case .needsYou: shortLabel(reason?.lowercased()) ?? "waiting for your input"
         case .checking: shortLabel(reason) ?? "checking · commands unavailable"
-        case .met: tokenLabel + (confirmedByUser == true ? "" : shortLabel(summary).map { " · " + $0 } ?? "")
+        case .met: Self.line(tokenLabel, confirmedByUser == true ? "" : shortLabel(summary) ?? "")
         case .working: isResting ? (Self.noteLabel(waitingFor).map { "waiting for " + $0 } ?? tokenLabel) : tokenLabel
         }
     }
@@ -105,7 +107,7 @@ public struct NativeGoal: Codable, Hashable, Sendable, Identifiable {
     /// Time worked, tokens and what is left of the 24 hours: the chip's panel ("1h 06m worked · 412k tokens · 22h 31m left").
     public func detailLabel(at date: Date = Date()) -> String {
         guard state != .ready else { return "" }
-        var parts = [timeLabel(at: date) + " worked", tokenLabel]
+        var parts = [timeLabel(at: date) + " worked"] + (tokenLabel.isEmpty ? [] : [tokenLabel])
         if isActive, let deadline {
             let left = Int(max(0, deadline / 1000 - date.timeIntervalSince1970)) / 60
             parts.append((left >= 60 ? "\(left / 60)h \(left % 60)m" : "\(left)m") + " left")
@@ -122,10 +124,14 @@ public struct NativeGoal: Codable, Hashable, Sendable, Identifiable {
     }
     /// Notifications never include the user condition, evaluator feedback, or tool quotes.
     public var notificationLabel: String {
-        state == .met ? tokenLabel + (confirmedByUser == true ? " · confirmed by you" : " · goal met") : "The goal stopped and needs your input."
+        state == .met ? Self.line(tokenLabel, confirmedByUser == true ? "confirmed by you" : "goal met") : "The goal stopped and needs your input."
     }
     private var tokenLabel: String {
-        "\(Self.compactTokens(tokensUsed)) tokens"
+        tokensUsed == 0 && countMayBeMissing == true ? "" : "\(Self.compactTokens(tokensUsed)) tokens"
+    }
+
+    private static func line(_ parts: String...) -> String {
+        parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     /// "812", "71k", "1.6M", "47M": thousands then millions, never "47049k".

@@ -464,6 +464,30 @@ public enum NativeDialogAnswer: Codable, Hashable, Sendable {
     case input(value: String)
     case editor(value: String)
     case cancel
+    /// Several picked options exactly as offered, with the person's own words where the question takes them beside
+    /// picks. Sent only for a dialog that carries `multiple`, so an older host never gets it.
+    case choices(values: [String], text: String?)
+}
+
+/// A question whose options can be picked together (`NativeThreadDialog.multiple`). An older client ignores it
+/// and answers with one.
+public struct NativeQuestionSelection: Codable, Hashable, Sendable {
+    /// The fewest and the most picks the asker takes; nil for one, and for every option.
+    public var minimum: Int?
+    public var maximum: Int?
+    /// The person's own words go beside the picks, or alone.
+    public var allowsText: Bool?
+
+    public init(minimum: Int? = nil, maximum: Int? = nil, allowsText: Bool? = nil) {
+        self.minimum = minimum
+        self.maximum = maximum
+        self.allowsText = allowsText
+    }
+
+    /// Whether `count` picks are within the bounds.
+    public func takes(_ count: Int) -> Bool {
+        count >= max(minimum ?? 1, 1) && count <= (maximum ?? Int.max)
+    }
 }
 
 public enum NativeThreadResult: Codable, Hashable, Sendable {
@@ -656,6 +680,11 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     /// What a running hook says while it runs (its status message, `setStatus` with key
     /// `shepherd.hook`), for the thread's live line. nil when none runs, and from older hosts.
     public var hookStatus: String?
+    /// The background work a running turn waits for, its reply over: the thread says so and isn't done. nil when it
+    /// waits for none, and from older hosts.
+    public var backgroundWork: String?
+    /// When that wait began (ms, the host's clock): the line's clock runs from it.
+    public var backgroundSince: Double?
     /// The host holds the running turn before its next model request until Shepherd restarts into an update
     /// (`HostDrain`); the next build continues it. nil when it doesn't, and from older hosts.
     public var parkedForUpdate: Bool?
@@ -1076,12 +1105,15 @@ public struct NativeThreadDialog: Codable, Hashable, Sendable {
     /// `ask_user`'s pictures of its options (AskPics), one per option that has one; absent from older hosts
     /// and for every other question.
     public var pictures: [NativeQuestionPicture]?
+    /// Set when several options may be picked; absent from older hosts and for a question with one answer.
+    public var multiple: NativeQuestionSelection?
 
     public init(
         id: String, kind: Kind, title: String, options: [String]? = nil, message: String? = nil,
         placeholder: String? = nil, prefill: String? = nil, timeout: Double? = nil, unavailable: String? = nil,
-        pictures: [NativeQuestionPicture]? = nil
+        pictures: [NativeQuestionPicture]? = nil, multiple: NativeQuestionSelection? = nil
     ) {
+        self.multiple = multiple
         self.pictures = pictures
         self.id = id
         self.kind = kind

@@ -225,7 +225,7 @@ public func nativeRunLive(_ run: ChildRun) -> NativeActivityBurst? {
     guard !run.isTerminal, !run.needsAttention, let tool = run.currentTool else { return nil }
     let activity = run.lastActivity.flatMap { $0.isRunning && $0.tool == tool ? $0 : nil }
     let preview = activity?.preview.flatMap { $0.isEmpty ? nil : $0 }
-    let key = ["bash", "powershell"].contains(tool) ? "command" : "path"
+    let key = ["bash", "powershell", "shell"].contains(tool) ? "command" : "path"
     let arguments = preview.flatMap { try? JSONSerialization.data(withJSONObject: [key: $0]) }.map { String(decoding: $0, as: UTF8.self) }
     var call = NativeActivityCall(NativeThreadMessage(
         entryID: "live:" + run.id, role: "toolResult", blocks: [], toolName: tool, toolCallID: "live:" + run.id,

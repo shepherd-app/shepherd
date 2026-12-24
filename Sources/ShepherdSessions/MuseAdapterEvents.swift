@@ -19,15 +19,35 @@ extension MuseBridge {
             try host(["type": "session_stats_changed"])
         case "session/tokenUsage":
             if let cumulative = params["cumulative"] as? MuseFrame { usage(cumulative) }
-        case "approval/requested", "approval/updated", "userInput/requested": try present(params)
-        case "approval/resolved", "userInput/settled":
-            if let id = (params["approvalId"] ?? params["userInputId"]) as? String { dialogs.removeValue(forKey: id) }
+        case "approval/requested", "userInput/requested": try present(params)
+        case "approval/updated":
+            // While Muse Code's reviewer looks, nobody is asked yet; it asks with `approval/requested` if it hands this on.
+            let review = ((params["change"] as? MuseFrame)?["kind"] as? String)?.hasPrefix("review") == true
+            if !review || dialogs[params["approvalId"] as? String ?? ""] != nil { try present(params) }
+        case "approval/resolved":
+            // Its reviewer can finish after the person answered, and then speaks of the approval once more.
+            if let id = params["approvalId"] as? String {
+                settledDialogs.insert(id)
+                try settled(id, timedOut: params["decision"] as? String == "timedOut" ? "The approval" : nil)
+            }
+        case "userInput/settled":
+            if let id = params["userInputId"] as? String {
+                settledDialogs.insert(id)
+                try settled(id, timedOut: params["outcome"] as? String == "timedOut" ? "The question" : nil)
+            }
         case "turn/unqueued":
             if let id = params["turnId"] as? String { queued.removeAll { $0.turn == id } }
         case "turn/started":
             guard let id = params["turnId"] as? String else { return }
             queued.removeAll { $0.turn == id }
+            // Muse Code runs the model about work a Stop ended, unasked, even while a Stop hook still holds the run's end.
+            if let stoppedUntil, stoppedUntil > Date(), turn == nil, !started || settling != nil, submissions.isEmpty {
+                ignoredTurn = id
+                try command("turn/interrupt", ["turnId": id]) { _, _, _ in }
+                return
+            }
             turn = id
+            _ = try stopWaiting()
             if !started {
                 started = true
                 try host(["type": "agent_start"])
@@ -36,6 +56,11 @@ extension MuseBridge {
         case "turn/completed":
             guard let id = params["turnId"] as? String, id == turn else { return }
             let terminal = params["terminal"] as? String
+            // A second turn ended while the first one's gate was still out: the run asks once more, at its real end.
+            if let waiting = settling {
+                _ = gates.take(waiting.gate)
+                settling = nil
+            }
             var ending: MuseFrame = ["type": "agent_end"]
             if terminal != "completed" {
                 var message = assistant([], stop: terminal == "cancelled" ? "aborted" : "error")
@@ -58,21 +83,34 @@ extension MuseBridge {
                 try finish(message)
             }
             turn = nil
-            started = false
-            items.removeAll()
-            dialogs.removeAll()
-            try host(["type": "turn_end"])
-            try host(ending)
-            try host(["type": "agent_settled"])
+            turnEnded(completed: terminal == "completed", cancelled: terminal == "cancelled")
+            // A subagent asks under its own turn, and still waits after this one.
+            for key in dialogs.filter({ $0.value["turnId"] as? String ?? id == id }).keys { try settled(key, timedOut: nil) }
+            if started, !stopSent, terminal != "cancelled", backgroundNames != nil {
+                // A queued message Muse Code runs next carries the run on by itself.
+                if queued.isEmpty { try wait(ending) }
+                return
+            }
+            guard gates.settle, started else { return try endRun(ending) }
+            // A queued message Muse Code runs next carries the same run on.
+            if terminal == "completed", !queued.isEmpty { return }
+            try askSettle(stop: terminal == "completed" ? "stop" : terminal == "cancelled" ? "aborted" : "error", ending: ending)
         case "item/started", "item/updated", "item/completed":
             guard let item = params["item"] as? MuseFrame, let id = item["itemId"] as? String else { return }
-            if let target = item["turnId"] as? String, let turn, turn != target { return }
+            if let ignoredTurn, item["turnId"] as? String == ignoredTurn { return }
+            if item["kind"] as? String == "subagent" { return try subagent(item, id: id) }
+            if let target = item["turnId"] as? String, let turn, turn != target, items[id] == nil { return }
+            // Muse Code updates a call once more after completing it (a rejected, denied or stopped one): not a new call.
+            guard !completedItems.contains(id) else { return }
+            if method == "item/completed" { completedItems.insert(id) }
             let first = items[id] == nil
             var merged = items[id] ?? [:]
             merged.merge(item) { _, new in new }
             if method == "item/completed" { items.removeValue(forKey: id) } else { items[id] = merged }
             try project(merged, first: first, complete: method == "item/completed")
-        case "item/delta": try delta(params)
+            if method == "item/completed", outlived.remove(id) != nil { try backgroundChanged() }
+        case "item/delta": if params["turnId"] as? String != ignoredTurn || ignoredTurn == nil { try delta(params) }
+        case "monitor/inboxItemAdmitted": try monitored(params)
         default: break
         }
     }
@@ -100,12 +138,12 @@ extension MuseBridge {
         stats["cost"] = (cumulative["cost"] as? MuseFrame)?["usd"]
     }
 
-    private func assistant(_ blocks: [MuseFrame], stop: String = "stop") -> MuseFrame {
+    func assistant(_ blocks: [MuseFrame], stop: String = "stop") -> MuseFrame {
         ["role": "assistant", "content": blocks, "provider": "meta", "model": model, "api": "muse:msp",
          "stopReason": stop, "timestamp": Date().timeIntervalSince1970 * 1000]
     }
 
-    private func finish(_ message: MuseFrame) throws {
+    func finish(_ message: MuseFrame) throws {
         try history.append(message)
         try host(["type": "message_end", "message": message])
     }
@@ -132,24 +170,45 @@ extension MuseBridge {
             try finish(assistant([["type": key, key: value]]))
         case "toolCall":
             guard let id = item["callId"] as? String, let tool = Self.toolName(item) else { return }
+            let raw = item["tool"] as? String ?? ""
             if first {
-                let raw = item["args"] as? String ?? "{}"
-                let args = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? MuseFrame ?? ["input": raw]
+                let args = MuseCall.arguments(raw, Self.decodedArguments(item))
                 let block: MuseFrame = ["type": "toolCall", "name": tool, "id": id, "arguments": args]
                 try finish(assistant([block], stop: "toolUse"))
                 try host(["type": "tool_execution_start", "toolName": tool, "toolCallId": id, "args": args])
             }
             guard complete else { return }
+            // Muse Code gives a call it lost with its process back as failed: a restart stopped it, as a Stop would.
+            let lost = item["reason"] as? String == "crash_inferred"
             let failed = item["status"] as? String != "completed"
-            let result = [item["visibleOutput"] as? String ?? item["streamed"] as? String, item["failureReason"] as? String]
-                .compactMap { $0 }.joined(separator: "\n")
+            var shown = (item["visibleOutput"] as? String ?? item["streamed"] as? String).map { MuseCall.result(raw, $0) }
+            // A watch's own answer is Muse Code's receipt for starting it: the row shows what it printed.
+            let printed = watched.removeValue(forKey: item["itemId"] as? String ?? "")
+            if raw == "monitor", shown?.hasPrefix(#"{"work_id":"#) != false { shown = printed ?? (lost ? "Stopped." : "") }
+            let shell = MuseShellOutput.tools.contains(tool) ? shown.flatMap { MuseShellOutput.text($0, cutOff: lost) } : nil
+            let answered = item["tool"] as? String == "request_user_input"
+                ? shown.flatMap { MuseQuestionOutput.text($0, args: item["args"] as? String) } : nil
+            let result = shell ?? [answered ?? shown, item["failureReason"] as? String].compactMap { $0?.isEmpty == false ? $0 : nil }
+                .joined(separator: "\n")
             let content = [["type": "text", "text": result]]
-            try host(["type": "tool_execution_end", "toolName": tool, "toolCallId": id,
-                      "result": ["content": content], "isError": failed])
+            // A call stopped by `work_stop` was not a failure: its saved result alone ends the row, as stopped.
+            let cancelled = item["status"] as? String == "cancelled" || lost
+            if !cancelled {
+                try host(["type": "tool_execution_end", "toolName": tool, "toolCallId": id,
+                          "result": ["content": content], "isError": failed])
+            }
             // Execution ends the live row. Like Pi, also announce the saved result so the
             // history fold replaces that row in place instead of trailing the final reply.
-            try finish(["role": "toolResult", "toolName": tool, "toolCallId": id, "isError": failed,
-                        "content": content, "timestamp": Date().timeIntervalSince1970 * 1000])
+            var saved: MuseFrame = ["role": "toolResult", "toolName": tool, "toolCallId": id, "isError": failed,
+                                    "content": content, "timestamp": Date().timeIntervalSince1970 * 1000, MuseShellOutput.read: true]
+            if cancelled { saved["stopReason"] = "aborted" }
+            try finish(saved)
+            // Muse Code's item keeps the model's arguments, and so does the row above: the thread says what replaced them.
+            if let input = rewritten[id] {
+                try finish(["role": "custom", "customType": ToolHookRewrite.customType, "context": false, "display": true,
+                            "content": ToolHookRewrite.note(input),
+                            "timestamp": Date().timeIntervalSince1970 * 1000])
+            }
         case "compaction":
             let reason: String = switch item["trigger"] as? String {
             case "manual": "manual"

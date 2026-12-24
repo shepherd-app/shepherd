@@ -220,7 +220,7 @@ func nativeRunCallWords(tool: String, preview: String?, running: Bool) -> (verb:
     case "ls": return (running ? "Listing" : "Listed", path)
     case "edit": return (running ? "Editing" : "Edited", path)
     case "write": return (running ? "Writing" : "Wrote", path)
-    case "bash":
+    case "bash", "shell":
         guard let command = preview, !command.isEmpty else { return (running ? "Running a command" : "Ran a command", nil) }
         let head = nativeCommandHead(command)
         let verb = switch nativeCommandClasses(command).first ?? .other {

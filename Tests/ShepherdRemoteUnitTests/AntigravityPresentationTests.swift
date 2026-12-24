@@ -26,6 +26,14 @@ struct AntigravityPresentationTests {
         #expect(!mac.statusFailed && !mac.signInFailed && !phone.signInFailed, "not signed in is no problem")
     }
 
+    @Test func theGoogleRowCarriesTheLimitsOnceHeard() {
+        var account = row(.signedIn)
+        account.usage = [HostUsageWindow(name: "Week", usedPercent: 62)]
+        #expect(AntigravityPresentation(account: account, harness: nil).signIn == "Week: 38% left")
+        account.auth = .notSignedIn
+        #expect(AntigravityPresentation(account: account, harness: nil).signIn == "Not signed in")
+    }
+
     @Test func anAgyThatCannotRunSaysWhyWithNoSwitchOrSignIn() {
         let reason = AntigravityPresentation.notInstalled
         let missing = row(.notSignedIn, version: nil, problem: reason)

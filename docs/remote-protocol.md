@@ -202,6 +202,11 @@ the owning host (`SidebarIconResolver`) and never saved to `state.json`. A push 
 | `native.context.v1`, `native.retry.v1`, `native.checkpointRecovery.v1`, `native.serviceTier.v1` | Context meter and Compact; Retry in place (safe recovery needs the checkpoint capability too); Speed control. Hidden on older hosts. |
 | `native.goal.v1` | Pause, Resume and Confirm need the shown goal ID, revision and state plus the session generation. Set and Edit carry only condition text. `ready` goals go only to clients listing `native.goal.ready.v1`. Times are epoch ms. Confirm is user attestation, not verification. Stop and Steer now pause the goal first. |
 
+A question that takes several answers needs no capability. Its dialog (and `FleetDigest`'s question)
+carries `multiple`, and only such a dialog is answered `choices`, which the host checks against the
+options and bounds, so an older host is never sent it. An older client ignores `multiple` and answers
+with one, which the harness may refuse and ask again if it needs more. One-tap answers open the thread.
+
 `experiments.goals.v1` switches Goals (`goalsEnabled`, default off). Off pauses and hides goal work
 without restarting agents or clearing saved goals; On leaves them Paused.
 
@@ -279,7 +284,8 @@ show it read-only. A file the host can't read is never treated as empty: replies
   `antigravity` is the harness id of the host's installed `agy` (`antigravity:google/…` models). Its switch row
   carries the optional `installed`, as Claude Code's and Codex's do: false for a missing, old or unsigned one,
   absent when the host doesn't say. `harnessAccounts("antigravity")` answers one row (`google`) with the version
-  in `detail`, or why no thread can run in `problem`; the only account action it takes is `check` (look again),
+  in `detail`, or why no thread can run in `problem`, with the account's limits in the optional `usage` and
+  `usageObservedAt` once the host has them; newer ones follow as a `harnessAccounts` change. The only account action it takes is `check` (look again),
   sent only to hosts that list the harness. A thread's context may carry `supportsManualCompaction: false`;
   hide Compact then. Moving an Antigravity thread to another Mac is refused.
   A `models` reply's optional `failedHarnesses` names the harnesses whose list the host couldn't read, for now

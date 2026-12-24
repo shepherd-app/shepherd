@@ -159,10 +159,12 @@ public struct SHQuestionDockContent: Equatable, Sendable {
     public var showsAnswer: Bool
     /// A choice whose last row takes words: typing drops the pick, and picking empties the field.
     public var allowsText: Bool
+    /// The most rows that can be picked together; nil where one answers.
+    public var maximumPicks: Int?
 
     public init(count: Int = 1, question: String, details: String? = nil, message: String? = nil, kind: SHQuestionDockKind,
                 options: [SHQuestionDockOption] = [], placeholder: String = "Type your answer…", multiline: Bool = false,
-                notice: String? = nil, showsAnswer: Bool = true, allowsText: Bool = false) {
+                notice: String? = nil, showsAnswer: Bool = true, allowsText: Bool = false, maximumPicks: Int? = nil) {
         self.count = count
         self.question = question
         self.details = details
@@ -174,6 +176,7 @@ public struct SHQuestionDockContent: Equatable, Sendable {
         self.notice = notice
         self.showsAnswer = showsAnswer
         self.allowsText = allowsText
+        self.maximumPicks = maximumPicks
     }
 
     /// The last row's number on a choice that takes words; else the last option's.
@@ -189,8 +192,11 @@ public struct SHQuestionDockSelection: Equatable, Sendable {
     public var text: String
     /// The option looked at closer (AskPicsCloser), nil in the row of cards.
     public var looking: Int?
+    /// The picked rows, where several can be.
+    public var several: Set<Int>
 
-    public init(picked: Int? = nil, text: String = "", looking: Int? = nil) {
+    public init(picked: Int? = nil, text: String = "", looking: Int? = nil, several: Set<Int> = []) {
+        self.several = several
         self.picked = picked
         self.text = text
         self.looking = looking
@@ -322,6 +328,7 @@ public struct SHQuestionDock: View {
         dockContent
             .shQuestionCard()
         .shAnimation(.hover, value: selection.picked)
+        .shAnimation(.hover, value: selection.several)
         // Options and words are one answer: the newer one replaces the other, from a click, a key or typing.
         .onChange(of: selection) { old, new in
             guard content.allowsText else { return }
@@ -370,9 +377,14 @@ public struct SHQuestionDock: View {
 
     @ViewBuilder private var optionRows: some View {
         ForEach(content.options) { option in
-            SHQuestionRadioRow(option, picked: selection.picked == option.number, showsNumber: true) {
+            SHQuestionRadioRow(option, picked: content.maximumPicks == nil ? selection.picked == option.number
+                                   : selection.several.contains(option.number), showsNumber: true) {
                 guard enabled else { return }
-                selection.picked = option.number
+                guard let most = content.maximumPicks else { return selection.picked = option.number }
+                // Picking again unpicks; past the asker's maximum, nothing.
+                if selection.several.remove(option.number) == nil, selection.several.count < most {
+                    selection.several.insert(option.number)
+                }
             }
         }
         // An asker that also takes words: its last row is where they are typed.

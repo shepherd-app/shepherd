@@ -22,9 +22,13 @@ public struct NativeFleetDigest: Hashable, Codable, Sendable {
         public var message: String?
         public var options: [String]
         public var answerable: Bool
+        /// Several options may be picked, so it is answered in its thread.
+        public var multiple: Bool?
 
         public init(dialogID: String, kind: NativeThreadDialog.Kind, title: String, message: String? = nil,
-                    options: [String] = [], answerable: Bool = true) {
+                    options: [String] = [], answerable: Bool = true,
+                    multiple: Bool? = nil) {
+            self.multiple = multiple
             self.dialogID = dialogID
             self.kind = kind
             self.title = title

@@ -53,7 +53,8 @@ extension SessionServer {
         case .confirm: valid = kind == "confirm"
         case .input: valid = kind == "input"
         case .editor: valid = kind == "editor"
-        case .cancel: valid = false
+        // A Project answers with one; several are picked in the worker's own thread.
+        case .cancel, .choices: valid = false
         }
         guard valid else { throw LogicalProjectsError("invalid_answer", "Use the exact native option or the question's typed confirm/input/editor answer.") }
         let request = NativeThreadRequest.answer(expectedSessionID: session, generation: generation, operationID: operation, dialogID: dialogID, answer: answer)

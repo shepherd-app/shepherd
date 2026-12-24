@@ -484,24 +484,49 @@ final class RPCThreadState {
     /// Off must reach pi even if On supersedes it before stdin has room.
     private var pendingGoalDisable = false
     var goalYieldGeneration: String?
+    /// A carried goal's resume pi refused, until its turn settles. Stop and Pause drop it.
+    var refusedResume: (id: String, command: String)?
     /// The goal steps aside for a move to another harness (`yieldGoalToMove`), not for the queue.
     var goalYieldsToMove = false
     private var goalCommand: UUID?
     private var goalCommandFailure: String?
     var onGoalChanged: ((NativeGoal?) -> Void)?
+    /// The session's first word on its goal is that it has none: a mark kept from before the launch goes.
+    var onGoalAbsent: (() -> Void)?
+    private var goalReported = false
 
     /// Server queue: resumes the goal a move to this engine carried over paused, in the window it had. False to ask
     /// again: the engine hasn't shown the goal, or the turn it takes over hasn't started (its kickoff waits behind it).
     func resumeCarriedGoal(id: String, deadline: Double?) -> Bool {
         guard let goal else { return false }
-        guard goal.id == id, goal.state == .paused else { return true }
+        guard goal.id == id, Self.stoppedByMove(goal) else { return true }
         guard !restoringRecovery, !recoveryResumePending || running else { return false }
         var object: [String: Any] = ["action": "resume", "expectedGoalID": id, "expectedGoalState": goal.state.rawValue]
         if let deadline { object["deadline"] = deadline }
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return true }
-        session.request(.prompt(message: "/shepherd-goal " + String(decoding: data, as: UTF8.self), streamingBehavior: .steer),
-                        timeout: Self.promptTimeout) { _ in }
+        sendCarriedResume(id: id, command: "/shepherd-goal " + String(decoding: data, as: UTF8.self))
         return true
+    }
+
+    /// A move stops an engine mid-run, which leaves its goal paused, or on the person when the run's abort lands first.
+    private static func stoppedByMove(_ goal: NativeGoal) -> Bool {
+        goal.state == .paused || goal.state == .needsYou && goal.reason == KestrelGoal.cutShortReason
+    }
+
+    private func sendCarriedResume(id: String, command: String) {
+        session.request(.prompt(message: command, streamingBehavior: .steer), timeout: Self.promptTimeout) { [weak self] result in
+            // pi takes no command while it carries on a turn the move interrupted.
+            guard case .success(let response) = result, !response.success, response.error?.contains("recovery_busy") == true else { return }
+            self?.refusedResume = (id, command)
+        }
+    }
+
+    /// The turn pi was carrying on has settled: the resume it refused goes again, if the goal still waits for it.
+    private func retryCarriedResume() {
+        guard let pending = refusedResume else { return }
+        refusedResume = nil
+        guard !handOffBegan, let goal, goal.id == pending.id, Self.stoppedByMove(goal) else { return }
+        sendCarriedResume(id: pending.id, command: pending.command)
     }
 
     func setGoalsEnabled(_ enabled: Bool, notifyController: Bool = true) {
@@ -780,6 +805,11 @@ final class RPCThreadState {
     var handOffBegan = false
     /// pi's children extension holds a helper's result it hasn't given the thread yet (`setAgentChildren`).
     var childResultPending = false
+    /// The background work the engine waits for, its reply over (`RPCEvent.backgroundWait`): the run goes on, silent,
+    /// and what is queued goes to it now.
+    var backgroundWork: String?
+    /// When the wait on it began (ms).
+    var backgroundSince: Double?
     /// The engine holds the run at a boundary the host asked for (`RPCCommand.holdAtBoundary`).
     var onBoundaryHeld: (() -> Void)?
     /// What extension commands the user ran said back, newest last, and the commands in flight
@@ -1000,6 +1030,10 @@ final class RPCThreadState {
             ShepherdLog.warning("Skill file observation failed for session \(session.id): \(error)")
         case .boundaryHeld:
             onBoundaryHeld?()
+        case .backgroundWait(let work):
+            backgroundSince = work == nil ? nil : backgroundWork == nil ? Date().timeIntervalSince1970 * 1000 : backgroundSince
+            backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }
+            takeQueuedWhileWaiting()
         case .agentStart:
             turnSequence += 1
             dropSuggestion()
@@ -1015,6 +1049,7 @@ final class RPCThreadState {
             // A retry's second start is the same turn; the engine tells them apart.
             onTurnEvent?(.started)
             running = true
+            backgroundWork = nil
             runFailed = false
             runError = nil
             turnDiskFailure = nil
@@ -1049,6 +1084,8 @@ final class RPCThreadState {
             // A stalled run pi ended without a failed reply still failed.
             if let stallMessage, !runFailed { runFailed = true; runError = stallMessage }
             stallMessage = nil
+            backgroundWork = nil
+            endUnfinishedWork()
             runningTools.removeAll()
             commandsEnded()
             recoveryResumePending = false
@@ -1061,6 +1098,7 @@ final class RPCThreadState {
             endDiagnostic("agent.turn")
             diagnosticTimings.removeAll(keepingCapacity: true)
             running = false
+            retryCarriedResume()
             hookStatus = nil
             request = nil
             requestKey = nil
@@ -1141,7 +1179,10 @@ final class RPCThreadState {
             // A message an extension displays (a command's report) is in pi's history already, with a time its event does
             // not carry (`readSaved` asked for the whole history), and an idle pi has no turn whose end would read it.
             // A hook's row says what just happened to the step the agent is on, so it shows while pi works too.
-            if !running || message.customType == "shepherd.hook" { requestFold() }
+            if !running || message.customType == "shepherd.hook" || message.customType == ToolHookRewrite.customType { requestFold() }
+        // A harness's record of a call that never reported back (`ClaudeAdapter`).
+        case .messageEnd(let message) where message.role == "toolResult" && message.stopReason == "aborted":
+            if let id = message.toolCallId { endUnfinishedCall(id) }
         case .messageEnd(let reply):
             guard reply.role == "assistant" else { break }
             var message = reply
@@ -1227,6 +1268,7 @@ final class RPCThreadState {
             onToolFinished?(name)
         case .queueUpdate(let steering, let followUp):
             piQueueChanged(steering: steering, followUp: followUp)
+            takeQueuedWhileWaiting()
         case .extensionUIRequest(let request):
             handleUIRequest(request)
         // An adapter's harness took its question back: the call that asked was stopped or settled without an answer.
@@ -1271,6 +1313,30 @@ final class RPCThreadState {
         }
         runDueFold()
         commit()
+    }
+
+    /// A turn that is over has nothing running, whichever harness ran it: a call that never reported back was stopped,
+    /// never finished, and a reply still being written ends with it.
+    private func endUnfinishedWork() {
+        dropStreamingCalls()
+        for case .tool(let id) in live.map(\.kind) { endUnfinishedCall(id) }
+        if let key = currentAssistant, var raw = live.first(where: { $0.kind == .assistant(key) })?.raw {
+            raw.stopReason = "aborted"
+            upsertAssistant(raw, ended: true)
+            currentAssistant = nil
+        }
+    }
+
+    private func endUnfinishedCall(_ id: String) {
+        guard let index = live.firstIndex(where: { $0.kind == .tool(id) }), live[index].value.status == "running" else { return }
+        if stoppedCalls.count >= Self.timingLimit, let any = stoppedCalls.first { stoppedCalls.remove(any) }
+        stoppedCalls.insert(id)
+        runningTools.remove(id)
+        commandEnded(id)
+        diagnosticTimings["tool:" + id] = nil // It never reported back, so it has no duration.
+        askingCalls.removeAll { $0.id == id }
+        if fileCalls.remove(id) != nil { onTurnEvent?(.callEnded(id: id, ok: false)) }
+        live[index].value.status = "aborted"
     }
 
     /// The tools that run a shell command.
@@ -1639,6 +1705,7 @@ final class RPCThreadState {
                 }
             }
             guard goalCommand == nil else { completion(.failure(code: "busy", message: "Another goal command is pending.")); return }
+            if action == .pause { refusedResume = nil }
             goalCommand = operationID
             goalCommandFailure = nil
             let generation = generation
@@ -1696,8 +1763,19 @@ final class RPCThreadState {
                 completion(.failure(code: "dialog_unavailable", message: "Dialog answer not accepted. Refresh the thread."))
                 return
             }
+            if case .choices(let values, let text) = answer {
+                let dialog = dialogs[index]
+                guard let multiple = dialog.multiple, multiple.takes(values.count), Set(values).count == values.count,
+                      values.allSatisfy({ dialog.options?.contains($0) == true }),
+                      text == nil || multiple.allowsText == true else {
+                    completion(.failure(code: "dialog_unavailable", message: "Dialog answer not accepted. Refresh the thread."))
+                    return
+                }
+            }
             let command: RPCCommand
             switch answer {
+            case .choices(let values, let text):
+                command = .extensionUIResponse(id: dialogID, value: text, values: values)
             case .select(let value), .input(let value), .editor(let value):
                 command = .extensionUIResponse(id: dialogID, value: value)
             case .confirm(let value):
@@ -2952,6 +3030,7 @@ final class RPCThreadState {
     /// pi switched sessions (new_session / switch): nothing from the previous
     /// session may be acted on with the old generation.
     private func resetForNewSession() {
+        backgroundWork = nil
         cancelRecovery()
         stagingOpenings = []
         awaitingSaveRetry = false
@@ -2987,6 +3066,7 @@ final class RPCThreadState {
         stalledReplies.removeAll()
         widgets.removeAll()
         goal = nil
+        goalReported = false
         goalsAvailable = false
         goalCommand = nil
         goalCommandFailure = nil
@@ -3069,6 +3149,9 @@ final class RPCThreadState {
             originOrder = loaded.entries.map(\.id)
             questions = loaded.questions
             harnessSwitches = loaded.switches
+            // Lines of this launch alone stay beside the ones the file keeps.
+            let held = Set(commandNotices.map(\.id))
+            commandNotices = (commandNotices + loaded.notices.filter { !held.contains($0.id) }).sorted { $0.at < $1.at }
             // A write acknowledgement can arrive after the thread records a newer change.
             // Keep those changes visible; never replay changes the store already refused.
             for pending in pendingOriginChanges { applyOriginChange(pending.change) }
@@ -3127,6 +3210,8 @@ final class RPCThreadState {
             ThreadOriginStore.keep(question, in: &questions)
         case .harnessSwitch(let mark):
             ThreadOriginStore.keep(mark, in: &harnessSwitches)
+        case .notice(let notice):
+            if !commandNotices.contains(where: { $0.id == notice.id }) { commandNotices.append(notice) }
         }
     }
 
@@ -3583,7 +3668,8 @@ final class RPCThreadState {
             guard let kind = NativeThreadDialog.Kind(rawValue: request.method) else { return }
             var dialog = NativeThreadDialog(
                 id: request.id, kind: kind, title: request.title ?? "", options: request.options,
-                message: request.message, placeholder: request.placeholder, prefill: request.prefill, timeout: request.timeout
+                message: request.message, placeholder: request.placeholder, prefill: request.prefill, timeout: request.timeout,
+                multiple: request.multiple
             )
             // ask_user's pictures (AskPics) trail its options: one spec (or null) per option.
             var pictureSpecs: [QuestionPictureSpec?] = []
@@ -3649,6 +3735,8 @@ final class RPCThreadState {
                 let next = NativeGoal.readWidget(text)
                 guard next != nil || text == "SHEPHERD_GOAL:null" else { return }
                 goalsAvailable = true
+                if !goalReported, next == nil, goal == nil { onGoalAbsent?() }
+                goalReported = true
                 if next != goal {
                     let prior = goal
                     goal = next
@@ -3723,6 +3811,7 @@ final class RPCThreadState {
 
     /// The most characters of a hook's status the live line carries.
     static let hookStatusLimit = 200
+    static let backgroundWorkLimit = 200
 
     /// nil clears. Over-limit items are dropped with a log line, never fatal.
     /// `UPPER_SNAKE:` marker prefixes and bare JSON objects/arrays are machine widgets.
@@ -3816,6 +3905,8 @@ final class RPCThreadState {
         hasher.combine(retry)
         hasher.combine(liveRequest)
         hasher.combine(hookStatus)
+        hasher.combine(backgroundWork)
+        hasher.combine(backgroundSince)
         hasher.combine(parkedForUpdate)
         hasher.combine(offeredSuggestion)
         hasher.combine(queueHash())
@@ -3893,6 +3984,8 @@ final class RPCThreadState {
             initializing: initializing ? true : nil, checkpointRecovery: initializing ? nil : publishedRecovery
         )
         base.hookStatus = running ? hookStatus : nil
+        base.backgroundWork = running ? backgroundWork : nil
+        base.backgroundSince = base.backgroundWork == nil ? nil : backgroundSince
         base.parkedForUpdate = running && parkedForUpdate ? true : nil
         base.suggestedPrompt = offeredSuggestion
         base.originsProblem = originsProblem
@@ -4403,6 +4496,8 @@ extension RPCThreadState {
         var fileCalls: Set<String>?
         var runningTools: Set<String>?
         var runningCommands: Set<String>?
+        var backgroundWork: String?
+        var backgroundSince: Double?
         var turnSequence: Int?
         var actualTurnSettled: Bool?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
@@ -4509,6 +4604,8 @@ extension RPCThreadState {
         out.fileCalls = fileCalls
         out.runningTools = runningTools
         out.runningCommands = runningCommands
+        out.backgroundWork = backgroundWork
+        out.backgroundSince = backgroundSince
         out.turnSequence = turnSequence
         out.actualTurnSettled = actualTurnSettled
         out.suggestedPrompt = suggestedPrompt
@@ -4580,6 +4677,8 @@ extension RPCThreadState {
         recoveryAtLaunch = nil
         projectInputMark = saved.projectInputMark
         running = saved.running ?? false
+        backgroundWork = saved.backgroundWork
+        backgroundSince = saved.backgroundSince
         hookStatus = saved.hookStatus
         retry = saved.retry
         compactingRun = saved.compactingRun
@@ -4665,7 +4764,8 @@ extension RPCThreadState {
         recoveryResumePending = saved.recoveryResumePending ?? false
         serviceTier = saved.serviceTier ?? .standard
         if !runningCommands.isEmpty { onCommandActivity?(true) }
-        if running { watchForStall() }
+        // An older build left rows running in a settled thread: they end as they are read.
+        if running { watchForStall() } else { endUnfinishedWork() }
     }
 }
 

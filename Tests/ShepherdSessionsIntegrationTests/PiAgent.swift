@@ -17,7 +17,8 @@ struct PiAgent {
     /// `env` adds to the stub's environment (its `STUB_PI_STARTUP_*` options, for one).
     /// `cwd` is where the stub runs (the server's scratch directory unless a test needs a repository).
     /// `resuming`: the pi session the stub is launched to resume (`--session-id`).
-    static func launch(on host: ScratchServer, env: [String: String] = [:], cwd: URL? = nil, resuming: String? = nil) async throws -> PiAgent {
+    static func launch(on host: ScratchServer, env: [String: String] = [:], cwd: URL? = nil, resuming: String? = nil,
+                       engine: AgentEngine? = nil) async throws -> PiAgent {
         let log = host.dir.appendingPathComponent("stdin-\(UUID().uuidString.prefix(6)).log")
         let directory = (cwd ?? host.dir).path
         let session = try await host.server.createSession(params: CreateSessionParams(
@@ -28,7 +29,8 @@ struct PiAgent {
         if existing == nil { try await host.server.addSpace(space) }
         let pane = LeafPane(sessionID: session.id, cwd: directory)
         let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
-        let agent = Agent(name: "rpc", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+        var agent = Agent(name: "rpc", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+        agent.engine = engine
         try await host.server.addAgent(agent, withTab: tab)
         return PiAgent(host: host, agent: agent, sessionID: session.id, log: log)
     }

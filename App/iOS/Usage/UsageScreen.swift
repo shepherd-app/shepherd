@@ -85,7 +85,7 @@ struct UsageScreen: View {
                 }
             }
         }
-        .task(id: hostsKey) {
+        .task(id: usageHosts.map(\.askKey)) {
             model.hosts = usageHosts
             await model.run()
         }
@@ -102,12 +102,9 @@ struct UsageScreen: View {
     private var usageHosts: [UsageHost] {
         hosts.hosts.map { host in
             UsageHost(id: host.id, name: host.name, client: host.connectedClient, capabilities: host.capabilities,
-                      threads: host.state.agents.count)
+                      threads: host.state.agents.count,
+                      revision: "\(host.phase == .connected)|\(host.modelCatalogID?.uuidString ?? "")")
         }
-    }
-
-    private var hostsKey: [String] {
-        hosts.hosts.map { "\($0.id)|\($0.phase == .connected)|\($0.capabilities.count)|\($0.name)" }
     }
 }
 

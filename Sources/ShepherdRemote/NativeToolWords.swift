@@ -18,6 +18,7 @@ public enum NativeToolWords {
     }
 
     private static func q(_ subject: String?) -> String { subject.map { " “\($0)”" } ?? "" }
+    private static func c(_ subject: String?) -> String { subject.map { ": \($0)" } ?? "" }
     private static func s(_ subject: String?) -> String { subject.map { " \($0)" } ?? "" }
     private static func board(_ subject: String?) -> String { subject.map { " " + nativeBoardName($0) } ?? " a board" }
     private static func times(_ verb: String) -> (Int) -> String { { "\(verb) \($0) times" } }
@@ -136,6 +137,36 @@ public enum NativeToolWords {
         "goal_rest": w({ _ in "Resting" }, { _ in "Rested" }, { _ in "Couldn’t rest" }, times("Rested")),
         "propose_title": w({ _ in "Naming the thread" }, { s in "Named the thread" + (s.map { " “\($0)”" } ?? "") }, { _ in "Couldn’t name the thread" }, times("Named the thread")),
         "compact": w({ _ in "Compacting context" }, { _ in "Compacted context" }, { _ in "Compaction failed" }, times("Compacted context")),
+        // Muse Code's own tools that are like none of Pi's
+        "watch": w({ "Watching" + c($0) }, { "Watched" + c($0) }, { "Watch failed" + c($0) }, { "Watched \($0) things" }),
+        "work_list": w({ _ in "Listing background work" }, { _ in "Listed background work" }, { _ in "Couldn’t list background work" }, times("Listed background work")),
+        "work_stop": w({ _ in "Stopping background work" }, { _ in "Stopped background work" }, { _ in "Couldn’t stop the background work" }, times("Stopped background work")),
+        "bash_input": w({ "Sending" + (q($0).isEmpty ? " input" : q($0)) + " to a command" }, { "Sent" + (q($0).isEmpty ? " input" : q($0)) + " to a command" },
+                        { _ in "Couldn’t send input to the command" }, { "Sent input to commands \($0) times" }),
+        "read_memory": w({ "Reading memory" + s($0) }, { "Read memory" + s($0) }, { "Couldn’t read memory" + s($0) }, { "Read \($0) memories" }),
+        "add_memory": w({ "Saving memory" + s($0) }, { "Saved memory" + s($0) }, { "Couldn’t save memory" + s($0) }, { "Saved \($0) memories" }),
+        "edit_memory": w({ "Updating memory" + s($0) }, { "Updated memory" + s($0) }, { "Couldn’t update memory" + s($0) }, { "Updated \($0) memories" }),
+        "write_todos": w({ _ in "Updating the to-do list" }, { _ in "Updated the to-do list" }, { _ in "Couldn’t update the to-do list" }, times("Updated the to-do list")),
+        "report_progress": w({ _ in "Reporting progress" }, { _ in "Reported progress" }, { _ in "Couldn’t report progress" }, times("Reported progress")),
+        "get_goal": w({ _ in "Reading the goal" }, { _ in "Read the goal" }, { _ in "Couldn’t read the goal" }, times("Read the goal")),
+        "create_goal": w({ "Setting the goal" + q($0) }, { "Set the goal" + q($0) }, { _ in "Couldn’t set the goal" }, { "Set \($0) goals" }),
+        "update_goal": w({ _ in "Updating the goal" }, { _ in "Updated the goal" }, { _ in "Couldn’t update the goal" }, times("Updated the goal")),
+        "cron_create": w({ "Scheduling a prompt" + q($0) }, { "Scheduled a prompt" + q($0) }, { _ in "Couldn’t schedule the prompt" }, { "Scheduled \($0) prompts" }),
+        "cron_delete": w({ _ in "Removing a scheduled prompt" }, { _ in "Removed a scheduled prompt" }, { _ in "Couldn’t remove the scheduled prompt" },
+                         { "Removed \($0) scheduled prompts" }),
+        "cron_list": w({ _ in "Listing scheduled prompts" }, { _ in "Listed scheduled prompts" }, { _ in "Couldn’t list scheduled prompts" },
+                       times("Listed scheduled prompts")),
+        "snooze_reminder": w({ _ in "Snoozing a reminder" }, { _ in "Snoozed a reminder" }, { _ in "Couldn’t snooze the reminder" }, { "Snoozed \($0) reminders" }),
+        "nothing_to_do": w({ _ in "Checking for work" }, { _ in "Found nothing to do" }, { _ in "Couldn’t check for work" }, times("Found nothing to do")),
+        "workflow": w({ "Running a workflow" + q($0) }, { "Ran a workflow" + q($0) }, { _ in "Workflow failed" }, { "Ran \($0) workflows" }),
+        "subagent_spawn": w({ "Starting a subagent" + q($0) }, { "Started a subagent" + q($0) }, { _ in "Couldn’t start the subagent" }, { "Started \($0) subagents" }),
+        "subagent_status": w({ _ in "Checking on subagents" }, { _ in "Checked on subagents" }, { _ in "Couldn’t check on subagents" }, times("Checked on subagents")),
+        "subagent_send_message": w({ _ in "Messaging a subagent" }, { _ in "Messaged a subagent" }, { _ in "Couldn’t message the subagent" },
+                                   { "Sent \($0) messages to subagents" }),
+        "subagent_wait": w({ _ in "Waiting for a subagent" }, { _ in "Waited for a subagent" }, { _ in "Waiting for the subagent failed" }, times("Waited for subagents")),
+        "subagent_read_result": w({ _ in "Reading a subagent’s result" }, { _ in "Read a subagent’s result" }, { _ in "Couldn’t read the result" },
+                                  { "Read \($0) subagent results" }),
+        "subagent_cancel": w({ _ in "Stopping a subagent" }, { _ in "Stopped a subagent" }, { _ in "Couldn’t stop the subagent" }, { "Stopped \($0) subagents" }),
         "codemode": w({ _ in "Running a script" }, { _ in "Ran a script" }, { _ in "Script failed" }, { "Ran \($0) scripts" }),
         // The web
         "WebSearch": w({ "Searching the web" + ($0.map { " for “\($0)”" } ?? "") }, { "Searched the web" + ($0.map { " for “\($0)”" } ?? "") },
@@ -155,6 +186,13 @@ public enum NativeToolWords {
         }
         switch name {
         case "board_render", "board_interact": return string("path")
+        case "watch": return string("description") ?? string("command")
+        case "bash_input": return string("chars")
+        case "read_memory", "add_memory", "edit_memory": return string("path").map { ($0 as NSString).lastPathComponent }
+        case "create_goal": return string("objective")
+        case "cron_create": return string("prompt")
+        case "workflow": return string("name") ?? string("title")
+        case "subagent_spawn": return string("task_name") ?? string("role")
         case "design_export": return string("format")
         case "checkpoint_create", "checkpoint_restore": return string("name")
         case "design_create": return string("name")

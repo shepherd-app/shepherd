@@ -142,6 +142,7 @@ struct QuestionPanel: View {
     /// Picking another option moves the pick (and empties the field); nothing is answered until Answer.
     private func pick(_ number: Int) {
         guard enabled, prompt.blocked == nil else { return }
+        guard prompt.multiple == nil else { return picks = prompt.toggled(number, in: picks) }
         var next = picks
         next.picked = number
         picks = NativeQuestionPicks.exclusive(picks, next)
@@ -198,12 +199,13 @@ struct QuestionPanel: View {
         .padding(.horizontal, SHTouchQuestionMetrics.headInset)
     }
 
-    static let timeoutNotice = "The agent may stop waiting for this answer"
-
-    /// Why it can't be answered here, or that it may time out.
-    private var notice: String? {
-        prompt.blocked ?? (prompt.mayTimeOut ? Self.timeoutNotice : nil)
+    /// How many can be picked, said in the fixed foot so a list too long for the panel can't hide it.
+    private var footHint: String? {
+        !prompt.hasPictures && prompt.notice == prompt.selectionHint ? prompt.selectionHint : nil
     }
+
+    /// The line under the answers; the hint is the foot's.
+    private var notice: String? { footHint == nil ? prompt.notice : nil }
 
     /// The asker's answers: radio rows, a yes and a no, or the field.
     @ViewBuilder private var choices: some View {
@@ -216,7 +218,8 @@ struct QuestionPanel: View {
                 ForEach(prompt.options) { option in
                     SHQuestionRadioRow(SHQuestionDockOption(number: option.number, title: option.title, detail: option.detail,
                                                             recommended: option.recommended),
-                                       picked: picks.picked == option.number, showsNumber: false) { pick(option.number) }
+                                       picked: prompt.multiple == nil ? picks.picked == option.number : picks.several.contains(option.number),
+                                       showsNumber: false) { pick(option.number) }
                 }
                 if prompt.allowsText {
                     SHQuestionTextRow(text: Binding(get: { picks.text }, set: { text in
@@ -259,25 +262,41 @@ struct QuestionPanel: View {
             .accessibilityLabel(prompt.multiline ? "Editor answer" : "Answer")
     }
 
-    /// Skip and Answer (the ink pill, lit once there is an answer), trailing under the rows.
+    /// Skip and Answer (the ink pill, lit once there is an answer), trailing under the rows. The several-picks hint leads them,
+    /// or takes its own line where the type is too large for one row.
     @ViewBuilder private var buttons: some View {
-        let ready = enabled && prompt.answer(picks) != nil
-        let canSkip = enabled && prompt.blocked == nil
-        HStack(spacing: SHTouchQuestionMetrics.footerSpacing) {
-            Spacer(minLength: 0)
-            if skips {
-                Button("Skip") { skip() }
-                    .buttonStyle(.plain)
-                    .font(.sh(.ui))
-                    .foregroundStyle(Color.sh.textSecondary)
-                    .shTouchTarget(height: SHTouchControlMetrics.pillHeight)
-                    .disabled(!canSkip)
-                    .accessibilityHint("The agent is told you didn't answer")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: SHTouchQuestionMetrics.footerSpacing) {
+                hintLine
+                actions
             }
-            Button("Answer") { send() }.buttonStyle(.shTouchPill(.primary)).disabled(!ready).frame(minHeight: SH.Height.touch)
+            VStack(alignment: .leading, spacing: SH.Space.xs) {
+                hintLine.fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: SHTouchQuestionMetrics.footerSpacing) { actions }
+            }
         }
         .padding(.top, SHTouchQuestionMetrics.footerTop)
         .padding(.horizontal, SHTouchQuestionMetrics.headInset)
+    }
+
+    @ViewBuilder private var hintLine: some View {
+        if let footHint { Text(footHint).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary) }
+    }
+
+    @ViewBuilder private var actions: some View {
+        let ready = enabled && prompt.answer(picks) != nil
+        let canSkip = enabled && prompt.blocked == nil
+        Spacer(minLength: 0)
+        if skips {
+            Button("Skip") { skip() }
+                .buttonStyle(.plain)
+                .font(.sh(.ui))
+                .foregroundStyle(Color.sh.textSecondary)
+                .shTouchTarget(height: SHTouchControlMetrics.pillHeight)
+                .disabled(!canSkip)
+                .accessibilityHint("The agent is told you didn't answer")
+        }
+        Button("Answer") { send() }.buttonStyle(.shTouchPill(.primary)).disabled(!ready).frame(minHeight: SH.Height.touch)
     }
 
     private func send() {

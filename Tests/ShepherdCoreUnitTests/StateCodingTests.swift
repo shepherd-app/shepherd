@@ -73,12 +73,17 @@ struct StateCodingTests {
         #expect(try Fixture.roundTrip(agent) == agent)
     }
 
-    @Test func liveGoalStateCrossesTheWireButIsNeverPersisted() throws {
+    @Test func goalStateCrossesTheWireAndIsKeptForTheNextLaunch() throws {
         var state = try Fixture.decode(ShepherdState.self, Self.terminalEraFile)
         #expect(state.agents[0].goalState == nil)
         state.agents[0].goalState = "needsYou"
         #expect(try Fixture.roundTrip(state).agents[0].goalState == "needsYou")
-        #expect(state.persisted.agents[0].goalState == nil)
+        #expect(state.persisted.agents[0].goalState == "needsYou")
+        #expect(state.agents[0].goalWaitingOn == nil, "older state files carry none")
+        state.agents[0].goalWaitingOn = "no progress in 3 turns"
+        state.agents[0].waitingOn = "no progress in 3 turns"
+        #expect(try Fixture.roundTrip(state).agents[0].goalWaitingOn == "no progress in 3 turns")
+        #expect(state.persisted.agents[0].goalWaitingOn == "no progress in 3 turns" && state.persisted.agents[0].waitingOn == nil)
     }
 
     @Test func agentOptionalFieldsDefaultWhenAbsent() throws {

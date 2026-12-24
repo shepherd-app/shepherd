@@ -187,7 +187,8 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     /// The levels the session's current model takes (`{"levels": [...]}`).
     case getAvailableThinkingLevels
     case newSession
-    case extensionUIResponse(id: String, value: String? = nil, confirmed: Bool? = nil, cancelled: Bool? = nil)
+    /// `values`: the picks of a harness's question that takes several; `value` then holds the person's words.
+    case extensionUIResponse(id: String, value: String? = nil, confirmed: Bool? = nil, cancelled: Bool? = nil, values: [String]? = nil)
     /// Summarize the conversation now, keeping what `customInstructions` asks for. pi answers
     /// once the summary is written, with its result. (Never `set_auto_compaction`: pi writes
     /// that to the user's settings.json.)
@@ -253,7 +254,7 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, customType, details, display, text
+        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, values, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes, tools, content, isError, customType, details, display, text
         case triggerTurn, deliverAs, section, enabled
     }
 
@@ -274,7 +275,8 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
             try c.encode(level, forKey: .level)
         case .setServiceTier(let tier):
             try c.encode(tier, forKey: .tier)
-        case .extensionUIResponse(let id, let value, let confirmed, let cancelled):
+        case .extensionUIResponse(let id, let value, let confirmed, let cancelled, let values):
+            try c.encodeIfPresent(values, forKey: .values)
             try c.encode(id, forKey: .id)
             try c.encodeIfPresent(value, forKey: .value)
             try c.encodeIfPresent(confirmed, forKey: .confirmed)
@@ -910,6 +912,8 @@ public struct RPCExtensionUIRequest: Decodable, Hashable, Sendable {
     public var title: String?
     public var message: String?
     public var options: [String]?
+    /// A harness's adapter says several of `options` may be picked.
+    public var multiple: NativeQuestionSelection?
     public var placeholder: String?
     public var prefill: String?
     /// Milliseconds; pi auto-resolves the dialog when it elapses.
@@ -923,7 +927,7 @@ public struct RPCExtensionUIRequest: Decodable, Hashable, Sendable {
     public var text: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, method, title, message, options, placeholder, prefill, timeout, notifyType
+        case id, method, title, message, options, multiple, placeholder, prefill, timeout, notifyType
         case statusKey, statusText, widgetKey, widgetLines, widgetPlacement, text
     }
 
@@ -950,6 +954,7 @@ public struct RPCExtensionUIRequest: Decodable, Hashable, Sendable {
         title = try c.decodeIfPresent(String.self, forKey: .title)
         message = try c.decodeIfPresent(String.self, forKey: .message)
         options = try c.decodeIfPresent([String].self, forKey: .options)
+        multiple = try c.decodeIfPresent(NativeQuestionSelection.self, forKey: .multiple)
         placeholder = try c.decodeIfPresent(String.self, forKey: .placeholder)
         prefill = try c.decodeIfPresent(String.self, forKey: .prefill)
         timeout = try c.decodeIfPresent(Double.self, forKey: .timeout)
@@ -1011,11 +1016,16 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     /// `aborted`, `cancelled` or `timeout`.
     case toolCancel(id: String, reason: String?)
     /// Kestrel asks the host before a step goes on (`<kind>_request`: `tool_gate`, `tool_result`, `settle_gate`,
-    /// `input_gate`), or for a remote MCP server's sign-in (`mcp_credential`); the host answers with `RPCCommand.harness("<kind>_response", …)` under the same id. `fields` is the
+    /// `input_gate`), or for a remote MCP server's sign-in (`mcp_credential`); Claude Code's adapter also tells of a compaction
+    /// this way (`compaction_hook`), and an adapter of a hook process that left before its gate's answer (`tool_gate_lost`);
+    /// nothing answers either. The host answers with `RPCCommand.harness("<kind>_response", …)` under the same id. `fields` is the
     /// whole record.
     case harnessRequest(kind: String, id: String, fields: JSONValue)
     /// A run is held before its next model request (`RPCCommand.holdAtBoundary`): everything before it has been sent.
     case boundaryHeld
+    /// A harness's reply is over but the run goes on until the background work it names ends (`ClaudeAdapter`); nil
+    /// when that wait is over.
+    case backgroundWait(on: String?)
     case unknown(type: String)
 
     enum CodingKeys: String, CodingKey {
@@ -1023,7 +1033,7 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case type, messages, willRetry, message, toolResults, assistantMessageEvent
         case toolCallId, parentToolCallId, toolName, args, partialResult, result, isError, steering, followUp
         case extensionPath, event, error, reason, aborted, errorMessage
-        case attempt, maxAttempts, delayMs, success, entry, name
+        case attempt, maxAttempts, delayMs, success, entry, name, on
     }
 
     /// A nested call's parent id. A value that is not a non-empty string is no parent: a malformed
@@ -1138,12 +1148,15 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case "tool_cancel":
             self = .toolCancel(id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                reason: try? c.decodeIfPresent(String.self, forKey: .reason))
-        case "tool_gate_request", "tool_result_request", "settle_gate_request", "input_gate_request", "mcp_credential_request":
+        case "tool_gate_request", "tool_result_request", "settle_gate_request", "input_gate_request", "mcp_credential_request",
+             "compaction_hook_request", "tool_gate_lost_request":
             self = .harnessRequest(kind: String(type.dropLast("_request".count)),
                                    id: (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "",
                                    fields: (try? JSONValue(from: decoder)) ?? .object([:]))
         case "boundary_held":
             self = .boundaryHeld
+        case "background_wait":
+            self = .backgroundWait(on: try? c.decodeIfPresent(String.self, forKey: .on))
         default:
             self = .unknown(type: type)
         }

@@ -29,6 +29,13 @@ struct ActivityTests {
 
     // MARK: Commands
 
+    /// Kestrel names its shell tool "shell": its row reads as a command, not as "Used shell".
+    @Test func kestrelsShellReadsAsACommand() {
+        let ran = call("shell", ["command": "swift build"])
+        #expect(ran.kind == .run && ran.rowVerb == "Ran" && ran.detail == "swift build")
+        #expect(ran.label == "bash")
+    }
+
     @Test(arguments: [
         ("swift test --filter ToolPreview", [NativeCommandClass.tests]),
         ("cd Sources && swift build && swift test 2>&1 | tail -20", [.tests]),

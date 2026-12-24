@@ -86,7 +86,8 @@ extension RPCThreadState {
         return .init(sessionID: piSessionID ?? sessionID, active: active, items: items, pending: pending,
                      paused: paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
                         || items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty,
-                     mode: effectiveMode, attempts: recoveryAttempts, operationID: recoveryDispatchID, token: recoveryToken, fence: recoveryFence)
+                     mode: effectiveMode, attempts: recoveryAttempts, operationID: recoveryDispatchID, token: recoveryToken, fence: recoveryFence,
+                     background: active ? backgroundWork : nil)
     }
 
     func restoreRecovery(_ checkpoint: AgentRecoveryStore.Checkpoint) {
@@ -98,6 +99,9 @@ extension RPCThreadState {
         paused = checkpoint.paused
         var interrupted = checkpoint.active
         var uncertain = false
+        // Its reply was over and only background work was left, unless a message has since been taken into a new turn.
+        let onlyWaiting = checkpoint.background != nil && checkpoint.operationID == nil
+        if onlyWaiting { interrupted = false }
         for var item in checkpoint.pending + checkpoint.items where !items.contains(where: { $0.entry.id == item.entry.id }) {
             let pending = checkpoint.pending.contains { $0.entry.id == item.entry.id } || item.entry.state == .steering
             // An operation id is authoritative. Text alone cannot distinguish repeated user
@@ -113,6 +117,9 @@ extension RPCThreadState {
             item.holdUntil = nil
             item.piText = nil
             items.append(item)
+        }
+        if onlyWaiting, let work = checkpoint.background {
+            recordHostNotice("The restart ended background work that hadn't finished: \(work)", level: .info, kept: true)
         }
         if checkpoint.attempts > AgentRecoveryStore.attemptLimit {
             pauseRecovery("Automatic recovery stopped after repeated interruptions. Send a message to continue.")

@@ -201,6 +201,7 @@ struct ThreadHostingTests {
         #expect(created?.spaceID == space.id)
         // It records the thread that started it, one deeper; nothing else about it changes.
         #expect(created?.startedBy?.agentID == lead.id && created?.startedBy?.depth == 1 && created?.worktreeBranch == nil)
+        #expect(created?.startedBy?.asksFirst == false)
         // The pinned model and reasoning level land on the new thread; its defaults are not used.
         #expect(created?.model == "claude-fable-5-1" && created?.thinkingLevel == .low)
         try await eventuallyOnMain("the spawned pi to launch") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue } }
@@ -441,6 +442,8 @@ struct ThreadHostingTests {
         try childCaller.send(.spawnAgent(id: 2, agentID: id, cwd: space.path, prompt: "Go deeper"))
         guard case .agents(2, let deeper, _) = try await childCaller.reply() else { Issue.record("a thread three deep was refused another"); return }
         #expect(h.server.state.agents.first { $0.id == deeper.first?.id }?.startedBy?.depth == 4)
+        // An older build didn't say what the top one may do, so all of them ask first: none starts a freer one.
+        #expect(h.server.state.agents.compactMap { $0.startedBy?.asksFirst } == [true, true])
     }
 
     /// With Threads can start threads off, a thread whose turn a person didn't start is refused; one whose turn a person started may start

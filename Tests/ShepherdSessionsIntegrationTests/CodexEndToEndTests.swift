@@ -248,11 +248,19 @@ struct CodexEndToEndTests {
         try StubPi.installAsEngine()
         let h = try await CodexHost.launch()
         defer { h.stop() }
+        h.server.setGoalsEnabled(true)
         var config = h.config()
         config.initialName = "Cedar"
-        let thread = try await h.start(config)
+        var settings = AgentLaunchSettings()
+        settings.goals = true
+        let thread = try await h.start(config, settings: settings)
         var s = try await thread.turn("Hello", reply: "Reply to Hello", from: try await thread.ready())
         let server = h.server, agentID = thread.agent.id
+        // A goal that stopped on the person: three passes with no work.
+        let set = try await thread.pi.request(.goal(expectedSessionID: s.piSessionID, generation: s.generation, operationID: UUID(),
+                                                    action: .set(text: "keep cedar tidy")))
+        #expect(set.failureCode == nil, "\(set)")
+        s = try await thread.settled("the goal to stop") { $0.goal?.state == .needsYou }
 
         let away = try await thread.pi.request(.setModel(expectedSessionID: s.piSessionID, generation: s.generation,
                                                          operationID: UUID(), model: "pi:stub/model-a"))
@@ -279,6 +287,9 @@ struct CodexEndToEndTests {
         try handle.close()
 
         let onPi = try await thread.snapshot("the thread on Pi") { !$0.piSessionID.isEmpty && !$0.running }
+        let onPiFile = try #require(PiSessionFile.file(sessionID: thread.agent.effectivePiSessionID, cwd: h.project.path,
+                                                       sessionsRoot: server.pi.sessionsRoot))
+        #expect(HarnessHistory.goal(piSession: try Data(contentsOf: onPiFile))?.text == "keep cedar tidy", "Pi has the goal")
         let opened = h.opens.count
         let back = try await thread.pi.request(.setModel(expectedSessionID: onPi.piSessionID, generation: onPi.generation,
                                                          operationID: UUID(), model: "codex:openai/gpt-fixture"))
@@ -289,7 +300,12 @@ struct CodexEndToEndTests {
         }
         let returned = try h.thread(agentID)
         s = try await returned.ready()
-        s = try await returned.turn("welcome back", reply: "Reply to welcome back", from: s)
+        #expect(s.goal?.text == "keep cedar tidy", "and it comes back to Codex")
+        // A message carries a stopped goal on, until it stops on the person again.
+        #expect(try await returned.pi.send("welcome back", from: s).failureCode == nil)
+        s = try await returned.settled("the goal to stop again") { s in
+            s.goal?.state == .needsYou && s.messages.contains { $0.blocks.last?.text == "Reply to welcome back" }
+        }
         expectAccess(Array(h.opens.dropFirst(opened)), sandbox: "danger-full-access", approval: "never")
         #expect(h.texts("thread/inject_items").filter { $0.contains("said on Pi") }.count == 1)
         #expect(!h.texts("thread/inject_items").contains { $0.contains("Hello") }, "Codex's own thread already has it")
@@ -366,6 +382,60 @@ struct CodexEndToEndTests {
         }
     }
 
+    /// The host's goal holds the adapter's run open for another pass, which finishes it or fails.
+    @Test(arguments: [("finish", NativeGoalState.met), ("fail", .needsYou)])
+    func aGoalRunsAnotherPass(_ end: String, _ state: NativeGoalState) async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        h.server.setGoalsEnabled(true)
+        var settings = AgentLaunchSettings()
+        settings.goals = true
+        let thread = try await h.start(h.config(), settings: settings)
+        let s = try await thread.ready()
+        let set = try await thread.pi.request(.goal(expectedSessionID: s.piSessionID, generation: s.generation, operationID: UUID(),
+                                                    action: .set(text: "ship it and \(end) on the next pass")))
+        #expect(set.failureCode == nil, "\(set)")
+        let done = try await thread.settled("the goal to stop") { $0.goal?.state == state }
+        #expect(h.codex.requests("turn/start").count == 2)
+        #expect(done.goal?.tokensUsed ?? 0 > 0)
+        try await h.finish()
+    }
+
+    @Test func hooksOnMessagesAndStoppingAndSubagentsRun() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        try FileManager.default.createDirectory(at: h.project.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        func hook(_ command: String) -> [[String: Any]] { [["hooks": [["type": "command", "command": command]]]] }
+        let hooks: [String: Any] = ["hooks": [
+            "UserPromptSubmit": hook("if grep -q forbidden; then echo cedar says wait >&2; exit 2; fi"),
+            "Stop": hook("[ -f sent-back ] && exit 0; touch sent-back; echo 'run the checks' >&2; exit 2"),
+            "SubagentStart": hook("touch helper-started"), "SubagentStop": hook("touch helper-finished"),
+        ]]
+        try JSONSerialization.data(withJSONObject: hooks).write(to: h.project.appendingPathComponent(".shepherd/hooks.json"))
+        var settings = AgentLaunchSettings()
+        settings.nativeSubagents = true
+        let thread = try await h.start(h.config(), settings: settings)
+        #expect(try await thread.pi.send("Hello", from: try await thread.ready()).failureCode == nil)
+        let codex = h.codex
+        try await eventually("the Stop hook to send it on") { codex.requests("turn/start").count == 2 }
+        var s = try await thread.settled("the second turn") { userCount($0, "Hello") == 1 }
+        #expect(h.texts("turn/start").contains { $0.contains("run the checks") })
+
+        #expect(try await thread.pi.send("forbidden words", from: s).failureCode == nil)
+        s = try await thread.settled("the block") { $0.messages.contains { $0.blocks.contains { $0.text.contains("cedar says wait") } } }
+        #expect(!h.texts("turn/start").contains("forbidden words"), "Codex never had it")
+
+        let spawn = try await thread.pi.send(
+            #"call shepherd_child_start {"task":"take a moment","model":"codex:openai/gpt-fixture","delivery":"report"}"#, from: s)
+        #expect(spawn.failureCode == nil, "\(spawn)")
+        for marker in ["helper-started", "helper-finished"] {
+            try await eventually("\(marker), from its hook", timeout: .seconds(60)) {
+                FileManager.default.fileExists(atPath: h.project.appendingPathComponent(marker).path)
+            }
+        }
+        try await h.finish()
+    }
+
     @Test func restrictedThreadsSideChatsAndHelpersGetLess() async throws {
         let h = try await CodexHost.launch()
         defer { h.stop() }
@@ -376,7 +446,7 @@ struct CodexEndToEndTests {
         expectAccess(h.opens, sandbox: "danger-full-access", approval: "never")
 
         var startedByAnother = h.config()
-        startedByAnother.startedBy = StartedBy(agentID: thread.agent.id, agentTitle: "Cedar", at: 0, depth: 1)
+        startedByAnother.startedBy = StartedBy(agentID: thread.agent.id, agentTitle: "Cedar", at: 0, depth: 1, asksFirst: true)
         var opened = h.opens.count
         let restricted = try await h.start(startedByAnother)
         _ = try await restricted.turn("careful", reply: "Reply to careful", from: try await restricted.ready())

@@ -78,7 +78,8 @@ extension NativeFleetDigest {
         let answers = snapshot.supportedActions.contains("answer")
         question = snapshot.dialogs.first.map { dialog in
             Question(dialogID: dialog.id, kind: dialog.kind, title: dialog.title, message: dialog.message,
-                     options: dialog.options ?? [], answerable: answers && dialog.unavailable == nil)
+                     options: dialog.options ?? [], answerable: answers && dialog.unavailable == nil,
+                     multiple: dialog.multiple == nil ? nil : true)
         }
         liveSubagents = (snapshot.subagents ?? []).contains { !$0.isTerminal }
         subagentsWorking = (snapshot.subagents ?? []).contains { !$0.isTerminal && $0.paused != true }
@@ -552,7 +553,7 @@ public struct FleetModel: Equatable, Sendable {
             let consent = NativeHookPrompt.isConsent(kind: question.kind.rawValue, title: question.title, options: question.options)
             let hook = consent ? NativeThreadDialog(id: question.dialogID, kind: question.kind, title: question.title,
                                                     options: question.options, message: question.message) : nil
-            if !question.answerable || consent {
+            if !question.answerable || consent || question.multiple == true {
                 reply = .open
             } else {
                 switch question.kind {

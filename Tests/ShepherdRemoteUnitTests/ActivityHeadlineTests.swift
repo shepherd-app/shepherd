@@ -80,6 +80,14 @@ struct ActivityHeadlineTests {
         #expect(NativeActivityCall(edit("a.swift", "c")).rowVerb == "Edited")
     }
 
+    /// A tool with words of its own reads in them when the line is opened, never by its name (Muse Code's to-dos, a goal).
+    @Test(arguments: [("write_todos", "complete", false, "Updated the to-do list"), ("write_todos", "running", false, "Updating the to-do list"),
+                      ("write_todos", "complete", true, "Couldn’t update the to-do list"), ("read_memory", "complete", false, "Read memory"),
+                      ("web_fetch", "complete", false, "Read a page"), ("agent_list", "complete", false, "Listed threads")])
+    func aRowWithWordsNeverShowsItsToolName(tool: String, status: String, error: Bool, verb: String) {
+        #expect(NativeActivityCall(F.tool(tool, args: "{}", error: error, status: status)).rowVerb == verb)
+    }
+
     @Test func alternatingThoughtsAndCommandsAreOnePhaseLine() {
         var messages: [NativeThreadMessage] = []
         for index in 0..<5 {

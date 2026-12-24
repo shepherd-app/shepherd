@@ -7,7 +7,8 @@ import ShepherdProtocol
 public struct AntigravityPresentation: Equatable, Sendable {
     public static let fullAccess = "Antigravity threads run with full access: they edit files and run commands without asking. "
         + "Deny rules in your own Antigravity settings still apply."
-    public static let restricted = "Loops and threads started by other agents ask first unless your own Antigravity settings allow it."
+    public static let restricted = "Loops and threads sent from another Mac ask first, and so do the threads they start, "
+        + "unless your own Antigravity settings allow it."
     public static let thisMac = "this Mac"
     /// The host's `problem` when Antigravity isn't installed. Nothing is broken then, so it isn't drawn as a problem.
     public static let notInstalled = "Install Antigravity in Settings ▸ Antigravity on this Mac."
@@ -56,10 +57,10 @@ public struct AntigravityPresentation: Equatable, Sendable {
         return !isMissing
     }
 
-    /// The line under Google; nil while no agy can run.
+    /// The line under Google, its limits once the host has them; nil while no agy can run.
     public var signIn: String? {
         guard let account, account.detail != nil else { return nil }
-        if account.auth == .signedIn { return "Signed in" }
+        if account.auth == .signedIn { return HostInventoryPresentation.subscriptionUsage(account) ?? "Signed in" }
         if account.problem != nil { return onHost(account.problem ?? "") }
         return "Not signed in"
     }

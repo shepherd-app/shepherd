@@ -56,6 +56,22 @@ struct HostDrainTests {
         #expect(agent.completedAt == completedAt && agent.completionSeen == false)
     }
 
+    /// A goal a restart restored waits with nothing running: it holds no drain and no park.
+    @Test func aDormantGoalThatNeedsYouHoldsNoDrain() async throws {
+        let (h, seeded) = try await Self.host(.blocked)
+        defer { h.stop() }
+        var state = seeded
+        state.agents[0].goalState = NativeGoalState.needsYou.rawValue
+        state.agents[0].goalWaitingOn = "Goal needs you"
+        state.agents[0].waitingOn = "Goal needs you"
+        try await h.seed(state)
+        #expect(try await h.server.enqueue { h.server.drainHeldOpen()?.id } == nil)
+        let exited = Locked(false)
+        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) { exited.withValue { $0 = true } }
+        await drain.begin("test")
+        try await eventually("the drained host to exit") { exited.current }
+    }
+
     @Test func aDrainExitsAtItsCapWithAnAgentStillWorking() async throws {
         let (h, _) = try await Self.host(.working)
         defer { h.stop() }

@@ -129,6 +129,27 @@ struct StartProblemTests {
         #expect(await code { try await pi.request(send) } == NativeThreadCode.unavailable)
     }
 
+    /// A card opened while pi starts goes with a pi that never serves: nothing can take its answer, so the thread no
+    /// longer needs you and holds no drain. So does one whose stop was asked for.
+    @Test(arguments: [true, false])
+    func aStartupCardGoesWithAPiThatNeverServes(stopped: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let callbacks = Callbacks(h.server)
+        var env = ["STUB_PI_STARTUP_CARD": "1", "STUB_PI_STARTUP_GATE": Self.gate]
+        if !stopped { env["STUB_PI_STARTUP_EXIT"] = "1" }
+        let pi = try await PiAgent.launch(on: h, env: env)
+        try await eventually("Needs you") { h.server.state.agents.first?.status == .blocked }
+        if stopped {
+            h.server.killSession(pi.sessionID)
+        } else {
+            try Data().write(to: h.dir.appendingPathComponent(Self.gate))
+        }
+        try await eventually("pi to exit") { callbacks.exited(pi.sessionID) }
+        let agent = try #require(h.server.state.agents.first)
+        #expect(agent.status == .idle && agent.waitingOn == nil)
+    }
+
     /// A viewer that reads previews (`nativeThreadPreviewCapability`) is shown a stopped agent's
     /// conversation under its problem, read from pi's session file with no pi running, and with no
     /// actions; a viewer that does not read previews gets the problem alone, as before. Before and

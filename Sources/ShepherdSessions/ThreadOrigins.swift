@@ -15,7 +15,8 @@ import ShepherdRemote
 ///
 /// The same file keeps the session's question records (`NativeQuestionRecord`, newest
 /// `questionLimit`): pi's session holds no UI dialogs, so what pi asked and what the user
-/// answered would otherwise leave the thread with the app.
+/// answered would otherwise leave the thread with the app. So are the host's own lines that must
+/// outlast a second restart (newest `RPCThreadState.noticeLimit`).
 final class ThreadOriginStore: @unchecked Sendable {
     static let limit = 512
     static let questionLimit = 256
@@ -178,14 +179,18 @@ final class ThreadOriginStore: @unchecked Sendable {
         var questions: [Question]?
         /// Oldest first. Absent until the thread first changed harness, and from older files.
         var switches: [HarnessSwitch]?
+        /// Oldest first. Absent until the host first kept a line, and from older files.
+        var notices: [RPCThreadState.CommandNotice]?
 
-        init(entries: [Entry] = [], questions: [Question]? = nil, switches: [HarnessSwitch]? = nil) {
+        init(entries: [Entry] = [], questions: [Question]? = nil, switches: [HarnessSwitch]? = nil,
+             notices: [RPCThreadState.CommandNotice]? = nil) {
             self.entries = entries
             self.questions = questions
             self.switches = switches
+            self.notices = notices
         }
 
-        private enum CodingKeys: String, CodingKey { case version, entries, questions, switches }
+        private enum CodingKeys: String, CodingKey { case version, entries, questions, switches, notices }
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -194,6 +199,7 @@ final class ThreadOriginStore: @unchecked Sendable {
             entries = try fields.decode([Entry].self, forKey: .entries)
             questions = try fields.decodeWhenPresent(.questions)
             switches = try? fields.decodeWhenPresent(.switches)
+            notices = try? fields.decodeWhenPresent(.notices)
         }
     }
 
@@ -201,12 +207,19 @@ final class ThreadOriginStore: @unchecked Sendable {
         case origin(id: String, edit: @Sendable (inout Record) -> Void)
         case question(Question)
         case harnessSwitch(HarnessSwitch)
+        case notice(RPCThreadState.CommandNotice)
     }
 
     static func keep(_ mark: HarnessSwitch, in switches: inout [HarnessSwitch]) {
         switches.removeAll { $0.id == mark.id }
         switches.append(mark)
         if switches.count > switchLimit { switches.removeFirst(switches.count - switchLimit) }
+    }
+
+    static func keep(_ notice: RPCThreadState.CommandNotice, in notices: inout [RPCThreadState.CommandNotice]) {
+        notices.removeAll { $0.id == notice.id }
+        notices.append(notice)
+        if notices.count > RPCThreadState.noticeLimit { notices.removeFirst(notices.count - RPCThreadState.noticeLimit) }
     }
 
     static func keep(_ question: Question, in questions: inout [Question]) {
@@ -224,6 +237,7 @@ final class ThreadOriginStore: @unchecked Sendable {
         var entries: [(id: String, record: Record)]
         var questions: [Question]
         var switches: [HarnessSwitch] = []
+        var notices: [RPCThreadState.CommandNotice] = []
         var generation: UInt64
         var problem: String?
     }
@@ -253,7 +267,7 @@ final class ThreadOriginStore: @unchecked Sendable {
         var snapshot: Snapshot {
             let visible = fileWithPendingUpdates
             return Snapshot(entries: visible.entries.map { ($0.id, $0.record) }, questions: visible.questions ?? [],
-                            switches: visible.switches ?? [], generation: generation, problem: problem)
+                            switches: visible.switches ?? [], notices: visible.notices ?? [], generation: generation, problem: problem)
         }
     }
 
@@ -280,9 +294,10 @@ final class ThreadOriginStore: @unchecked Sendable {
               generation: UInt64, refused: ((Snapshot) -> Void)? = nil) {
         let entries = records.suffix(Self.limit).map { Entry(id: $0.id, record: $0.record) }
         let questions = Array(questions.suffix(Self.questionLimit))
-        // The host writes switches by themselves (`update`); a thread's save keeps them.
+        // The host writes switches and its own lines by themselves (`update`); a thread's save keeps them.
         write(sessionID: sessionID, generation: generation, rebase: false, build: { current in
-            File(entries: entries, questions: questions.isEmpty ? nil : questions, switches: current.switches)
+            File(entries: entries, questions: questions.isEmpty ? nil : questions, switches: current.switches,
+                 notices: current.notices)
         }, receive: { if let snapshot = $0 { refused?(snapshot) } })
     }
 
@@ -305,6 +320,10 @@ final class ThreadOriginStore: @unchecked Sendable {
                 var switches = file.switches ?? []
                 Self.keep(mark, in: &switches)
                 file.switches = switches
+            case .notice(let notice):
+                var notices = file.notices ?? []
+                Self.keep(notice, in: &notices)
+                file.notices = notices
             }
             return file
         }, receive: receive)

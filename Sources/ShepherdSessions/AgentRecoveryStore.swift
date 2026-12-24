@@ -21,6 +21,9 @@ final class AgentRecoveryStore {
         /// Held after pi stopped on its own: the queue waits, paused, for Retry. Older files decode
         /// it as nil and older binaries ignore it; written only when set.
         var heldAfterExit: Bool?
+        /// The background work the turn only waited for, its reply over (`RPCThreadState.backgroundWork`): a restart
+        /// ends it, and there is no turn to continue. Older files decode it as nil; written only when set.
+        var background: String?
     }
 
     private let directory: URL
@@ -134,5 +137,6 @@ extension AgentRecoveryStore.Checkpoint {
         token = try c.decodeIfPresent(String.self, forKey: .token)
         fence = try c.decodeIfPresent(String.self, forKey: .fence)
         heldAfterExit = try c.decodeIfPresent(Bool.self, forKey: .heldAfterExit)
+        background = try c.decodeIfPresent(String.self, forKey: .background)
     }
 }

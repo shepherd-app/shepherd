@@ -39,6 +39,7 @@ enum AntigravityModels {
 
         var lines = AntigravityLines()
         var models = [String](), current: String?, levels = [String]()
+        var named: [(id: String, name: String?)] = []
         var signedOut = false, nextID = 0, skipped = 0
         /// What the reply awaited answers.
         var step = "initialize"
@@ -87,6 +88,7 @@ enum AntigravityModels {
                 }
                 models = option.choices.map { $0.value }.filter(AntigravityHarness.validModel)
                 skipped = option.choices.count - models.count
+                named = option.choices.map { ("google/" + $0.value, $0.name) }
                 current = option.current.flatMap { models.contains($0) ? $0 : nil }
                 levels = AntigravityOption.find("thought_level", in: options)?.levels ?? []
                 step = "close"
@@ -116,7 +118,8 @@ enum AntigravityModels {
         let ids = models.map { "google/" + $0 }
         let known = current.map { "google/" + $0 }
         return ModelListing(models: ids, defaultModel: known ?? ids.first, withoutThinking: levels.isEmpty ? known.map { [$0] } ?? [] : [],
-                            thinkingLevels: levels.isEmpty ? nil : known.map { [$0: levels] })
+                            thinkingLevels: levels.isEmpty ? nil : known.map { [$0: levels] },
+                            names: ModelListing.names(named.filter { ids.contains($0.id) }))
     }
 }
 

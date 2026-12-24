@@ -400,6 +400,8 @@ public struct SidebarSource: Equatable {
     public var failedTurns: Set<AgentID> = []
     /// This Mac's agents whose pi stopped (before it served or on its own after), waiting for Retry.
     public var cannotStart: Set<AgentID> = []
+    /// Of those, the ones whose harness had served and then stopped on its own.
+    public var stoppedUnexpectedly: Set<AgentID> = []
     /// Of those, the ones that stopped because nothing signs in for their model: Needs you.
     public var notSignedIn: Set<AgentID> = []
     /// When each of This Mac's agents entered its status: a running row's elapsed time.
@@ -440,7 +442,7 @@ public struct SidebarSource: Equatable {
 
     public init(local: ShepherdState, localFleetID: UUID? = nil, openingTurns: Set<AgentID> = [],
                 completions: [SidebarRowID: SidebarCompletions.Record] = [:], failedTurns: Set<AgentID> = [],
-                cannotStart: Set<AgentID> = [], notSignedIn: Set<AgentID> = [],
+                cannotStart: Set<AgentID> = [], stoppedUnexpectedly: Set<AgentID> = [], notSignedIn: Set<AgentID> = [],
                 statusSince: [AgentID: Date] = [:], openRuns: [AutomationID: AutomationRun] = [:], unreadRuns: Set<AgentID> = [],
                 pausedAutomations: Set<AutomationID> = [], triggerStatuses: [AutomationKey: AutomationTriggerStatus] = [:],
                 triggersAllPaused: Bool = false, unreadRunCounts: [AutomationKey: Int] = [:],
@@ -452,6 +454,7 @@ public struct SidebarSource: Equatable {
         self.completions = completions
         self.failedTurns = failedTurns
         self.cannotStart = cannotStart
+        self.stoppedUnexpectedly = stoppedUnexpectedly
         self.notSignedIn = notSignedIn
         self.statusSince = statusSince
         self.openRuns = openRuns
@@ -650,7 +653,7 @@ public enum SidebarDerivation {
             let run = automation.flatMap { source.openRuns[$0.id] }.flatMap { $0.agentID == agent.id ? $0 : nil }
             var row = localRow(agent, automation: automation, run: run, needsYou: needsYou,
                                failed: source.failedTurns.contains(agent.id), cannotStart: source.cannotStart.contains(agent.id),
-                               notSignedIn: notSignedIn,
+                               stoppedUnexpectedly: source.stoppedUnexpectedly.contains(agent.id), notSignedIn: notSignedIn,
                                opening: source.openingTurns.contains(agent.id), since: source.statusSince[agent.id])
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
             row.group = agent.group
@@ -937,7 +940,8 @@ public enum SidebarDerivation {
     }
 
     public static func localRow(_ agent: Agent, automation: Automation?, run: AutomationRun?,
-                         needsYou: Bool, failed: Bool, cannotStart: Bool = false, notSignedIn: Bool = false,
+                         needsYou: Bool, failed: Bool, cannotStart: Bool = false, stoppedUnexpectedly: Bool = false,
+                         notSignedIn: Bool = false,
                          opening: Bool = false, since: Date?) -> SidebarListRow {
         var agent = agent
         if opening, agent.status == .idle { agent.status = .working }
@@ -958,8 +962,8 @@ public enum SidebarDerivation {
             word = "needs you"
         } else if cannotStart {
             leading = automation == nil ? .dot(.failed) : .glyph("bolt", attention: false)
-            accessory = .text("can't start", tone: .failed)
-            word = "can't start"
+            word = stoppedUnexpectedly ? "stopped" : "can't start"
+            accessory = .text(word, tone: .failed)
         } else if automation != nil {
             leading = .glyph("bolt", attention: false)
             if live {

@@ -149,6 +149,8 @@ public struct ClaudeHarness: AgentHarness {
             if !readOnly {
                 sections.append(KestrelLaunch.threadRules)
                 sections.append("Shepherd tools have the mcp__shepherd__ prefix. Use them for the thread's terminals, browser, designs and other Shepherd actions when available.")
+                let subagents = KestrelLaunch.subagentRules(launch.toolEnvironment)
+                if !subagents.isEmpty { sections.append(subagents) }
                 if launch.toolEnvironment["SHEPHERD_COMPUTER_USE"] != nil {
                     sections.append("Use the computer use tools to operate Mac apps, not shell commands, AppleScript or scripts.")
                 }
@@ -287,7 +289,9 @@ public struct ClaudeHarness: AgentHarness {
             exit(0)
         } catch {
             ClaudeToolRelay.shared.stop()
-            FileHandle.standardError.write(Data("Claude Code could not start. Check its installation and sign-in in Settings ▸ Claude Code.\n".utf8))
+            let said = error is ClaudeAdapter.ServingFailure ? "Claude Code stopped unexpectedly."
+                : "Claude Code could not start. Check its installation and sign-in in Settings ▸ Claude Code."
+            FileHandle.standardError.write(Data((said + "\n").utf8))
             exit(1)
         }
     }

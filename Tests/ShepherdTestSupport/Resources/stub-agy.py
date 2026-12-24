@@ -3,13 +3,14 @@
 
 The adapter gives agy a filtered environment, so the stub takes its orders from `scenario.json` beside itself and
 records each launch in `log.jsonl` there: argv, cwd, the environment's keys (never its values) and its stdin lines.
-Scenario keys: `version` (what `--version` prints), `versionStatus`, `versionHangs`, `signedIn`.
+Scenario keys: `version` (what `--version` prints), `versionStatus`, `versionHangs`, `signedIn`, and for `usage --json` `usage`
+(what it prints; without it there is no such command), `usageStatus` and `usageHangs`.
 `login` prints what agy 1.6.3 does and opens no browser: it ends signed in once `signedIn` is true, and with `--no-browser`
 once it reads the code `good-code`; any other code fails.
 `acp` speaks Agent Client Protocol v1; its keys are `probeHangs` ("yes": `session/new` is never answered),
 `probeFails` ("yes": opening a session fails with -32603, as when agy can't reach its service),
 `signedOut` ("yes": opening a session fails with -32000), `bareResume` ("yes": `session/resume` answers `{}`) and
-`startsServers` ("yes": opening a session starts its stdio MCP servers). A prompt's words choose what its turn does:
+`startsServers` ("yes": opening a session starts its stdio MCP servers) and `name:<model>` (that model's name). A prompt's words choose what its turn does:
 `wait` ends only when cancelled, `tool` does too with a command still running, `background` ends and leaves a command
 running whose shell is gone, `stick` never ends, ignores SIGTERM and leaves a child behind, `die` exits part way. How it
 was ended is recorded as `ended`: `input closed` or `signalled`.
@@ -43,7 +44,8 @@ def send(message):
 
 
 def options(model, level):
-    choices = [{"value": name, "name": name.title()} for name in ("gemini-pro", "gemini-flash")]
+    orders = scenario()
+    choices = [{"value": name, "name": orders.get("name:" + name, name.title())} for name in ("gemini-pro", "gemini-flash")]
     listed = [{"id": "model", "type": "select", "currentValue": model, "options": choices}]
     if model == "gemini-pro":
         levels = [{"value": name, "name": name.title()} for name in ("low", "high")]
@@ -176,6 +178,14 @@ def main():
             record({"stdin": line.rstrip("\n")})
         print(orders.get("version", "1.6.2"))
         return orders.get("versionStatus", 0)
+    if args == ["usage", "--json"]:
+        if orders.get("usageHangs") == "yes":
+            time.sleep(60)
+        if "usage" not in orders:
+            print("stub-agy: unsupported arguments", file=sys.stderr)
+            return 64
+        print(orders["usage"])
+        return int(orders.get("usageStatus", "0"))
     if args == ["login", "--status"]:
         return 0 if orders.get("signedIn", True) else 1
     if args in (["login"], ["login", "--no-browser"]):

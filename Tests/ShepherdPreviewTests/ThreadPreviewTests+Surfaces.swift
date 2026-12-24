@@ -132,6 +132,7 @@ extension ThreadPreviewTests {
         case questionStates
         case questionBoardCards
         case questionKinds
+        case questionSeveral
         case composerStates
     }
 
@@ -267,6 +268,7 @@ extension ThreadPreviewTests {
         case .questionStates: try await questionStates()
         case .questionBoardCards: try await questionBoardCards()
         case .questionKinds: try await questionKinds()
+        case .questionSeveral: try await questionSeveral()
         case .composerStates: try await composerStates()
         }
     }

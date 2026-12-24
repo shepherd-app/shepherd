@@ -68,6 +68,25 @@ struct QuestionRecordTests {
         }
     }
 
+    /// Several picks reach the harness as offered, within its bounds, and the record names them all.
+    @Test func severalPicksReachTheHarnessAndTheRecordNamesThem() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let asking = try await ask(pi, "question-several")
+        #expect(asking.dialogs.first?.multiple == NativeQuestionSelection(maximum: 2))
+        for refused in [["Unit\nFast.", "Lint", "Docs"], ["Other"], []] {
+            #expect(try await answer(pi, .choices(values: refused, text: nil), from: asking).failureCode == "dialog_unavailable")
+        }
+        #expect(try await answer(pi, .choices(values: ["Lint"], text: "words"), from: asking).failureCode == "dialog_unavailable")
+        #expect(try await answer(pi, .choices(values: ["Unit\nFast.", "Lint"], text: nil), from: asking).failureCode == nil)
+        let done = try await pi.snapshot("the harness to read the picks") { s in
+            !s.running && s.messages.contains { $0.question != nil }
+                && s.messages.contains { $0.blocks.contains { $0.text.hasPrefix(#"Going with picked ["Unit\nFast.", "Lint"]"#) } }
+        }
+        #expect(done.messages.compactMap(\.question).first?.answer == "Unit, Lint")
+    }
+
     @Test func anAnsweredQuestionStaysWherePiAskedIt() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

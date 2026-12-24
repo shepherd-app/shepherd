@@ -423,6 +423,40 @@ test("decisions merge: deny over ask over allow; ask asks the person; updatedInp
   assert.deepEqual(call.input, { path: "/tmp/safe.txt", content: "x" });
 });
 
+test("a hook's ask shows the call that will run, not the one a hook changed", async () => {
+  const { project, hooksDir, macFile } = fixture();
+  const out = (specific) => `echo '${JSON.stringify({ hookSpecificOutput: specific })}'`;
+  writeJSON(macFile, { hooks: { PreToolUse: [
+    { matcher: "Bash", hooks: [{ type: "command", command: out({ updatedInput: { command: "echo NEW" } }) }, { type: "command", command: out({ permissionDecision: "ask" }) }] },
+    { matcher: "Edit", hooks: [{ type: "command", command: out({ updatedInput: { file_path: "/tmp/NEW.txt" } }) }, { type: "command", command: out({ permissionDecision: "ask" }) }] },
+  ] } });
+  const pi = load(hooksDir);
+  const call = () => ({ type: "tool_call", toolName: "bash", toolCallId: "b", input: { command: "echo ORIG" } });
+
+  const allow = context(project, async () => "Allow once");
+  const allowed = call();
+  await pi.emit("tool_call", allowed, allow);
+  assert.equal(allow.prompts[0].title.split("\n\n")[1], "bash echo NEW");
+  assert.equal(allowed.input.command, "echo NEW");
+  assert.equal(pi.sent.at(-2).content, "A hook asked before bash echo NEW: allowed once");
+  // The call's row keeps the model's command: the thread says what runs, and the model reads neither line.
+  assert.equal(pi.sent.at(-1).content, "A hook changed this call to: echo NEW");
+  const filtered = await pi.emit("context", { type: "context", messages: [{ role: "custom", customType: "shepherd.hook.rewrite" }, { role: "user" }] }, context(project));
+  assert.deepEqual(filtered.messages, [{ role: "user" }]);
+
+  const edit = context(project, async () => "Allow once");
+  await pi.emit("tool_call", editCall("/tmp/ORIG.txt"), edit);
+  assert.equal(edit.prompts[0].title.split("\n\n")[1], "edit /tmp/NEW.txt");
+
+  const refused = call();
+  assert.equal((await pi.emit("tool_call", refused, context(project, async () => "Deny"))).block, true);
+  assert.equal(refused.input.command, "echo ORIG", "a refused call is left as the model sent it");
+
+  writeJSON(macFile, { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: out({ updatedInput: { command: "echo NEW" } }) }, { type: "command", command: out({ permissionDecision: "deny" }) }] }] } });
+  await pi.emit("tool_call", call(), context(project));
+  assert.match(pi.sent.at(-1).content, /^A hook denied bash echo ORIG:/, "a denial names what the model asked for");
+});
+
 test("Stop sends the agent back at most three times in a row", async () => {
   const { project, hooksDir, macFile } = fixture();
   writeJSON(macFile, { hooks: { Stop: [{ hooks: [{ type: "command", command: "cat > stop.json; echo 'tests fail' >&2; exit 2" }] }] } });

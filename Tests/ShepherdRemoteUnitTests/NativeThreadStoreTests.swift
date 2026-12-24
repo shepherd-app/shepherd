@@ -568,6 +568,22 @@ struct NativeThreadStoreTests {
         #expect(store.messages == [prompt], "the thread keeps what it drew")
     }
 
+    /// A harness that dies with a card open can take no answer: the card goes with the run.
+    @Test func aCardOpenWhenItsHarnessStopsGoesWithTheRun() async {
+        var asking = F.snapshot(running: true, messages: [hi])
+        asking.dialogs = [NativeThreadDialog(id: "d", kind: .select, title: "Allow this command?", options: ["Reject", "Allow once"])]
+        let (store, host, task) = await started(asking)
+        defer { task.cancel() }
+        #expect(store.snapshot?.dialogs.count == 1)
+
+        var stopped = F.snapshot(generation: "start-problem", messages: [])
+        stopped.startProblem = NativeStartProblem(kind: .stopped, exitCode: 69)
+        host.snapshot = stopped
+        await store.refresh()
+        #expect(store.startProblem != nil && store.snapshot?.dialogs.isEmpty == true)
+        #expect(store.messages == [hi], "the thread keeps what it drew")
+    }
+
     /// Retry takes the problem away at once and the thread is starting; pi serving clears it too.
     @Test func retryStartsAgainAndServingClearsTheProblem() async {
         let (store, host, task) = await startedWhileStarting()
@@ -2596,6 +2612,21 @@ struct NativeThreadStoreTests {
         host.snapshot = F.snapshot(revision: 5, messages: [prompt, F.assistant("Done.", id: "a")])
         await store.refresh()
         #expect(!store.showsThinking, "an idle thread")
+    }
+
+    /// A reply over with work still in the background doesn't look done: the thread ends in the live line, which names it.
+    @Test func aThreadWaitingOnBackgroundWorkEndsInTheLiveLine() async {
+        let messages = [F.user(id: "u"), F.assistant("I'll check when it finishes.", id: "a")]
+        var waiting = F.snapshot(running: true, messages: messages)
+        waiting.backgroundWork = "Render the page"
+        waiting.backgroundSince = 5_000
+        let (store, host, task) = await started(waiting)
+        defer { task.cancel() }
+        #expect(store.showsThinking && store.liveWait.title == "Waiting for background work: Render the page")
+        #expect(store.liveWait.since == 5_000, "the line keeps a clock, from when the wait began")
+        host.snapshot = F.snapshot(revision: 2, running: true, messages: messages)
+        await store.refresh()
+        #expect(!store.showsThinking, "the reply last shown is a turn still being written")
     }
 
     /// The Files tab's working file: the path of the edit in flight, and none once it lands.

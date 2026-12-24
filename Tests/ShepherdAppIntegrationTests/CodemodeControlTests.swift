@@ -113,7 +113,7 @@ struct CodemodeControlTests {
             ListPerf.settle(window)
             #expect(window.controls().contains { $0.label == burst.accessibilityLabel && $0.value == "Expanded" })
             for call in burst.calls {
-                let label = [call.label, call.detail, call.stat, call.failed ? "failed" : nil].compactMap { $0 }.joined(separator: ", ")
+                let label = [call.kind == .other ? call.rowVerb : call.label, call.detail, call.stat, call.failed ? "failed" : nil].compactMap { $0 }.joined(separator: ", ")
                 let control = try window.press(label)
                 #expect(ControlPress.undersized([control], minimum: .desktop).isEmpty)
                 ListPerf.settle(window)

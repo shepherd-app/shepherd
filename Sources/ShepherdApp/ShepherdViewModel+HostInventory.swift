@@ -51,6 +51,7 @@ struct HostStores {
             server?.invalidateHarnessModels(.antigravity)
             server?.settingsChanged(.harnessAccounts)
         }
+        antigravity.usageDidChange = { [weak server] in server?.settingsChanged(.harnessAccounts) }
         server.onRemoteHostInventory = { request, completion in
             Task { @MainActor in
                 do { completion(.success(try await hostInventory(request))) }

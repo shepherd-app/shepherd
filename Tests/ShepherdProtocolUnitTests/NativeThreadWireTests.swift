@@ -43,6 +43,24 @@ struct NativeThreadWireTests {
         #expect(snapshot.dialogs == [dialog])
     }
 
+    /// Several answers: the bounds ride on the dialog and the picks on the answer; a dialog without them decodes with none,
+    /// and a digest from an older host says nothing.
+    @Test func aQuestionThatTakesSeveralAnswersRoundTripsAndOlderDialogsTakeOne() throws {
+        let dialog = NativeThreadDialog(id: "d", kind: .input, title: "Which checks?", options: ["Unit", "Lint"],
+                                        multiple: NativeQuestionSelection(minimum: 1, maximum: 2, allowsText: true))
+        #expect(try JSONDecoder().decode(NativeThreadDialog.self, from: JSONEncoder().encode(dialog)) == dialog)
+        let older = try JSONDecoder().decode(NativeThreadDialog.self, from: Data(#"{"id":"d","kind":"select","title":"One?"}"#.utf8))
+        #expect(older.multiple == nil)
+        for answer in [NativeDialogAnswer.choices(values: ["Unit", "Lint"], text: "and the docs"), .choices(values: ["Unit"], text: nil)] {
+            #expect(try JSONDecoder().decode(NativeDialogAnswer.self, from: JSONEncoder().encode(answer)) == answer)
+        }
+        let question = NativeFleetDigest.Question(dialogID: "d", kind: .select, title: "Which?", multiple: true)
+        #expect(try JSONDecoder().decode(NativeFleetDigest.Question.self, from: JSONEncoder().encode(question)) == question)
+        let digest = try JSONDecoder().decode(NativeFleetDigest.Question.self,
+                                              from: Data(#"{"dialogID":"d","kind":"select","title":"Which?","options":[],"answerable":true}"#.utf8))
+        #expect(digest.multiple == nil)
+    }
+
     /// A coordinator's marked input rides on its message; a kind this client doesn't know leaves the message readable and unmarked
     /// (the delivery IDs still apply), and a message without one decodes as before.
     @Test func aProjectInputMarkRoundTripsAndAnUnknownKindIsIgnored() throws {
@@ -381,6 +399,16 @@ struct NativeThreadWireTests {
         snapshot.hookStatus = "Checking the path"
         #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
         #expect(try Wire.object(snapshot)["hookStatus"] as? String == "Checking the path")
+    }
+
+    /// A wait on background work rides on the snapshot; an older host sends none.
+    @Test func aSnapshotsBackgroundWorkRoundTripsAndAnOlderHostSendsNone() throws {
+        var snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
+        #expect(snapshot.backgroundWork == nil)
+        #expect(snapshot.backgroundSince == nil)
+        snapshot.backgroundWork = "Render the page"
+        snapshot.backgroundSince = 1_700_000_000_000
+        #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
     }
 
     /// A turn held for an update says so on the snapshot; an older host sends nothing, which reads as not held.

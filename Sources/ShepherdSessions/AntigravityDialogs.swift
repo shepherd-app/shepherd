@@ -50,7 +50,7 @@ struct AntigravityQuestion {
 
         private func within(_ value: Double) -> Bool { value >= (minimum ?? -Double.infinity) && value <= (maximum ?? Double.infinity) }
 
-        private func value(of label: String) -> String? {
+        func value(of label: String) -> String? {
             choices.first { $0.label == label }?.value ?? choices.first { $0.value == label }?.value
                 ?? choices.first { $0.label.caseInsensitiveCompare(label) == .orderedSame }?.value
                 ?? choices.first { $0.value.caseInsensitiveCompare(label) == .orderedSame }?.value
@@ -86,6 +86,22 @@ struct AntigravityQuestion {
                 if !values.contains(best.value) { values.append(best.value) }
                 left = best.rest
             }
+            return values
+        }
+
+        /// The card's rows are picked together: a list of named choices.
+        var bounds: AntigravityFrame? {
+            guard kind == .list, !choices.isEmpty else { return nil }
+            var bounds = AntigravityFrame()
+            bounds["minimum"] = minimum.flatMap { Int(exactly: $0) }
+            bounds["maximum"] = maximum.flatMap { Int(exactly: $0) }
+            return bounds
+        }
+
+        /// The picked rows as the schema types them; nil when they don't fit.
+        func parse(picked labels: [String]) -> Any? {
+            let values = labels.compactMap(value(of:))
+            guard kind == .list, values.count == labels.count, within(Double(values.count)) else { return nil }
             return values
         }
 
@@ -203,8 +219,18 @@ extension AntigravityBridge {
             frame["method"] = "select"
             frame["options"] = ["Yes", "No"]
         case .list:
-            detail += field.choices.enumerated().map { "\($0.offset + 1). \($0.element.label)" }
-            frame["placeholder"] = field.choices.isEmpty ? "Enter answers separated by commas" : "Enter choices or their numbers, separated by commas"
+            if let bounds = field.bounds {
+                // One pick is a select to a client that knows no more; a minimum above one can only be typed there.
+                if field.minimum ?? 0 > 1 {
+                    frame["placeholder"] = "Enter choices or their numbers, separated by commas"
+                } else {
+                    frame["method"] = "select"
+                }
+                frame["options"] = field.choices.map { $0.label }
+                frame["multiple"] = bounds
+            } else {
+                frame["placeholder"] = "Enter answers separated by commas"
+            }
         case .text, .number, .integer:
             frame["placeholder"] = "Enter an answer"
         }
@@ -215,11 +241,19 @@ extension AntigravityBridge {
     /// An answer to a dialog no longer open does nothing: it can't allow a later request.
     func answer(_ frame: AntigravityFrame) throws {
         guard let id = frame["id"] as? String else { return }
-        let value = frame["cancelled"] as? Bool == true ? nil : frame["value"] as? String
+        let cancelled = frame["cancelled"] as? Bool == true
+        let value = cancelled ? nil : frame["value"] as? String
+        let values = cancelled ? nil : frame["values"] as? [String]
         if let permission = permissions.removeValue(forKey: id) {
             return try answerServer(permission.request, selected(value == "Allow once" ? permission.allow ?? permission.reject : permission.reject))
         }
         guard var question = questions.removeValue(forKey: id) else { return }
+        if let values, question.index < question.fields.count {
+            let field = question.fields[question.index]
+            guard let parsed = field.parse(picked: values) else { return try ask(question, problem: "That answer doesn't fit. Try again.") }
+            question.answers[field.name] = parsed
+            return try advance(question)
+        }
         guard let value else { return try answerServer(question.request, ["action": "cancel"]) }
         guard question.index < question.fields.count else {
             return try answerServer(question.request, value == "Accept" ? ["action": "accept", "content": AntigravityFrame()] : ["action": "decline"])
@@ -233,6 +267,11 @@ extension AntigravityBridge {
         } else {
             return try ask(question, problem: "That answer doesn't fit. Try again.")
         }
+        try advance(question)
+    }
+
+    private func advance(_ question: AntigravityQuestion) throws {
+        var question = question
         question.index += 1
         if question.index < question.fields.count { return try ask(question) }
         try answerServer(question.request, ["action": "accept", "content": question.answers])

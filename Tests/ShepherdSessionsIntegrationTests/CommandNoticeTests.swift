@@ -65,6 +65,18 @@ struct CommandNoticeTests {
         #expect(row.role == level && row.blocks.first?.text == "It went \(level)")
     }
 
+    /// `/goal` refusals reach the thread from pi's two commands, and from the host for the other harnesses, under
+    /// names the person never typed.
+    @Test(arguments: ["goal", "shepherd-goal"])
+    func aRefusedGoalActionIsItsSentenceAlone(command: String) async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        try await t.feed(#"{"type":"extension_error","extensionPath":"command:\#(command)","event":"command","error":"Only a working goal can be paused."}"#)
+        let row = try #require(notices(try await t.settle("the row") { !notices($0).isEmpty }).first)
+        #expect(row.role == "error" && row.blocks.first?.text == "Only a working goal can be paused.")
+    }
+
     @Test func aToastNobodyAskedForIsStillDropped() async throws {
         let t = try Thread()
         defer { t.stop() }

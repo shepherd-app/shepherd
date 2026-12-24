@@ -488,6 +488,46 @@ struct AgentRecoveryTests {
         #expect(restored.stdin("resume_session").isEmpty && restored.stdin("prompt").isEmpty)
     }
 
+    /// A turn whose reply was over, waiting on background work, is not an interrupted turn: the restart ended the work,
+    /// and the thread says which.
+    @Test func aRestartDuringABackgroundWaitNamesTheWorkAndContinuesNothing() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.ready()
+        h.stop(keepFiles: true)
+        try store(h).save(.init(sessionID: "stub-session", active: true, items: [], pending: [], paused: false,
+                               mode: .oneAtATime, background: "slow build"), for: pi.agent.id)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let s = try await restored.snapshot("the work the restart ended") { s in
+            (s.messages + s.provisional).contains { $0.blocks.first?.text.contains("slow build") == true }
+        }
+        let row = try #require((s.messages + s.provisional).first { $0.blocks.first?.text.contains("slow build") == true })
+        #expect(row.role == "custom" && row.blocks.first?.text == "The restart ended background work that hadn't finished: slow build")
+        #expect(restored.stdin("resume_session").isEmpty && restored.stdin("get_restart_recovery").isEmpty && restored.stdin("prompt").isEmpty)
+        // The next restart has no work to name; the line stays in the thread's record.
+        restarted.stop(keepFiles: true)
+        let again = try ScratchServer(dir: h.dir)
+        defer { again.stop() }
+        let reopened = try await resume(pi, on: again)
+        _ = try await reopened.snapshot("the line after a second restart") { s in
+            (s.messages + s.provisional).contains { $0.blocks.first?.text == row.blocks.first?.text }
+        }
+    }
+
+    @Test func theCheckpointSaysATurnOnlyWaitsForBackgroundWork() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.send("slow", from: try await pi.ready())
+        _ = try await pi.snapshot { $0.running && !$0.provisional.isEmpty }
+        try await pi.thread { $0.handle(.backgroundWait(on: "slow build")) }
+        try await eventually("the wait is saved") { try store(h).checkpoint(for: pi.agent.id)?.background == "slow build" }
+        try await pi.thread { $0.handle(.backgroundWait(on: nil)) }
+        try await eventually("the turn goes on") { try store(h).checkpoint(for: pi.agent.id)?.background == nil }
+    }
+
     @Test(arguments: ["unknown", "settled", "absent", "absent-new-runtime", "changed-fence", "legacy"])
     func restartOperationsReconcileBeforeAnyNewModelCall(outcome: String) async throws {
         let h = try ScratchServer.fresh()

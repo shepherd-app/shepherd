@@ -427,25 +427,23 @@ final class KestrelHooks {
     /// `PreToolUse`: allowed, denied (the model reads why), or asked of the person; a hook may change the input.
     func beforeTool(name tool: String, callID: String, arguments: JSONValue, completion: @escaping (Verdict) -> Void) {
         let agent = Self.agentName(tool)
-        let call = Self.callText(agent, arguments)
-        let detail = Self.clip(call, 80)
+        let detail = Self.clip(Self.callText(agent, arguments), 80)
+        let run = features.runsOver
         features.hookDeciding(callID)
         fire(.preToolUse, ["tool_name": .string(HookMatcher.claudeName(forAgentTool: agent)), "tool_input": Self.claudeInput(arguments),
                            "tool_use_id": .string(callID)], name: agent, detail: detail) { [weak self] merged in
             guard let self else { completion(Verdict()); return }
-            self.permit(merged, callID: callID, detail: detail, call: call) { [weak self] blocked in
+            // What runs if the call is allowed, which is what the person is asked about.
+            let next = merged.updatedInput.flatMap { Self.rewritten(arguments, with: $0) }
+            let call = Self.callText(agent, next ?? arguments)
+            self.permit(merged, run: run, callID: callID, detail: detail, call: call) { [weak self] blocked in
                 self?.features.hookDecided(callID)
                 var verdict = Verdict()
                 if let blocked { verdict.allowed = false; verdict.reason = blocked; completion(verdict); return }
-                if let updated = merged.updatedInput, case .object(var fields) = arguments {
-                    // Merged over the call's input; a Claude Code `file_path` goes back to the agent's `path`.
-                    var next = updated
-                    if fields["path"] != nil, fields["file_path"] == nil, let path = next["file_path"] {
-                        if path != fields["path"] { next["path"] = path }
-                        next["file_path"] = nil
-                    }
-                    fields.merge(next) { $1 }
-                    verdict.arguments = .object(fields)
+                verdict.arguments = next
+                // Muse Code's adapter says it itself, once Muse Code has run what the hook left.
+                if !merged.stop, let self, let next, next != arguments, ["claude", "kestrel"].contains(self.features.harness) {
+                    self.post(run, [Self.rewriteRow(next)])
                 }
                 if merged.stop {
                     verdict = Verdict(allowed: false, reason: merged.stopReason.isEmpty ? "A hook stopped the agent." : merged.stopReason, stop: true)
@@ -455,17 +453,34 @@ final class KestrelHooks {
         }
     }
 
+    private static func rewriteRow(_ arguments: JSONValue) -> KestrelRow {
+        let input = (try? JSONEncoder().encode(arguments)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return KestrelRow(customType: ToolHookRewrite.customType, content: ToolHookRewrite.note(input ?? [:]), context: false)
+    }
+
+    /// A hook's input merged over the call's; a Claude Code `file_path` goes back to the agent's `path`.
+    private static func rewritten(_ arguments: JSONValue, with updated: [String: JSONValue]) -> JSONValue? {
+        guard case .object(var fields) = arguments else { return nil }
+        var next = updated
+        if fields["path"] != nil, fields["file_path"] == nil, let path = next["file_path"] {
+            if path != fields["path"] { next["path"] = path }
+            next["file_path"] = nil
+        }
+        fields.merge(next) { $1 }
+        return .object(fields)
+    }
+
     /// One verdict from what the hooks said: any deny blocks; an ask asks the person (no one to answer: deny). Posts the rows.
-    private func permit(_ merged: Merged, callID: String, detail: String, call: String, completion: @escaping (String?) -> Void) {
+    private func permit(_ merged: Merged, run: Int, callID: String, detail: String, call: String, completion: @escaping (String?) -> Void) {
         let decisions = merged.permissions.map(\.decision)
         if decisions.contains("deny"), let deny = merged.permissions.first(where: { $0.decision == "deny" })?.said {
-            features.post(merged.rows + [row("denied", .preToolUse, deny.entry, content: "A hook denied \(detail): \(deny.reason.isEmpty ? "no reason given" : deny.reason)",
+            post(run, merged.rows + [row("denied", .preToolUse, deny.entry, content: "A hook denied \(detail): \(deny.reason.isEmpty ? "no reason given" : deny.reason)",
                                              detail: deny.detail, meta: deny.meta, lines: deny.reason.isEmpty ? [] : [deny.reason])])
             completion(deny.reason.isEmpty ? "A PreToolUse hook denied this call." : deny.reason)
             return
         }
         guard decisions.contains("ask"), let ask = merged.permissions.first(where: { $0.decision == "ask" })?.said else {
-            features.post(merged.rows)
+            post(run, merged.rows)
             completion(nil)
             return
         }
@@ -474,7 +489,7 @@ final class KestrelHooks {
         let finish: (Bool?) -> Void = { [weak self] allowed in
             guard let self else { return }
             let said = allowed.map { $0 ? "allowed once" : "denied" } ?? "the call ended before an answer"
-            self.features.post(merged.rows + [self.row("asked", .preToolUse, ask.entry, content: "A hook asked before \(detail): \(said)",
+            self.post(run, merged.rows + [self.row("asked", .preToolUse, ask.entry, content: "A hook asked before \(Self.clip(call, 80)): \(said)",
                                                        detail: ask.detail, meta: ask.meta, lines: ask.reason.isEmpty ? [] : [ask.reason])])
             completion(allowed == true ? nil : allowed == nil ? "The call ended before the person answered the hook."
                        : canAsk ? "The person denied this call after a hook asked." : "A hook asked for the person's approval and no one can answer here.")
@@ -491,6 +506,7 @@ final class KestrelHooks {
                    completion: @escaping (String?, Bool) -> Void) {
         let agent = Self.agentName(tool)
         let detail = Self.clip(Self.callText(agent, arguments), 80)
+        let run = features.runsOver
         fire(.postToolUse, ["tool_name": .string(HookMatcher.claudeName(forAgentTool: agent)), "tool_input": Self.claudeInput(arguments),
                             "tool_response": .object(["content": .string(content), "isError": .bool(isError)]), "tool_use_id": .string(callID)],
              name: agent, detail: detail) { [weak self] merged in
@@ -505,7 +521,7 @@ final class KestrelHooks {
                 }
                 replaced = content + "\n\n" + feedback
             }
-            self.features.post(rows)
+            self.post(run, rows)
             completion(replaced, merged.stop)
         }
     }
@@ -564,6 +580,23 @@ final class KestrelHooks {
         for (id, live) in helpers where !live && helpers.count > 512 { helpers[id] = nil }
     }
 
+    /// The hook's process was ended while the host decided: the harness lets such a call run.
+    func lost(_ tool: String, _ arguments: JSONValue) {
+        let detail = Self.clip(Self.callText(Self.agentName(tool), arguments), 80)
+        add([row("failed", .preToolUse, nil, content: "A hook's check of \(detail) ended early, so the call may have run unchecked.",
+                 detail: detail, lines: ["Its process ended before Shepherd answered, so the call may have run unchecked. A later denial does not stop it."])])
+    }
+
+    /// An adopted adapter that registered no hook runs none around tools, whatever Settings lists.
+    func toolsNeedRestart() {
+        add([row("systemMessage", .preToolUse, nil, content: "Hooks before and after tools don't run in this thread until it is restarted.")])
+    }
+
+    /// A tool hook's rows. Once its run is over they are only shown and kept: none steers the run that followed.
+    private func post(_ run: Int, _ rows: [KestrelRow]) {
+        if features.runsOver == run { features.post(rows) } else { add(rows) }
+    }
+
     /// Rows that arrive on their own, never a reason for another turn of a run under way.
     private func add(_ rows: [KestrelRow]) {
         features.post(rows, deliverAs: features.running ? "context" : nil)
@@ -579,7 +612,7 @@ final class KestrelHooks {
         fire(.notification, ["reason": .string(reason), "message": .string(message), "notification_type": .string(reason)], name: reason) { [weak self] merged in
             guard let self else { return }
             // An adapter's turn stays open on its question, where a report would steer it: what a hook says waits for the next prompt.
-            self.features.post(merged.rows, deliverAs: self.features.adapterWithoutGates ? "context" : nil)
+            self.features.post(merged.rows, deliverAs: self.features.adapterAsks ? "context" : nil)
         }
     }
 
@@ -588,7 +621,7 @@ final class KestrelHooks {
         case .agentStart:
             ranThisRun = []
         // An adapter's own questions and approvals reach the thread without `openDialog`, which notifies for the rest.
-        case .extensionUIRequest(let request) where features.adapterWithoutGates && Self.isDialog(request):
+        case .extensionUIRequest(let request) where features.adapterAsks && Self.isDialog(request):
             notify(reason: "question", message: String((request.title ?? "").split(separator: "\n", maxSplits: 1).first ?? ""))
         case .agentEnd(let messages, _):
             guard let last = messages.last(where: { $0.role == "assistant" }), last.stopReason == "error" else { return }

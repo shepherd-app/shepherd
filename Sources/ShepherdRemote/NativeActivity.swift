@@ -336,10 +336,13 @@ public func nativeFailureReason(_ output: String) -> String? {
 
 /// One tool call as the activity line and its calls list read it. Built once per message.
 public struct NativeActivityCall: Equatable, Sendable, Identifiable {
-    /// The open line's row word, as the boards draw it on every platform: "Read", "Edited", "Wrote", "Ran"; any other
-    /// tool by its own label, capitalised.
+    /// The open line's row word, as the boards draw it on every platform: "Read", "Edited", "Wrote", "Ran"; a tool the
+    /// lines have words for in those words, its subject left to the row's detail; any other by its own label, capitalised.
     public var rowVerb: String {
-        switch label {
+        if kind == .other, let words = NativeToolWords.words(name) {
+            return running ? words.running(nil) : failed ? words.failed(nil) : words.done(nil)
+        }
+        return switch label {
         case "read": "Read"
         case "edit": "Edited"
         case "write": "Wrote"
@@ -605,7 +608,7 @@ extension NativeActivityCall {
                     - (content.hasSuffix("\n") ? 1 : 0)
             }
             if !failed { stat = nativeDiffText(added: added, removed: removed) }
-        case "bash", "powershell":
+        case "bash", "powershell", "shell":   // "shell" is Kestrel's
             kind = .run
             label = "bash"
             let command = string("command") ?? ""
@@ -1076,7 +1079,8 @@ public func nativeActivityBurst(_ calls: [NativeActivityCall], thoughts: [Native
         let call = calls[running ?? 0]
         kind = call.kind
         label = call.description ?? nativeRunningLabel(call)
-        meta = call.name == "read_skill" ? [] : [call.detail]
+        // These say their subject in the label itself.
+        meta = call.name == "read_skill" || call.name == "watch" ? [] : [call.detail]
     case .failed:
         label = described(calls).map(nativePastTense) ?? failedLabel(last)
         if last.kind == .run {
@@ -1332,6 +1336,7 @@ private func stoppedLabel(_ call: NativeActivityCall) -> String {
     case .browser: return NativeBrowserActivity.stopped(tool: call.name)
     case .computer: return NativeComputerActivity.done(call) + ", stopped"
     case .other:
+        if call.name == "watch" { return "Watch stopped" }
         if NativeProjectToolActivity.isTool(call.name) { return NativeProjectToolActivity.stopped(call.name) }
         if let words = NativeToolWords.words(call.name) { return words.done(call.subject) + ", stopped" }
         return NativeMCPActivity.stopped(call.name, tool: call.label) ?? "\(call.label) stopped"
