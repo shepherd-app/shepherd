@@ -37,4 +37,38 @@ struct FleetFSEventsTests {
         #expect(!paths.contains { $0.contains("/.build/") || $0.hasSuffix("/.build") }, "\(paths)")
         #expect(!paths.contains { $0.contains("/node_modules/") || $0.hasSuffix("/node_modules") }, "\(paths)")
     }
+
+    /// FSEvents calls back on its own queue, so a callback can be on its way while `queue` stops the stream and drops it.
+    /// It must not read the stream that is gone (Address Sanitizer, or `MallocScribble=1`, sees it if it does).
+    @Test func aCallbackOnItsWayOutlivesTheStreamItWasFor() async throws {
+        let base = try makeScratchDirectory("fsevents-stop")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let root = FleetContentIndex.realPath(base.path)
+        let queue = DispatchQueue(label: "test.fsevents")
+        let entered = Locked(false), returned = DispatchSemaphore(value: 0), delivered = Locked(0), finished = Locked(false)
+        let ours: @Sendable ([String]) -> Bool = { $0.contains { $0.hasPrefix(root) } }
+        FleetFSEvents.beforeCallback = { paths in
+            guard ours(paths), !entered.current else { return }
+            entered.withValue { $0 = true }
+            _ = returned.wait(timeout: .now() + 10)
+        }
+        FleetFSEvents.afterCallback = { if ours($0) { finished.withValue { $0 = true } } }
+        defer { (FleetFSEvents.beforeCallback, FleetFSEvents.afterCallback) = (nil, nil) }
+        var stream: FleetFSEvents? = FleetFSEvents(root: root, queue: queue) { events in delivered.withValue { $0 += events.count } }
+        weak let gone = stream
+        #expect(queue.sync { stream?.start(since: nil) } == true)
+        try Data("source\n".utf8).write(to: base.appendingPathComponent("app.ts"))
+        try await eventually("a callback on its way") { entered.current }
+
+        queue.sync {
+            stream?.stop()
+            stream = nil
+        }
+        #expect(gone == nil)
+        returned.signal()
+        // The callback runs on with what it was given: wait for it to finish with it.
+        try await eventually("the callback to finish") { finished.current }
+        queue.sync {}
+        #expect(delivered.current == 0)
+    }
 }
