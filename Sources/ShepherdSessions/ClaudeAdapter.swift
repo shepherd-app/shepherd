@@ -366,6 +366,14 @@ final class ClaudeAdapter: @unchecked Sendable {
         if pending.count != held.count { emitQueue() }
     }
 
+    /// Claude Code read the oldest written message: it joins the thread.
+    private func readSteer() throws {
+        let message = steers.removeFirst().message
+        relay.emit(["type": "message_start", "message": message])
+        try finish(message)
+        emitQueue()
+    }
+
     private func endRetry(success: Bool) {
         guard retrying else { return }
         retrying = false
@@ -709,12 +717,10 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "user":
             guard let message = event["message"] as? Frame else { return }
             // `--replay-user-messages` echoes what the CLI read from stdin: the turn's prompt, then each steer as it lands.
+            // Messages it read together come as one, a text block each, with a newline after those that others follow.
             if event["isReplay"] as? Bool == true {
-                if let first = steers.first, Self.text(message) == first.sent {
-                    steers.removeFirst()
-                    relay.emit(["type": "message_start", "message": first.message])
-                    try finish(first.message)
-                    emitQueue()
+                for text in Self.texts(message) where steers.first.map({ text == $0.sent || text == $0.sent + "\n" }) == true {
+                    try readSteer()
                 }
                 return
             }
@@ -822,10 +828,10 @@ final class ClaudeAdapter: @unchecked Sendable {
         return hooks
     }
 
-    /// A user message's text as Claude Code echoes it: a string or the first text block.
-    private static func text(_ message: Frame) -> String? {
-        if let text = message["content"] as? String { return text }
-        return (message["content"] as? [Frame])?.first { $0["type"] as? String == "text" }?["text"] as? String
+    /// A user message's texts as Claude Code echoes them: a string or its text blocks.
+    private static func texts(_ message: Frame) -> [String] {
+        if let text = message["content"] as? String { return [text] }
+        return (message["content"] as? [Frame] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }
     }
 
     private static func contextText(_ rows: [Frame]) -> String {

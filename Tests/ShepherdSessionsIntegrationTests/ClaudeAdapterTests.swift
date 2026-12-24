@@ -446,6 +446,39 @@ struct ClaudeAdapterTests {
         #expect(!rows.contains { $0["errorMessage"] != nil })
     }
 
+    /// Claude Code 2.1.354 reads messages that arrived together as one: a text block each, with a newline after every
+    /// one but the last that ends in text. Each is read once: the person's, and a helper's report.
+    @Test func messagesClaudeReadsTogetherAreEachReadOnce() async throws {
+        let f = try GateFixture(scratch.make(), steerWait: 0.2, script: #"""
+        if [ -f once ]; then exit 7; fi
+        touch once
+        record
+        record
+        record
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Render"}]}'
+        echo '{"type":"result","is_error":false}'
+        record
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+        printf '%s\n' '{"type":"user","isReplay":true,"message":{"role":"user","content":[{"type":"text","text":"same\n\n"},{"type":"text","text":"same"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBOR"}},{"type":"text","text":"report"}]}}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"All three."}]}}'
+        echo '{"type":"result","is_error":false}'
+        echo '{"type":"system","subtype":"session_state_changed","state":"idle"}'
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try f.adapter.receive(["type": "prompt", "message": "same\n", "streamingBehavior": "steer"])
+        try f.adapter.receive(["type": "prompt", "message": "same", "streamingBehavior": "steer",
+                               "images": [["type": "image", "mimeType": "image/png", "data": "iVBOR"]]])
+        try f.adapter.receive(["type": "custom_message", "triggerTurn": true, "customType": "shepherd-child", "display": false, "content": "report"])
+        try await f.event("agent_settled")
+        let rows = try f.read("messages.jsonl")
+        #expect(rows.compactMap { ($0["content"] as? [Frame])?.first?["text"] as? String } == ["go", "same\n", "same", "report", "All three."])
+        #expect(!rows.contains { $0["errorMessage"] != nil })
+        #expect(try f.events("queue_update").last?["steering"] as? [String] == [])
+        #expect(try f.events("agent_start").count == 1)
+    }
+
     @Test func steeringLandsMidTurnAndFollowUpsRunAfter() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         case "$*" in *--replay-user-messages*) ;; *) exit 4 ;; esac
