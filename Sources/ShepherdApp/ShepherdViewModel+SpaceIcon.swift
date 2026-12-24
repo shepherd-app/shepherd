@@ -31,7 +31,10 @@ extension ShepherdViewModel {
             let png = try await Task.detached(priority: .userInitiated) {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                guard let png = SpaceIconFile.prepared(try Data(contentsOf: url, options: .mappedIfSafe), name: url.lastPathComponent) else {
+                let data: Data
+                do { data = try Data(contentsOf: url, options: .mappedIfSafe) }
+                catch { throw ProjectFileError("unreadable_icon", "“\(url.lastPathComponent)” couldn’t be read.") }
+                guard let png = SpaceIconFile.prepared(data, name: url.lastPathComponent) else {
                     throw ProjectFileError("invalid_icon", "“\(url.lastPathComponent)” can’t be used as an icon. Try a PNG.")
                 }
                 return png
