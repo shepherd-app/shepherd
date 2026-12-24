@@ -27,14 +27,16 @@ struct AntigravitySettings: View {
         // Another Mac's switch is its own; this page reads only its account.
         let row = remote ? nil : vm.settings.harnessRows.first { $0.id == "antigravity" }
         let account = target.flatMap { config.accounts(on: $0, page: .antigravity)?.first }
-        let blocked: String? = target?.isConnected != true ? "Waiting for Shepherd’s background service…"
+        let away = "Reconnect to that Mac to manage Antigravity."
+        let blocked: String? = target?.isConnected != true ? remote ? away : "Waiting for Shepherd’s background service…"
             : supported != true ? "Restart Shepherd’s background service to check Antigravity." : nil
         let manager = remote ? nil : vm.settings.harnessManager.flatMap { $0.manages("antigravity") ? $0 : nil }
         let version = manager?.state("antigravity").version
         SettingsPage(title: remote ? "Antigravity on \(target?.name ?? "another Mac")" : "Antigravity") {
-            if remote, target?.isConnected != true {
-                SHInlineProblem("Reconnect to that Mac to manage Antigravity.")
-            } else if remote, supported == false, let target {
+            // What that Mac listed before stays, blocked, while it reconnects.
+            if remote, target?.isConnected != true, account == nil {
+                SHInlineProblem(away)
+            } else if remote, target?.isConnected == true, supported == false, let target {
                 SHInlineProblem("Update Shepherd on \(target.name) to manage Antigravity.")
             } else {
                 if let manager { HarnessInstallationCard(manager: manager, settings: vm.settings, id: "antigravity") }
