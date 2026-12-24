@@ -606,6 +606,11 @@ final class NewThreadState {
     /// Someone is writing with a model on the chip: a list that arrives now doesn't change it. One it no longer has says so (`blocker`).
     private var settled: Bool { !model.isEmpty && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    /// What the Mac the thread would start on last listed, whoever asked: a Mac that comes back is read as it connects.
+    func knownModels(_ vm: ShepherdViewModel) -> ModelListing? {
+        vm.remoteHosts.knownModels(hostID: place?.host ?? pickedMac(vm)?.id)
+    }
+
     /// The host's models may have changed while the page is up. The draft stays as it is, and sendable, while its model is still
     /// offered; This Mac's harnesses switched, or its model gone from an empty draft, starts the defaults over.
     func modelsChanged(_ vm: ShepherdViewModel) {
