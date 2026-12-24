@@ -56,6 +56,11 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var turnOver = false
     /// Claude Code says it waits for input (`session_state_changed`).
     private var idle = false
+    /// Claude Code named a helper it has still to start again (`waiting_task_ids`), so `idle` doesn't mean no turn is
+    /// coming. The quiet wait still bounds it: nothing says such a helper must come back.
+    private var restarting = false
+    /// Background work ran, and Claude Code hasn't said for certain that no turn about it is coming.
+    private var followUpExpected: Bool { backgrounded && (!idle || restarting) }
     /// The background work the thread was last told it waits for.
     private var waitingOn: String?
     private let backgroundFollowUp: TimeInterval
@@ -460,7 +465,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         var env = try account?.environment() ?? ["HOME": file.deletingLastPathComponent().path, "PATH": "/usr/bin:/bin"]
         env[ThreadProcessSweep.threadKey] = ProcessInfo.processInfo.environment[ThreadProcessSweep.threadKey]
         env[ThreadProcessSweep.bashKey] = ProcessInfo.processInfo.environment[ThreadProcessSweep.bashKey]
-        // `idle` says no turn is queued, so stdin can close without waiting one out.
+        // `idle` says no turn is queued, so stdin can close without waiting one out. It follows each `result`, with
+        // background work still running or not, so it says nothing about that work.
         env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
         usageEnvironment = [:]
         if account != nil, let home = env["HOME"], env["ANTHROPIC_API_KEY"] == nil {
@@ -482,7 +488,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         process = cli; aborted = false; finished = false; streaming = false; contextTokens = nil; self.tools.removeAll()
         failed = false
         unread.removeAll(); lastFailure = nil
-        background.removeAll(); backgrounded = false; turnOver = false; idle = false; waitingOn = nil; billed = 0
+        background.removeAll(); backgrounded = false; turnOver = false; idle = false; restarting = false; waitingOn = nil; billed = 0
         relay.emit(["type": "agent_start"])
         try appendRows(rows)
         relay.emit(["type": "message_start", "message": message]); try finish(message)
@@ -572,10 +578,10 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// (a background command's time limit), and Stop ends all of it.
     private func closeWhenDone() {
         guard turnOver, !finished, !aborted, process != nil else { return }
-        if !background.isEmpty || backgrounded && !idle { handOverPending() }
+        if !background.isEmpty || followUpExpected { handOverPending() }
         resultWait += 1
         guard background.isEmpty else { return setWaiting(on: background.values.sorted().joined(separator: ", ")) }
-        if steers.isEmpty, !backgrounded || idle { return askThenClose() }
+        if steers.isEmpty, !followUpExpected { return askThenClose() }
         let wait = resultWait
         DispatchQueue.global().asyncAfter(deadline: .now() + (steers.isEmpty ? backgroundFollowUp : steerWait)) { [weak self] in
             guard let self else { return }
@@ -642,8 +648,10 @@ final class ClaudeAdapter: @unchecked Sendable {
             idle = event["state"] as? String == "idle"
             if idle { closeWhenDone() }
         case "system" where event["subtype"] as? String == "background_tasks_changed":
-            // The whole live set each time. `ambient` marks Claude Code's own upkeep, which is nobody's work.
+            // The whole live set each time, apart from the helpers it names as still to start again. `ambient` marks
+            // Claude Code's own upkeep, which is nobody's work.
             guard let tasks = event["tasks"] as? [Frame] else { return }
+            restarting = (event["waiting_task_ids"] as? [String])?.isEmpty == false
             background = tasks.reduce(into: [:]) { set, task in
                 guard task["ambient"] as? Bool != true, let id = task["task_id"] as? String else { return }
                 set[id] = task["description"] as? String ?? "background task"

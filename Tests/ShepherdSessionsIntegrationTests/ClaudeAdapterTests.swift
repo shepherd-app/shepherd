@@ -327,6 +327,35 @@ struct ClaudeAdapterTests {
         #expect(try f.read("messages.jsonl").compactMap { $0["errorMessage"] }.isEmpty)
     }
 
+    /// Claude Code 2.1.354 empties the live set just before it starts a helper again, naming it in
+    /// `waiting_task_ids`; its `idle` then doesn't mean no turn is coming. A helper that never comes back still ends
+    /// after the quiet wait.
+    @Test(arguments: [true, false])
+    func anIdleWhileAHelperIsStillToStartAgainKeepsStdinOpen(restarts: Bool) async throws {
+        let turn = restarts ? #"""
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a1","task_type":"local_agent","description":"helper"}]}'
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Reported."}]}}'
+        echo '{"type":"result","is_error":false}'
+        echo '{"type":"system","subtype":"session_state_changed","state":"idle"}'
+        """# : ""
+        let f = try GateFixture(scratch.make(), followUp: restarts ? 30 : 0.2, script: #"""
+        record
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"helper build"}],"waiting_task_ids":["a1"]}'
+        echo '{"type":"result","is_error":false}'
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[],"waiting_task_ids":["a1"]}'
+        echo '{"type":"system","subtype":"session_state_changed","state":"idle"}'
+        \#(restarts ? "if read -t 1 -r early; then touch closed-early; fi" : "")
+        \#(turn)
+        record
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-context","response":{}}}'
+        """#)
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("agent_settled")
+        #expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("closed-early").path))
+        #expect(try f.read("messages.jsonl").compactMap { $0["errorMessage"] }.isEmpty)
+    }
+
     /// Claude Code reads background work's outcome in a turn of its own, whether the work ended before or after the
     /// first `result`: its hooks are answered, it is recorded, and only then does stdin close.
     @Test(arguments: [false, true])
