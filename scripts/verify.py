@@ -52,6 +52,8 @@ IOS_SOURCES = ("Sources/ShepherdApp/Thread/ComposerMentions.swift",)
 PLATFORMS = tuple(PREFERRED)
 # These open a real second window, which the shared fixture app (-a) cannot: run-simulator.sh -w, on iPhone Duo open in portrait.
 WINDOW_SCREENS = ("windows-fold", "windows-new")
+# Their checks read the sidebar, which a phone layout (iPhone, a closed Duo) does not have.
+SIDEBAR_SCREENS = ("sidebar-run-groups", "sidebar-groups", "sidebar-automations", "sidebar-automations-none")
 MATCHED_SUITES = 6  # integration or preview suites chosen by the types a change declares, per target
 MIN_FREE_GB = 15
 
@@ -289,9 +291,17 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
             variants = {"iphone": [("", [])], "ipad": [("", [])] + ([("-landscape", ["-r", "landscape"])] if full else []),
                         "duo": [("-" + p, ["-f", p]) for p in (("closed", "open", "book") if full else ("closed", "open"))]}[platform]
             for suffix, options in variants:
+                drawn = shown
+                if platform == "iphone" or suffix == "-closed":
+                    drawn = [s for s in shown if s not in SIDEBAR_SCREENS]
+                    if left_out := [s for s in shown if s in SIDEBAR_SCREENS]:
+                        where = "iPhone" if platform == "iphone" else "a closed Duo"
+                        notes.append(f"not rendered on {where}: {', '.join(left_out)} (their checks read the sidebar)")
+                if not drawn:
+                    continue
                 checks.append(Check(f"{platform}/screens{suffix}",
                                     ["bash", f"{IOS}/run-simulator.sh", "-d", f"@{platform}", "-n", platform, "-o", str(OUT / "shots" / platform),
-                                     "-p", str(PRODUCTS), "-a", str(FIXTURE), *options, *shown], needs=("ios/fixture",),
+                                     "-p", str(PRODUCTS), "-a", str(FIXTURE), *options, *drawn], needs=("ios/fixture",),
                                     env={"FIXTURE_WAIT_STEPS": "900"}))  # three minutes to draw: one is not enough on a busy machine
         wanted: dict[str, list[str]] = {}
         picked = flows or changed_flows[:6]

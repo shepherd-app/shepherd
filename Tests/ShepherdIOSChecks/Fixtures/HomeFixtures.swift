@@ -120,15 +120,17 @@ extension FixtureCatalog {
             FixtureScreen(name: "more-refused", hosts: FixtureData.refusingLaptop(fleet), routes: [.home(.more)], prepare: settle),
             // iPad: the sidebar over a portrait thread (run with --sidebar).
             FixtureScreen(name: "home-sidebar", hosts: fleet, routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
-            // The sidebar's Automations group (run with --sidebar): runs of two hosts, one waiting on you (in Needs you only),
-            // a long name and the empty case. The first also presses the header and a run through accessibility.
+            // The sidebar's Automations group: runs of two hosts, one waiting on you (in Needs you only),
+            // a long name and the empty case. The first also presses a row and a run through accessibility. The two that check
+            // show the sidebar, which an upright iPad keeps away; a phone layout has none and verify.py leaves them out there.
             FixtureScreen(name: "sidebar-automations", hosts: HomeFixtureData.withRuns(), routes: [.thread(FixtureData.ref(FixtureData.preview))],
-                          prepare: { app in await settle(app); await SidebarAutomationsCheck.run(app) }),
+                          prepare: { app in await settle(app); app.navigator.padColumns = .all; await SidebarAutomationsCheck.run(app) }),
             FixtureScreen(name: "sidebar-automations-long", hosts: HomeFixtureData.withRuns(longName: true),
                           routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: settle),
             FixtureScreen(name: "sidebar-automations-none", hosts: HomeFixtureData.quiet(),
                           routes: [.thread(FixtureData.ref(FixtureData.preview))], prepare: { app in
                               await settle(app)
+                              app.navigator.padColumns = .all
                               SidebarAutomationsCheck.enableAccessibility()
                               try? await Task.sleep(for: .seconds(1))
                               let labels = SidebarAutomationsCheck.labels()
@@ -136,11 +138,11 @@ extension FixtureCatalog {
                               FixtureCheck.report(labels.contains("Loops") && !labels.contains { $0.hasPrefix("Loops,") }
                                   ? "FIXTURE CHECK ok: no Loops group without runs" : "FIXTURE CHECK FAILED: the empty sidebar's labels \(labels.filter { $0.hasPrefix("Loops") })")
                           }),
-            // The Mac's thread groups and row menu (run on an iPad with --sidebar, and on an iPhone): Working, Done with Mark
+            // The Mac's thread groups and row menu, read in the sidebar (iPad, open Duo): Working, Done with Mark
             // all seen, and Pinned. The check pins a thread through the store the menu calls, reads the groups as drawn, and
             // confirms nothing reached a host (the fixture host refuses and prints any mutation).
             FixtureScreen(name: "sidebar-groups", hosts: fleet, routes: [.thread(FixtureData.ref(FixtureData.preview))],
-                          prepare: { app in await settle(app); await SidebarGroupsCheck.run(app) }),
+                          prepare: { app in await settle(app); app.navigator.padColumns = .all; await SidebarGroupsCheck.run(app) }),
             // home-fleet after another device opened Studio's finished thread: its host says so, and it leaves Done here
             // (on an iPad with --sidebar, the sidebar's Done too).
             FixtureScreen(name: "home-done-seen", hosts: HomeFixtureData.seenElsewhere(), prepare: settle),
