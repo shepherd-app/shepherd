@@ -465,8 +465,20 @@ struct ComposerTextField: NSViewRepresentable {
         }
         func applyFocus() {
             guard let window else { return }
-            if wantsFocus, currentEditor() == nil { window.makeFirstResponder(self) }
-            else if !wantsFocus, window.firstResponder === editor { window.makeFirstResponder(nil) }
+            if wantsFocus, currentEditor() == nil {
+                // Linked against the 26 SDK, a clicked reply is a label under a field editor, and taking the keyboard
+                // from that editor inside SwiftUI's update leaves its words undrawn for good. Take it on the next turn.
+                if let text = window.firstResponder as? NSText, !text.isEditable {
+                    RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                        MainActor.assumeIsolated {
+                            guard let self, self.wantsFocus, self.currentEditor() == nil else { return }
+                            self.window?.makeFirstResponder(self)
+                        }
+                    }
+                } else {
+                    window.makeFirstResponder(self)
+                }
+            } else if !wantsFocus, window.firstResponder === editor { window.makeFirstResponder(nil) }
         }
     }
 

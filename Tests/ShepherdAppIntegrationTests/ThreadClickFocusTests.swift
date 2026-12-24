@@ -113,6 +113,30 @@ struct ThreadClickFocusTests {
         #expect(input.focusRequest == 1)
     }
 
+    /// The composer claims the keyboard from inside SwiftUI's update (`applyFocus`). Taken there from a clicked
+    /// label's field editor, as a reply's text is in an app linked against the 26 SDK, the reply's words stay blank.
+    @Test func theComposerTakesTheKeyboardFromAClickedLabelAfterTheUpdate() async throws {
+        let screen = OffscreenWindow(size: CGSize(width: 400, height: 300))
+        defer { screen.close() }
+        let label = NSTextField(labelWithString: "A reply to read")
+        label.isSelectable = true
+        label.frame = NSRect(x: 0, y: 100, width: 200, height: 40)
+        let composer = ComposerTextField.Field(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        composer.cell = ComposerTextField.Cell(textCell: "")
+        composer.isEditable = true
+        screen.host.addSubview(label)
+        screen.host.addSubview(composer)
+        label.selectText(nil)
+        let editor = try #require(label.currentEditor(), "the click's field editor")
+        #expect(screen.window.firstResponder === editor)
+
+        composer.wantsFocus = true
+        composer.applyFocus()
+
+        #expect(screen.window.firstResponder === editor, "still the label's while the update runs")
+        try await eventuallyOnMain("the composer has the keyboard") { screen.window.firstResponder === composer.editor }
+    }
+
     /// Gives `view` the keyboard as a plain click does: a text field taking it any other way selects all of its text.
     @discardableResult
     private static func click(_ view: NSView, in window: NSWindow) -> Bool {
