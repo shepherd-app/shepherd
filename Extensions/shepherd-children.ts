@@ -341,6 +341,8 @@ function claudeChildLaunch(run, parentEnv) {
     env.SHEPHERD_OWNED_THREAD = parentEnv.SHEPHERD_OWNED_THREAD;
     env.SHEPHERD_OWNED_BASH = run.attempt;
   }
+  // Where the person's git and gh settings are, for the helper's commands (ClaudeCommandShell).
+  for (const name of ["XDG_CONFIG_HOME", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL"]) if (parentEnv[name]) env[name] = parentEnv[name];
   if (run.skills?.length) env.SHEPHERD_CLAUDE_SKILLS = JSON.stringify(run.skills.map(file => path.basename(file) === "SKILL.md" ? path.dirname(file) : file));
   let prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");
   if (run.inheritProjectContext !== false) prompt += "\n" + kestrelInstructions(run.cwd, parentEnv.SHEPHERD_INSTRUCTIONS_DIR);

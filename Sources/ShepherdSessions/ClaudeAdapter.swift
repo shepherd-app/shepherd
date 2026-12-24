@@ -417,7 +417,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         let cli = Process(), stdin = Pipe(), stdout = Pipe()
         cli.executableURL = URL(fileURLWithPath: executable)
         cli.arguments = args
-        var env = try account?.environment() ?? ["HOME": file.deletingLastPathComponent().path, "PATH": "/usr/bin:/bin"]
+        var env = try account?.threadEnvironment() ?? ["HOME": file.deletingLastPathComponent().path, "PATH": "/usr/bin:/bin"]
         env[ThreadProcessSweep.threadKey] = ProcessInfo.processInfo.environment[ThreadProcessSweep.threadKey]
         env[ThreadProcessSweep.bashKey] = ProcessInfo.processInfo.environment[ThreadProcessSweep.bashKey]
         usageEnvironment = [:]

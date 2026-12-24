@@ -23,7 +23,8 @@ test("a Claude helper gets only its profile's tools and isolated launch paths", 
     put(path.join(dir, "prompt.md"), "Inspect only.");
     const tools = { read: "Read", grep: "Grep", find: "Glob", ls: "Glob", bash: "Bash", write: "Write", edit: "Edit" };
     const setup = { command: "/fixture/adapter", binary: "/fixture/claude", home: dir, tools };
-    const parentEnv = { SHEPHERD_CLAUDE_CHILD: JSON.stringify(setup), SHEPHERD_SOCKET: "parent.sock", ANTHROPIC_API_KEY: "parent-key" };
+    const parentEnv = { SHEPHERD_CLAUDE_CHILD: JSON.stringify(setup), SHEPHERD_SOCKET: "parent.sock", ANTHROPIC_API_KEY: "parent-key",
+      GH_CONFIG_DIR: "/fixture/gh", GIT_CONFIG_GLOBAL: "" };
     const launch = extra => children.childLaunch({ parentEnv, run: run(dir, { engine: "claude", model: "claude:anthropic/claude-opus-5-6",
       cwd: dir, sessionFile: path.join(dir, "messages.jsonl"), tools: ["read", "grep", "find", "ls"], inheritProjectContext: false, ...extra }) });
     const { command, args, env } = launch({ thinking: "minimal", seed: path.join(dir, "fork.json") });
@@ -38,6 +39,8 @@ test("a Claude helper gets only its profile's tools and isolated launch paths", 
     assert.equal(env.HOME, dir);
     assert.equal(env.ANTHROPIC_API_KEY, undefined);
     assert.equal(env.SHEPHERD_SOCKET, undefined);
+    assert.equal(env.GH_CONFIG_DIR, "/fixture/gh");
+    assert.equal(env.GIT_CONFIG_GLOBAL, undefined);
     assert.ok(!launch({ thinking: "off" }).args.includes("--thinking"));
     assert.throws(() => launch({ extensions: ["extra.ts"] }), /cannot load Pi extensions/);
     assert.throws(() => launch({ model: "claude:fixture/model" }), /claude:anthropic/);

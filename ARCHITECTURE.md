@@ -173,6 +173,10 @@ flowchart LR
 - **Access.** An ordinary Muse, Codex or Antigravity thread runs with full access and asks for no approval, on
   start and on resume. Restricted threads, side chats and helpers get less
   ([SECURITY.md](SECURITY.md#codex-threads)).
+- **Claude Code's home.** The CLI runs with `HOME` at `<support>/ClaudeCode`, so its account, config and sessions are
+  Shepherd's. In a thread, what it runs for the person (shell commands and stdio MCP servers) gets their own home and
+  their login shell's git and gh locations (`ClaudeCommandShell`), when they have git or gh settings. Account
+  commands don't.
 - **MCP.** For external servers, Pi's adapter talks to `Shepherd --thread-mcp` (`ThreadMCP`),
   which uses Shepherd's Swift server selection, transports and credentials, not Pi's MCP client.
   MCP sign-ins are separate from model accounts. `Shepherd --tools-mcp` goes the other way: it
