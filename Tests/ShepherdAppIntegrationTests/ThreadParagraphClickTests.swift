@@ -47,6 +47,35 @@ struct ThreadParagraphClickTests {
         #expect(FrameTimer.capture(screen, region) == rest)
     }
 
+    @Test func aClickedPlainParagraphStillCopiesAsPlainText() async throws {
+        let screen = OffscreenWindow(size: CGSize(width: 600, height: 200), deckHosting: true,
+                                     SHAgentProse([.paragraph(AttributedString(Self.paragraph))])
+                                         .environment(\.shProseHalfLeading, true))
+        defer { screen.close() }
+        var found: NSTextField?
+        try await eventuallyOnMain("the paragraph's label") {
+            screen.layout()
+            found = Self.label(in: screen.host)
+            return found != nil
+        }
+        let label = try #require(found)
+        label.selectText(nil)
+        let editor = try #require(label.currentEditor() as? NSTextView, "the click's field editor")
+        editor.selectedRange = NSRange(location: 0, length: (Self.paragraph as NSString).length)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        #expect(editor.writeSelection(to: pasteboard, types: editor.writablePasteboardTypes))
+        #expect(pasteboard.string(forType: .string) == Self.paragraph)
+        #expect(pasteboard.availableType(from: [.rtf, .rtfd, .html]) == nil)
+
+        let click = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: editor.convert(NSPoint(x: 4, y: 4), to: nil), modifierFlags: [], timestamp: 0,
+            windowNumber: screen.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let titles = editor.menu(for: click)?.items.map(\.title) ?? []
+        #expect(!titles.contains("Font"))
+    }
+
     private static func label(in root: NSView) -> NSTextField? {
         if let label = root as? NSTextField { return label }
         return root.subviews.lazy.compactMap { label(in: $0) }.first

@@ -38,7 +38,7 @@ private struct SHPlainParagraphLabel: NSViewRepresentable {
     let color: NSColor
 
     func makeNSView(context: Context) -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: "")
+        let label = SHPlainParagraphField(wrappingLabelWithString: "")
         label.isSelectable = true
         // Without it, the field editor a click brings resets the label to the system font, one line height and no line-break strategy.
         label.allowsEditingTextAttributes = true
@@ -61,6 +61,39 @@ private struct SHPlainParagraphLabel: NSViewRepresentable {
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
         let fitted = label.sizeThatFits(NSSize(width: width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
         return CGSize(width: width ?? fitted.width.rounded(.up), height: fitted.height.rounded(.up))
+    }
+}
+
+/// Rich editing keeps the label's style through a click; its own field editor keeps what leaves it plain.
+private final class SHPlainParagraphField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { SHPlainParagraphCell.self }
+        set {}
+    }
+
+    lazy var editor: NSTextView = {
+        let editor = SHPlainCopyTextView(frame: .zero)
+        editor.isFieldEditor = true
+        return editor
+    }()
+}
+
+private final class SHPlainParagraphCell: NSTextFieldCell {
+    override func fieldEditor(for controlView: NSView) -> NSTextView? {
+        (controlView as? SHPlainParagraphField)?.editor
+    }
+
+    override func setUpFieldEditorAttributes(_ textObj: NSText) -> NSText {
+        let editor = super.setUpFieldEditorAttributes(textObj)
+        editor.usesFontPanel = false
+        return editor
+    }
+}
+
+private final class SHPlainCopyTextView: NSTextView {
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        // AppKit's own plain-string types; its `writeSelection` refuses a list that names only `.string`.
+        super.writablePasteboardTypes.filter { $0 == .string || $0.rawValue == "NSStringPboardType" }
     }
 }
 #else
