@@ -240,6 +240,7 @@ SHEPHERD_PREVIEW_DIR=<scratch dir> scripts/check.py ShepherdPreviewTests '<previ
 `SHEPHERD_PREVIEW_ONLY=<surface name>` renders one surface of a suite's `everySurfaceRenders`.
 
 Appearance-only changes don't also need the app launched. For changed interactions, focus, menus or
-app lifecycle, add focused tests and follow [feature acceptance](docs/testing.md#feature-acceptance):
-a fresh verifier exercises the flow in the isolated candidate. Tests use `ControlPress`, never posted
+app lifecycle, add focused tests and check at the change's
+[level](AGENTS.md#check-in-proportion-to-the-change); a large or risky one also needs
+[feature acceptance](docs/testing.md#feature-acceptance). Tests use `ControlPress`, never posted
 input or the installed app.

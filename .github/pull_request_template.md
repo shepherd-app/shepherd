@@ -4,9 +4,9 @@
 
 <!-- The observable change and why. "Fixes #123" if it closes an issue. -->
 
-## Tests run
+## Checks
 
-<!-- Commands and results. For changed user-facing behavior: what an independent verifier exercised (revision, platforms), observed, and what failed or wasn't run. Hold landing if required evidence is missing. -->
+<!-- Level (small, medium or large) and why: AGENTS.md, "Check in proportion to the change". Then commands, results, platforms, and what failed or wasn't run. Large: the independent verifier's revision and verdicts. -->
 
 ## UI changes
 
