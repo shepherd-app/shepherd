@@ -24,8 +24,8 @@ one target and runs the filtered tests. Build the app to validate the launcher, 
 configuration or app-only behavior, using `Shepherd (Dev)` with disposable state, never an
 installed copy. See [docs/build-and-run.md](docs/build-and-run.md).
 
-Tests use Swift Testing. Run the smallest selection that protects the affected behavior.
-[docs/testing.md](docs/testing.md) has the tiers, their commands, isolation, real-model runs and CI.
+Tests use Swift Testing. Check your change, not the whole app, at its
+[level](AGENTS.md#check-in-proportion-to-the-change). [docs/testing.md](docs/testing.md) has the commands.
 
 **Tests must never take your focus or drive your mouse or keyboard**, and never touch your pi
 configuration, sessions or a running Shepherd.
@@ -37,13 +37,11 @@ Use Conventional Commit subjects (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`
 
 Fill in the [pull request template](.github/pull_request_template.md). A feature that acts on its
 own also states its bounds, where its data goes, what a restart and Stop do to it, and the
-decisions you made unasked ([docs/rules.md](docs/rules.md)). Changed user-facing behavior needs
-[feature acceptance](docs/testing.md#feature-acceptance) before landing.
+decisions you made unasked ([docs/rules.md](docs/rules.md)).
 
 [CI](docs/testing.md#ci) does not run on pull requests into `nightly`, and a push to `nightly`
-builds and ships without running tests. Run the affected checks yourself, integration suites
-included, before merging. Investigate failures, including flaky ones; don't weaken assertions.
-Don't claim a check passed unless you ran it and saw the result.
+builds and ships without running tests, so run your level's checks before merging. Investigate failures,
+including flaky ones; don't weaken assertions, or claim a check passed unless you saw the result.
 
 Don't commit credentials, tokens, sessions, logs, caches or local runtime state.
 

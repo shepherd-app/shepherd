@@ -19,8 +19,8 @@ Select the affected suite or test with a filter, or a target for broader coverag
 | Extensions | `Tests/Extensions/*.test.mjs` | The bundled pi extensions. `*.test.mjs` loads them in-process against stand-ins (needs `PI_PACKAGE_DIR`); `*.pi.test.mjs` launches a real pi against a fake provider; `*.canary.test.mjs` is the pin canary. |
 | Release | `Tests/Release` (Python `unittest`) | Release, engine and CI scripts, packaging checks, the doc-link guard. |
 
-Add or extend tests for new behavior or an unprotected regression; reuse existing coverage, and add none
-only because code moved. Server mutations, process lifecycles, sockets, remote protocols and git flows
+Add or extend tests for new behavior or an unprotected regression (a bug fix's test fails without the
+fix); reuse existing coverage, and add none only because code moved. Server mutations, process lifecycles, sockets, remote protocols and git flows
 belong in integration tests. Protocol changes keep consumer and round-trip coverage. Visible changes get
 previews in both appearances. Name a test as a sentence of the behavior
 (`deletingASpaceKeepsNestedSpaces`). A test that finds a real bug stays, with the failing part in
@@ -28,19 +28,33 @@ previews in both appearances. Name a test as a sentence of the behavior
 
 ## Feature acceptance
 
-[AGENTS.md](../AGENTS.md) says who verifies a user-facing change and what they check. In addition:
+For large or risky changes that have app behavior ([levels](../AGENTS.md#check-in-proportion-to-the-change)). The builder exercises
+the affected flow first, then hands over. Before launch, establish that the app, host, preferences and data
+are isolated from the user's session ([isolation limits](plans/validation-tools.md#isolation-limits),
+[build instructions](build-and-run.md)); if you can't, use off-screen tests for what they cover, record Mac
+app operation as `not run` and hold landing. Record the clean candidate SHA, fixture, reset and launch
+commands, actions, configuration and the verdicts, with safe evidence.
 
-- The builder exercises the affected flow first, then hands over to the independent verifier.
-- Before launch, establish that the app, host, preferences and data are isolated from the user's session
-  ([isolation limits](plans/validation-tools.md#isolation-limits), [build instructions](build-and-run.md)).
-  Without a proven isolated environment, use off-screen tests for what they cover, record Mac app
-  operation as `not run`, and hold landing.
-- Record the clean candidate SHA, fixture, reset and launch commands, actions, platform, configuration,
-  expected and observed result, and `pass`, `fail` or `not run` per criterion, with safe evidence.
+## When nightly moves
+
+```bash
+git fetch origin nightly
+git merge-tree --write-tree --name-only HEAD origin/nightly    # exit 1 lists conflicts
+areas() { git diff --name-only "$1" | sed -E 's#^(Sources|Tests|Packages)/##; s#^(App/iOS|ShepherdIOSChecks)/.*#iOS#; s#/.*##; s#(Unit|Integration|Preview)Tests$##' | sort -u; }
+areas origin/nightly...HEAD    # yours: a module and its tests share a name
+areas HEAD...origin/nightly    # nightly's
+```
+
+No conflict and no overlap: merge. Areas overlap when a name is in both lists, when `nightly` changed a module
+yours uses, or, if you changed an API or behavior, a module that uses yours (a caller it added builds cleanly
+apart and can still break). `Package.swift` says who uses what; `iOS` uses the shared modules. Rerun only what
+covers the overlap or the conflicts you resolved.
 
 ## Verify a change
 
-`scripts/verify.py` turns the diff against `origin/nightly` (uncommitted work included) into the checks it needs, and runs them one at a time:
+`scripts/verify.py` turns the diff against `origin/nightly` (uncommitted work included) into checks, and runs them one at a time.
+Use it for medium and large changes; a small one needs only its focused tests, its changed screen and a build of
+each client that compiles the code.
 
 | Changed | Checks |
 | --- | --- |
@@ -55,7 +69,7 @@ previews in both appearances. Name a test as a sentence of the behavior
 
 Screens whose checks read the sidebar render only where there is one (iPad, the open and book Duo), and the run names what it left out.
 
-It prints what it left out. `--full` adds every Duo pose, iPad landscape and the default motion flows in both appearances; `--platforms`,
+It prints what it left out; `--plan` only prints the plan and `--failed` reruns what did not pass. `--full` adds every Duo pose, iPad landscape and the default motion flows in both appearances; `--platforms`,
 `--screens` and `--flows` choose by hand; `--no-simulator` stays on the Mac. Logs, screenshots and recordings are in `.build/verify/`.
 A pass means the screen rendered and its fixture checks held, so open the screenshots. It does not replace [feature acceptance](#feature-acceptance).
 
@@ -66,12 +80,11 @@ so give it a terminal or a long timeout. If it is cut off, start it again: check
 
 ## Local validation
 
-Run the smallest selection that protects the affected behavior. These are independent examples, not a
-checklist:
+Examples, not a checklist:
 
 ```bash
 scripts/check.py ShepherdCoreUnitTests PaneNodeTests
-scripts/check.py --tier fast        # every *UnitTests target; --tier slow for the integration targets and previews
+scripts/check.py --tier fast        # every *UnitTests target, --tier slow the rest: for a batch or shared foundations
 SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews SHEPHERD_PREVIEW_ONLY=threadActivityIdle scripts/check.py ShepherdPreviewTests ThreadPreviewTests
 SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews scripts/check.py ShepherdPreviewTests LogicalProjectPreviewTests --larger-text   # also text scale 1.3
 python3 scripts/pi_engine.py stage   # for Node; check.py stages it itself before an integration or preview target
@@ -95,12 +108,10 @@ Mac (not on CI) it keeps the display on with `caffeinate`; `swift test` and `val
 With under 40 GB free, a build first removes build
 output from worktrees unused for 2 hours (`scripts/build_storage.py`, `--dry-run` to look): `.build/out`
 and Xcode's derived data folders inside `.build`, never source or anything open. It prints errors, failures and the summary
-(`--verbose` for everything). Validate once edits settle, and check that the summary counts the tests
-you meant to run. Use [Xcode](build-and-run.md) only when the change needs app-level validation.
-Docs-only changes need the docs guards, not Swift builds.
+(`--verbose` for everything). Check that the summary counts the tests you meant to run.
 
-An unfiltered `swift test -j 4` takes about an hour and reports many failures that pass when run alone,
-so use filtered runs and the applicable `scripts/validate.py --case <name>` gates. Cases save evidence
+An unfiltered `swift test -j 4` takes about an hour and reports many failures that pass when run alone;
+don't use it. `scripts/validate.py --case <name>` runs a named gate where one applies. Cases save evidence
 under `.build/validation/` and exit non-zero on failure:
 
 | Case | What it holds |
