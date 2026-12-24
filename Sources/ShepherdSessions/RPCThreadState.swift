@@ -802,6 +802,8 @@ final class RPCThreadState {
     /// The background work the engine waits for, its reply over (`RPCEvent.backgroundWait`): the run goes on, silent,
     /// and what is queued goes to it now.
     var backgroundWork: String?
+    /// When the wait on it began (ms).
+    var backgroundSince: Double?
     /// The engine holds the run at a boundary the host asked for (`RPCCommand.holdAtBoundary`).
     var onBoundaryHeld: (() -> Void)?
     /// What extension commands the user ran said back, newest last, and the commands in flight
@@ -1023,6 +1025,7 @@ final class RPCThreadState {
         case .boundaryHeld:
             onBoundaryHeld?()
         case .backgroundWait(let work):
+            backgroundSince = work == nil ? nil : backgroundWork == nil ? Date().timeIntervalSince1970 * 1000 : backgroundSince
             backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }
             takeQueuedWhileWaiting()
         case .agentStart:
@@ -3877,6 +3880,7 @@ final class RPCThreadState {
         hasher.combine(liveRequest)
         hasher.combine(hookStatus)
         hasher.combine(backgroundWork)
+        hasher.combine(backgroundSince)
         hasher.combine(parkedForUpdate)
         hasher.combine(offeredSuggestion)
         hasher.combine(queueHash())
@@ -3955,6 +3959,7 @@ final class RPCThreadState {
         )
         base.hookStatus = running ? hookStatus : nil
         base.backgroundWork = running ? backgroundWork : nil
+        base.backgroundSince = base.backgroundWork == nil ? nil : backgroundSince
         base.parkedForUpdate = running && parkedForUpdate ? true : nil
         base.suggestedPrompt = offeredSuggestion
         base.originsProblem = originsProblem
@@ -4466,6 +4471,7 @@ extension RPCThreadState {
         var runningTools: Set<String>?
         var runningCommands: Set<String>?
         var backgroundWork: String?
+        var backgroundSince: Double?
         var turnSequence: Int?
         var actualTurnSettled: Bool?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
@@ -4573,6 +4579,7 @@ extension RPCThreadState {
         out.runningTools = runningTools
         out.runningCommands = runningCommands
         out.backgroundWork = backgroundWork
+        out.backgroundSince = backgroundSince
         out.turnSequence = turnSequence
         out.actualTurnSettled = actualTurnSettled
         out.suggestedPrompt = suggestedPrompt
@@ -4645,6 +4652,7 @@ extension RPCThreadState {
         projectInputMark = saved.projectInputMark
         running = saved.running ?? false
         backgroundWork = saved.backgroundWork
+        backgroundSince = saved.backgroundSince
         hookStatus = saved.hookStatus
         retry = saved.retry
         compactingRun = saved.compactingRun

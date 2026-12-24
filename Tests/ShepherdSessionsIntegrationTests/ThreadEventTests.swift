@@ -110,8 +110,12 @@ struct ThreadEventTests {
         try await t.feed(#"{"type":"agent_start"}"#)
         let waiting = try await t.feedThenSnapshot(#"{"type":"background_wait","on":"Render the page"}"#)
         #expect(waiting.running && waiting.backgroundWork == "Render the page")
+        let since = try #require(waiting.backgroundSince)
+        // The work changes while the wait goes on: its clock doesn't start again.
+        let less = try await t.feedThenSnapshot(#"{"type":"background_wait","on":"Render"}"#)
+        #expect(less.backgroundWork == "Render" && less.backgroundSince == since)
         let after = try await t.feedThenSnapshot(#"{"type":"background_wait"}"#)
-        #expect(after.running && after.backgroundWork == nil)
+        #expect(after.running && after.backgroundWork == nil && after.backgroundSince == nil)
     }
 
     /// Claude Code's adapter records a call it never heard back from before the turn ends.

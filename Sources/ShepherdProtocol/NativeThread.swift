@@ -659,6 +659,8 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     /// The background work a running turn waits for, its reply over: the thread says so and isn't done. nil when it
     /// waits for none, and from older hosts.
     public var backgroundWork: String?
+    /// When that wait began (ms, the host's clock): the line's clock runs from it.
+    public var backgroundSince: Double?
     /// The host holds the running turn before its next model request until Shepherd restarts into an update
     /// (`HostDrain`); the next build continues it. nil when it doesn't, and from older hosts.
     public var parkedForUpdate: Bool?

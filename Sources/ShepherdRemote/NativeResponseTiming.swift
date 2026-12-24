@@ -170,8 +170,10 @@ public struct NativeLiveWait: Equatable, Sendable {
 
     /// The live line for the request in flight, as the host reported it.
     public init(_ request: NativeResponseTiming?, hookStatus: String? = nil, parkedForUpdate: Bool = false,
-                backgroundWork: String? = nil) {
-        self.init(phase: request?.firstEventAt == nil ? .waiting : .started, since: request?.sentAt, hookStatus: hookStatus,
+                backgroundWork: String? = nil, backgroundSince: Double? = nil) {
+        // A background wait has no request in flight: its clock runs from when the wait began.
+        let since = backgroundWork != nil && hookStatus == nil && !parkedForUpdate ? backgroundSince : request?.sentAt
+        self.init(phase: request?.firstEventAt == nil ? .waiting : .started, since: since, hookStatus: hookStatus,
                   parkedForUpdate: parkedForUpdate, backgroundWork: backgroundWork)
     }
 

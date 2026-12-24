@@ -387,7 +387,9 @@ struct NativeThreadWireTests {
     @Test func aSnapshotsBackgroundWorkRoundTripsAndAnOlderHostSendsNone() throws {
         var snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
         #expect(snapshot.backgroundWork == nil)
+        #expect(snapshot.backgroundSince == nil)
         snapshot.backgroundWork = "Render the page"
+        snapshot.backgroundSince = 1_700_000_000_000
         #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
     }
 

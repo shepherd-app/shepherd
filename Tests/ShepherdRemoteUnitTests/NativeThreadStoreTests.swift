@@ -2603,9 +2603,11 @@ struct NativeThreadStoreTests {
         let messages = [F.user(id: "u"), F.assistant("I'll check when it finishes.", id: "a")]
         var waiting = F.snapshot(running: true, messages: messages)
         waiting.backgroundWork = "Render the page"
+        waiting.backgroundSince = 5_000
         let (store, host, task) = await started(waiting)
         defer { task.cancel() }
         #expect(store.showsThinking && store.liveWait.title == "Waiting for background work: Render the page")
+        #expect(store.liveWait.since == 5_000, "the line keeps a clock, from when the wait began")
         host.snapshot = F.snapshot(revision: 2, running: true, messages: messages)
         await store.refresh()
         #expect(!store.showsThinking, "the reply last shown is a turn still being written")
