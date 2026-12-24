@@ -15,10 +15,16 @@ extension SettingsStore {
 
     var showsPi: Bool { showsHarnesses || hosts.contains { $0.supports(.instructions) } }
 
-    var showsMuse: Bool { settingsHost?.supports(.harnesses) == true && harness("muse") != nil }
+    /// The Mac the harness list and pages show, away or not.
+    var harnessHost: SettingsHost? { SettingsHost.kept(in: hosts) }
 
-    var showsCodex: Bool { settingsHost?.supports(.harnesses) == true && harness("codex") != nil }
-    var showsAntigravity: Bool { settingsHost?.supports(.harnesses) == true && harness("antigravity") != nil }
+    /// Its harnesses, as last heard.
+    var knownHarnesses: [HostSettings.Harness] { harnessHost.map { hostSettings.harnesses(of: $0) } ?? [] }
+
+    var showsMuse: Bool { harnessHost?.supports(.harnesses) == true && harness("muse") != nil }
+
+    var showsCodex: Bool { harnessHost?.supports(.harnesses) == true && harness("codex") != nil }
+    var showsAntigravity: Bool { harnessHost?.supports(.harnesses) == true && harness("antigravity") != nil }
 
     /// The host whose settings these pages change offers harnesses: Agents and Tools keep Shepherd's own settings and pi's are on
     /// Pi. A settings host that predates `harnesses.v1` keeps the old layout, pi's settings on Agents and Tools.
@@ -30,8 +36,8 @@ extension SettingsStore {
         return SettingsCatalog.Shown(settings, on: host)
     }
 
-    /// The settings host's own entry for a harness, once its settings are read.
-    func harness(_ id: String) -> HostSettings.Harness? { settings?.harnesses.first { $0.id == id } }
+    /// The harness host's own entry for a harness, once it has ever said.
+    func harness(_ id: String) -> HostSettings.Harness? { knownHarnesses.first { $0.id == id } }
 
     /// A harness's value on the list: "On" or "Off", once a host says.
     func harnessValue(_ id: String) -> String? { harness(id).map { $0.on ? "On" : "Off" } }
@@ -46,23 +52,29 @@ struct PiScreen: View {
 
     var body: some View {
         let store = SettingsStore.of(hosts)
+        let target = store.harnessHost
         ScrollViewReader { proxy in
             SettingsPageScaffold(SettingsPage.pi.title, store: store) {
-                HarnessSwitchSection(store: store, harness: "pi", name: "Pi")
-                // The Mac's order: the addendum follows Slash commands.
-                if !store.harnessLayout { InstructionsFileSection(store: store, file: .appendSystem) }
-                if store.harnessLayout {
-                    ProviderSections(store: store, onPi: true) {
-                        // Providers come from extensions, further down this page.
-                        withSHAnimation(.scroll) { proxy.scrollTo(Self.extensionsID, anchor: .top) }
+                HarnessSwitchSection(store: store, harness: "pi", name: "Pi", target: target)
+                // While its Mac is away the rest of the page would be another Mac's: only what that Mac last listed shows.
+                if let target, target.id != store.settingsHost?.id {
+                    ProviderSections(store: store, target: target)
+                } else {
+                    // The Mac's order: the addendum follows Slash commands.
+                    if !store.harnessLayout { InstructionsFileSection(store: store, file: .appendSystem) }
+                    if store.harnessLayout {
+                        ProviderSections(store: store, onPi: true) {
+                            // Providers come from extensions, further down this page.
+                            withSHAnimation(.scroll) { proxy.scrollTo(Self.extensionsID, anchor: .top) }
+                        }
+                        PiExtensionSections(store: store).id(Self.extensionsID)
+                        SlashCommandsLinkSection(store: store)
+                        InstructionsFileSection(store: store, file: .appendSystem)
+                        HostSettingsSections(store: store, groups: [.context, .subagents])
+                    } else if store.showsHarnesses {
+                        // A settings host that predates harnesses keeps pi's extensions and switches on Tools and Agents.
+                        ProviderSections(store: store)
                     }
-                    PiExtensionSections(store: store).id(Self.extensionsID)
-                    SlashCommandsLinkSection(store: store)
-                    InstructionsFileSection(store: store, file: .appendSystem)
-                    HostSettingsSections(store: store, groups: [.context, .subagents])
-                } else if store.showsHarnesses {
-                    // A settings host that predates harnesses keeps pi's extensions and switches on Tools and Agents.
-                    ProviderSections(store: store)
                 }
             }
         }
@@ -82,8 +94,8 @@ struct HarnessAccountScreen: View {
         // As on MuseScreen: a sign-in keeps the page on its Mac while the browser has the phone. A named Mac that went away
         // is never swapped for another.
         let target: SettingsHost? = if let hostID { store.hosts.first { $0.id == hostID } }
-            else { store.hostConfig.signingHost(in: store.hosts, page: .accounts(for: engine)) ?? store.settingsHost }
-        let entry = target.flatMap { store.hostSettings.settings(of: $0)?.harnesses.first { $0.id == engine.rawValue } }
+            else { store.hostConfig.signingHost(in: store.hosts, page: .accounts(for: engine)) ?? store.harnessHost }
+        let entry = target.flatMap { store.hostSettings.harnesses(of: $0).first { $0.id == engine.rawValue } }
         SettingsPageScaffold(name, store: store) {
             if let target {
                 HarnessSwitchSection(store: store, harness: engine.rawValue, name: name, target: target)
@@ -99,7 +111,7 @@ struct HarnessAccountScreen: View {
                 } else if engine == .codex, let entry {
                     SettingsFootnote(CodexAccount.unavailable(note: entry.note, host: target.name)).shOnLongWait(entry.note == "Checking")
                     if entry.note != CodexAccount.notInstalled {
-                        Button("Check again") { Task { await store.refresh() } }.buttonStyle(.shTouchPill)
+                        Button("Check again") { Task { await store.refresh() } }.buttonStyle(.shTouchPill).disabled(!target.isConnected)
                     }
                 }
             } else {
@@ -124,12 +136,14 @@ struct HarnessSwitchSection: View {
     var body: some View {
         if let host = target ?? store.settingsHost, host.supports(.harnesses) {
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                if let entry = store.hostSettings.settings(of: host)?.harnesses.first(where: { $0.id == harness }) {
+                if let entry = store.hostSettings.harnesses(of: host).first(where: { $0.id == harness }) {
                     SHListCard {
                         SettingsSwitchRow(entry.name, note: Self.note(entry, host: host, several: store.hosts.count > 1), isOn: entry.on) { on in
                             store.hostSettings.post(.harness(id: harness, on: on), on: host)
                         }
-                        .disabled(entry.installed == false || !host.serves(RemoteProtocol.harnessesCapability))
+                        // A change needs the Mac's settings read, not only remembered.
+                        .disabled(entry.installed == false || !host.serves(RemoteProtocol.harnessesCapability)
+                                  || store.hostSettings.settings(of: host) == nil)
                     }
                     if entry.installed != false {
                         SettingsFootnote("Existing threads keep working when disabled.")
@@ -142,6 +156,8 @@ struct HarnessSwitchSection: View {
                     SettingsFootnote("\(name) isn't available on \(host.name).")
                 } else if host.isConnected {
                     SettingsFootnote("Reading \(name) on \(host.name)…").shOnLongWait()
+                } else if harness != "pi" {
+                    SettingsFootnote("\(host.name) is offline.")
                 }
                 if let problem = store.hostSettings.problem {
                     SHBanner(.failed, title: problem) {
@@ -231,7 +247,7 @@ private struct HarnessAccountSections: View {
     var body: some View {
         let config = store.hostConfig
         HostConfigBody(store: store, target: target, configPage: page, explanation: nil) { host in
-            if !host.serves(RemoteProtocol.harnessAccountsCapability) {
+            if !host.supports(.harnessAccounts) {
                 SettingsFootnote("Update Shepherd on \(host.name) to sign in to \(harnessName).")
             } else if let providers = config.accounts(on: host, page: page) {
                 accounts(providers, config: config, host: host)
@@ -312,7 +328,7 @@ private struct HarnessAccountSections: View {
                 }
             }
         }
-        if let provider = keyFor, let name = (addable + keys).first(where: { $0.id == provider })?.name {
+        if editable, let provider = keyFor, let name = (addable + keys).first(where: { $0.id == provider })?.name {
             keyForm(provider: provider, name: name, config: config, host: host)
         }
         if subscriptions.isEmpty, keys.isEmpty, addable.isEmpty {

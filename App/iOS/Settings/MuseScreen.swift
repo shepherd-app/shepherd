@@ -13,27 +13,30 @@ struct MuseScreen: View {
     var body: some View {
         let store = SettingsStore.of(hosts)
         // A sign-in keeps the page on its Mac: backgrounding disconnects them all, and the first back need not be it.
-        let target = hostID == nil ? store.hostConfig.signingHost(in: store.hosts, page: .muse) ?? store.settingsHost
+        let target = hostID == nil ? store.hostConfig.signingHost(in: store.hosts, page: .muse) ?? store.harnessHost
             : store.hosts.first { $0.id == hostID }
         SettingsPageScaffold("Muse Code", store: store) {
             if let target {
-                switch store.hostSettings.state(of: target) {
-                case .offline: SettingsFootnote("\(target.name) is offline.")
-                case .loading: SettingsFootnote("Reading Muse Code on \(target.name)…").shOnLongWait()
-                case .failed(let problem): SettingsFootnote(problem, tone: .failed)
-                case .loaded(let settings) where target.supports(.harnesses) && settings.harnesses.contains(where: { $0.id == "muse" }):
+                if target.supports(.harnesses), let muse = store.hostSettings.harnesses(of: target).first(where: { $0.id == "muse" }) {
+                    if case .failed(let problem) = store.hostSettings.state(of: target) { SettingsFootnote(problem, tone: .failed) }
                     HarnessSwitchSection(store: store, harness: "muse", name: "Muse Code", target: target)
-                    if let muse = settings.harnesses.first(where: { $0.id == "muse" }), let footnote = HarnessSupport.gapSentence(harness: muse) {
+                    if let footnote = HarnessSupport.gapSentence(harness: muse) {
                         SettingsFootnote(footnote)
                     }
                     HostConfigBody(store: store, target: target, configPage: .muse, explanation: nil) { host in
-                        if host.serves(RemoteProtocol.harnessAccountsCapability) {
+                        if host.supports(.harnessAccounts) {
                             MuseAccounts(config: store.hostConfig, host: host, browser: browser).id(host.id)
                         } else {
                             SettingsFootnote("Update Shepherd on \(host.name) to sign in to Muse Code.")
                         }
                     }
-                default: SettingsFootnote("Muse Code isn’t available on \(target.name).")
+                } else {
+                    switch store.hostSettings.state(of: target) {
+                    case .offline: SettingsFootnote("\(target.name) is offline.")
+                    case .loading: SettingsFootnote("Reading Muse Code on \(target.name)…").shOnLongWait()
+                    case .failed(let problem): SettingsFootnote(problem, tone: .failed)
+                    default: SettingsFootnote("Muse Code isn’t available on \(target.name).")
+                    }
                 }
             } else {
                 SettingsFootnote("Reconnect to the Mac that runs Muse Code.")

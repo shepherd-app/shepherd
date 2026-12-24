@@ -172,3 +172,66 @@ struct AccountListingCacheTests {
         #expect(config.codex[host.id]?.last?.problem != nil, "the page still says what is wrong now")
     }
 }
+
+@Suite("Saved harness listings")
+@MainActor
+struct HarnessListingCacheTests {
+    private static let served: Set<String> = [RemoteProtocol.hostSettingsCapability, RemoteProtocol.harnessesCapability,
+                                              RemoteProtocol.hostInventoryCapability, RemoteProtocol.harnessAccountsCapability]
+
+    private func harness(_ id: String) -> HostSettings.Harness { .init(id: id, name: id, note: "", on: true) }
+
+    private func away(_ id: UUID, capabilities: Set<String> = served) -> SettingsHost {
+        SettingsHost(id: id, name: "Studio", client: nil, capabilities: capabilities)
+    }
+
+    @Test func aMacsHarnessesStayThroughARelaunchAndADropAndItsAloneToShow() async throws {
+        let root = try makeScratchDirectory("hlc")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = HarnessListingCache(directory: root), client = FakeConfigClient()
+        client.harnesses = [harness("pi"), harness("codex")]
+        let host = SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: Self.served)
+        let settings = ClientHostSettings()
+        settings.keep(in: cache)
+        settings.remember(capabilities: Self.served, of: host.id)
+        await settings.refresh(host)
+        #expect(settings.harnesses(of: away(host.id)).map(\.id) == ["pi", "codex"], "a dropped Mac keeps them")
+        cache.flush()
+
+        let relaunched = ClientHostSettings()
+        relaunched.keep(in: cache)
+        #expect(relaunched.capabilities(last: host.id) == Self.served)
+        #expect(relaunched.harnesses(of: host).map(\.id) == ["pi", "codex"], "before the Mac answers")
+        #expect(relaunched.harnesses(of: away(UUID())).isEmpty)
+
+        client.harnesses = [harness("pi")]
+        await relaunched.refresh(host)
+        cache.flush()
+        #expect(relaunched.harnesses(of: away(host.id)).map(\.id) == ["pi"] && cache.load(host.id)?.harnesses.map(\.id) == ["pi"],
+                "one the Mac stopped serving goes")
+        relaunched.forget(host: host.id)
+        cache.flush()
+        #expect(relaunched.harnesses(of: away(host.id)).isEmpty && cache.load(host.id) == nil)
+    }
+
+    @Test func readingAccountsAheadSavesTheHarnessesTooWithoutSettingsEverOpening() async {
+        let client = FakeConfigClient(), config = ClientHostConfig(), settings = ClientHostSettings()
+        client.harnesses = [harness("claude")]
+        let host = SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: Self.served)
+        config.heardHarnesses = { settings.remember(harnesses: $1, of: $0) }
+        await config.readAccountsAhead(on: host)?.value
+        #expect(settings.harnesses(of: away(host.id)).map(\.id) == ["claude"])
+    }
+
+    @Test func theHarnessPagesStayOnAMacThatIsAway() {
+        let first = away(UUID()), second = SettingsHost(id: UUID(), name: "Build", client: FakeConfigClient(), capabilities: Self.served)
+        #expect(SettingsHost.kept(in: [first, second])?.id == first.id)
+        #expect(SettingsHost.shown(in: [first, second])?.id == second.id, "the other settings pages still move to a Mac that answers")
+        #expect(SettingsHost.kept(in: [away(UUID(), capabilities: []), second])?.id == second.id, "a Mac never heard from is passed over")
+    }
+
+    @Test func aSavedListingMissingAFieldStillReads() throws {
+        let saved = try JSONDecoder().decode(KnownHarnesses.self, from: Data(#"{"capabilities":["x"]}"#.utf8))
+        #expect(saved == KnownHarnesses(capabilities: ["x"]))
+    }
+}

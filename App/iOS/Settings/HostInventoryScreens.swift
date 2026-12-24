@@ -410,6 +410,7 @@ struct SubagentProfileScreen: View {
 /// On Pi, Subscription usage ends Subscriptions and Add a provider scrolls to Pi's Extensions.
 struct ProviderSections: View {
     let store: SettingsStore
+    var target: SettingsHost? = nil
     var onPi = false
     /// Scrolls to Pi's Extensions; nil opens Tools, where a host that predates `harnesses.v1` keeps them.
     var addProvider: (() -> Void)? = nil
@@ -421,7 +422,7 @@ struct ProviderSections: View {
 
     var body: some View {
         let config = store.hostConfig
-        HostConfigBody(store: store, configPage: .providers, explanation: nil) { host in
+        HostConfigBody(store: store, target: target, configPage: .providers, explanation: nil) { host in
             if let providers = config.accounts(on: host, page: .providers) {
                 let editable = config.canEdit(host)
                 HostSignInPanel(config: config, host: host, page: .providers,
@@ -759,6 +760,8 @@ struct HostConfigBody<Content: View>: View {
                 }
                 if !host.isConnected {
                     SettingsFootnote("\(host.name) is offline.")
+                    // Accounts it listed before stay, with nothing to change them by.
+                    if let configPage, config.accounts(on: host, page: configPage) != nil { content(host) }
                 } else if !config.canRead(host) {
                     SettingsFootnote("Update Shepherd on \(host.name) to view these settings.")
                 } else {

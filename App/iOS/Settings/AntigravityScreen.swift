@@ -11,22 +11,21 @@ struct AntigravityScreen: View {
 
     var body: some View {
         let store = SettingsStore.of(hosts)
-        let target = hostID == nil ? store.settingsHost : store.hosts.first { $0.id == hostID }
+        let target = hostID == nil ? store.harnessHost : store.hosts.first { $0.id == hostID }
         SettingsPageScaffold("Antigravity", store: store) {
             if let target {
-                switch store.hostSettings.state(of: target) {
-                case .offline: SettingsFootnote("\(target.name) is offline.")
-                case .loading: SettingsFootnote("Reading Antigravity on \(target.name)…").shOnLongWait()
-                case .failed(let problem): SettingsFootnote(problem, tone: .failed)
-                case .loaded(let settings):
-                    if target.supports(.harnesses), let harness = settings.harnesses.first(where: { $0.id == "antigravity" }) {
-                        HostConfigBody(store: store, target: target, configPage: .antigravity, explanation: nil) { host in
-                            AntigravityRows(store: store, harness: harness, host: host)
-                        }
-                    } else {
-                        SettingsFootnote("Antigravity isn’t available on \(target.name).")
+                if target.supports(.harnesses), let harness = store.hostSettings.harnesses(of: target).first(where: { $0.id == "antigravity" }) {
+                    if case .failed(let problem) = store.hostSettings.state(of: target) { SettingsFootnote(problem, tone: .failed) }
+                    HostConfigBody(store: store, target: target, configPage: .antigravity, explanation: nil) { host in
+                        AntigravityRows(store: store, harness: harness, host: host)
                     }
-                default: SettingsFootnote("Antigravity isn’t available on \(target.name).")
+                } else {
+                    switch store.hostSettings.state(of: target) {
+                    case .offline: SettingsFootnote("\(target.name) is offline.")
+                    case .loading: SettingsFootnote("Reading Antigravity on \(target.name)…").shOnLongWait()
+                    case .failed(let problem): SettingsFootnote(problem, tone: .failed)
+                    default: SettingsFootnote("Antigravity isn’t available on \(target.name).")
+                    }
                 }
             } else {
                 SettingsFootnote("Reconnect to the Mac that runs Antigravity.")
@@ -65,7 +64,7 @@ private struct AntigravityRows: View {
                     SettingsSwitchRow(harness.name, note: state.status, isOn: harness.on) { on in
                         store.hostSettings.post(.harness(id: harness.id, on: on), on: host)
                     }
-                    .disabled(!host.serves(RemoteProtocol.harnessesCapability))
+                    .disabled(!host.serves(RemoteProtocol.harnessesCapability) || store.hostSettings.settings(of: host) == nil)
                 } else {
                     SettingsRow(harness.name, subtitle: state.status, subtitleTone: state.statusFailed ? .failed : nil, chevron: false, wrapsText: true)
                 }
@@ -91,7 +90,7 @@ private struct AntigravityRows: View {
                     Button("OK") { store.hostSettings.dismissProblem() }.buttonStyle(.shTouchPill)
                 }
             }
-            if !host.serves(RemoteProtocol.harnessAccountsCapability) {
+            if !host.supports(.harnessAccounts) {
                 SettingsFootnote("Update Shepherd on \(host.name) to check Antigravity.")
             } else if editable, state.offersCheck {
                 HStack(spacing: SH.Space.l) {

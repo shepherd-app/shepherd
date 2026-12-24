@@ -78,9 +78,13 @@ final class SettingsStore {
         track()
     }
 
-    /// The shipped app's: accounts stay on this device between launches, and a Mac's are read as it connects, ahead of their pages.
-    func keepAccounts(in cache: AccountListingCache) {
+    /// The shipped app's: harnesses and accounts stay on this device between launches, and a Mac's are read as it connects, ahead
+    /// of their pages.
+    func keepAccounts(in cache: AccountListingCache, harnesses: HarnessListingCache) {
         hostConfig.keep(in: cache)
+        hostSettings.keep(in: harnesses)
+        hostConfig.heardHarnesses = { [hostSettings] in hostSettings.remember(harnesses: $1, of: $0) }
+        hosts = settingsHosts()
         readsAhead = true
         for host in hosts where host.isConnected { hostConfig.readAccountsAhead(on: host) }
     }
@@ -254,6 +258,14 @@ final class SettingsStore {
 
     // MARK: Inputs
 
+    /// A Mac not heard from since launch offers what it did when it last connected.
+    private func settingsHosts() -> [SettingsHost] {
+        mobileHosts.hosts.map { host in
+            SettingsHost(id: host.id, name: host.name, client: host.connectedClient,
+                         capabilities: host.capabilities.isEmpty ? hostSettings.capabilities(last: host.id) : host.capabilities)
+        }
+    }
+
     private func track() {
         let next = withObservationTracking {
             mobileHosts.hosts.map { host in
@@ -272,9 +284,10 @@ final class SettingsStore {
             input.session != nil && !inputs.contains { $0.id == input.id && $0.session == input.session && $0.accounts == input.accounts }
         }.map(\.id)
         inputs = next
-        hosts = mobileHosts.hosts.map { host in
-            SettingsHost(id: host.id, name: host.name, client: host.connectedClient, capabilities: host.capabilities)
+        for host in mobileHosts.hosts where host.phase == .connected {
+            hostSettings.remember(capabilities: host.capabilities, of: host.id)
         }
+        hosts = settingsHosts()
         suggestions.use(hosts)
         hooks.use(hosts)
         spaceDialogs.keep(shownIn: hosts)

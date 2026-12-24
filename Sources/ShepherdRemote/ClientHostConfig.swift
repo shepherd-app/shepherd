@@ -128,6 +128,9 @@ public final class ClientHostConfig {
         cache.save(pages, for: savedAs(host))
     }
 
+    /// The harnesses `readAccountsAhead` found on a host, for whoever lists them.
+    @ObservationIgnored public var heardHarnesses: ((UUID, [HostSettings.Harness]) -> Void)?
+
     /// Reads the accounts of the host's harnesses ahead of their pages: as it connects, and each time it says they changed. One read of
     /// a host at a time, since each starts its harnesses there; asked again meanwhile, it reads once more after. A failure is left for
     /// the page to say. `pi` is false where another store shows Pi's.
@@ -156,6 +159,8 @@ public final class ClientHostConfig {
 
     private func readAccounts(of host: SettingsHost, pi: Bool) async {
         guard let client = host.client, let harnesses = try? await client.hostSettings(.fetch).harnesses else { return }
+        guard !Task.isCancelled, !forgotten.contains(host.id) else { return }
+        heardHarnesses?(host.id, harnesses)
         for harness in harnesses where harness.on && harness.installed != false {
             guard !Task.isCancelled else { return }
             let page: Page

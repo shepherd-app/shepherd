@@ -96,7 +96,7 @@ final class MobileApp {
     static func live() -> MobileApp {
         ComposerStates.shared.keep(in: .standard)
         let app = MobileApp(hosts: MobileHosts(device: .current, stateCache: .standard), appearance: MobileAppearance())
-        SettingsStore.of(app.hosts).keepAccounts(in: .standard)
+        SettingsStore.of(app.hosts).keepAccounts(in: .standard, harnesses: .standard)
         app.filesLocation = FilesLocationBridge(hosts: app.hosts)
         return app
     }
