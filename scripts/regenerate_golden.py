@@ -3,6 +3,7 @@
 
     scripts/regenerate_golden.py c-wire     # Tests/Fixtures/c-wire.json, the codec section
     scripts/regenerate_golden.py c-state    # Tests/Fixtures/c-state.json, every observed row
+    scripts/regenerate_golden.py eval-surface  # evals/surface.json, what a Claude Code thread is given
 
 Runs the golden's unit test with SHEPHERD_REGENERATE_GOLDEN=1, which writes the fixture instead of
 comparing. Read `git diff -- Tests/Fixtures` before you commit: every changed row must come from a
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GOLDENS = {
     "c-wire": ("ShepherdProtocolUnitTests", "WireCodecTests/wireMatchesGolden", "Tests/Fixtures/c-wire.json"),
     "c-state": ("ShepherdSessionsUnitTests", "StateStoreTests/historicalFilesLoadAndRewriteAsRecorded", "Tests/Fixtures/c-state.json"),
+    "eval-surface": ("ShepherdSessionsUnitTests", "EvalSurfaceTests", "evals/surface.json"),
 }
 
 

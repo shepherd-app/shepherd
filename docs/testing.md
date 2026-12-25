@@ -152,6 +152,10 @@ After a deliberate change, re-baseline with `scripts/regenerate_golden.py c-wire
 or `scripts/regenerate_golden.py c-state`. It runs the golden's test with
 `SHEPHERD_REGENERATE_GOLDEN=1`. Every changed fixture row must come from a commit you can name.
 
+A third golden, `evals/surface.json`, is what a Claude Code thread is given (instructions, tools, command shell). After a
+deliberate change to one of those, run `scripts/regenerate_golden.py eval-surface`, and score it with the
+[evals](../evals/README.md).
+
 ## Harness tests
 
 `HarnessSwitchTests` covers thread handoff and failed starts; `HarnessPeerTests` covers messaging
