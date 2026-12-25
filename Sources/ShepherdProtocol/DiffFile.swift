@@ -133,13 +133,20 @@ extension DiffFile {
             } else if line.hasPrefix("rename to ") {
                 current!.newPath = cleanPath(String(line.dropFirst("rename to ".count)))
                 current!.isRenamed = true
+            } else if line.hasPrefix("copy from ") {
+                current!.oldPath = cleanPath(String(line.dropFirst("copy from ".count)))
+                current!.isRenamed = true
+            } else if line.hasPrefix("copy to ") {
+                current!.newPath = cleanPath(String(line.dropFirst("copy to ".count)))
+                current!.isRenamed = true
             } else if line.hasPrefix("Binary files ") {
                 current!.isBinary = true
+                // A rename's or copy's own lines came first and name each side alone.
+                if current!.isRenamed { continue }
                 let body = String(line.dropFirst("Binary files ".count))
-                if let separator = body.range(of: " and "),
-                   body.hasSuffix(" differ") {
-                    current!.oldPath = cleanPath(String(body[..<separator.lowerBound]), stripPrefix: true)
-                    current!.newPath = cleanPath(String(body[separator.upperBound..<body.index(body.endIndex, offsetBy: -7)]), stripPrefix: true)
+                if body.hasSuffix(" differ"), let sides = binarySides(String(body.dropLast(" differ".count))) {
+                    current!.oldPath = cleanPath(sides.old, stripPrefix: true)
+                    current!.newPath = cleanPath(sides.new, stripPrefix: true)
                 }
             } else if line == "GIT binary patch" {
                 current!.isBinary = true
@@ -264,6 +271,7 @@ extension DiffFile {
 
     private static func diffGitPaths(_ line: String) -> (old: String?, new: String?) {
         let body = String(line.dropFirst("diff --git ".count))
+        if let name = sharedName(body, separator: " ") { return (name, name) }
         // git quotes either side on its own, and a name with a quote is always quoted.
         let end: String.Index
         if body.hasPrefix("\"a/"), let quoted = unquoted(body[...]) {
@@ -274,8 +282,30 @@ extension DiffFile {
             return (nil, nil)
         }
         let old = cleanPath(String(body[..<end]), stripPrefix: true)
-        let new = cleanPath(String(body[end...]), stripPrefix: true)
+        let new = cleanPath(String(body[end...].dropFirst()), stripPrefix: true)
         return (old, new)
+    }
+
+    /// The name in `a/<name><separator>b/<name>`, how git spells a file that kept its name. A name can itself hold the
+    /// separator (`plan b/notes`), so the two halves are compared: a name cut short would revert another file.
+    private static func sharedName(_ body: String, separator: String) -> String? {
+        let bytes = Array(body.utf8), middle = Array((separator + "b/").utf8)
+        let length = (bytes.count - 2 - middle.count) / 2
+        guard length > 0, bytes.count == 2 + middle.count + 2 * length, bytes.starts(with: "a/".utf8) else { return nil }
+        let first = bytes[2..<(2 + length)], second = bytes[(2 + length + middle.count)...]
+        guard first.elementsEqual(second), bytes[(2 + length)..<(2 + length + middle.count)].elementsEqual(middle) else { return nil }
+        return String(decoding: first, as: UTF8.self)
+    }
+
+    /// The two sides of `Binary files <old> and <new> differ`. Either name may hold " and ".
+    private static func binarySides(_ body: String) -> (old: String, new: String)? {
+        let none = "/dev/null", and = " and "
+        if body.hasPrefix(none + and) { return (none, String(body.dropFirst((none + and).count))) }
+        if let name = sharedName(body, separator: and) { return ("a/" + name, "b/" + name) }
+        if body.hasSuffix(and + none) { return (String(body.dropLast((and + none).count)), none) }
+        guard let separator = body.range(of: " and \"b/", options: .backwards) ?? body.range(of: " and b/", options: .backwards)
+            ?? body.range(of: and) else { return nil }
+        return (String(body[..<separator.lowerBound]), String(body[body.index(separator.lowerBound, offsetBy: and.count)...]))
     }
 
     private static func markerPath(_ line: String) -> String? {
@@ -283,7 +313,7 @@ extension DiffFile {
     }
 
     private static func cleanPath(_ raw: String, stripPrefix: Bool = false) -> String? {
-        var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var path = raw // Not trimmed: a name may end in a space.
         // Only a quoted name holds escapes; a tab after either kind ends the name.
         if path.first == "\"", let quoted = unquoted(path[...]) {
             path = quoted.path

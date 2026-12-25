@@ -463,7 +463,7 @@ jobs:
           # generate_appcast keeps an unpacked copy (over 400 MB) of every archive it has read, on the
           # startup disk, and never drops one. Keep the newest eight: more than the feeds hold.
           unpacked="$HOME/Library/Caches/Sparkle_generate_appcast"
-          if [[ -d "$unpacked" ]]; then
+          if [[ -d "$unpacked" && ! -L "$unpacked" ]]; then
             ls -t "$unpacked" | tail -n +9 | while IFS= read -r old; do rm -rf "${unpacked:?}/${old:?}"; done
           fi
 
@@ -591,9 +591,17 @@ jobs:
           security delete-keychain "$KEYCHAIN" 2>/dev/null || true
           rm -f "$KEYCHAIN"
           security list-keychains -d user > "$RUNNER_TEMP/ios-keychains.txt"
-          find "$HOME/Library/MobileDevice/Provisioning Profiles" \
-               "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
-               -maxdepth 1 -type f > "$RUNNER_TEMP/ios-profiles.txt" 2>/dev/null || true
+          # The cleanup removes what this list lacks, so a folder that can't be listed fails the job and writes no list.
+          python3 - <<'PY'
+          import os, pathlib
+          found = []
+          for folder in ("Library/MobileDevice/Provisioning Profiles",
+                         "Library/Developer/Xcode/UserData/Provisioning Profiles"):
+              path = pathlib.Path.home() / folder
+              if path.exists():
+                  found += [str(path / name) for name in os.listdir(path)]
+          pathlib.Path(os.environ["RUNNER_TEMP"], "ios-profiles.txt").write_text("".join(f"{line}\n" for line in found))
+          PY
           KEYCHAIN_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
           echo "::add-mask::$KEYCHAIN_PASSWORD"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
@@ -708,6 +716,9 @@ jobs:
                   if keychain.exists():
                       subprocess.run(["security", "delete-keychain", str(keychain)], check=True)
               finally:
+                  # The signing key goes first: nothing below may leave it behind.
+                  for name in ("asc", "export", "Shepherd-iOS.xcarchive"):
+                      shutil.rmtree(temp / name, ignore_errors=True)
                   snapshot = temp / "ios-profiles.txt"
                   if snapshot.exists():
                       before = set(snapshot.read_text().splitlines())
@@ -715,9 +726,10 @@ jobs:
                                      "Library/Developer/Xcode/UserData/Provisioning Profiles"):
                           for profile in (home / folder).glob("*"):
                               if str(profile) not in before and profile.is_file():
-                                  profile.unlink(missing_ok=True)
-                  for name in ("asc", "export", "Shepherd-iOS.xcarchive"):
-                      shutil.rmtree(temp / name, ignore_errors=True)
+                                  # Moved, not deleted: it may be one the person added while the job ran.
+                                  aside = home / "Library/MobileDevice/Shepherd removed profiles"
+                                  aside.mkdir(parents=True, exist_ok=True)
+                                  profile.replace(aside / profile.name)
                   for name in ("ios-keychains.txt", "ios-profiles.txt"):
                       (temp / name).unlink(missing_ok=True)
           PYTHON

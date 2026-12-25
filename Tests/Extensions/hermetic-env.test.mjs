@@ -3,6 +3,8 @@ import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { rmSync } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -41,6 +43,31 @@ test("hermetic-env keeps every runner control and nothing else", () => {
   assert.deepEqual([...runnerControls].sort(), [...expectedControls].sort());
   const controls = Object.fromEntries(expectedControls.map((key) => [key, `value of ${key}`]));
   assert.deepEqual(surviving({ ...controls, SHEPHERD_EXT_VISION: "/v", PI_MODEL: "m" }), controls);
+});
+
+// Every target is in a folder this test made: were the guard broken, nothing else could be lost. That folder is in the
+// checkout, so it isn't a temporary one. Never name a folder here that the test didn't make, to be refused or not.
+test("a recursive delete outside a temporary folder is refused", async (t) => {
+  const outside = fs.mkdtempSync(path.join(dir, "not-scratch-"));
+  const kept = path.join(outside, "kept");
+  const inside = fs.mkdtempSync(path.join(os.tmpdir(), "guard-"));
+  const link = path.join(inside, "link");
+  t.after(() => { // nothing recursive: the test leaves only what it made, empty
+    for (const folder of [kept, outside]) if (fs.existsSync(folder)) fs.rmdirSync(folder);
+  });
+  fs.mkdirSync(kept);
+  fs.symlinkSync(outside, link);
+  const all = { recursive: true, force: true };
+  const refused = /refusing to delete/;
+  for (const target of [outside, kept, `${link}/`, path.join(link, "kept")]) {
+    assert.throws(() => fs.rmSync(target, all), refused, target);
+  }
+  assert.throws(() => rmSync(kept, all), refused, "the named export is guarded too");
+  assert.throws(() => fs.rmdirSync(kept, { recursive: true }), refused);
+  await assert.rejects(fs.promises.rm(kept, all), refused);
+  assert.ok(fs.existsSync(kept));
+  fs.rmSync(inside, all); // a link inside scratch goes, never what it names
+  assert.ok(fs.existsSync(kept));
 });
 
 // The scrub import must be the first statement: only blank lines and comments may precede it.

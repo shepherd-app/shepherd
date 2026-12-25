@@ -98,6 +98,44 @@ struct GitDiffParseTests {
         #expect(added.isBinary && added.isNew && added.oldPath == nil && added.newPath == "new.bin")
     }
 
+    @Test func aBinaryFileWithAndInItsNameKeepsItsWholePath() throws {
+        let file = try #require(DiffFile.parse("""
+        diff --git a/Research and Development/logo.png b/Research and Development/logo.png
+        index 1111111..2222222 100644
+        Binary files a/Research and Development/logo.png and b/Research and Development/logo.png differ
+        """).first)
+
+        #expect(file.oldPath == "Research and Development/logo.png" && file.newPath == file.oldPath && !file.isRenamed)
+    }
+
+    /// Revert deletes the file a diff names, so a name cut short would delete another one.
+    @Test(arguments: ["foo and b/x.png", "q and /dev/null", "q and /dev/null.png", "plan b/notes", "a b/a b/c", "x and b/x and b/y", "notes "])
+    func aNewDeletedOrChangedFileKeepsItsWholePath(_ name: String) throws {
+        let header = "diff --git a/\(name) b/\(name)\n"
+        let empty = try #require(DiffFile.parse(header + "new file mode 100644\nindex 0000000..e69de29").first)
+        #expect(empty.newPath == name && empty.oldPath == nil && empty.isNew)
+        let added = try #require(DiffFile.parse(header + "new file mode 100644\nBinary files /dev/null and b/\(name) differ").first)
+        #expect(added.newPath == name && added.oldPath == nil && added.isNew && added.isBinary)
+        let deleted = try #require(DiffFile.parse(header + "deleted file mode 100644\nBinary files a/\(name) and /dev/null differ").first)
+        #expect(deleted.oldPath == name && deleted.newPath == nil && deleted.isDeleted)
+        let changed = try #require(DiffFile.parse(header + "Binary files a/\(name) and b/\(name) differ").first)
+        #expect(changed.oldPath == name && changed.newPath == name && !changed.isRenamed)
+    }
+
+    @Test(arguments: ["rename", "copy"])
+    func aMovedBinaryFileKeepsTheNamesGitGivesEachSideAlone(_ verb: String) throws {
+        let file = try #require(DiffFile.parse("""
+        diff --git a/logo.bin b/drag and b/notes.txt
+        similarity index 90%
+        \(verb) from logo.bin
+        \(verb) to drag and b/notes.txt
+        index 1111111..2222222 100644
+        Binary files a/logo.bin and b/drag and b/notes.txt differ
+        """).first)
+
+        #expect(file.oldPath == "logo.bin" && file.newPath == "drag and b/notes.txt" && file.isRenamed && file.isBinary)
+    }
+
     @Test func lineIDsAreUniqueAcrossTheFilesHunks() throws {
         let file = try #require(DiffFile.parse("""
         diff --git a/file.txt b/file.txt

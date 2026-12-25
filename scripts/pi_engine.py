@@ -609,6 +609,11 @@ def file_lists() -> tuple[str, str]:
 def write_tree(tree: dict[str, bytes], pin: dict, out: str, pin_text: str | None = None) -> None:
     """Writes the tree beside `out` and swaps it in, so `out` is never half staged. Files are
     0644 and node 0755, whatever the archives said."""
+    # What is at `out` is deleted after the swap: only nothing, an empty folder or an earlier staged engine.
+    if os.path.abspath(out) != DEFAULT_STAGED and os.path.lexists(out) and not (
+            os.path.isdir(out) and not os.path.islink(out)
+            and (not os.listdir(out) or os.path.isfile(os.path.join(out, STAMP)))):
+        raise EngineError(f"{out} is not an empty folder or an earlier staged engine; not replacing it")
     parent = os.path.dirname(os.path.abspath(out))
     os.makedirs(parent, exist_ok=True)
     staging = tempfile.mkdtemp(dir=parent, prefix=".pi-engine-")
@@ -828,7 +833,7 @@ def main(argv: list[str]) -> int:
         offline = "--offline" in args
         args = [a for a in args if a != "--offline"]
         while args:
-            if len(args) < 2 or args[0] not in options:
+            if len(args) < 2 or args[0] not in options or not args[1]:
                 print(__doc__, file=sys.stderr)
                 return 64
             options[args[0]] = os.path.abspath(args[1])

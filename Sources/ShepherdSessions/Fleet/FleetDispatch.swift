@@ -433,8 +433,9 @@ final class FleetDispatch: @unchecked Sendable {
         }
         // A create that was still being made when the host went down has no thread to follow.
         for (id, entry) in inbound where entry.record.state == .preparing && !(entry.record.kind == .move && entry.record.move?.stage == .staged) {
-            // A clone that was running has left a folder this host made for it: it goes, and nothing is bound to it.
-            if let folder = entry.cloneDirectory { FleetDispatch.discardClone(folder) }
+            // A clone that was running has left a folder. One under Shepherd's own `repos` goes. One in `~/Developer` stays:
+            // the person may have finished it, or put their own work there, while the host was down.
+            if let folder = entry.cloneDirectory, FleetDispatch.isOwnClone(folder, in: directory) { FleetDispatch.discardClone(folder) }
             inbound[id]?.cloneDirectory = nil
             inbound[id]?.record.clone = nil
             inbound[id]?.record.state = .failed

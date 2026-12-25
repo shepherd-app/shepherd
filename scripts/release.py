@@ -490,7 +490,7 @@ def prune_archive_cache(cache: str, snapshot: str) -> list[str]:
     removed = []
     if os.path.isdir(cache):
         for name in sorted(os.listdir(cache)):
-            if name not in keep:
+            if name not in keep and (name.startswith(".partial-") or route(name)):
                 shutil.rmtree(os.path.join(cache, name), ignore_errors=True)
                 removed.append(name)
     return removed

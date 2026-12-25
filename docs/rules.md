@@ -359,8 +359,9 @@ Only the paths below may write to a repository or its GitHub remote. Nothing els
   and that path doesn't, otherwise under `<support>/fleet/repos/`. It then runs `git clone` into it
   (from the origin the sender reported, with this Mac's own git sign-in and no prompt, or from the
   sender's bundle when origin can't be reached) and binds a space to it. It never writes into an
-  existing checkout. A clone that is stopped, fails or is cut off by a restart removes the folder it
-  made and registers nothing.
+  existing checkout. A clone that is stopped or fails removes the folder it made and registers
+  nothing. One cut off by a restart registers nothing either, and its folder is removed only when it is
+  under `<support>/fleet/repos/`: one in `~/Developer` stays, since the person may have used it since.
 - Binding a checkout this Mac already has (`FleetRepoFinder`, from places Shepherd already knows,
   never a walk of the disk) only reads it.
 

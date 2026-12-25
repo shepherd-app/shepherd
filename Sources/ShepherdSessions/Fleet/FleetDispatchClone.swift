@@ -22,6 +22,12 @@ extension FleetDispatch {
         try? FileManager.default.removeItem(atPath: path)
     }
 
+    /// Whether a clone folder is directly inside Shepherd's own `repos`, where nobody else puts anything.
+    static func isOwnClone(_ path: String, in directory: URL) -> Bool {
+        URL(fileURLWithPath: path).standardizedFileURL.deletingLastPathComponent().path
+            == directory.appendingPathComponent("repos", isDirectory: true).standardizedFileURL.path
+    }
+
     // MARK: Finding or cloning
 
     /// The first thing a create with no checkout does: look at the places this Mac knows for one (never a walk of the disk), then clone.
