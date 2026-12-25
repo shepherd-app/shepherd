@@ -210,6 +210,13 @@ public final class RemoteHostClient: @unchecked Sendable {
     private var disconnectNotified = false
     /// `connect` returned this connection; until then its failures are thrown, not notified.
     private var established = false
+    private let threadPagesLock = NSLock()
+    /// The whole page each polled thread was last answered, exactly as the host sent it: what its next delta is applied to
+    /// (`NativeThreadDelta`). Not what the thread shows: `incoming` and `NativeThreadStore` change theirs. Behind the lock.
+    private var threadPages = NativeThreadPages()
+    private var threadDeltas = 0
+    /// Pages rebuilt from a delta, for a test to see that one was.
+    var threadDeltasApplied: Int { threadPagesLock.withLock { threadDeltas } }
     private var uploading = false // Client queue owns the one active transfer.
 
     /// Pushed events wait here for the main queue. One hop is in flight at a
@@ -887,7 +894,11 @@ public final class RemoteHostClient: @unchecked Sendable {
             throw RemoteHostClientError.rejected(code: "unsupported", message: "Thread revision hints are unavailable.")
         }
         let reply = try await request { .nativeThreadSubscribe(id: $0, agentIDs: agentIDs) }
-        if case .ok = reply { return }
+        if case .ok = reply {
+            // A thread that left the screen is polled whole when it is shown again.
+            withThreadPages { $0.release { !agentIDs.contains($0) } }
+            return
+        }
         throw Self.unexpected(reply, "Unexpected subscription reply")
     }
 
@@ -900,6 +911,44 @@ public final class RemoteHostClient: @unchecked Sendable {
         throw Self.unexpected(reply, "Unexpected digest reply")
     }
 
+    private func withThreadPages<Value>(_ body: (inout NativeThreadPages) -> Value) -> Value {
+        threadPagesLock.withLock { body(&threadPages) }
+    }
+
+    /// `request` as a pull, when it is a thread's poll for what follows the page it shows. A read without both a session and a
+    /// revision (a first pull, Home, search) and a page of history stay requests of their own, answered whole.
+    static func pull(_ request: NativeThreadRequest, held page: NativeThreadPages.Page?, capabilities: Set<String>) -> NativeThreadPull? {
+        guard capabilities.contains(RemoteProtocol.nativeThreadDeltaCapability),
+              case .snapshot(let session?, nil, let revision?) = request else { return nil }
+        let holds = page.map { $0.snapshot.piSessionID == session && $0.snapshot.revision == revision } ?? false
+        return NativeThreadPull(piSessionID: session, revision: revision, held: holds ? page?.id : nil)
+    }
+
+    /// The whole answer to a pull that named `page`, keeping it for the next one; nil when a delta doesn't fit that page.
+    private func pulled(_ reply: RemoteReply, agentID: AgentID, page: NativeThreadPages.Page?) -> RemoteReply? {
+        let id: Int, value: NativeThreadSnapshot
+        switch reply {
+        case .nativeThreadDelta(let answered, let delta):
+            guard let whole = page.flatMap({ delta.applied(to: $0.snapshot) }) else {
+                ShepherdLog.warning("a thread delta doesn't fit the page held; asking for the whole page")
+                withThreadPages { $0.release(agentID) }
+                return nil
+            }
+            (id, value) = (answered, whole)
+            threadPagesLock.withLock { threadDeltas += 1 }
+        case .nativeThread(let answered, .snapshot(let whole)):
+            (id, value) = (answered, whole)
+        case .nativeThread(_, .unchanged):
+            return reply
+        default:
+            withThreadPages { $0.release(agentID) }
+            return reply
+        }
+        withThreadPages { $0.keep(value, of: agentID, answering: id) }
+        return .nativeThread(id: id, result: .snapshot(value: value))
+    }
+
+    /// Every snapshot this returns is whole, however much of it travelled.
     public func nativeThread(agentID: AgentID, request original: NativeThreadRequest) async throws -> NativeThreadResult {
         let outgoing = Self.outgoing(original, capabilities: capabilities)
         try require(.nativeThread, "Update Shepherd on the host to view native threads.")
@@ -913,13 +962,23 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard try NDJSON.encode(RemoteRequest.nativeThread(id: Int.max, agentID: agentID, request: command)).count - 1 <= NDJSON.maxPayloadBytes else {
             throw RemoteHostClientError.rejected(code: "too_large", message: "The request exceeds the remote transport capacity. Send it on the host Mac.")
         }
-        let reply: RemoteReply
+        var reply: RemoteReply
         do {
             let make: (Int) -> RemoteRequest = { .nativeThread(id: $0, agentID: agentID, request: command) }
+            let page = withThreadPages { $0[agentID] }
             if case .setModel = command {
                 // A move to another harness or provider answers once the new engine serves: up to 10 s for the old
                 // one to quit and 120 s for the new one.
                 reply = try await slowRequest(timeout: 150, make)
+            } else if var pull = Self.pull(command, held: page, capabilities: capabilities) {
+                reply = try await request(timeout: 15, cancellable: true) { [pull] in .nativeThreadPull(id: $0, agentID: agentID, pull: pull) }
+                if let whole = pulled(reply, agentID: agentID, page: page) {
+                    reply = whole
+                } else {
+                    pull.held = nil
+                    reply = try await request(timeout: 15, cancellable: true) { [pull] in .nativeThreadPull(id: $0, agentID: agentID, pull: pull) }
+                    reply = pulled(reply, agentID: agentID, page: nil) ?? reply
+                }
             } else {
                 let timeout: TimeInterval = if case .queue(_, _, _, .subagent) = command { 65 } else { 15 }
                 reply = try await request(timeout: timeout, cancellable: Self.isRead(command), make)
@@ -1924,7 +1983,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         func push(_ event: PushedEvent) { self.push(event, bytes: line.count) }
         switch reply {
-        case .fleetDigest(let id, _), .nativeThread(let id, _), .uploadResult(let id, _), .creationOptions(let id, _), .agentResult(let id, _), .helloOk(let id, _, _, _, _),
+        case .fleetDigest(let id, _), .nativeThread(let id, _), .nativeThreadDelta(let id, _), .uploadResult(let id, _), .creationOptions(let id, _), .agentResult(let id, _), .helloOk(let id, _, _, _, _),
              .fleetIdentity(let id, _, _, _, _), .fleetPaired(let id, _, _, _), .fleetResult(let id, _), .fleetSyncReply(let id, _), .fleetRepoManifestAck(let id, _), .fleetSnapshotAck(let id, _), .fleetDevices(let id, _), .fleetPressureSample(let id, _, _), .fleetCheckReport(let id, _), .fleetDispatchAccepted(let id, _), .fleetDispatchState(let id, _), .ok(let id), .paneOpened(let id, _),
              .state(let id, _), .attached(let id, _),
              .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _),
@@ -2189,6 +2248,7 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     private func teardown(reason: String) {
         connectionGeneration = UUID()
+        withThreadPages { $0.releaseAll() }
         pendingOpen?.cancel()
         pendingOpen = nil
         if let peerChannel {

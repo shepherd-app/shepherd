@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
-import ShepherdRemote
+@testable import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
@@ -173,5 +173,144 @@ struct RemoteNativeMetadataTests {
             try await client.subscribeNativeThreads([AgentID()])
             Issue.record("foreign subscription accepted")
         } catch { }
+    }
+
+    /// Two devices poll one streaming thread, one that reads deltas and one that doesn't: both hold the host's page.
+    @Test func aPolledThreadIsSentWhatChangedAndStaysTheHostsPage() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let pi = try await PiAgent.launch(on: r.host, env: ["STUB_PI_STRESS": "40,2,60,10"])
+        _ = try await pi.ready()
+        let id = pi.agent.id
+        let current = try RawRemote(port: r.port)
+        try await current.hello(token: r.token, capabilities: RemoteProtocol.clientCapabilities)
+        let older = try RawRemote(port: r.port)
+        try await older.hello(token: r.token, capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.nativeThreadDeltaCapability })
+        func next(_ raw: RawRemote, _ requestID: Int) async throws -> RemoteReply {
+            try await raw.frames { reply in
+                switch reply {
+                case .nativeThread(requestID, _), .nativeThreadDelta(requestID, _), .error(requestID, _, _), .ok(requestID): true
+                default: false
+                }
+            }.last!
+        }
+        try current.send(.nativeThread(id: 2, agentID: id, request: .snapshot()))
+        guard case .nativeThread(2, .snapshot(var held)) = try await next(current, 2) else { Issue.record("expected a page"); return }
+        var heldID: Int?
+        var pages: [UInt64: NativeThreadSnapshot] = [:]
+        var deltas = 0, whole = 0, compared = 0, requestID = 10
+        var deltaBytes = 0, pageBytes = 0
+        func pull(_ raw: RawRemote, held name: Int?) async throws -> RemoteReply {
+            requestID += 1
+            try raw.send(.nativeThreadPull(id: requestID, agentID: id, pull: NativeThreadPull(piSessionID: held.piSessionID, revision: held.revision, held: name)))
+            return try await next(raw, requestID)
+        }
+        func poll() async throws {
+            let reply = try await pull(current, held: heldID)
+            switch reply {
+            case .nativeThreadDelta(let answered, let delta):
+                held = try #require(delta.applied(to: held))
+                deltas += 1
+                deltaBytes += try NDJSON.encode(reply).count
+                pageBytes += try NDJSON.encode(RemoteReply.nativeThread(id: answered, result: .snapshot(value: held))).count
+                heldID = answered
+            case .nativeThread(let answered, .snapshot(let page)):
+                held = page
+                whole += 1
+                heldID = answered
+            case .nativeThread(_, .unchanged): break
+            default: Issue.record("answered \(reply)")
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline, deltas < 40 {
+            try await poll()
+            pages[held.revision] = held
+            requestID += 1
+            try older.send(.nativeThread(id: requestID, agentID: id, request: .snapshot(expectedSessionID: held.piSessionID, afterRevision: 0)))
+            guard case .nativeThread(_, .snapshot(let page)) = try await next(older, requestID) else { Issue.record("expected a page"); return }
+            if let same = pages[page.revision] {
+                compared += 1
+                #expect(same == page)
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(deltas == 40 && compared > 0)
+        #expect(whole <= 2, "\(whole) whole pages")
+        #expect(deltaBytes * 5 < pageBytes, "\(deltaBytes) B for \(pageBytes) B of pages")
+
+        // A page this host didn't send last, one a new connection never sent, and one let go: each is answered whole.
+        _ = try await pi.snapshot("the replies to end") { !$0.running }
+        try await pi.historySettled()
+        try await poll()
+        #expect(held == (try await pi.snapshot()))
+        held.revision -= 1
+        guard case .nativeThread(_, .snapshot(let stale)) = try await pull(current, held: heldID.map { $0 - 1 }) else { Issue.record("expected a page"); return }
+        #expect(stale == (try await pi.snapshot()))
+        let kept = requestID
+        let reconnected = try RawRemote(port: r.port)
+        try await reconnected.hello(token: r.token, capabilities: RemoteProtocol.clientCapabilities)
+        guard case .nativeThread(_, .snapshot) = try await pull(reconnected, held: kept) else { Issue.record("expected a page"); return }
+        requestID += 1
+        try reconnected.send(.nativeThreadSubscribe(id: requestID, agentIDs: []))
+        let named = requestID - 1
+        _ = try await next(reconnected, requestID)
+        guard case .nativeThread(_, .snapshot) = try await pull(reconnected, held: named) else { Issue.record("expected a page"); return }
+
+        // Only a client that listed it is served a pull.
+        guard case .error(_, "unsupported", _) = try await pull(older, held: nil) else { Issue.record("expected a refusal"); return }
+    }
+
+    /// The typed client end to end, across a dropped connection: every answer is whole, and the page a client that reads no deltas gets.
+    @Test func theTypedClientReturnsWholePagesAcrossAReconnect() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let pi = try await PiAgent.launch(on: r.host, env: ["STUB_PI_STRESS": "40,2,60,10"])
+        _ = try await pi.ready()
+        let client = try await r.typed()
+        defer { client.disconnect() }
+        let older = try RawRemote(port: r.port)
+        try await older.hello(token: r.token, capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.nativeThreadDeltaCapability })
+        var requestID = 10, compared = 0
+        func plain() async throws -> NativeThreadSnapshot? {
+            requestID += 1
+            let id = requestID
+            try older.send(.nativeThread(id: id, agentID: pi.agent.id, request: .snapshot()))
+            guard case .nativeThread(_, .snapshot(let page))? = try await older.frames(until: { if case .nativeThread(id, _) = $0 { true } else { false } }).last else { return nil }
+            return page
+        }
+        for connection in 0..<2 {
+            if connection > 0 {
+                client.disconnect()
+                _ = try await client.connect(host: "127.0.0.1", port: r.port, token: r.token, clientName: "again")
+            }
+            guard var held = try await client.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue else { Issue.record("no page"); return }
+            // The stub is silent for its first 2 s; both connections must see the reply grow.
+            let enough = client.threadDeltasApplied + 5, deadline = ContinuousClock.now + .seconds(15)
+            while client.threadDeltasApplied < enough, ContinuousClock.now < deadline {
+                switch try await client.nativeThread(agentID: pi.agent.id, request: .snapshot(expectedSessionID: held.piSessionID, afterRevision: held.revision)) {
+                case .snapshot(let page):
+                    #expect(page.revision > held.revision && page.messages.count >= 40)
+                    held = page
+                    if let whole = try await plain(), whole.revision == page.revision {
+                        compared += 1
+                        // Every page loses the actions this host backs with no capability, however it came.
+                        #expect(.snapshot(value: page) == RemoteHostClient.incoming(.snapshot(value: whole), capabilities: client.capabilities))
+                    }
+                case .unchanged: break
+                case let other: Issue.record("answered \(other)")
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        #expect(client.threadDeltasApplied >= 10 && compared > 0, "\(client.threadDeltasApplied) deltas, \(compared) compared")
+        let settled = try await pi.snapshot("the replies to end") { !$0.running }
+        try await pi.historySettled()
+        let last = try await pi.snapshot()
+        var read = settled
+        // On from the page held, as a poll goes: the last one is a delta too, or nothing changed.
+        if let page = try await client.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue { read = page }
+        if let page = try await client.nativeThread(agentID: pi.agent.id, request: .snapshot(expectedSessionID: read.piSessionID, afterRevision: read.revision)).snapshotValue { read = page }
+        #expect(read.messages == last.messages && read.provisional == last.provisional)
     }
 }

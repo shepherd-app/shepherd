@@ -625,6 +625,8 @@ struct RemoteRequestTests {
     static let samples: [RemoteRequest] = [
         .nativeThreadSubscribe(id: 95, agentIDs: [S.agent]),
         .nativeThreadSubscribe(id: 96, agentIDs: []),
+        .nativeThreadPull(id: 99, agentID: S.agent, pull: NativeThreadPull(piSessionID: "s", revision: 9, held: 98)),
+        .nativeThreadPull(id: 100, agentID: S.agent, pull: NativeThreadPull(piSessionID: "s", revision: 9)),
         .fleetDigest(id: 97, agentID: S.agent, session: .init(piSessionID: "s", generation: "g"), revision: 9),
         .fleetDigest(id: 98, agentID: S.agent, session: nil, revision: nil),
         .pushRegistration(id: 93, registration: RemotePushRegistration(id: "11111111-2222-3333-4444-555555555555", sendToken: String(repeating: "a", count: 64))),
@@ -1059,16 +1061,17 @@ struct RemoteReplyTests {
 
     static func caseName(_ reply: RemoteReply) -> String {
         switch reply {
-        case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
+        case .nativeThreadChanged, .nativeThreadDelta, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .usage, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
              .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks, .agentChildrenChanged:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 72
+    static let caseCount = 73
 
     static let samples: [RemoteReply] = [
+        .nativeThreadDelta(id: 99, delta: NativeThreadDeltaTests.sample),
         .nativeThreadChanged(agentID: S.agent),
         .fleetDigest(id: 97, result: .unchanged(piSessionID: "s", generation: "g", revision: 9)),
         .fleetDigest(id: 98, result: .digest(.init(session: .init(piSessionID: "s", generation: "g"), revision: 9, running: true,
@@ -1727,7 +1730,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.projectPlacementCapability, RemoteProtocol.logicalProjectFilesCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectUsageCapability, RemoteProtocol.projectPublicationsCapability,
             RemoteProtocol.projectSummariesCapability,
             RemoteProtocol.nativeThreadCapability, RemoteProtocol.nativeThreadV2Capability,
-            RemoteProtocol.nativeThreadRevisionsCapability, RemoteProtocol.nativeFleetDigestCapability,
+            RemoteProtocol.nativeThreadRevisionsCapability, RemoteProtocol.nativeFleetDigestCapability, RemoteProtocol.nativeThreadDeltaCapability,
             RemoteProtocol.nativeThreadStartingCapability, RemoteProtocol.nativeThreadStalledCapability, RemoteProtocol.nativeQueueCapability, RemoteProtocol.nativeStartupDialogsCapability,
             RemoteProtocol.pasteCapability, RemoteProtocol.paneControlCapability,
             RemoteProtocol.agentActionsCapability, RemoteProtocol.agentInspectionCapability, RemoteProtocol.agentChildrenCapability,
@@ -1792,6 +1795,7 @@ struct RemoteProtocolConstantTests {
     @Test func capabilityStringsAreStable() {
         #expect(RemoteProtocol.nativeThreadRevisionsCapability == "native.revisions.v1")
         #expect(RemoteProtocol.nativeFleetDigestCapability == "native.fleetDigest.v1")
+        #expect(RemoteProtocol.nativeThreadDeltaCapability == "native.thread.delta.v1")
         #expect(RemoteProtocol.fleetCapability == "fleet.v1")
         #expect(RemoteProtocol.fleetPressureCapability == "fleet.pressure.v1")
         #expect(RemoteProtocol.fleetCheckCapability == "fleet.check.v1")

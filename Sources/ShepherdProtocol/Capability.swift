@@ -120,6 +120,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let nativeServiceTier = Capability("native.serviceTier.v1")
     public static let nativeStartupDialogs = Capability("native.startup-dialogs.v1")
     public static let nativeThread = Capability("native.thread.v1")
+    public static let nativeThreadDelta = Capability("native.thread.delta.v1")
     public static let nativeThreadPreview = Capability("native.preview.v1")
     public static let nativeThreadTranscript = Capability("native.transcript.v1")
     public static let nativeThreadRevisions = Capability("native.revisions.v1")

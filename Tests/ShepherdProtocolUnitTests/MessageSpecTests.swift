@@ -47,7 +47,8 @@ struct MessageSpecTests {
         #expect(requirement(.pushUnregister)?.capability.rawValue == "push.notifications.v1")
         #expect(requirement(.nativeThreadSubscribe)?.capability.rawValue == "native.revisions.v1")
         #expect(requirement(.fleetDigest)?.capability.rawValue == "native.fleetDigest.v1")
-        for kind in [RemoteRequest.Kind.pushRegistration, .pushUnregister, .nativeThreadSubscribe, .fleetDigest] {
+        #expect(requirement(.nativeThreadPull)?.capability.rawValue == "native.thread.delta.v1")
+        for kind in [RemoteRequest.Kind.pushRegistration, .pushUnregister, .nativeThreadPull, .nativeThreadSubscribe, .fleetDigest] {
             #expect(requirement(kind)?.negotiated == true)
         }
         #expect(requirement(.terminalFlow)?.capability.rawValue == "terminal.flow.v1")
