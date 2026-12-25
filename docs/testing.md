@@ -56,6 +56,7 @@ areas HEAD...origin/nightly    # nightly's
 - **Flags:** `--plan` (dry-run), `--failed` (rerun failures), `--again` (ignore cached passes), `--serial`, `--integration`, `--previews`, `--simulators` (implied by `--platforms`/`--screens`/`--flows`), `--no-simulator`, `--full` (integration + previews + all Duo poses + iPad landscape + light/dark flows). Artifacts go to `.build/verify/`.
 - **Cached passes (`reused`):** skipped while inputs in the check's dependency closure (`Package.swift`, Xcode project, toolchain, macOS/simulator runtimes, `SHEPHERD_*` env) are unchanged. Python/Node tests always rerun on any change.
 - **Machine sharing (`scripts/machine_queue.py`):** caps concurrent heavy builds (2, or 1 if < 12 cores) and serializes per simulator device (`iphone`, `ipad`, `duo`; all three combined if < 32 GB RAM). `check.py`, `verify.py`, the simulator scripts and the iOS checks (`run.sh`) queue automatically; wrap raw commands with `scripts/machine_queue.py run build -- …` or `run simulator:ipad -- …`. Check status with `scripts/machine_queue.py status`. Never run two builds concurrently in the same checkout's `.build`.
+- **Fixture app:** kept in `.build/fixture-app` and compiled again only when its sources, the iOS build or the toolchain changed.
   An `xcodebuild` wrapped this way gets the queue's job cap unless it names its own `-jobs`; Xcode's default is one per core.
 
 ## Local validation
