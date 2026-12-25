@@ -261,6 +261,7 @@ extension SessionServer {
     private func spawnHarnessAgent(_ spawn: AgentSpawn, engine: AgentEngine) async throws -> SessionInfo? {
         let agent = spawn.agent, cwd = spawn.cwd
         var command = spawn.problem.map { AgentLaunch.refusedCommand($0, harness: harnessName(engine)) }
+        var unusable = [String]()
         if command == nil {
             do {
                 guard let harness = harnesses[engine] else {
@@ -331,6 +332,11 @@ extension SessionServer {
                 launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
                     .split(separator: ":").dropFirst(2).first.map(String.init))
                 kestrelSignIns.set(launch.mcp.signIns, for: agent.id)
+                // A side chat, a coordinator and a read-only thread are meant to have none (`ClaudeMCP`).
+                if !(engine == .claude && launch.context.readOnly) {
+                    let servers = launch.mcp, home = pi.home, name = harnessName(engine)
+                    unusable = await Task.detached { HarnessMCP.unusable(engine, name: name, launch: servers, piHome: home) }.value
+                }
                 if engine == .claude {
                     // Keychain and instruction IO must not hold up the main actor.
                     command = try await Task.detached { [launch] in
@@ -347,9 +353,15 @@ extension SessionServer {
         guard spawn.stillWanted(), let started = command else { return nil }
         let releaseCheckout = try spawn.reserveCheckout?(cwd)
         defer { releaseCheckout?() }
-        return try await createSession(
+        let info = try await createSession(
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
+        if !unusable.isEmpty {
+            await enqueueValue { [unusable] in
+                for line in unusable { self.rpcSession(info.id)?.1.recordHostNotice(line, level: .info) }
+            }
+        }
+        return info
     }
 
     /// A Kestrel thread's context options (`KestrelLaunch.context`): the model lists are read off the main actor.

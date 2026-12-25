@@ -86,7 +86,7 @@ enum MuseTools {
             guard let source = try JSONSerialization.jsonObject(with: Data(argument.utf8)) as? MuseFrame,
                   let name = source["name"] as? String, name.lowercased() != "shepherd",
                   // Stable MSP cannot enforce per-tool or loop write restrictions. Never widen access.
-                  source["tools"] == nil, source["exclude"] == nil, source["readOnly"] == nil else { continue }
+                  HarnessMCP.unlimited(source) else { continue }
             if let address = source["url"] as? String {
                 let headers = (source["headers"] as? [String: String] ?? [:]).mapValues(expand)
                 servers[name] = ["transport": "streamableHttp", "mode": "optional", "url": expand(address), "headers": headers]
