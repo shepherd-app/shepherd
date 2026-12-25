@@ -71,7 +71,8 @@ enum ClaudeCommandShell {
         lines.append(#"exec /bin/zsh -f -o noequals -c "$1""#)
         // Claude Code splits a prefix at " -" into a program and its arguments.
         let folder = root.path.contains(" -") ? try ClaudeAccount.temporaryDirectory() : root
-        let script = folder.appendingPathComponent("command-shell")
+        // Claude Code reads this anew for each command, while other threads' turns write theirs: one file per access.
+        let script = folder.appendingPathComponent(restore == nil ? "command-shell" : "command-shell-full")
         try PiHome.write(Data((lines.joined(separator: "\n") + "\n").utf8), to: script, mode: 0o700)
         return script.path
     }
