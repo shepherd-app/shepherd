@@ -424,6 +424,18 @@ class StageTests(unittest.TestCase):
             self.assertEqual(read(out, "pin.json"), stamp)
             self.assertEqual(pi_engine.verify(out, json.loads(stamp)), [])
 
+    def test_it_never_replaces_a_folder_that_is_not_an_earlier_engine(self):
+        fixture = Fixture()
+        with tempfile.TemporaryDirectory() as scratch:
+            out = os.path.join(scratch, "staged")
+            os.makedirs(out)
+            sentinel = os.path.join(out, "work.txt")
+            with open(sentinel, "w") as f:
+                f.write("mine")
+            with self.assertRaisesRegex(pi_engine.EngineError, "not replacing it"):
+                fixture.stage(scratch)
+            self.assertTrue(os.path.exists(sentinel))
+
     def test_it_stages_node_for_arm64_and_only_the_files_pi_needs(self):
         fixture = Fixture()
         with tempfile.TemporaryDirectory() as scratch:

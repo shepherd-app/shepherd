@@ -66,6 +66,6 @@ extension ChangesService {
     /// A path a client may name: relative, inside the working tree, never an option.
     static func isSafePath(_ path: String) -> Bool {
         !path.isEmpty && path.utf8.count <= 4096 && !path.hasPrefix("/") && !path.hasPrefix("-") && !path.contains("\0")
-            && !path.split(separator: "/", omittingEmptySubsequences: false).contains { $0 == ".." || $0 == ".git" }
+            && !path.split(separator: "/", omittingEmptySubsequences: false).contains { $0 == ".." || $0 == ".git" || $0 == "." || $0.isEmpty }
     }
 }

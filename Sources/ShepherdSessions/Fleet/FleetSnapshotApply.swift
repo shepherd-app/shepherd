@@ -507,6 +507,7 @@ struct FleetSnapshotApply {
         let manager = FileManager.default
         var known = Set<String>()
         for path in manifest.deletions {
+            try ensureParents(of: path, in: destination, known: &known) // never delete through a link
             try manager.removeItemIfPresent(atPath: destination + "/" + path)
             touched.insert(path)
         }

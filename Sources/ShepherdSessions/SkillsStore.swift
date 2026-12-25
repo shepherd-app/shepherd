@@ -795,7 +795,7 @@ public final class SkillsStore: @unchecked Sendable {
 
     /// Forgets removed skills older than a day, and their folders.
     private func prune(_ records: inout Records, at date: Double) {
-        for (name, removed) in records.removed where date - removed.removedAt > Self.keepsRemoved {
+        for (name, removed) in records.removed where date - removed.removedAt > Self.keepsRemoved && Self.isName(name) {
             records.removed[name] = nil
             try? FileManager.default.removeItem(at: removedDirectory.appendingPathComponent(name, isDirectory: true))
         }

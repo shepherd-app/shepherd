@@ -8,6 +8,14 @@ import ShepherdProtocol
 /// call's key stands for.
 @Suite("Fleet dispatch scope")
 struct FleetDispatchScopeTests {
+    @Test func onlyAFolderUnderShepherdsOwnReposIsRemovedAfterARestart() {
+        let support = URL(fileURLWithPath: "/support/fleet", isDirectory: true)
+        #expect(FleetDispatch.isOwnClone("/support/fleet/repos/acme-web", in: support))
+        for folder in ["/Users/someone/Developer/web", "/support/fleet/repos", "/support/fleet/repos/../..", "/support/fleet/repos/a/b", ""] {
+            #expect(!FleetDispatch.isOwnClone(folder, in: support), "\(folder)")
+        }
+    }
+
     static func state(_ edit: (inout Agent) -> Void = { _ in }) -> (ShepherdState, AgentID) {
         let space = Space(name: "acme-web", path: "/tmp/acme-web", repoKey: "github.com/acme/web")
         let pane = LeafPane(cwd: space.path, agentID: AgentID())

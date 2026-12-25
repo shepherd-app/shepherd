@@ -11,6 +11,7 @@ cd "$(dirname "$0")/../.."
 products=$1 app=$2 windows=${3:-false}
 [[ "$windows" == windows ]] && windows=true
 # The fixture app: the production views and stores, with the fixture entry point and hosts.
+[[ "$app" == *.app && ! -L "$app" ]] && { [[ ! -e "$app" ]] || grep -qs com.shepherd.ios-fixture "$app/Info.plist"; } || { echo "not replacing $app: not an earlier fixture app" >&2; exit 64; }
 rm -rf "$app"
 mkdir -p "$app"
 cat > "$app/Info.plist" <<'PLIST'
