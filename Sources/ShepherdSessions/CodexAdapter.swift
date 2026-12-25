@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 
 /// Stdio boundary for `Shepherd --codex-rpc`. Only this process speaks both protocols: the host's RPC on its own
 /// pipes, and `codex app-server`'s (one JSON object a line) on a child's.
@@ -261,6 +262,22 @@ struct CodexConfiguration {
         return ["app-server"] + settings.flatMap { ["-c", $0] }
     }()
 
+    /// The app-servers that only list models or keep the sign-in run no thread, so they send no usage data whatever
+    /// Send usage data says.
+    static let serviceArguments = arguments + ["-c", "analytics.enabled=false"]
+
+    static let optionsKey = "SHEPHERD_CODEX_OPTIONS"
+
+    /// What a person changed on Settings ▸ Codex, as the adapter is handed it; nil when nothing is.
+    static func optionsValue(_ values: HarnessSettings.Values) -> String? {
+        let changed = Dictionary(uniqueKeysWithValues: HarnessSettings.settings(of: "codex")
+            .filter { $0.value(in: values) != $0.defaultValue }.map { ($0.option, $0.value(in: values)) })
+        guard !changed.isEmpty, let data = try? JSONSerialization.data(withJSONObject: changed, options: .sortedKeys) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Settings ▸ Codex, only what differs from its default.
+    let options: HarnessSettings.Values
     /// `arguments`, and this thread's marks for the commands Codex runs.
     let launchArguments: [String]
     /// What Codex runs before and after each tool (`ToolHookChannel`); nil for a helper.
@@ -289,6 +306,8 @@ struct CodexConfiguration {
     /// The person's MCP servers (`CodexTools.servers`), by name: none for a side chat or a helper.
     let mcpServers: [String: CodexFrame]
     let skillRoots: [URL]
+    /// The list of models the binary ships with (`codex debug models --bundled`: no account, no network). Blocks.
+    var bundledModels: () -> Data?
 
     init(environment: [String: String], cwd: String, hookCommand: String? = nil) throws {
         guard let binary = environment["SHEPHERD_CODEX_BINARY"], binary.hasPrefix("/"),
@@ -303,7 +322,13 @@ struct CodexConfiguration {
         // A thread with Shepherd's hooks has the feature on for the whole process, over a config.toml in its home that switches
         // it off: with it off `hooks/list` names nothing, so the others there couldn't be switched off (`threadParams`).
         if self.hookCommand != nil, let off = launch.firstIndex(of: "features.hooks=false") { launch[off] = "features.hooks=true" }
-        launchArguments = launch + Self.commandMarks(environment)
+        let chosen = environment[Self.optionsKey].flatMap {
+            try? JSONDecoder().decode([String: String].self, from: Data($0.utf8))
+        } ?? [:]
+        options = ["codex": chosen]
+        // Codex reads analytics as it starts, not with a thread.
+        let quiet = HarnessSettings.value("codex", HarnessSettings.Option.usageData, in: options) == HarnessSetting.off
+        launchArguments = launch + (quiet ? ["-c", "analytics.enabled=false"] : []) + Self.commandMarks(environment)
         let version = environment["SHEPHERD_CODEX_VERSION"].flatMap(HarnessRelease.versionNumbers) ?? []
         blocksFailedHooks = !version.lexicographicallyPrecedes([0, 174, 0])
         self.binary = binary
@@ -342,6 +367,12 @@ struct CodexConfiguration {
                 .filter { !$0.isEmpty }.joined(separator: "\n\n")
         }
         self.instructions = instructions
+        let plain = CodexHarness.processEnvironment(inherited: environment, loginPath: nil, home: self.home, fullAccess: false)
+        bundledModels = { [binary = self.binary, home = self.home] in
+            let listed = try? BoundedCommand.run([binary, "debug", "models", "--bundled"], directory: home, environment: plain,
+                                                 timeout: 10, outputLimit: 8 << 20)
+            return listed.flatMap { $0.status == 0 ? $0.output : nil }
+        }
     }
 
     /// What `ThreadProcessSweep` knows a thread's commands by, set for Codex's commands alone: codex and the MCP servers it
@@ -379,6 +410,43 @@ struct CodexConfiguration {
         }
         guard let granular = (echoed as? [String: Any])?["granular"] as? [String: Any] else { return false }
         return asked.allSatisfy { granular[$0.key] as? Bool == $0.value }
+    }
+
+    /// The thread config's keys for what a person changed (Codex's `config.toml` names).
+    var chosenConfig: CodexFrame {
+        var config = CodexFrame()
+        func chosen(_ option: String) -> String? {
+            let value = HarnessSettings.value("codex", option, in: options)
+            return value == HarnessSetting.unset ? nil : value
+        }
+        config["model_verbosity"] = chosen(HarnessSettings.Option.answerStyle)
+        config["model_reasoning_summary"] = chosen(HarnessSettings.Option.thinkingSummaries)
+        config["web_search"] = chosen(HarnessSettings.Option.webAccess)
+        if let share = chosen(HarnessSettings.Option.compactAt).flatMap(Int.init), let window = modelWindow() {
+            config["model_auto_compact_token_limit"] = window * share / 100
+        }
+        return config
+    }
+
+    /// Codex's memories: the person's choice, never in a side chat or a helper.
+    var memory: Bool {
+        !helper && access != .readOnly && HarnessSettings.value("codex", HarnessSettings.Option.memory, in: options) == HarnessSetting.on
+    }
+
+    /// The thread's model's window from the list Codex keeps in Shepherd's home, else from the one its binary ships with:
+    /// an older Codex keeps none for an API key sign-in. Nil leaves Codex's own limit.
+    private func modelWindow() -> Int? {
+        guard let model else { return nil }
+        return Self.window(of: model, in: try? Data(contentsOf: home.appendingPathComponent("models_cache.json")))
+            ?? Self.window(of: model, in: bundledModels())
+    }
+
+    private static func window(of model: String, in catalog: Data?) -> Int? {
+        guard let data = catalog,
+              let list = (try? JSONSerialization.jsonObject(with: data) as? CodexFrame)?["models"] as? [CodexFrame],
+              let entry = list.first(where: { $0["slug"] as? String == model }) else { return nil }
+        let window = entry["context_window"] as? Int ?? entry["max_context_window"] as? Int
+        return window.flatMap { $0 > 0 ? $0 : nil }
     }
 
     /// The binary the host checked, still there and still OpenAI's.

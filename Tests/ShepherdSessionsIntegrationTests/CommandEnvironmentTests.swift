@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 import ShepherdTestKit
 import ShepherdTestSupport
 import Testing
@@ -201,6 +202,83 @@ struct CommandEnvironmentTests {
             #expect(KestrelLaunch.commandStartup(commands).isEmpty)
             #expect(MuseHarness.commandAccess(commands).isEmpty)
         }
+    }
+
+    @Test(arguments: [AgentEngine.codex, .muse, .antigravity])
+    func aThreadThatAsksBeforeActingGetsNoScript(engine: AgentEngine) async throws {
+        let commands = await SessionServer.commandEnvironment(
+            for: Agent(name: "Thread", spaceID: SpaceID(), tabID: TabID()), launch: [:], support: try scratch.make(),
+            engine: engine, options: [engine.rawValue: [HarnessSettings.Option.askFirst: HarnessSetting.on]])
+        #expect(commands == [CommandEnvironment.key: "", CommandEnvironment.pathKey: ""])
+    }
+
+    @Test(arguments: [AgentEngine.pi, .kestrel, .claude, .codex, .muse, .antigravity])
+    func aThreadStartedByAnAskingThreadGetsNoScriptOnAnyHarness(engine: AgentEngine) async throws {
+        var started = Agent(name: "Child", spaceID: SpaceID(), tabID: TabID())
+        started.startedBy = StartedBy(agentID: AgentID(), agentTitle: "Lead", at: 1, depth: 1, asksFirst: true)
+        let commands = await SessionServer.commandEnvironment(
+            for: started, launch: [:], support: try scratch.make(), engine: engine, options: [:])
+        #expect(commands == [CommandEnvironment.key: "", CommandEnvironment.pathKey: ""])
+    }
+
+    /// Running the actual shell for a restricted thread on every harness proves the person's terminal exports never leak.
+    @Test(arguments: Harness.allCases)
+    func restrictedShellNeverGetsTerminalEnvironment(harness: Harness) throws {
+        let person = try PersonHome(scratch.make())
+        let commands = [CommandEnvironment.key: "", CommandEnvironment.pathKey: ""]
+        let support = person.support
+        let shepherd = { (name: String) in support.appendingPathComponent(name, isDirectory: true) }
+        let probe = #"echo "${FIXTURE_EXPORT-}|${SSH_AUTH_SOCK-}|$(command -v fixture-tool || true)""#
+        let environment: [String: String]
+        let argv: [String]
+        switch harness {
+        case .pi:
+            let home = PiHome(directory: shepherd("pi"), engine: PiEngine(command: ["/nonexistent/pi"], packageDirectory: nil,
+                                                                          version: nil, node: .onPath("node")))
+            try FileManager.default.createDirectory(at: home.directory, withIntermediateDirectories: true)
+            try Data(home.restoreEnvScript.utf8).write(to: home.restoreEnv)
+            environment = person.host.merging(commands) { $1 }
+            argv = ["/bin/bash", "-c", home.shellCommandPrefix + "\n" + probe]
+        case .kestrel:
+            environment = person.host.merging(commands) { $1 }
+            argv = ["/bin/zsh", "-c", KestrelLaunch.commandStartup(commands) + "exec /bin/zsh -c " + shellQuoted(probe)]
+        case .claude:
+            let root = shepherd("ClaudeCode")
+            var launch = person.host
+            launch["HOME"] = root.path
+            launch.merge(commands) { $1 }
+            let cli = person.dir.appendingPathComponent("claude")
+            try PiHome.write(Data("#!/bin/sh\n".utf8), to: cli, mode: 0o700)
+            let claudePerson = ClaudePerson(home: person.home, shell: launch)
+            let account = ClaudeAccount(executable: cli, root: root, keys: StoredKey(), person: { claudePerson },
+                                        temporary: person.dir.appendingPathComponent("tmp"))
+            environment = try account.threadEnvironment()
+            argv = [try #require(environment["CLAUDE_CODE_SHELL_PREFIX"]), probe]
+        case .codex:
+            let home = shepherd("codex")
+            var launch = CodexHarness.processEnvironment(inherited: person.host, loginPath: nil, home: home, fullAccess: false)
+            launch.merge(commands) { $1 }
+            launch.merge(["SHEPHERD_CODEX_BINARY": "/fixture/codex", "SHEPHERD_CODEX_HOME": home.path,
+                          "SHEPHERD_CODEX_SESSION": "fixture", "SHEPHERD_CODEX_ACCESS": "restricted"]) { $1 }
+            environment = try CodexConfiguration(environment: launch, cwd: person.dir.path).childEnvironment(launch)
+            argv = ["/bin/zsh", "-c", probe]
+        case .muse:
+            let home = shepherd("muse")
+            var launch = MuseHarness.environment(home: home, inherited: person.host)
+            launch.merge(MuseHarness.commandAccess(commands)) { $1 }
+            launch.merge(["SHEPHERD_MUSE_BINARY": "/fixture/muse", "SHEPHERD_MUSE_HOME": home.path, "SHEPHERD_MUSE_SESSION": "fixture",
+                          "SHEPHERD_MUSE_MODEL": "fixture", "SHEPHERD_MUSE_ASK": "1"]) { $1 }
+            environment = try MuseConfiguration(environment: launch, cwd: person.dir.path).childEnvironment(launch)
+            argv = ["/bin/zsh", "-c", probe]
+        case .antigravity:
+            var launch = AntigravityHarness.environment(inherited: person.host, loginPath: nil, fullAccess: false)
+            launch.merge(commands) { $1 }
+            launch.merge(["SHEPHERD_ANTIGRAVITY_BINARY": "/fixture/agy", "SHEPHERD_ANTIGRAVITY_HOME": shepherd("antigravity").path,
+                          "SHEPHERD_ANTIGRAVITY_SESSION": "fixture", "SHEPHERD_ANTIGRAVITY_MODEL": "fixture"]) { $1 }
+            environment = try AntigravityConfiguration(environment: launch, cwd: person.dir.path).childEnvironment(launch)
+            argv = ["/bin/zsh", "-c", probe]
+        }
+        #expect(try run(argv, environment) == ["||"])
     }
 
     /// An MCP server's own settings, and a command's, are not the harness's to replace.

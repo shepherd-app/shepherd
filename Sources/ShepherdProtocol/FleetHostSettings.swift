@@ -8,6 +8,8 @@ import ShepherdCore
 /// skills, extensions, MCP, hooks and subagents move with their units.
 public enum FleetHostSetting: String, CaseIterable, Sendable {
     case defaultModel, defaultThinking, defaultServiceTier, textGenerationModel, promptSuggestions, visionModel, compactAtPercent, queueDelivery
+    /// Kestrel's own Compact at and Trim old tool output (`HostSettings.harnessOptions`); `compactAtPercent` is Pi's.
+    case kestrelCompactAtPercent, kestrelTrimToolOutput
     case worktreeBase, fetchBeforeCreating, generatePRDescriptions, closeOnMerge, worktreeDeleteAction
     /// Fleet policy: the same on every Mac (`HostSettings.fleetThreadsCanSend`, `fleetThreadCap`, `fleetAutoDispatch`,
     /// `fleetBatteryCountsHalf`).
@@ -36,6 +38,10 @@ public enum FleetHostSetting: String, CaseIterable, Sendable {
         case .visionModel: Self.encode(settings.visionModel)
         case .compactAtPercent: Self.encode(settings.compactAtPercent)
         case .queueDelivery: Self.encode(settings.queueDelivery)
+        case .kestrelCompactAtPercent:
+            Self.encode(Int(HarnessSettings.value("kestrel", HarnessSettings.Option.compactAt, in: settings.harnessOptions)))
+        case .kestrelTrimToolOutput:
+            Self.encode(HarnessSettings.value("kestrel", HarnessSettings.Option.trimToolOutput, in: settings.harnessOptions) == HarnessSetting.on)
         case .worktreeBase: Self.encode(settings.worktreeBase)
         case .fetchBeforeCreating: Self.encode(settings.fetchBeforeCreating)
         case .generatePRDescriptions: Self.encode(settings.generatePRDescriptions)
@@ -65,6 +71,13 @@ public enum FleetHostSetting: String, CaseIterable, Sendable {
         case .visionModel: return try? .visionModel(decodeOptional(String.self).get())
         case .compactAtPercent: return try? .compactAtPercent(decodeOptional(Int.self).get())
         case .queueDelivery: return decode(NativeQueueMode.self).map { .queueDelivery($0) }
+        case .kestrelCompactAtPercent:
+            return try? .harnessOption(harness: "kestrel", option: HarnessSettings.Option.compactAt,
+                                       value: decodeOptional(Int.self).get().map(String.init))
+        case .kestrelTrimToolOutput:
+            return decode(Bool.self).map {
+                .harnessOption(harness: "kestrel", option: HarnessSettings.Option.trimToolOutput, value: $0 ? HarnessSetting.on : HarnessSetting.off)
+            }
         case .worktreeBase: return decode(HostSettings.WorktreeBase.self).map { .worktreeBase($0) }
         case .fetchBeforeCreating: return decode(Bool.self).map { .fetchBeforeCreating($0) }
         case .generatePRDescriptions: return decode(Bool.self).map { .generatePRDescriptions($0) }

@@ -160,11 +160,11 @@ public enum StatusExtension {
         // Child result delivery must run before the goal's final-settlement evaluator.
         // ask_user: a person watches a thread or a design; nobody answers an automation run.
         let askExtensionPath = isAutomation ? nil : AskExtension.path(in: home)
-        var extensions = [extensionPath, ServiceTierExtension.path(in: home), instructions?.extensionPath, panesExtensionPath, reviewExtensionPath, subagentsExtensionPath,
+        var extensions = [extensionPath, ServiceTierExtension.path(in: home), AnswerStyleExtension.path(in: home), instructions?.extensionPath, panesExtensionPath, reviewExtensionPath, subagentsExtensionPath,
                           childrenExtensionPath, GoalExtension.path(in: home), askExtensionPath, HooksExtension.path(in: home), namerExtensionPath, design?.extensionPath ?? designTools?.extensionPath, designReferences?.extensionPath,
                           browserExtensionPath, computerUse?.extensionPath, visionExtensionPath].compactMap { $0 } + (mcp?.extensions ?? toolSearch) + [contextExtensionPath, orchestratorExtensionPath].compactMap { $0 }
         if let projectContext {
-            if projectContext.coordinator { extensions = [extensionPath, ServiceTierExtension.path(in: home)] }
+            if projectContext.coordinator { extensions = [extensionPath, ServiceTierExtension.path(in: home), AnswerStyleExtension.path(in: home)] }
             extensions.append(projectContext.path)
         }
         let line = try PiLaunch.agent(home: home, cwd: cwd, sessionID: piSessionID, model: model, thinking: thinking?.rawValue,
@@ -242,6 +242,7 @@ public enum StatusExtension {
         if threadsStartThreads { env["SHEPHERD_THREADS_START_THREADS"] = "1" }
         // Fast or Standard is the agent's own (the host keeps its file), so every agent gets this.
         env.merge(ServiceTierExtension.environment(for: agentID, in: home)) { _, value in value }
+        env[AnswerStyleExtension.environmentKey] = AnswerStyleExtension.file(in: home).path
         // Keep the controller loaded so the experiment can change without restarting pi.
         env[GoalExtension.environmentKey] = "1"
         // Agents ▸ Subagents: Shepherd's profiles, beside the home.

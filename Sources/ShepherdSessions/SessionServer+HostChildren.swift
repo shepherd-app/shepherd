@@ -29,6 +29,7 @@ extension SessionServer {
         if harnessOffer.isOn(.muse) { launcher.muse = harnesses[.muse] as? MuseHarness }
         launcher.commandEnvironment = env.filter { [CommandEnvironment.key, CommandEnvironment.pathKey].contains($0.key) }
         launcher.museFullAccess = env["SHEPHERD_MUSE_FULL_ACCESS"] == "1"
+        launcher.options = harnessOptions.withLock { $0 }
         if harnessOffer.isOn(.codex) { launcher.codex = harnesses[.codex] as? CodexHarness }
         if parentEngine != .claude {
             launcher.environment = ProcessInfo.processInfo.environment.merging(env.filter { ["PATH", "HOME", "TMPDIR", "CFFIXED_USER_HOME"].contains($0.key) }) { $1 }

@@ -193,7 +193,7 @@ struct MuseToolsTests {
         let bridge = try fixture.open(Self.tools.merging(["SHEPHERD_HOST_CHILDREN": "1", "SHEPHERD_NATIVE_CHILDREN": "1",
                                                           "SHEPHERD_MUSE_MCP": #"{"docs":{"transport":"stdio","command":"docs"}}"#]) { $1 })
         #expect(!bridge.configuration.hostTools)
-        #expect(bridge.configuration.arguments == ["serve"], "nor does it lose Muse's own subagents")
+        #expect(bridge.configuration.arguments == ["serve", "--contributor-mode", "off"], "nor does it lose Muse's own subagents")
         let config = try #require(try fixture.params("session/resume")["config"] as? MuseFrame)
         #expect(config["mcpServers"] == nil)
         #expect((config["developerPrompt"] as? String)?.contains("Start a new thread to use them.") == true)

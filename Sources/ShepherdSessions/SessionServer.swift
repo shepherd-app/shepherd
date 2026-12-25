@@ -1137,6 +1137,10 @@ public final class SessionServer: @unchecked Sendable {
     var loopRuntime = LoopRuntime()
     /// Agents waiting on their helpers, each with the token of its latest change (`SessionServer+Helpers.swift`).
     let helperHolds = OSAllocatedUnfairLock<[AgentID: UUID]>(initialState: [:])
+    /// The harness pages' settings as they are now, for what reads them outside a launch.
+    let harnessOptions = OSAllocatedUnfairLock<HarnessSettings.Values>(initialState: [:])
+    /// Threads whose latest launch asks first: a thread one starts asks too, even once the switch is off again.
+    let askingThreads = OSAllocatedUnfairLock<Set<AgentID>>(initialState: [])
     var helperGrace: DispatchTimeInterval = .seconds(10)
     /// The clock behind loop step budgets and the wait after a merge.
     @MainActor var loopClock: Task<Void, Never>?
@@ -2826,12 +2830,58 @@ public final class SessionServer: @unchecked Sendable {
         announceCapabilities(to: clients.values.filter { $0.isRemote && $0.authenticated && $0.knowsDesigns })
     }
 
-    /// Settings ▸ Agents ▸ Compact at changed: running Kestrel threads compact at the new share from their next run, as
-    /// pi's do once Shepherd writes its settings.
-    public func setCompactionThreshold(_ percent: Int?) {
-        queue.async {
-            for session in self.sessions.values { session.thread?.kestrelFeatures?.compactAt(percent) }
+    /// A harness page changed. What a running thread rereads is written here (Claude Code from the next message, Pi's answer
+    /// style from the next request, a Pi thread's adapter helpers from the next one), and running Kestrel threads take Kestrel's Compact at from their next run. The rest
+    /// waits for the thread's next start.
+    public func setHarnessOptions(_ values: HarnessSettings.Values) {
+        let old = harnessOptions.withLock { current in
+            defer { current = values }
+            return current
         }
+        let claude = harnesses[.claude] as? ClaudeHarness, pi = pi
+        queue.async {
+            do {
+                try claude?.writeOptions(values)
+                try AnswerStyleExtension.write(values, in: pi.files)
+                try ChildLauncher.writeOptions(values, in: pi.files)
+            } catch {
+                ShepherdLog.warning("harness settings not written: \(error)")
+            }
+            let option = HarnessSettings.Option.compactAt
+            let percent = Int(HarnessSettings.value("kestrel", option, in: values))
+            guard percent != Int(HarnessSettings.value("kestrel", option, in: old)) else { return }
+            for session in self.sessions.values {
+                guard let features = session.thread?.kestrelFeatures,
+                      (features.environment["SHEPHERD_HARNESS_ENGINE"] ?? "kestrel") == AgentEngine.kestrel.rawValue else { continue }
+                features.compactAt(percent)
+            }
+        }
+    }
+
+    /// Whether `id`'s latest launch asks first, which the threads it starts then do too.
+    func noteAsking(_ id: AgentID, _ asks: Bool) {
+        askingThreads.withLock { if asks { $0.insert(id) } else { $0.remove(id) } }
+    }
+
+    /// Whether a thread `sender` starts asks before acting: what already asks, and a thread the switch makes ask.
+    func startsAskingThreads(_ sender: Agent, in state: ShepherdState) -> Bool {
+        Self.asksFirst(sender, in: state) || askingThreads.withLock { $0.contains(sender.id) }
+            || HarnessSettings.asksFirst((sender.engine ?? .pi).rawValue, in: harnessOptions.withLock { $0 })
+    }
+
+    /// A thread that asks only because the threads that started it do, none of which is unwatched work: Ask before acting
+    /// made them ask, so it asks a person as they do.
+    static func askedByStarter(_ agent: Agent, in state: ShepherdState) -> Bool {
+        guard agent.startedBy?.asksFirst == true else { return false }
+        var current = agent, seen: Set<AgentID> = []
+        while let starter = current.startedBy, starter.asksFirst == true {
+            var unwatched = current
+            unwatched.startedBy = nil
+            guard MuseHarness.fullAccess(for: unwatched), seen.insert(current.id).inserted else { return false }
+            guard let parent = state.agents.first(where: { $0.id == starter.agentID }) else { return true }
+            current = parent
+        }
+        return MuseHarness.fullAccess(for: current)
     }
 
     public func setGoalsEnabled(_ enabled: Bool) {

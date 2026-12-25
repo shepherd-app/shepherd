@@ -75,6 +75,15 @@ public struct SettingsHost: Identifiable, Sendable {
 }
 
 extension SettingsHost {
+    /// Whether `harness`'s threads there ask before acting, for the words about their access; nil until the host has
+    /// said. A host without the setting has no such switch.
+    public func asksFirst(_ harness: String) async -> Bool? {
+        guard let client else { return nil }
+        guard supports(.hostSettingsHarnessOptions) else { return false }
+        guard let settings = try? await client.hostSettings(.fetch) else { return nil }
+        return HarnessSettings.asksFirst(harness, in: settings.harnessOptions)
+    }
+
     /// The Mac the harness pages show: the first known to serve its settings, connected or not, so one that is reconnecting keeps
     /// its own harnesses and accounts rather than showing the next Mac's.
     public static func kept(in hosts: [SettingsHost]) -> SettingsHost? {

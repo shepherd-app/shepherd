@@ -12,9 +12,9 @@ enum CodexAccess: String, Sendable {
     case readOnly
 
     /// Muse Code's rule for who runs without asking (`MuseHarness.fullAccess`), so the two cannot drift.
-    static func of(_ agent: Agent, environment: [String: String]) -> CodexAccess {
+    static func of(_ agent: Agent, environment: [String: String], options: HarnessSettings.Values = [:]) -> CodexAccess {
         if agent.sideChatOf != nil { return .readOnly }
-        return MuseHarness.fullAccess(for: agent, environment: environment) ? .full : .restricted
+        return MuseHarness.fullAccess(for: agent, environment: environment, engine: .codex, options: options) ? .full : .restricted
     }
 
     /// As the adapter reads it: a missing or unknown value never widens access.
@@ -119,7 +119,7 @@ struct CodexHarness: AgentHarness {
             throw Problem(description: "Codex couldn't open this session.")
         }
         // Decided on every launch, so a parent's is never inherited.
-        let access = CodexAccess.of(agent, environment: launch.toolEnvironment)
+        let access = CodexAccess.of(agent, environment: launch.toolEnvironment, options: launch.options)
         var env = Self.environment(inherited: discovery.inherited(), loginPath: discovery.loginPath, fullAccess: access == .full)
         env.merge(launch.toolEnvironment) { $1 }
         for key in Self.withheld { env[key] = nil }
@@ -129,6 +129,7 @@ struct CodexHarness: AgentHarness {
         env["SHEPHERD_SOCKET"] = launch.socketPath
         env[SessionServer.harnessSessionKey] = session
         env["SHEPHERD_CODEX_ACCESS"] = access.rawValue
+        env[CodexConfiguration.optionsKey] = CodexConfiguration.optionsValue(launch.options)
         env["SHEPHERD_CODEX_BINARY"] = binary.path
         env["SHEPHERD_CODEX_VERSION"] = version
         env["SHEPHERD_CODEX_HOME"] = home.path
@@ -182,7 +183,7 @@ struct CodexHarness: AgentHarness {
             "capabilities": ["experimentalApi": false, "requestAttestation": false],
         ] as [String: Any]])
         var pending = Data(), asked = 1, rows: [[String: Any]] = [], listing: ModelListing?
-        _ = try BoundedCommand.run([binary.path] + CodexConfiguration.arguments,
+        _ = try BoundedCommand.run([binary.path] + CodexConfiguration.serviceArguments,
             directory: home, directoryFD: nil, environment: environment, input: hello,
             timeout: timeout, outputLimit: 2 << 20, exchange: { chunk in
                 pending.append(chunk)

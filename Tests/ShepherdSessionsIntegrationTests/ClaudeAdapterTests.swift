@@ -301,6 +301,124 @@ struct ClaudeAdapterTests {
         }
     }
 
+    private struct OptionsFixture {
+        let root: URL
+        let account: ClaudeAccount
+        let adapter: ClaudeAdapter
+        let frames = Locked<[Data]>([])
+
+        init(_ root: URL, tools: String = "default", thread: String = ".") throws {
+            self.root = root
+            let cli = root.appendingPathComponent("fixture-cli")
+            // Records each turn's arguments and environment, then says what the model's window is.
+            let body = #"""
+            #!/bin/sh
+            cd "ROOT"
+            : > args
+            for word in "$@"; do printf '%s\n' "$word" >> args; done
+            /usr/bin/env > environment
+            IFS= read -r request
+            echo '{"type":"system","subtype":"init","session_id":"11111111-1111-1111-1111-111111111111"}'
+            echo '{"type":"result","is_error":false,"result":"ok","modelUsage":{"claude-sonnet-5":{"contextWindow":1000000}}}'
+            """#.replacingOccurrences(of: "ROOT", with: root.path)
+            try PiHome.write(Data(body.utf8), to: cli, mode: 0o700)
+            let profile = root.appendingPathComponent("profile")
+            account = ClaudeAccount(executable: cli, root: profile, keys: EmptyKeys())
+            _ = try account.isolatedEnvironment()
+            ClaudeOptions.saveEffortModels(["sonnet"], root: profile)
+            let instructions = root.appendingPathComponent("instructions.md")
+            try PiHome.write(Data("Work.".utf8), to: instructions, mode: 0o600)
+            let folder = root.appendingPathComponent(thread, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            adapter = try ClaudeAdapter(["--model", "sonnet", "--session", folder.appendingPathComponent("messages.jsonl").path,
+                                         "--executable", cli.path, "--workspace", root.path, "--instructions", instructions.path,
+                                         "--tools", tools, "--mcp-config", root.appendingPathComponent("mcp.json").path],
+                                        account: account, relay: ClaudeToolRelay { [frames] data in frames.withValue { $0.append(data) } })
+        }
+
+        /// One turn with `options` chosen: the CLI's arguments, its settings and its environment.
+        func turn(_ options: [String: String]) async throws -> (args: [String], settings: [String: Any], env: [String: String]) {
+            try ClaudeOptions.write(["claude": options], root: account.root)
+            func settled() -> Int { frames.withValue { $0.filter { String(decoding: $0, as: UTF8.self).contains("agent_settled") }.count } }
+            let before = settled()
+            try adapter.receive(["type": "prompt", "message": "hello"])
+            try await eventually("the turn") { settled() > before }
+            let args = try String(contentsOf: root.appendingPathComponent("args"), encoding: .utf8).split(separator: "\n").map(String.init)
+            let index = try #require(args.firstIndex(of: "--settings"))
+            let settings = try #require(JSONSerialization.jsonObject(with: Data(args[index + 1].utf8)) as? [String: Any])
+            let lines = try String(contentsOf: root.appendingPathComponent("environment"), encoding: .utf8).split(separator: "\n")
+            let env = Dictionary(lines.compactMap { line -> (String, String)? in
+                let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                return parts.count == 2 ? (String(parts[0]), String(parts[1])) : nil
+            }, uniquingKeysWith: { $1 })
+            return (args, settings, env)
+        }
+    }
+
+    /// Settings ▸ Claude Code reaches the next turn's CLI, and an untouched page sends what Shepherd always sent.
+    @Test func eachSettingReachesTheNextTurnAndTheDefaultAddsNothing() async throws {
+        let f = try OptionsFixture(scratch.make())
+        let plain = try await f.turn([:])
+        #expect(plain.settings.keys.sorted() == ["autoMemoryEnabled", "claudeMdExcludes", "disableAllHooks", "disableBundledSkills",
+                                                 "disableSkillShellExecution"])
+        #expect(!plain.args.contains("--thinking") && !plain.args.contains("--thinking-display"))
+        #expect(!plain.args.joined(separator: " ").contains("WebSearch"))
+        #expect(plain.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1" && plain.env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1")
+        for key in ["BASH_DEFAULT_TIMEOUT_MS", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"] {
+            #expect(plain.env[key] == nil, "\(key)")
+        }
+        #expect(plain.env["BASH_MAX_TIMEOUT_MS"] == "7200000")
+
+        let chosen = try await f.turn(["answerStyle": "Concise", "thinkingSummaries": "on", "webAccess": "off", "memory": "on",
+                                       "commitCredit": "off", "compactAt": "60", "commandTimeLimit": "1200", "usageData": "off"])
+        #expect(chosen.settings["outputStyle"] as? String == "Concise")
+        #expect(chosen.settings["autoMemoryEnabled"] as? Bool == false, "this Claude session started without memory")
+        #expect((chosen.settings["claudeMdExcludes"] as? [String])?.contains("**/CLAUDE.md") == true)
+        #expect(chosen.settings["attribution"] as? NSDictionary == ["commit": "", "pr": "", "sessionUrl": false] as NSDictionary)
+        #expect(chosen.settings["autoCompactWindow"] as? Int == 633_000, "compaction starts at 60% of the window the last turn reported")
+        #expect(chosen.args.joined(separator: " ").contains("--thinking adaptive --thinking-display summarized"))
+        #expect(chosen.args[try #require(chosen.args.firstIndex(of: "--disallowedTools")) + 1].hasSuffix("WebSearch,WebFetch"))
+        #expect(chosen.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1")
+        #expect(chosen.env["BASH_DEFAULT_TIMEOUT_MS"] == nil && chosen.env["BASH_MAX_TIMEOUT_MS"] == "7200000",
+                "a time limit an earlier build stored changes nothing")
+        #expect(chosen.env["DISABLE_TELEMETRY"] == "1" && chosen.env["DISABLE_ERROR_REPORTING"] == "1")
+    }
+
+    /// The window a thread's turn reported is the model's: another thread compacts at its share from its first message.
+    @Test func aNewThreadKnowsAModelsWindowFromItsFirstMessage() async throws {
+        let root = try scratch.make()
+        let first = try await OptionsFixture(root, thread: "first").turn(["compactAt": "60"])
+        #expect(first.settings["autoCompactWindow"] == nil, "no turn has said what the window is")
+        let second = try await OptionsFixture(root, thread: "second").turn(["compactAt": "60"])
+        #expect(second.settings["autoCompactWindow"] as? Int == 633_000)
+    }
+
+    /// Memory is taken as a Claude session starts and kept for it, since a resumed one keeps its first system prompt.
+    @Test func memoryIsWhatItWasWhenTheThreadStarted() async throws {
+        let root = try scratch.make()
+        let remembering = try OptionsFixture(root, thread: "remembering")
+        let first = try await remembering.turn(["memory": "on"])
+        #expect(first.settings["autoMemoryEnabled"] == nil)
+        #expect((first.settings["claudeMdExcludes"] as? [String])?.contains("**/config/rules/**") == true)
+        #expect(first.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == nil && first.env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == nil)
+        let later = try await remembering.turn([:])
+        #expect(later.args.contains("--resume"))
+        #expect(later.settings["autoMemoryEnabled"] == nil)
+
+        let forgetful = try OptionsFixture(root, thread: "forgetful")
+        _ = try await forgetful.turn([:])
+        let turnedOn = try await forgetful.turn(["memory": "on"])
+        #expect(turnedOn.settings["autoMemoryEnabled"] as? Bool == false)
+    }
+
+    /// A side chat keeps no memory, whatever the switch says.
+    @Test func aSideChatNeverRemembers() async throws {
+        let f = try OptionsFixture(scratch.make(), tools: "Read,Glob,Grep")
+        let turn = try await f.turn(["memory": "on"])
+        #expect(turn.settings["autoMemoryEnabled"] as? Bool == false)
+        #expect(turn.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1")
+    }
+
     @Test func completeAnswersOutsideTheConversationWithoutTools() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         case "$*" in *"--no-session-persistence"*) ;; *) exit 5 ;; esac

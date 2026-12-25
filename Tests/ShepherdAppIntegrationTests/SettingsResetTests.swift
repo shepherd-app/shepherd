@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdSessions
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
@@ -35,6 +36,21 @@ struct SettingsResetTests {
         #expect(app.keybindings.overrides.isEmpty)
         #expect(app.themeManager.mode == .system)
         #expect(app.server.state == workspace && vm.state == workspace)
+    }
+
+    @Test func resettingTakesPisLimitsBackOutOfItsSettings() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let vm = try await app.start(with: Fixture.state(spaces: [], agents: []))
+        let home = app.server.pi.files
+        try PiLimits.set("cacheWarming", to: "idle", in: home)
+        try PiLimits.set("retries", to: "10", in: home)
+        #expect(PiLimits.values(in: home) == ["cacheWarming": "idle", "retries": "10"])
+
+        vm.resetSettings()
+
+        PiLimits.queue.sync {}
+        #expect(PiLimits.values(in: home).isEmpty)
     }
 
     /// The editor variant marker is written first; if that fails, nothing else may change.

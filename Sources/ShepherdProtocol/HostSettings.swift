@@ -162,6 +162,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var threadGroupsEnabled: Bool
     /// Settings ▸ Harnesses (`harnessesCapability`), in the order shown. Older hosts omit it: they run every thread on pi.
     public var harnesses: [Harness]
+    /// What the person changed on each harness's page, for that harness alone (`HarnessSettings`,
+    /// `hostSettingsHarnessOptionsCapability`). Older hosts omit it. What this client doesn't know is kept as sent.
+    public var harnessOptions: HarnessSettings.Values
     /// Legacy: Settings ▸ Experiments ▸ Loops, which is gone now that Loops are on everywhere. Kept so
     /// a client from the experiment's releases still shows Loops; hosts send true. Older hosts omit it,
     /// which reads as false (they serve Run loops only, as `loops.v1` says).
@@ -235,7 +238,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
                 fleetWeights: [String: FleetSendWeight] = [:], fleetThreadsCanSend: Bool = false,
                 fleetThreadCap: Int = HostSettings.fleetThreadCapDefault, fleetAutoDispatch: Bool? = nil,
                 fleetBatteryCountsHalf: Bool = true, fleetUncommitted: FleetUncommittedChanges = .sendThem,
-                fleetSnapshotExcludes: [String: FleetSnapshotExcludes] = [:], fleetCheckIgnores: [String: [String]] = [:]) {
+                fleetSnapshotExcludes: [String: FleetSnapshotExcludes] = [:], fleetCheckIgnores: [String: [String]] = [:],
+                harnessOptions: HarnessSettings.Values = [:]) {
+        self.harnessOptions = harnessOptions
         self.shepherdVersion = shepherdVersion
         self.piVersion = piVersion
         self.defaultModel = defaultModel
@@ -295,7 +300,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case deleteLocalBranch, mergePRAutomatically, mergeMethod, closeOnMerge, backgroundService, listenerPort, listenerProblem, listenerProblemDetail, bundledExtensions, installedExtensions
         case updatePiDaily, updateExtensionsDaily, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores
         case designToolEnabled, threadsStartThreads, subThreadPlace, computerUseEnabled, threadGroupsEnabled, harnesses, loopsEnabled, subagentDefaults, worktreeDeleteAction
-        case skillsInSlashMenu, mcpProjectConfig, slashCommands, hiddenSlashCommands
+        case skillsInSlashMenu, mcpProjectConfig, slashCommands, hiddenSlashCommands, harnessOptions
     }
 
     public init(from decoder: Decoder) throws {
@@ -354,6 +359,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         fleetCheckIgnores = (try? c.decodeIfPresent([String: [String]].self, forKey: .fleetCheckIgnores)) ?? [:]
         fleetAutoDispatch = (try? c.decodeIfPresent(Bool.self, forKey: .fleetAutoDispatch)) ?? nil
         fleetBatteryCountsHalf = (try? c.decodeIfPresent(Bool.self, forKey: .fleetBatteryCountsHalf)) ?? true
+        harnessOptions = (try? c.decodeIfPresent(HarnessSettings.Values.self, forKey: .harnessOptions)) ?? [:]
     }
 
     /// Applies one change, as the host does.
@@ -403,6 +409,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case .harness(let id, let on):
             if let index = harnesses.firstIndex(where: { $0.id == id }) { harnesses[index].on = on }
         case .loopsEnabled(let on): loopsEnabled = on
+        case .harnessOption(let harness, let option, let value):
+            harnessOptions = HarnessSettings.changing(harnessOptions, harness: harness, option: option, to: value)
         case .subagentDefaults(var defaults):
             defaults.concurrency = min(SubagentDefaults.concurrencyRange.upperBound, max(SubagentDefaults.concurrencyRange.lowerBound, defaults.concurrency))
             subagentDefaults = defaults
@@ -488,6 +496,9 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
     /// Legacy: the Loops experiment's switch, from a client of its releases. Hosts no longer offer
     /// `RemoteProtocol.loopsExperimentCapability`, and one that is sent changes nothing.
     case loopsEnabled(Bool)
+    /// One harness's own setting (`HarnessSettings`); nil is back to the default.
+    /// `RemoteProtocol.hostSettingsHarnessOptionsCapability`. The host refuses one it doesn't know.
+    case harnessOption(harness: String, option: String, value: String?)
     /// The cases below need `RemoteProtocol.hostSettingsV2Capability`.
     case subagentDefaults(HostSettings.SubagentDefaults)
     case worktreeDeleteAction(HostSettings.WorktreeDeleteAction)
@@ -520,6 +531,7 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
         case .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand:
             RemoteProtocol.hostSettingsV2Capability
         case .closeOnMerge: RemoteProtocol.hostSettingsCloseOnMergeCapability
+        case .harnessOption: RemoteProtocol.hostSettingsHarnessOptionsCapability
         default: nil
         }
     }

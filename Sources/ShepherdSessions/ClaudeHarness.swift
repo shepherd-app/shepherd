@@ -85,11 +85,18 @@ public struct ClaudeHarness: AgentHarness {
         let (models, downloading) = try account.availableModels()
         guard !models.isEmpty else { throw AgentStartFailure(message: "Claude Code listed no models.") }
         if !downloading { Self.keep(models, key: key, generation: generation) }
+        // The account's own list, however old, before the shipped one.
+        let shown = if downloading, let hit, hit.key == key { hit.models } else { models }
+        // Before the download, whose own list must not be written over.
+        Self.saveEffortModels(shown, root: home)
         // Behind an answer that is already given: the first catalog, or one with models released since.
         Self.download(account, key: key, generation: generation, revised: revised)
-        // The account's own list, however old, before the shipped one.
-        if downloading, let hit, hit.key == key { return hit.models }
-        return models
+        return shown
+    }
+
+    /// The adapter is another process: this is how it knows which models take thinking summaries.
+    private static func saveEffortModels(_ models: [ClaudeAccount.Model], root: URL) {
+        ClaudeOptions.saveEffortModels(models.filter { !$0.effortLevels.isEmpty }.map(\.id), root: root)
     }
 
     @discardableResult
@@ -113,9 +120,13 @@ public struct ClaudeHarness: AgentHarness {
             let models = (try? account.downloadedModels()) ?? nil
             listed.withLock { if $0.downloading == generation { $0.downloading = nil } }
             guard let models, !models.isEmpty, keep(models, key: key, generation: generation) else { return }
+            saveEffortModels(models, root: account.root)
             revised(listing(models))
         }
     }
+
+    /// Settings ▸ Claude Code, which a running thread's adapter reads before each turn.
+    func writeOptions(_ values: HarnessSettings.Values) throws { try ClaudeOptions.write(values, root: home) }
 
     /// Sign-in, sign-out and key changes can change which models the account offers.
     static func invalidateModels() {
@@ -166,6 +177,8 @@ public struct ClaudeHarness: AgentHarness {
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         guard let executable else { throw AgentStartFailure(message: "Install Claude Code in Settings ▸ Claude Code, then retry.") }
         let account = ClaudeAccount(executable: executable, root: home)
+        // Before the environment is built, which reads them.
+        try writeOptions(launch.options)
         guard account.isSignedIn() else {
             throw AgentStartFailure(message: "Sign in to Claude Code or add an API key in Settings ▸ Claude Code, then retry.")
         }
@@ -182,6 +195,7 @@ public struct ClaudeHarness: AgentHarness {
         guard let folder = directory(session), let app = Bundle.main.executablePath else {
             throw AgentStartFailure(message: "Could not start this Claude Code thread.")
         }
+        try writeOptions(launch.options)
         var env = environment.merging(launch.toolEnvironment.filter { [CommandEnvironment.key, CommandEnvironment.pathKey].contains($0.key) }) { $1 }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let coordinator = agent.coordinatorFor != nil, readOnly = agent.sideChatOf != nil

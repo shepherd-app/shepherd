@@ -62,7 +62,7 @@ One serial queue owns all server state; every `PTYSession` and `RPCSession` queu
 ## Commands get the person's terminal environment
 
 - One script (`CommandEnvironment`) serves every harness: add a new harness's hook to it and to `CommandEnvironmentTests`, never another copy.
-- Only a launch `MuseHarness.fullAccess` allows gets it; restricted threads keep their harness's own environment.
+- Only a launch `MuseHarness.fullAccess` allows, with its harness's Ask before acting off, gets it; restricted threads keep their harness's own environment.
 - Values go only into its `0600` file, never an argument, log or `SessionCommand`. It prints nothing (Claude Code's MCP servers start through it).
 - It never changes what a harness process is signed in with. A new stored key or private folder is removed there.
 
@@ -120,7 +120,7 @@ One serial queue owns all server state; every `PTYSession` and `RPCSession` queu
   - `agy` owns sign-in (`agy login` on user click only; pass through only `accounts.google.com` URLs). Never send ACP `authenticate` or write `~/.gemini`, `~/.antigravity`, or repo `.agents`. Fleet syncs `agy`'s `gemini` Keychain entry across Macs via `/usr/bin/security` (`FleetSecurityKeychainSource`).
   - Never log `agy` stderr or show raw error text (may contain secrets).
   - Usage comes from `agy usage --json` (`AntigravityUsage`, ≤ 1/min, off main/server queues, cleared on sign-out/re-sign-in).
-  - Full-access flag applies to ordinary threads only (`MuseHarness.fullAccess == false` never gets it). Never answer permission prompts with always-allow.
+  - Full-access flag applies to ordinary threads only (`MuseHarness.fullAccess == false`, or Ask before acting is on, never gets it). Never answer permission prompts with always-allow.
   - Never expose Antigravity as a provider to other harnesses or for titles, commits, suggestions, or image descriptions (Google terms).
 
 ## Switching is a visibility flip, never a remount

@@ -28,6 +28,7 @@ struct MuseModelListingTests {
             try #"""
             #!/bin/sh
             case "$*" in *--no-session-log*) exit 9 ;; esac
+            case "$*" in *"--contributor-mode off"*) ;; *) exit 8 ;; esac
             here='\#(dir.path)'
             echo run >> "$here/runs"
             reply() { echo "{\"jsonrpc\":\"2.0\",\"id\":$1,\"result\":$2}"; }

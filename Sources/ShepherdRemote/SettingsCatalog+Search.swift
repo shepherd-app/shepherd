@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 
 // What Settings search finds on each page: the described rows, as the page draws them now, and a small list for what is not
 // described yet (accounts, MCP servers, Hooks, Skills, a device's own settings). A row in one of those lists is one the app draws.
@@ -20,6 +21,8 @@ extension SettingsCatalog {
     private enum Part {
         case group(Group)
         case row(String, [String] = [])
+        /// A harness's own cards (`HarnessSettings`).
+        case options(String, [HarnessSetting.Group] = HarnessSetting.Group.allCases)
     }
 
     /// What a page draws, in order. `olderHost` is a client's page for a host that predates `harnesses.v1`: the accounts are on
@@ -35,6 +38,14 @@ extension SettingsCatalog {
                 group.rows(shown).map { Entry(page: page, title: $0.title, keywords: $0.keywords, row: $0) }
             case .row(let title, let keywords):
                 [Entry(page: page, title: title, keywords: keywords, row: nil)]
+            case .options(let harness, let groups):
+                if shown.capabilities?.contains(RemoteProtocol.hostSettingsHarnessOptionsCapability) == false {
+                    []
+                } else {
+                    HarnessSettings.sections(of: harness, in: groups).flatMap { section in
+                        section.rows.map { Entry(page: page, title: $0.title, keywords: $0.keywords + [section.title], row: nil) }
+                    }
+                }
             }
         }
     }
@@ -71,19 +82,19 @@ extension SettingsCatalog {
         case .kestrel:
             [.row("Kestrel", ["engine", "agent", "harness", "swift"]), .row("Subscriptions"),
              .row("OpenAI", ["ChatGPT", "login", "sign in", "sign out"]), .row("Google Cloud", ["Gemini", "login", "sign in"]),
-             .row("API keys", ["Anthropic", "Kimi", "DeepSeek"]), .row("Add an API key")]
+             .row("API keys", ["Anthropic", "Kimi", "DeepSeek"]), .row("Add an API key"), .options("kestrel")]
         case .claude:
             [.row("Claude Code", ["engine", "agent", "harness", "Anthropic", "install", "update"]),
-             .row("Subscriptions", ["login", "sign in", "sign out"]), .row("API keys"), .row("Add an API key")]
+             .row("Subscriptions", ["login", "sign in", "sign out"]), .row("API keys"), .row("Add an API key"), .options("claude")]
         case .codex:
             [.row("Codex", ["engine", "agent", "harness", "OpenAI", "install", "full access"]), .row("Subscription", ["usage", "limits", "login"]),
-             .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add API key")]
+             .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add API key"), .options("codex")]
         case .antigravity:
             [.row("Antigravity", ["engine", "agent", "harness", "Google", "Gemini", "agy", "install"]),
-             .row("Google", ["login", "account", "full access"]), .row("Sign in with Google")]
+             .row("Google", ["login", "account", "full access"]), .row("Sign in with Google"), .options("antigravity")]
         case .muse:
             [.row("Muse Code", ["engine", "agent", "harness", "Meta", "install"]), .row("Subscription", ["usage", "limits", "login"]),
-             .row("Sign in with Meta"), .row("Sign out"), .row("API keys"), .row("Add API key")]
+             .row("Sign in with Meta"), .row("Sign out"), .row("API keys"), .row("Add API key"), .options("muse")]
         case .pi:
             [.row("Pi", ["engine", "agent", "harness"]),
              .row("Subscriptions", ["login", "log in", "sign in", "oauth", "subscription", "auth.json", "claude", "chatgpt", "copilot",
@@ -97,7 +108,7 @@ extension SettingsCatalog {
                                  "didn't load"]),
              .group(.slashCommands),
              .row("APPEND_SYSTEM.md", ["instructions", "system prompt", "override", "history", "restore", "undo"]),
-             .group(.context), .group(.subagents),
+             .options("pi", [.behavior]), .group(.context), .options("pi", [.limits]), .group(.subagents),
              .row("Shepherd’s pi", ["shepherd's pi", "version", "engine", "home", "folder", "pi"]), .row("Models")]
         case .models, .agents, .git:
             groups(on: page).map { .group($0) }
@@ -183,18 +194,20 @@ extension SettingsCatalog {
             mcpServers + groups(on: page).map { .group($0) }
         case .pi:
             [.row("Pi")] + providers + [.group(.subscriptions)] + providerKeys + extensions + [.group(.slashCommands)] + piInstructions
-                + [.group(.context), .group(.subagents)]
+                + [.options("pi", [.behavior]), .group(.context), .options("pi", [.limits]), .group(.subagents)]
         case .kestrel:
             [.row("Kestrel"), .row("Subscriptions"), .row("Sign in with ChatGPT"), .row("Sign in"), .row("Sign out"), .row("API keys"),
-             .row("Add an API key"), .row("Remove")]
+             .row("Add an API key"), .row("Remove"), .options("kestrel")]
         case .claude:
-            [.row("Claude Code"), .row("Subscriptions"), .row("Sign in"), .row("Sign out"), .row("API keys"), .row("Add an API key"), .row("Remove")]
+            [.row("Claude Code"), .row("Subscriptions"), .row("Sign in"), .row("Sign out"), .row("API keys"), .row("Add an API key"), .row("Remove"), .options("claude")]
         case .codex:
-            [.row("Codex"), .row("Subscription"), .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add an API key"), .row("Remove")]
+            [.row("Codex"), .row("Subscription"), .row("Sign in with ChatGPT"), .row("Sign out"), .row("API keys"), .row("Add an API key"), .row("Remove"),
+             .options("codex")]
         case .antigravity:
-            [.row("Antigravity", ["agy", "Gemini", "harness"]), .row("Google", ["account", "full access"]), .row("Sign in with Google")]
+            [.row("Antigravity", ["agy", "Gemini", "harness"]), .row("Google", ["account", "full access"]), .row("Sign in with Google"), .options("antigravity")]
         case .muse:
-            [.row("Muse Code"), .row("Subscription"), .row("Sign in with Meta"), .row("Sign out"), .row("API keys"), .row("Add API key"), .row("Remove")]
+            [.row("Muse Code"), .row("Subscription"), .row("Sign in with Meta"), .row("Sign out"), .row("API keys"), .row("Add API key"), .row("Remove"),
+             .options("muse")]
         case .instructions:
             [.row("AGENTS.md"), .row("History"), .row("Restore"), .row("Save")]
         case .skills:

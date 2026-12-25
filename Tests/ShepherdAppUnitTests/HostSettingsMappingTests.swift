@@ -35,6 +35,35 @@ struct HostSettingsMappingTests {
         #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).defaultModel == nil)
     }
 
+    /// Kestrel used Pi's two until this version: it starts with a copy, once, and from then on each changes alone.
+    @Test func kestrelCopiesWhatItSharedWithPiOnce() {
+        let defaults = Fixture.defaults()
+        defaults.set(70, forKey: AppSettings.Key.compactAtPercent)
+        defaults.set(false, forKey: AppSettings.Key.trimToolOutput)
+        let app = AppSettings(store: defaults)
+        #expect(app.harnessOptions == ["kestrel": ["compactAt": "70", "trimToolOutput": "off"]])
+        app.compactAtPercent = 90
+        app.trimToolOutput = true
+        #expect(app.harnessOptions["kestrel"] == ["compactAt": "70", "trimToolOutput": "off"], "an older client changes Pi only")
+        app.harnessOptions = [:]
+        #expect(AppSettings(store: defaults).harnessOptions.isEmpty, "Kestrel's default is not replaced by Pi's on the next start")
+        #expect(AppSettings(store: Fixture.defaults()).harnessOptions.isEmpty)
+    }
+
+    @Test func theHostRefusesASettingItDoesNotOffer() {
+        let app = AppSettings(store: Fixture.defaults())
+        #expect(HostSettingsMapping.apply(.harnessOption(harness: "claude", option: "memory", value: "on"), to: app) == nil)
+        for change in [HostSettingChange.harnessOption(harness: "osprey", option: "memory", value: "on"),
+                       .harnessOption(harness: "claude", option: "someday", value: "on"),
+                       .harnessOption(harness: "claude", option: "memory", value: "maybe")] {
+            #expect(HostSettingsMapping.apply(change, to: app) != nil)
+        }
+        #expect(app.harnessOptions == ["claude": ["memory": "on"]])
+        #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).harnessOptions == app.harnessOptions)
+        app.resetToDefaults()
+        #expect(app.harnessOptions.isEmpty)
+    }
+
     /// A switch the Mac serves is a row both apps draw, and a row's switch is one the Mac serves.
     @Test func everyBundledSwitchTheMacServesHasOneRow() {
         #expect(SettingsCatalog.Row.allCases.compactMap(\.bundled).sorted() == HostSettingsMapping.bundled.map(\.id).sorted())
@@ -99,7 +128,7 @@ struct HostSettingsMappingTests {
                  .bundledExtension, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap, .fleetUncommitted, .fleetSnapshotExcludes,
                  .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf, .designToolEnabled, .threadsStartThreads, .subThreadPlace,
                  .computerUseEnabled, .threadGroupsEnabled, .harness, .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu,
-                 .mcpProjectConfig, .slashCommand: false
+                 .mcpProjectConfig, .slashCommand, .harnessOption: false
             }
         }
         let host = UUID()
@@ -116,6 +145,7 @@ struct HostSettingsMappingTests {
             .harness(id: "kestrel", on: true), .loopsEnabled(true),
             .subagentDefaults(.init(concurrency: 8, model: "acme/child", thinking: .high, context: .fork)),
             .worktreeDeleteAction(.keepWorktree), .skillsInSlashMenu(false), .mcpProjectConfig(true), .slashCommand(name: "fix-tests", on: false),
+            .harnessOption(harness: "claude", option: "memory", value: "on"),
         ]
         for change in samples {
             let app = AppSettings(store: Fixture.defaults())

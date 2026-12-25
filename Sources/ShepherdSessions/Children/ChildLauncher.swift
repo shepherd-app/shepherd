@@ -14,6 +14,8 @@ struct ChildLauncher: Sendable {
     /// The parent is a Muse thread with full access, as Muse's own subagents would have had from it.
     var museFullAccess = false
     var codex: CodexHarness?
+    /// Settings ▸ a harness's page, as a helper of this parent gets it.
+    var options: HarnessSettings.Values = [:]
     /// Settings ▸ Instructions, which a Kestrel helper gets as a Kestrel thread does (pi reads its own).
     var instructionsDirectory: URL = ShepherdPaths.instructionsDirectory()
     var userHome: String = NSHomeDirectory()
@@ -95,16 +97,44 @@ struct ChildLauncher: Sendable {
     }
 
     /// Pi receives launch paths only. The adapter, not the parent, resolves the Muse account.
-    static func museSetup(_ muse: MuseHarness) -> String? {
+    /// What a Pi parent's children extension starts a Muse helper with; `env` is the page's settings, as `museCommand` adds them,
+    /// and `current` the file that holds them as they are now (`writeOptions`).
+    static func museSetup(_ muse: MuseHarness, options: HarnessSettings.Values = [:], current: URL? = nil) -> String? {
         guard let executable = Bundle.main.executableURL, let binary = muse.binary else { return nil }
-        let setup = ["command": executable.path, "binary": binary.path, "home": muse.home.path]
-        return (try? JSONEncoder().encode(setup)).map { String(decoding: $0, as: UTF8.self) }
+        return setup(command: executable.path, binary: binary.path, home: muse.home.path,
+                     env: museOptions(options), current: current)
     }
 
-    static func codexSetup(_ codex: CodexHarness) -> String? {
+    static func optionsFile(in home: PiHome) -> URL { home.directory.appendingPathComponent("helper-options.json") }
+
+    /// The pages' settings for a Pi parent's adapter helpers, rewritten as they change: a running thread's children
+    /// extension reads them as it starts one, so a helper never shares or reports what was since turned off.
+    static func writeOptions(_ values: HarnessSettings.Values, in home: PiHome) throws {
+        let file = optionsFile(in: home)
+        guard home.contains(file.path) else { throw PiHomeError("\(file.path) leads outside Shepherd's pi home") }
+        try FileManager.default.createDirectory(at: home.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let chosen = ["muse": museOptions(values), "codex": codexOptions(values)]
+        try PiHome.write(JSONSerialization.data(withJSONObject: chosen, options: .sortedKeys), to: file, mode: 0o600)
+    }
+
+    private static func museOptions(_ values: HarnessSettings.Values) -> [String: String] {
+        MuseConfiguration.optionEnvironment(values, asks: false)
+    }
+
+    private static func codexOptions(_ values: HarnessSettings.Values) -> [String: String] {
+        CodexConfiguration.optionsValue(values).map { [CodexConfiguration.optionsKey: $0] } ?? [:]
+    }
+
+    private static func setup(command: String, binary: String, home: String, env: [String: String], current: URL?) -> String? {
+        var setup: [String: Any] = ["command": command, "binary": binary, "home": home]
+        if !env.isEmpty { setup["env"] = env }
+        if let current { setup["options"] = current.path }
+        return (try? JSONSerialization.data(withJSONObject: setup, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    static func codexSetup(_ codex: CodexHarness, options: HarnessSettings.Values = [:], current: URL? = nil) -> String? {
         guard let executable = codex.executable, case .ready(_, let binary)? = codex.discovery.snapshot else { return nil }
-        let setup = ["command": executable.path, "binary": binary.path, "home": codex.home.path]
-        return (try? JSONEncoder().encode(setup)).map { String(decoding: $0, as: UTF8.self) }
+        return setup(command: executable.path, binary: binary.path, home: codex.home.path, env: codexOptions(options), current: current)
     }
 
     /// MSP provides these two permission modes, not a per-tool allowlist. Never widen a narrower profile.
@@ -138,7 +168,10 @@ struct ChildLauncher: Sendable {
         env["SHEPHERD_MUSE_MODEL"] = String(run.model.dropFirst("meta/".count))
         env["SHEPHERD_MUSE_THINKING"] = run.thinking
         env["SHEPHERD_MUSE_SEED"] = run.seed?.path
-        if readOnly { env["SHEPHERD_MUSE_READ_ONLY"] = "1" } else if museFullAccess {
+        // A helper asks nothing, since the host stops one at its first question: Ask before acting only takes its full access.
+        env.merge(MuseConfiguration.optionEnvironment(options, asks: false)) { $1 }
+        if readOnly { env["SHEPHERD_MUSE_READ_ONLY"] = "1" }
+        else if museFullAccess && !HarnessSettings.asksFirst("muse", in: options) {
             env[MuseConfiguration.helperAccessKey] = "1"
             env.merge(MuseHarness.commandAccess(commandEnvironment)) { $1 }
         }
@@ -160,6 +193,7 @@ struct ChildLauncher: Sendable {
         var env = CodexHarness.environment(inherited: codex.discovery.inherited(environment), loginPath: codex.discovery.loginPath)
         env["SHEPHERD_CHILD"] = "1"
         env["SHEPHERD_CODEX_ACCESS"] = (readOnly ? CodexAccess.readOnly : .restricted).rawValue
+        env[CodexConfiguration.optionsKey] = CodexConfiguration.optionsValue(options)
         env["SHEPHERD_CODEX_BINARY"] = binary.path
         env["SHEPHERD_CODEX_HOME"] = codex.home.path
         env["SHEPHERD_CODEX_CHILD_DIR"] = run.dir.path
@@ -188,6 +222,7 @@ struct ChildLauncher: Sendable {
         guard let pi, let bridge else { throw Unavailable(description: "Shepherd child extension path is missing") }
         var env = baseEnvironment(run)
         env["PI_OFFLINE"] = "1"
+        env.merge(AgentLaunch.piCommandLimit(options)) { $1 }
         let own = Self.own(run.tools)
         if own.contains(Self.waitTool) { env["SHEPHERD_CHILD_WAIT"] = "1" }
         env["SHEPHERD_CHILD_TOOLS"] = String(decoding: try JSONSerialization.data(withJSONObject: run.tools + own), as: UTF8.self)

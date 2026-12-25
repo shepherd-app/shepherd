@@ -64,6 +64,9 @@ struct SettingsWritePathTests {
     /// generation model, then removed.
     private static let retired: Set<String> = ["legacyNamingModel"]
 
+    /// Written once to record that a migration ran; not a setting.
+    private static let markers: Set<String> = ["kestrelSettingsSplit"]
+
     private static var sources: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources")
@@ -83,7 +86,8 @@ struct SettingsWritePathTests {
             if let name = match.1 { written.insert(String(name)) } else if let literal = match.2 { literals.insert(String(literal)) }
         }
         guard literals.isEmpty else { throw Inventory("settings written to a key that is not declared in AppSettings.Key: \(literals.sorted())") }
-        let names = Set(declared.keys).subtracting(retired)
+        let names = Set(declared.keys).subtracting(retired).subtracting(markers)
+        written.subtract(markers)
         guard written == names else {
             throw Inventory("AppSettings.Key declares and `store.set` writes differ: declared only \(names.subtracting(written).sorted()), written only \(written.subtracting(names).sorted())")
         }
@@ -366,6 +370,7 @@ struct SettingsWritePathTests {
             next(K.subThreadPlace, \.subThreadPlace),
             flip(K.codemode, \.codemode),
             probe(K.compactAtPercent, \.compactAtPercent, to: 80, show: { encoded($0) }),
+            probe(K.harnessOptions, \.harnessOptions, to: ["claude": ["memory": "on"]], show: { encoded($0) }),
             probe(K.shellPath, \.shellPath, to: "/bin/bash"),
             probe(K.editor, \.editor, to: "acme-edit", show: { encoded($0) }),
             probe(K.editorsByType, \.editorsByType, to: ["swift": "acme-edit"], show: { encoded($0) }),
@@ -440,7 +445,7 @@ struct SettingsWritePathTests {
                  .bundledExtension, .updatePiDaily, .updateExtensionsDaily, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap,
                  .fleetUncommitted, .fleetSnapshotExcludes, .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf,
                  .designToolEnabled, .threadsStartThreads, .subThreadPlace, .computerUseEnabled, .threadGroupsEnabled, .harness, .loopsEnabled, .subagentDefaults,
-                 .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand: break
+                 .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand, .harnessOption: break
             }
         }
         let list: [(String, HostSettingChange)] = [
@@ -455,6 +460,12 @@ struct SettingsWritePathTests {
             ("visionModel", .visionModel("acme/vision")),
             ("compactAtPercent", .compactAtPercent(80)),
             ("compactAtPercent.notOffered", .compactAtPercent(75)),
+            ("harnessOption", .harnessOption(harness: "claude", option: "webAccess", value: "off")),
+            ("harnessOption.kestrel", .harnessOption(harness: "kestrel", option: "compactAt", value: "80")),
+            ("harnessOption.backToDefault", .harnessOption(harness: "claude", option: "webAccess", value: nil)),
+            ("harnessOption.piFile", .harnessOption(harness: "pi", option: "retries", value: "5")),
+            ("harnessOption.notOffered", .harnessOption(harness: "codex", option: "webAccess", value: "cached")),
+            ("harnessOption.unknown", .harnessOption(harness: "osprey", option: "webAccess", value: "off")),
             ("queueDelivery", .queueDelivery(.oneAtATime)),
             ("goalCrossProviderEvaluation", .goalCrossProviderEvaluation(true)),
             ("goalsEnabled", .goalsEnabled(true)),
@@ -507,6 +518,7 @@ struct SettingsWritePathTests {
         let hostValues: [String: String] = [
             "defaultModel": "\"acme/model-c\"", "defaultThinking": "\"low\"", "defaultServiceTier": "\"standard\"",
             "textGenerationModel": "\"acme/text-c\"", "promptSuggestions": "true", "visionModel": "\"acme/vision-c\"", "compactAtPercent": "60",
+            "kestrelCompactAtPercent": "70", "kestrelTrimToolOutput": "false",
             "queueDelivery": "\"all\"", "worktreeBase": "\"fresh\"", "fetchBeforeCreating": "true", "generatePRDescriptions": "true",
             "closeOnMerge": "false", "worktreeDeleteAction": "\"removeWorktree\"", "fleetThreadsCanSend": "false", "fleetThreadCap": "7",
             "fleetAutoDispatch": "false", "fleetBatteryCountsHalf": "true", "fleetUncommitted": "\"sendThem\"", "designToolEnabled": "true",

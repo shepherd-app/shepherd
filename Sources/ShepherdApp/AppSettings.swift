@@ -94,6 +94,9 @@ final class AppSettings {
         static let subThreadPlace = "shepherd.agent.subThreadPlace"
         static let codemode = "shepherd.agent.codemode"
         static let compactAtPercent = "shepherd.agent.compactAtPercent"
+        static let harnessOptions = "shepherd.agent.harnessOptions"
+        /// Set once Kestrel has its own copy of the two settings it shared with Pi; a reset keeps it.
+        static let kestrelSettingsSplit = "shepherd.agent.kestrelSettingsSplit"
         static let piPanesExtension = "shepherd.pi.extension.panes"
         static let piReviewExtension = "shepherd.pi.extension.review"
         static let subagentDisplay = "shepherd.pi.extension.subagents"
@@ -151,7 +154,7 @@ final class AppSettings {
 
         static let all = [
             terminalFontFamily, terminalFontSize, defaultModel,
-            defaultThinking, defaultServiceTier, textGenerationModel, promptSuggestions, visionModel, queueDelivery, trimToolOutput, notifyOnTurnFinished, deferTools, threadsStartThreads, subThreadPlace, codemode, compactAtPercent, shellPath, editor, editorsByType,
+            defaultThinking, defaultServiceTier, textGenerationModel, promptSuggestions, visionModel, queueDelivery, trimToolOutput, notifyOnTurnFinished, deferTools, threadsStartThreads, subThreadPlace, codemode, compactAtPercent, harnessOptions, shellPath, editor, editorsByType,
             piPanesExtension, piReviewExtension, subagentDisplay, piNativeSubagents,
             piMCPExtension, piBrowserExtension, piUsageExtension, piDesignReferences,
             childConcurrency, childModel, childThinking, childContext,
@@ -335,6 +338,36 @@ final class AppSettings {
             store.set(notifyOnTurnFinished, forKey: Key.notifyOnTurnFinished)
             hostPreferences?.update { $0.agents.notifyOnTurnFinished = notifyOnTurnFinished }
         }
+    }
+
+    /// What the person changed on each harness's page (`HarnessSettings`), but for Pi's three in its own settings.json.
+    var harnessOptions: HarnessSettings.Values {
+        didSet {
+            store.set(harnessOptions, forKey: Key.harnessOptions)
+            hostPreferences?.update { $0.agents.harnessOptions = harnessOptions }
+            if harnessOptions != oldValue { onHarnessOptionsChange?(harnessOptions) }
+        }
+    }
+    @ObservationIgnored var onHarnessOptionsChange: ((HarnessSettings.Values) -> Void)?
+
+    /// Changes one harness's setting; nil, or its default, goes back to today's behavior.
+    func set(_ setting: HarnessSetting, to value: String?) {
+        let next = HarnessSettings.changing(harnessOptions, harness: setting.harness, option: setting.option, to: value)
+        if next != harnessOptions { harnessOptions = next }
+    }
+
+    /// Kestrel used Pi's Compact at and Trim old tool output; the first start of the version that splits them
+    /// copies what is saved, so nothing changes by itself.
+    private static func splitKestrelSettings(in store: UserDefaults, options: HarnessSettings.Values,
+                                             compactAt: Int?, trim: Bool) -> HarnessSettings.Values {
+        guard !store.bool(forKey: Key.kestrelSettingsSplit) else { return options }
+        var options = HarnessSettings.changing(options, harness: "kestrel", option: HarnessSettings.Option.compactAt,
+                                               to: compactAt.map(String.init))
+        options = HarnessSettings.changing(options, harness: "kestrel", option: HarnessSettings.Option.trimToolOutput,
+                                           to: trim ? nil : HarnessSetting.off)
+        if !options.isEmpty { store.set(options, forKey: Key.harnessOptions) }
+        store.set(true, forKey: Key.kestrelSettingsSplit)
+        return options
     }
 
     /// Settings ▸ Pi ▸ Load rarely used tools on demand: agents get `SHEPHERD_DEFER_TOOLS=1`, so the browser,
@@ -967,6 +1000,7 @@ final class AppSettings {
         agents.subThreadPlace = subThreadPlace
         agents.codemode = codemode
         agents.compactAtPercent = compactAtPercent
+        agents.harnessOptions = harnessOptions
         return agents
     }
 
@@ -1022,6 +1056,10 @@ final class AppSettings {
         subThreadPlace = store.string(forKey: Key.subThreadPlace).flatMap(SpawnPlace.init(rawValue:)) ?? .checkout
         codemode = store.object(forKey: Key.codemode) as? Bool ?? true
         compactAtPercent = (store.object(forKey: Key.compactAtPercent) as? Int).flatMap { PiCompactionThreshold.choices.contains($0) ? $0 : nil }
+        harnessOptions = Self.splitKestrelSettings(
+            in: store, options: store.dictionary(forKey: Key.harnessOptions) as? HarnessSettings.Values ?? [:],
+            compactAt: (store.object(forKey: Key.compactAtPercent) as? Int).flatMap { PiCompactionThreshold.choices.contains($0) ? $0 : nil },
+            trim: store.object(forKey: Key.trimToolOutput) as? Bool ?? true)
         piPanesExtension = store.object(forKey: Key.piPanesExtension) as? Bool ?? true
         piReviewExtension = store.object(forKey: Key.piReviewExtension) as? Bool ?? true
         subagentDisplay = store.object(forKey: Key.subagentDisplay) as? Bool ?? true
@@ -1153,6 +1191,7 @@ final class AppSettings {
         subThreadPlace = .checkout
         codemode = true
         compactAtPercent = nil
+        harnessOptions = [:]
         uiDensity = 1
         uiTextScale = 1
         sidebarWidth = Self.defaultSidebarWidth
@@ -1313,7 +1352,7 @@ final class AppSettings {
         take(\.defaultServiceTier), take(\.goalsEnabled), take(\.projectsEnabled), take(\.shareDiagnostics),
         take(\.textGenerationModel), take(\.promptSuggestions), take(\.visionModel), take(\.skillsInSlashMenu), take(\.hiddenSlashCommands), take(\.mcpProjectConfig),
         take(\.queueDelivery), take(\.trimToolOutput), take(\.notifyOnTurnFinished),
-        take(\.deferTools), take(\.threadsStartThreads), take(\.subThreadPlace), take(\.codemode), take(\.compactAtPercent), take(\.uiDensity), take(\.uiTextScale),
+        take(\.deferTools), take(\.threadsStartThreads), take(\.subThreadPlace), take(\.codemode), take(\.compactAtPercent), take(\.harnessOptions), take(\.uiDensity), take(\.uiTextScale),
         take(\.sidebarWidth), take(\.sidebarRowDensity), take(\.sidebarStyle),
         take(\.sidebarKeepIdleDays), take(\.piPanesExtension), take(\.piReviewExtension), take(\.subagentDisplay),
         take(\.piNativeSubagents), take(\.piMCPExtension), take(\.piBrowserExtension), take(\.piUsageExtension), take(\.piDesignReferences),

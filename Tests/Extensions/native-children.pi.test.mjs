@@ -1330,6 +1330,16 @@ test("a helper launch keeps only the parent's thread marker, with a fresh attemp
   });
 });
 
+test("a Pi helper keeps its parent's command time limit", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "limit-child-"));
+  try {
+    const run = { model: "fixture/model", tools: ["read"], cwd: dir, dir, thinking: "off", sessionFile: path.join(dir, "session.jsonl") };
+    const env = (parentEnv) => mod.childLaunch({ run, bridge: source, parentEnv }).env;
+    assert.equal(env({ PATH: "/usr/bin" }).SHEPHERD_COMMAND_LIMIT_SECONDS, undefined);
+    assert.equal(env({ PATH: "/usr/bin", SHEPHERD_COMMAND_LIMIT_SECONDS: "3600" }).SHEPHERD_COMMAND_LIMIT_SECONDS, "3600");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a Muse helper gets an isolated session, only its profile's permissions and no parent credentials or MCP", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-child-"));
   try {
@@ -1355,6 +1365,20 @@ test("a Muse helper gets an isolated session, only its profile's permissions and
     assert.throws(() => launch({ tools: ["read"] }), /standard read-only or worker/);
     assert.throws(() => launch({ extensions: ["custom.ts"] }), /without Pi extensions/);
     assert.throws(() => launch({ model: "muse:fixture/example" }), /muse:meta/);
+    // Settings ▸ Muse Code, as ChildLauncher.museSetup hands it: nothing of it unless something was chosen.
+    assert.equal(env.SHEPHERD_MUSE_WEB_OFF, undefined);
+    parentEnv.SHEPHERD_MUSE_CHILD = JSON.stringify({ ...setup, env: { SHEPHERD_MUSE_WEB_OFF: "1", SHEPHERD_MUSE_SHARE: "1" } });
+    const chosen = launch().env;
+    assert.equal(chosen.SHEPHERD_MUSE_WEB_OFF, "1");
+    assert.equal(chosen.SHEPHERD_MUSE_SHARE, "1");
+    // The file holds the page as it is now: what was turned off since the parent launched stays off.
+    const current = path.join(dir, "helper-options.json");
+    parentEnv.SHEPHERD_MUSE_CHILD = JSON.stringify({ ...setup, env: { SHEPHERD_MUSE_SHARE: "1" }, options: current });
+    assert.equal(launch().env.SHEPHERD_MUSE_SHARE, "1", "no file yet");
+    fs.writeFileSync(current, JSON.stringify({ muse: { SHEPHERD_MUSE_USAGE_OFF: "1" }, codex: {} }));
+    const later = launch().env;
+    assert.equal(later.SHEPHERD_MUSE_SHARE, undefined);
+    assert.equal(later.SHEPHERD_MUSE_USAGE_OFF, "1");
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1381,10 +1405,17 @@ test("a Codex helper never gets full access, its parent's keys or its MCP, and n
     for (const key of ["SHEPHERD_SOCKET", "SHEPHERD_CODEX_MCP", "SHEPHERD_CODEX_CHILD", "OPENAI_API_KEY", "CODEX_HOME", "SSH_AUTH_SOCK", "HTTP_PROXY"]) assert.equal(env[key], undefined, key);
     assert.equal(env.HTTPS_PROXY, "http://proxy.fixture");
     assert.equal(env.no_proxy, "localhost");
+    const current = path.join(dir, "helper-options.json");
+    fs.writeFileSync(current, JSON.stringify({ muse: {}, codex: { SHEPHERD_CODEX_OPTIONS: "{}" } }));
+    parentEnv.SHEPHERD_CODEX_CHILD = JSON.stringify({ ...setup, options: current });
+    assert.equal(launch().env.SHEPHERD_CODEX_OPTIONS, "{}");
     assert.match(fs.readFileSync(env.SHEPHERD_CODEX_INSTRUCTIONS, "utf8"), /^Find evidence/);
     assert.throws(() => launch({ tools: ["read"] }), /Codex requires the standard read-only or worker/);
     assert.throws(() => launch({ extensions: ["custom.ts"] }), /without Pi extensions/);
     assert.throws(() => launch({ model: "codex:fixture/example" }), /codex:openai/);
+    assert.equal(env.SHEPHERD_CODEX_OPTIONS, undefined);
+    parentEnv.SHEPHERD_CODEX_CHILD = JSON.stringify({ ...setup, env: { SHEPHERD_CODEX_OPTIONS: '{"webAccess":"disabled"}' } });
+    assert.equal(launch().env.SHEPHERD_CODEX_OPTIONS, '{"webAccess":"disabled"}');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
