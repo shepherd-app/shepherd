@@ -4,8 +4,10 @@ import ShepherdCore
 /// The MCP servers of an Antigravity thread in ACP's shape. They go to `agy acp` over stdin, never in argv or a file.
 enum AntigravityTools {
     /// Muse Code's source and skips (`MuseTools.servers`), so a server's limits are never widened.
-    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> String {
-        let text = try MuseTools.servers(agent: agent, cwd: cwd, launch: launch, withholding: nil)
+    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch,
+                        bridgeExecutable: String? = Bundle.main.executablePath) throws -> String {
+        let text = try MuseTools.servers(agent: agent, cwd: cwd, launch: launch, withholding: nil,
+                                         bridgeExecutable: bridgeExecutable)
         let named = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: AntigravityFrame] ?? [:]
         let listed = named.sorted { $0.key < $1.key }.compactMap { acp($0.key, $0.value) }
         return String(decoding: try JSONSerialization.data(withJSONObject: listed, options: [.sortedKeys, .withoutEscapingSlashes]),

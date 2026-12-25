@@ -5,7 +5,8 @@ import ShepherdRemote
 /// Settings ▸ Tools ▸ MCP servers as Codex's `config.mcp_servers` takes them. The map travels to the adapter in its
 /// environment and to `codex app-server` over stdin, never in argv or a settings file.
 enum CodexTools {
-    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> String {
+    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch,
+                        bridgeExecutable: String? = Bundle.main.executablePath) throws -> String {
         guard agent.sideChatOf == nil, agent.coordinatorFor == nil else { return "{}" }
         var servers = [String: CodexFrame]()
         var values = launch.mcp.environment
@@ -20,8 +21,20 @@ enum CodexTools {
                 continue
             }
             if let address = source["url"] as? String {
-                server["url"] = expand(address)
-                server["http_headers"] = (source["headers"] as? [String: String] ?? [:]).mapValues(expand)
+                let url = expand(address)
+                let headers = (source["headers"] as? [String: String] ?? [:]).mapValues(expand)
+                if source["auth"] as? String == "host",
+                   let signIn = launch.mcp.signIns[name],
+                   let bridge = try MCPBridge.serverSpec(agentID: agent.id, name: name, url: url, headers: headers,
+                                                         signIn: signIn, piHome: launch.piHome,
+                                                         executable: bridgeExecutable) {
+                    server["command"] = bridge.command
+                    server["args"] = bridge.args
+                    server["env"] = [String: String]()
+                } else {
+                    server["url"] = url
+                    server["http_headers"] = headers
+                }
             } else if let words = source["command"] as? [String], let command = words.first {
                 var environment = (source["env"] as? [String: String] ?? [:])
                     .filter { !$0.key.hasPrefix("SHEPHERD_") }.mapValues(expand)

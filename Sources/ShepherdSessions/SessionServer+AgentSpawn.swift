@@ -295,6 +295,7 @@ extension SessionServer {
                 let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
                 var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
                                                 instructionsDirectory: instructions.directory)
+                launch.piHome = pi.home
                 // What pi reads for a thread here: the space's own, then Settings ▸ Skills', then how to work in Shepherd.
                 let space = URL(fileURLWithPath: cwd, isDirectory: true)
                 launch.skillDirectories = [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"),
