@@ -149,9 +149,10 @@ extension RPCThreadState {
         guard event == "command" else { return }
         let prefix = "command:"
         let name = path.flatMap { $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil }
-        // A goal's refusals are whole sentences, and the host's own command names are nothing the person typed.
-        let shown = name.flatMap { $0 == "goal" || $0.hasPrefix("shepherd-") ? nil : $0 }
-        record(level: .error, text: shown.map { "/\($0) failed: \(error)" } ?? error)
+        // A goal's refusals are whole sentences, said as a plain line, and the host's own command names are nothing the person typed.
+        let goal = name == "goal" || name == "shepherd-goal"
+        let shown = name.flatMap { goal || $0.hasPrefix("shepherd-") ? nil : $0 }
+        record(level: goal ? .info : .error, text: shown.map { "/\($0) failed: \(error)" } ?? error)
     }
 
     private func record(level: NoticeLevel, text: String, kept: Bool = false) {

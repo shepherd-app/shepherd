@@ -142,6 +142,37 @@ struct ClaudeCommandShellTests {
         #expect(with.hasSuffix("\nsubstituted\njoined=ls\n"))
     }
 
+    /// Claude Code reads the file anew for each command and MCP server, while other threads' turns start.
+    @Test(arguments: [true, false])
+    func aThreadKeepsItsAccessWhenAnotherThreadsTurnStarts(fullAccessFirst: Bool) throws {
+        let mac = Mac(dir: try scratch.make())
+        let restore = mac.dir.appendingPathComponent("environment.sh")
+        try mac.write("export HOME=/fixture/theirs FIXTURE_THEIRS=theirs\n", to: restore)
+        func prefix(fullAccess: Bool) throws -> String {
+            let shell = [CommandEnvironment.key: fullAccess ? restore.path : ""]
+            return try ClaudeCommandShell.prefix(root: mac.root, person: ClaudePerson(home: mac.person, shell: shell))
+        }
+        let first = try prefix(fullAccess: fullAccessFirst)
+        let second = try prefix(fullAccess: !fullAccessFirst)
+        for (script, fullAccess) in [(first, fullAccessFirst), (second, !fullAccessFirst)] {
+            let result = try BoundedCommand.run([script, #"echo "$HOME|${FIXTURE_THEIRS-}""#],
+                                                environment: ["HOME": mac.root.path, "PATH": "/usr/bin:/bin"], timeout: 30)
+            #expect(String(decoding: result.output, as: UTF8.self) == (fullAccess ? "/fixture/theirs|theirs\n" : "\(mac.root.path)|\n"))
+        }
+    }
+
+    /// An app started from Finder has no locale of its own to give a command.
+    @Test(arguments: [("", "en_US.UTF-8"), ("export LANG=de_DE.UTF-8", "de_DE.UTF-8")])
+    func aCommandKeepsALocale(theirs: String, expected: String) throws {
+        let mac = Mac(dir: try scratch.make())
+        let restore = mac.dir.appendingPathComponent("environment.sh")
+        try mac.write(theirs + "\n", to: restore)
+        let script = try ClaudeCommandShell.prefix(root: mac.root, person: ClaudePerson(home: mac.person, shell: [CommandEnvironment.key: restore.path]))
+        let result = try BoundedCommand.run([script, #"echo "$LANG""#],
+                                            environment: ["HOME": mac.root.path, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"], timeout: 30)
+        #expect(String(decoding: result.output, as: UTF8.self) == expected + "\n")
+    }
+
     @Test func theLaunchCarriesWhereTheirShellKeepsGitAndGh() {
         let shell = ["XDG_CONFIG_HOME": "/fixture/config", "GH_CONFIG_DIR": "", "GIT_CONFIG_GLOBAL": "/fixture/gitconfig",
                      "UNRELATED": "no"]

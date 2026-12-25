@@ -24,6 +24,9 @@ final class AgentRecoveryStore {
         /// The background work the turn only waited for, its reply over (`RPCThreadState.backgroundWork`): a restart
         /// ends it, and there is no turn to continue. Older files decode it as nil; written only when set.
         var background: String?
+        /// A Claude Code thread had a question open, which a restart drops with the turn that asked it: the thread
+        /// says so. Older files decode it as nil; written only when set.
+        var question: Bool?
     }
 
     private let directory: URL
@@ -138,5 +141,6 @@ extension AgentRecoveryStore.Checkpoint {
         fence = try c.decodeIfPresent(String.self, forKey: .fence)
         heldAfterExit = try c.decodeIfPresent(Bool.self, forKey: .heldAfterExit)
         background = try c.decodeIfPresent(String.self, forKey: .background)
+        question = try c.decodeIfPresent(Bool.self, forKey: .question)
     }
 }

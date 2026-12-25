@@ -9,7 +9,7 @@ final class CodexAccountStore {
     private let accounts: CodexAccounts
     private(set) var pending = false
     var didChange: () -> Void = {}
-    private var signingIn: (cancellation: CodexAccounts.Cancellation, task: Task<Void, Never>)?
+    private var signingIn: (cancellation: CodexAccounts.Cancellation, run: RemoteSignIns.Run, task: Task<Void, Never>)?
 
     init(accounts: CodexAccounts) { self.accounts = accounts }
 
@@ -23,10 +23,27 @@ final class CodexAccountStore {
     }
 
     func perform(_ action: HarnessAccountAction, provider: String, runs: RemoteSignIns) async throws -> RemoteHostConfigResult {
-        // A sign-in just cancelled ("Use a code instead", Try again) is still ending its process.
-        if let signingIn, signingIn.cancellation.isCancelled { await signingIn.task.value }
+        // Checked first, so a request that means nothing can't end a sign-in.
+        switch (provider, action) {
+        case (CodexAccounts.subscriptionRow, _) where action.startsSignIn,
+             (CodexAccounts.subscriptionRow, .signOut), (CodexAccounts.keyRow, .signOut), (CodexAccounts.keyRow, .saveKey): break
+        default: throw RemoteCreateAgentError("Unknown Codex account action.")
+        }
+        // The newest change wins: the client that began a sign-in may be gone, with no way to cancel it. One just
+        // cancelled ("Use a code instead", Try again) is still ending its process.
+        while let current = signingIn {
+            current.cancellation.cancel()
+            // Its client, if it is still there, is told rather than left waiting.
+            if current.run.isLive {
+                var ended = current.run.progress
+                ended.phase = .failed
+                ended.message = "Another Codex account change replaced this sign-in."
+                current.run.progress = ended
+            }
+            await current.task.value
+        }
         guard !pending else { throw RemoteCreateAgentError("Finish the current Codex account change first.") }
-        if provider == CodexAccounts.subscriptionRow, action.startsSignIn {
+        if action.startsSignIn {
             return .signIn(try signIn(action == .signInInBrowser ? .browser : .code, runs: runs))
         }
         pending = true
@@ -71,7 +88,7 @@ final class CodexAccountStore {
             }
             if failure == nil { self?.didChange() }
         }
-        signingIn = (cancellation, task)
+        signingIn = (cancellation, run, task)
         run.cancel = { cancellation.cancel() }
         return run.progress
     }

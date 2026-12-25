@@ -62,7 +62,7 @@ struct RefusedStartTests {
         (.kestrel, "Helpers/kestrel"),
     ]
 
-    nonisolated fileprivate static func install(_ engine: AgentEngine, in dir: URL) throws {
+    nonisolated static func install(_ engine: AgentEngine, in dir: URL) throws {
         let root = dir.appendingPathComponent("harnesses/\(engine.rawValue)")
         let program = try #require(programs.first { $0.0 == engine }?.1)
         // Muse's versions are its maker's own shape.
@@ -203,6 +203,39 @@ struct RefusedStartTests {
         #expect(try await rig.problem().kind == .refused)
     }
 
+    /// After a relaunch the pane holds no engine to keep the reason on: the thread still says it, and holds no message.
+    @Test func aFirstStartItsPaneRefusesSaysWhyUntilRetried() async throws {
+        let rig = try await rig(.claude)
+        defer { rig.stop() }
+        try Self.install(.claude, in: rig.host.dir)
+        try await rig.serves()
+        try await rig.stopEngine()
+        let leaf = try #require(rig.server.state.tabs.first { $0.id == rig.agent.tabID }?.layout.leaves.first)
+        try await rig.server.updatePaneSession(tabID: rig.agent.tabID, paneID: leaf.id, sessionID: nil)
+        let file = rig.host.stateURL.path
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file) }
+        var spawn = AgentSpawn(agent: rig.agent, cwd: "", settings: AgentLaunchSettings())
+        spawn.stillWanted = { (try? FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file)) != nil }
+
+        do {
+            _ = try await rig.server.respawnAgent(spawn)
+            Issue.record("the pane took the engine")
+        } catch let failed as PaneBindingFailed {
+            rig.server.killSession(failed.sessionID)
+        }
+        #expect(try await rig.problem().kind == .refused)
+        // Refused, never "accepted" and held where nothing would send it.
+        await #expect(throws: (any Error).self) {
+            _ = try await rig.server.nativeThread(agentID: rig.agent.id, request: .send(
+                expectedSessionID: rig.agent.effectivePiSessionID, generation: SessionServer.startProblemGeneration,
+                operationID: UUID(), text: "hello", delivery: .followUp))
+        }
+
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file)
+        try await rig.client.agentAction(agentID: rig.agent.id, action: .restartPi(newConversation: false))
+        try await rig.serves()
+    }
+
     @Test func aStoppedThreadWhoseFolderIsGoneSaysSoAndNothingMakesItAgain() async throws {
         let rig = try await rig(.claude)
         defer { rig.stop() }
@@ -282,6 +315,26 @@ struct RefusedStartHandoffTests {
                 try await eventually("the thread to move to a new engine") {
                     guard let moved = RefusedStartHandoffTests.session(agent, on: server), moved != session else { return false }
                     return await server.threadServes(sessionID: moved)
+                }
+            }
+        }
+    }
+
+    @Test func aStoppedThreadStillReadsStoppedInTheNextBuild() async {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                let old = try ScratchServer.fresh()
+                let (agent, session) = try await RefusedStartHandoffTests.claudeThread(on: old)
+                await old.server.stopKeepingAgent(sessionID: session)
+                try await eventually("the engine to stop") { await old.server.sessionInfo(sessionID: session)?.isAlive != true }
+
+                // As one that stopped on its own is handed over.
+                let next = try await HostHandoffTests.handOver(old, edit: { handoff in
+                    for index in handoff.held.kept.indices { handoff.held.kept[index].problem = NativeStartProblem(kind: .stopped) }
+                })
+                defer { next.stop() }
+                try await eventually("its row to say stopped") {
+                    next.server.state.agents.first { $0.id == agent.id }?.harnessStopped == true
                 }
             }
         }

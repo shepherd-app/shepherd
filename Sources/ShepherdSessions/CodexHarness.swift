@@ -168,6 +168,7 @@ struct CodexHarness: AgentHarness {
 
     /// Signed out is an answer, not a failure (`catalog`), so whatever is thrown leaves Codex possibly signed in.
     func listingFailed(_ error: any Error) -> Bool { true }
+    var retriesFailedListing: Bool { true }
 
     /// Asks a short-lived `codex app-server` whether it is signed in, then for every page of its models.
     static func catalog(binary: URL, home: URL, environment: [String: String], timeout: TimeInterval = 30) throws -> ModelListing {

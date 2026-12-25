@@ -238,6 +238,20 @@ final class FleetSync: @unchecked Sendable {
         case "usagePrice": "the price of \(FleetUnit.name(of: unit) ?? unit)"
         case "credential": "the \(FleetUnit.name(of: unit) ?? unit) sign-in"
         case "mcpAuth": "an MCP sign-in"
+        case "harnessAuth":
+            switch FleetUnit.name(of: unit) {
+            case "codex": "the Codex sign-in"
+            case "claude/api-key": "the Claude Code API key"
+            case "claude/subscription": "the Claude Code sign-in"
+            case "muse/meta-api": "the Muse Code API key"
+            case "muse/meta": "the Muse Code sign-in"
+            case "kestrel/openai": "the Kestrel ChatGPT sign-in"
+            case let name? where name.hasPrefix("kestrel/"):
+                "the Kestrel \(name.dropFirst("kestrel/".count)) API key"
+            case let name? where name.hasPrefix("antigravity/"):
+                "the Antigravity sign-in"
+            default: "a harness sign-in"
+            }
         case "skill", "skillstate": "the \(FleetUnit.skillParts(of: unit)?.name ?? unit) skill"
         case "extension", "extmeta": "the \(FleetUnit.name(of: unit)?.split(separator: "/").first.map(String.init) ?? unit) extension"
         default: "the \(FleetUnit.name(of: unit) ?? unit) setting"

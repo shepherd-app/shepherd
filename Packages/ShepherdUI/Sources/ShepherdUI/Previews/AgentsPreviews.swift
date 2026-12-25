@@ -55,3 +55,26 @@ private enum AgentsSamples {
         .frame(width: 460)
     }
 }
+
+#Preview("Background tasks") {
+    @Previewable @State var collapsed = false
+    let now = AgentsSamples.now
+    SHPreviewBoth {
+        SHBackgroundTaskTray(title: "3 background tasks", tally: "2 running, 1 done", size: .pointer, collapsed: collapsed,
+                             onToggle: { collapsed.toggle() }) {
+            VStack(spacing: 0) {
+                SHBackgroundTaskRow(SHBackgroundTaskValue(id: "b1", title: "Build the iOS app", detail: "xcodebuild -scheme Checkout build",
+                                                          state: .running, since: now.addingTimeInterval(-309)),
+                                    size: .pointer, output: .lines(["CompileSwift RefundPicker.swift", "Ld Checkout.app/Checkout"]),
+                                    onToggle: {}, onStop: {})
+                SHBackgroundTaskRow(SHBackgroundTaskValue(id: "b2", title: "Run the integration tests", detail: "npm run test:integration",
+                                                          state: .running, since: now.addingTimeInterval(-102)),
+                                    size: .pointer, output: nil, hovering: true, onToggle: {}, onStop: {})
+                SHBackgroundTaskRow(SHBackgroundTaskValue(id: "b3", title: "Lint the workspace", detail: "npm run lint", state: .failed,
+                                                          since: now.addingTimeInterval(-124), until: now.addingTimeInterval(-100)),
+                                    size: .pointer, output: nil, onToggle: {}, onStop: nil)
+            }
+        }
+        .frame(width: 620)
+    }
+}

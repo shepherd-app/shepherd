@@ -18,6 +18,22 @@ struct ComposerTextFieldTests {
         #expect(published == 1)
     }
 
+    @Test func aPickedCommandIsAStepOfUndo() throws {
+        let field = ComposerTextField.Field()
+        field.cell = ComposerTextField.Cell(textCell: "")
+        let editor = field.editor
+        editor.owner = field
+        editor.allowsUndo = true
+        editor.textStorage?.setAttributedString(NSAttributedString(string: "/rev"))
+        #expect(editor.replaceDraft("/skill:review "))
+        #expect(editor.string == "\u{FFFC} ")
+        let undo = try #require(editor.undoManager)
+        undo.undo()
+        #expect(editor.string == "/rev")
+        undo.redo()
+        #expect(editor.string == "\u{FFFC} ")
+    }
+
     struct Copied: Sendable, CustomTestStringConvertible {
         let name: String
         let strings: [NSPasteboard.PasteboardType: String]

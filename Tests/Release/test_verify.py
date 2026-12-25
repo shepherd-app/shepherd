@@ -36,8 +36,13 @@ class PlanTests(unittest.TestCase):
     def test_docs_build_nothing(self):
         self.assertEqual(ids(["docs/testing.md"]), ["python/doc_links"])
 
-    def test_touch_ui_renders_every_platform_from_one_build(self):
-        checks, _ = verify.plan(["App/iOS/Settings/SettingsView.swift"])
+    def test_touch_ui_stays_fast_by_default_and_opts_into_simulators(self):
+        fast_checks, fast_notes = verify.plan(["App/iOS/Settings/SettingsView.swift"])
+        fast_names = [check.id for check in fast_checks]
+        self.assertEqual(fast_names, ["ios/logic", "ios/build"])
+        self.assertTrue(any("fast default" in note for note in fast_notes), fast_notes)
+
+        checks, _ = verify.plan(["App/iOS/Settings/SettingsView.swift"], simulator=True)
         names = [check.id for check in checks]
         self.assertEqual([n for n in names if "/screens" in n],
                          ["iphone/screens", "ipad/screens", "duo/screens-closed", "duo/screens-open"])
@@ -46,7 +51,12 @@ class PlanTests(unittest.TestCase):
         self.assertIn("settings", next(c for c in checks if c.id == "iphone/screens").command)
 
     def test_a_view_both_apps_draw_is_checked_on_the_mac_and_every_device(self):
-        checks, notes = verify.plan(["Sources/ShepherdViews/HostAwayBar.swift"])
+        fast_names = ids(["Sources/ShepherdViews/HostAwayBar.swift"])
+        self.assertIn("mac/ShepherdAppUnitTests", fast_names)
+        self.assertIn("ios/build", fast_names)
+        self.assertFalse([n for n in fast_names if "/screens" in n or n == "ios/fixture"])
+
+        checks, notes = verify.plan(["Sources/ShepherdViews/HostAwayBar.swift"], simulator=True)
         names = [check.id for check in checks]
         for name in ("mac/ShepherdAppUnitTests", "iphone/screens", "ipad/screens", "duo/screens-open"):
             self.assertIn(name, names)
@@ -57,7 +67,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([c.id for c in checks if c.id.startswith("flows/")], ["flows/iphone,ipad-landscape,duo-open"])
 
     def test_an_ipad_only_view_stays_on_ipad_and_says_so(self):
-        checks, notes = verify.plan(["App/iOS/DesignPad/DesignPadView.swift"])
+        checks, notes = verify.plan(["App/iOS/DesignPad/DesignPadView.swift"], simulator=True)
         self.assertEqual({c.id.split("/")[0] for c in checks if "/screens" in c.id}, {"ipad"})
         self.assertTrue(any("not planned: iphone, duo" in note for note in notes), notes)
 
@@ -98,8 +108,11 @@ class PlanTests(unittest.TestCase):
         names = ids(["Extensions/x.ts", "App/ShepherdLauncher.swift"])
         self.assertEqual(names.count("node/stage"), 1)
 
-    def test_an_extension_file_runs_the_suites_for_its_part_and_its_type(self):
-        checks, notes = verify.plan(["Sources/ShepherdSessions/SessionServer+Loops.swift"])
+    def test_an_extension_file_runs_only_unit_tests_by_default_and_matches_integration_on_opt_in(self):
+        fast_names = ids(["Sources/ShepherdSessions/SessionServer+Loops.swift"])
+        self.assertEqual(fast_names, ["mac/ShepherdSessionsUnitTests"])
+
+        checks, notes = verify.plan(["Sources/ShepherdSessions/SessionServer+Loops.swift"], integration=True)
         chosen = suite_names(next(c for c in checks if c.id == "mac/ShepherdSessionsIntegrationTests").command[-1])
         self.assertIn("LoopCycleServerTests", chosen)
         self.assertEqual(len(chosen), verify.MATCHED_SUITES)
@@ -160,7 +173,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual({a for a in verify.SCREENS if not (ROOT / "App/iOS" / a).is_dir()}, set())
 
     def test_screens_that_need_a_second_window_get_their_own_duo_check(self):
-        for options in ({}, {"screens": ["windows-fold"]}):
+        for options in ({"simulator": True}, {"screens": ["windows-fold"]}):
             with self.subTest(options=options):
                 checks, _ = verify.plan([f"{verify.IOS}/Fixtures/WindowsFixtures.swift"], **options)
                 renders = [c for c in checks if "/screens" in c.id]
@@ -170,7 +183,7 @@ class PlanTests(unittest.TestCase):
                 [windows] = [c for c in renders if c.id == "duo/screens-windows"]
                 self.assertIn("windows-fold", windows.command)
                 self.assertEqual(windows.command[windows.command.index("-w"):][:5], ["-w", "-f", "open", "-r", "portrait"])
-                self.assertEqual(len(renders) == 1, bool(options))
+                self.assertEqual(len(renders) == 1, "screens" in options)
 
     def test_window_screens_without_a_duo_are_noted(self):
         checks, notes = verify.plan([f"{verify.IOS}/Fixtures/WindowsFixtures.swift"], platforms=("iphone",))
@@ -324,8 +337,8 @@ class InputsTests(unittest.TestCase):
             "Shepherd.xcodeproj/project.pbxproj": self.PYTHON | self.DEVICES | {"mac/app"},
             f"{verify.IOS}/Fixtures/New.swift": self.PYTHON | {"ios/fixture", "iphone/screens", "flows/iphone"},
             f"{verify.IOS}/UIFlows/ThreadFlows.swift": self.PYTHON | {"flows/iphone"},
-            # run-ui-flows.sh looks through the whole folder to decide whether its fixture app is stale.
-            f"{verify.IOS}/MobileHostsCheck.swift": self.PYTHON | {"ios/logic", "flows/iphone"},
+            # The fixture app and the flows compile the files they name, not the whole folder.
+            f"{verify.IOS}/MobileHostsCheck.swift": self.PYTHON | {"ios/logic"},
         })
 
     def test_tests_and_their_helpers(self):
@@ -487,6 +500,7 @@ class MainTests(unittest.TestCase):
     """verify.py end to end on stand-in checks: a pass is reused until --again, and a failure is not."""
 
     def test_a_pass_is_reused_and_again_reruns_it(self):
+        (ROOT / ".build").mkdir(exist_ok=True)  # a fresh checkout has none
         with tempfile.TemporaryDirectory(dir=ROOT / ".build") as scratch:
             ran = Path(scratch) / "ran"
             checks = [make_check("python/fake", f"echo run >> '{ran}'"), make_check("python/bad", "exit 1")]
@@ -527,6 +541,83 @@ class FlowScriptTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
 
 
+@unittest.skipUnless(sys.platform == "darwin", "it reads file times with macOS's stat")
+class FixtureAppTests(unittest.TestCase):
+    """build-fixture-app.sh in a scratch checkout, with stand-ins for the compiler and signing."""
+
+    XCRUN = """#!/bin/bash
+case "$*" in
+    *--version*) cat "$TOOLCHAIN" ;;
+    *--show-sdk-path*) echo /sdk ;;
+    *actool*) ;;
+    *) echo compiled >> "$COMPILES"
+       [[ -z "${EDIT:-}" ]] || echo "// edited meanwhile" >> "$EDIT"
+       while [[ $# -gt 0 ]]; do [[ "$1" == -o ]] && { echo binary > "$2"; chmod +x "$2"; }; shift; done
+       exit "${COMPILER_STATUS:-0}" ;;
+esac
+"""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve() / "checkout"
+        script = f"{verify.IOS}/build-fixture-app.sh"
+        self.view = self.write("App/iOS/Home/HomeView.swift", "struct HomeView {}")
+        for path in ("App/Glance/Glance.swift", "App/NotificationContent/Card.swift", "App/FilesShared/Tokens.swift", "App/iOS/Assets.xcassets/Contents.json",
+                     "Sources/ShepherdApp/Thread/ComposerMentions.swift", f"{verify.IOS}/ThreadSimulatorFixture.swift", f"{verify.IOS}/FixtureHost.swift",
+                     f"{verify.IOS}/Fixtures/HomeFixtures.swift", "Tests/ShepherdTestSupport/MarkdownFixtures.swift",
+                     "products/ShepherdUI_ShepherdUI.bundle/Info.plist"):
+            self.write(path, path)
+        for wrapper in ("MachTaskSelfWrapper", "FastClusterWrapper"):
+            self.write(f".build/checkouts/FluidAudio/Sources/{wrapper}/include/wrapper.h", wrapper)
+        self.library = self.write("products/ShepherdCore.o", "core")
+        self.write(script, (ROOT / script).read_text())
+        self.script, self.app = self.root / script, self.root / "kept/ShepherdFixture.app"
+        self.compiles, self.toolchain = self.write("compiles", ""), self.write("toolchain", "Swift 6.4")
+        for name, body in (("xcrun", self.XCRUN), ("codesign", "#!/bin/bash\n")):
+            self.write(f"tools/{name}", body).chmod(0o755)
+
+    def write(self, path, text):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        return file
+
+    def make(self, *arguments, **environment):
+        """How many times the compiler ran, and the script's exit status."""
+        before = len(self.compiles.read_text().split())
+        result = subprocess.run(["bash", str(self.script), str(self.root / "products"), str(self.app), *arguments], capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, PATH=f"{self.root / 'tools'}:{os.environ['PATH']}", COMPILES=str(self.compiles),
+                                         TOOLCHAIN=str(self.toolchain), **environment))
+        return len(self.compiles.read_text().split()) - before, result.returncode
+
+    def test_an_unchanged_app_is_kept_and_any_input_makes_it_again(self):
+        self.assertEqual(self.make(), (1, 0))
+        self.assertEqual(self.make(), (0, 0))
+        os.utime(self.view)  # a branch switch and back
+        self.assertEqual(self.make(), (0, 0))
+        added = self.root / "App/iOS/Home/NewView.swift"
+        for name, change in (("an edited source", lambda: self.view.write_text("struct HomeView { }")),
+                             ("a new source", lambda: added.write_text("struct NewView {}")),
+                             ("a deleted source", added.unlink),
+                             ("an asset", lambda: self.write("App/iOS/Assets.xcassets/Contents.json", "{}")),
+                             ("a library", lambda: self.library.write_text("core, rebuilt")),
+                             ("the toolchain", lambda: self.toolchain.write_text("Swift 6.5"))):
+            with self.subTest(name):
+                change()
+                self.assertEqual(self.make(), (1, 0))
+                self.assertEqual(self.make(), (0, 0))
+        self.assertEqual(self.make("windows"), (1, 0))
+
+    def test_an_app_that_failed_or_changed_while_it_compiled_is_made_again(self):
+        self.assertEqual(self.make(), (1, 0))
+        self.view.write_text("struct HomeView { broken")
+        self.assertEqual(self.make(COMPILER_STATUS="1"), (1, 1))
+        self.assertEqual(self.make(EDIT=str(self.view)), (1, 0))
+        self.assertEqual(self.make(), (1, 0))
+        self.assertEqual(self.make(), (0, 0))
+
+
 class ClientCheckTests(unittest.TestCase):
     def test_only_a_failed_or_ci_run_keeps_its_build_folder(self):
         [trap] = re.findall(r"^trap .* EXIT$", (ROOT / verify.IOS / "run.sh").read_text(), re.M)
@@ -538,6 +629,86 @@ class ClientCheckTests(unittest.TestCase):
                                         env=dict(os.environ, GITHUB_ENV=ci))
                 self.assertEqual("removed /tmp/example-build" in result.stdout, removed, result.stdout)
                 self.assertEqual(result.returncode, status)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "it clones with APFS")
+class KeptModulesTests(unittest.TestCase):
+    """run.sh --sidebar-only in a scratch checkout, with a stand-in for the compiler."""
+
+    XCRUN = """#!/bin/bash
+case "$*" in
+    *--version*) cat "$TOOLCHAIN"; exit ;;
+    *--show-sdk-path*) echo /sdk; exit ;;
+esac
+name=check
+while [[ $# -gt 0 ]]; do
+    case "$1" in -module-name) name=$2 ;; -emit-module-path) echo module > "$2" ;; -o) out=$2 ;; esac
+    shift
+done
+echo "$name" >> "$COMPILES"
+[[ "$name" != "${EDIT_DURING:-}" ]] || echo "// edited meanwhile" >> Sources/ShepherdCore/Pane.swift
+printf '%s\\n' '#!/bin/bash' '[[ "$1" != success ]] || { echo "FIXTURE READY readiness-check"; exit 0; }' \\
+    '[[ -z "$1" ]] || { echo "FIXTURE FAILED no snapshot"; exit 1; }' > "$out"
+chmod +x "$out"
+"""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        for module in ("ShepherdCore", "ShepherdProtocol", "ShepherdRemote"):
+            self.write(f"Sources/{module}/Pane.swift", module)
+        self.script = self.write(f"{verify.IOS}/run.sh", (ROOT / verify.IOS / "run.sh").read_text())
+        self.compiles, self.toolchain = self.write("compiles", ""), self.write("toolchain", "Swift 6.4")
+        self.write("tools/xcrun", self.XCRUN).chmod(0o755)
+        # CI's build folder outlives the run: here it goes with the scratch folder.
+        self.write("tools/mktemp", f"#!/bin/bash\nexec /usr/bin/mktemp -d '{self.root}/build.XXXXXX'\n").chmod(0o755)
+
+    def write(self, path, text):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        return file
+
+    def compiled(self, **environment):
+        """The modules this run compiled, after checking that it passed and compiled its two check programs."""
+        self.compiles.write_text("")
+        result = subprocess.run(["bash", str(self.script), "--sidebar-only"], capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "PATH": f"{self.root / 'tools'}:{os.environ['PATH']}", "COMPILES": str(self.compiles),
+                                     "TOOLCHAIN": str(self.toolchain), "SHEPHERD_IOS_CHECKS_QUEUED": "1", "GITHUB_ENV": "", **environment})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        names = self.compiles.read_text().split()
+        self.assertEqual(names.count("check"), 3)  # the readiness, hosts and sidebar checks
+        return [name.removeprefix("Shepherd") for name in names if name != "check"]
+
+    def test_unchanged_modules_are_kept_and_any_input_compiles_all_three(self):
+        every = ["Core", "Protocol", "Remote"]
+        self.assertEqual(self.compiled(), every)
+        self.assertEqual(self.compiled(), [])
+        for path, text in (("Sources/ShepherdCore/Pane.swift", "edited"), ("Sources/ShepherdRemote/New.swift", "new"), ("toolchain", "Swift 6.5")):
+            with self.subTest(path):
+                self.write(path, text)
+                self.assertEqual(self.compiled(), every)
+                self.assertEqual(self.compiled(), [])
+        (self.root / "Sources/ShepherdRemote/New.swift").unlink()
+        self.assertEqual(self.compiled(), every)
+        self.assertEqual(len(list((self.root / ".build/ios-checks").iterdir())), 1)
+
+    def test_modules_edited_while_they_compiled_are_not_kept(self):
+        self.compiled(EDIT_DURING="ShepherdRemote")
+        self.assertEqual(len(self.compiled()), 3)
+        self.assertEqual(self.compiled(), [])
+
+    def test_ci_always_compiles(self):
+        self.compiled()
+        self.assertEqual(len(self.compiled(GITHUB_ENV=str(self.root / "github-env"))), 3)
+
+    def test_a_run_by_hand_takes_a_build_slot(self):
+        self.write("tools/python3", "#!/bin/bash\necho \"$@\"\n").chmod(0o755)
+        result = subprocess.run(["bash", str(self.script), "--fast"], capture_output=True, text=True, timeout=60,
+                                env={name: value for name, value in dict(os.environ, PATH=f"{self.root / 'tools'}:{os.environ['PATH']}").items()
+                                     if name not in ("GITHUB_ENV", "SHEPHERD_IOS_CHECKS_QUEUED")})
+        self.assertEqual(result.stdout, f"scripts/machine_queue.py run build -- bash {verify.IOS}/run.sh --fast\n")
 
 
 class PickTests(unittest.TestCase):
@@ -662,6 +833,18 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(machine_queue.held(), {"suite"})
         self.assertEqual(machine_queue.held(), set())
 
+    def test_a_queued_xcodebuild_that_names_no_job_count_gets_the_machines(self):
+        jobs = str(machine_queue.jobs())
+        for command, ran in ((["xcodebuild", "-scheme", "Shepherd iOS", "build"], ["xcodebuild", "-jobs", jobs, "-scheme", "Shepherd iOS", "build"]),
+                             (["/usr/bin/xcodebuild", "build"], ["/usr/bin/xcodebuild", "-jobs", jobs, "build"]),
+                             (["xcodebuild", "-jobs", "4", "build"], ["xcodebuild", "-jobs", "4", "build"]),
+                             (["swift", "build"], ["swift", "build"])):
+            with self.subTest(command=command), patch.object(machine_queue.shared_packages, "share"), \
+                    patch.object(machine_queue.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(machine_queue.main(["run", "build", "--", *command]), 0)
+                self.assertEqual(run.call_args.args[0], ["nice", "-n", "10", *ran])
+
     def test_the_build_lane_cannot_wait_for_the_simulator(self):
         with machine_queue.lane("build", "a build"), self.assertRaises(SystemExit):
             with machine_queue.lane("simulator", "a flow"):
@@ -685,6 +868,10 @@ def locked(path):
         except BlockingIOError:
             return True
         return False
+
+
+# older_runs() finds the older checkouts' runs with macOS's lsof; without it (GitHub's Ubuntu runner) none is ever seen.
+SEES_OLDER_RUNS = unittest.skipUnless(os.access("/usr/sbin/lsof", os.X_OK), "no /usr/sbin/lsof")
 
 
 class SimulatorLaneTests(unittest.TestCase):
@@ -756,6 +943,7 @@ class SimulatorLaneTests(unittest.TestCase):
                 self.assert_runs(after)
                 self.finish(after)
 
+    @patch.object(machine_queue, "SIDE_BY_SIDE", True)
     def test_devices_are_always_taken_in_one_order(self):
         self.assertEqual(machine_queue.parse("simulator:duo,iphone"), ("simulator", ("iphone", "duo")))
         self.assertEqual(machine_queue.parse("simulator"), ("simulator", machine_queue.DEVICES))
@@ -781,6 +969,7 @@ class SimulatorLaneTests(unittest.TestCase):
         self.finish(phone)
         self.assert_runs(later)
 
+    @SEES_OLDER_RUNS
     def test_a_waiting_older_checkout_goes_before_runs_that_come_after_it(self):
         phone = self.run_on("simulator:iphone")
         self.assert_runs(phone)
@@ -806,6 +995,7 @@ class SimulatorLaneTests(unittest.TestCase):
         self.assert_runs(phone)
         self.assert_runs(pad)
 
+    @SEES_OLDER_RUNS
     def test_a_run_that_gave_way_keeps_its_place_before_older_runs_that_came_after_it(self):
         phone = self.run_on("simulator:iphone")
         self.assert_runs(phone)
@@ -842,6 +1032,7 @@ class SimulatorLaneTests(unittest.TestCase):
         tool.chmod(0o755)
         yield dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}")
 
+    @unittest.skipUnless(machine_queue.SIDE_BY_SIDE, "with under 32 GB the real script takes every device")
     def test_a_shell_takes_its_devices_until_it_ends(self):
         queue = f"'{sys.executable}' '{QUEUE}'"
         script = f'set -e; lanes=$({queue} take "a \'quoted\' flow" iphone duo); eval "$lanes"; echo running; read -r'

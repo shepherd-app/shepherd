@@ -117,6 +117,11 @@ final class LoopStore: @unchecked Sendable {
         SkillsStore.isName(id.rawValue) && id.rawValue.folding(options: .caseInsensitive, locale: nil) != digestsName
     }
 
+    /// Whether two ids name one folder: the disk ignores case.
+    static func sharesFolder(_ a: AutomationID, _ b: AutomationID) -> Bool {
+        a.rawValue.compare(b.rawValue, options: .caseInsensitive) == .orderedSame
+    }
+
     private static let digestsName = "digests.json"
     private static let unnamed = "The loop's id can't name a folder, so Shepherd keeps no files for it."
 

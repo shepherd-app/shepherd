@@ -218,8 +218,44 @@ struct HarnessOfferTests {
         let notices = told.withLock { $0 }
         #expect(notices == 1)
 
+    }
+
+    /// A sign-in changes a harness's models: a picker has the ones from before it until they are read, and nobody else does.
+    @Test func aPickerNeverWaitsForAnAccountChange() async {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/harness-offer")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let harness = Flaky()
+        func ids() -> [String] { offer.offer(of: harness, refreshing: true).listing.models }
+        harness.listed = ModelListing(models: ["acme/large"], defaultModel: "acme/large")
+        #expect(ids() == ["acme/large"])
+
         offer.invalidate(.kestrel)
-        harness.listed = nil
-        #expect(ids() == [], "an account change still drops the old list")
+        harness.listed = ModelListing(models: ["acme/next"], defaultModel: "acme/next")
+        await withCheckedContinuation { told in
+            offer.modelsChanged = { told.resume() }
+            #expect(ids() == ["acme/large"], "at once")
+        }
+        offer.modelsChanged = nil
+        #expect(ids() == ["acme/next"])
+
+        offer.invalidate(.kestrel)
+        harness.listed = ModelListing(models: [], defaultModel: nil)
+        #expect(offer.models(of: harness).models.isEmpty, "a thread's start waits for the current list")
+        #expect(ids().isEmpty, "signed out keeps none")
+    }
+
+    @Test func piIsAskedBehindItsLastList() async {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/harness-offer")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let old = ModelListing(models: ["acme/old"], defaultModel: "acme/old"), new = ModelListing(models: ["acme/new"], defaultModel: "acme/new")
+        #expect(offer.piListing(current: { false }, ask: { old }) == old, "with nothing to give, it asks")
+        let before = offer.invalidations
+        await withCheckedContinuation { told in
+            offer.modelsChanged = { told.resume() }
+            #expect(offer.piListing(current: { false }, ask: { new }) == old)
+        }
+        offer.modelsChanged = nil
+        #expect(offer.invalidations > before, "the fleet's report is made again")
+        #expect(offer.piListing(current: { true }, ask: { new }) == new)
     }
 }

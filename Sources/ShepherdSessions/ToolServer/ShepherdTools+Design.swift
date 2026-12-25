@@ -213,7 +213,7 @@ extension ShepherdTools {
     static func design(_ context: Context) -> [ShepherdTool] {
         guard !context.designID.isEmpty || context.designTools else { return [] }
         let own = context.designID
-        let specs = designSpecs().filter { own.isEmpty ? !$0.agentOnly : !designUntargeted.contains($0.name) }
+        let specs = designSpecs(folder: context.folder).filter { own.isEmpty ? !$0.agentOnly : !designUntargeted.contains($0.name) }
         // Registration order: the thread's own three, then the rest.
         let ordered = specs.filter { designUntargeted.contains($0.name) } + specs.filter { !designUntargeted.contains($0.name) }
         return ordered.map { spec in
@@ -236,7 +236,7 @@ extension ShepherdTools {
         }
     }
 
-    private static func designSpecs() -> [DesignSpec] {
+    private static func designSpecs(folder: String) -> [DesignSpec] {
         var specs: [DesignSpec] = []
         let closedObject = Schema.object([], nil, open: true)
         func openObject(_ description: String?) -> String { Schema.object([], description, open: true) }
@@ -498,14 +498,13 @@ extension ShepherdTools {
                 guard reply["type"] as? String == "designBatchEdited", let result = reply["result"] as? [String: Any] else { throw ToolFailure("Shepherd's reply held no snap result") }
                 snapped = describeBatch(result) + "\n"
             }
-            let cwd = FileManager.default.currentDirectoryPath
             let current = try designSnapshot(host, d)
             let revision = scalarText(current["revision"])
             // The design's installed systems first; without one, the project's own custom properties. An older Shepherd lists no systems.
             let installed = ((try? designSystemListing(host, d))?["installed"] as? [[String: Any]] ?? []).filter { isTruthy($0["tokens"]) }
-            let tokens = installed.isEmpty ? collectTokens(cwd) : systemTokens(installed)
+            let tokens = installed.isEmpty ? collectTokens(folder) : systemTokens(installed)
             // Namespaces keep the folder grammar; a record's title is the design's data.
-            let system = installed.isEmpty ? (cwd as NSString).lastPathComponent : installed.map { scalarText($0["namespace"]) }.joined(separator: " + ")
+            let system = installed.isEmpty ? (folder as NSString).lastPathComponent : installed.map { scalarText($0["namespace"]) }.joined(separator: " + ")
             let paths = path.map { [$0] } ?? boardOrder(current)
             if scalarText(try designSnapshot(host, d)["revision"]) != revision {
                 throw ToolFailure("The design changed during this check. Retry after its writes finish. (stale_check)")

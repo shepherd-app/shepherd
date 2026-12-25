@@ -8,6 +8,7 @@ import ShepherdProtocol
 final class FakeFleetClient: FakeSettingsClient, FleetViewClient, @unchecked Sendable {
     private let state = NSLock()
     private var answer: Result<FleetSnapshot, RemoteHostClientError>
+    private var updateAnswers: [Result<HostUpdateStatus, RemoteHostClientError>] = []
     private var calls: [String] = []
 
     init(_ snapshot: FleetSnapshot) {
@@ -17,6 +18,7 @@ final class FakeFleetClient: FakeSettingsClient, FleetViewClient, @unchecked Sen
 
     var fleetCalls: [String] { state.withLock { calls } }
     func answers(_ result: Result<FleetSnapshot, RemoteHostClientError>) { state.withLock { answer = result } }
+    func answersUpdate(_ results: [Result<HostUpdateStatus, RemoteHostClientError>]) { state.withLock { updateAnswers = results } }
 
     func fleetRead() async throws -> FleetResult {
         try state.withLock {
@@ -36,6 +38,17 @@ final class FakeFleetClient: FakeSettingsClient, FleetViewClient, @unchecked Sen
         try state.withLock {
             calls.append("update(\(hostID), \(command))")
             return FleetResult(snapshot: try answer.get())
+        }
+    }
+
+    func hostUpdate(_ request: RemoteHostUpdateRequest) async throws -> HostUpdateStatus {
+        try state.withLock {
+            calls.append("hostUpdate(\(request))")
+            if !updateAnswers.isEmpty {
+                let next = updateAnswers.count > 1 ? updateAnswers.removeFirst() : updateAnswers[0]
+                return try next.get()
+            }
+            return HostUpdateStatus(version: "2026.12.24", build: "671", channel: "nightly", phase: .upToDate)
         }
     }
 }
@@ -205,5 +218,62 @@ struct ClientFleetTests {
         let fleet = Self.fleet()
         await fleet.refresh([old])
         #expect(!fleet.canUpdate([old]))
+    }
+
+    @Test func checkForUpdatesPollsUntilUpToDate() async {
+        let client = FakeFleetClient(Page.snapshot())
+        client.answersUpdate([
+            .success(HostUpdateStatus(version: "2026.12.24", build: "671", channel: "nightly", phase: .checking)),
+            .success(HostUpdateStatus(version: "2026.12.24", build: "671", channel: "nightly", phase: .upToDate)),
+        ])
+        let host = SettingsHost(id: UUID(), name: "Mac mini", client: client,
+                                capabilities: [RemoteProtocol.hostSettingsCapability, RemoteProtocol.fleetViewCapability, RemoteProtocol.hostUpdateCapability])
+        let fleet = Self.fleet()
+        fleet.updatePoll = {}
+        #expect(fleet.canCheckUpdates([host]))
+        await fleet.checkForUpdates([host])
+        #expect(fleet.updateCheck.phase == .upToDate(version: "2026.12.24", macCount: 1))
+        #expect(fleet.updateCheck.checkedAt != nil)
+        #expect(client.fleetCalls == ["hostUpdate(check)", "hostUpdate(status)"])
+    }
+
+    @Test func checkForUpdatesReportsAvailableAndInstallsViaFleetUpdate() async {
+        let client = FakeFleetClient(Page.snapshot())
+        let offerID = UUID()
+        client.answersUpdate([
+            .success(HostUpdateStatus(version: "2026.12.24", build: "671", channel: "nightly", phase: .available,
+                                      offerID: offerID, offeredVersion: "2026.12.25", canInstall: true))
+        ])
+        let hostID = UUID()
+        let host = SettingsHost(id: hostID, name: "MacBook Pro", client: client,
+                                capabilities: [RemoteProtocol.hostSettingsCapability, RemoteProtocol.fleetViewCapability,
+                                               RemoteProtocol.hostUpdateCapability, RemoteProtocol.fleetUpdateViewCapability])
+        let fleet = Self.fleet()
+        fleet.updatePoll = {}
+        await fleet.refresh([host])
+        await fleet.checkForUpdates([host])
+        #expect(fleet.updateCheck.phase == .available(version: "2026.12.25", macID: hostID, macName: "MacBook Pro", offerID: offerID, macCount: 1))
+
+        await fleet.installAvailableUpdate([host])
+        #expect(client.fleetCalls.last == "update(\(hostID), start(when: ShepherdProtocol.FleetUpdateWhen.idle))")
+        #expect(fleet.updateCheck.phase == .idle)
+    }
+
+    @Test func checkForUpdatesReportsFailureWhenHostDoesNotRespond() async {
+        let client = FakeFleetClient(Page.snapshot())
+        client.answersUpdate([.failure(.timeout)])
+        let host = SettingsHost(id: UUID(), name: "Mac mini", client: client,
+                                capabilities: [RemoteProtocol.hostSettingsCapability, RemoteProtocol.fleetViewCapability, RemoteProtocol.hostUpdateCapability])
+        let fleet = Self.fleet()
+        fleet.updatePoll = {}
+        await fleet.checkForUpdates([host])
+        #expect(fleet.updateCheck.phase == .failed(reason: "Mac mini didn't respond"))
+    }
+
+    @Test func checkForUpdatesHiddenWithoutHostUpdateCapability() async {
+        let client = FakeFleetClient(Page.snapshot())
+        let old = Self.host("MacBook Pro", client)
+        let fleet = Self.fleet()
+        #expect(!fleet.canCheckUpdates([old]))
     }
 }

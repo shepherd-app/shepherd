@@ -79,6 +79,15 @@ struct FleetScreen: View {
                                            start: { mac, when in Task { await fleet.update(mac, .start(when: when), store.hosts) } },
                                            cancel: { mac in Task { await fleet.update(mac, .cancel, store.hosts) } }) : nil)
                     } else {
+                        if fleet.canCheckUpdates(store.hosts) {
+                            FleetUpdatesCard(
+                                check: fleet.updateCheck,
+                                wide: wide,
+                                now: fleet.now(),
+                                onCheck: { Task { await fleet.checkForUpdates(store.hosts) } },
+                                onUpdate: { Task { await fleet.installAvailableUpdate(store.hosts) } }
+                            ).equatable()
+                        }
                         Macs(rows: rows, wide: wide, duo: navigator.hingeClosed != nil, closed: navigator.hingeClosed == true, open: navigator.hingeClosed == false, actions: actions) { weight, id in
                             fleet.choose(weight, for: id, store.hosts)
                         }

@@ -218,6 +218,10 @@ final class FixtureHost: @unchecked Sendable {
             note("stateFetch")
             return [.state(id: id, state: lock.withLock { served } ?? data.state)]
         case .nativeThread(let id, let agentID, let command):
+            if case .backgroundOutput(_, let taskID) = command {
+                note("nativeThread.backgroundOutput")
+                return [.nativeThread(id: id, result: .backgroundOutput(value: NativeBackgroundOutput(taskID: taskID, text: "CompileSwift RefundPicker.swift\nCompileSwift RefundScreen.swift\nLd Checkout.app/Checkout normal")))]
+            }
             guard case .snapshot(_, _, let after) = command else {
                 note("nativeThread." + Self.kind(command))
                 return [.nativeThread(id: id, result: .failure(code: "fixture", message: "No fixture answer for this request."))]
@@ -317,7 +321,7 @@ final class FixtureHost: @unchecked Sendable {
         switch request {
         case .nativeThread(let id, _, let command):
             switch command {
-            case .snapshot, .transcriptSnapshot, .subagentTranscript, .image: return nil
+            case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .backgroundOutput: return nil
             default:
                 mutation("nativeThread." + Self.kind(command))
                 return [.nativeThread(id: id, result: .failure(code: "fixture", message: refused))]

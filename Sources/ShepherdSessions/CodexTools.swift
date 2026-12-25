@@ -15,13 +15,7 @@ enum CodexTools {
             guard let source = try JSONSerialization.jsonObject(with: Data(argument.utf8)) as? CodexFrame,
                   let name = source["name"] as? String, name.lowercased() != "shepherd" else { continue }
             // Codex takes lists of exact names only. Anything it cannot hold leaves the server out: never widen access.
-            var server: CodexFrame = ["required": false]
-            var enforceable = source["readOnly"] == nil
-            for (given, taken) in [("tools", "enabled_tools"), ("exclude", "disabled_tools")] where source[given] != nil {
-                guard let list = source[given] as? [String], list.allSatisfy(isExact) else { enforceable = false; continue }
-                server[taken] = list
-            }
-            guard enforceable else {
+            guard var server = limits(source) else {
                 ShepherdLog.info("MCP server \(name) is not given to \(agent.id): Codex can't hold its tool limits.")
                 continue
             }
@@ -48,6 +42,17 @@ enum CodexTools {
         }
         return String(decoding: try JSONSerialization.data(withJSONObject: servers, options: [.sortedKeys, .withoutEscapingSlashes]),
                       as: UTF8.self)
+    }
+
+    /// A server's start as Codex takes it, with its tool limits; nil when Codex can't hold them.
+    static func limits(_ source: CodexFrame) -> CodexFrame? {
+        var server: CodexFrame = ["required": false]
+        guard source["readOnly"] == nil else { return nil }
+        for (given, taken) in [("tools", "enabled_tools"), ("exclude", "disabled_tools")] where source[given] != nil {
+            guard let list = source[given] as? [String], list.allSatisfy(isExact) else { return nil }
+            server[taken] = list
+        }
+        return server
     }
 
     private static func isExact(_ name: String) -> Bool { !name.contains { "*?[]{}".contains($0) } }

@@ -33,16 +33,14 @@ struct PiModelCatalogTests {
         #expect(listing.entries.first?.images == true && listing.entries.last?.images == false)
     }
 
-    @Test func aCatalogNamesModelsAsPiDoesExceptWhereTheNameIsTheID() {
+    @Test func aCatalogNamesModelsAsPiDoesAndSpellsOutAnIDPiRepeats() {
         let reply = #"{"type":"response","id":"shepherd-models","command":"get_available_models","success":true,"data":{"models":[{"provider":"anthropic","id":"claude-opus-4-6","name":"Claude Opus 4.6","reasoning":true},{"provider":"local","id":"qwen-coder","name":"qwen-coder","reasoning":false},{"provider":"local","id":"plain","reasoning":false}]}}"#
         let entries = PiModelCatalog.parseEntries(reply)
         #expect(entries.map(\.name) == ["Claude Opus 4.6", "qwen-coder", nil])
         let listing = ModelListing(entries: entries, defaultModel: nil)
-        #expect(listing.names == ["anthropic/claude-opus-4-6": "Claude Opus 4.6"],
-                "a custom model pi names by its id carries no name, so the reply stays small")
+        #expect(listing.names == ["anthropic/claude-opus-4-6": "Claude Opus 4.6", "local/qwen-coder": "Qwen Coder", "local/plain": "Plain"])
         #expect(listing.name(of: "anthropic/claude-opus-4-6") == "Claude Opus 4.6")
         #expect(listing.name(of: "pi:anthropic/claude-opus-4-6") == "Claude Opus 4.6")
-        #expect(listing.name(of: "local/plain") == nil)
         #expect(listing.entries.first?.name == "Claude Opus 4.6", "the catalog rows keep the name")
     }
 
@@ -93,9 +91,10 @@ struct PiModelCatalogTests {
 @Suite("Model listings")
 struct ModelListingTests {
     @Test func aCatalogKeepsWhichModelsReasonThroughAListing() {
-        let entries = [PiModelCatalog.Entry(id: "qa/plain", reasoning: false), PiModelCatalog.Entry(id: "qa/deep")]
+        let entries = [PiModelCatalog.Entry(id: "qa/plain", reasoning: false, name: "Plain"), PiModelCatalog.Entry(id: "qa/deep", name: "Deep")]
         let listing = ModelListing(entries: entries, defaultModel: "qa/plain")
-        #expect(listing == ModelListing(models: ["qa/plain", "qa/deep"], defaultModel: "qa/plain", withoutThinking: ["qa/plain"]))
+        #expect(listing == ModelListing(models: ["qa/plain", "qa/deep"], defaultModel: "qa/plain", withoutThinking: ["qa/plain"],
+                                        names: ["qa/plain": "Plain", "qa/deep": "Deep"]))
         #expect(listing.entries == entries)
     }
 
@@ -124,7 +123,8 @@ struct ModelListingTests {
     /// Image support travels the same way: a listing built from a catalog that knows keeps it,
     /// and one from a host that does not say offers every model to an image reading pick.
     @Test func aCatalogKeepsWhichModelsTakeImagesThroughAListing() {
-        let entries = [PiModelCatalog.Entry(id: "qa/blind", images: false), PiModelCatalog.Entry(id: "qa/sees", images: true)]
+        let entries = [PiModelCatalog.Entry(id: "qa/blind", images: false, name: "Blind"),
+                       PiModelCatalog.Entry(id: "qa/sees", images: true, name: "Sees")]
         let listing = ModelListing(entries: entries, defaultModel: nil)
         #expect(listing.withoutImages == ["qa/blind"] && listing.imageCapableModels == ["qa/sees"])
         #expect(listing.entries == entries)
