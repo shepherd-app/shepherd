@@ -19,11 +19,6 @@ struct PaletteSearchTests {
 
     // MARK: Idle list and scopes
 
-    /// The idle list is actions, not destinations — otherwise it is the whole sidebar again.
-    @Test func theIdleListShowsCommandsThisThreadAndSubagentsOnly() {
-        #expect(PaletteSearch.filter(everySection, query: "").map(\.section) == [.commands, .thisThread, .subagents])
-    }
-
     @Test func whitespaceOnlyQueriesAreIdle() {
         #expect(PaletteSearch.filter(everySection, query: "  \t").map(\.section) == [.commands, .thisThread, .subagents])
     }

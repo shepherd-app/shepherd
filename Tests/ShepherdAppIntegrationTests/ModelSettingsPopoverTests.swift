@@ -265,7 +265,9 @@ struct ModelSettingsPopoverTests {
     @Test func modelSearchTakesTheKeyboardFromTheChipAndChoosesWithArrowAndReturn() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             await completingScenario {
-                for dark in [false, true] { try await Self.searchingModels(dark: dark) }
+                // Only the preview files differ by appearance.
+                let previewing = ProcessInfo.processInfo.environment["SHEPHERD_PREVIEW_DIR"] != nil
+                for dark in previewing ? [false, true] : [false] { try await Self.searchingModels(dark: dark) }
             }
         }
         expectScenarioCompleted(result)

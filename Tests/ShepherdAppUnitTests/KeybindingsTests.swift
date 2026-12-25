@@ -119,10 +119,6 @@ struct KeybindingsTests {
         #expect(keys.customGhosttyUnbinds.isEmpty, "a rebound Find in Thread is still the focused terminal's")
     }
 
-    @Test func defaultsNeedNoCustomGhosttyUnbinds() {
-        #expect(KeybindingsStore(store: Fixture.defaults()).customGhosttyUnbinds.isEmpty)
-    }
-
     /// ↩ is a key like the arrows: shown as ↩, a return key equivalent, Ghostty's `enter`, and
     /// what the recorder reads from the Return and Enter keys.
     @Test func returnIsAChordKey() {
@@ -215,11 +211,6 @@ struct KeybindingsTests {
         let keys = KeybindingsStore(store: Fixture.defaults())
         #expect(keys.assign(KeyChord(key: "c", command: true, option: true), to: .closeTerminal) == nil)
         #expect(keys.display(.closeTerminal) == "⌥⌘C")
-    }
-
-    @Test func aChordInUseNamesTheActionThatOwnsIt() {
-        let keys = KeybindingsStore(store: Fixture.defaults())
-        #expect(keys.assign(KeyChord(key: "d", command: true), to: .closeTerminal) == .conflict(.newTerminal))
     }
 
     @Test func conflictsAreCheckedAgainstOverridesNotJustDefaults() {

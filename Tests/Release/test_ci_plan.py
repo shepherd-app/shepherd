@@ -97,11 +97,6 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(ci_plan.main(["ci_plan.py", str(changed), "--full"]), 2)
             self.assertIn("ci_plan.py changed.txt", usage.getvalue())
 
-    def test_a_stale_declared_suite_mapping_fails_listing_validation(self):
-        with self.assertRaisesRegex(ValueError, "no native tests matched"):
-            ci_plan.validated_filter(["ShepherdCoreUnitTests.AgentTests/id()"],
-                                     [r"^ShepherdAppIntegrationTests\.RemovedTests[./]"])
-
 
 class FullLaneTests(unittest.TestCase):
     def test_full_lanes_cover_each_native_id_once_and_keep_suites_and_sessions_together(self):

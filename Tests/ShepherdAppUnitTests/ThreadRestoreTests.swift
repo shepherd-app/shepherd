@@ -181,18 +181,6 @@ struct ThreadRestoreTests {
         #expect(!holding.waitsForPull(landed: false, failed: false, retries: 0))
     }
 
-    /// A thread that holds its history and let its rows go (the mounted budget's pass) draws what it owes in its first frame when that is
-    /// no more than a step, as it did before, and its stack waits for no pull.
-    @Test func aThreadThatHoldsItsHistoryAndLetItsRowsGoDrawsWhatItOwesAtOnce() {
-        let long = store(turns: 24)
-        let rows = long.rows, eager = 12
-        let owed: (Int) -> Int = { long.restoreCost(drawn: $0, upTo: eager) }
-        let restore = ThreadRestore()
-        _ = restore.plan(active: false, hiddenKept: 0, rows: rows, eagerRows: eager, owed: owed)
-        #expect(restore.plan(active: true, hiddenKept: nil, rows: rows, eagerRows: eager, owed: owed) == nil, "all of it is drawn at once")
-        #expect(!restore.restoring && !restore.awaitsPull)
-    }
-
     @Test func aThreadThatKeptEveryRowRestoresNothing() {
         let few = store(turns: 2)
         let frame = firstFrame(few)

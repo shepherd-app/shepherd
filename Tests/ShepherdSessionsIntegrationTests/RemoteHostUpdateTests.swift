@@ -178,8 +178,9 @@ struct RemoteHostUpdateTests {
         if beforeRestart { #expect(await host.server.reserveHostUpdate()) }
         let directory = host.dir.appendingPathComponent("agent-recovery")
         let backup = host.dir.appendingPathComponent("saved-agent-recovery")
-        try FileManager.default.moveItem(at: directory, to: backup)
-        try Data().write(to: directory)
+        // Swapped in one step: moved aside and then replaced, the host could save in between and make the folder again.
+        try Data().write(to: backup)
+        try #require(renamex_np(directory.path, backup.path, UInt32(RENAME_SWAP)) == 0, "errno \(errno)")
         defer {
             try? FileManager.default.removeItem(at: directory)
             try? FileManager.default.moveItem(at: backup, to: directory)

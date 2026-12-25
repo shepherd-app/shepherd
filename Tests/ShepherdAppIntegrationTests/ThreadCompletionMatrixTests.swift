@@ -21,15 +21,15 @@ struct ThreadCompletionMatrixTests {
     }
 
     /// Every boundary but the one whose check reads the reply with Vision, which `aScrolledReplyCollapsingKeepsItsTextVisible` runs.
-    @Test(arguments: Boundary.allCases.filter { $0 != .scrolledReplyCollapses }, [false, true])
-    func aCompletionBoundaryKeepsRealContentVisible(boundary: Boundary, native: Bool) async throws {
+    @Test(arguments: Boundary.allCases.filter { $0 != .scrolledReplyCollapses })
+    func aCompletionBoundaryKeepsRealContentVisible(boundary: Boundary) async throws {
         let size = switch boundary {
         case .smallWindow: CGSize(width: 620, height: 420)
         case .tallWindow: CGSize(width: 3200, height: 1800)
         default: CGSize(width: 2000, height: 870)
         }
         let host = Flow.FlowHost(turns: 85, mix: .giant)
-        let deck = Flow.Deck(host: host, size: size, native: native)
+        let deck = Flow.Deck(host: host, size: size)
         deck.model.tray = true
         defer { deck.close() }
         try await deck.open()
@@ -168,7 +168,7 @@ struct ThreadCompletionMatrixTests {
             }
         }
         let state = deck.reading
-        let prefix = "\(boundary.rawValue)-\(native ? "anchored" : "scrolling")"
+        let prefix = boundary.rawValue
         let guardState = "rowsInView=\(deck.tailGuard.rowsInView), attempts=\(deck.tailGuard.attempts), repairing=\(deck.tailGuard.repairing), rowIDs=\(deck.tailGuard.rowIDs.count)"
         print("BOUNDARY \(prefix): rows=\(deck.store.rows.count), targets=\(deck.tailGuard.visible), following=\(deck.tailGuard.following), \(guardState), compositorInk=\(ink), \(String(describing: state))")
         if boundary == .scrolledReplyCollapses {
@@ -177,7 +177,7 @@ struct ThreadCompletionMatrixTests {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let path = directory.appendingPathComponent("matrix-" + prefix)
             try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: path.appendingPathExtension("png"))
-            try JSONSerialization.data(withJSONObject: ["native": native, "ink": ink, "phases": phases], options: [.prettyPrinted, .sortedKeys])
+            try JSONSerialization.data(withJSONObject: ["ink": ink, "phases": phases], options: [.prettyPrinted, .sortedKeys])
                 .write(to: path.appendingPathExtension("json"))
             let report = "DRAWN\n" + (trace?.report(limit: 600) ?? "") + "\nALL CHANGES\n" + (trace?.report(limit: 600, allFrames: true) ?? "")
             try report.write(to: path.appendingPathExtension("trace.txt"), atomically: true, encoding: .utf8)
@@ -207,13 +207,13 @@ struct ThreadCompletionMatrixTests {
         }
     }
 
-    @Test(.needsTextRecognition, arguments: [Boundary.scrolledReplyCollapses], [false, true])
-    func aScrolledReplyCollapsingKeepsItsTextVisible(boundary: Boundary, native: Bool) async throws {
-        try await aCompletionBoundaryKeepsRealContentVisible(boundary: boundary, native: native)
+    @Test(.needsTextRecognition, arguments: [Boundary.scrolledReplyCollapses])
+    func aScrolledReplyCollapsingKeepsItsTextVisible(boundary: Boundary) async throws {
+        try await aCompletionBoundaryKeepsRealContentVisible(boundary: boundary)
     }
 
     @Test func workerTrayChangesWhileTailRecoveryIsRepairing() async throws {
-        let deck = Flow.Deck(host: Flow.FlowHost(turns: 85, mix: .giant), size: CGSize(width: 2000, height: 870), native: false)
+        let deck = Flow.Deck(host: Flow.FlowHost(turns: 85, mix: .giant), size: CGSize(width: 2000, height: 870))
         defer { deck.close() }
         try await deck.open()
         var live = [Fx.reply("tray-live", Fx.prose(80, 1), at: Fx.base + 9_000_000)]
@@ -245,7 +245,7 @@ struct ThreadCompletionMatrixTests {
 
     @Test(.needsTextRecognition) func aReaderAboveTheTranscriptSurvivesItsHistoryBeingReplaced() async throws {
         try StubPi.installAsEngine()
-        let deck = Flow.Deck(host: Flow.FlowHost(turns: 85, mix: .giant), size: CGSize(width: 2000, height: 870), native: false)
+        let deck = Flow.Deck(host: Flow.FlowHost(turns: 85, mix: .giant), size: CGSize(width: 2000, height: 870))
         defer { deck.close() }
         try await deck.open()
         let marker = Fx.base + 60_000_000

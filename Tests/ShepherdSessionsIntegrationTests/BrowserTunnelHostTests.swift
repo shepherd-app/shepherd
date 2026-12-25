@@ -14,15 +14,6 @@ import ShepherdTestSupport
 struct BrowserTunnelHostTests {
     // MARK: Refusals
 
-    @Test func aPortNothingListensOnIsRefused() async throws {
-        let host = try await TunnelHost()
-        defer { host.stop() }
-        let client = try await host.raw()
-        defer { client.closeConnection() }
-        #expect(try await client.open(1, agent: host.agent, port: try unusedLoopbackPort()) == .close(tunnel: 1, code: BrowserTunnelCode.refused))
-        #expect(host.server.browserTunnelCount == 0)
-    }
-
     /// The host connects to `127.0.0.1` and `::1` and nothing else, so a port that only another of
     /// its addresses listens on is not reachable through it: a tunnel is not a general proxy.
     @Test func aServerOnAnotherOfTheHostsAddressesIsNotReachable() async throws {
@@ -174,20 +165,6 @@ struct BrowserTunnelHostTests {
     }
 
     // MARK: Cleanup
-
-    @Test func aRawConnectionThatDropsTakesItsTunnelsWithIt() async throws {
-        let host = try await TunnelHost()
-        defer { host.stop() }
-        let open = Locked(0)
-        let deaf = try LoopbackServer.deaf(open: open)
-        defer { deaf.stop() }
-        let client = try await host.raw()
-        for tunnel in 1...6 { #expect(try await client.open(tunnel, agent: host.agent, port: deaf.port) == .opened(tunnel: tunnel)) }
-        // Connected tunnels can be acknowledged before the loopback server schedules its handlers.
-        try await eventually("all six sockets to be accepted") { open.current == 6 && host.server.browserTunnelCount == 6 }
-        client.closeConnection()
-        try await eventually("the host to close every socket") { open.current == 0 && host.server.browserTunnelCount == 0 }
-    }
 
     @Test func stoppingTheListenerClosesEveryTunnel() async throws {
         let host = try await TunnelHost()

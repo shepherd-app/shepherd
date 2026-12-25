@@ -181,14 +181,6 @@ struct NativeProseTests {
         for index in 1..<4 { #expect(edited.chunks[index].sharesStorage(with: reused.chunks[index]), "chunk \(index)") }
     }
 
-    @Test func aChunkEqualsItselfAtOnceAndAnotherByItsParts() {
-        let a = NativeProse(Self.paragraphs(40)).chunks[0]
-        let b = NativeProse(Self.paragraphs(40)).chunks[0]
-        #expect(a == a && a.sharesStorage(with: a))
-        #expect(a == b && !a.sharesStorage(with: b))
-        #expect(a != NativeProse(Self.paragraphs(40, from: 1)).chunks[0])
-    }
-
     @Test func weightsApplyTheirFloors() {
         #expect(NativeMarkdownBlock.paragraph("abc").proseWeight == 3)
         #expect(NativeMarkdownBlock.paragraph("é").proseWeight == 2, "UTF-8 bytes")

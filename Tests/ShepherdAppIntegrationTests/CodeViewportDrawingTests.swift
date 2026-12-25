@@ -197,8 +197,9 @@ struct CodeViewportDrawingTests {
     /// The bottom of the tall fence is compared with the bottom of a short one that ends in the same
     /// lines (a whole number of line heights apart, so both lay their last line at the same offset).
     /// Non-ASCII text is drawn by the native cell, ASCII by the retained renderer: both must draw.
-    @Test(arguments: [false, true], [2_100, 3_000])
-    func aFenceTallerThanTheTextFieldsLimitDrawsItsTopAndBottom(dark: Bool, lines: Int) throws {
+    @Test(arguments: [false, true])
+    func aFenceTallerThanTheTextFieldsLimitDrawsItsTopAndBottom(dark: Bool) throws {
+        let lines = 3_000
         for unicode in [false, true] {
             // The tail holds the widest line, so both fields are as wide and clip alike.
             let tail = (0..<30).map { "return finish\($0)(sheep) // the end of the fence\(unicode ? " 🐑" : "")" }

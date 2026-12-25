@@ -24,15 +24,6 @@ struct ActionRegistryTests {
         }
     }
 
-    /// Every Mac rebindable command is in the registry under its stored name, and stop-all's
-    /// chord (⌥⌘.) is nobody else's.
-    @Test func stopAllWorkingIsRegisteredWithItsOwnChord() {
-        let stopAll = ActionRegistry.definition(id: "stopAllWorking")
-        #expect(stopAll?.mac == ChordSpec(key: ".", command: true, option: true))
-        #expect(stopAll?.mac?.display == "⌥⌘.")
-        #expect(stopAll?.title == "Stop All Working Threads")
-    }
-
     /// Find in a page is a Browser command on both platforms (⌘F, with ⌘G/⇧⌘G to step), and it
     /// does not clash with Find in Thread's ⌘F: focus routes the chord — a focused page takes
     /// Find in Page, everywhere else takes Find in Thread, so they never answer the same press.

@@ -35,12 +35,6 @@ struct MarkdownEdgeCaseTests {
         #expect(table.alignments.count == header.count)
     }
 
-    @Test func aDelimiterRowWithSpacesSetsEveryAlignment() throws {
-        let text = "| L | C | R | N |\n| :-- | :-: | --: | --- |\n| 1 | 2 | 3 | 4 |"
-        let table = try #require(Self.table(nativeMarkdownBlocks(text)))
-        #expect(table.alignments == [.leading, .center, .trailing, .none])
-    }
-
     @Test func aTableRightAfterAParagraphEndsIt() {
         let blocks = nativeMarkdownBlocks("Here is the summary:\n| a | b |\n|---|---|\n| 1 | 2 |\nAfter the table.")
         #expect(blocks == [

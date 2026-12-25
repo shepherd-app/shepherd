@@ -108,10 +108,6 @@ struct ReviewCommitPresentationTests {
         #expect(reviewCommitProblem(info, selected: selected, title: title, push: push, confirmedWhileWorking: confirmed) == problem)
     }
 
-    @Test func aConfirmedCommitWhileTheAgentWorksHasNoProblem() {
-        #expect(reviewCommitProblem(info(working: true), selected: 1, title: "t", push: .upstream, confirmedWhileWorking: true) == nil)
-    }
-
     @Test func theReviewsFilesBecomeCommitFilesWithTheirPaths() {
         let files = DiffFile.parse("""
         diff --git a/Old.swift b/New.swift

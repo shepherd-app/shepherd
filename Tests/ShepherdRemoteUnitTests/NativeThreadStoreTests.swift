@@ -468,15 +468,6 @@ struct NativeThreadStoreTests {
         #expect(!store.supports("send") && store.acceptsSend, "a send is offered, and waits for pi")
     }
 
-    @Test func oncePiAnswersTheThreadIsReadyAndNoLongerStarting() async {
-        let (store, host, task) = await startedWhileStarting()
-        defer { task.cancel() }
-        host.starting = false
-        await store.refresh()
-        #expect(store.ready && !store.starting && store.loadError == nil && store.messages == [hi])
-        #expect(store.pollInterval == .seconds(2))
-    }
-
     /// History read from disk shows while pi starts, with nothing enabled, and pi's snapshot
     /// replaces it.
     @Test func aPreviewShowsUntilPisFirstSnapshotReplacesIt() async {

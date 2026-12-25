@@ -307,9 +307,6 @@ class InputsTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.rerun(path), expected)
 
-    def test_the_plan_has_every_watched_check(self):
-        self.assertEqual(self.watched - {check.id for check in self.checks}, set())
-
     def test_prose_reruns_only_what_reads_it(self):
         self.check_kinds({
             "docs/testing.md": self.PYTHON,

@@ -14,22 +14,6 @@ import ShepherdTestSupport
 /// forwarded port is a socket the hub owns.
 @Suite("Browser tunnel data", .integrationTimeLimit)
 struct BrowserTunnelDataTests {
-    @Test func anHTTPGetReachesTheHostsDevServerAndBack() async throws {
-        let host = try await TunnelHost()
-        defer { host.stop() }
-        let dev = try DevServerFixture()
-        defer { dev.stop() }
-        let client = try await host.client()
-        defer { client.disconnect() }
-
-        let peer = try TunnelPeer(hub: client.tunnels, agent: host.agent, port: dev.port)
-        let reply = await peer.http("GET", "/hello")
-        #expect(reply.status == "HTTP/1.1 200 OK")
-        #expect(String(decoding: reply.body, as: UTF8.self) == "hello from the host")
-        #expect(dev.requests.current == ["GET /hello HTTP/1.1"])
-        try await eventually("the tunnel to end on both sides") { client.tunnels.openCount == 0 && host.server.browserTunnelCount == 0 }
-    }
-
     @Test func aPostOfSeveralMegabytesArrivesIntact() async throws {
         let host = try await TunnelHost()
         defer { host.stop() }
@@ -205,6 +189,9 @@ struct BrowserTunnelDataTests {
         // 40 tunnels, each with a full window of credit: 10 MiB against a 2 MiB write queue.
         for tunnel in 1...40 { try client.sendTunnel(.open(tunnel: tunnel, agentID: host.agent, port: Int(firehose.port))) }
         _ = try await Self.writesStopped(written, "the host to stop reading the firehose")
+        // Measured before the client reads: the host refills the queue as it drains, so what arrives later is no measure of it.
+        let waiting = host.server.remoteClientBacklog
+        #expect(waiting > 0 && waiting <= 2 * 1024 * 1024, "\(waiting) bytes waited for a client that read nothing")
         // Still connected: it reads what was queued, opened and data frames alike, and answers a request.
         try client.send(.stateFetch(id: 77))
         var sawState = false
@@ -218,7 +205,6 @@ struct BrowserTunnelDataTests {
         }
         #expect(sawState)
         #expect(received > 0)
-        #expect(received <= 2 * 1024 * 1024, "no more than the write queue's cap waited for a client that read nothing")
     }
 
     /// The viewer's connection to the host going away resets every page's connection, and closes

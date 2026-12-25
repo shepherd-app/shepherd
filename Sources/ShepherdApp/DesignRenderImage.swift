@@ -27,6 +27,8 @@ enum DesignRenderImage {
 
     /// Capture stays on main; resizing, codecs and the wire representation do not.
     static func encodeDetached(_ image: CGImage, deadline: Date?) async throws -> (Encoded, String)? {
+        // A caller already cancelled gets nothing, even if the work would finish before its cancellation reached it.
+        try Task.checkCancellation()
         let work = Task.detached(priority: .userInitiated) {
             func check() throws {
                 try Task.checkCancellation()

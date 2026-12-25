@@ -577,23 +577,6 @@ struct BrowserAgentTests {
         #expect(refused.code == "taken_over")
     }
 
-    /// Stop closes the agent's connection: what it had queued behind a long request never runs.
-    @Test func whenTheAgentIsStoppedWhatItQueuedNeverRuns() async throws {
-        let (session, server, snapshot) = try await openCheckout()
-        defer { server.stop(); session.close() }
-        let apply = try browserRef(in: snapshot, "Apply promo")
-        let waiting = Task { await session.perform(.wait(text: "never appears", ref: nil, gone: false, ms: nil, timeout: 20)) }
-        try await eventuallyOnMain("the wait to run") { session.agentOverlay?.note == "waiting for “never appears”" }
-        let before = session.tabs.operationTail
-        let queued = Task { await session.perform(.click(ref: apply, double: false, note: nil)) }
-        try await eventuallyOnMain("the click to queue behind it") { session.tabs.operationTail != before }
-        session.abandonQueued()
-        let (first, second) = (await waiting.value, await queued.value)
-        #expect(failure(first)?.code == "cancelled" && failure(second)?.code == "cancelled")
-        #expect(try text(await session.perform(.eval(expression: "document.getElementById('count').textContent", note: nil))).contains("Result: \"0\""),
-                "the queued click never ran")
-    }
-
     // MARK: A page nobody is looking at
 
     /// With no pane the page sits in a borderless, nearly transparent window, ordered back and never

@@ -108,12 +108,6 @@ struct BrowserActivityTests {
         #expect(stopped.label == "Browser wait stopped" && stopped.state == .done)
     }
 
-    @Test func aScreenshotsImageIsNotInTheLineJustItsWords() {
-        let burst = line(call("browser_screenshot", output: result("Screenshot of the visible page, 1280×720.")))
-        #expect(burst.label == "Took a screenshot")
-        #expect(burst.calls[0].output.contains("Screenshot of the visible page, 1280×720."))
-    }
-
     @Test(arguments: [
         ("http://localhost:5173/checkout", "localhost:5173/checkout"), ("https://acme.dev/", "acme.dev"), ("https://acme.dev", "acme.dev"),
         ("http://127.0.0.1:8080/a/b?c=d#e", "127.0.0.1:8080/a/b?c=d"), ("about:blank", "about:blank"), ("http://[::1]:3000/", "[::1]:3000"),

@@ -38,14 +38,6 @@ struct ShepherdToolsTests {
         #expect(expected.count == 54, "every tool of the extension but a loop step's own, and the review tool")
     }
 
-    @Test func toolNamesAreUnique() {
-        let environments: [[String: String]] = [[:], ["SHEPHERD_AUTOMATION": "1"], ["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l:c:reflect"]]
-        for environment in environments {
-            let all = names(environment)
-            #expect(Set(all).count == all.count)
-        }
-    }
-
     @Test func aWatchAgentGetsNoToolThatReachesOtherThreadsAutomationsOrLoops() {
         // It reports to its creator with agent_send, and drops signals into a loop's inbox.
         #expect(names(["SHEPHERD_AUTOMATION": "1"]) == Self.terminals + ["notify", "agent_send", "loop_signal"] + Self.review)

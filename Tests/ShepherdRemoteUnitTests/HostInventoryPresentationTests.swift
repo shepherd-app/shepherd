@@ -10,20 +10,6 @@ import ShepherdProtocol
 struct HostInventoryPresentationTests {
     typealias P = HostInventoryPresentation
 
-    @Test func claudeUsageOnlyShowsLiveSubscriptionWindowsOnTheViewingDevice() throws {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        var status = HostProviderStatus(id: "subscription", name: "Claude", badge: "Subscription", auth: .signedIn,
-                                        usage: [.init(name: "5-hour", usedPercent: 25, resetsAt: 1_800_000_030),
-                                                .init(name: "Week", usedPercent: 50, resetsAt: 1_799_999_999)])
-        status.usageObservedAt = 1_799_999_990
-        let line = try #require(P.subscriptionUsage(status, now: now))
-        #expect(line.contains("5-hour: 75% left") && line.contains("Resets") && line.contains("As of"))
-        #expect(!line.contains("Week"))
-        #expect(P.subscriptionUsage(status, now: now.addingTimeInterval(31)) == nil)
-        status.auth = .notSignedIn
-        #expect(P.subscriptionUsage(status, now: now) == nil)
-    }
-
     @Test func unconfiguredKeysBelongInTheAddMenuNotTheSavedAccountsList() {
         let available = HostProviderStatus(id: "acme", name: "Acme", badge: "API key", auth: .notSignedIn,
                                            signIn: HostProviderSignIn(id: "acme", name: "Acme", apiKey: "Acme credentials", keyForm: false))

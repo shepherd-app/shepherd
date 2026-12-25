@@ -1517,6 +1517,8 @@ public final class SessionServer: @unchecked Sendable {
             return (local.map(\.queuedReplyBytes).max() ?? 0, local.map(\.heldOutput.count).max() ?? 0)
         }
     }
+    /// Tests only: the unwritten bytes of the paired client that has the most.
+    var remoteClientBacklog: Int { queue.sync { clients.values.filter(\.isRemote).map(\.queuedReplyBytes).max() ?? 0 } }
     /// Tests only: the terminals this Mac's app asked the host to stop reading (`terminalFlow`), the most of any.
     var localAppPausedTerminals: Int {
         queue.sync { clients.values.filter(\.isLocal).map(\.pausedByClient.count).max() ?? 0 }

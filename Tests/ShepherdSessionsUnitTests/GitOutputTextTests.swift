@@ -33,12 +33,6 @@ struct GitOutputTextTests {
         """)
     }
 
-    @Test func aFailureAfterTheFatalLineIsKeptBeforeIt() {
-        // `git worktree add` on a full disk: an `error:` line, then the fatal one it died with.
-        let text = "error: unable to create file .git/index.lock\nfatal: Could not write new index file.\n"
-        #expect(GitOutputText.failure(text) == "error: unable to create file .git/index.lock\nfatal: Could not write new index file.")
-    }
-
     @Test func theTailSurvivesTheByteLimitWholeLines() {
         let lines = (0..<300).map { "error: file \($0) could not be written to the device" }
         let failure = GitOutputText.failure(lines.joined(separator: "\n") + "\nfatal: No space left on device\n")

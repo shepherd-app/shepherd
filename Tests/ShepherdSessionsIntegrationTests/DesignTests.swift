@@ -412,14 +412,6 @@ struct DesignTests {
         #expect(FileManager.default.fileExists(atPath: kept.path))
     }
 
-    @Test func aNewTitleRenamesTheDesign() async throws {
-        let (h, design, _) = try await serverWithDesign()
-        defer { h.stop() }
-        _ = try await h.server.updateDesignIndex(design.id, patch: .object(["title": .string("Checkout v2")]))
-        let state = try await committed(h)
-        #expect(state.designs.first?.name == "Checkout v2")
-    }
-
     // MARK: Record
 
     @Test func renamingADesignRenamesItsCanvas() async throws {

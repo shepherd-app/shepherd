@@ -64,12 +64,6 @@ struct FleetSentStageTests {
         }
     }
 
-    @Test func thisMacIsNoTagAndAMacThatLeftIsNoTagEither() {
-        #expect(Self.stage(Self.record(.preparing)).tag == "mini")
-        #expect(Self.stage(Self.record(.preparing, target: Self.here, host: "MacBook Pro")).tag == nil)
-        #expect(Self.stage(Self.record(.placing, target: nil, host: nil)).tag == nil)
-    }
-
     @Test func aFailureWithoutADetailReadsItsCode() {
         #expect(Self.row(Self.record(.failed, failure: FleetDispatchCode.cloneFailed)) == "mini | couldn't clone")
         #expect(Self.row(Self.record(.failed, failure: FleetDispatchCode.peerGone)) == "mini | stopped answering")

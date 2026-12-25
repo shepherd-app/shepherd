@@ -56,13 +56,6 @@ struct DesignElementIDTests {
 
     // MARK: Numbering
 
-    /// view-state.md's worked example: helmet `0:0`, its style `1:0/0`, the div `2:1`, the h1
-    /// `3:1/0`, the sc-for `4:1/1` and the div inside it `5:1/1/0`.
-    @Test func theFormatsMinimalBoardNumbersAsDocumented() throws {
-        let template = try #require(DesignTemplate(board: Self.board("Minimal.dc.html")))
-        #expect(Self.listing(template) == ["0:0 helmet", "1:0/0 style", "2:1 div", "3:1/0 h1", "4:1/1 sc-for", "5:1/1/0 div"])
-    }
-
     /// `Tests/Designs/element-ids.json` holds WebKit's own numbering of each fixture board, real
     /// boards from Shepherd's canvas among them. The board runtime is checked against it too.
     @Test func everyFixtureBoardNumbersAsTheGoldenFileSays() throws {

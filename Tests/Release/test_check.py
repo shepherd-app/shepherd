@@ -508,15 +508,22 @@ class SplitTests(unittest.TestCase):
 
 
 class ProcessCountTests(unittest.TestCase):
-    def test_a_small_or_short_of_memory_mac_uses_fewer(self):
-        def count(cores, gigabytes, short=False):
-            pages = {"SC_PAGE_SIZE": 1, "SC_PHYS_PAGES": gigabytes * 2**30}
-            with patch.object(check.os, "cpu_count", lambda: cores), patch.object(check.os, "sysconf", pages.get), \
-                    patch.object(check.machine_queue, "short_of_memory", lambda: short):
-                return check.process_count()
+    def count(self, cores, gigabytes, short=False, ci=False):
+        pages = {"SC_PAGE_SIZE": 1, "SC_PHYS_PAGES": gigabytes * 2**30}
+        with patch.object(check.os, "cpu_count", lambda: cores), patch.object(check.os, "sysconf", pages.get), \
+                patch.object(check.machine_queue, "short_of_memory", lambda: short), \
+                patch.dict(os.environ, CI="true" if ci else ""), contextlib.redirect_stdout(io.StringIO()) as output:
+            count = check.process_count()
+        self.assertEqual("Preview processes" in output.getvalue(), ci)
+        return count
 
-        self.assertEqual([count(16, 48), count(12, 64), count(10, 24), count(8, 16), count(16, 8), count(16, 48, short=True)],
-                         [3, 3, 2, 1, 1, 1])
+    def test_a_small_or_short_of_memory_mac_uses_fewer(self):
+        self.assertEqual([self.count(16, 48), self.count(12, 64), self.count(10, 24), self.count(8, 16), self.count(16, 8),
+                          self.count(16, 48, short=True)], [3, 3, 2, 1, 1, 1])
+
+    def test_a_ci_runner_has_the_mac_to_itself(self):
+        self.assertEqual([self.count(10, 16, ci=True), self.count(8, 16, ci=True), self.count(3, 7, ci=True),
+                          self.count(10, 16, short=True, ci=True)], [3, 2, 1, 1])
 
 
 if __name__ == "__main__":

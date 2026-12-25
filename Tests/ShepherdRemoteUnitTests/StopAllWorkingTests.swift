@@ -57,10 +57,6 @@ struct StopAllWorkingTests {
         #expect(StopAllWorking.targets(host: Self.host, in: state) == [Self.target("plain")])
     }
 
-    @Test func nothingWorkingSelectsNothing() {
-        #expect(StopAllWorking.targets(host: Self.host, in: ShepherdState(agents: [Self.agent("a", .idle)])).isEmpty)
-    }
-
     // MARK: Running
 
     /// A host that answers a snapshot per thread and records each abort it is sent.

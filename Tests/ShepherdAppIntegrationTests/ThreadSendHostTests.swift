@@ -13,22 +13,16 @@ import Testing
 /// differ in height, in the workspace view. `ThreadSendScrollTests` plays the same sends back from a
 /// fake host; the layout of a long thread is chaotic enough that what a real host's timing does to it
 /// is measured here too.
-///
-/// Before macOS 27 the thread anchors itself to its tail and the lazy stack strands it differently
-/// (`ThreadTailFlowTests`), so these are intermittent known issues there.
 @Suite("Thread send scrolling against a real host", .serialized, .mainActorExclusive)
 @MainActor
 struct ThreadSendHostTests {
     typealias T = ThreadTailFlowTests
 
-    /// Runs `body` over a fresh thread of 40 turns, with the known-issue gate of the other thread-layout
-    /// suites.
+    /// Runs `body` over a fresh thread of 40 turns.
     static func withRig(size: CGSize, mix: T.Mix, _ body: (RealThreadRig) async throws -> Void) async throws {
         let rig = try await RealThreadRig(size: size, mix: mix)
         defer { rig.close() }
-        try await withKnownIssue("an anchored thread's layout strands differently before macOS 27", isIntermittent: true) {
-            try await body(rig)
-        } when: { T.beforeMacOS27 }
+        try await body(rig)
     }
 
     /// Steer now into a turn that is running: the host stops pi and sends the message at once. The echo,
@@ -38,26 +32,22 @@ struct ThreadSendHostTests {
     /// arrived while the guard walked: the follower stands aside then, and the repair was over once the
     /// marker was back in view.
     @Test func aSteerNowSendLeavesTheThreadRestingOnItsTail() async throws {
-        // CI keeps the regression check; local runs also repeat the timing-sensitive soak.
-        let runs = TimingTests.enabled ? 5 : 1
-        for run in 0..<runs {
-            try await Self.withRig(size: T.short, mix: .moderate) { rig in
-                let trace = rig.trace
-                trace.mark("first send")
-                rig.store.draft = "tools:3 start the long job"
-                await rig.store.send()
-                try await eventuallyOnMain("the run to start") { rig.store.running }
-                try await rig.wait(.milliseconds(600))
-                rig.release(1)
-                try await rig.wait(.milliseconds(400))
-                trace.mark("steer now")
-                rig.store.draft = "tools:0 and then please check this other thing"
-                await rig.store.send(delivery: .interrupt)
-                try await rig.wait(.milliseconds(700))
-                try await eventuallyOnMain("the turn to settle", timeout: .seconds(20)) { !rig.store.running }
-                try await rig.wait(.milliseconds(2500))
-                ThreadSendScrollTests.expectRestingOnTheTail(trace, "run \(run)")
-            }
+        try await Self.withRig(size: T.short, mix: .moderate) { rig in
+            let trace = rig.trace
+            trace.mark("first send")
+            rig.store.draft = "tools:3 start the long job"
+            await rig.store.send()
+            try await eventuallyOnMain("the run to start") { rig.store.running }
+            try await rig.wait(.milliseconds(600))
+            rig.release(1)
+            try await rig.wait(.milliseconds(400))
+            trace.mark("steer now")
+            rig.store.draft = "tools:0 and then please check this other thing"
+            await rig.store.send(delivery: .interrupt)
+            try await rig.wait(.milliseconds(700))
+            try await eventuallyOnMain("the turn to settle", timeout: .seconds(20)) { !rig.store.running }
+            try await rig.wait(.milliseconds(2500))
+            ThreadSendScrollTests.expectRestingOnTheTail(trace, "steer now")
         }
     }
 

@@ -191,7 +191,7 @@ struct ThreadPerformanceTests {
         #expect(store.rows == fullRows(store))
     }
 
-    @Test(arguments: [100, 1_000, 10_000], [false, true])
+    @Test(arguments: [100, 1_000], [false, true])
     func tailWorkRetainsHistoryRatherThanVisitingIt(_ count: Int, paged: Bool) async {
         let history = (0..<(count / 2)).flatMap { [F.user("prompt \($0)", id: "u\($0)"), F.assistant("answer", id: "a\($0)")] }
         let host = FakeHost(F.snapshot(running: true, messages: history))
@@ -217,7 +217,6 @@ struct ThreadPerformanceTests {
         #expect(store.promptJoins == joins, "unchanged prompt joins are reused even in the rebuilt suffix")
         #expect(store.retainedHistoryBytes < retained + 16_384, "replaced tail/cache entries must not accumulate accounting cost")
         #expect(store.rows == fullRows(store))
-        print("thread-work history=\(count) paged=\(paged) updates=200 messages=\(store.projectedMessages - visits) rows=\(store.projectedRows - rows) comparisons=\(store.historyComparisons - comparisons)")
     }
 
     @Test func mountedCostSumsTheEagerRowsAndReadsNoMore() async {

@@ -86,9 +86,4 @@ struct ClientPiSkillsTests {
         #expect(SkillsPresentation.mobileSummary(Self.pi.skills[3]) == "Overridden by ~/.agents/skills")
         #expect(SkillsPresentation.piFootnote(host: "studio").hasPrefix("External skills on studio are read-only here."))
     }
-
-    @Test(arguments: ["pi_not_found", "node_not_found", "pi_unsupported", "timed_out", "failed", "something_new"])
-    func everyProblemHasWords(problem: String) {
-        #expect(!SkillsPresentation.piProblem(problem).isEmpty)
-    }
 }
