@@ -29,6 +29,9 @@ const MAX_HINT_CHARS = 1000;
 // the thread on "Waiting for response" until someone stops it. A timed-out call fails like any other: the next candidate
 // tries, and if none answers the image is omitted and the turn goes on.
 const DESCRIBE_TIMEOUT_MS = 60_000;
+// How many images are described at once. Stop aborts the calls under way and starts no other, so this is also the most
+// calls a Stop can waste.
+export const MAX_PARALLEL = 3;
 
 const SYSTEM_PROMPT = [
   "You describe images for another AI model that cannot see them and is working from your words alone.",
@@ -144,26 +147,27 @@ function hintFor(message): string {
 }
 
 /// A copy of `messages` with every image block replaced by `describe(image, hint)`'s words, or
-/// the same array when no message carries an image.
-export async function describeImages(messages, describe: (image, hint: string) => Promise<string>) {
+/// the same array when no message carries an image. Up to `MAX_PARALLEL` images are described at once, oldest first; those
+/// `alone` picks go after the rest, one at a time.
+export async function describeImages(messages, describe: (image, hint: string) => Promise<string>, alone: (image) => boolean = () => false) {
   if (!Array.isArray(messages)) return messages;
-  let changed = false;
-  const converted = [];
-  for (const message of messages) {
+  const together = [], single = [];
+  const converted = messages.map((message) => {
     const content = message?.content;
-    if (!Array.isArray(content) || !content.some((part) => part?.type === "image")) {
-      converted.push(message);
-      continue;
-    }
-    changed = true;
+    if (!Array.isArray(content) || !content.some((part) => part?.type === "image")) return message;
     const hint = hintFor(message);
-    const parts = [];
-    for (const part of content) {
-      parts.push(part?.type === "image" ? { type: "text", text: await describe(part, hint) } : part);
-    }
-    converted.push({ ...message, content: parts });
-  }
-  return changed ? converted : messages;
+    const parts = [...content];
+    content.forEach((part, index) => {
+      if (part?.type !== "image") return;
+      (alone(part) ? single : together).push(async () => { parts[index] = { type: "text", text: await describe(part, hint) }; });
+    });
+    return { ...message, content: parts };
+  });
+  if (together.length + single.length === 0) return messages;
+  const work = async () => { for (let next; (next = together.shift());) await next(); };
+  await Promise.all(Array.from({ length: MAX_PARALLEL }, work));
+  for (const next of single) await next();
+  return converted;
 }
 
 export const hashOf = (image) => createHash("sha256").update(String(image?.data ?? "")).digest("hex");
@@ -179,6 +183,8 @@ export default function shepherdVision(pi: ExtensionAPI, { describeTimeoutMs = D
   const failed = new Map<string, string>();
   const tried = new Set<string>();
   let timedOut = false;
+  // Hash -> the description under way, which an image that is there twice shares.
+  const underWay = new Map<string, Promise<string>>();
 
   function remember(hash: string, text: string) {
     if (cache.size >= MAX_CACHE) cache.delete(cache.keys().next().value);
@@ -254,6 +260,13 @@ export default function shepherdVision(pi: ExtensionAPI, { describeTimeoutMs = D
     return omitted(why);
   }
 
+  function describeOnce(ctx: ExtensionContext, image, hint: string): Promise<string> {
+    const hash = hashOf(image);
+    const running = underWay.get(hash) ?? describe(ctx, image, hint).finally(() => underWay.delete(hash));
+    underWay.set(hash, running);
+    return running;
+  }
+
   pi.on("session_start", (_event, ctx) => loadCache(ctx));
   pi.on("before_agent_start", () => { tried.clear(); timedOut = false; });
 
@@ -263,7 +276,8 @@ export default function shepherdVision(pi: ExtensionAPI, { describeTimeoutMs = D
       const messages = event?.messages;
       if (!Array.isArray(messages)) return undefined;
       if (cache.size === 0) loadCache(ctx);
-      const converted = await describeImages(messages, (image, hint) => describe(ctx, image, hint));
+      // An image that failed before is retried alone: after one timeout the rest are left for the next message.
+      const converted = await describeImages(messages, (image, hint) => describeOnce(ctx, image, hint), (image) => failed.has(hashOf(image)));
       return converted === messages ? undefined : { messages: converted };
     } catch {
       // The full conversation, images and all, beats a failed request; pi omits them itself.
