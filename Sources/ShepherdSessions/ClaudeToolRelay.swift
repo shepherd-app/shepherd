@@ -8,6 +8,16 @@ final class ClaudeToolRelay: @unchecked Sendable {
     static let idKey = "SHEPHERD_CLAUDE_RELAY_ID"
     static let shared = ClaudeToolRelay(id: ProcessInfo.processInfo.environment[idKey].flatMap(UUID.init(uuidString:)) ?? UUID())
     static func directory(for id: UUID) -> String { "/tmp/sh-claude-\(id.uuidString)" }
+    /// Tools that only look. Claude Code runs an MCP tool beside other calls only when it is marked `readOnlyHint`, and
+    /// otherwise finishes each call before it starts the next, so three waits asked for together took their sum.
+    /// A tool belongs here only if calling it changes nothing and calls may overlap. Left out for that:
+    /// `shepherd_child_result` (it takes back the helper's pending notice), and the browser, board drawing and computer use
+    /// tools (each shares one page or screen).
+    static let readOnly: Set<String> = [
+        "agent_list", "agent_read", "agent_wait", "app_list", "app_logs", "automation_list", "board_search", "comment_list", "design_list",
+        "design_read", "fleet_hosts", "fleet_read", "fleet_wait", "loop_list", "loop_read", "shepherd_child_agents",
+        "system_read", "terminal_list", "terminal_read",
+    ]
     private let lock = NSLock()
     private let output = NSLock()
     private let sink: @Sendable (Data) -> Void
@@ -122,7 +132,9 @@ final class ClaudeToolRelay: @unchecked Sendable {
         lock.withLock {
             tools = list.compactMap { tool in
                 guard let name = tool["name"] as? String, let schema = tool["parameters"] as? [String: Any] else { return nil }
-                return ["name": name, "description": tool["description"] as? String ?? "", "inputSchema": schema]
+                var offer: [String: Any] = ["name": name, "description": tool["description"] as? String ?? "", "inputSchema": schema]
+                if Self.readOnly.contains(name) { offer["annotations"] = ["readOnlyHint": true] }
+                return offer
             }
             if helper {
                 let schema: [String: Any] = ["type": "object", "required": ["message"], "properties": [

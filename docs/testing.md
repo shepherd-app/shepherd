@@ -109,6 +109,7 @@ SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews scripts/check.py ShepherdPreviewTest
 python3 scripts/pi_engine.py stage   # for Node; check.py stages it itself before an integration or preview target
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" NODE="$PWD/.build/pi-engine/Helpers/node" python3 scripts/node_tests.py fast   # or pi, canary, all
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" .build/pi-engine/Helpers/node --test Tests/Extensions/instructions.test.mjs
+python3 scripts/release_tests.py     # every Python test, several files at once, as CI runs them
 python3 -m unittest discover -s Tests/Release -p 'test_doc_links.py'
 ```
 
@@ -119,7 +120,7 @@ exercise it.
 `scripts/check.py <TestTarget> [filter]` builds only that target (its folder under `Tests/`) and its
 dependencies; `swift test --filter` builds every test target, about twice the CPU. It holds a per-user
 lock, so builds from several worktrees queue; a whole integration or preview suite (no filter), and a
-split preview run, also queue while they run. When no file has changed since the target last built, it skips the build and the
+split preview run, also queue while they run. When no file `swift build` reads has changed since the target last built, it skips the build and the
 queue (`--rebuild` builds anyway). It runs at most 4 integration or preview tests at once, or one unit
 test per core; Swift Testing's default is no limit. A preview run over 8 or more suites splits them
 across up to 3 processes (one on a small or short-of-memory Mac), each with its own home,
