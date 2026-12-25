@@ -1006,6 +1006,37 @@ struct AutomationTriggersTests {
         #expect(status.nextRunAt == Self.date("2026-12-08T09:00:00Z").timeIntervalSince1970 && status.runsToday == 1)
     }
 
+    /// Nothing else changes until the next run, so a run whose save failed would start again after a restart.
+    @Test func aScheduledRunWhoseSaveFailedIsSavedOnTheNextTick() async throws {
+        let (root, url) = try Self.scratchTriggerFile()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let world = World()
+        world.now = Self.date("2026-12-07T08:59:45Z")
+        let automation = Self.daily()
+        world.automations = [automation]
+        let engine = await Self.engine(world, url: url)
+        await engine.tick()
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        world.advance(15)
+        await engine.tick()
+        await engine.tick()
+        #expect(world.with { $0.started.count } == 1)
+        let stale = await Self.engine(world, url: url)
+        #expect(await stale.status(of: automation).nextRunAt == Self.date("2026-12-07T09:00:00Z").timeIntervalSince1970)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        world.advance(15)
+        await engine.tick()
+        let restarted = await Self.engine(world, url: url)
+        await restarted.tick()
+        #expect(world.with { $0.started.count } == 1)
+        #expect(await restarted.status(of: automation).nextRunAt == Self.date("2026-12-08T09:00:00Z").timeIntervalSince1970)
+    }
+
     @Test func localMidnightPushesOnceWithoutSaving() async throws {
         let (root, url) = try Self.scratchTriggerFile()
         defer { try? FileManager.default.removeItem(at: root) }

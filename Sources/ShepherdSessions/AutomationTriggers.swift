@@ -261,6 +261,8 @@ public actor AutomationTriggers {
     private var outbox: [Note] = []
     private var loop: Task<Void, Never>?
     private var tickDay: String?
+    /// The last save failed, so the file is behind `file`: the next tick saves again.
+    private var unsaved = false
     private var origins: [String: String?] = [:]
     /// Each repository's last read this tick round and how far back it went, shared by automations watching it.
     private var reads: [String: (at: Date, since: Date, result: Result<[GitHubItem], SourceError>)] = [:]
@@ -584,7 +586,7 @@ public actor AutomationTriggers {
         let day = Self.dayKey(now, calendar: calendar)
         let isNewDay = tickDay != nil && tickDay != day
         tickDay = day
-        if !sameFile(before, file) {
+        if unsaved || !sameFile(before, file) {
             save()
             host.changed()
         } else if isNewDay {
@@ -1250,7 +1252,9 @@ public actor AutomationTriggers {
         lastGoodFile = file
         do {
             try write(file)
+            unsaved = false
         } catch {
+            unsaved = true
             ShepherdLog.warning("automation triggers not saved: \(error)")
         }
     }
