@@ -339,8 +339,15 @@ struct WorktreeDeleteDialog: View {
             // No checkout to probe (its space is gone): `git -C ""` would probe the app's own
             // working directory instead.
             guard !path.isEmpty else { return nil }
+            let mergedHead: String? = {
+                guard let link = vm.pullRequestLinks[agent.id],
+                      link.state == .merged,
+                      link.headRefName == branch,
+                      !link.headRefOid.isEmpty else { return nil }
+                return link.headRefOid
+            }()
             return await Task.detached(priority: .userInitiated) {
-                GitWorktree.unreconciledWork(worktree: path, branch: branch)
+                GitWorktree.unreconciledWork(worktree: path, branch: branch, mergedHead: mergedHead)
             }.value
         }, cancel: { vm.worktreeDeleteTarget = nil; vm.hostWorktreeInfo[agent.id] = nil }) { removeWorktree in
             // Same dismissal choreography as Remove Space: deleting tears down a mounted layout,

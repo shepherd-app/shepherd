@@ -148,7 +148,7 @@ struct DontAskAgainToggle: View {
     @Binding var isOn: Bool
     var caption = "Acts at once next time. Change it in Settings ▸ Advanced."
 
-    static let worktreeCaption = "Remembers the delete you choose. Change it in Settings ▸ Worktrees."
+    static let worktreeCaption = "Remembers your choice; removing still asks before losing work. Change it in Settings ▸ Git."
 
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.xs) {
