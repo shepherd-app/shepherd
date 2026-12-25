@@ -551,7 +551,7 @@ package protocol ClaudeAPIKeyStore: Sendable {
 
 /// Distinct from both Claude's native Keychain entry and the other harnesses. Keychain
 /// errors must not silently switch a paid API request to the subscription or vice versa.
-private struct ClaudeKeychain: ClaudeAPIKeyStore {
+struct ClaudeKeychain: ClaudeAPIKeyStore {
     let root: URL
 
     private func query() throws -> [String: Any] {

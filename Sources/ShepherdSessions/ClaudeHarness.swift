@@ -54,13 +54,11 @@ public struct ClaudeHarness: AgentHarness {
 
     static func listing(_ models: [ClaudeAccount.Model]) -> ModelListing {
         let ids = models.map { "anthropic/" + $0.id }
-        var names: [String: String] = [:]
-        for model in models { names["anthropic/" + model.id] = model.name }
         return ModelListing(models: ids, defaultModel: ids.first,
                             withoutThinking: models.filter(\.effortLevels.isEmpty).map { "anthropic/" + $0.id },
                             thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, ["off"] + $0.effortLevels) },
                                                        uniquingKeysWith: { first, _ in first }),
-                            serviceTiers: tiers(models), withoutImages: [], names: names.isEmpty ? nil : names)
+                            serviceTiers: tiers(models), withoutImages: [], names: ModelListing.names(models.map { ("anthropic/" + $0.id, $0.name) }))
     }
 
     /// The Fast switch, on the models Claude Code says support fast mode.
@@ -204,12 +202,12 @@ public struct ClaudeHarness: AgentHarness {
         let instructions = folder.appendingPathComponent("instructions.md")
         var sections = [String]()
         if !coordinator {
-            sections.append(KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome))
             env["SHEPHERD_CLAUDE_SKILLS"] = String(decoding: try JSONEncoder().encode(launch.skillDirectories.map(\.path)), as: UTF8.self)
             sections.append("Your working directory is \(cwd).")
             if !readOnly {
                 sections.append(KestrelLaunch.threadRules)
                 sections.append("Shepherd tools have the mcp__shepherd__ prefix. Use them for the thread's terminals, browser, designs and other Shepherd actions when available.")
+                sections.append("Long-running background Bash commands (run_in_background) default to 30 minutes; pass an explicit timeout up to 7200000 ms (2 hours) when a job may run longer, and use Shepherd terminals for indefinite dev servers or watchers.")
                 let subagents = KestrelLaunch.subagentRules(launch.toolEnvironment)
                 if !subagents.isEmpty { sections.append(subagents) }
                 if launch.toolEnvironment["SHEPHERD_COMPUTER_USE"] != nil {
@@ -223,6 +221,8 @@ public struct ClaudeHarness: AgentHarness {
         var args = [app, Self.argument, "--executable", executable.path, "--session", folder.appendingPathComponent("messages.jsonl").path,
                     "--model", String(model.dropFirst("anthropic/".count)), "--instructions", instructions.path,
                     "--workspace", cwd, "--tools", tools]
+        // The person's and the project's AGENTS.md, which the adapter reads for each turn.
+        if !coordinator { args += ["--agents-directory", launch.instructionsDirectory.path, "--user-home", launch.userHome] }
         if let level = launch.thinking, level != .off {
             args += ["--thinking", level == .minimal ? "low" : level.rawValue]
         }

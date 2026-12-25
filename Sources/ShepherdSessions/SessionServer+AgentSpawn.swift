@@ -274,6 +274,9 @@ extension SessionServer {
         var command = spawn.problem.map { AgentLaunch.refusedCommand($0, harness: harnessName(engine)) }
         var unusable = [String]()
         if command == nil {
+            // In a fleet, catch up rotated OAuth tokens (Codex, Kestrel ChatGPT, MCP) before probing models or launching.
+            await fleetCredentialFence()
+            StartTimeline.mark("spawn.credential-fence", agent.id.rawValue)
             do {
                 guard let harness = harnesses[engine] else {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
