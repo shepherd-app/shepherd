@@ -1329,4 +1329,88 @@ struct ClaudeAdapterTests {
             #expect(String(decoding: try #require(lines.last), as: UTF8.self).contains("answer"))
         }
     }
+
+    @Test func adapterRecoversInterruptedTurnWithToolWarningAndRespectsStop() async throws {
+        let root = try scratch.make()
+        let file = root.appendingPathComponent("messages.jsonl")
+        let promptLog = root.appendingPathComponent("resumed-prompt.txt")
+        let cli = root.appendingPathComponent("cli")
+        let native = "11111111-1111-1111-1111-111111111111"
+        let fixture = #"""
+        #!/bin/sh
+        set -eu
+        IFS= read -r first
+        case " $* " in
+          *" --resume NATIVE "*)
+            IFS= read -r second
+            printf '%s' "$second" > "PROMPTLOG"
+            echo '{"type":"system","subtype":"init","session_id":"NATIVE"}'
+            echo '{"type":"assistant","message":{"content":[{"type":"text","text":"checked and finished"}]}}'
+            echo '{"type":"result","is_error":false,"result":"checked and finished"}'
+            ;;
+          *)
+            echo '{"type":"system","subtype":"init","session_id":"NATIVE"}'
+            echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call_1","name":"Bash","input":{"command":"npm run migrate"}}]}}'
+            exit 1
+            ;;
+        esac
+        """#
+            .replacingOccurrences(of: "NATIVE", with: native)
+            .replacingOccurrences(of: "PROMPTLOG", with: promptLog.path)
+        try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
+        let args = ["--model", "sonnet", "--session", file.path, "--instructions", cli.path,
+                    "--executable", cli.path, "--workspace", root.path, "--tools", "default",
+                    "--mcp-config", root.appendingPathComponent("mcp.json").path]
+
+        // 1. First adapter starts a turn, records an in-flight Bash tool, and loses the CLI mid-turn.
+        let lost = Locked<Bool>(false)
+        do {
+            let frames = Locked<[Data]>([])
+            let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
+            let adapter = try ClaudeAdapter(args, relay: relay)
+            adapter.onCLILost = { lost.withValue { $0 = true } }
+            try adapter.receive(["type": "prompt", "message": "run migration"])
+            try await eventually("CLI crash noticed") { lost.withValue { $0 } }
+        }
+
+        // 2. Restarted adapter offers recovery checkpoint, resumes with tool warning, and settles.
+        let frames = Locked<[Data]>([])
+        let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
+        let recovered = try ClaudeAdapter(args, relay: relay)
+        try recovered.receive(["type": "get_restart_recovery", "id": "r1"])
+        let checkpointFrame = try frames.withValue { $0 }.compactMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        }.first { $0["id"] as? String == "r1" }
+        let checkpoint = try #require((checkpointFrame?["data"] as? [String: Any])?["checkpoint"] as? [String: Any])
+        let token = try #require(checkpoint["token"] as? String)
+        #expect((checkpoint["fence"] as? String)?.isEmpty == false)
+
+        let opID = UUID().uuidString.lowercased()
+        try recovered.receive(["type": "get_recovery_operation", "id": "r2", "operationID": opID])
+        let beforeOp = try frames.withValue { $0 }.compactMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        }.first { $0["id"] as? String == "r2" }
+        #expect((beforeOp?["data"] as? [String: Any])?["receipt"] is NSNull)
+
+        try recovered.receive(["type": "resume_session", "id": "r3", "token": token, "operationID": opID])
+        try await eventually("recovered turn settled") {
+            frames.withValue { $0.contains(where: { String(decoding: $0, as: UTF8.self).contains("agent_settled") }) }
+        }
+        let sentPrompt = try String(contentsOf: promptLog, encoding: .utf8)
+        #expect(sentPrompt.contains("npm run migrate"))
+        #expect(sentPrompt.contains("Do not blindly repeat a half-finished command"))
+
+        try recovered.receive(["type": "get_recovery_operation", "id": "r4", "operationID": opID])
+        let afterOp = try frames.withValue { $0 }.compactMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        }.first { $0["id"] as? String == "r4" }
+        let receipt = try #require((afterOp?["data"] as? [String: Any])?["receipt"] as? [String: Any])
+        #expect(receipt["state"] as? String == "settled")
+
+        try recovered.receive(["type": "get_restart_recovery", "id": "r5"])
+        let doneFrame = try frames.withValue { $0 }.compactMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        }.first { $0["id"] as? String == "r5" }
+        #expect((doneFrame?["data"] as? [String: Any])?["refusal"] as? String == "recovery_completed")
+    }
 }
