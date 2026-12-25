@@ -299,7 +299,7 @@ struct ToolHooksTests {
                 let group = try #require((groups as? [[String: Any]])?.first)
                 #expect(group["matcher"] == nil)
                 let handler = try #require((group["hooks"] as? [[String: Any]])?.first)
-                let guarded = harness == .muse && event == "PreToolUse"
+                let guarded = event == "PreToolUse"
                 #expect(handler["command"] as? String == (guarded ? ToolHookHarness.blockingUnlessItRuns("run me") : "run me"))
                 #expect(handler["timeout"] as? Int == KestrelLaunch.hostToolTimeout + 60)
             }

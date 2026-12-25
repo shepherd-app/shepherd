@@ -1059,6 +1059,11 @@ public enum SidebarDerivation {
             leading = automation ? .glyph("bolt", attention: true) : .dot(.attention)
             accessory = .reason(reason(question: agent.waitingOn, short: agent.waitingReason))
             word = "needs you"
+        } else if agent.harnessStopped == true, agent.status == .idle {
+            // As This Mac's stopped rows read.
+            leading = automation ? .glyph("bolt", attention: false) : .dot(.failed)
+            word = "stopped"
+            accessory = .text(word, tone: .failed)
         } else {
             leading = automation ? .glyph("bolt", attention: false) : .dot(AgentState(sidebarStatus: agent.status))
             // A Mac of the fleet is tagged as the boards draw it: "mini", not "Mac mini".

@@ -505,7 +505,12 @@ final class ClaudeAdapter: @unchecked Sendable {
         // Fast mode goes in the session's settings, Anthropic's documented way to use it with `-p`.
         let speed = fast == nil ? "" : #","fastMode":\#(fast == true)"#
         let settings = #"{"disableAllHooks":\#(hooks.isEmpty),"disableBundledSkills":true,"disableSkillShellExecution":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/CLAUDE.md","**/CLAUDE.local.md"]"# + speed + "}"
-        let prompt = try String(contentsOfFile: instructions, encoding: .utf8) + "\n" + skills.automatic + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
+        // This process outlives edits to AGENTS.md, so each turn reads it as it is now.
+        let agents = options["--agents-directory"].map {
+            KestrelLaunch.instructions(cwd: workspace, instructionsDirectory: URL(fileURLWithPath: $0), userHome: options["--user-home"] ?? "")
+        } ?? ""
+        let fixed = try String(contentsOfFile: instructions, encoding: .utf8)
+        let prompt = [agents, fixed].filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n" + skills.automatic + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
         let system = file.deletingLastPathComponent().appendingPathComponent("system.md")
         try PiHome.write(Data(prompt.utf8), to: system, mode: 0o600)
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages",

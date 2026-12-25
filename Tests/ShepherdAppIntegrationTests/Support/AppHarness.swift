@@ -15,6 +15,8 @@ import Testing
 final class AppHarness {
     let scratch: ScratchServer
     let defaults = ScratchDefaults()
+    /// The change notice of this harness's settings, so no other suite's write reads them again.
+    private let notice = "shepherd-test-settings-\(UUID().uuidString)"
     let settings: AppSettings
     let keybindings: KeybindingsStore
     let themeManager: ThemeManager
@@ -37,6 +39,8 @@ final class AppHarness {
         scratch = try ScratchServer(dir: directory, orchestrators: orchestrators, retireProjects: retireProjects, modelCatalog: modelCatalog, pi: setup, triggerSource: triggerSource,
                                     forgeRunner: forgeRunner)
         settings = AppSettings(store: defaults)
+        // Before `connectLocalHost`, which would follow the bundle's notice, one for every suite in this process.
+        settings.followOtherProcesses(notice: notice)
         if orchestrators { settings.orchestratorsEnabled = true }
         keybindings = KeybindingsStore(store: defaults)
         themeManager = ThemeManager(store: defaults, environmentTheme: nil, systemColorScheme: .dark)
@@ -90,8 +94,6 @@ final class AppHarness {
     /// a client's provider requests run the test's bridge.
     private func serveHost(mcp: MCPStore?, piAuth: PiAuthStore?, recovering: Bool) async throws {
         if host == nil {
-            let notice = "shepherd-test-settings-\(UUID().uuidString)"
-            settings.followOtherProcesses(notice: notice)
             // Its own instance over the same preferences, as the host process's own: a write
             // (and its change notice) is one side's, so neither follows its own.
             let hostSettings = AppSettings(store: UserDefaults(suiteName: defaults.name)!)
