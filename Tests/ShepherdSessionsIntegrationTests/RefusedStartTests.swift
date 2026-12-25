@@ -62,7 +62,7 @@ struct RefusedStartTests {
         (.kestrel, "Helpers/kestrel"),
     ]
 
-    nonisolated fileprivate static func install(_ engine: AgentEngine, in dir: URL) throws {
+    nonisolated static func install(_ engine: AgentEngine, in dir: URL) throws {
         let root = dir.appendingPathComponent("harnesses/\(engine.rawValue)")
         let program = try #require(programs.first { $0.0 == engine }?.1)
         // Muse's versions are its maker's own shape.

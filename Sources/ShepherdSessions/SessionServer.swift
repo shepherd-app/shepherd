@@ -8437,7 +8437,8 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: what a thread's engine needs before an automation's message can reach it.
     private func automationEngine(_ agentID: AgentID) -> AutomationEngine {
-        guard let agent = store.state.agents.first(where: { $0.id == agentID }), agent.runsOnPi, agent.coordinatorFor == nil,
+        // A side chat has no host tools, so its engine would never connect to be sent anything.
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }), agent.coordinatorFor == nil, agent.sideChatOf == nil,
               let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
               let paneID = agent.paneID, let leaf = tab.layout.leaf(withID: paneID) else { return .leftToRetry }
         guard let sessionID = leaf.sessionID else { return .notStarted }
