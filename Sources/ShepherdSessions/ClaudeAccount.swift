@@ -75,6 +75,8 @@ public struct ClaudeAccount: Sendable {
     package func threadEnvironment() throws -> [String: String] {
         var env = try environment()
         if let person = person() {
+            // Claude Code writes its own PATH over its commands', and starts MCP servers on it.
+            if let path = person.shell[CommandEnvironment.pathKey], !path.isEmpty { env["PATH"] = path }
             env["CLAUDE_CODE_SHELL_PREFIX"] = try ClaudeCommandShell.prefix(root: root, person: person)
         }
         return env

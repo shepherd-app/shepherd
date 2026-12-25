@@ -20,6 +20,17 @@ Code, Codex and Antigravity turn on when they are installed.
 
 The app sets these and never reads them from the user's environment.
 
+**Thread commands** (`CommandEnvironment.swift`)
+
+- `_SHEPHERD_COMMAND_ENV`: in an ordinary thread, the script that replays your interactive login
+  shell's environment before each command; empty in a restricted one. It reaches commands through
+  Pi's `restore-env.sh`, Claude Code's `CLAUDE_CODE_SHELL_PREFIX`, and elsewhere `ZDOTDIR` and `BASH_ENV`.
+  Helpers of an ordinary thread get it too, except Codex helpers and Muse Code helpers of another harness.
+- The script replaces only what is unset, what the harness itself merely inherited, and Shepherd's
+  private folders and stored keys, so a value set for an MCP server or one command stays. It puts your
+  `PATH` first. It leaves `TMPDIR`, the terminal's variables and the harnesses' own folders alone.
+- `_SHEPHERD_COMMAND_PATH`: your login `PATH`, which Claude Code is started with.
+
 **Threads and Kestrel**
 
 - `SHEPHERD_HARNESSES`: enabled harness IDs at launch, comma-separated; the host rechecks for
@@ -32,7 +43,8 @@ The app sets these and never reads them from the user's environment.
   `SSH_AUTH_SOCK` only in a thread with full access. A proxy's address can hold a password, so never log
   one or put it in an argument. Only the commands it runs get `SHEPHERD_OWNED_THREAD` and
   `SHEPHERD_OWNED_BASH` (below), which the adapter names in codex's `shell_environment_policy.set`, never
-  in codex's own environment.
+  in codex's own environment. An ordinary thread's codex also gets `_SHEPHERD_COMMAND_ENV`, `ZDOTDIR` and
+  `BASH_ENV` (above); Muse Code's `muse` gets the same, with your login `PATH`, `SSH_AUTH_SOCK` and proxies.
   `SHEPHERD_CODEX_CHILD` lets Pi's children extension launch a Codex model.
 - `SHEPHERD_KESTREL_CHILD`: with Kestrel on, lets Pi's children extension launch a Kestrel model.
 - Kestrel gets `SHEPHERD_AGENT_ID`, `SHEPHERD_SOCKET` and `SHEPHERD_HARNESS_SESSION`.
@@ -45,7 +57,8 @@ The app sets these and never reads them from the user's environment.
 **Claude Code threads** (`Shepherd --claude-rpc`, and the `claude` it starts)
 
 - `HOME` is `<support>/ClaudeCode` and `CLAUDE_CONFIG_DIR` is `<support>/ClaudeCode/config`: sign-in and
-  saved sessions depend on both.
+  saved sessions depend on both. Commands get your `HOME` (above); a restricted thread's only where you
+  have git or gh settings.
 - `TMPDIR` is `sh-claude` (`sh-claude-nightly` for Shepherd Nightly) in macOS's per-user temporary folder,
   mode 0700, made when needed. It is outside the support directory because agents delete scratch copies
   there recursively. `SHEPHERD_SUPPORT_DIR` doesn't move it, and the host's own `TMPDIR` is ignored.
@@ -63,7 +76,7 @@ The app sets these and never reads them from the user's environment.
   `AGY_CLI_DISABLE_AUTO_UPDATE=true` and the login shell's `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and
   `NO_PROXY` (and their lowercase forms), and `SSH_AUTH_SOCK` only in a thread with full access. A proxy's
   address can hold a password, so never log one or put it in an argument. It gets no API key and no other
-  `SHEPHERD_*` value, except that `agy acp` gets the thread's `SHEPHERD_OWNED_THREAD` marker and
+  `SHEPHERD_*` value (an ordinary thread's also gets `_SHEPHERD_COMMAND_ENV`, `ZDOTDIR` and `BASH_ENV`), except that `agy acp` gets the thread's `SHEPHERD_OWNED_THREAD` marker and
   `SHEPHERD_OWNED_BASH=harness:<adapter pid>`, which its commands inherit. The MCP servers it starts get
   an empty `SHEPHERD_OWNED_BASH`.
 

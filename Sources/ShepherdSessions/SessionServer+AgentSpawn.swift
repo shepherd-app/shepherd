@@ -189,6 +189,7 @@ extension SessionServer {
                                                              inheritance: inheritance, mcpSpace: mcpSpace)
                                       })
         var environment = command.env.merging(harnessEnvironment) { $1 }
+        environment.merge(await commandEnvironment(for: agent, launch: environment)) { $1 }
         if let selection = command.env["SHEPHERD_VISION_MODELS"], AgentEngine.parse(selection).engine == .kestrel,
            let harness = harnesses[.kestrel] as? KestrelHarness, harnessOffer.isOn(.kestrel) {
             let offer = harnessOffer
@@ -252,6 +253,15 @@ extension SessionServer {
             ShepherdLog.info("MCP server \(name) is not given to \(agent.id): \(reason)")
         }
         return servers
+    }
+
+    /// The person's terminal environment for a thread's commands (`CommandEnvironment`): every harness's full-access
+    /// threads, by one rule.
+    @MainActor
+    private func commandEnvironment(for agent: Agent, launch: [String: String]) async -> [String: String] {
+        let full = MuseHarness.fullAccess(for: agent, environment: launch)
+        let support = pi.home.deletingLastPathComponent()
+        return await Task.detached { CommandEnvironment.launch(fullAccess: full, support: support) }.value
     }
 
     /// Spawns the harness of a thread that is not pi's (`AgentHarness`): no pi home or extensions; its MCP servers are pi's (`harnessMCP`). Its model is the
@@ -328,6 +338,7 @@ extension SessionServer {
                 if launch.seedHistory == nil, harness.transcript(sessionID: agent.effectivePiSessionID, cwd: cwd) == nil {
                     launch.seedHistory = await seedFromPi(agent: agent, cwd: cwd)
                 }
+                launch.toolEnvironment.merge(await commandEnvironment(for: agent, launch: launch.toolEnvironment)) { $1 }
                 // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
                 launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
                     .split(separator: ":").dropFirst(2).first.map(String.init))

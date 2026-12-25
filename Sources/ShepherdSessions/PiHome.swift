@@ -235,6 +235,7 @@ public struct PiHome: Equatable, Sendable {
           case $_shepherd_name in (''|*[!A-Za-z0-9_]*) continue ;; esac
           eval "export $_shepherd_name=\\"\\${\(Self.stashPrefix)$_shepherd_name}\\""
         done
+        [ ! -r "${\(CommandEnvironment.key)-}" ] || . "$\(CommandEnvironment.key)"
         for _shepherd_name in $(printf '%s\\n' "${\(Self.mcpSecretNamesKey)-}"); do
           case $_shepherd_name in (''|*[!A-Za-z0-9_]*) continue ;; esac
           unset "$_shepherd_name"
