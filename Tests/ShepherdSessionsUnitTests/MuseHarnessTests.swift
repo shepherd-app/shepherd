@@ -80,4 +80,31 @@ struct MuseHarnessTests {
         MuseUsage.apply(to: &next, home: home)
         #expect(next.usage == nil)
     }
+
+    @Test func clearKeychainMetaSlotRemovesOnlyKeychainMetaEntry() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let dir = home.appendingPathComponent("config/muse", isDirectory: true)
+        let auth = dir.appendingPathComponent("auth.json")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        // 1. Keychain-only auth.json is deleted completely so TBH_CREDENTIAL_BACKEND=file can write fresh tokens.
+        try Data(#"{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","storage":"keychain","subs_active":true}}}"#.utf8).write(to: auth)
+        MuseAccounts.clearKeychainMetaSlot(home: home)
+        #expect(!FileManager.default.fileExists(atPath: auth.path))
+
+        // 2. Keychain meta slot alongside another provider preserves the other provider.
+        try Data(#"{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","storage":"keychain"},"other":{"api_key":"keep"}}}"#.utf8).write(to: auth)
+        MuseAccounts.clearKeychainMetaSlot(home: home)
+        let preserved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: auth)) as? [String: Any])
+        let providers = try #require(preserved["providers"] as? [String: Any])
+        #expect(providers["meta"] == nil)
+        #expect((providers["other"] as? [String: Any])?["api_key"] as? String == "keep")
+
+        // 3. File-backed meta slot is left untouched.
+        let fileBacked = Data(#"{"schema_version":1,"providers":{"meta":{"access_token":"tok","storage":"file"}}}"#.utf8)
+        try fileBacked.write(to: auth)
+        MuseAccounts.clearKeychainMetaSlot(home: home)
+        #expect(try Data(contentsOf: auth) == fileBacked)
+    }
 }

@@ -1,5 +1,4 @@
 import SwiftUI
-import AuthenticationServices
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdSessions
@@ -270,34 +269,11 @@ struct HarnessLoginSheet: View {
     @State private var attempt = 0
     /// The sign-in this sheet started, once the host answers.
     @State private var signIn: UUID?
-    @State private var verification: MuseVerification?
-    @State private var browserProblem: String?
     /// Codex and Antigravity: the person chose a code over this Mac's browser.
     @State private var useCode = false
 
-    @MainActor private final class MuseVerification: NSObject, ASWebAuthenticationPresentationContextProviding {
-        let window: NSWindow
-        let session: ASWebAuthenticationSession
-
-        init(url: URL, window: NSWindow) {
-            self.window = window
-            // Device-code verification has no callback. The host reports completion via polling.
-            session = ASWebAuthenticationSession(url: url, callbackURLScheme: nil) { _, _ in }
-            super.init()
-            session.presentationContextProvider = self
-        }
-
-        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
-    }
-
     private func openSignIn(_ url: URL) {
-        guard engine == .muse else { openURL(url); return }
-        verification?.session.cancel()
-        browserProblem = "Couldn’t open Meta sign-in. Try again."
-        guard let window = MainWindow.window else { return }
-        let browser = MuseVerification(url: url, window: window.attachedSheet ?? window)
-        verification = browser
-        if browser.session.start() { browserProblem = nil }
+        openURL(url)
     }
     @State private var saving = false
 
@@ -332,7 +308,6 @@ struct HarnessLoginSheet: View {
     /// Google's code is in, and its page has nothing more to do.
     private var confirming: Bool { engine == .antigravity && progress?.phase == .waiting && progress?.prompt == nil && progress?.message != nil }
     private var failure: String? {
-        if let browserProblem { return browserProblem }
         if progress?.authorizationURL != nil, url == nil { return "The host sent an invalid sign-in address." }
         return config.problems[host.id] ?? (progress?.phase == .failed ? progress?.message ?? "Try again." : nil)
     }
@@ -434,9 +409,6 @@ struct HarnessLoginSheet: View {
             openSignIn(newURL)
         }
         .task(id: attempt) {
-            verification?.session.cancel()
-            verification = nil
-            browserProblem = nil
             signIn = nil
             config.dismissProblem(on: host)
             guard !key else { return }
@@ -461,8 +433,6 @@ struct HarnessLoginSheet: View {
             if !Task.isCancelled, progress?.phase == .done { dismiss() }
         }
         .onDisappear {
-            verification?.session.cancel()
-            verification = nil
             input = ""
             if let id = progress?.id {
                 Task { if config.signIns[host.id]?.id == id { await config.cancelSignIn(on: host) } }

@@ -82,12 +82,35 @@ public struct MuseAccounts: Sendable {
 
     package func login(challenge: @escaping @Sendable (String, String) -> Void) throws {
         MuseUsage.clear(home: home)
+        Self.clearKeychainMetaSlot(home: home)
         _ = try exchange(.login, challenge: challenge)
     }
 
     package func logout() throws {
         _ = try exchange(.logout)
+        Self.clearKeychainMetaSlot(home: home)
         MuseUsage.clear(home: home)
+    }
+
+    /// Removes a pre-file-backend `"storage": "keychain"` Meta slot from `config/muse/auth.json`.
+    /// With `TBH_CREDENTIAL_BACKEND=file`, Muse refuses to overwrite a keychain-referenced slot (FM-008),
+    /// causing every subsequent sign-in attempt to fail until the stale slot is cleared.
+    static func clearKeychainMetaSlot(home: URL) {
+        let file = home.appendingPathComponent("config/muse/auth.json")
+        guard let data = try? Data(contentsOf: file),
+              var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var providers = object["providers"] as? [String: Any],
+              let meta = providers["meta"] as? [String: Any],
+              meta["storage"] as? String == "keychain" else { return }
+        providers.removeValue(forKey: "meta")
+        if providers.isEmpty {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
+        object["providers"] = providers
+        guard let updated = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
+        try? updated.write(to: file, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
     private static let unavailable = RemoteCreateAgentError("Couldn’t access Muse Code accounts. Update Muse Code on the host and try again.")
