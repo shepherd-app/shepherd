@@ -99,6 +99,8 @@ final class BranchCardStore {
     private(set) var refreshRequest = 0
     /// The commits a push the card started sends, while it runs: the card shows "Pushing 1 commit" until it lands.
     var pushing: Int?
+    /// The base git last named, and the checkout it was read in: whether the next read starts by asking GitHub.
+    @ObservationIgnored var lastBase: (directory: String, base: String?)?
     @ObservationIgnored let handle: BranchCardHandle
 
     init(handle: BranchCardHandle) { self.handle = handle }
@@ -221,12 +223,18 @@ extension ShepherdViewModel {
     private func loadBranchCard(_ id: AgentID, _ card: BranchCardModel) async -> BranchCardStatus {
         guard let directory = card.directory else { return BranchCardStatus(git: BranchCardGit()) }
         let base = cardAgent(id)?.agent.worktreeBase
+        let store = branchCardStores[id]
+        let last = store?.lastBase
+        let expected = base.map(BranchCardGitReader.baseName) ?? (last?.directory == directory ? last?.base : nil)
         let forge = branchForge
-        async let git = Task.detached { BranchCardGitReader.read(cwd: directory, base: base) }.value
-        async let pull = forge.pullRequest(directory: (directory as NSString).expandingTildeInPath, branch: card.branch)
-        let read = await git
-        // The base branch itself has no pull request of its own.
-        return BranchCardStatus(git: read, pull: read.base == card.branch ? nil : await pull)
+        // Tasks, not `async let`, which this function would wait for even when it doesn't use the answer.
+        let ask = { Task { await forge.pullRequest(directory: (directory as NSString).expandingTildeInPath, branch: card.branch) } }
+        // The base branch itself has no pull request of its own; any other branch's is read beside git.
+        let asked = expected == card.branch ? nil : ask()
+        let read = await Task.detached { BranchCardGitReader.read(cwd: directory, base: base) }.value
+        store?.lastBase = (directory, read.base)
+        guard read.base != card.branch else { return BranchCardStatus(git: read) }
+        return BranchCardStatus(git: read, pull: await (asked ?? ask()).value)
     }
 
     func performBranchCard(_ action: BranchCardAction, on id: AgentID) {

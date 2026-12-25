@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdProtocol
+import ShepherdTestKit
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
@@ -169,5 +170,106 @@ struct BranchCardActionTests {
         _ = try await app.extensionRequest(.listPanes(id: 1, agentID: id))
         await Task.yield()
         #expect(store.refreshRequest == before + 1, "only a turn ending asks")
+    }
+}
+
+/// When the card asks GitHub for its branch's pull request: beside the git read, except on the
+/// base branch, which has none of its own.
+@Suite("Branch card pull request", .mainActorExclusive)
+@MainActor
+struct BranchCardPullRequestTests {
+    /// A thread in a clone of a GitHub repository whose default branch is main, and its card. git
+    /// is real; the pull request's commands are recorded and answered here.
+    @MainActor private final class Scene {
+        let app: AppHarness
+        let origin: URL
+        let clone: URL
+        let store: BranchCardStore
+        private let commands = Locked<[ForgeCommand]>([])
+        private let clock = Locked(Date(timeIntervalSince1970: 1_000))
+
+        /// `gh` answers once `answers` opens; nil: at once.
+        init(branch: String, answers: Gate? = nil) async throws {
+            app = try AppHarness()
+            origin = try makeScratchRepo(files: ["ledger.go": "a\n"])
+            clone = try makeScratchDirectory("clone")
+            try git(["branch", "release"], in: origin)
+            try git(["clone", "-q", origin.path, clone.path], in: clone.deletingLastPathComponent())
+            if branch != "main" { try git(["switch", "-qc", branch], in: clone) }
+            let space = Fixture.space("payments", path: clone.path)
+            var mine = Fixture.agent("refunds", in: space)
+            mine.agent.worktreeBranch = branch
+            let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [mine]))
+            let root = clone.path
+            vm.branchForge = ForgeService(pinsURL: app.dir.appendingPathComponent("forge-pins.json"), runner: { [commands] command in
+                commands.withValue { $0.append(command) }
+                if command.arguments.contains("rev-parse") { return .json(root) }
+                if command.arguments.contains("remote") { return .json("git@github.com:\(ForgeFixtures.repo).git") }
+                await answers?.wait()
+                return .json(ForgeFixtures.authored)
+            }, now: { [clock] in clock.current })
+            store = vm.branchCardStore(for: mine.agent.id)
+        }
+
+        /// How many times `gh pr list` ran.
+        var lookups: Int { commands.current.filter { $0.arguments.starts(with: ["gh", "pr", "list"]) }.count }
+
+        /// Moves past the time a read is reused for.
+        func expireReads() { clock.withValue { $0 += ForgeService.ttl + 1 } }
+
+        func stop() {
+            app.stop()
+            for url in [origin, clone] { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    @Test func theBaseBranchAsksOnlyOnItsFirstRead() async throws {
+        let scene = try await Scene(branch: "main")
+        defer { scene.stop() }
+        await scene.store.refresh()
+        #expect(scene.store.status?.git.base == "main" && scene.store.status?.pull == nil)
+        // The first read doesn't wait for its lookup, so it may still be on its way.
+        try await eventuallyOnMain("the first read's lookup") { scene.lookups == 1 }
+
+        scene.expireReads()
+        await scene.store.refresh()
+        #expect(scene.store.status?.git.base == "main" && scene.store.status?.pull == nil)
+        #expect(scene.lookups == 1)
+    }
+
+    @Test func anotherBranchAsksOnEveryRead() async throws {
+        let scene = try await Scene(branch: "agent/refund-events")
+        defer { scene.stop() }
+        for read in 1...2 {
+            await scene.store.refresh()
+            #expect(scene.store.status?.git.base == "main" && scene.store.status?.pull != nil)
+            #expect(scene.lookups == read)
+            scene.expireReads()
+        }
+    }
+
+    /// The lookup was skipped for the base last read; the read that finds another one asks then.
+    @Test func aBranchThatStopsBeingTheBaseShowsItsPullRequestOnThatRead() async throws {
+        let scene = try await Scene(branch: "main")
+        defer { scene.stop() }
+        await scene.store.refresh()
+        #expect(scene.store.status?.git.base == "main" && scene.store.status?.pull == nil)
+
+        try git(["remote", "set-head", "origin", "release"], in: scene.clone)
+        await scene.store.refresh()
+        #expect(scene.store.status?.git.base == "release" && scene.store.status?.pull != nil)
+    }
+
+    @Test func theBaseBranchesCardDoesNotWaitForGitHub() async throws {
+        let github = Gate()
+        let scene = try await Scene(branch: "main", answers: github)
+        defer { scene.stop() }
+        let reading = Task { await scene.store.refresh() }
+        defer { github.open() }
+        try await eventuallyOnMain("the lookup to be held") { scene.lookups == 1 }
+        try await eventuallyOnMain("the card while GitHub hasn't answered") { scene.store.status != nil }
+        #expect(scene.store.status?.git.base == "main" && scene.store.status?.pull == nil)
+        github.open()
+        await reading.value
     }
 }
