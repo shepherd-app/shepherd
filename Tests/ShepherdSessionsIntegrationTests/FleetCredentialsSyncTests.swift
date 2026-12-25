@@ -343,4 +343,98 @@ struct FleetCredentialsSyncTests {
         #expect(!seen.contains("fake-refresh") && !seen.contains("fake-access"))
         #expect(!FleetAccess.device.takesPartInFleet && !FleetAccess.unauthenticated.takesPartInFleet && FleetAccess.member.takesPartInFleet)
     }
+
+    // MARK: Non-Pi harness sign-ins
+
+    private final class ScratchKeyStore: FleetHarnessKeyStore {
+        private let items = Locked<[FleetHarnessKeyEntry: String]>([:])
+        func read(_ entry: FleetHarnessKeyEntry) throws -> String? { items.current[entry] }
+        func write(_ value: String?, for entry: FleetHarnessKeyEntry) throws { items.withValue { $0[entry] = value } }
+        func get(_ engine: AgentEngine, _ provider: String) -> String? {
+            items.current[FleetHarnessKeyEntry(engine: engine, provider: provider)]
+        }
+        func set(_ engine: AgentEngine, _ provider: String, _ value: String?) {
+            items.withValue { $0[FleetHarnessKeyEntry(engine: engine, provider: provider)] = value }
+        }
+    }
+
+    @Test func nonPiHarnessSignInsAndKeysSyncAndCatchUpAtLaunchFence() async throws {
+        let keysA = ScratchKeyStore(), keysB = ScratchKeyStore()
+        var kestrelA: URL?, kestrelB: URL?
+        let a = try await Mac("MacBook Pro") { server in
+            let file = server.pi.home.deletingLastPathComponent().appendingPathComponent("kestrel-openai/account.json")
+            kestrelA = file
+            server.fleetKestrelOpenAIFile = file
+            server.fleetHarnessKeyStore = keysA
+        }
+        let b = try await Mac("Mac mini") { server in
+            let file = server.pi.home.deletingLastPathComponent().appendingPathComponent("kestrel-openai/account.json")
+            kestrelB = file
+            server.fleetKestrelOpenAIFile = file
+            server.fleetHarnessKeyStore = keysB
+        }
+        defer { a.stop(); b.stop() }
+        try await Self.enabled(a, b)
+        try await a.pair(with: b)
+        try await a.waitForLink(to: b)
+        try await b.waitForLink(to: a)
+
+        let codexA = CodexSessionFile.home(beside: a.server.pi.home).appendingPathComponent("auth.json")
+        let codexB = CodexSessionFile.home(beside: b.server.pi.home).appendingPathComponent("auth.json")
+        let kestrelFileA = try #require(kestrelA), kestrelFileB = try #require(kestrelB)
+
+        // 1. Codex ChatGPT OAuth sign-in, rotation through the launch fence, and sign-out.
+        let codexGen1 = Data(#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"fake-c-a1","refresh_token":"fake-c-r1"}}"#.utf8)
+        let codexGen2 = Data(#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"fake-c-a2","refresh_token":"fake-c-r2"}}"#.utf8)
+        try codexGen1.write(to: codexA, options: .atomic)
+        try await eventually("Mac mini to hold Codex sign-in") {
+            (Self.contents(codexB)["tokens"] as? [String: Any])?["refresh_token"] as? String == "fake-c-r1"
+        }
+        #expect(Self.mode(codexB) == 0o600)
+
+        try codexGen2.write(to: codexA, options: .atomic)
+        await b.server.fleetCredentialFence()
+        #expect((Self.contents(codexB)["tokens"] as? [String: Any])?["refresh_token"] as? String == "fake-c-r2")
+
+        try FileManager.default.removeItem(at: codexA)
+        try await eventually("Mac mini to be signed out of Codex") { !FileManager.default.fileExists(atPath: codexB.path) }
+
+        // 2. Kestrel ChatGPT sign-in, rotation through the launch fence, and registration-preserving sign-out.
+        func kestrelJSON(_ refresh: String) -> Data {
+            Data(#"{"hostID":"urn:uuid:11111111-1111-1111-1111-111111111111","registration":{"clientID":"fake-cid","subject":"sub-1"},"tokens":{"access":"fake-k-a","refresh":"\#(refresh)","scopes":["openid","resource.invoke","chatgpt.tokens.use.direct"],"expiresAt":1790003600}}"#.utf8)
+        }
+        try kestrelJSON("fake-k-r1").write(to: kestrelFileA, options: .atomic)
+        try await eventually("Mac mini to hold Kestrel ChatGPT sign-in") {
+            (Self.contents(kestrelFileB)["tokens"] as? [String: Any])?["refresh"] as? String == "fake-k-r1"
+        }
+        #expect(Self.mode(kestrelFileB) == 0o600)
+
+        try kestrelJSON("fake-k-r2").write(to: kestrelFileA, options: .atomic)
+        await b.server.fleetCredentialFence()
+        #expect((Self.contents(kestrelFileB)["tokens"] as? [String: Any])?["refresh"] as? String == "fake-k-r2")
+
+        // Signing out clears tokens while preserving hostID + registration.
+        try Data(#"{"hostID":"urn:uuid:11111111-1111-1111-1111-111111111111","registration":{"clientID":"fake-cid","subject":"sub-1"}}"#.utf8).write(to: kestrelFileA, options: .atomic)
+        try await eventually("Mac mini to clear Kestrel ChatGPT tokens while keeping registration") {
+            let obj = Self.contents(kestrelFileB)
+            return obj["tokens"] == nil && (obj["registration"] as? [String: Any])?["clientID"] as? String == "fake-cid"
+        }
+
+        // 3. Shepherd Keychain API keys (Claude, Muse, Kestrel) sync on settingsChanged(.harnessAccounts) and delete cleanly.
+        keysA.set(.claude, "api-key", "sk-ant-fake-1")
+        keysA.set(.muse, "meta-api", "meta-fake-1")
+        keysA.set(.kestrel, "deepseek", "ds-fake-1")
+        a.server.settingsChanged(.harnessAccounts)
+        try await eventually("Mac mini to receive Claude, Muse, and Kestrel API keys") {
+            keysB.get(.claude, "api-key") == "sk-ant-fake-1"
+                && keysB.get(.muse, "meta-api") == "meta-fake-1"
+                && keysB.get(.kestrel, "deepseek") == "ds-fake-1"
+        }
+
+        keysA.set(.muse, "meta-api", nil)
+        a.server.settingsChanged(.harnessAccounts)
+        try await eventually("Mac mini to remove Muse API key only") {
+            keysB.get(.muse, "meta-api") == nil && keysB.get(.claude, "api-key") == "sk-ant-fake-1"
+        }
+    }
 }
