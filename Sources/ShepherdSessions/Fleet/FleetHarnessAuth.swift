@@ -10,9 +10,8 @@ import ShepherdProtocol
 ///   Shepherd pins `cli_auth_credentials_store="file"`). Holds either ChatGPT OAuth tokens or an OpenAI API key.
 /// - `harnessAuth:kestrel/openai`: Kestrel's ChatGPT `account.json` (`OpenAI/account.json`, locked with
 ///   `flock` on `account.lock`).
-///
-/// Harnesses whose subscriptions live in a third-party binary's Keychain or external store (Claude Code
-/// subscription, Muse Code subscription, Antigravity, Kestrel's gcloud) are intentionally not touched here.
+/// - `harnessAuth:muse/meta`: Muse Code's OAuth `auth.json` (`<support>/muse/config/muse/auth.json`, where
+///   Shepherd pins `TBH_CREDENTIAL_BACKEND=file`).
 ///
 /// Only a Mac of the fleet ever holds these units: `FleetService` refuses sync to everything else.
 final class FleetHarnessAuthSource: FleetUnitSource {
@@ -21,11 +20,14 @@ final class FleetHarnessAuthSource: FleetUnitSource {
         case codex
         /// `<kestrel-profile>/OpenAI/account.json` (locked with `flock` on `account.lock`)
         case kestrelOpenAI
+        /// `<support>/muse/config/muse/auth.json`
+        case muse
 
         var id: String {
             switch self {
             case .codex: "codex"
             case .kestrelOpenAI: "kestrel/openai"
+            case .muse: "muse/meta"
             }
         }
 
@@ -36,6 +38,7 @@ final class FleetHarnessAuthSource: FleetUnitSource {
             switch self {
             case .codex: ["codex", "harness:codex"]
             case .kestrelOpenAI: ["kestrel", "kestrel/openai", "harness:kestrel/openai"]
+            case .muse: ["muse", "muse/meta", "harness:muse/meta"]
             }
         }
     }
@@ -94,7 +97,7 @@ final class FleetHarnessAuthSource: FleetUnitSource {
             canonical = encoded
         }
         switch kind {
-        case .codex:
+        case .codex, .muse:
             if let canonical {
                 try ensurePrivateDirectories()
                 try Self.writePrivateAtomic(canonical, to: file)
@@ -145,6 +148,14 @@ final class FleetHarnessAuthSource: FleetUnitSource {
                   let tokens = object["tokens"] as? [String: Any],
                   let access = tokens["access"] as? String, !access.isEmpty else { return false }
             return true
+        case .muse:
+            // Muse's `$XDG_CONFIG_HOME/muse/auth.json`: `providers.meta` holds the OAuth credential (`access_token` / `refresh_token`).
+            guard let providers = object["providers"] as? [String: Any],
+                  let meta = providers["meta"] as? [String: Any], !meta.isEmpty else { return false }
+            if let access = meta["access_token"] as? String, !access.isEmpty { return true }
+            if let refresh = meta["refresh_token"] as? String, !refresh.isEmpty { return true }
+            if let key = meta["api_key"] as? String, !key.isEmpty { return true }
+            return false
         }
     }
 
@@ -490,6 +501,277 @@ final class FleetHarnessKeysSource: FleetUnitSource {
     static func isValidAPIKey(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.count <= 8192 && !value.hasPrefix("$")
             && value.utf8.allSatisfy { (33...126).contains($0) }
+    }
+
+    private func excludedNames() -> Set<String> {
+        guard let data = try? Data(contentsOf: exclusions),
+              let names = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return Set(names)
+    }
+}
+
+// MARK: CLI `/usr/bin/security` Keychain sign-ins (Claude Code subscription & Antigravity)
+
+/// A CLI-owned Keychain item accessed via Apple's `/usr/bin/security` (matching how `claude` and
+/// `agy`'s `zalando/go-keyring` read and write them, so `/usr/bin/security` owns the ACL on every Mac
+/// and neither reading nor writing triggers macOS Keychain prompts).
+struct FleetSecurityKeychainEntry: Equatable, Hashable, Sendable {
+    let engine: AgentEngine
+    /// `<engine>/<slot>`, e.g. `"claude/subscription"`, `"antigravity/antigravity-unified"`.
+    let id: String
+    /// macOS Keychain `kSecAttrService` passed to `/usr/bin/security -s`.
+    let service: String
+    /// Primary macOS Keychain `kSecAttrAccount` passed to `/usr/bin/security -a`.
+    let account: String
+    /// Optional alternate account names checked on read if `account` is absent (and cleared on deletion).
+    let fallbackAccounts: [String]
+    /// Names accepted in `credentials-excluded.json`.
+    let exclusionNames: Set<String>
+
+    var unit: String { FleetUnit.harnessAuth(id) }
+
+    /// Claude Code's `CLAUDE_CONFIG_DIR`-scoped Keychain service name: `"Claude Code-credentials-<sha256[:8]>"`.
+    /// Because `ClaudeAccount.isolatedEnvironment()` omits `USER`, `claude` stores under account `"unknown"`.
+    static func claudeServiceName(configDirectory: URL) -> String {
+        let digest = SHA256.hash(data: Data(configDirectory.path.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        return "Claude Code-credentials-\(digest)"
+    }
+
+    static func defaults(supportDirectory: URL, userName: String = NSUserName()) -> [FleetSecurityKeychainEntry] {
+        let claudeConfig = supportDirectory.appendingPathComponent("ClaudeCode/config", isDirectory: true)
+        let fallbacks = userName.isEmpty || userName == "unknown" ? [] : [userName]
+        return [
+            FleetSecurityKeychainEntry(
+                engine: .claude,
+                id: "claude/subscription",
+                service: claudeServiceName(configDirectory: claudeConfig),
+                account: "unknown",
+                fallbackAccounts: fallbacks,
+                exclusionNames: ["claude", "claude/subscription", "harness:claude/subscription"]
+            ),
+            FleetSecurityKeychainEntry(
+                engine: .antigravity,
+                id: "antigravity/antigravity",
+                service: "gemini",
+                account: "antigravity",
+                fallbackAccounts: [],
+                exclusionNames: ["antigravity", "agy", "antigravity/antigravity", "harness:antigravity/antigravity"]
+            ),
+            FleetSecurityKeychainEntry(
+                engine: .antigravity,
+                id: "antigravity/antigravity-unified",
+                service: "gemini",
+                account: "antigravity-unified",
+                fallbackAccounts: [],
+                exclusionNames: ["antigravity", "agy", "antigravity/antigravity-unified", "harness:antigravity/antigravity-unified"]
+            ),
+        ]
+    }
+}
+
+/// Abstracts `/usr/bin/security` generic-password operations so unit and integration tests stay pure and
+/// never touch the user's macOS Keychain.
+///
+/// IMPORTANT: `read` must return `nil` ONLY when the item is genuinely absent (`errSecItemNotFound`, exit 44),
+/// and MUST throw on any other error (e.g. locked Keychain) so `FleetMaterializer` never broadcasts deletions.
+protocol FleetSecurityKeychain: Sendable {
+    func read(service: String, account: String) throws -> String?
+    func write(_ value: String?, service: String, account: String) throws
+}
+
+/// Production `/usr/bin/security` backend. Secrets are written only through `security -i` stdin with `-X <hex>`,
+/// never on `argv`. Returns `nil` outside a real Shepherd `.app` bundle or when `SHEPHERD_SUPPORT_DIR` is set.
+struct SecurityCLIKeychain: FleetSecurityKeychain {
+    static let executable = "/usr/bin/security"
+    static let timeout: TimeInterval = 5
+    /// Exit status `/usr/bin/security` returns for `errSecItemNotFound` (-25300).
+    static let itemNotFoundStatus: Int32 = 44
+
+    static func forHost(
+        bundleURL: URL = Bundle.main.bundleURL,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> SecurityCLIKeychain? {
+        guard bundleURL.pathExtension == "app",
+              let bundleIdentifier, MuseAccounts.supportsApp(bundleIdentifier),
+              environment["SHEPHERD_SUPPORT_DIR"] == nil else { return nil }
+        return SecurityCLIKeychain()
+    }
+
+    func read(service: String, account: String) throws -> String? {
+        guard Self.isSafeIdentifier(service), Self.isSafeIdentifier(account) else {
+            throw CocoaError(.fileReadInvalidFileName)
+        }
+        let result = try BoundedCommand.run(
+            [Self.executable, "find-generic-password", "-s", service, "-a", account, "-w"],
+            environment: ["PATH": "/usr/bin:/bin", "HOME": FileManager.default.homeDirectoryForCurrentUser.path],
+            input: Data(),
+            timeout: Self.timeout,
+            outputLimit: 128 * 1024
+        )
+        if result.status == Self.itemNotFoundStatus { return nil }
+        guard result.status == 0 else { throw CocoaError(.fileReadUnknown) }
+        return Self.decodeSecurityOutput(result.output)
+    }
+
+    func write(_ value: String?, service: String, account: String) throws {
+        guard Self.isSafeIdentifier(service), Self.isSafeIdentifier(account) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let env = ["PATH": "/usr/bin:/bin", "HOME": FileManager.default.homeDirectoryForCurrentUser.path]
+        guard let value else {
+            let result = try BoundedCommand.run(
+                [Self.executable, "delete-generic-password", "-s", service, "-a", account],
+                environment: env,
+                input: Data(),
+                timeout: Self.timeout,
+                outputLimit: 16 * 1024
+            )
+            guard result.status == 0 || result.status == Self.itemNotFoundStatus else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return
+        }
+        let hex = Data(value.utf8).map { String(format: "%02x", $0) }.joined()
+        let line = "add-generic-password -U -s \"\(service)\" -a \"\(account)\" -X \"\(hex)\"\n"
+        let result = try BoundedCommand.run(
+            [Self.executable, "-i"],
+            environment: env,
+            input: Data(line.utf8),
+            timeout: Self.timeout,
+            outputLimit: 16 * 1024
+        )
+        guard result.status == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    static func isSafeIdentifier(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 128
+            && value.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 32 || $0 == 45 || $0 == 46 || $0 == 95 }
+    }
+
+    /// Trims trailing newlines from `security find-generic-password -w` and decodes hex output when
+    /// `security` hex-encoded a payload containing newlines or non-ASCII bytes.
+    static func decodeSecurityOutput(_ data: Data) -> String? {
+        let trimmed = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.count >= 4, trimmed.count.isMultiple(of: 2),
+           trimmed.utf8.allSatisfy({ ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }),
+           let decoded = decodeHex(trimmed),
+           let text = String(data: decoded, encoding: .utf8),
+           text.hasPrefix("{") || text.hasPrefix("go-keyring-base64:") {
+            return text
+        }
+        return trimmed
+    }
+
+    private static func decodeHex(_ hex: String) -> Data? {
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(hex.count / 2)
+        var iterator = hex.utf8.makeIterator()
+        func nibble(_ c: UInt8) -> UInt8? {
+            if c >= 48 && c <= 57 { return c - 48 }
+            if c >= 97 && c <= 102 { return c - 87 }
+            return nil
+        }
+        while let high = iterator.next(), let low = iterator.next() {
+            guard let h = nibble(high), let l = nibble(low) else { return nil }
+            bytes.append((h << 4) | l)
+        }
+        return Data(bytes)
+    }
+}
+
+/// Syncs CLI-owned Keychain sign-ins accessed via `/usr/bin/security` (Claude Code subscription & Antigravity)
+/// across Macs in the fleet as `harnessAuth:*` units. Only Macs of the fleet ever hold these units.
+final class FleetSecurityKeychainSource: FleetUnitSource {
+    /// Leave headroom under `FleetSyncProtocol.maxInlineValueBytes` (64 KiB) for the JSON envelope.
+    static let maxValueBytes = 48 * 1024
+
+    private let keychain: any FleetSecurityKeychain
+    private let exclusions: URL
+    private let entries: [FleetSecurityKeychainEntry]
+    private let onWrite: (@Sendable (FleetSecurityKeychainEntry) -> Void)?
+
+    init(keychain: any FleetSecurityKeychain, exclusions: URL, entries: [FleetSecurityKeychainEntry],
+         onWrite: (@Sendable (FleetSecurityKeychainEntry) -> Void)? = nil) {
+        self.keychain = keychain
+        self.exclusions = exclusions
+        self.entries = entries
+        self.onWrite = onWrite
+    }
+
+    var isCredential: Bool { true }
+    var units: [String] { entries.map(\.unit) }
+    func owns(_ unit: String) -> Bool { entries.contains { $0.unit == unit } }
+    func storesBlob(_ unit: String) -> Bool { false }
+
+    func read() throws -> [String: Data] {
+        let excluded = excludedNames()
+        var values: [String: Data] = [:]
+        for entry in entries {
+            guard entry.exclusionNames.isDisjoint(with: excluded) else { continue }
+            guard let raw = try readEntry(entry), !raw.isEmpty, raw.utf8.count <= Self.maxValueBytes else { continue }
+            guard let encoded = Self.encodePayload(raw) else { continue }
+            values[entry.unit] = encoded
+        }
+        return values
+    }
+
+    func isSeedable(_ unit: String, _ value: Data) -> Bool { true }
+
+    func write(_ unit: String, _ value: Data?, origin: String) throws {
+        guard let entry = entries.first(where: { $0.unit == unit }) else { return }
+        if !entry.exclusionNames.isDisjoint(with: excludedNames()) {
+            throw FleetUnitRefused(description: "\(entry.id) is kept out of the sync on this Mac", quiet: true)
+        }
+        if let value {
+            guard let raw = Self.decodePayload(value), !raw.isEmpty, raw.utf8.count <= Self.maxValueBytes else {
+                throw FleetUnitRefused(description: "\(unit) isn't a valid Keychain sign-in")
+            }
+            try keychain.write(raw, service: entry.service, account: entry.account)
+            onWrite?(entry)
+        } else {
+            var removed = false
+            for account in [entry.account] + entry.fallbackAccounts {
+                if try keychain.read(service: entry.service, account: account) != nil {
+                    try keychain.write(nil, service: entry.service, account: account)
+                    removed = true
+                }
+            }
+            if removed { onWrite?(entry) }
+        }
+    }
+
+    private func readEntry(_ entry: FleetSecurityKeychainEntry) throws -> String? {
+        if let primary = try keychain.read(service: entry.service, account: entry.account) { return primary }
+        for fallback in entry.fallbackAccounts {
+            if let value = try keychain.read(service: entry.service, account: fallback) { return value }
+        }
+        return nil
+    }
+
+    static func encodePayload(_ raw: String) -> Data? {
+        if let data = raw.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], !object.isEmpty {
+            return FleetPiSettingsSource.canonical(["format": "json", "value": object])
+        }
+        return FleetPiSettingsSource.canonical(["format": "raw", "value": raw])
+    }
+
+    static func decodePayload(_ data: Data) -> String? {
+        guard let envelope = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let format = envelope["format"] as? String else { return nil }
+        switch format {
+        case "json":
+            guard let object = envelope["value"] as? [String: Any], !object.isEmpty,
+                  let canonical = FleetPiSettingsSource.canonical(object) else { return nil }
+            return String(decoding: canonical, as: UTF8.self)
+        case "raw":
+            guard let text = envelope["value"] as? String, !text.isEmpty else { return nil }
+            return text
+        default:
+            return nil
+        }
     }
 
     private func excludedNames() -> Set<String> {

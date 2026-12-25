@@ -35,6 +35,7 @@ struct MuseHarnessTests {
         #expect(env["MUSE_HOME"] == "/fixture/muse")
         #expect(env["XDG_CONFIG_HOME"] == "/fixture/muse/config")
         #expect(env["MUSE_SHELL_DROP_META_API_KEY"] == "1")
+        #expect(env["TBH_CREDENTIAL_BACKEND"] == "file")
     }
 
     @Test func modelListPreservesDefaultAndOfferedEfforts() {

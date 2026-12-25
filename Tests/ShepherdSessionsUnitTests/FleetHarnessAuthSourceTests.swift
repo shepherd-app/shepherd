@@ -14,6 +14,8 @@ struct FleetHarnessAuthSourceTests {
     struct Sandbox {
         let dir: URL
         var codexAuth: URL { dir.appendingPathComponent("codex/auth.json") }
+        var museRoot: URL { dir.appendingPathComponent("muse") }
+        var museAuth: URL { museRoot.appendingPathComponent("config/muse/auth.json") }
         var kestrelRoot: URL { dir.appendingPathComponent("kestrel/account-home") }
         var kestrelAccount: URL { kestrelRoot.appendingPathComponent("Library/Application Support/Kestrel/OpenAI/account.json") }
         var exclusions: URL { dir.appendingPathComponent("credentials-excluded.json") }
@@ -23,6 +25,10 @@ struct FleetHarnessAuthSourceTests {
 
         func codex(onWrite: (@Sendable () -> Void)? = nil) -> FleetHarnessAuthSource {
             FleetHarnessAuthSource(file: codexAuth, kind: .codex, exclusions: exclusions, onWrite: onWrite)
+        }
+
+        func muse(onWrite: (@Sendable () -> Void)? = nil) -> FleetHarnessAuthSource {
+            FleetHarnessAuthSource(file: museAuth, kind: .muse, exclusions: exclusions, privateRoot: museRoot, onWrite: onWrite)
         }
 
         func kestrel(lockPatience: TimeInterval = 0.5, onWrite: (@Sendable () -> Void)? = nil) -> FleetHarnessAuthSource {
@@ -71,7 +77,40 @@ struct FleetHarnessAuthSourceTests {
 
     static let codexOAuth = #"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"fake-codex-a1","refresh_token":"fake-codex-r1","account_id":"acct_fake"},"last_refresh":"2026-12-24T00:00:00Z"}"#
     static let codexAPIKey = #"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-fake-codex"}"#
+    static let museOAuth = #"{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"fake-muse-a1","refresh_token":"fake-muse-r1","expires_at":1893456000}}}"#
     static let kestrelOAuth = #"{"hostID":"urn:uuid:11111111-1111-1111-1111-111111111111","registration":{"clientID":"fake-client","subject":"sub-fake","email":"fake@example.com"},"tokens":{"access":"fake-kestrel-a1","refresh":"fake-kestrel-r1","scopes":["openid","resource.invoke","chatgpt.tokens.use.direct"],"expiresAt":1790003600}}"#
+
+    final class FakeSecurityKeychain: FleetSecurityKeychain {
+        private struct Key: Hashable { let service: String; let account: String }
+        private struct State {
+            var values: [Key: String] = [:]
+            var locked = false
+        }
+        private let state = Mutex(State())
+
+        var locked: Bool {
+            get { state.withLock { $0.locked } }
+            set { state.withLock { $0.locked = newValue } }
+        }
+
+        func read(service: String, account: String) throws -> String? {
+            try state.withLock {
+                if $0.locked { throw CocoaError(.fileReadNoPermission) }
+                return $0.values[Key(service: service, account: account)]
+            }
+        }
+
+        func write(_ value: String?, service: String, account: String) throws {
+            try state.withLock {
+                if $0.locked { throw CocoaError(.fileWriteNoPermission) }
+                $0.values[Key(service: service, account: account)] = value
+            }
+        }
+
+        func raw(service: String, account: String) -> String? {
+            state.withLock { $0.values[Key(service: service, account: account)] }
+        }
+    }
 
     @Test func codexOAuthAndAPIKeyReadWriteRotateAndSignOutPrivately() throws {
         let box = try Sandbox()
@@ -298,5 +337,115 @@ struct FleetHarnessAuthSourceTests {
             kestrelHome: kestrelHome, managedEngines: true, bundleIdentifier: "com.bailycase.shepherd.dev"
         )
         #expect(devService?.hasPrefix("com.bailycase.shepherd.dev.") == true && devService?.hasSuffix(".kestrel") == true)
+    }
+
+    @Test func museAuthJSONReadWriteRotateSignOutAndMidWriteProtection() throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let writes = Mutex(0)
+        let source = box.muse { writes.withLock { $0 += 1 } }
+        #expect(source.isCredential && source.isReady && source.read().isEmpty)
+        #expect(source.owns("harnessAuth:muse/meta") && !source.owns("harnessAuth:codex"))
+        #expect(source.watchedFiles == [box.museAuth])
+
+        try source.write("harnessAuth:muse/meta", Data(Self.museOAuth.utf8), origin: "Mac mini")
+        #expect(try Self.mode(box.museAuth) == 0o600)
+        #expect(try Self.mode(box.museAuth.deletingLastPathComponent()) == 0o700)
+        #expect(writes.withLock { $0 } == 1)
+        let readBack = try #require(source.read()["harnessAuth:muse/meta"])
+        let parsed = try #require(try JSONSerialization.jsonObject(with: readBack) as? [String: Any])
+        #expect(((parsed["providers"] as? [String: Any])?["meta"] as? [String: Any])?["access_token"] as? String == "fake-muse-a1")
+
+        // Mid-write partial JSON waits instead of reading as signed out.
+        try Data(#"{"schema_version":1,"providers":{"meta":{"#.utf8).write(to: box.museAuth)
+        #expect(!source.isReady)
+
+        // Empty providers object reads as signed out and is refused on write.
+        try Data(#"{"schema_version":1,"providers":{}}"#.utf8).write(to: box.museAuth)
+        #expect(source.isReady && source.read().isEmpty)
+        #expect(throws: FleetUnitRefused.self) {
+            try source.write("harnessAuth:muse/meta", Data(#"{"schema_version":1,"providers":{}}"#.utf8), origin: "Mac mini")
+        }
+
+        // Sign-out removes the file.
+        try source.write("harnessAuth:muse/meta", Data(Self.museOAuth.utf8), origin: "Mac mini")
+        try source.write("harnessAuth:muse/meta", nil, origin: "Mac mini")
+        #expect(!FileManager.default.fileExists(atPath: box.museAuth.path))
+    }
+
+    @Test func securityCLIKeychainSyncsClaudeSubscriptionAndAntigravityAndHandlesHexAndLocks() throws {
+        let box = try Sandbox()
+        defer { box.remove() }
+        let support = box.dir
+        let entries = FleetSecurityKeychainEntry.defaults(supportDirectory: support, userName: "alice")
+        let claudeEntry = try #require(entries.first { $0.id == "claude/subscription" })
+        let agyEntry = try #require(entries.first { $0.id == "antigravity/antigravity" })
+        let agyUnifiedEntry = try #require(entries.first { $0.id == "antigravity/antigravity-unified" })
+
+        #expect(claudeEntry.service.hasPrefix("Claude Code-credentials-") && claudeEntry.service.count == "Claude Code-credentials-".count + 8)
+        #expect(claudeEntry.account == "unknown" && claudeEntry.fallbackAccounts == ["alice"])
+        #expect(agyEntry.service == "gemini" && agyEntry.account == "antigravity")
+        #expect(agyUnifiedEntry.service == "gemini" && agyUnifiedEntry.account == "antigravity-unified")
+
+        let keychain = FakeSecurityKeychain()
+        let wrote = Mutex<[String]>([])
+        let source = FleetSecurityKeychainSource(keychain: keychain, exclusions: box.exclusions, entries: entries) { entry in
+            wrote.withLock { $0.append(entry.id) }
+        }
+        #expect(source.isCredential)
+        #expect(try source.read().isEmpty)
+
+        // Claude subscription stored as JSON under fallback account is read & canonicalized; writing lands on "unknown".
+        let claudeJSON = #"{"claudeAiOauth":{"accessToken":"sk-ant-fake-a1","refreshToken":"sk-ant-fake-r1","expiresAt":1893456000000}}"#
+        try keychain.write(claudeJSON, service: claudeEntry.service, account: "alice")
+        let agyToken = "go-keyring-base64:eyJhY2Nlc3NfdG9rZW4iOiJmYWtlLWFneSJ9"
+        try keychain.write(agyToken, service: "gemini", account: "antigravity-unified")
+
+        let read = try source.read()
+        #expect(Set(read.keys) == ["harnessAuth:claude/subscription", "harnessAuth:antigravity/antigravity-unified"])
+
+        // Materializing onto a fresh peer Mac writes Claude to "unknown" and Antigravity verbatim.
+        let peerKeychain = FakeSecurityKeychain()
+        let peerEntries = FleetSecurityKeychainEntry.defaults(supportDirectory: URL(fileURLWithPath: "/Users/bob/Shepherd", isDirectory: true), userName: "bob")
+        let peerClaude = try #require(peerEntries.first { $0.id == "claude/subscription" })
+        #expect(peerClaude.service != claudeEntry.service, "each Mac hashes its own CLAUDE_CONFIG_DIR")
+        let peerSource = FleetSecurityKeychainSource(keychain: peerKeychain, exclusions: box.exclusions, entries: peerEntries)
+        try peerSource.write("harnessAuth:claude/subscription", read["harnessAuth:claude/subscription"], origin: "MacBook Pro")
+        try peerSource.write("harnessAuth:antigravity/antigravity-unified", read["harnessAuth:antigravity/antigravity-unified"], origin: "MacBook Pro")
+
+        let writtenClaude = try #require(peerKeychain.raw(service: peerClaude.service, account: "unknown"))
+        #expect(writtenClaude.contains("sk-ant-fake-r1"))
+        #expect(peerKeychain.raw(service: "gemini", account: "antigravity-unified") == agyToken)
+
+        // Deletion clears primary and fallback accounts.
+        try source.write("harnessAuth:claude/subscription", nil, origin: "Mac mini")
+        #expect(keychain.raw(service: claudeEntry.service, account: "alice") == nil)
+        #expect(keychain.raw(service: claudeEntry.service, account: "unknown") == nil)
+
+        // Exclusions keep Antigravity out when "agy" is listed.
+        try Data(#"["agy"]"#.utf8).write(to: box.exclusions)
+        #expect(try source.read().isEmpty)
+        do {
+            try source.write("harnessAuth:antigravity/antigravity-unified", read["harnessAuth:antigravity/antigravity-unified"], origin: "Mac mini")
+            Issue.record("excluded antigravity was written")
+        } catch let refused as FleetUnitRefused { #expect(refused.quiet) }
+
+        // Locked Keychain throws from read() so deletions are never broadcast.
+        try FileManager.default.removeItem(at: box.exclusions)
+        keychain.locked = true
+        #expect(throws: Error.self) { _ = try source.read() }
+
+        // Hex decoding for `/usr/bin/security -w` and test isolation.
+        let jsonWithNewline = "{\"k\":\"v\"}\n"
+        let hex = Data(jsonWithNewline.utf8).map { String(format: "%02x", $0) }.joined()
+        #expect(SecurityCLIKeychain.decodeSecurityOutput(Data((hex + "\n").utf8)) == jsonWithNewline)
+        #expect(SecurityCLIKeychain.decodeSecurityOutput(Data((agyToken + "\n").utf8)) == agyToken)
+        #expect(SecurityCLIKeychain.forHost(bundleURL: URL(fileURLWithPath: "/usr/bin/xctest"),
+                                            bundleIdentifier: "com.bailycase.shepherd.nightly", environment: [:]) == nil)
+        #expect(SecurityCLIKeychain.forHost(bundleURL: URL(fileURLWithPath: "/Applications/Shepherd Nightly.app"),
+                                            bundleIdentifier: "com.bailycase.shepherd.nightly",
+                                            environment: ["SHEPHERD_SUPPORT_DIR": "/tmp/x"]) == nil)
+        #expect(SecurityCLIKeychain.forHost(bundleURL: URL(fileURLWithPath: "/Applications/Shepherd Nightly.app"),
+                                            bundleIdentifier: "com.bailycase.shepherd.nightly", environment: [:]) != nil)
     }
 }
