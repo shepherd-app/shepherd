@@ -66,6 +66,30 @@ struct ThreadMCPRetryTests {
         }
     }
 
+    /// Swift's dictionary order changes with each process, so the published tools are compared with bytes written out here.
+    @Test func publishedToolsHaveTheSameBytesInEveryProcess() async throws {
+        let root = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = #"""
+        read -r init || exit 1
+        echo '{"id":1,"result":{"protocolVersion":"2025-06-18"}}'
+        read -r ready || exit 1
+        read -r list || exit 1
+        echo '{"id":2,"result":{"tools":[{"name":"zoom","description":"In/out","inputSchema":{"type":"object","required":["to","by"],"properties":{"to":{"type":"string","description":"Where"},"by":{"type":"integer","minimum":1,"maximum":9}}}},{"name":"action"}]}}'
+        read -r end
+        """#
+        let helper = try Helper(root, servers: ["docs": ["command": "/bin/sh", "args": ["-c", script], "cwd": root.path, "exposure": "direct"]])
+        defer { helper.stop() }
+        try await eventually("the tools") { helper.text.contains("mcp__docs__action") && helper.text.hasSuffix("\n") }
+        let line = try #require(helper.lines.first { $0.contains("mcp__docs__action") })
+        let revision = try #require(line.firstMatch(of: /"revision":"([0-9A-F-]{36})"/)?.1)
+        #expect(line == #"{"servers":[{"configuredBy":"Settings (mcp.json)","name":"docs","namespace":{"aliases":["docs"],"name":"mcp__docs"},"#
+            + #""revision":"\#(revision)","status":"docs: connected, 2 tools (direct)","tools":["#
+            + #"{"description":"In/out","exposure":"direct","inputSchema":{"properties":{"by":{"maximum":9,"minimum":1,"type":"integer"},"#
+            + #""to":{"description":"Where","type":"string"}},"required":["to","by"],"type":"object"},"label":"zoom","name":"mcp__docs__zoom","original":"zoom"},"#
+            + #"{"description":"action","exposure":"direct","inputSchema":{"properties":{},"type":"object"},"label":"action","name":"mcp__docs__action","original":"action"}]}]}"#)
+    }
+
     @Test func aFileBesideTheConfigurationDoesNotResetTheBackoff() async throws {
         let root = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

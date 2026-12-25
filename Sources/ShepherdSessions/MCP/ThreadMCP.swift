@@ -510,8 +510,7 @@ import ShepherdProtocol
     }
 
     private func send(_ message: [String: JSONValue]) {
-        guard var data = try? JSONEncoder().encode(message) else { return }
-        data.append(10)
+        guard let data = try? NDJSON.encode(message) else { return }
         try? FileHandle.standardOutput.write(contentsOf: data)
     }
 }
