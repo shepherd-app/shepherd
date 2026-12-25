@@ -414,6 +414,45 @@ struct ClaudeAdapterTests {
         #expect((note["content"] as? [Frame])?.first?["text"] as? String == "Stopped with Claude Code, unfinished: Render the page")
     }
 
+    /// Stop on one task asks Claude Code to end that one: the turn and the other go on, and nothing was "left unfinished".
+    @Test func oneBackgroundTaskStopsAloneAndTheHostHearsWhatHappened() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"Bash","input":{"command":"make all","run_in_background":true}}]}}'
+        echo '{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"call","description":"Build"}'
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"Build"},{"task_id":"b2","task_type":"local_bash","description":"Test"}]}'
+        echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","content":"Command running in background with ID: b1. Output is being written to: /tmp/tasks/b1.output. You will be notified."}]}}'
+        echo '{"type":"result","is_error":false}'
+        record
+        id=$(tail -1 received | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+        echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\"}}"
+        echo '{"type":"system","subtype":"task_notification","task_id":"b1","status":"stopped","summary":"Build"}'
+        echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2","task_type":"local_bash","description":"Test"}]}'
+        until [ -f leave ]; do sleep 0.05; done
+        """#)
+        func rows() throws -> [Frame] { try f.events("background_tasks").last?["tasks"] as? [Frame] ?? [] }
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await f.event("background_wait")
+        #expect(try rows().map { $0["title"] as? String } == ["Build", "Test"])
+        #expect(try rows().first?["detail"] as? String == "make all")
+        #expect(try rows().first?["outputFile"] as? String == "/tmp/tasks/b1.output")
+        try f.adapter.receive(["type": "stop_background_task", "id": "gone", "taskID": "nope"])
+        #expect(try f.events("response").last?["success"] as? Bool == false)
+        try f.adapter.receive(["type": "stop_background_task", "id": "stop", "taskID": "b1"])
+        try await eventually("the task to stop") { try rows().first?["state"] as? String == "stopped" }
+        #expect(try f.events("response").contains { $0["id"] as? String == "stop" && $0["success"] as? Bool == true })
+        #expect(try rows().map { $0["state"] as? String } == ["stopped", "running"])
+        #expect(try f.events("agent_end").isEmpty, "the turn goes on")
+        let asked = try #require(try f.read("received").last?["request"] as? Frame)
+        #expect(asked["subtype"] as? String == "stop_task" && asked["task_id"] as? String == "b1")
+        // Claude Code leaves: only what nobody stopped was unfinished.
+        try Data().write(to: f.root.appendingPathComponent("leave"))
+        try await f.event("agent_settled")
+        #expect(try rows().isEmpty)
+        let note = try #require(try f.read("messages.jsonl").first { $0["customType"] as? String == "claude-background" })
+        #expect((note["content"] as? [Frame])?.first?["text"] as? String == "Stopped with Claude Code, unfinished: Test")
+    }
+
     @Test func aWaitWithNoFollowingTurnStillEnds() async throws {
         let f = try GateFixture(scratch.make(), followUp: 0.2, script: #"""
         record
