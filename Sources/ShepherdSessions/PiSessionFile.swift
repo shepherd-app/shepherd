@@ -411,7 +411,7 @@ public enum PiSessionFile {
         code: "stale_cursor", message: "The saved transcript changed. Try copying it again."
     )
 
-    private static func transcriptMessages(_ data: Data) -> [(role: String, text: String)] {
+    static func transcriptMessages(_ data: Data) -> [(role: String, text: String)] {
         var entries: [String: [String: Any]] = [:]
         var order: [String] = []
         for line in data.split(separator: UInt8(ascii: "\n")) {

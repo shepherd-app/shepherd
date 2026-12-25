@@ -928,6 +928,7 @@ struct RemoteRequestTests {
         .moveToMac(FleetMoveRequest(moveID: S.op, agentID: AgentID(rawValue: "a"), host: "Mac mini", when: .whenDone)),
         .startSideChat(question: "why retry there?"),
         .setGroup(ThreadGroup(id: "launch", name: "Checkout launch")), .setGroup(nil),
+        .autoRename,
     ]
 
     // Add nested round-trip cases here so the same messages are pinned by WireCodecTests.
@@ -1762,7 +1763,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.loopsCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.worktreeStorageCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
-            RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability,
+            RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability, RemoteProtocol.agentAutoRenameCapability,
             RemoteProtocol.automationTriggersCapability, RemoteProtocol.forgeCapability, RemoteProtocol.forgeBrowseCapability,
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
@@ -1839,6 +1840,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.threadGroupsExperimentCapability == "experiments.threadGroups.v1")
         #expect(RemoteProtocol.harnessesCapability == "harnesses.v1")
         #expect(RemoteProtocol.threadGroupsCapability == "threadGroups.v1")
+        #expect(RemoteProtocol.agentAutoRenameCapability == "agent.autoRename.v1")
         #expect(RemoteProtocol.loopsCapability == "loops.v1")
         #expect(RemoteProtocol.loopsExperimentCapability == "experiments.loops.v1")
         #expect(HostSettingChange.loopsEnabled(true).capability == RemoteProtocol.loopsExperimentCapability)

@@ -1126,7 +1126,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard supports(.agentActions), capabilities.contains(action.capability) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: action.updateRequired)
         }
-        let reply = try await request { .agentAction(id: $0, agentID: agentID, action: action) }
+        // A model writes the name: the host gives it up to 60 s.
+        let reply = if case .autoRename = action {
+            try await slowRequest(timeout: 75) { .agentAction(id: $0, agentID: agentID, action: action) }
+        } else {
+            try await request { .agentAction(id: $0, agentID: agentID, action: action) }
+        }
         try expectOk(reply)
     }
 

@@ -304,7 +304,7 @@ struct RemoteHostClientTests {
     }
 
     @Test(arguments: [RemoteAgentAction.rename(name: "t"), .deleteKeepingWorktree, .reorder(target: AgentID()),
-                      .openTerminal(cwd: "/r", command: "pnpm dev"), .startTerminal(paneID: PaneID())])
+                      .openTerminal(cwd: "/r", command: "pnpm dev"), .startTerminal(paneID: PaneID()), .autoRename])
     func agentActionsAreGatedBeforeSending(_ action: RemoteAgentAction) async {
         let client = RemoteHostClient()
         #expect(await code { try await client.agentAction(agentID: AgentID(), action: action) } == "update_required")

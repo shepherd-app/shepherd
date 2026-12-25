@@ -30,6 +30,8 @@ final class MobileHost: Identifiable {
     /// Renames submitted here that `state` does not show yet: `agent(_:)` and `threadState` present them.
     /// An overlay, so a stale or late snapshot never undoes one and none overwrites the host's state.
     private(set) var pendingRenames = PendingAgentRenames<AgentID>()
+    /// Threads the host is writing a name for (`AgentActions.autoRename`).
+    var autoRenames: Set<AgentID> = []
     /// Membership-only observers (Files retention) need not scan stores on status pushes.
     private(set) var agentIDs: Set<AgentID> = []
     /// Agents this device is closing: lists leave them out (`threadState`) until the host retires them or refuses.
