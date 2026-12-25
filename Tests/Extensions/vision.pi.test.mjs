@@ -16,7 +16,7 @@ const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR");
 const { createJiti } = createRequire(path.join(pkg, "package.json"))("jiti");
 const jiti = createJiti(import.meta.url, { alias: { typebox: path.join(pkg, "node_modules/typebox/build/index.mjs") } });
-const { default: install, modelLacksImages, visionCandidates, describeImages } =
+const { default: install, modelLacksImages, visionCandidates, describeImages, MAX_PARALLEL } =
   await jiti.import(path.join(root, "Extensions/shepherd-vision.ts"));
 
 const blind = { provider: "muse", id: "blind", input: ["text"], cost: { input: 1, output: 1 } };
@@ -236,22 +236,72 @@ test("when no candidate can describe, the image is omitted once and not retried 
   assert.equal(completions.length, tried);
 });
 
-test("Stop ends the describing: the hook returns at once, and the images are described on the next request", async () => {
+// Describer calls that stay open until the test answers them, or Stop aborts them.
+function heldCalls() {
+  const calls = [];
+  return { calls, complete: (_model, context, options) => new Promise((resolve, reject) => {
+    const data = context.messages[0].content[1].data;
+    calls.push({ data, answer: () => resolve({ content: [{ type: "text", text: `Picture ${data}.` }] }) });
+    options.signal.addEventListener("abort", () => reject(Error("aborted")), { once: true });
+  }) };
+}
+const pictures = (...data) => ({ messages: [{ role: "user", content: data.map((d) => ({ ...image, data: d })) }] });
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+test("several images are described at once, never more than the cap, each in its own place", async () => {
+  const { calls, complete } = heldCalls();
+  const { context, entries, ctx } = rigged(complete);
+  const names = ["a", "b", "c", "d", "e", "a"];
+  const pending = context(pictures(...names), ctx(blind, new AbortController().signal));
+  await turn();
+  assert.deepEqual(calls.map((c) => c.data), ["a", "b", "c"], "the cap's worth started");
+  assert.equal(calls.length, MAX_PARALLEL);
+  calls[2].answer();
+  await turn();
+  assert.deepEqual(calls.map((c) => c.data), ["a", "b", "c", "d"], "one that ends lets the next start");
+  for (let i = 0; i < 5; i++) { calls[i]?.answer(); await turn(); }
+  const { messages } = await pending;
+  names.forEach((name, i) => assert.match(messages[0].content[i].text, new RegExp(`Picture ${name}\\.`)));
+  assert.equal(calls.length, 5, "the repeated image is described once");
+  assert.equal(entries.length, 5);
+});
+
+test("Stop ends the describing: calls not started never start, what was described is kept, the rest wait for the next request", async () => {
+  const { calls, complete } = heldCalls();
+  const { context, completions, ctx } = rigged(complete);
   const stop = new AbortController();
-  let hung = true;
-  const { context, completions, ctx } = rigged((model, _context, options) => hung
-    ? new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(Error("aborted")), { once: true }))
-    : { content: [{ type: "text", text: "A chart." }] });
-  const event = () => ({ messages: [{ role: "user", content: [image, { ...image, data: "b" }, { ...image, data: "c" }] }] });
-  const pending = context(event(), ctx(blind, stop.signal));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  const pending = context(pictures("a", "b", "c", "d", "e", "f"), ctx(blind, stop.signal));
+  await turn();
+  calls[0].answer();
+  await turn();
+  assert.equal(calls.length, MAX_PARALLEL + 1);
   stop.abort();
-  const stopped = await pending;
-  hung = false;
-  assert.equal(completions.length, 1, "no image after the abort is sent to a describer");
-  assert.ok(stopped.messages[0].content.every((part) => /omitted/.test(part.text)));
-  const next = await context(event(), ctx(blind, new AbortController().signal));
-  assert.ok(next.messages[0].content.every((part) => /A chart\./.test(part.text)), "an aborted image is not marked undescribable");
+  const stopped = (await pending).messages[0].content;
+  assert.equal(completions.length, MAX_PARALLEL + 1, "no image after the abort is sent to a describer, nor to another candidate");
+  assert.match(stopped[0].text, /Picture a\./);
+  assert.ok(stopped.slice(1).every((part) => /omitted/.test(part.text)));
+
+  const next = context(pictures("a", "b", "c", "d", "e", "f"), ctx(blind, new AbortController().signal));
+  for (let i = MAX_PARALLEL + 1; i < MAX_PARALLEL + 6; i++) { await turn(); calls[i].answer(); }
+  assert.ok((await next).messages[0].content.every((part) => /Picture/.test(part.text)), "an aborted image is not marked undescribable");
+  assert.equal(completions.length, MAX_PARALLEL + 6, "the one already described is not paid for again");
+});
+
+test("an image that is there twice shares the call under way", async () => {
+  const { calls, complete } = heldCalls();
+  const { context, ctx } = rigged(complete);
+  const pending = context(pictures("a", "a"), ctx(blind, new AbortController().signal));
+  await turn();
+  assert.equal(calls.length, 1);
+  calls[0].answer();
+  assert.ok((await pending).messages[0].content.every((part) => /Picture a\./.test(part.text)));
+});
+
+test("a Stop before the describing starts makes no call", async () => {
+  const { context, completions, ctx } = rigged(async () => ({ content: [{ type: "text", text: "A chart." }] }));
+  const converted = await context(pictures("a", "b", "c", "d"), ctx(blind, AbortSignal.abort()));
+  assert.equal(completions.length, 0);
+  assert.ok(converted.messages[0].content.every((part) => /omitted/.test(part.text)));
 });
 
 test("a describer that never answers times out: the image is omitted and the turn goes on", { timeout: 5000 }, async () => {
