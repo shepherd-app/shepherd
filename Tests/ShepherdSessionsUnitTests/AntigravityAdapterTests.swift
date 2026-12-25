@@ -202,6 +202,21 @@ struct AntigravityAdapterTests {
         #expect(tool.arguments.keys.sorted() == ["command"])
     }
 
+    /// A tool marked to load at once counts against agy's budget, and past it agy drops the largest.
+    @Test func shepherdsToolsAreLeftForAntigravityToFindOnDemand() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.make()
+        var frames = [AntigravityFrame]()
+        bridge.relay.reply = { frames.append($0) }
+        bridge.relay.register(["shepherd_child_start", "shepherd_workflow", "agent_spawn"].map {
+            ["name": $0, "description": "Starts one.", "parameters": ["type": "object"]]
+        })
+        try bridge.relay.receive(["id": 1, "method": "tools/list"])
+        let tools = try #require((frames.first?["result"] as? MuseFrame)?["tools"] as? [MuseFrame])
+        #expect(tools.compactMap { $0["name"] as? String } == ["shepherd_child_start", "shepherd_workflow", "agent_spawn"])
+        #expect(tools.allSatisfy { $0["_meta"] == nil && $0["inputSchema"] != nil })
+    }
+
     @Test func fullAccessAllowsOnceAndShowsNothing() throws {
         let fixture = Fixture()
         let bridge = try fixture.open(full: true)
@@ -229,6 +244,26 @@ struct AntigravityAdapterTests {
         try fixture.update(bridge, ["sessionUpdate": "tool_call_update", "toolCallId": "t90", "status": "completed"])
         #expect(fixture.events("tool_execution_start").count == 1)
         #expect(fixture.events("tool_execution_end").last?["toolName"] as? String == "bash")
+    }
+
+    @Test(arguments: [("shepherd", "shepherd_child_start", "shepherd_child_start"), ("docs", "search", "mcp__docs__search")])
+    func aToolFoundOnDemandIsShownUnderItsOwnName(server: String, tool: String, shown: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "build")
+        let input: AntigravityFrame = ["ServerName": server, "ToolName": tool, "Arguments": ["task": "Check it"]]
+        let call: AntigravityFrame = ["toolCallId": "t1", "title": "MCP Tool \(tool)", "kind": "other", "rawInput": input]
+        try bridge.receiveServer(["id": 90, "method": "session/request_permission", "params": [
+            "sessionId": "native", "toolCall": call, "options": [["optionId": "yes", "name": "Allow", "kind": "allow_once"]],
+        ] as AntigravityFrame])
+        let row = try #require(fixture.events("tool_execution_start").last)
+        #expect(row["toolName"] as? String == shown)
+        #expect(row["args"] as? [String: String] == ["task": "Check it"])
+        // The person asked still sees which server it is, and everything it is given.
+        let asked = try #require(fixture.dialog?["message"] as? String)
+        #expect(asked.contains(server) && asked.contains(tool) && asked.contains("Check it"))
+        try fixture.update(bridge, ["sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"])
+        #expect(fixture.events("tool_execution_end").last?["toolName"] as? String == shown)
     }
 
     @Test func aRestrictedThreadIsAskedAndAStaleAnswerAllowsNothing() throws {
