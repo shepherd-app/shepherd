@@ -217,6 +217,31 @@ struct AntigravityAdapterTests {
         #expect(fixture.outcome(92)?["optionId"] == "id-reject_once")
     }
 
+    @Test func aChangeTooLongToShowWholeCanOnlyBeRejectedAndStopTakesItsCard() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "edit")
+        // Far past the host's 48 KiB card, and not one character per byte.
+        let long = String(repeating: "é\n", count: 30_000)
+        try bridge.receiveServer(["id": 90, "method": "session/request_permission", "params": [
+            "sessionId": "native",
+            "toolCall": ["toolCallId": "t90", "title": String(repeating: "é", count: 5_000), "kind": "edit",
+                         "content": [["type": "diff", "path": "a.txt", "oldText": long, "newText": long]]] as AntigravityFrame,
+            "options": ["allow_once", "reject_once"].map { ["optionId": "id-" + $0, "name": $0, "kind": $0] },
+        ] as AntigravityFrame])
+        let card = try #require(fixture.dialog)
+        let message = try #require(card["message"] as? String)
+        #expect(card["options"] as? [String] == ["Reject"])
+        #expect(message.hasPrefix("This is too long to show whole, so it can only be rejected.\na.txt"))
+        #expect(try JSONSerialization.data(withJSONObject: card).count < 40_000)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(fixture.events("extension_ui_withdraw").map { $0["id"] as? String } == [card["id"] as? String])
+        #expect(fixture.outcome(90)?["outcome"] == "cancelled")
+        // A late answer allows nothing.
+        try fixture.answer(bridge, try #require(card["id"] as? String), "Allow once")
+        #expect(fixture.outcome(90)?["outcome"] == "cancelled")
+    }
+
     @Test func aCallFirstHeardOfInItsRequestIsNamedUnderFullAccess() throws {
         let fixture = Fixture()
         let bridge = try fixture.open(full: true)

@@ -154,10 +154,17 @@ extension AntigravityBridge {
         var tool = (call["toolCallId"] as? String).flatMap { tools[$0] } ?? AntigravityTool()
         tool.merge(call)
         let id = UUID().uuidString
-        permissions[id] = AntigravityPermission(request: request, allow: allow, reject: option("reject_once"))
-        try host(["type": "extension_ui_request", "id": id, "method": "select",
-                  "title": "Antigravity: \(tool.title ?? tool.name)", "message": try Self.detail(tool),
-                  "options": allow == nil ? ["Reject"] : ["Reject", "Allow once"]])
+        var title = "Antigravity: \(tool.title ?? tool.name)"
+        var message = try Self.detail(tool)
+        // Only what the person can read whole may be allowed. A card past the host's size could not be answered at all.
+        let whole = CodexBridge.fits(message) && title.count <= CodexBridge.titleLimit && title.utf8.count <= 4 * CodexBridge.titleLimit
+        if !whole {
+            title = ToolHookAnswer.clip(title, CodexBridge.titleLimit)
+            message = ToolHookAnswer.clip("This is too long to show whole, so it can only be rejected.\n" + message, CodexBridge.messageLimit)
+        }
+        permissions[id] = AntigravityPermission(request: request, allow: whole ? allow : nil, reject: option("reject_once"))
+        try host(["type": "extension_ui_request", "id": id, "method": "select", "title": title, "message": message,
+                  "options": whole && allow != nil ? ["Reject", "Allow once"] : ["Reject"]])
     }
 
     /// The whole command, path or change the person is asked about.
@@ -277,12 +284,15 @@ extension AntigravityBridge {
         try answerServer(question.request, ["action": "accept", "content": question.answers])
     }
 
+    /// Answers what agy waits on, and takes the cards with it: one the host couldn't show is only removed this way.
     func cancelDialogs() throws {
+        let cards = Array(permissions.keys) + Array(questions.keys)
         let asked = permissions.values.map(\.request)
         permissions.removeAll()
         for request in asked { try answerServer(request, selected(nil)) }
         let forms = questions.values.map(\.request)
         questions.removeAll()
         for request in forms { try answerServer(request, ["action": "cancel"]) }
+        for card in cards { try host(["type": "extension_ui_withdraw", "id": card]) }
     }
 }
