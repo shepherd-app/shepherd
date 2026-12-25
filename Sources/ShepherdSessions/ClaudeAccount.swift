@@ -6,7 +6,10 @@ import ShepherdProtocol
 /// The host never imports or exports Claude's OAuth credentials. Both `auth` and threads
 /// use this exact config directory: Claude also scopes its macOS Keychain item to it.
 public struct ClaudeAccount: Sendable {
-    private let executable: URL
+    private var executable: URL
+    /// Where the active runtime is read, and how its signer is checked; nil for a test's loose stub.
+    private let runtimes: HarnessRuntimeStore?
+    private let verify: @Sendable (URL) throws -> Void
     private let root: URL
     private let keys: any ClaudeAPIKeyStore
     private let managed: Bool
@@ -16,6 +19,8 @@ public struct ClaudeAccount: Sendable {
     public init(executable: URL, root: URL) {
         self.executable = executable
         self.root = root
+        runtimes = HarnessRuntimeStore(root: root.deletingLastPathComponent().appendingPathComponent("harnesses"))
+        verify = ClaudeRelease.verifySigner
         keys = ClaudeKeychain(root: root)
         managed = true
         person = { ClaudePerson.current }
@@ -23,7 +28,11 @@ public struct ClaudeAccount: Sendable {
     }
 
     package init(executable: URL, root: URL, keys: any ClaudeAPIKeyStore,
-                 person: @escaping @Sendable () -> ClaudePerson? = { nil }, temporary: URL? = nil) {
+                 person: @escaping @Sendable () -> ClaudePerson? = { nil }, temporary: URL? = nil,
+                 runtimes: HarnessRuntimeStore? = nil,
+                 verify: @escaping @Sendable (URL) throws -> Void = ClaudeRelease.verifySigner) {
+        self.runtimes = runtimes
+        self.verify = verify
         self.executable = executable
         self.root = root
         self.keys = keys
@@ -34,12 +43,24 @@ public struct ClaudeAccount: Sendable {
 
     // Recheck the code identity before providing credentials, including after a rollback.
     private func checkRuntime() throws {
-        guard managed else { return }
-        let store = HarnessRuntimeStore(root: root.deletingLastPathComponent().appendingPathComponent("harnesses"))
-        guard let active = store.active("claude"),
+        guard let runtimes else { return }
+        guard let active = runtimes.active("claude"),
               active.appendingPathComponent("claude").standardizedFileURL.path == executable.standardizedFileURL.path
         else { throw Failure.unavailable }
-        try ClaudeRelease.verifySigner(executable)
+        try verify(executable)
+    }
+
+    /// The program this account runs.
+    package var program: URL { executable }
+
+    /// This account on the runtime that is active now: an update or a rollback moves it under a thread
+    /// that is already open. Every launch still checks that runtime's signer.
+    package func onActiveRuntime() throws -> ClaudeAccount {
+        guard let runtimes else { return self }
+        guard let active = runtimes.active("claude") else { throw Failure.unavailable }
+        var account = self
+        account.executable = active.appendingPathComponent("claude")
+        return account
     }
 
     /// Only the signed CLI gets the explicit key. Never merge in the host's credentials or startup hooks.

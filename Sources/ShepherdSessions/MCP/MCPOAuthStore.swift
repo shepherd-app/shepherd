@@ -22,6 +22,13 @@ extension MCPOAuth {
 
         var file: URL { home.appendingPathComponent("mcp-auth.json") }
 
+        /// Whether a sign-in with a token is kept for the server. Reads only: unlike `load`, it moves no account.
+        func signedIn() -> Bool {
+            guard let data = try? Data(contentsOf: file), let states = try? JSONSerialization.jsonObject(with: data) as? Object else { return false }
+            let state = (states[key] ?? states[legacy]) as? Object
+            return (state?["tokens"] as? Object)?["access_token"] is String
+        }
+
         func load() throws -> Object {
             guard FileManager.default.fileExists(atPath: file.path) else { return [:] }
             let data = try Data(contentsOf: file)

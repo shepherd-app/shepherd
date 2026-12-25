@@ -12,7 +12,7 @@ enum ClaudeMCP {
             guard let source = try JSONSerialization.jsonObject(with: Data(argument.utf8)) as? [String: Any],
                   let name = source["name"] as? String, name.lowercased() != "shepherd",
                   // Claude Code can't enforce tool filters or a loop step's write restrictions. Never widen access.
-                  source["tools"] == nil, source["exclude"] == nil, source["readOnly"] == nil else { continue }
+                  HarnessMCP.unlimited(source) else { continue }
             // Claude also interpolates config variables, before applying a server's env overrides.
             func usesProviderKey(_ text: String) -> Bool {
                 text.contains("${ANTHROPIC_API_KEY") || text.contains("${CLAUDE_CODE_OAUTH_TOKEN")

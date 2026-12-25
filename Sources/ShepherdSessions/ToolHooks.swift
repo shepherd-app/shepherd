@@ -17,10 +17,19 @@ enum ToolHookHarness {
     /// Past the host's own limit on a gate, so its decision always arrives first.
     static let timeout = KestrelLaunch.hostToolTimeout + 60
 
+    /// `command`, blocking the call when it can't run or answer: only 0 and 2 are a hook's own answer. `/bin/sh` is
+    /// named, so this holds whether or not the harness runs its hooks through a shell.
+    static func blockingUnlessItRuns(_ command: String) -> String {
+        let script = command + #"; s=$?; [ "$s" -eq 0 ] && exit 0; [ "$s" -eq 2 ] || echo "Shepherd's hook couldn't run, so this call was blocked." >&2; exit 2"#
+        return "/bin/sh -c '" + script.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
     /// The `hooks` setting that runs `command` on every tool call.
     func settings(_ command: String) -> [String: Any] {
         Dictionary(uniqueKeysWithValues: events.map { event in
             var handler: [String: Any] = ["type": "command", "command": command, "timeout": Self.timeout]
+            // Muse Code has no `onFailure`, and lets a call run when its hook fails.
+            if self == .muse, event == "PreToolUse" { handler["command"] = Self.blockingUnlessItRuns(command) }
             if self == .codex {
                 // Codex 0.174 on: a hook it can't run blocks the call instead of letting it through.
                 if event == "PreToolUse" { handler["onFailure"] = "block" }

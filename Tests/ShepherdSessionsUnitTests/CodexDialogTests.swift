@@ -80,6 +80,16 @@ struct CodexDialogTests {
         try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? CodexFrame)
     }
 
+    @Test func anApprovalWritesOutWhatWouldHideOrReorderIt() throws {
+        let (fixture, bridge) = try open(.restricted)
+        try ask(bridge, "item/commandExecution/requestApproval",
+                ["itemId": "i", "command": "rm a\u{202E}b\u{200B}", "cwd": "/fixture", "reason": "why\u{2066}"])
+        let message = try #require(card(fixture)?["message"] as? String)
+        #expect(message.contains("rm a\\u{202e}b\\u{200b}"))
+        #expect(message.contains("why\\u{2066}"))
+        #expect(!message.unicodeScalars.contains { $0.properties.generalCategory == .format })
+    }
+
     @Test(arguments: Kind.allCases, CodexDialogTests.approvals)
     func approvalsFollowTheThreadsAccess(_ kind: Kind, _ approval: Approval) throws {
         let allow = try Self.object(approval.allow) as NSDictionary
