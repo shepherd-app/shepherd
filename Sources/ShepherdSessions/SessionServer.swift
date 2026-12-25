@@ -181,6 +181,9 @@ public final class SessionServer: @unchecked Sendable {
         var watchedThreads: Set<AgentID> = []
         var revisedThreads: Set<AgentID> = []
         var threadHintScheduled = false
+        /// The last page sent for each thread this client pulls (`RemoteRequest.nativeThreadPull`): its next answer is what
+        /// changed since. An update's handoff doesn't carry them: a connection without one is sent a whole page.
+        var threadPages = NativeThreadPages()
         var digestReads = 0
         var digestWindow = ContinuousClock.now
         var digestRequests = 0
@@ -4763,6 +4766,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             client.watchedThreads = Set(agentIDs)
             client.revisedThreads.formIntersection(client.watchedThreads)
+            client.threadPages.release { !client.watchedThreads.contains($0) }
             send(.ok(id: id), to: client)
         case .fleetDigest(let id, let agentID, let session, let revision):
             guard remoteState(store.state, for: client).agents.contains(where: { $0.id == agentID }), !store.state.isProjectCoordinator(agentID) else {
@@ -4836,23 +4840,20 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: "unsupported", message: "Update Shepherd on the host to copy the transcript."), to: client)
                 return
             }
-            let olderClient = !client.clientCapabilities.contains(RemoteProtocol.nativeQueueCapability)
-            dispatchNativeThread(agentID: agentID, request: request, requestBytes: line.count, olderClient: olderClient,
-                                 startupDialogs: client.clientCapabilities.contains(RemoteProtocol.nativeStartupDialogsCapability),
-                                 previews: client.clientCapabilities.contains(RemoteProtocol.nativeThreadPreviewCapability),
-                                 stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
-                                 readsGoalReady: client.clientCapabilities.contains(RemoteProtocol.nativeGoalReadyCapability),
-                                 transportAuthorization: { [weak self, weak client] in
-                                     guard let self, let client else { return false }
-                                     guard client.authenticated && self.clients[client.fd] === client else { return false }
-                                     if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
-                                     return true
-                                 }) { [weak self, weak client] outcome in
-                guard let self, let client else { return }
+            answerNativeThread(agentID: agentID, request: request, requestBytes: line.count, client: client) { [weak self] outcome, client in
                 switch outcome {
-                case .result(let result): self.send(.nativeThread(id: id, result: result), to: client)
-                case .failure(let code, let message): self.send(.error(id: id, code: code, message: message), to: client)
+                case .result(let result): self?.send(.nativeThread(id: id, result: result), to: client)
+                case .failure(let code, let message): self?.send(.error(id: id, code: code, message: message), to: client)
                 }
+            }
+        case .nativeThreadPull(let id, let agentID, let pull):
+            if store.state.isProjectCoordinator(agentID), !client.clientCapabilities.contains(RemoteProtocol.logicalProjectRuntimeCapability) {
+                send(.error(id: id, code: "project_scope", message: "Use a Project-capable client."), to: client); return
+            }
+            guard !line.contains(13) else { disconnect(client, reason: "CR in a native thread request"); return }
+            answerNativeThread(agentID: agentID, request: .snapshot(expectedSessionID: pull.piSessionID, afterRevision: pull.revision),
+                               requestBytes: line.count, client: client) { [weak self] outcome, client in
+                self?.answerPull(pull, id: id, agentID: agentID, outcome: outcome, client: client)
             }
         case .hello(let id, _, _, _, _):
             send(.error(id: id, code: "protocol", message: "already authenticated"), to: client)
@@ -6881,10 +6882,12 @@ public final class SessionServer: @unchecked Sendable {
                 send(.state(id: id, state: state), to: client)
                 return
             }
-            if case .nativeThread(let id, _) = reply {
+            switch reply {
+            case .nativeThread(let id, _), .nativeThreadDelta(let id, _):
                 send(.nativeThread(id: id, result: .failure(code: "too_large",
                     message: "The thread exceeds the remote transport capacity. View it on the host Mac.")), to: client)
                 return
+            default: break
             }
             if case .state(let id, _) = reply {
                 send(.error(id: id, code: RemoteProtocol.stateTooLargeCode,
@@ -6895,6 +6898,48 @@ public final class SessionServer: @unchecked Sendable {
             return
         }
         enqueuePayload(payload, to: client)
+    }
+
+    /// Server queue: answers a remote client's request of a thread as what that client reads. `answer` hears nothing once the
+    /// client is gone.
+    private func answerNativeThread(agentID: AgentID, request: NativeThreadRequest, requestBytes: Int, client: ExtensionConnection,
+                                    answer: @escaping (NativeOutcome, ExtensionConnection) -> Void) {
+        let olderClient = !client.clientCapabilities.contains(RemoteProtocol.nativeQueueCapability)
+        dispatchNativeThread(agentID: agentID, request: request, requestBytes: requestBytes, olderClient: olderClient,
+                             startupDialogs: client.clientCapabilities.contains(RemoteProtocol.nativeStartupDialogsCapability),
+                             previews: client.clientCapabilities.contains(RemoteProtocol.nativeThreadPreviewCapability),
+                             stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
+                             readsGoalReady: client.clientCapabilities.contains(RemoteProtocol.nativeGoalReadyCapability),
+                             transportAuthorization: { [weak self, weak client] in
+                                 guard let self, let client else { return false }
+                                 guard client.authenticated && self.clients[client.fd] === client else { return false }
+                                 if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
+                                 return true
+                             }) { [weak self, weak client] outcome in
+            guard let self, let client, self.clients[client.fd] === client else { return }
+            answer(outcome, client)
+        }
+    }
+
+    /// Server queue: answers a pull with what changed since the page the client holds, or with the whole page. The page is taken
+    /// after this client's own edits (`dispatchNativeThread`), so what is kept is what was sent.
+    private func answerPull(_ pull: NativeThreadPull, id: Int, agentID: AgentID, outcome: NativeOutcome, client: ExtensionConnection) {
+        switch outcome {
+        case .result(.snapshot(let snapshot)):
+            let page = client.threadPages[agentID].flatMap { $0.id == pull.held && $0.snapshot.revision == pull.revision ? $0 : nil }
+            client.threadPages.keep(snapshot, of: agentID, answering: id)
+            if let page, let delta = NativeThreadDelta(from: page.snapshot, to: snapshot) {
+                send(.nativeThreadDelta(id: id, delta: delta), to: client)
+            } else {
+                send(.nativeThread(id: id, result: .snapshot(value: snapshot)), to: client)
+            }
+        case .result(let result):
+            if case .unchanged = result {} else { client.threadPages.release(agentID) }
+            send(.nativeThread(id: id, result: result), to: client)
+        case .failure(let code, let message):
+            client.threadPages.release(agentID)
+            send(.error(id: id, code: code, message: message), to: client)
+        }
     }
 
     /// Send a terminal reply (an auth failure) and close once it flushes.
@@ -6949,11 +6994,20 @@ public final class SessionServer: @unchecked Sendable {
     private func flushRemoteState() {
         if remoteStateOwed {
             remoteStateOwed = false
+            releasePagesOfRemovedThreads()
             broadcastRemoteState(store.state)
         } else if localCheckoutOwed {
             localCheckoutOwed = false
             broadcastRemoteState(store.state, to: stateReaders.filter(\.isLocal))
         }
+    }
+
+    /// Server queue, after a commit: no client pulls a thread that is gone.
+    private func releasePagesOfRemovedThreads() {
+        let holding = clients.values.filter { !$0.threadPages.pages.isEmpty }
+        guard !holding.isEmpty else { return }
+        let agents = Set(store.state.agents.map(\.id))
+        for client in holding { client.threadPages.release { !agents.contains($0) } }
     }
 
     /// The clients that are pushed the workspace.

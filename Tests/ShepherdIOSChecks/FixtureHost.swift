@@ -190,6 +190,10 @@ final class FixtureHost: @unchecked Sendable {
     }
 
     private func answer(_ request: RemoteRequest) -> [RemoteReply] {
+        // A fixture's thread is always answered whole, which a host may do.
+        if case .nativeThreadPull(let id, let agentID, let pull) = request {
+            return answer(.nativeThread(id: id, agentID: agentID, request: .snapshot(expectedSessionID: pull.piSessionID, afterRevision: pull.revision)))
+        }
         switch request {
         case .logicalProjects, .logicalProjectRuntime, .projects:
             if let reply = data.projectReply?(request) {
@@ -470,7 +474,7 @@ final class FixtureHost: @unchecked Sendable {
         case .pushUnregister(let id, _):
             note("pushUnregister")
             return [.ok(id: id)]
-        case .hello, .stateFetch, .listModels, .listDir, .creationOptions, .creationBranches, .agentQuery, .nativeThreadSubscribe, .fleetDigest,
+        case .hello, .stateFetch, .listModels, .listDir, .creationOptions, .creationBranches, .agentQuery, .nativeThreadPull, .nativeThreadSubscribe, .fleetDigest,
              .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetPairDevice, .fleetSyncDevices:
             return nil
         }
