@@ -228,11 +228,13 @@ struct SettingsRow<Control: View>: View {
     /// The title in mono (a server, a provider id).
     var mono = false
     var indented = false
+    /// The subtitle wraps rather than cut off: a warning, or what a choice costs.
+    var wrapsSubtitle = false
     @ViewBuilder var control: Control
 
     var body: some View {
         SHCardRow(title, description: subtitle, descriptionTone: subtitleTone, problem: problem, problemHelp: problemHelp, style: .settings,
-                  dot: dot, monoTitle: mono, indented: indented) { control }
+                  dot: dot, monoTitle: mono, indented: indented, wrapsDescription: wrapsSubtitle) { control }
             .accessibilityElement(children: .contain)
     }
 }

@@ -1746,7 +1746,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.skillsCapability, RemoteProtocol.projectsV2Capability, RemoteProtocol.projectDetailsCapability,
             RemoteProtocol.projectMCPCapability, RemoteProtocol.projectResourcesCapability, RemoteProtocol.projectInheritanceCapability, RemoteProtocol.projectInheritedResourcesCapability, RemoteProtocol.projectParentCapability, RemoteProtocol.spaceLifecycleCapability, RemoteProtocol.spaceIconCapability, RemoteProtocol.piSkillsCapability,
             RemoteProtocol.terminalControlCapability, RemoteProtocol.terminalStartCapability, RemoteProtocol.checkoutReadCapability, RemoteProtocol.pullRequestLinkCapability,
-            RemoteProtocol.branchStatusCapability, RemoteProtocol.hostSettingsSubThreadsCapability,
+            RemoteProtocol.branchStatusCapability, RemoteProtocol.hostSettingsSubThreadsCapability, RemoteProtocol.hostSettingsHarnessOptionsCapability,
             RemoteProtocol.designContextCapability,
             RemoteProtocol.nativeRetryCapability, RemoteProtocol.nativeThreadPreviewCapability, RemoteProtocol.nativeThreadTranscriptCapability,
             RemoteProtocol.checkpointRecoveryCapability,

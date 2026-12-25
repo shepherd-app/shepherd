@@ -280,6 +280,8 @@ export function childLaunch({ run, bridge, inherited = [], parentEnv = process.e
     env.SHEPHERD_OWNED_BASH = run.attempt;
   }
   env.SHEPHERD_CHILD = "1"; env.PI_OFFLINE = "1";
+  // Settings ▸ Pi ▸ Command time limit applies to helpers as to their parent.
+  if (parentEnv.SHEPHERD_COMMAND_LIMIT_SECONDS) env.SHEPHERD_COMMAND_LIMIT_SECONDS = parentEnv.SHEPHERD_COMMAND_LIMIT_SECONDS;
   // A helper that can start jobs (bash) can wait on them without blocking its parent's messages. A Pi subprocess
   // (run.cliCommand) runs inside its parent's own bash call, where no message reaches it anyway.
   const own = ["shepherd_parent_message", ...(run.tools.includes("bash") && !run.cliCommand ? [WAIT_TOOL] : [])];
@@ -374,6 +376,14 @@ function museSetup(model, parentEnv) {
   if (!/^muse:meta\/[a-zA-Z0-9_.-]{1,256}$/.test(model)) throw Error("Choose a Muse Code model as muse:meta/id.");
   return setup;
 }
+// An adapter helper's page settings as they are when it starts (`ChildLauncher.writeOptions`), else as its parent launched.
+function adapterOptions(setup, harness) {
+  try {
+    const chosen = JSON.parse(fs.readFileSync(setup.options, "utf8"))?.[harness];
+    if (chosen && typeof chosen === "object") return chosen;
+  } catch { /* not written */ }
+  return setup.env;
+}
 // The two tool sets an adapter's sandbox can enforce (ChildLauncher.adapterReadOnly): true for the read-only one.
 function adapterReadOnly(run, harness) {
   const tools = new Set(run.tools);
@@ -409,9 +419,9 @@ function adapterInstructions(run, parentEnv, name) {
 }
 // Match ChildLauncher.museCommand: only the two tool sets MSP can enforce, and never the parent's MCP or credentials.
 function museChildLaunch(run, parentEnv) {
-  const { command, binary, home } = museSetup(run.model, parentEnv);
+  const setup = museSetup(run.model, parentEnv), { command, binary, home } = setup;
   const readOnly = adapterReadOnly(run, "Muse Code");
-  const env = { ...adapterEnvironment(run, parentEnv), SHEPHERD_MUSE_BINARY: binary, SHEPHERD_MUSE_HOME: home, SHEPHERD_MUSE_CHILD_DIR: run.dir,
+  const env = { ...adapterEnvironment(run, parentEnv), ...adapterOptions(setup, "muse"), SHEPHERD_MUSE_BINARY: binary, SHEPHERD_MUSE_HOME: home, SHEPHERD_MUSE_CHILD_DIR: run.dir,
     SHEPHERD_MUSE_SESSION: "session", SHEPHERD_MUSE_MODEL: run.model.slice("muse:meta/".length), SHEPHERD_MUSE_THINKING: run.thinking,
     MUSE_HOME: home, MUSE_SHELL_DROP_META_API_KEY: "1" };
   for (const kind of ["CONFIG", "STATE", "DATA", "CACHE"]) env[`XDG_${kind}_HOME`] = path.join(home, kind.toLowerCase());
@@ -432,9 +442,9 @@ function codexSetup(model, parentEnv) {
 }
 // Match ChildLauncher.codexCommand: never full access, and never the parent's MCP, keys or SSH agent.
 function codexChildLaunch(run, parentEnv) {
-  const { command, binary, home } = codexSetup(run.model, parentEnv);
+  const setup = codexSetup(run.model, parentEnv), { command, binary, home } = setup;
   const readOnly = adapterReadOnly(run, "Codex");
-  const env = { ...adapterEnvironment(run, parentEnv), SHEPHERD_CODEX_ACCESS: readOnly ? "readOnly" : "restricted",
+  const env = { ...adapterEnvironment(run, parentEnv), ...adapterOptions(setup, "codex"), SHEPHERD_CODEX_ACCESS: readOnly ? "readOnly" : "restricted",
     SHEPHERD_CODEX_BINARY: binary, SHEPHERD_CODEX_HOME: home, SHEPHERD_CODEX_CHILD_DIR: run.dir, SHEPHERD_CODEX_SESSION: "session",
     SHEPHERD_CODEX_MODEL: run.model.slice("codex:openai/".length), SHEPHERD_CODEX_THINKING: run.thinking };
   for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {

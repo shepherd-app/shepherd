@@ -398,17 +398,23 @@ struct AutomationHostingTests {
         try await h.server.addAutomation(automation)
 
         let server = h.server
-        let run = Task { @MainActor in try await server.startTriggeredRun(automation, events: []) }
-        try await eventuallyOnMain("the thread's engine to start") {
-            h.server.state.tabs.first { $0.id == tab.id }?.layout.leaves.first?.sessionID != nil
+        try await server.startTriggeredRun(automation, events: [])
+        let session = try #require(h.server.state.tabs.first { $0.id == tab.id }?.layout.leaves.first?.sessionID)
+        try await eventually("the harness thread to receive the loop prompt", timeout: .seconds(10)) { @Sendable in
+            await withCheckedContinuation { continuation in
+                server.queue.async {
+                    guard let thread = server.rpcThread(forAgent: id) else { continuation.resume(returning: false); return }
+                    thread.handle(.snapshot()) { result in
+                        guard case .snapshot(let snap) = result else { continuation.resume(returning: false); return }
+                        let hasPrompt = (snap.messages + snap.provisional).contains {
+                            $0.role == "user" && $0.blocks.contains { $0.text.hasPrefix("Brief me.") }
+                        }
+                        continuation.resume(returning: hasPrompt)
+                    }
+                }
+            }
         }
-        let reporter = try ExtensionClient(path: h.socketPath)
-        defer { reporter.closeConnection() }
-        try reporter.send(.helloAgent(agentID: id))
-        try await run.value
-
-        guard case .message(_, let text, _) = try reporter.readReply() else { Issue.record("expected the message"); return }
-        #expect(text.hasPrefix("Brief me."))
+        #expect(await server.sessionInfo(sessionID: session)?.isAlive == true)
     }
 
     @Test func anAutomationLeavesAStoppedThreadToRetry() async throws {

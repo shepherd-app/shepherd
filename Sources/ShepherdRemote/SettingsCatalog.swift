@@ -292,13 +292,14 @@ public enum SettingsCatalog {
                 Facts(.slashCommands, "Commands in the / menu", setting: "hiddenSlashCommands", needs: RemoteProtocol.hostSettingsV2Capability,
                       keywords: ["slash", "/ menu", "command", "composer"])
             case .compactAt:
-                Facts(.context, "Compact at", setting: "compactAtPercent", needs: RemoteProtocol.hostSettingsAgentDefaultsCapability,
+                Facts(.context, "Compact at", "A higher share can cost more", setting: "compactAtPercent",
+                      needs: RemoteProtocol.hostSettingsAgentDefaultsCapability,
                       keywords: ["compaction", "compacting", "context window", "percent", "full", "tokens", "auto-compact"])
             case .trimToolOutput:
-                Facts(.context, "Trim old tool output", label: "Trim old tool output from the model's context", bundled: "context",
+                Facts(.context, "Trim old tool output", bundled: "context",
                       keywords: ["tool results", "clear", "clipping", "context", "tokens", "compaction", "screenshots", "cache"])
             case .deferTools:
-                Facts(.context, "Load rarely used tools on demand", label: "Defer rarely used tools", bundled: "deferTools",
+                Facts(.context, "Load rarely used tools on demand", bundled: "deferTools",
                       keywords: ["tool search", "tool_search", "deferred", "defer", "tokens", "codemode"])
             case .codemode:
                 Facts(.context, "Codemode", "Batch tool calls in one script", bundled: "codemode",
@@ -390,12 +391,14 @@ public enum SettingsCatalog {
     /// every Mac of its fleet. It names every row under it that differs, those that open a page too. `extensions` is whether the
     /// page also draws the host's extensions below, whose switches a fleet shares (`FleetExtensionsSource`). `sharing` is whether
     /// the host is in a fleet with another Mac (`ClientFleet.sharing`); nil while it hasn't said, when the line claims only that Mac.
-    public static func reachLine(_ groups: [Group], shown: Shown = .everything, extensions: Bool = false, host: String, sharing: Bool?) -> String? {
+    public static func reachLine(_ groups: [Group], shown: Shown = .everything, extensions: Bool = false, host: String, sharing: Bool?,
+                                 options: [HarnessSetting] = []) -> String? {
         let rows = groups.flatMap { $0.rows(shown) }
-        if rows.isEmpty { return nil }
+        if rows.isEmpty, options.isEmpty { return nil }
         if sharing == nil { return "The settings below change \(host)." }
-        let every = rows.filter { $0.reach == .everyMac }.map(\.title) + (extensions ? [extensionsTitle] : [])
-        let one = rows.filter { $0.reach != .everyMac }.map(\.title)
+        let every = rows.filter { $0.reach == .everyMac }.map(\.title) + options.filter(\.syncsAcrossFleet).map(\.title)
+            + (extensions ? [extensionsTitle] : [])
+        let one = rows.filter { $0.reach != .everyMac }.map(\.title) + options.filter { !$0.syncsAcrossFleet }.map(\.title)
         if every.isEmpty || sharing == false { return "The settings below change \(host) only." }
         if one.isEmpty { return "The settings below change every Mac in \(host)’s fleet." }
         func except(_ titles: [String]) -> String {

@@ -102,7 +102,7 @@ struct CodexDiscoveryTests {
                                                    environment: ["PATH": "/usr/bin:/bin", "CODEX_HOME": home.path])
             #expect(listing.models == models)
             #expect(listing.defaultModel == (models.isEmpty ? nil : "openai/gpt-b"))
-            #expect(launches(folder) == [CodexConfiguration.arguments.joined(separator: " ")])
+            #expect(launches(folder) == [CodexConfiguration.serviceArguments.joined(separator: " ")])
         }
     }
 

@@ -1137,6 +1137,10 @@ public final class SessionServer: @unchecked Sendable {
     var loopRuntime = LoopRuntime()
     /// Agents waiting on their helpers, each with the token of its latest change (`SessionServer+Helpers.swift`).
     let helperHolds = OSAllocatedUnfairLock<[AgentID: UUID]>(initialState: [:])
+    /// The harness pages' settings as they are now, for what reads them outside a launch.
+    let harnessOptions = OSAllocatedUnfairLock<HarnessSettings.Values>(initialState: [:])
+    /// Threads whose latest launch asks first: a thread one starts asks too, even once the switch is off again.
+    let askingThreads = OSAllocatedUnfairLock<Set<AgentID>>(initialState: [])
     var helperGrace: DispatchTimeInterval = .seconds(10)
     /// The clock behind loop step budgets and the wait after a merge.
     @MainActor var loopClock: Task<Void, Never>?
@@ -2826,12 +2830,58 @@ public final class SessionServer: @unchecked Sendable {
         announceCapabilities(to: clients.values.filter { $0.isRemote && $0.authenticated && $0.knowsDesigns })
     }
 
-    /// Settings ▸ Agents ▸ Compact at changed: running Kestrel threads compact at the new share from their next run, as
-    /// pi's do once Shepherd writes its settings.
-    public func setCompactionThreshold(_ percent: Int?) {
-        queue.async {
-            for session in self.sessions.values { session.thread?.kestrelFeatures?.compactAt(percent) }
+    /// A harness page changed. What a running thread rereads is written here (Claude Code from the next message, Pi's answer
+    /// style from the next request, a Pi thread's adapter helpers from the next one), and running Kestrel threads take Kestrel's Compact at from their next run. The rest
+    /// waits for the thread's next start.
+    public func setHarnessOptions(_ values: HarnessSettings.Values) {
+        let old = harnessOptions.withLock { current in
+            defer { current = values }
+            return current
         }
+        let claude = harnesses[.claude] as? ClaudeHarness, pi = pi
+        queue.async {
+            do {
+                try claude?.writeOptions(values)
+                try AnswerStyleExtension.write(values, in: pi.files)
+                try ChildLauncher.writeOptions(values, in: pi.files)
+            } catch {
+                ShepherdLog.warning("harness settings not written: \(error)")
+            }
+            let option = HarnessSettings.Option.compactAt
+            let percent = Int(HarnessSettings.value("kestrel", option, in: values))
+            guard percent != Int(HarnessSettings.value("kestrel", option, in: old)) else { return }
+            for session in self.sessions.values {
+                guard let features = session.thread?.kestrelFeatures,
+                      (features.environment["SHEPHERD_HARNESS_ENGINE"] ?? "kestrel") == AgentEngine.kestrel.rawValue else { continue }
+                features.compactAt(percent)
+            }
+        }
+    }
+
+    /// Whether `id`'s latest launch asks first, which the threads it starts then do too.
+    func noteAsking(_ id: AgentID, _ asks: Bool) {
+        askingThreads.withLock { if asks { $0.insert(id) } else { $0.remove(id) } }
+    }
+
+    /// Whether a thread `sender` starts asks before acting: what already asks, and a thread the switch makes ask.
+    func startsAskingThreads(_ sender: Agent, in state: ShepherdState) -> Bool {
+        Self.asksFirst(sender, in: state) || askingThreads.withLock { $0.contains(sender.id) }
+            || HarnessSettings.asksFirst((sender.engine ?? .pi).rawValue, in: harnessOptions.withLock { $0 })
+    }
+
+    /// A thread that asks only because the threads that started it do, none of which is unwatched work: Ask before acting
+    /// made them ask, so it asks a person as they do.
+    static func askedByStarter(_ agent: Agent, in state: ShepherdState) -> Bool {
+        guard agent.startedBy?.asksFirst == true else { return false }
+        var current = agent, seen: Set<AgentID> = []
+        while let starter = current.startedBy, starter.asksFirst == true {
+            var unwatched = current
+            unwatched.startedBy = nil
+            guard MuseHarness.fullAccess(for: unwatched), seen.insert(current.id).inserted else { return false }
+            guard let parent = state.agents.first(where: { $0.id == starter.agentID }) else { return true }
+            current = parent
+        }
+        return MuseHarness.fullAccess(for: current)
     }
 
     public func setGoalsEnabled(_ enabled: Bool) {
@@ -8475,28 +8525,55 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Push a peer-thread message to an agent's registered extension
-    /// connection. Returns false when the agent has no live registered
-    /// connection (extension not loaded or not yet connected), or dispatch fails.
-    /// Success means queued on the socket, not accepted or consumed by pi.
+    /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
+    /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
     public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil) async -> Bool {
-        await enqueueValue { [self] in
-            guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
-                  peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64,
-                  let client = clients.values.first(where: { $0.agentID == agentID }) else { return false }
-            nextPeerDeliveryID += 1
-            let id = nextPeerDeliveryID
-            guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else { return false }
-            guard let payload = try? NDJSON.encode(ExtensionReply.message(id: id, text: text, delivery: delivery)),
-                  payload.count - 1 <= NDJSON.maxPayloadBytes else { return false }
-            let runtime = sessions.first { _, value in
-                if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
-                return false
-            }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
-                store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
+                      peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64 else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                if let client = clients.values.first(where: { $0.agentID == agentID }) {
+                    nextPeerDeliveryID += 1
+                    let id = nextPeerDeliveryID
+                    guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    guard let payload = try? NDJSON.encode(ExtensionReply.message(id: id, text: text, delivery: delivery)),
+                          payload.count - 1 <= NDJSON.maxPayloadBytes else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    let runtime = sessions.first { _, value in
+                        if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
+                        return false
+                    }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
+                        store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
+                    }
+                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
+                    enqueuePayload(payload, to: client)
+                    continuation.resume(returning: clients[client.fd] === client)
+                    return
+                }
+                // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
+                // deliver tasks directly to their live RPC thread.
+                guard delivery == .task,
+                      let agent = store.state.agents.first(where: { $0.id == agentID }), (agent.engine ?? .pi) != .pi,
+                      let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive,
+                      text.utf8.count <= NDJSON.maxPayloadBytes else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                thread.lastInputFromPerson = false
+                thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true,
+                            fleetResultID: fleetResultID, fromPerson: false) { result in
+                    if case .accepted = result { continuation.resume(returning: true) }
+                    else { continuation.resume(returning: false) }
+                }
             }
-            peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
-            enqueuePayload(payload, to: client)
-            return clients[client.fd] === client
         }
     }
 
@@ -8603,7 +8680,8 @@ public final class SessionServer: @unchecked Sendable {
             return retiredRPCSessions.keys.contains(sessionID) ? .leftToRetry : .notStarted
         }
         guard session.isAlive else { return .leftToRetry }
-        let serves = session.thread?.isServable == true && clients.values.contains { $0.agentID == agentID }
+        let isPi = (agent.engine ?? .pi) == .pi
+        let serves = session.thread?.isServable == true && (!isPi || clients.values.contains { $0.agentID == agentID })
         return serves ? .ready : .starting
     }
 

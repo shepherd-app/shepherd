@@ -76,7 +76,8 @@ enum MuseTools {
     static let memoryPath = ".agents/memory"
 
     /// `key` is the model provider's variable that no server may inherit; nil for a harness that passes none.
-    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch, withholding key: String? = "META_API_KEY") throws -> String {
+    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch, withholding key: String? = "META_API_KEY",
+                        bridgeExecutable: String? = Bundle.main.executablePath) throws -> String {
         guard agent.sideChatOf == nil, agent.coordinatorFor == nil else { return "{}" }
         var servers = [String: MuseFrame]()
         var values = launch.mcp.environment
@@ -88,8 +89,19 @@ enum MuseTools {
                   // Stable MSP cannot enforce per-tool or loop write restrictions. Never widen access.
                   HarnessMCP.unlimited(source) else { continue }
             if let address = source["url"] as? String {
+                let url = expand(address)
                 let headers = (source["headers"] as? [String: String] ?? [:]).mapValues(expand)
-                servers[name] = ["transport": "streamableHttp", "mode": "optional", "url": expand(address), "headers": headers]
+                if source["auth"] as? String == "host",
+                   let signIn = launch.mcp.signIns[name],
+                   let bridge = try MCPBridge.serverSpec(agentID: agent.id, name: name, url: url, headers: headers,
+                                                         signIn: signIn, piHome: launch.piHome,
+                                                         executable: bridgeExecutable) {
+                    let env: [String: String] = key.map { [$0: ""] } ?? [:]
+                    servers[name] = ["transport": "stdio", "mode": "optional",
+                                     "command": bridge.command, "args": bridge.args, "env": env]
+                } else {
+                    servers[name] = ["transport": "streamableHttp", "mode": "optional", "url": url, "headers": headers]
+                }
             } else if let words = source["command"] as? [String], !words.isEmpty {
                 let directory = URL(fileURLWithPath: source["cwd"] as? String ?? cwd,
                                     relativeTo: URL(fileURLWithPath: cwd, isDirectory: true)).standardizedFileURL.path

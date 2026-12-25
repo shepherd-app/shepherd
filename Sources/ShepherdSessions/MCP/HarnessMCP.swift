@@ -16,8 +16,7 @@ enum HarnessMCP {
             if engine == .codex ? CodexTools.limits(source) == nil : !unlimited(source) {
                 return left + (source["readOnly"] == nil ? "hold it to the tools chosen for it." : "hold it to reading only, as this loop step must.")
             }
-            guard let signIn = launch.signIns[server], MCPOAuth.Store(signIn, piHome: piHome).signedIn() else { return nil }
-            return "\(name) can’t use Shepherd’s sign-in for the MCP server \(server), so its tools may be missing here."
+            return nil
         }
     }
 

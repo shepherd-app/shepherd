@@ -183,6 +183,21 @@ struct CodexAdapterTests {
         }
     }
 
+    /// Settings ▸ Codex, in the thread request itself; nothing new when nothing was chosen.
+    @Test func chosenSettingsAreInTheThreadRequest() throws {
+        func config(_ extra: [String: String]) throws -> CodexFrame {
+            let fixture = Fixture()
+            let bridge = try fixture.bridge(extra)
+            try fixture.greet(bridge)
+            return try #require(try fixture.params("thread/start")["config"] as? CodexFrame)
+        }
+        #expect(try config([:]).keys.sorted() == ["agents", "features", "projects", "skills"])
+        let chosen = try config([CodexConfiguration.optionsKey: #"{"answerStyle":"low","memory":"on","webAccess":"live"}"#])
+        #expect(chosen["model_verbosity"] as? String == "low")
+        #expect(chosen["web_search"] as? String == "live")
+        #expect((chosen["features"] as? [String: Bool])?["memories"] == true)
+    }
+
     /// The Keychain holds the person's own Codex sign-ins, and a process with plugins on downloads them as it starts.
     @Test func everyCodexKeepsSignInsInFilesAndStartsWithItsFeaturesOff() {
         let arguments = CodexConfiguration.arguments
@@ -194,6 +209,7 @@ struct CodexAdapterTests {
         #expect(values.dropFirst(3).allSatisfy { $0.hasPrefix("features.") && $0.hasSuffix("=false") })
         #expect(values.count == 3 + CodexConfiguration.featuresOff.count)
         #expect(values.contains("features.plugins=false"))
+        #expect(CodexConfiguration.serviceArguments == arguments + ["-c", "analytics.enabled=false"])
     }
 
     /// By these the host finds a thread's commands (`ThreadProcessSweep`), so an update never stops one left running. A thread
@@ -1141,6 +1157,18 @@ struct CodexAdapterTests {
             "/<session-flags>/config.toml:post_tool_use:0:0": ["enabled": true],
         ])
         #expect(((config["projects"] as? CodexFrame)?["/fixture"] as? CodexFrame)?["trust_level"] as? String == "untrusted")
+    }
+
+    /// Both write `features`: the hooks must not drop what Settings ▸ Codex switched on.
+    @Test func memoryReachesAThreadThatHasShepherdsHooks() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(["SHEPHERD_CODEX_OPTIONS": #"{"memory":"on"}"#], hookCommand: "shepherd --tool-hook /tmp/s")
+        try fixture.greet(bridge)
+        try fixture.answer(bridge, "hooks/list", ["data": [CodexFrame]()])
+        let config = try #require(try fixture.params("thread/start")["config"] as? CodexFrame)
+        let features = try #require(config["features"] as? [String: Bool])
+        #expect(features["memories"] == true && features["hooks"] == true && features["plugins"] == false)
+        #expect(config["hooks"] != nil && config["bypass_hook_trust"] as? Bool == true)
     }
 
     @Test func aCodexThatCantListItsHooksRunsNoneAndSaysSo() throws {

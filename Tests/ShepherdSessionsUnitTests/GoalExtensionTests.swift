@@ -29,6 +29,13 @@ struct GoalExtensionTests {
             #expect(GoalExtension.extensionSource == canonical)
         }
     }
+
+    @Test func goalStopClearsInsteadOfSettingAGoalNamedStop() {
+        #expect(GoalExtension.command("/goal stop") == ["action": "clear"])
+        #expect(GoalExtension.command("/goal off") == ["action": "clear"])
+        #expect(GoalExtension.command("/goal clear") == ["action": "clear"])
+        #expect(GoalExtension.command("/goal stop the flaky test") == ["action": "set", "text": "stop the flaky test"])
+    }
 }
 
 @Suite("Ask extension")

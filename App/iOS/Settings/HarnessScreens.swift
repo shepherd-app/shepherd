@@ -70,7 +70,7 @@ struct PiScreen: View {
                         PiExtensionSections(store: store).id(Self.extensionsID)
                         SlashCommandsLinkSection(store: store)
                         InstructionsFileSection(store: store, file: .appendSystem)
-                        HostSettingsSections(store: store, groups: [.context, .subagents])
+                        HostSettingsSections(store: store, groups: [.context, .subagents], harness: "pi")
                     } else if store.showsHarnesses {
                         // A settings host that predates harnesses keeps pi's extensions and switches on Tools and Agents.
                         ProviderSections(store: store)
@@ -101,7 +101,7 @@ struct HarnessAccountScreen: View {
                 HarnessSwitchSection(store: store, harness: engine.rawValue, name: name, target: target)
                 if engine == .codex {
                     VStack(alignment: .leading, spacing: SH.Space.xs) {
-                        SettingsFootnote(CodexAccount.access)
+                        if let asks = store.asksFirst("codex", on: target) { SettingsFootnote(CodexAccount.access(asks: asks)) }
                         SettingsFootnote(CodexAccount.home)
                     }
                 }
@@ -114,6 +114,7 @@ struct HarnessAccountScreen: View {
                         Button("Check again") { Task { await store.refresh() } }.buttonStyle(.shTouchPill).disabled(!target.isConnected)
                     }
                 }
+                HarnessOptionSections(store: store, harness: engine.rawValue, host: target)
             } else {
                 SettingsFootnote(hostID == nil ? "Add a host in Settings ▸ Fleet to see this." : "Reconnect to the Mac that runs \(name).")
             }

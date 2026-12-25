@@ -10,7 +10,7 @@ public struct ClaudeAccount: Sendable {
     /// Where the active runtime is read, and how its signer is checked; nil for a test's loose stub.
     private let runtimes: HarnessRuntimeStore?
     private let verify: @Sendable (URL) throws -> Void
-    private let root: URL
+    let root: URL
     private let keys: any ClaudeAPIKeyStore
     private let managed: Bool
     private let person: @Sendable () -> ClaudePerson?
@@ -122,12 +122,12 @@ public struct ClaudeAccount: Sendable {
                   info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else { throw Failure.unavailable }
         }
         if managed { try linkKeychains() }
-        return ["HOME": root.path, "CLAUDE_CONFIG_DIR": config.path, "TMPDIR": temporary.path,
+        return ClaudeOptions.read(root: root).privacyEnvironment.merging(["HOME": root.path, "CLAUDE_CONFIG_DIR": config.path, "TMPDIR": temporary.path,
                 "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "DISABLE_UPDATES": "1",
                 // No CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: with it set, Claude Code 2.1.354 quietly runs
                 // in default mode and asks before writes outside the project, though bypassPermissions was passed.
                 "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
-                "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"]
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"]) { $1 }
     }
 
     /// macOS finds the login keychain under $HOME/Library/Keychains. The isolated HOME has

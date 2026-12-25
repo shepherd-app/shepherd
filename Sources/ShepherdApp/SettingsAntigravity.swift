@@ -9,6 +9,8 @@ import SwiftUI
 struct AntigravitySettings: View {
     let vm: ShepherdViewModel
     @State private var signingIn: HostProviderStatus?
+    /// Another Mac's Ask before acting, once it has said.
+    @State private var remoteAsks: Bool?
     private var config: ClientHostConfig { vm.harnessAccountConfig }
 
     private var host: SettingsHost? {
@@ -46,10 +48,18 @@ struct AntigravitySettings: View {
                                 checking: target.map { config.busy.contains($0.id) } ?? false,
                                 blocked: blocked,
                                 installation: manager.map { _ in version != nil },
+                                asks: remote ? remoteAsks : HarnessSettings.asksFirst("antigravity", in: vm.settings.harnessOptions),
                                 startSignIn: { signingIn = account },
                                 setOn: { vm.settings.harnesses["antigravity"] = $0 },
                                 checkAgain: { if let target { Task { await vm.checkAntigravity(on: target, remote: remote) } } })
+                // Another Mac's settings are changed there, or from a phone.
+                if !remote { HarnessOptionGroups(settings: vm.settings, harness: "antigravity") }
             }
+        }
+        .task(id: remote && target?.isConnected == true ? target?.id : nil) {
+            remoteAsks = nil
+            guard remote else { return }
+            remoteAsks = await target?.asksFirst("antigravity")
         }
         .task(id: Load(serves: target?.isConnected == true ? supported : nil, version: version, revision: vm.harnessAccountsRevision)) {
             guard let target, target.isConnected, supported == true else { return }
@@ -86,6 +96,8 @@ struct AntigravityCard: View {
     var blocked: String?
     /// Whether it is installed, where the installation card above has its version and switch; nil where there is no card.
     var installation: Bool?
+    /// Ask before acting is on; nil while another Mac hasn't said, and then nothing is claimed about access.
+    var asks: Bool? = false
     var startSignIn: () -> Void = {}
     var setOn: (Bool) -> Void = { _ in }
     var checkAgain: () -> Void = {}
@@ -94,8 +106,7 @@ struct AntigravityCard: View {
         if installation != false { group }
         if let blocked, installation != false { SHInlineProblem(blocked).accessibilityLabel(Text(blocked)) }
         VStack(alignment: .leading, spacing: SH.Space.s) {
-            SettingsNote(text: AntigravityPresentation.fullAccess)
-            SettingsNote(text: AntigravityPresentation.restricted)
+            ForEach(asks.map(AntigravityPresentation.access(asks:)) ?? [], id: \.self) { SettingsNote(text: $0) }
             if let gap = HarnessSupport.gapSentence(harness: .init(id: "antigravity", name: "Antigravity", note: "", on: true)) {
                 SettingsNote(text: gap)
             }

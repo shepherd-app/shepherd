@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import ShepherdProtocol
 
 /// Stdio boundary for `Shepherd --muse-rpc`. Only this process speaks both protocols.
 /// MSP v1: meta-models/muse-code-sdk/schema/msp/stable/msp.schema.json.
@@ -10,6 +11,7 @@ public enum MuseAdapter {
             var configuration = try MuseConfiguration(environment: environment)
             // A helper's calls run no hooks, as pi's subagents' don't.
             let hooks = try configuration.isHelper ? nil : ToolHookChannel()
+            defer { hooks?.cleanup() }
             if let hooks, let hookExecutable { configuration.hookCommand = hooks.command(hookExecutable) }
             defer { if let config = configuration.skillConfig { try? FileManager.default.removeItem(at: config) } }
             process.executableURL = URL(fileURLWithPath: configuration.binary)
@@ -130,6 +132,11 @@ struct MuseConfiguration {
     private(set) var withheld: String?
     private let shepherdSubagents: Bool
     let fullAccess: Bool
+    /// Ask before acting made this thread ask: it asks the person, where other restricted work has a model review it.
+    let asksPerson: Bool
+    private let contributes: Bool
+    private let webOff: Bool
+    private let usageOff: Bool
     let session: String
     let model: String
     let thinking: String?
@@ -144,11 +151,31 @@ struct MuseConfiguration {
     /// Set by `ChildLauncher` alone.
     static let helperAccessKey = "SHEPHERD_MUSE_CHILD_FULL_ACCESS"
 
+    private static let shareKey = "SHEPHERD_MUSE_SHARE", webKey = "SHEPHERD_MUSE_WEB_OFF",
+        usageKey = "SHEPHERD_MUSE_USAGE_OFF", askKey = "SHEPHERD_MUSE_ASK"
+
+    /// What the adapter is handed for Settings ▸ Muse Code: only what differs from today.
+    static func optionEnvironment(_ values: HarnessSettings.Values, asks: Bool) -> [String: String] {
+        func value(_ option: String) -> String { HarnessSettings.value("muse", option, in: values) }
+        var env: [String: String] = [:]
+        if value(HarnessSettings.Option.shareForTraining) == HarnessSetting.on { env[shareKey] = "1" }
+        if value(HarnessSettings.Option.webAccess) == HarnessSetting.off { env[webKey] = "1" }
+        if value(HarnessSettings.Option.usageData) == HarnessSetting.off { env[usageKey] = "1" }
+        if asks { env[askKey] = "1" }
+        return env
+    }
+
+    /// Sharing for training is said on every start of `muse serve`, off unless the person turned it on.
+    static func contributorArguments(_ on: Bool) -> [String] { ["--contributor-mode", on ? "on" : "off"] }
+
     var arguments: [String] {
         var arguments = ["serve"]
         if readOnly { arguments += ["--disable-shell", "--disable-write"] }
         // Muse starts no MCP server, a session's own included, in a folder it isn't told to trust, and reports nothing.
         if hostTools { arguments.append("--trust-workspace") }
+        arguments += Self.contributorArguments(contributes)
+        if webOff { arguments += ["-c", #"tools.web_search.mode="off""#] }
+        if usageOff { arguments += ["-c", "telemetry.enabled=false"] }
         // Shepherd's own, in place of any the person's Muse settings name. A repo's stay out (`privateFolder`).
         if let hookCommand {
             let settings = ToolHookHarness.muse.settings(hookCommand)
@@ -190,6 +217,10 @@ struct MuseConfiguration {
         // A helper never takes its parent's own grant, only the one its launcher made for it.
         let grant = isHelper ? Self.helperAccessKey : "SHEPHERD_MUSE_FULL_ACCESS"
         fullAccess = environment[grant] == "1" && !readOnly
+        asksPerson = environment[Self.askKey] == "1" && !isHelper && !readOnly && !fullAccess
+        contributes = environment[Self.shareKey] == "1"
+        webOff = environment[Self.webKey] == "1"
+        usageOff = environment[Self.usageKey] == "1"
         self.home = URL(fileURLWithPath: home, isDirectory: true)
         historyHome = environment["SHEPHERD_MUSE_CHILD_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? self.home
         hostTools = !readOnly && environment[KestrelLaunch.hostToolsKey] == "1" && !isHelper
@@ -235,10 +266,10 @@ struct MuseConfiguration {
 
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
         let allowed = ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "META_API_KEY",
-                       "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TBH_CREDENTIAL_BACKEND"]
+                       "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]
         var result = environment.filter { allowed.contains($0.key) }
         // Only a full-access launch carries the script (`CommandEnvironment`), and with it the agent and proxies.
-        let commands = CommandEnvironment.shellStartup(environment)
+        let commands = fullAccess ? CommandEnvironment.shellStartup(environment) : [:]
         if !commands.isEmpty {
             result.merge(environment.filter { HarnessConnections.names(fullAccess: true).contains($0.key) }) { $1 }
             result.merge(commands) { $1 }

@@ -39,6 +39,8 @@ public struct StoredHostPreferences: Codable, Equatable, Sendable {
         public var codemode = true
         /// nil is pi's own default.
         public var compactAtPercent: Int?
+        /// What the person changed on each harness's page (`HarnessSettings`), Kestrel's copies among them.
+        public var harnessOptions: HarnessSettings.Values = [:]
 
         public init() {}
     }

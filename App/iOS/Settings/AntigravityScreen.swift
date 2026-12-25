@@ -106,9 +106,9 @@ private struct AntigravityRows: View {
                 }
                 .padding(.horizontal, SH.Space.xs)
             }
-            SettingsFootnote(AntigravityPresentation.fullAccess)
-            SettingsFootnote(AntigravityPresentation.restricted)
+            ForEach(store.asksFirst("antigravity", on: host).map(AntigravityPresentation.access(asks:)) ?? [], id: \.self) { SettingsFootnote($0) }
             if let gap = HarnessSupport.gapSentence(harness: harness) { SettingsFootnote(gap) }
+            HarnessOptionSections(store: store, harness: "antigravity", host: host)
         }
     }
 }

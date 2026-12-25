@@ -32,6 +32,7 @@ extension AppSettings {
     /// What an agent's pi launch reads from these settings (`AgentLaunch.rpcCommand`).
     var agentLaunch: AgentLaunchSettings {
         var launch = AgentLaunchSettings()
+        launch.harnessOptions = harnessOptions
         launch.codemode = codemode
         launch.panes = piPanesExtension
         launch.review = piReviewExtension

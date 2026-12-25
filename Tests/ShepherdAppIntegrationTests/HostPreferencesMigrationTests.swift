@@ -101,6 +101,8 @@ struct HostPreferencesMigrationTests {
         a.subThreadPlace = d.string(forKey: "shepherd.agent.subThreadPlace").flatMap(SpawnPlace.init(rawValue:)) ?? .checkout
         a.codemode = d.object(forKey: "shepherd.agent.codemode") as? Bool ?? true
         a.compactAtPercent = (d.object(forKey: "shepherd.agent.compactAtPercent") as? Int).flatMap { [60, 70, 80, 90].contains($0) ? $0 : nil }
+        // Newer than that release, which leaves it as it is.
+        a.harnessOptions = d.dictionary(forKey: "shepherd.agent.harnessOptions") as? [String: [String: String]] ?? [:]
         return a
     }
 
@@ -165,6 +167,10 @@ struct HostPreferencesMigrationTests {
             Step(label: "codemode") { app.codemode = true; $0.codemode = true },
             Step(label: "compactAtPercent") { app.compactAtPercent = 60; $0.compactAtPercent = 60 },
             Step(label: "compactAtPercent.cleared") { app.compactAtPercent = nil; $0.compactAtPercent = nil },
+            Step(label: "harnessOptions") {
+                app.harnessOptions = ["claude": ["memory": "on"]]
+                $0.harnessOptions = ["claude": ["memory": "on"]]
+            },
         ]
         try await runDirect(direct, &expected, stored: { try Self.stored(file) }, check: check)
 
@@ -187,6 +193,8 @@ struct HostPreferencesMigrationTests {
             (.bundledExtension(id: "codemode", on: false), Step(label: "codemode") { $0.codemode = false }),
             (.threadsStartThreads(true), Step(label: "threadsStartThreads") { $0.threadsStartThreads = true }),
             (.subThreadPlace(.worktree), Step(label: "subThreadPlace") { $0.subThreadPlace = .worktree }),
+            (.harnessOption(harness: "codex", option: "askFirst", value: "on"),
+             Step(label: "harnessOption") { $0.harnessOptions["codex"] = ["askFirst": "on"] }),
         ]
         for (change, step) in wire {
             step.expect(&expected)
@@ -194,7 +202,7 @@ struct HostPreferencesMigrationTests {
             try check(expected, "request \(step.label)")
         }
 
-        // (c) Eight of the group sync by Fleet.
+        // (c) Nine of the group sync by Fleet.
         let synced: [(FleetHostSetting, String, Step)] = [
             (.defaultModel, "\"acme/c\"", Step(label: "defaultModel") { $0.defaultModel = "acme/c" }),
             (.defaultThinking, "\"low\"", Step(label: "defaultThinking") { $0.defaultThinking = .low }),
@@ -204,6 +212,7 @@ struct HostPreferencesMigrationTests {
             (.visionModel, "\"acme/c-vision\"", Step(label: "visionModel") { $0.visionModel = "acme/c-vision" }),
             (.compactAtPercent, "90", Step(label: "compactAtPercent") { $0.compactAtPercent = 90 }),
             (.queueDelivery, "\"all\"", Step(label: "queueDelivery") { $0.queueDelivery = .all }),
+            (.kestrelCompactAtPercent, "60", Step(label: "kestrelCompactAtPercent") { $0.harnessOptions["kestrel"] = ["compactAt": "60"] }),
         ]
         try await runFleetSync(harness, synced.map { (unit: $0.0.unit, json: $0.1, step: $0.2) }, &expected, stored: { try Self.stored(file) }, check: check)
     }

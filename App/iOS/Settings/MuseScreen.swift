@@ -30,6 +30,7 @@ struct MuseScreen: View {
                             SettingsFootnote("Update Shepherd on \(host.name) to sign in to Muse Code.")
                         }
                     }
+                    HarnessOptionSections(store: store, harness: "muse", host: target)
                 } else {
                     switch store.hostSettings.state(of: target) {
                     case .offline: SettingsFootnote("\(target.name) is offline.")

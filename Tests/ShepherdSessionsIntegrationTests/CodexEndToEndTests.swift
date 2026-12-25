@@ -579,6 +579,35 @@ struct CodexEndToEndTests {
         try await h.finish()
     }
 
+    /// A home with no list of models, as an API key leaves an older Codex: the window is the one the binary ships with.
+    @Test func compactAtReachesAThreadFromTheListTheBinaryShipsWith() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        var settings = AgentLaunchSettings()
+        settings.harnessOptions = ["codex": ["compactAt": "70"]]
+        let thread = try await h.start(h.config(), settings: settings)
+        _ = try await thread.turn("Hello", reply: "Reply to Hello", from: try await thread.ready())
+        let config = try #require(h.opens.first?["config"] as? [String: Any])
+        #expect(config["model_auto_compact_token_limit"] as? Int == 190_400)
+        #expect(h.codex.refused == nil)
+        try await h.finish()
+    }
+
+    @Test func memoryReachesAThreadThatHasShepherdsHooks() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        var settings = AgentLaunchSettings()
+        settings.harnessOptions = ["codex": ["memory": "on"]]
+        let thread = try await h.start(h.config(), settings: settings)
+        _ = try await thread.turn("Hello", reply: "Reply to Hello", from: try await thread.ready())
+        let config = try #require(h.opens.first?["config"] as? [String: Any])
+        let features = try #require(config["features"] as? [String: Bool])
+        #expect(features["memories"] == true && features["hooks"] == true)
+        #expect(config["hooks"] != nil)
+        #expect(h.codex.refused == nil)
+        try await h.finish()
+    }
+
     @Test func restrictedThreadsSideChatsAndHelpersGetLess() async throws {
         let h = try await CodexHost.launch()
         defer { h.stop() }

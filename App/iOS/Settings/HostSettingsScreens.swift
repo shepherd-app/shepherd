@@ -15,10 +15,12 @@ struct HostSettingsSections: View {
     let store: SettingsStore
     let groups: [SettingsCatalog.Group]
     var extensionsBelow = false
+    /// The harness whose own cards sit among these (Pi's): Behavior first, Limits after Context.
+    var harness: String?
 
     var body: some View {
-        HostSettingsBody(store: store, groups: groups, extensionsBelow: extensionsBelow) { settings, host in
-            HostSettingsGroups(store: store, groups: groups, settings: settings, host: host)
+        HostSettingsBody(store: store, groups: groups, extensionsBelow: extensionsBelow, harness: harness) { settings, host in
+            HostSettingsGroups(store: store, groups: groups, settings: settings, host: host, harness: harness)
         }
     }
 }
@@ -29,10 +31,14 @@ private struct HostSettingsGroups: View {
     let groups: [SettingsCatalog.Group]
     let settings: HostSettings
     let host: SettingsHost
+    var harness: String?
     @State private var listing = ModelListing(models: [], defaultModel: nil)
 
     var body: some View {
         let shown = SettingsCatalog.Shown(settings, on: host)
+        if let harness {
+            HarnessOptionCards(store: store, harness: harness, groups: [.behavior], settings: settings, host: host)
+        }
         ForEach(groups) { group in
             let rows = group.rows(shown)
             if !rows.isEmpty {
@@ -45,6 +51,9 @@ private struct HostSettingsGroups: View {
                     })
                     if let footnote = group.footnote { SettingsFootnote(footnote) }
                 }
+            }
+            if group == .context, let harness {
+                HarnessOptionCards(store: store, harness: harness, groups: [.limits], settings: settings, host: host)
             }
         }
         if groups.contains(where: { $0 == .newThreads || $0 == .subagents }) {
@@ -410,6 +419,8 @@ struct HostSettingsBody<Content: View>: View {
     var groups: [SettingsCatalog.Group] = []
     /// The page draws the host's extensions under these.
     var extensionsBelow = false
+    /// The harness whose own cards the content draws.
+    var harness: String?
     @ViewBuilder let content: (HostSettings, SettingsHost) -> Content
 
     var body: some View {
@@ -426,7 +437,8 @@ struct HostSettingsBody<Content: View>: View {
                     if store.hosts.count > 1,
                        let line = SettingsCatalog.reachLine(groups, shown: SettingsCatalog.Shown(settings, on: host),
                                                             extensions: extensionsBelow && store.hostConfig.servesExtensions(host), host: host.name,
-                                                            sharing: store.fleet.sharing[host.id]) {
+                                                            sharing: store.fleet.sharing[host.id],
+                                                            options: harness.map { HarnessOptionCards.rows(of: $0, on: host) } ?? []) {
                         SettingsLead(line)
                     }
                     content(settings, host)
@@ -446,7 +458,7 @@ struct HostSettingsBody<Content: View>: View {
         }
         .shAnimation(.content, value: host.map { store.hostSettings.state(of: $0) })
         .task(id: SharingRead(host: host?.id, refreshes: store.refreshes)) {
-            if !groups.isEmpty, store.hosts.count > 1, let host { await store.fleet.readSharing(host) }
+            if !groups.isEmpty || harness != nil, store.hosts.count > 1, let host { await store.fleet.readSharing(host) }
         }
     }
 
@@ -561,9 +573,12 @@ struct SettingsPicker<Option: Hashable>: View {
     let options: [Option]
     let title: (Option) -> String
     let choose: (Option) -> Void
+    /// The value wraps rather than losing its middle, in a row whose `wrappingValue` gives it the room.
+    let wraps: Bool
 
-    init(_ label: String, selection: Option, options: [Option], title: @escaping (Option) -> String,
+    init(_ label: String, selection: Option, options: [Option], title: @escaping (Option) -> String, wraps: Bool = false,
          choose: @escaping (Option) -> Void) {
+        self.wraps = wraps
         self.label = label
         self.selection = selection
         self.options = options
@@ -579,7 +594,7 @@ struct SettingsPicker<Option: Hashable>: View {
                 }
             }
         } label: {
-            SettingsMenuLabel(title(selection))
+            SettingsMenuLabel(title(selection), wraps: wraps)
         }
         .accessibilityLabel(label)
         .accessibilityValue(title(selection))

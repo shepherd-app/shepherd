@@ -313,7 +313,7 @@ export default function shepherdGoal(pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       requireEnabled();
       const text = args.trim();
-      const word = text === "off" ? "clear" : text;
+      const word = text === "off" || text === "stop" ? "clear" : text;
       command(!word ? { action: "ready" } : ["status", "pause", "resume", "clear"].includes(word)
         ? { action: word } : { action: "set", text }, ctx);
     },

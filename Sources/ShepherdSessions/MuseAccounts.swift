@@ -116,7 +116,7 @@ public struct MuseAccounts: Sendable {
         var expected = 1
         do {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            _ = try BoundedCommand.run([executable.path, "serve"], directory: home, directoryFD: nil, environment: environment,
+            _ = try BoundedCommand.run([executable.path, "serve"] + MuseConfiguration.contributorArguments(false), directory: home, directoryFD: nil, environment: environment,
                                        input: Data((initialize + "\n").utf8), timeout: operation == .login ? 300 : 12,
                                        outputLimit: 1 << 20) { chunk in
                 buffer.append(chunk)

@@ -24,6 +24,9 @@ struct AntigravityConfiguration {
     let thinking: String?
     let seed: URL?
     let fullAccess: Bool
+    static let compactKey = "SHEPHERD_ANTIGRAVITY_COMPACT_AT"
+    /// Settings ▸ Antigravity ▸ Compact at; nil leaves agy's own.
+    let compactAt: Int?
     let cwd: String
 
     /// Shepherd's own tools are offered over MCP; the thread opens once the host has registered them.
@@ -52,6 +55,7 @@ struct AntigravityConfiguration {
         thinking = environment["SHEPHERD_ANTIGRAVITY_THINKING"]
         seed = environment["SHEPHERD_ANTIGRAVITY_SEED"].map { URL(fileURLWithPath: $0) }
         fullAccess = environment["SHEPHERD_ANTIGRAVITY_FULL_ACCESS"] == "1"
+        compactAt = environment[Self.compactKey].flatMap(Int.init)
         hostTools = environment[KestrelLaunch.hostToolsKey] == "1"
         if let json = environment["SHEPHERD_ANTIGRAVITY_MCP"] {
             guard let list = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [AntigravityFrame] else {
@@ -67,8 +71,10 @@ struct AntigravityConfiguration {
 
     /// agy's own environment, which its commands inherit: the allowlist, nothing of Shepherd's.
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
-        AntigravityHarness.environment(inherited: environment, loginPath: nil, fullAccess: fullAccess)
+        var env = AntigravityHarness.environment(inherited: environment, loginPath: nil, fullAccess: fullAccess)
             .merging(fullAccess ? CommandEnvironment.shellStartup(environment) : [:]) { $1 }
+        if let compactAt { env["AGY_CLI_AUTO_COMPACT_OVERRIDE"] = "\(compactAt)%" }
+        return env
     }
 }
 
