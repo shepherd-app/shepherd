@@ -242,6 +242,19 @@ struct AntigravityAdapterTests {
         #expect(fixture.outcome(90)?["outcome"] == "cancelled")
     }
 
+    @Test func anApprovalWritesOutWhatWouldHideOrReorderIt() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveServer(["id": 90, "method": "session/request_permission", "params": [
+            "sessionId": "native",
+            "toolCall": ["toolCallId": "t90", "title": "Run\u{202E}", "kind": "execute",
+                         "rawInput": ["command": "rm a\u{202E}b\u{200B}\nls\tc"]] as AntigravityFrame,
+            "options": ["allow_once", "reject_once"].map { ["optionId": "id-" + $0, "name": $0, "kind": $0] },
+        ] as AntigravityFrame])
+        #expect(fixture.dialog?["title"] as? String == "Antigravity: Run\\u{202e}")
+        #expect(fixture.dialog?["message"] as? String == "rm a\\u{202e}b\\u{200b}\nls\tc")
+    }
+
     @Test func aCallFirstHeardOfInItsRequestIsNamedUnderFullAccess() throws {
         let fixture = Fixture()
         let bridge = try fixture.open(full: true)

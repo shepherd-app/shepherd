@@ -154,8 +154,9 @@ extension AntigravityBridge {
         var tool = (call["toolCallId"] as? String).flatMap { tools[$0] } ?? AntigravityTool()
         tool.merge(call)
         let id = UUID().uuidString
-        var title = "Antigravity: \(tool.title ?? tool.name)"
-        var message = try Self.detail(tool)
+        // agy's and the model's own words: nothing in them may reorder or hide what is around it.
+        var title = CodexBridge.visible("Antigravity: \(tool.title ?? tool.name)")
+        var message = CodexBridge.visible(try Self.detail(tool), keeping: "\n\t")
         // Only what the person can read whole may be allowed. A card past the host's size could not be answered at all.
         let whole = CodexBridge.fits(message) && title.count <= CodexBridge.titleLimit && title.utf8.count <= 4 * CodexBridge.titleLimit
         if !whole {
