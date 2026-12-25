@@ -421,11 +421,15 @@ def run(target, test_filter, extra, verbose, results=None):
 
 
 def process_count():
-    """As many as a Mac has 4 cores and 12 GB for, up to PROCESSES."""
-    if machine_queue.short_of_memory():
-        return 1
-    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
-    return max(1, min(PROCESSES, (os.cpu_count() or 4) // 4, round(memory) // 12))
+    """As many as the Mac has room for, up to PROCESSES: 4 cores and 12 GB each on a Mac someone is using, 3 and 4 GB in CI,
+    whose runner does one job at a time (a process that draws previews held about 1.3 GB after a minute)."""
+    short = machine_queue.short_of_memory()
+    cores, memory = os.cpu_count() or 4, round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30)
+    count = max(1, min(PROCESSES, *((cores // 3, memory // 4) if os.environ.get("CI") else (cores // 4, memory // 12))))
+    count = 1 if short else count
+    if os.environ.get("CI"):
+        print(f"Preview processes: {count} ({cores} cores, {memory} GB{', short of memory' if short else ''})", flush=True)
+    return count
 
 
 def list_tests(target):
