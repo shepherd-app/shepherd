@@ -14,7 +14,8 @@ struct AutomationsDestination: View {
 
     var body: some View {
         let _ = SHRenderProbe.tick("page.automations")
-        Group {
+        // The page's times ("6h ago", "tomorrow 09:00", "Working, 4m") move on by themselves: nothing else redraws an idle page.
+        TimelineView(.periodic(from: .now, by: 60)) { _ in
             // A Goal loop opens on its own page; the list stays mounted beneath nothing else.
             if let key = vm.loopPage, let page = loopPageModel(key) {
                 LoopPage(model: page, runs: loopRuns(key), tab: Binding(get: { vm.loopPageTab }, set: { vm.loopPageTab = $0 }),
@@ -22,10 +23,7 @@ struct AutomationsDestination: View {
                     .id(key)
                     .task(id: key) { await vm.loadLoop(key) }
             } else {
-                // Its times ("6h ago", "tomorrow 09:00") move on by themselves: nothing else redraws an idle page.
-                TimelineView(.periodic(from: .now, by: 60)) { _ in
-                    AutomationsPage(model: vm.automationsPage, actions: actions, chrome: chrome)
-                }
+                AutomationsPage(model: vm.automationsPage, actions: actions, chrome: chrome)
             }
         }
             .task(id: vm.automationRunsSignature) { await vm.loadAutomationPageRuns() }
