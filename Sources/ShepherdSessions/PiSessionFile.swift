@@ -399,7 +399,8 @@ public enum PiSessionFile {
         } else {
             end = history.count
         }
-        RPCThreadState.fillPage(&snapshot, from: history, end: end)
+        // Each page reads the whole file, so only the byte budget ends one.
+        RPCThreadState.fillPage(&snapshot, from: history, end: end, rowLimit: nil)
         // The thread UI can display a large single row, but it still has to fit on the wire.
         guard end == 0 || (!snapshot.messages.isEmpty && RPCThreadState.bytes(snapshot) < NDJSON.maxPayloadBytes - 1024) else {
             return .failure(code: "transcript_unavailable", message: "A transcript message is too large to copy on this device. Nothing was copied.")
