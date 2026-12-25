@@ -639,6 +639,33 @@ struct ThreadHostingTests {
         #expect(try git(["branch", "--show-current"], in: worktree).trimmingCharacters(in: .whitespacesAndNewlines) == "agent/payout-ui")
     }
 
+    @Test func aThreadWithNoProjectWhoseFolderIsGoneMovesToTheFolderChosen() async throws {
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("shp-located-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let (old, chosen) = (scratch.appendingPathComponent("gone", isDirectory: true), scratch.appendingPathComponent("chosen", isDirectory: true))
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        let space = Space(name: "No space", path: scratch.path, hidden: true, holdsThreads: true)
+        try await h.server.addSpace(space)
+        let agentID = AgentID()
+        let cwd = PiSessionFolder.realPath(old.path)
+        let pane = LeafPane(cwd: cwd, agentID: agentID)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        try await h.server.addAgent(Agent(id: agentID, name: "Loose thread", spaceID: space.id, tabID: tab.id, paneID: pane.id,
+                                          nameIsFinal: true), withTab: tab)
+        let client = try await connect(path, token)
+        defer { client.disconnect() }
+
+        await #expect(throws: RemoteHostClientError.self, "a thread whose folder is there stays") {
+            _ = try await client.agentQuery(agentID: agentID, query: .moveToCheckout(path: chosen.path, branch: ""))
+        }
+        try FileManager.default.removeItem(at: old)
+        #expect(try await client.agentQuery(agentID: agentID, query: .moveToCheckout(path: chosen.path, branch: "")) == .ok)
+        #expect(h.server.state.tabs.first?.layout.firstLeaf.cwd == PiSessionFolder.realPath(chosen.path))
+    }
+
     @Test func theAppMakesADesignAndItsAgentStartsInTheDesignsFolder() async throws {
         try StubPi.installAsEngine()
         let (h, path, token) = try host()

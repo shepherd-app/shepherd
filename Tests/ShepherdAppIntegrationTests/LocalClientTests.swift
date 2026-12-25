@@ -24,7 +24,9 @@ struct LocalClientTests {
         let defaults = ScratchDefaults()
         let idle = SessionServer(socketPath: clientDir.appendingPathComponent("s.sock").path, stateURL: clientDir.appendingPathComponent("state.json"))
         let hosts = RemoteHostStore(defaults: defaults, childRefreshInterval: .milliseconds(200))
-        let vm = ShepherdViewModel(pi: idle.pi, settings: settings ?? AppSettings(store: defaults), keybindings: KeybindingsStore(store: defaults),
+        let settings = settings ?? AppSettings(store: defaults)
+        settings.followOtherProcesses(notice: "shepherd-test-settings-\(UUID().uuidString)")
+        let vm = ShepherdViewModel(pi: idle.pi, settings: settings, keybindings: KeybindingsStore(store: defaults),
             themeManager: ThemeManager(store: defaults, environmentTheme: nil, systemColorScheme: .dark),
             remoteHosts: hosts, sidebarDefaults: defaults, themeInstaller: { _ in },
             hooks: hooks ?? HooksModel(home: clientDir.appendingPathComponent("hooks-home").path, support: clientDir.appendingPathComponent("hooks-support")),

@@ -718,6 +718,23 @@ struct ComposerTextField: NSViewRepresentable {
             return true
         }
 
+        /// A draft the person's own pick made: one step of undo, unlike a draft replaced under the editor, whose
+        /// history goes with it.
+        func replaceDraft(_ draft: String) -> Bool {
+            guard let textStorage else { return false }
+            var attributes = typingAttributes
+            attributes[.attachment] = nil
+            let shown = owner?.insertable(draft) ?? NSAttributedString(string: draft, attributes: attributes)
+            let all = NSRange(location: 0, length: textStorage.length)
+            breakUndoCoalescing()
+            guard super.shouldChangeText(in: all, replacementString: shown.string) else { return false }
+            textStorage.replaceCharacters(in: all, with: shown)
+            setSelectedRange(NSRange(location: shown.length, length: 0))
+            didChangeText()
+            breakUndoCoalescing()
+            return true
+        }
+
         /// A skill chip is a whole word of the draft: a space stays between it and words put against it
         /// (`SHSkillChips.spaced`, iPhone and iPad's rule too).
         override func shouldChangeText(in range: NSRange, replacementString: String?) -> Bool {
@@ -735,9 +752,16 @@ struct ComposerTextField: NSViewRepresentable {
                 if insert(draft, replacing: range) { return false }
             }
             // ⌃T and the case commands rewrite a chip as its bare attachment character, which loses the skill or moves
-            // it into a word: they leave a chip's words alone.
-            if let words = replacementString, words.utf16.count == range.length, words.contains("\u{FFFC}"),
-               !composing, !edits.isUndoing, !edits.isRedoing, textStorage?.containsAttachments(in: range) == true { return false }
+            // it into a word: a case command changes the words around the chips, and ⌃T leaves them alone.
+            if let words = replacementString, words.contains("\u{FFFC}"), !composing, !edits.isUndoing, !edits.isRedoing,
+               let textStorage, textStorage.containsAttachments(in: range) {
+                let original = (textStorage.string as NSString).substring(with: range)
+                if words != original, words.caseInsensitiveCompare(original) == .orderedSame {
+                    recase(original, as: words, in: range)
+                    return false
+                }
+                if words.utf16.count == range.length { return false }
+            }
             guard let words = replacementString, !hasMarkedText(), !composing, !edits.isUndoing, !edits.isRedoing,
                   let textStorage,
                   let spaced = SHSkillChips.spaced(words, replacing: range, in: textStorage, selection: selectedRange()) else {
@@ -755,6 +779,21 @@ struct ComposerTextField: NSViewRepresentable {
                 setSelectedRange(NSRange(location: spaced.caret, length: 0))
             }
             return false
+        }
+        /// Writes the words between the chips of `range` as `words` has them, the chips as they were.
+        private func recase(_ original: String, as words: String, in range: NSRange) {
+            let before = original.components(separatedBy: "\u{FFFC}"), after = words.components(separatedBy: "\u{FFFC}")
+            guard let textStorage, before.count == after.count else { return }
+            let result = NSMutableAttributedString(attributedString: textStorage.attributedSubstring(from: range))
+            var at = 0
+            for (old, new) in zip(before, after) {
+                result.replaceCharacters(in: NSRange(location: at, length: old.utf16.count), with: new)
+                at += new.utf16.count + 1
+            }
+            guard super.shouldChangeText(in: range, replacementString: result.string) else { return }
+            textStorage.replaceCharacters(in: range, with: result)
+            setSelectedRange(NSRange(location: range.location, length: result.length))
+            didChangeText()
         }
         /// An input method composes in the editor's words: the space beside a chip goes in before it starts.
         private var composing = false

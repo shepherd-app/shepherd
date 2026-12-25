@@ -74,6 +74,7 @@ struct LocalHostRoutingTests {
         let defaults = ScratchDefaults()
         defaults.set(pins(host.server.state), forKey: SidebarPins.defaultsKey)
         let settings = AppSettings(store: defaults)
+        settings.followOtherProcesses(notice: "shepherd-test-settings-\(UUID().uuidString)")
         configure(settings)
         let hosts = RemoteHostStore(defaults: defaults, childRefreshInterval: .milliseconds(200))
         let vm = ShepherdViewModel(settings: settings,
@@ -484,7 +485,9 @@ struct LocalHostRoutingTests {
         let dir = try makeScratchDirectory("cli")
         let defaults = ScratchDefaults()
         let hosts = RemoteHostStore(defaults: defaults, childRefreshInterval: .milliseconds(200))
-        let vm = ShepherdViewModel(settings: AppSettings(store: defaults),
+        let settings = AppSettings(store: defaults)
+        settings.followOtherProcesses(notice: "shepherd-test-settings-\(UUID().uuidString)")
+        let vm = ShepherdViewModel(settings: settings,
             keybindings: KeybindingsStore(store: defaults),
             themeManager: ThemeManager(store: defaults, environmentTheme: nil, systemColorScheme: .dark),
             remoteHosts: hosts, sidebarDefaults: defaults, themeInstaller: { _ in },

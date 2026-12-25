@@ -906,7 +906,8 @@ public enum RemoteAgentQuery: Codable, Hashable, Sendable {
     case setWorktree(branch: String?, base: String?)
     /// Re-point the thread at `path`, another checkout of its repository that has `branch`
     /// checked out, and restart its pi there; no git command runs. Answered `.ok`
-    /// (`worktreeMoveCapability`); refused while the thread runs or asks.
+    /// (`worktreeMoveCapability`); refused while the thread runs or asks. A thread with no project whose
+    /// folder is gone takes any folder, with an empty `branch`.
     case moveToCheckout(path: String, branch: String)
     case review(pullRequest: Bool)
     case reviewPane(paneID: PaneID, pullRequest: Bool? = nil)
