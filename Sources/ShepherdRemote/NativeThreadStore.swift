@@ -382,6 +382,8 @@ public final class NativeThreadStore {
     /// What the thread's origins file says is wrong with it, read apart from `snapshot` so a notice that rarely changes does not
     /// redraw its readers with every snapshot.
     public private(set) var originsProblem: String? { didSet { threadVersion &+= 1 } }
+    /// The line above the composer while a harness switch waits for the turn to end (`nativeHeldSwitchNote`).
+    public private(set) var heldSwitchNote: String? { didSet { chromeVersion &+= 1 } }
     /// Extension widgets of the kinds this client draws.
     /// The next prompt the host suggests (`NativeThreadSnapshot.suggestedPrompt`), until a message goes. Views read
     /// `composerSuggestion`, which also holds it back while the composer isn't empty.
@@ -1384,6 +1386,8 @@ public final class NativeThreadStore {
         if value?.suggestedPrompt != retiredSuggestion { retiredSuggestion = nil }
         let suggestion = settledRunning || value?.running == true || !dialogs.isEmpty || retiredSuggestion != nil ? nil : value?.suggestedPrompt
         if suggestion != suggestedPrompt { suggestedPrompt = suggestion }
+        let held = nativeHeldSwitchNote(movesTo: value?.movesTo, running: value?.running == true)
+        if held != heldSwitchNote { heldSwitchNote = held }
         let widgets = (value?.widgets ?? []).filter { $0.kind != .unknown }
         if widgets != self.widgets { self.widgets = widgets }
         let commands = value?.commands ?? []

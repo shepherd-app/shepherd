@@ -362,7 +362,7 @@ struct Composer: View, Equatable {
     /// What sits above the card: a banner, the notice, extension widgets, the queue.
     private var accessories: [String] {
         let banner = store.startProblem.map { !(hidesNotSignedIn && $0.kind == .notSignedIn) } == true ? "cannotStart" : store.loadError != nil ? "lost" : referenceError != nil ? "reference" : store.notice != nil ? "notice" : nil
-        return [banner].compactMap { $0 } + store.widgets.map(\.id) + (queueStack.isVisible ? ["queue"] : [])
+        return [banner].compactMap { $0 } + store.widgets.map(\.id) + (store.heldSwitchNote.map { [$0] } ?? []) + (queueStack.isVisible ? ["queue"] : [])
             + (showsBackgroundTasks ? ["background"] : []) + (showsTray ? ["tray"] : []) + (store.hasGoal ? ["goal"] : [])
     }
 
@@ -473,6 +473,11 @@ struct Composer: View, Equatable {
                         .padding(.horizontal, SH.Space.xs)
                         .shTransition(.list, edge: .bottom)
                 }
+            }
+            if let held = store.heldSwitchNote {
+                Text(held).font(Font.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                    .padding(.horizontal, SH.Space.xs)
+                    .shTransition(.list, edge: .bottom)
             }
             // A Project's strip ("2 of 3 done · 1 needs you") sits over the card, as the board draws it.
             if let dock = projectSend?.dock { dock().shTransition(.list, edge: .bottom) }

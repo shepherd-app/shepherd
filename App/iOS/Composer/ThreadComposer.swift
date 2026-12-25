@@ -112,6 +112,7 @@ struct ThreadComposer: View {
             if let notice = store.notice, !showsNoticeBesideReply(store) {
                 banner(notice)
             }
+            if let held = store.heldSwitchNote { banner(held) }
             if state.pendingImports > 0 { banner("Adding images…") }
             if threads.setAside.contains(ref) {
                 banner("Not every unsent message saved on this device is shown here: the ones below fit; the full set is kept aside on this device, unchanged.", failed: true)
