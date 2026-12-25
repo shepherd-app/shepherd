@@ -1015,7 +1015,7 @@ public final class SessionServer: @unchecked Sendable {
     }
     /// Main actor: agents `respawnAgent` is spawning and binding now, which a second respawn leaves alone.
     @MainActor var respawningAgents = Set<AgentID>()
-    @MainActor var readingPeerCheckouts = false
+    @MainActor var peerCheckoutScan: Task<[String: PeerCheckouts.Observation], Never>?
     /// Designs whose agent is starting, and spaces whose system build is, by this Mac or for a client.
     @MainActor public var startingDesignAgents = Set<DesignID>()
     @MainActor public var startingSystemBuilds = Set<SpaceID>()
@@ -2033,6 +2033,12 @@ public final class SessionServer: @unchecked Sendable {
     var fleetSettingsForTests: HostSettings? { queue.sync { fleetSettings } }
     /// Places promised to dispatches that haven't started (`FleetPressureSample.reserved`), for any thread.
     private let fleetReserved = FleetCounter()
+    /// Tests: overrides Kestrel's ChatGPT `account.json` location for Fleet sync so tests stay in scratch directories.
+    var fleetKestrelOpenAIFile: URL?
+    /// Tests: overrides Shepherd's Keychain API key store for Fleet sync so tests never touch the macOS Keychain.
+    var fleetHarnessKeyStore: (any FleetHarnessKeyStore)?
+    /// Tests: overrides `/usr/bin/security` Keychain sync (Claude subscription, Antigravity) so tests never touch the macOS Keychain.
+    var fleetSecurityKeychain: (any FleetSecurityKeychain)?
     /// The agents whose pi is running a shell command now (`FleetPressureSample.commandAgents`), for any thread.
     private let fleetCommandAgents = FleetAgentSet()
 
@@ -2044,6 +2050,50 @@ public final class SessionServer: @unchecked Sendable {
         queue.async { [self] in
             skillsSyncPushPending = false
             pushSettingsChanged(.skills)
+        }
+    }
+
+    private func harnessAuthSyncWrote(_ engine: AgentEngine) {
+        queue.async { [self] in
+            if engine == .muse {
+                MuseUsage.clear(home: MuseSessionFile.home(beside: pi.home))
+            }
+            invalidateHarnessModels(engine)
+            pushSettingsChanged(.harnessAccounts)
+        }
+    }
+
+    private func harnessSecurityAuthSyncWrote(_ entry: FleetSecurityKeychainEntry) {
+        queue.async { [self] in
+            switch entry.engine {
+            case .claude:
+                ClaudeHarness.invalidateModels()
+                try? ClaudeUsage.clear(home: supportDirectory.appendingPathComponent("ClaudeCode", isDirectory: true))
+            case .antigravity:
+                AntigravityModelCache.shared.clear()
+                AntigravityUsage(home: AntigravityHarness.home(beside: pi.home)).clear()
+            default:
+                break
+            }
+            invalidateHarnessModels(entry.engine)
+            pushSettingsChanged(.harnessAccounts)
+        }
+    }
+
+    private func harnessKeySyncWrote(_ entry: FleetHarnessKeyEntry) {
+        queue.async { [self] in
+            switch entry.engine {
+            case .claude:
+                ClaudeHarness.invalidateModels()
+            case .muse:
+                MuseUsage.clear(home: MuseSessionFile.home(beside: pi.home))
+            case .kestrel:
+                Task { @MainActor [weak self] in self?.kestrelKeyChanged(provider: entry.provider) }
+            default:
+                break
+            }
+            invalidateHarnessModels(entry.engine)
+            pushSettingsChanged(.harnessAccounts)
         }
     }
 
@@ -2272,6 +2322,42 @@ public final class SessionServer: @unchecked Sendable {
                 let kept = supportDirectory.appendingPathComponent("fleet/credentials-excluded.json")
                 for (file, kind) in [("auth.json", FleetCredentialsSource.Kind.providers), ("mcp-auth.json", .mcpServers)] {
                     service.syncEngine.add(FleetCredentialsSource(file: pi.files.directory.appendingPathComponent(file), kind: kind, exclusions: kept))
+                }
+                // File-backed non-Pi harness sign-ins (Codex `auth.json`, Muse `auth.json`, Kestrel ChatGPT `account.json`).
+                let codexAuth = CodexSessionFile.home(beside: pi.home).appendingPathComponent("auth.json")
+                service.syncEngine.add(FleetHarnessAuthSource(file: codexAuth, kind: .codex, exclusions: kept) { [weak self] in
+                    self?.harnessAuthSyncWrote(.codex)
+                })
+                let museAuth = MuseSessionFile.home(beside: pi.home).appendingPathComponent("config/muse/auth.json")
+                service.syncEngine.add(FleetHarnessAuthSource(file: museAuth, kind: .muse, exclusions: kept,
+                                                              privateRoot: MuseSessionFile.home(beside: pi.home)) { [weak self] in
+                    self?.harnessAuthSyncWrote(.muse)
+                })
+                let kestrelLocation: (file: URL, privateRoot: URL)? = fleetKestrelOpenAIFile.map { ($0, $0.deletingLastPathComponent()) }
+                    ?? FleetHarnessAuthSource.kestrelOpenAILocation(kestrelHome: (harnesses[.kestrel] as? KestrelHarness)?.engine.home)
+                if let kestrelLocation {
+                    service.syncEngine.add(FleetHarnessAuthSource(file: kestrelLocation.file, kind: .kestrelOpenAI,
+                                                                  exclusions: kept, privateRoot: kestrelLocation.privateRoot) { [weak self] in
+                        self?.harnessAuthSyncWrote(.kestrel)
+                    })
+                }
+                // Shepherd-owned Keychain API keys for Claude Code, Muse Code, and Kestrel.
+                let keyStore: (any FleetHarnessKeyStore)? = fleetHarnessKeyStore
+                    ?? ShepherdHarnessKeychainStore.forHost(supportDirectory: supportDirectory,
+                                                            kestrelHome: (harnesses[.kestrel] as? KestrelHarness)?.engine.home)
+                if let keyStore {
+                    service.syncEngine.add(FleetHarnessKeysSource(store: keyStore, exclusions: kept) { [weak self] entry in
+                        self?.harnessKeySyncWrote(entry)
+                    })
+                }
+                // CLI-owned `/usr/bin/security` Keychain sign-ins (Claude Code subscription & Antigravity).
+                let securityKeychain: (any FleetSecurityKeychain)? = fleetSecurityKeychain ?? SecurityCLIKeychain.forHost()
+                if let securityKeychain {
+                    let entries = FleetSecurityKeychainEntry.defaults(supportDirectory: supportDirectory)
+                    service.syncEngine.add(FleetSecurityKeychainSource(keychain: securityKeychain, exclusions: kept,
+                                                                       entries: entries) { [weak self] entry in
+                        self?.harnessSecurityAuthSyncWrote(entry)
+                    })
                 }
                 service.listenerChanged(remoteListenPort)
                 // Which checkouts the content index reads: the spaces' (`fleet.snapshot.v1`).
@@ -3634,7 +3720,7 @@ public final class SessionServer: @unchecked Sendable {
         let unavailable = { (message: String) in completion(.failure(code: NativeThreadCode.unavailable, message: message)) }
         if hostUpdateReserved {
             switch request {
-            case .snapshot, .transcriptSnapshot, .image, .subagentTranscript, .abort: break
+            case .snapshot, .transcriptSnapshot, .image, .subagentTranscript, .backgroundOutput, .abort: break
             default:
                 completion(.result(.failure(code: "host_updating", message: "Host update in progress. Try again after reconnecting.")))
                 return
@@ -7150,7 +7236,10 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Any thread: `pushSettingsChanged` on the server queue.
     public func settingsChanged(_ page: RemoteSettingsPage) {
-        queue.async { [self] in pushSettingsChanged(page) }
+        queue.async { [self] in
+            pushSettingsChanged(page)
+            if page == .harnessAccounts { fleet?.syncEngine.localChanged() }
+        }
     }
 
     /// Server queue: sends `reply` to each of this Mac's apps that show the host's threads as their own.
@@ -12270,8 +12359,11 @@ public final class SessionServer: @unchecked Sendable {
             thread.hiddenCommands = hiddenSlashCommands
             thread.setGoalsEnabled(goalsEnabled, notifyController: false)
             thread.onCommandsListed = { [weak serverWeak] listed in serverWeak?.mergeSlashCommands(listed) }
-            if let id = session.launchAgentID, store.state.agents.first(where: { $0.id == id })?.runsOnPi == false {
+            let launched = session.launchAgentID.flatMap { id in store.state.agents.first(where: { $0.id == id }) }
+            thread.savesCallsAtTheirEnd = launched?.engine == .antigravity
+            if !onPi || params.env?["SHEPHERD_HARNESS_ENGINE"] != nil || launched?.runsOnPi == false {
                 thread.enginesKeepServiceTier = true
+                thread.usesHarnessTiming = true
             }
             thread.applyServiceTier = { [weak serverWeak] tier, done in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { done("The agent is gone."); return }

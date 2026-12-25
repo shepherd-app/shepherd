@@ -101,7 +101,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - run: python3 -m unittest discover -s Tests/Release
+      - run: python3 scripts/release_tests.py
 
   # The extension tests that load the extensions in this process, against stand-ins.
   extensions:

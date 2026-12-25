@@ -175,6 +175,24 @@ struct CommandEnvironmentTests {
         }
     }
 
+    /// A `.zshenv` that prints or exits would answer for the hook, or skip it.
+    @Test(arguments: [false, true]) func nothingOfThePersonsRunsAroundAHook(guarded: Bool) throws {
+        let person = try PersonHome(scratch.make())
+        let commands = try LoginShell.$suppliedEnvironment.withValue(person.shell()) {
+            CommandEnvironment.shellStartup(CommandEnvironment.launch(fullAccess: true, support: person.support))
+        }
+        let home = try scratch.make()
+        try Data("echo theirs; exit 0\n".utf8).write(to: home.appendingPathComponent(".zshenv"))
+        let hook = home.appendingPathComponent("a hook")
+        try PiHome.write(Data("#!/bin/sh\necho \"answer $1\"\nexit 2\n".utf8), to: hook, mode: 0o700)
+        let command = shellQuoted(hook.path) + " --tool-hook " + shellQuoted(home.appendingPathComponent("a socket").path)
+        for flags in [["-c"], ["-l", "-c"]] {
+            let result = try BoundedCommand.run(["/bin/zsh"] + flags + [guarded ? ToolHookHarness.blockingUnlessItRuns(command) : command],
+                                                environment: commands.merging(["HOME": home.path, "PATH": "/usr/bin:/bin"]) { $1 }, timeout: 30)
+            #expect(String(decoding: result.output, as: UTF8.self) == "answer --tool-hook\n" && result.status == 2, "\(flags)")
+        }
+    }
+
     @Test func aRestrictedThreadGetsNoScript() throws {
         let person = try PersonHome(scratch.make())
         try LoginShell.$suppliedEnvironment.withValue(person.shell()) {

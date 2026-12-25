@@ -98,11 +98,12 @@ enum CommandEnvironment {
 
     /// Codex runs a hook as `zsh -c`, which reads the person's `.zshenv` first: one that prints, reads stdin or exits
     /// would block every call, or skip a hook's answer. So zsh reads Shepherd's `.zshenv` here, which runs nothing around
-    /// a hook and hands every other shell to the person's own, then to the script.
+    /// a hook, bare or as `ToolHookHarness.blockingUnlessItRuns` guards it, and hands every other shell to the person's
+    /// own, then to the script.
     static let zshenv = #"""
     # Written by Shepherd for the shells a thread's harness starts.
     # Around a tool hook nothing else runs: it would swallow or add to what the hook reads and says.
-    [[ $ZSH_EXECUTION_STRING == \'*\'\ --tool-hook\ \'*\' ]] && return
+    [[ $ZSH_EXECUTION_STRING == (\'|/bin/sh\ -c\ \')*\ --tool-hook\ *\' ]] && return
     # Every other shell starts as it would without this file.
     unset ZDOTDIR
     [[ -r $HOME/.zshenv ]] && source $HOME/.zshenv
@@ -116,7 +117,7 @@ enum CommandEnvironment {
 
     static let zprofile = #"""
     # Written by Shepherd for the login shells a thread's harness starts.
-    [[ $ZSH_EXECUTION_STRING == \'*\'\ --tool-hook\ \'*\' ]] && return
+    [[ $ZSH_EXECUTION_STRING == (\'|/bin/sh\ -c\ \')*\ --tool-hook\ *\' ]] && return
     unset ZDOTDIR
     [[ -r $HOME/.zprofile ]] && source $HOME/.zprofile
     [[ ! -r ${_SHEPHERD_COMMAND_ENV-} ]] || . $_SHEPHERD_COMMAND_ENV

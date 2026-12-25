@@ -57,6 +57,13 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var tools = [String: String]()
     /// Claude Code's live background work (task id to description). The turn goes on while there is any.
     private var background = [String: String]()
+    /// That work as the thread lists it, and what the host was last told of it.
+    private var tasks = ClaudeBackgroundTasks()
+    private var reported = [RPCBackgroundTask]()
+    /// The host's `stop_background_task` commands Claude Code hasn't answered (by control request), and the work a person
+    /// stopped: it was not left unfinished.
+    private var stops = [String: Frame]()
+    private var stoppedByPerson = Set<String>()
     /// Work Claude Code has stopped and taken no turn about. Told to leave (a SIGTERM), it stops everything and
     /// empties the live set before it goes.
     private var stoppedWork = [String: String]()
@@ -255,6 +262,17 @@ final class ClaudeAdapter: @unchecked Sendable {
             effort = value == "off" ? nil : value; reply()
         case "set_instructions": sections[command["section"] as? String ?? "default"] = command["text"] as? String; reply()
         case "set_session_name": reply()
+        case "stop_background_task":
+            guard let task = command["taskID"] as? String, background[task] != nil, let input, process != nil, !finished, !aborted else {
+                return reply(error: "That task has already ended.")
+            }
+            // Answered when Claude Code answers (`control_response`), or when it leaves.
+            let request = "shepherd-stop-" + UUID().uuidString
+            stops[request] = command
+            stoppedByPerson.insert(task)
+            let frame: Frame = ["type": "control_request", "request_id": request, "request": ["subtype": "stop_task", "task_id": task] as Frame]
+            let line = try JSONSerialization.data(withJSONObject: frame) + Data([10])
+            writes.async { try? input.write(contentsOf: line) }
         case "complete":
             // A one-off reply outside the conversation (a title when no title model is set): no tools, no session.
             guard let prompt = command["prompt"] as? String else { return reply(error: "Claude Code needs a prompt.") }
@@ -560,7 +578,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         process = cli; aborted = false; finished = false; streaming = false; contextTokens = nil; self.tools.removeAll()
         failed = false
         unread.removeAll(); lastFailure = nil
-        background.removeAll(); stoppedWork.removeAll(); backgrounded = false; turnOver = false; idle = false; restarting = false; waitingOn = nil
+        background.removeAll(); stoppedWork.removeAll(); stoppedByPerson.removeAll(); tasks.removeAll(); reported.removeAll(); backgrounded = false; turnOver = false; idle = false; restarting = false; waitingOn = nil
         if nativeID == nil { counted = 0 }
         relay.emit(["type": "agent_start"])
         try appendRows(rows)
@@ -634,6 +652,9 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// The CLI is gone, and with it whatever it still ran. A call with no result is recorded as stopped, and background
     /// work is named, since the thread may have said it would come back to it.
     private func closeOpenWork() throws {
+        for request in stops.keys { answerStop(request, error: nil) }
+        tasks.removeAll()
+        reportTasks()
         for (id, name) in tools.sorted(by: { $0.key < $1.key }) {
             try finish(["role": "toolResult", "toolCallId": id, "toolName": name, "isError": true, "stopReason": "aborted",
                         "content": [["type": "text", "text": "Claude Code exited before this call finished."]], "timestamp": now])
@@ -647,6 +668,23 @@ final class ClaudeAdapter: @unchecked Sendable {
         background.removeAll()
         try finish(["role": "custom", "customType": "claude-background", "display": true, "timestamp": now,
                     "content": [["type": "text", "text": "Stopped with Claude Code, unfinished: \(names)"]]])
+    }
+
+    private func answerStop(_ request: String, error: String?) {
+        guard let command = stops.removeValue(forKey: request) else { return }
+        if error != nil, let task = command["taskID"] as? String { stoppedByPerson.remove(task) }
+        var result: Frame = ["type": "response", "command": "stop_background_task", "success": error == nil, "data": Frame()]
+        result["id"] = command["id"]
+        result["error"] = error
+        relay.emit(result)
+    }
+
+    /// Tells the host the background work when it changed.
+    private func reportTasks() {
+        guard tasks.rows != reported, let data = try? JSONEncoder().encode(tasks.rows),
+              let rows = try? JSONSerialization.jsonObject(with: data) else { return }
+        reported = tasks.rows
+        relay.emit(["type": "background_tasks", "tasks": rows])
     }
 
     private func setWaiting(on work: String?) {
@@ -743,24 +781,39 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "system" where event["subtype"] as? String == "background_tasks_changed":
             // The whole live set each time, apart from the helpers it names as still to start again. `ambient` marks
             // Claude Code's own upkeep, which is nobody's work.
-            guard let tasks = event["tasks"] as? [Frame] else { return }
+            guard let listed = event["tasks"] as? [Frame] else { return }
             restarting = (event["waiting_task_ids"] as? [String])?.isEmpty == false
-            background = tasks.reduce(into: [:]) { set, task in
-                guard task["ambient"] as? Bool != true, let id = task["task_id"] as? String else { return }
-                set[id] = task["description"] as? String ?? "background task"
+            let live = listed.compactMap { task -> (id: String, title: String)? in
+                guard task["ambient"] as? Bool != true, let id = task["task_id"] as? String else { return nil }
+                return (id, task["description"] as? String ?? "background task")
             }
+            background = Dictionary(live.map { ($0.id, $0.title) }) { $1 }
+            tasks.changed(live, now: now)
+            reportTasks()
             if !background.isEmpty { backgrounded = true }
             idle = false
             closeWhenDone()
-        case "system" where event["subtype"] as? String == "task_notification" && event["status"] as? String == "stopped":
-            if let id = event["task_id"] as? String, let name = background[id] { stoppedWork[id] = name }
+        case "system" where event["subtype"] as? String == "task_started":
+            guard let id = event["task_id"] as? String else { return }
+            tasks.started(id, call: event["tool_use_id"] as? String, now: now)
+        case "system" where event["subtype"] as? String == "task_notification":
+            guard let id = event["task_id"] as? String else { return }
+            let status = event["status"] as? String
+            if status == "stopped", !stoppedByPerson.contains(id), let name = background[id] { stoppedWork[id] = name }
+            tasks.ended(id, status: status, now: now)
+            reportTasks()
         case "system" where event["subtype"] as? String == "init":
             if let id = event["session_id"] as? String, UUID(uuidString: id) != nil {
                 nativeID = id; try saveBinding()
             }
         case "stream_event":
             endRetry(success: true)
-            guard let update = event["event"] as? Frame, let delta = update["delta"] as? Frame else { return }
+            guard let update = event["event"] as? Frame else { return }
+            if update["type"] as? String == "message_start" {
+                relay.emit(["type": "response_timing", "mark": "firstEvent", "at": now])
+                return
+            }
+            guard let delta = update["delta"] as? Frame else { return }
             // Claude's visible reasoning (its summarized thinking) streams like Pi's thinking.
             let thinking = delta["type"] as? String == "thinking_delta"
             guard let text = (thinking ? delta["thinking"] : delta["text"]) as? String, !text.isEmpty else { return }
@@ -783,6 +836,7 @@ final class ClaudeAdapter: @unchecked Sendable {
                     tools[id] = label
                     var args = item["input"] as? Frame ?? [:]
                     if let path = args["file_path"] { args["path"] = path }
+                    tasks.called(id, command: label == "bash" ? args["command"] as? String : nil)
                     blocks.append(["type": "toolCall", "id": id, "name": label, "arguments": args])
                     relay.emit(["type": "tool_execution_start", "toolCallId": id, "toolName": label, "args": args])
                 }
@@ -819,6 +873,10 @@ final class ClaudeAdapter: @unchecked Sendable {
                     guard item["type"] as? String == "image", let source = item["source"] as? Frame,
                           source["type"] as? String == "base64", let data = source["data"] as? String else { return item }
                     return ["type": "image", "data": data, "mimeType": source["media_type"] as? String ?? "image/png"]
+                }
+                if name == "bash" {
+                    tasks.answered(id, text: result.compactMap { $0["text"] as? String }.joined())
+                    reportTasks()
                 }
                 relay.emit(["type": "tool_execution_end", "toolCallId": id, "toolName": name, "isError": failed, "result": ["content": result]])
                 try finish(["role": "toolResult", "toolCallId": id, "toolName": name, "content": result, "isError": failed, "timestamp": now])
@@ -878,6 +936,9 @@ final class ClaudeAdapter: @unchecked Sendable {
             if reply["request_id"] as? String == Self.costRequest {
                 noteRestoredCost((reply["response"] as? Frame)?["text"] as? String)
                 return
+            }
+            if let request = reply["request_id"] as? String, stops[request] != nil {
+                return answerStop(request, error: reply["subtype"] as? String == "success" ? nil : "Claude Code couldn't stop that task. It may have just ended.")
             }
             guard reply["request_id"] as? String == Self.contextRequest else { return }
             if reply["subtype"] as? String == "success", let response = reply["response"] as? Frame,

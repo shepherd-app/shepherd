@@ -7,6 +7,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 import ShepherdSpeech
+import ShepherdViews
 
 extension EnvironmentValues {
     /// The app's recent models; offscreen fixtures use their own scratch preferences.
@@ -362,9 +363,10 @@ struct Composer: View, Equatable {
     private var accessories: [String] {
         let banner = store.startProblem.map { !(hidesNotSignedIn && $0.kind == .notSignedIn) } == true ? "cannotStart" : store.loadError != nil ? "lost" : referenceError != nil ? "reference" : store.notice != nil ? "notice" : nil
         return [banner].compactMap { $0 } + store.widgets.map(\.id) + (queueStack.isVisible ? ["queue"] : [])
-            + (showsTray ? ["tray"] : []) + (store.hasGoal ? ["goal"] : [])
+            + (showsBackgroundTasks ? ["background"] : []) + (showsTray ? ["tray"] : []) + (store.hasGoal ? ["goal"] : [])
     }
 
+    private var showsBackgroundTasks: Bool { !designChat && !store.backgroundTasks.isEmpty }
     private var showsTray: Bool { subagents != nil && store.hasTray && !subagentsInCard }
 
     /// What the tray's rows do.
@@ -478,6 +480,11 @@ struct Composer: View, Equatable {
             if store.hasGoal {
                 ThreadGoalChip(store: store, active: active)
                     .frame(maxWidth: .infinity)
+                    .shTransition(.list, edge: .bottom)
+            }
+            // What the agent left running, while any of it runs.
+            if showsBackgroundTasks {
+                BackgroundTaskTray(store: store, size: .pointer, enabled: active)
                     .shTransition(.list, edge: .bottom)
             }
             // The subagents and "Up next" grow upward from the card, which never moves.

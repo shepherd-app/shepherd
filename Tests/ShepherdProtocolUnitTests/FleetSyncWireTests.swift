@@ -105,6 +105,8 @@ struct FleetSyncWireTests {
         #expect(FleetUnit.credential("openai-codex") == "credential:openai-codex" && FleetUnit.isCredential("credential:openai-codex"))
         let key = "mcp__notion|https://mcp.notion.com/mcp"
         #expect(FleetUnit.mcpAuth(key) == "mcpAuth:" + key && FleetUnit.isValid(FleetUnit.mcpAuth(key)) && FleetUnit.isCredential(FleetUnit.mcpAuth(key)))
+        #expect(FleetUnit.harnessAuth("codex") == "harnessAuth:codex" && FleetUnit.isValid(FleetUnit.harnessAuth("codex")) && FleetUnit.isCredential(FleetUnit.harnessAuth("codex")))
+        #expect(FleetUnit.harnessAuth("kestrel/openai") == "harnessAuth:kestrel/openai" && FleetUnit.isValid(FleetUnit.harnessAuth("kestrel/openai")) && FleetUnit.isCredential(FleetUnit.harnessAuth("kestrel/openai")))
         #expect(!FleetUnit.isCredential("setting:pi.theme") && !FleetUnit.isCredential("mcpServer:notion") && !FleetUnit.isCredential("extension:credentials"))
 
         // `fresh` is written only when set and a hello from a build that lacks it reads as not fresh.

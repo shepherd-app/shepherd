@@ -427,6 +427,35 @@ struct ThreadHostingTests {
         #expect(missing.cwd.isEmpty)
     }
 
+    /// Two threads that list at the same moment both get the checkouts, from one scan.
+    @MainActor
+    @Test func overlappingDetailedListsShareOneScan() async throws {
+        let (h, _, _) = try host()
+        defer { h.stop() }
+        let scans = Locked(0)
+        let started = DispatchSemaphore(value: 0), finish = DispatchSemaphore(value: 0)
+        let read: @Sendable ([String]) -> [String: PeerCheckouts.Observation] = { directories in
+            scans.withValue { $0 += 1 }
+            started.signal()
+            _ = finish.wait(timeout: .now() + 10)
+            return Dictionary(uniqueKeysWithValues: directories.map { ($0, .init(status: .clean)) })
+        }
+        let server = h.server
+        let first = Task { @MainActor in await server.peerCheckouts(["/a"], read: read) }
+        try await eventuallyOnMain("the first scan") { started.wait(timeout: .now()) == .success }
+        let second = Task { @MainActor in await server.peerCheckouts(["/a"], read: read) }
+        // Main actor work runs in order: once this one has run, the second list has joined the scan or begun its own.
+        await Task { @MainActor in }.value
+        finish.signal(); finish.signal()
+        #expect(await first.value == ["/a": .init(status: .clean)])
+        #expect(await second.value == ["/a": .init(status: .clean)])
+        #expect(scans.withValue { $0 } == 1)
+        // The next list looks again.
+        finish.signal()
+        _ = await server.peerCheckouts(["/a"], read: read)
+        #expect(scans.withValue { $0 } == 2)
+    }
+
     /// agent_spawn with place worktree: a new branch from the starter's commit, in the same folder of the repository. A thread three deep
     /// starts none.
     @Test func aThreadStartsAnotherInANewWorktreeAndDepthStopsAChain() async throws {

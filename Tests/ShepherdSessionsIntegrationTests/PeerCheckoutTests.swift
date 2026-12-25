@@ -57,6 +57,29 @@ struct PeerCheckoutTests {
         try git(["config", "branch.main.merge", "refs/heads/main"], in: repo)
     }
 
+    /// The first checks hold until `width` of them run at once, which one at a time never would.
+    @Test func checksRunSideBySideUpToTheWidthAndOncePerDirectory() {
+        struct Tally { var running = 0, most = 0, checked: [String] = [] }
+        let tally = Locked(Tally())
+        let full = DispatchSemaphore(value: 0)
+        let directories = (0..<12).map { "/checkout-\($0)" }
+        let found = PeerCheckouts.read(directories + directories) { directory, _ in
+            let (order, running) = tally.withValue {
+                $0.running += 1
+                $0.most = max($0.most, $0.running)
+                $0.checked.append(directory)
+                return ($0.checked.count, $0.running)
+            }
+            if running == PeerCheckouts.width { for _ in 1..<PeerCheckouts.width { full.signal() } }
+            else if order < PeerCheckouts.width { _ = full.wait(timeout: .now() + 5) }
+            tally.withValue { $0.running -= 1 }
+            return .init(status: .clean)
+        }
+        #expect(found == Dictionary(uniqueKeysWithValues: directories.map { ($0, .init(status: .clean)) }))
+        #expect(tally.withValue { $0.most } == PeerCheckouts.width)
+        #expect(tally.withValue { $0.checked.sorted() } == directories.sorted())
+    }
+
     @Test func missingNonGitAndFailedChecksAreUnknown() throws {
         let repo = try makeScratchRepo()
         try configureUpstream(in: repo)
