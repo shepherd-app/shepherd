@@ -162,7 +162,8 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
 
     def publish_release(self, cwd, **env):
         defaults = {"TITLE": "Fixture", "NOTES": "fixture", "PRERELEASE": "false", "CHANNEL": "stable",
-                    "DSYMS": "absent.zip"}
+                    "GITHUB_OUTPUT": str(self.root / "published")}
+        (self.root / "published").write_text("")
         return subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=cwd,
                               env={**self.env, **defaults, **env}, capture_output=True, text=True, timeout=10)
 
@@ -431,6 +432,7 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
                     calls = [json.loads(line) for line in self.log.read_text().splitlines()]
                     self.assertIn("--draft", calls[-2])
                     self.assertEqual(calls[-1], ["release", "edit", "v1.1.0", "--draft=false"])
+                    self.assertEqual((self.root / "published").read_text(), "published=true\n")
 
     def test_a_nightly_tag_is_pushed_even_when_an_earlier_attempt_left_it_in_the_persistent_checkout(self):
         directory = self.root / "package"
@@ -477,6 +479,7 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("::notice::nightly moved on", result.stdout)
         self.assertFalse(self.log.exists(), "a superseded run creates no release")
+        self.assertEqual((self.root / "published").read_text(), "", "there is nothing to attach dSYMs to")
 
     def test_a_missing_required_archive_never_publishes_a_release(self):
         self.state.write_text("[]")

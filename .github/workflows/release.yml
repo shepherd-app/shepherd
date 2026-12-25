@@ -198,6 +198,7 @@ jobs:
       - name: Verify package provenance
         run: python3 scripts/release_runner.py verify --directory "$PACKAGE_DIR"
       - name: Publish release
+        id: publish
         env:
           SEED_ARCHIVE: ${{ runner.environment == 'self-hosted' }}
           GH_TOKEN: ${{ github.token }}
@@ -227,14 +228,9 @@ jobs:
             fi
           fi
           gh release create "$TAG" "$PACKAGE_DIR/$DMG" "$PACKAGE_DIR/shepherd-appcast.json" "${ARGS[@]}"
-          if [[ -f "$PACKAGE_DIR/$DSYMS" ]]; then
-            # Twice, because this is the only copy: Sentry's symbols come from it too (the symbols job).
-            gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" --clobber \
-              || gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" --clobber \
-              || echo "::warning::Could not attach dSYMs to $TAG."
-          fi
           # Publish last: nobody may consume a partly uploaded release.
           gh release edit "$TAG" --draft=false
+          echo "published=true" >> "$GITHUB_OUTPUT"
           # Avoid downloading the just-uploaded DMG. The publisher still takes a fresh snapshot
           # and checks eligibility and asset identity; a failed seed costs only a cache miss.
           if [[ "${SEED_ARCHIVE:-}" == true && "$CHANNEL" == nightly ]]; then
@@ -245,6 +241,20 @@ jobs:
               echo "::notice::Could not verify the local DMG against GitHub; appcasts will fetch it as usual."
             fi
           fi
+      # Optional, so it comes after the release is public and has its own limit: a stalled upload can't cost the
+      # release. Twice, because this is the only copy: Sentry's symbols come from it too (the symbols job).
+      - name: Attach the dSYMs
+        if: steps.publish.outputs.published == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f "$PACKAGE_DIR/$DSYMS" ]]; then
+            gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" --clobber \
+              || gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" --clobber \
+              || echo "::warning::Could not attach dSYMs to $TAG."
+          fi
       # Only after the release is public: a failed publish keeps its package for a re-run of the failed job.
       - name: Remove the published package
         if: runner.environment == 'self-hosted'
@@ -253,7 +263,8 @@ jobs:
   # Crash symbols for Sentry, from the dSYMs the release just published. Its own job, on GitHub's runner beside the
   # appcast publisher: on the release Mac the upload stalled until its time limit in one release out of five, and the
   # release waited for it. Optional, so nothing needs this job and its failure never fails the run. The next nightly
-  # waits for this whole run, though, so its limits are short: both steps normally take seconds.
+  # waits for this whole run, though, so its limits are short: both steps normally take seconds. They don't cover the
+  # time GitHub takes to start a runner.
   symbols:
     name: upload Sentry symbols
     needs: [plan, release]

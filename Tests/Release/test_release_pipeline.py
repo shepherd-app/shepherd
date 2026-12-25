@@ -361,6 +361,27 @@ esac
         self.assertIn("contents: read", self.job)
         self.assertNotIn("concurrency:", self.job)
 
+    def test_the_dsyms_are_attached_once_the_release_is_public_and_before_the_package_goes(self):
+        names = ("Publish release", "Attach the dSYMs", "Remove the published package")
+        self.assertEqual(sorted(names, key=lambda name: RELEASE.index(f"- name: {name}\n")), list(names))
+        attach = step(RELEASE, "Attach the dSYMs")
+        for line in ("if: steps.publish.outputs.published == 'true'", "continue-on-error: true", "timeout-minutes: 5"):
+            self.assertIn(line, attach)
+        gh, calls = self.root / "bin/gh", self.root / "calls"
+        gh.write_text('#!/bin/bash\necho "$*" >> "$CALLS"\n[ "$(wc -l < "$CALLS")" -gt "$FAILS" ]\n')
+        gh.chmod(0o700)
+        (self.root / "package").mkdir()
+        (self.root / "package/dSYMs.zip").write_text("symbols")
+        for fails, tried in ((0, 1), (1, 2), (9, 2)):
+            with self.subTest(fails=fails):
+                calls.write_text("")
+                result = bash(script(RELEASE, "Attach the dSYMs"), self.root, {
+                    **os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "CALLS": str(calls), "FAILS": str(fails),
+                    "TAG": "nightly-1", "DSYMS": "dSYMs.zip", "PACKAGE_DIR": "package"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls.read_text(), "release upload nightly-1 package/dSYMs.zip --clobber\n" * tried)
+                self.assertEqual("::warning::" in result.stdout, fails == 9)
+
     def test_only_the_upload_sees_the_token_and_only_once_there_are_symbols(self):
         before, upload = self.job.split("      - name: Upload optional Sentry symbols\n")
         self.assertNotIn("SENTRY", before)
@@ -442,7 +463,7 @@ class ArchiveCacheTests(unittest.TestCase):
             with self.subTest(host=host, response=response):
                 (self.root / 'public').unlink(missing_ok=True)
                 env = dict(PATH=os.environ['PATH'], CHANNEL='nightly', SEED_ARCHIVE=str(host == 'self-hosted').lower(),
-                           PACKAGE_DIR='.', TAG=tag, DMG=dmg.name, METADATA=json.dumps(response))
+                           PACKAGE_DIR='.', GITHUB_OUTPUT=os.devnull, TAG=tag, DMG=dmg.name, METADATA=json.dumps(response))
                 result = bash(tools + script(RELEASE, 'Publish release'), self.root, env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 hit, dest = self.lookup()
