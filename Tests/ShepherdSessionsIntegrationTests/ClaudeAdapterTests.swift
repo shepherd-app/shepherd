@@ -743,6 +743,24 @@ struct ClaudeAdapterTests {
         #expect(offered() == ["ask_user", "goal_finish"])
     }
 
+    /// Claude Code runs calls side by side only for tools marked read-only, so the ones that only look are, and no other is.
+    @Test func claudeIsToldWhichToolsOnlyLook() throws {
+        let relay = ClaudeToolRelay { _ in }
+        let names = ["agent_wait", "agent_read", "agent_spawn", "agent_list", "shepherd_child_result", "terminal_run"]
+        relay.register(names.map { ["name": $0, "description": "", "parameters": ["type": "object"]] })
+        let marked = relay.offered.filter { ($0["annotations"] as? [String: Bool]) == ["readOnlyHint": true] }
+        #expect(marked.compactMap { $0["name"] as? String } == ["agent_wait", "agent_read"])
+        #expect(relay.offered.filter { $0["annotations"] == nil }.count == 4)
+    }
+
+    /// A renamed tool would lose its mark without a word: every name is one Shepherd offers.
+    @Test func everyReadOnlyToolExists() {
+        let threads = ShepherdTools.available(environment: ["SHEPHERD_DESIGN_TOOLS": "1"], computerUseTools: [])
+        let designs = ShepherdTools.available(environment: ["SHEPHERD_DESIGN_ID": "D"], computerUseTools: [])
+        let known = Set((threads + designs + HostChildren.toolList).map(\.name))
+        #expect(ClaudeToolRelay.readOnly.subtracting(known).isEmpty)
+    }
+
     @Test func inputGateHandlesOrAddsContextBeforeLaunch() async throws {
         let f = try GateFixture(scratch.make(), script: #"""
         record
