@@ -123,7 +123,7 @@ job), with the optional `symbols` job beside the publisher. `build` compiles rep
   ones older than two days. If `release` fails, re-run the whole workflow (within the re-run limits
   under [Versions and channels](#versions-and-channels)). Re-running only the failed job raises the
   attempt number, so it finds no matching package.
-- Releases upload as drafts and become public only once their assets exist. A cancelled upload can
+- Releases upload as drafts and become public only once the DMG and its appcast record exist. A cancelled upload can
   leave a draft or a tag behind.
 - Publication serializes on the `appcast-publication` concurrency group and rereads every completed
   eligible release, so a coalesced run catches up other channels. It ignores drafts and ad-hoc
