@@ -2026,6 +2026,8 @@ public final class SessionServer: @unchecked Sendable {
     var fleetKestrelOpenAIFile: URL?
     /// Tests: overrides Shepherd's Keychain API key store for Fleet sync so tests never touch the macOS Keychain.
     var fleetHarnessKeyStore: (any FleetHarnessKeyStore)?
+    /// Tests: overrides `/usr/bin/security` Keychain sync (Claude subscription, Antigravity) so tests never touch the macOS Keychain.
+    var fleetSecurityKeychain: (any FleetSecurityKeychain)?
     /// The agents whose pi is running a shell command now (`FleetPressureSample.commandAgents`), for any thread.
     private let fleetCommandAgents = FleetAgentSet()
 
@@ -2042,7 +2044,27 @@ public final class SessionServer: @unchecked Sendable {
 
     private func harnessAuthSyncWrote(_ engine: AgentEngine) {
         queue.async { [self] in
+            if engine == .muse {
+                MuseUsage.clear(home: MuseSessionFile.home(beside: pi.home))
+            }
             invalidateHarnessModels(engine)
+            pushSettingsChanged(.harnessAccounts)
+        }
+    }
+
+    private func harnessSecurityAuthSyncWrote(_ entry: FleetSecurityKeychainEntry) {
+        queue.async { [self] in
+            switch entry.engine {
+            case .claude:
+                ClaudeHarness.invalidateModels()
+                try? ClaudeUsage.clear(home: supportDirectory.appendingPathComponent("ClaudeCode", isDirectory: true))
+            case .antigravity:
+                AntigravityModelCache.shared.clear()
+                AntigravityUsage(home: AntigravityHarness.home(beside: pi.home)).clear()
+            default:
+                break
+            }
+            invalidateHarnessModels(entry.engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
@@ -2290,10 +2312,15 @@ public final class SessionServer: @unchecked Sendable {
                 for (file, kind) in [("auth.json", FleetCredentialsSource.Kind.providers), ("mcp-auth.json", .mcpServers)] {
                     service.syncEngine.add(FleetCredentialsSource(file: pi.files.directory.appendingPathComponent(file), kind: kind, exclusions: kept))
                 }
-                // File-backed non-Pi harness sign-ins (Codex `auth.json`, Kestrel ChatGPT `account.json`).
+                // File-backed non-Pi harness sign-ins (Codex `auth.json`, Muse `auth.json`, Kestrel ChatGPT `account.json`).
                 let codexAuth = CodexSessionFile.home(beside: pi.home).appendingPathComponent("auth.json")
                 service.syncEngine.add(FleetHarnessAuthSource(file: codexAuth, kind: .codex, exclusions: kept) { [weak self] in
                     self?.harnessAuthSyncWrote(.codex)
+                })
+                let museAuth = MuseSessionFile.home(beside: pi.home).appendingPathComponent("config/muse/auth.json")
+                service.syncEngine.add(FleetHarnessAuthSource(file: museAuth, kind: .muse, exclusions: kept,
+                                                              privateRoot: MuseSessionFile.home(beside: pi.home)) { [weak self] in
+                    self?.harnessAuthSyncWrote(.muse)
                 })
                 let kestrelLocation: (file: URL, privateRoot: URL)? = fleetKestrelOpenAIFile.map { ($0, $0.deletingLastPathComponent()) }
                     ?? FleetHarnessAuthSource.kestrelOpenAILocation(kestrelHome: (harnesses[.kestrel] as? KestrelHarness)?.engine.home)
@@ -2310,6 +2337,15 @@ public final class SessionServer: @unchecked Sendable {
                 if let keyStore {
                     service.syncEngine.add(FleetHarnessKeysSource(store: keyStore, exclusions: kept) { [weak self] entry in
                         self?.harnessKeySyncWrote(entry)
+                    })
+                }
+                // CLI-owned `/usr/bin/security` Keychain sign-ins (Claude Code subscription & Antigravity).
+                let securityKeychain: (any FleetSecurityKeychain)? = fleetSecurityKeychain ?? SecurityCLIKeychain.forHost()
+                if let securityKeychain {
+                    let entries = FleetSecurityKeychainEntry.defaults(supportDirectory: supportDirectory)
+                    service.syncEngine.add(FleetSecurityKeychainSource(keychain: securityKeychain, exclusions: kept,
+                                                                       entries: entries) { [weak self] entry in
+                        self?.harnessSecurityAuthSyncWrote(entry)
                     })
                 }
                 service.listenerChanged(remoteListenPort)

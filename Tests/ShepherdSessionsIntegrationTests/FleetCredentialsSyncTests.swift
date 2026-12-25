@@ -358,20 +358,32 @@ struct FleetCredentialsSyncTests {
         }
     }
 
+    private final class ScratchSecurityKeychain: FleetSecurityKeychain {
+        private struct Key: Hashable { let service: String; let account: String }
+        private let items = Locked<[Key: String]>([:])
+        func read(service: String, account: String) throws -> String? { items.current[Key(service: service, account: account)] }
+        func write(_ value: String?, service: String, account: String) throws { items.withValue { $0[Key(service: service, account: account)] = value } }
+        func get(service: String, account: String) -> String? { items.current[Key(service: service, account: account)] }
+        func set(service: String, account: String, _ value: String?) { items.withValue { $0[Key(service: service, account: account)] = value } }
+    }
+
     @Test func nonPiHarnessSignInsAndKeysSyncAndCatchUpAtLaunchFence() async throws {
         let keysA = ScratchKeyStore(), keysB = ScratchKeyStore()
+        let secA = ScratchSecurityKeychain(), secB = ScratchSecurityKeychain()
         var kestrelA: URL?, kestrelB: URL?
         let a = try await Mac("MacBook Pro") { server in
             let file = server.pi.home.deletingLastPathComponent().appendingPathComponent("kestrel-openai/account.json")
             kestrelA = file
             server.fleetKestrelOpenAIFile = file
             server.fleetHarnessKeyStore = keysA
+            server.fleetSecurityKeychain = secA
         }
         let b = try await Mac("Mac mini") { server in
             let file = server.pi.home.deletingLastPathComponent().appendingPathComponent("kestrel-openai/account.json")
             kestrelB = file
             server.fleetKestrelOpenAIFile = file
             server.fleetHarnessKeyStore = keysB
+            server.fleetSecurityKeychain = secB
         }
         defer { a.stop(); b.stop() }
         try await Self.enabled(a, b)
@@ -435,6 +447,44 @@ struct FleetCredentialsSyncTests {
         a.server.settingsChanged(.harnessAccounts)
         try await eventually("Mac mini to remove Muse API key only") {
             keysB.get(.muse, "meta-api") == nil && keysB.get(.claude, "api-key") == "sk-ant-fake-1"
+        }
+
+        // 4. Muse Code subscription (`config/muse/auth.json`) syncs, rotates at launch fence, and signs out.
+        let museA = MuseSessionFile.home(beside: a.server.pi.home).appendingPathComponent("config/muse/auth.json")
+        let museB = MuseSessionFile.home(beside: b.server.pi.home).appendingPathComponent("config/muse/auth.json")
+        try Data(#"{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"fake-m-a1","refresh_token":"fake-m-r1"}}}"#.utf8).write(to: museA, options: .atomic)
+        try await eventually("Mac mini to hold Muse subscription") {
+            ((Self.contents(museB)["providers"] as? [String: Any])?["meta"] as? [String: Any])?["refresh_token"] as? String == "fake-m-r1"
+        }
+        #expect(Self.mode(museB) == 0o600)
+        try Data(#"{"schema_version":1,"providers":{"meta":{"mechanism":"oauth","access_token":"fake-m-a2","refresh_token":"fake-m-r2"}}}"#.utf8).write(to: museA, options: .atomic)
+        await b.server.fleetCredentialFence()
+        #expect(((Self.contents(museB)["providers"] as? [String: Any])?["meta"] as? [String: Any])?["refresh_token"] as? String == "fake-m-r2")
+        try FileManager.default.removeItem(at: museA)
+        try await eventually("Mac mini to be signed out of Muse subscription") { !FileManager.default.fileExists(atPath: museB.path) }
+
+        // 5. Claude Code subscription and Antigravity (`/usr/bin/security` Keychain) sync across distinct CLAUDE_CONFIG_DIR hashes and catch up at launch fence.
+        let claudeSvcA = FleetSecurityKeychainEntry.claudeServiceName(configDirectory: a.server.pi.home.deletingLastPathComponent().appendingPathComponent("ClaudeCode/config", isDirectory: true))
+        let claudeSvcB = FleetSecurityKeychainEntry.claudeServiceName(configDirectory: b.server.pi.home.deletingLastPathComponent().appendingPathComponent("ClaudeCode/config", isDirectory: true))
+        #expect(claudeSvcA != claudeSvcB)
+        secA.set(service: claudeSvcA, account: "unknown", #"{"claudeAiOauth":{"accessToken":"sk-ant-a1","refreshToken":"sk-ant-r1"}}"#)
+        secA.set(service: "gemini", account: "antigravity-unified", "go-keyring-base64:ZmFrZS1hZ3ktMQ==")
+        a.server.settingsChanged(.harnessAccounts)
+        try await eventually("Mac mini to receive Claude subscription and Antigravity sign-in") {
+            secB.get(service: claudeSvcB, account: "unknown")?.contains("sk-ant-r1") == true
+                && secB.get(service: "gemini", account: "antigravity-unified") == "go-keyring-base64:ZmFrZS1hZ3ktMQ=="
+        }
+
+        // Rotation caught immediately at launch fence without waiting for settingsChanged.
+        secA.set(service: "gemini", account: "antigravity-unified", "go-keyring-base64:ZmFrZS1hZ3ktMg==")
+        await b.server.fleetCredentialFence()
+        #expect(secB.get(service: "gemini", account: "antigravity-unified") == "go-keyring-base64:ZmFrZS1hZ3ktMg==")
+
+        // Sign-out clears peer Keychain entry.
+        secA.set(service: claudeSvcA, account: "unknown", nil)
+        a.server.settingsChanged(.harnessAccounts)
+        try await eventually("Mac mini to clear Claude subscription") {
+            secB.get(service: claudeSvcB, account: "unknown") == nil
         }
     }
 }

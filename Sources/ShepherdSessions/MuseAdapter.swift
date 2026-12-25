@@ -235,7 +235,7 @@ struct MuseConfiguration {
 
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
         let allowed = ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "META_API_KEY",
-                       "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]
+                       "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TBH_CREDENTIAL_BACKEND"]
         var result = environment.filter { allowed.contains($0.key) }
         // Muse keys subscription login to XDG_CONFIG_HOME. Its documented secondary
         // skill root can point at a private directory without redirecting that login.

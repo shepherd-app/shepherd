@@ -95,6 +95,8 @@ struct MuseHarness: AgentHarness {
         }
         env["MUSE_HOME"] = home.path
         env["MUSE_SHELL_DROP_META_API_KEY"] = "1"
+        // Keep Muse's subscription login in Shepherd's isolated XDG_CONFIG_HOME/muse/auth.json so Fleet can sync it cleanly.
+        env["TBH_CREDENTIAL_BACKEND"] = "file"
         return env
     }
 

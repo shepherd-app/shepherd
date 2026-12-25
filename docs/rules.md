@@ -110,7 +110,7 @@ One serial queue owns all server state; every `PTYSession` and `RPCSession` queu
 
 - **Codex (`<support>/harnesses/codex`):** installed/updated/rolled back/removed only on user click from npm `@openai/codex` (never use a user-installed copy, npm/node/package scripts, or GitHub releases). Keep folder layout intact. Always pass `check_for_update_on_startup=false` (`CodexConfiguration.arguments`). Require OpenAI signature (team `2DC432GLL2`) and minimum version.
 - **Antigravity (`<support>/harnesses/antigravity`):** installed/updated/rolled back/removed only on user click from Google's release bucket (never use a user-installed copy). Require Google signature (team `EQHXZ8M8AV`) and minimum version. Always set `AGY_CLI_DISABLE_AUTO_UPDATE=true`.
-  - `agy` owns sign-in (`agy login` on user click only; pass through only `accounts.google.com` URLs). Never read its tokens/Keychain, send ACP `authenticate`, or write `~/.gemini`, `~/.antigravity`, or repo `.agents`.
+  - `agy` owns sign-in (`agy login` on user click only; pass through only `accounts.google.com` URLs). Never send ACP `authenticate` or write `~/.gemini`, `~/.antigravity`, or repo `.agents`. Fleet syncs `agy`'s `gemini` Keychain entry across Macs via `/usr/bin/security` (`FleetSecurityKeychainSource`).
   - Never log `agy` stderr or show raw error text (may contain secrets).
   - Usage comes from `agy usage --json` (`AntigravityUsage`, ≤ 1/min, off main/server queues, cleared on sign-out/re-sign-in).
   - Full-access flag applies to ordinary threads only (`MuseHarness.fullAccess == false` never gets it). Never answer permission prompts with always-allow.
