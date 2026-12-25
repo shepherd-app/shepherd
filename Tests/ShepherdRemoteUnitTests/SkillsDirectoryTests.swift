@@ -55,6 +55,22 @@ struct SkillsDirectoryTests {
         #expect(try await directory.files(of: skill).isEmpty)
     }
 
+    /// The server refuses a search under two UTF-16 units, so one letter is an empty search box.
+    @Test(arguments: [("", ""), ("a", ""), (" a ", ""), ("ab", "ab"), (" ab ", "ab"), ("🧪", "🧪")])
+    func aSearchNeedsTwoUnits(text: String, term: String) {
+        #expect(SkillsDirectory.searchTerm(text) == term)
+    }
+
+    /// The server reads a bare "+" as a space, so "c++" would arrive as "c".
+    @Test func aSearchEscapesPlus() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [DirectoryProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let directory = SkillsDirectory(base: URL(string: "https://echo.test")!, session: session)
+        #expect(try await directory.search("c++", limit: 7).map(\.slug) == ["q=c%2B%2B&limit=7"])
+    }
+
     @Test(arguments: [401, 403, 429, 500])
     func serviceErrorsDoNotAskForUserCredentials(status: Int) async {
         let configuration = URLSessionConfiguration.ephemeral
@@ -118,6 +134,9 @@ private final class DirectoryProtocol: URLProtocol, @unchecked Sendable {
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems ?? []
         var body = #"{"files":[]}"#
         switch url.path {
+        case "/api/search" where url.host == "echo.test":
+            // The query as sent, still escaped.
+            body = #"{"skills":[{"id":"\#(url.query(percentEncoded: true) ?? "")","source":"echo/query"}]}"#
         case "/api/search":
             #expect(query == [URLQueryItem(name: "q", value: "react & ui"), URLQueryItem(name: "limit", value: "7")])
             body = #"{"skills":[]}"#

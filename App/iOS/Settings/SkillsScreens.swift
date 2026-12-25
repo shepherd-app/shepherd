@@ -22,7 +22,7 @@ struct SkillsScreen: View {
     @State private var failure: String?
     @FocusState private var searchFocused: Bool
 
-    private var term: String { query.trimmingCharacters(in: .whitespaces) }
+    private var term: String { SkillsDirectory.searchTerm(query) }
 
     var body: some View {
         let store = SettingsStore.of(hosts)

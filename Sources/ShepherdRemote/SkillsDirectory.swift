@@ -113,10 +113,19 @@ public struct SkillsDirectory: Sendable {
         self.session = session
     }
 
+    /// What to search for as someone types `text`: trimmed, or empty while it's under the two
+    /// UTF-16 units the server needs, which every client treats as an empty search box.
+    public static func searchTerm(_ text: String) -> String {
+        let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.utf16.count < 2 ? "" : term
+    }
+
     /// Skills matching `query`, most installed first.
     public func search(_ query: String, limit: Int = 50) async throws -> [DirectorySkill] {
         var components = URLComponents(url: base.appendingPathComponent("api/search"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: String(limit))]
+        // URLComponents leaves "+" as it is, and the server reads it as a space.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return try Self.decodeSearch(try await get(components.url!))
     }
 
