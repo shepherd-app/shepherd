@@ -210,19 +210,19 @@ struct AntigravityConversationTests {
         for method in ["session/prompt", "session/set_config_option", "session/set_mode"] { #expect(!sent.joined().contains(method)) }
     }
 
-    @Test func aModelIsListedByAgysNameAndByItsIdWhereAgyNamesNone() throws {
+    @Test func aModelIsListedByAgysNameAndByItsIdSpelledOutWhereAgyNamesNone() throws {
         let (stub, home) = try fixture()
         try stub.script(acp: ["name:gemini-pro": "Gemini 4 Pro", "name:gemini-flash": " "])
         let listing = try AntigravityModels.probe(binary: stub.executable, home: home,
                                                   environment: ["PATH": ProcessInfo.processInfo.environment["PATH"] ?? ""])
-        #expect(listing.names == ["google/gemini-pro": "Gemini 4 Pro"])
-        #expect(listing.name(of: "google/gemini-flash") == nil)
+        #expect(listing.names == ["google/gemini-pro": "Gemini 4 Pro", "google/gemini-flash": "Gemini Flash"])
 
         // A name that only repeats the id is none.
         try stub.script(acp: ["name:gemini-pro": "gemini-pro", "name:gemini-flash": "gemini-flash"])
         let plain = try AntigravityModels.probe(binary: stub.executable, home: home,
                                                 environment: ["PATH": ProcessInfo.processInfo.environment["PATH"] ?? ""])
-        #expect(plain.names == nil && plain.models == listing.models)
+        #expect(plain.names == ["google/gemini-pro": "Gemini Pro", "google/gemini-flash": "Gemini Flash"])
+        #expect(plain.models == listing.models)
     }
 
     @Test func aProbeWhoseConversationResumesWithoutOptionsOpensOneNewOne() throws {
