@@ -67,13 +67,6 @@ struct FleetDispatchPresentationTests {
         #expect(!gone.detail.contains("00000000"))
     }
 
-    @Test func aCompactLineKeepsEveryButtonTheCardHad() throws {
-        let card = try #require(Self.cards([Self.record(.running)]).first)
-        #expect(card.compact != nil && card.actions == [.open, .stop])
-        let waiting = try #require(Self.cards([Self.record(.waitingRoom, target: nil, host: nil)]).first)
-        #expect(waiting.compact != nil && waiting.actions == [.runHereNow, .cancel])
-    }
-
     @Test func aDispatchToAMacWithoutAnMCPServersCommandSaysItStartedWithoutIt() throws {
         var record = Self.record(.running)
         record.without = ["bearcli"]

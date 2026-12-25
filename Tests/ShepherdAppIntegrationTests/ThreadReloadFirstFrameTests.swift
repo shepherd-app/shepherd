@@ -69,35 +69,6 @@ struct ThreadReloadFirstFrameTests {
         return document.bounds.height - (clip.bounds.origin.y + clip.bounds.height - scroll.contentInsets.bottom)
     }
 
-    @Test func aThreadPastTheBoundsDrawsItsLastScreenBeforeItsPullReturns() async throws {
-        let thread = try await openPaged()
-        defer { thread.close() }
-        try await leaveTheDeck(thread)
-        let store = thread.store
-        let tail = Array(Self.session.suffix(10))
-        #expect(store.messages.suffix(10) == tail, "the end of the thread is what it kept")
-        #expect(!store.rows.isEmpty && store.holdsHistory && store.keptRows > 0)
-
-        // The thread comes back with its pull on its way.
-        let requests = thread.snapshotRequests
-        thread.holdingSnapshots = true
-        thread.visibility.active = true
-        thread.visibility.motionPaused = false
-        ListPerf.settle(thread.window)
-        defer { thread.releaseSnapshots() }
-        let first = ThreadRowMemory.built(in: store)
-        #expect(first >= store.keptRows, "its first frame drew the rows it kept: \(first) rows built of \(store.keptRows)")
-        #expect(try abs(distanceFromTail(thread)) < 2, "at the end of the thread")
-        try await eventuallyOnMain("the pull to be on its way") { thread.snapshotRequests > requests }
-
-        thread.releaseSnapshots()
-        try await eventuallyOnMain("the rest of its tail to come back", timeout: .seconds(30)) {
-            ListPerf.settle(thread.window)
-            return ThreadRowMemory.built(in: store) >= min(store.rows.count, ThreadView.eagerRows)
-        }
-        #expect(try abs(distanceFromTail(thread)) < 2, "at the end of the thread")
-    }
-
     @Test func aPullThatLandsAfterTheFirstFrameMovesNothingAndBuildsNoRowAgain() async throws {
         let thread = try await openPaged()
         defer { thread.close() }

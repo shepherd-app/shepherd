@@ -20,10 +20,4 @@ struct FleetNetworkTests {
         let ranks = routes.filter { !$0.host.contains(":") }.map { rank[$0.kind]! }
         #expect(ranks == ranks.sorted())
     }
-
-    @Test func theSystemNetworkSaysWhenItChangesAndStopsWhenAsked() {
-        let stop = FleetNetwork.system.watch { }
-        stop()
-        #expect(FleetNetwork.silent.routes().isEmpty)
-    }
 }

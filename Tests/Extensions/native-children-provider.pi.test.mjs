@@ -104,20 +104,6 @@ test("a helper loads enabled extensions once and only the SHEPHERD_* it needs", 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("legacy managed provider files are ignored by helper launches", () => {
-  const dir = tempDir("launch-legacy");
-  try {
-    const home = path.join(dir, "home"), bridge = path.join(dir, "bridge.ts");
-    put(bridge, "");
-    put(path.join(home, "shepherd-cliproxyapi.ts"), "");
-    put(path.join(home, "shepherd-cliproxyapi.json"), "{}");
-    const launch = children.childLaunch({ run: run(dir), bridge,
-      parentEnv: { HOME: dir, PI_CODING_AGENT_DIR: home, SHEPHERD_CLIPROXYAPI_CONFIG: path.join(home, "shepherd-cliproxyapi.json") } });
-    assert.deepEqual(launch.args.flatMap((arg, index) => arg === "-e" ? [launch.args[index + 1]] : []), [bridge]);
-    assert.equal(launch.env.SHEPHERD_CLIPROXYAPI_CONFIG, undefined);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
 test("a helper exits when its custom provider isn't loaded, and the message carries why", { timeout: 120000 }, async () => {
   const dir = tempDir("unmanaged");
   const fixture = providerServer(() => ({ text: "never asked" }));

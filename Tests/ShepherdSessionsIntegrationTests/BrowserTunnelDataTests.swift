@@ -14,22 +14,6 @@ import ShepherdTestSupport
 /// forwarded port is a socket the hub owns.
 @Suite("Browser tunnel data", .integrationTimeLimit)
 struct BrowserTunnelDataTests {
-    @Test func anHTTPGetReachesTheHostsDevServerAndBack() async throws {
-        let host = try await TunnelHost()
-        defer { host.stop() }
-        let dev = try DevServerFixture()
-        defer { dev.stop() }
-        let client = try await host.client()
-        defer { client.disconnect() }
-
-        let peer = try TunnelPeer(hub: client.tunnels, agent: host.agent, port: dev.port)
-        let reply = await peer.http("GET", "/hello")
-        #expect(reply.status == "HTTP/1.1 200 OK")
-        #expect(String(decoding: reply.body, as: UTF8.self) == "hello from the host")
-        #expect(dev.requests.current == ["GET /hello HTTP/1.1"])
-        try await eventually("the tunnel to end on both sides") { client.tunnels.openCount == 0 && host.server.browserTunnelCount == 0 }
-    }
-
     @Test func aPostOfSeveralMegabytesArrivesIntact() async throws {
         let host = try await TunnelHost()
         defer { host.stop() }

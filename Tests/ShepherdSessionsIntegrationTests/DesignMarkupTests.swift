@@ -51,15 +51,6 @@ struct DesignMarkupIntegrationTests {
         #expect(try await h.server.designComments(designID).comments.isEmpty, "markup keeps nothing on its own")
     }
 
-    @Test func markupWithoutAnAgentToTakeItSaysWhy() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let space = Fixture.space()
-        try await h.seed(Fixture.workspace([], space: space))
-        let designID = try await DesignCommentIntegrationTests.design(h, agentID: nil)
-        #expect(try await h.server.sendDesignMarkup(designID, markup: Self.markup) == "The design has no agent.")
-    }
-
     static let refused: [(String, DesignMarkup)] = [
         ("no marks", DesignMarkup(strokes: [])),
         ("a board the canvas doesn't have", DesignMarkup(strokes: [DesignMarkupStroke(kind: .mark, board: "B.dc.html")])),

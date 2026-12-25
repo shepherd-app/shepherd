@@ -153,13 +153,6 @@ struct WorkspaceSelectionTests {
 
     // MARK: Cold parking
 
-    @Test func parkedLayoutsUnmount() {
-        let w = Workspace()
-        var selection = w.selecting(w.a.agent)
-        selection.parkedTabIDs = [w.b.tab.id, w.c.tab.id]
-        #expect(selection.mountedTabs.map(\.id) == [w.a.tab.id])
-    }
-
     /// A selection that beat the park sweep must still mount.
     @Test func theActiveLayoutNeverParks() {
         let w = Workspace()

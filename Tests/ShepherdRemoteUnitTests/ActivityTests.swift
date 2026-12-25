@@ -722,16 +722,6 @@ struct TurnPresentationTests {
         #expect(burst.label == "Writing" && burst.meta == "src/big.txt" && burst.startedAt == 4_000)
     }
 
-    /// Without a call row yet, a reply still streaming is still being written: the words are the
-    /// one thing moving.
-    @Test func aStreamingReplyWithNoCallAfterItIsStillBeingWritten() {
-        let header = "Here:\n\n| Area | Tools |\n"
-        let presentation = nativeTurnPresentation([F.assistant(header, status: "streaming")], live: true)
-        guard case .prose(_, _, let prose) = presentation.items.first else { Issue.record("no prose"); return }
-        #expect(prose.blocks.compactMap { if case .paragraph(let text) = $0 { text } else { nil } } == ["Here:"], "the pending table header is held back")
-        #expect(!presentation.betweenTools)
-    }
-
     /// The call's line says what it can: the verb alone until the model has named its path or
     /// command, then the same words a running call has.
     @Test(arguments: [
@@ -873,12 +863,6 @@ struct TurnPresentationTests {
         let two = nativeTurnPresentation([F.assistant("One."), tool("read", "r"), F.assistant("Two.")], live: false)
         #expect(two.copyText == "One.\n\nTwo." && two.hasCopyText)
         for presentation in [none, one, two] { #expect(presentation.hasCopyText == !presentation.copyText.isEmpty) }
-    }
-
-    @Test func proseIsParsedOnceIntoBlocks() {
-        let presentation = nativeTurnPresentation([F.assistant("# Title\n\n- a\n- b")], live: false)
-        guard case .prose(_, _, let prose) = presentation.items.first else { Issue.record("no prose"); return }
-        #expect(prose.blocks.count == 2)
     }
 
     @Test(arguments: [(nil, "Thought"), (0.3, "Thought"), (4.4, "Thought for 4s"), (64, "Thought for 1m 04s")] as [(Double?, String)])

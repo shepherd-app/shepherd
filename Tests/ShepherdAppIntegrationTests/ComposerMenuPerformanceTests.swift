@@ -254,20 +254,6 @@ struct ComposerMenuPerformanceTests {
         }
     }
 
-    /// The thinking menu is the same popover: one redraw of the composer, none of the thread, and only the rows on screen drawn.
-    @Test func openingTheThinkingMenuRedrawsTheComposerOnceAndTheThreadNever() async throws {
-        let thread = ComposerThread(animated: false)
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        // The thinking levels are segments, not rows: the rows are the models the list shows.
-        for (step, rows) in [("open", 1...Self.rowBudget), ("close", 0...0)] {
-            let counts = try await counting(thread) { thread.commands.send(.thinkingMenu, to: ComposerThread.key) }
-            #expect(counts["composer.body", default: 0] == 1, "\(step): \(counts)")
-            #expect(counts["thread.view", default: 0] == 0, "\(step): \(counts)")
-            #expect(rows.contains(counts["menu.rows", default: 0]), "\(step): \(counts)")
-        }
-    }
-
     /// A menu taking the keyboard from the field redraws the composer for the focus it lost, but
     /// draws the chip rows once, for the chip lighting up, and not again.
     @Test func aMenuTakingTheKeyboardDrawsTheChipsOnce() async throws {

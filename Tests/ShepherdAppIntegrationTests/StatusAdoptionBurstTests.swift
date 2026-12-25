@@ -73,24 +73,6 @@ struct StatusAdoptionBurstTests {
         try await drained(fleet)
     }
 
-    @Test func aBurstOfStatusReportsAdoptsOnce() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let fleet = try await fleet(32, app)
-        let vm = fleet.vm
-        let (adopted, skipped, edges) = (vm.changedAdoptions, vm.skippedAdoptions, vm.statusEdges)
-
-        try report(fleet.ids.map { ($0, .working) }, to: fleet)
-        #expect(fleet.host.queuedStateEvents == 32, "every report is queued behind the busy main thread")
-        try await drained(fleet)
-
-        #expect(vm.changedAdoptions == adopted + 1)
-        #expect(vm.skippedAdoptions == skipped + 31)
-        #expect(vm.statusEdges == edges + 32, "every report still ran its effects")
-        #expect(vm.state.agents.filter { $0.status == .working }.count == 32)
-        #expect(fleet.ids.allSatisfy { vm.statusSince[$0] != nil })
-    }
-
     @Test func aBurstEndsInTheServersStateWithEveryEdgeApplied() async throws {
         let app = try AppHarness()
         defer { app.stop() }

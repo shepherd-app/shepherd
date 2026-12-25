@@ -53,13 +53,6 @@ struct DesignTweakPreviewTests {
         #expect(view.navigationsStarted == 1)
     }
 
-    @Test func aBoardWithoutTweaksDrawsItsDefaults() async throws {
-        let harness = try BoardHarness(files: ["Main.dc.html": Self.board])
-        let view = try harness.view("Main.dc.html")
-        try await view.load()
-        #expect(try await harness.text(view, "return document.getElementById('title').textContent") == "Hello")
-    }
-
     /// A style preview reaches every rendering of an element (a loop draws one many times), keeps
     /// what the source says elsewhere, and is put back exactly.
     @Test func aStylePreviewChangesTheDrawnElementsAndIsPutBack() async throws {

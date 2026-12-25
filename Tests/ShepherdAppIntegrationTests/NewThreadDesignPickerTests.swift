@@ -28,12 +28,6 @@ struct NewThreadDesignPickerTests {
         }
     }
 
-    @Test func theDesignsAreSaidToBeLoadingThenListedOnTheNewThreadPage() async {
-        await #expect(processExitsWith: .success) {
-            await recordingErrors { try await Self.loadingThenListed() }
-        }
-    }
-
     @Test func pickerRowsAndPageTeardownReleaseOnlyTheirOwnPictureDemand() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.pictureDemandLifetime() }

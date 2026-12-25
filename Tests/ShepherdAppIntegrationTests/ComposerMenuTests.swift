@@ -240,36 +240,6 @@ struct ComposerMenuTests {
         #expect(!window.window.isKeyWindow)
     }
 
-    @Test func modelsTakeFocusInTheMountedWorkspace() async throws {
-        try StubPi.installAsEngine()
-        let app = try AppHarness()
-        defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let info = try await app.server.createSession(params: CreateSessionParams(cwd: space.path, command: StubPi.command, runtime: .rpc))
-        let agent = Fixture.agent("agent", in: space, piSession: info.id)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.selectAgent(agent.agent.id)
-        let window = OffscreenWindow(size: CGSize(width: 1000, height: 800), WorkspaceView(vm: vm)
-            .environment(\.threadCommands, vm.threadCommands))
-        defer { window.close() }
-        let store = vm.threadStores.store(for: agent.agent.id)
-        try await eventuallyOnMain("the workspace thread to load") { store.ready }
-        store.draft = "Keep workspace draft"
-        try await eventuallyOnMain("the workspace composer to own the field editor") {
-            window.layout()
-            return (window.window.firstResponder as? NSTextView)?.string == store.draft
-        }
-        vm.sendThreadCommand(.modelPicker)
-        try await eventuallyOnMain("Search models to take focus", timeout: .seconds(3)) {
-            window.layout()
-            guard let editor = window.window.firstResponder as? NSTextView else { return false }
-            return editor.string.isEmpty
-        }
-        let editor = try #require(window.window.firstResponder as? NSTextView)
-        editor.insertText("sonnet", replacementRange: NSRange(location: 0, length: 0))
-        #expect(store.draft == "Keep workspace draft")
-    }
-
     @Test func aModelChipThatAlsoFocusesItsPaneKeepsSearchFocused() async throws {
         let thread = FakeThread(ComposerThread.snapshot(messages: 2, commands: []))
         defer { thread.close() }

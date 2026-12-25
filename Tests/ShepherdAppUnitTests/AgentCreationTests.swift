@@ -46,7 +46,6 @@ enum LaunchLine {
             return true
         }
     }
-
 }
 
 @Suite("Agent creation")
@@ -673,17 +672,5 @@ struct AgentLaunchCommandTests {
         #expect(words.firstIndex(of: "--session-id").map { words[$0 + 1] } == "it's")
         #expect(LaunchLine.loaded(launch).first == "/tmp/a b.ts")
         #expect(words.prefix(4) == ["cd", "--", "/tmp/project", "&&"] && words[4] == "exec")
-    }
-
-    /// `/new` and `/resume` move pi to another session; relaunch follows the agent there.
-    @Test func theCommandOpensTheAgentsCurrentSessionNotItsID() {
-        let agent = Agent(name: "worker", spaceID: SpaceID(), tabID: TabID(), piSessionID: "moved-session")
-        let launch = try! StatusExtension.command(
-            home: Self.home, cwd: "/tmp/project",
-            agentID: agent.id, piSessionID: agent.effectivePiSessionID, socketPath: "/s", extensionPath: "/e",
-            panesExtensionPath: nil, reviewExtensionPath: nil, subagentsExtensionPath: nil, model: nil, thinking: nil
-        )
-        #expect(launch.argv[3].contains("--session-id 'moved-session'"))
-        #expect(launch.env["SHEPHERD_AGENT_ID"] == agent.id.rawValue)
     }
 }

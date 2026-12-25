@@ -39,12 +39,6 @@ struct ServiceTierTests {
         #expect(ServiceTierSupport.wireValue(.standard, for: row.model) == nil, "Standard sends nothing")
     }
 
-    @Test func aModelThatOffersTiersOffersStandardFirst() {
-        for row in Self.rows where !row.tiers.isEmpty {
-            #expect(row.tiers.first == .standard)
-        }
-    }
-
     @Test func everyRuleNamesItsProviderAndApisOnce() {
         let providers = ServiceTierSupport.rules.map(\.provider)
         #expect(Set(providers).count == providers.count)

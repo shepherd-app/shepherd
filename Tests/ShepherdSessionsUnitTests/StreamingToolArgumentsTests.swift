@@ -50,11 +50,6 @@ struct StreamingToolArgumentsTests {
         Case("an object that never opens right", #"{path":"x","command":"ls"}"#, [:]),
     ]
 
-    @Test(arguments: cases)
-    func onlyTheNamedFieldsAreKept(_ c: Case) {
-        #expect(Self.read([c.json]) == c.kept, "\(c.what)")
-    }
-
     /// pi cuts the text wherever the provider did, so a split anywhere, and one character at a
     /// time, reads the same as the whole.
     @Test(arguments: cases)

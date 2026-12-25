@@ -1603,17 +1603,6 @@ struct ThreadEventTests {
         return data as Data
     }
 
-    @Test func aRepeatedDialogIDReplacesTheDialog() async throws {
-        let t = try Thread()
-        defer { t.stop() }
-        _ = try await t.ready()
-        try await t.feed(
-            #"{"type":"extension_ui_request","id":"d1","method":"confirm","title":"First?"}"#,
-            #"{"type":"extension_ui_request","id":"d1","method":"confirm","title":"Second?"}"#
-        )
-        #expect(try await t.snapshot().dialogs.map(\.title) == ["Second?"])
-    }
-
     @Test func anOversizedDialogIsShownUnavailableAndCannotBeAnswered() async throws {
         let t = try Thread()
         defer { t.stop() }

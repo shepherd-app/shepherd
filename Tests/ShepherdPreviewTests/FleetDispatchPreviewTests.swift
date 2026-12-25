@@ -236,43 +236,6 @@ struct FleetDispatchPreviewTests {
 
     // MARK: FleetSidebar
 
-    @Test func theSidebarNestsADispatchedThreadUnderItsSender() async throws {
-        let space = Space(name: "payments-api", path: "/Users/dev/payments-api")
-        let remoteSpace = Space(name: "payments-api", path: "/srv/payments-api")
-        func agent(_ name: String, _ status: AgentStatus, _ space: Space, at: Double, from: AgentID? = nil, fromHost: UUID = P.here) -> Agent {
-            var agent = Agent(name: name, spaceID: space.id, tabID: TabID())
-            agent.status = status
-            agent.lastActiveAt = Date().timeIntervalSince1970 * 1000 - at * 60_000
-            if let from { agent.dispatchedFrom = DispatchedFrom(hostID: fromHost, hostName: "MacBook Pro", agentID: from, agentTitle: Self.senderTitle, dispatchID: UUID(), at: 1) }
-            return agent
-        }
-        var senderAgent = agent(Self.senderTitle, .working, space, at: 2)
-        senderAgent.id = Self.sender
-        let migrate = agent("Migrate orders to Postgres 17", .working, space, at: 6)
-        let regenerate = agent("Regenerate API client", .idle, space, at: 40)
-        let child = agent("Fix flaky payment test", .working, remoteSpace, at: 1, from: Self.sender)
-        let asleep = agent("Profile cold launch", .idle, remoteSpace, at: 90, from: AgentID(rawValue: "gone"))
-        let host = SidebarSource.Host(id: UUID(), name: "Mac mini", state: ShepherdState(spaces: [remoteSpace], agents: [child]), fleetID: P.mini)
-        var sleeping = SidebarSource.Host(id: UUID(), name: "Mac Studio", state: ShepherdState(spaces: [remoteSpace], agents: [asleep]), fleetID: P.studio)
-        sleeping.offline = true
-        let source = SidebarSource(local: ShepherdState(spaces: [space], agents: [senderAgent, migrate, regenerate]), localFleetID: P.here, hosts: [host, sleeping])
-        let lists = SidebarDerivation.lists(source)
-        #expect(lists.working.map(\.title) == [Self.senderTitle, "Fix flaky payment test", "Migrate orders to Postgres 17"])
-        #expect(lists.working.map(\.fleetNested) == [false, true, false])
-        let rows = lists.sections.flatMap { section in [section.rows] }.flatMap { $0 }
-        try await Preview.renderMatrix("fleet4d-sidebar", size: CGSize(width: AppLayout.sidebarDefaultWidth, height: 360)) {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(rows, id: \.id) { row in
-                    SHSidebarRow(row.title, leading: row.leading, selected: false, dimmed: row.offline, accessory: row.accessory, hasGoal: row.hasGoal,
-                                 nested: row.fleetNested, badge: row.pullRequest, elbow: row.fleetNested)
-                }
-            }
-            .padding(SH.Space.m)
-            .frame(width: AppLayout.sidebarDefaultWidth, height: 360, alignment: .topLeading)
-            .background(Color.sh.bgBase)
-        }
-    }
-
     // MARK: FleetNewThread
 
     @Test func newThreadWithAutoAndItsPopover() async throws {

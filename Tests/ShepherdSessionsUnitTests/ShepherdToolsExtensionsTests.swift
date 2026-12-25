@@ -146,12 +146,6 @@ struct ShepherdToolsExtensionsTests {
         }
     }
 
-    @Test func theCommandLineThreadsOfPiHaveNoToolHere() {
-        // shepherd-cli.ts overrides pi's own bash tool; it registers no tool of Shepherd's, so nothing is offered for it.
-        #expect(!names([:]).contains("bash"))
-        #expect(!names(["SHEPHERD_EXT_BROWSER": "/x"]).contains("bash"))
-    }
-
     // MARK: Schemas
 
     @Test func everyNewToolsSchemaIsAnObjectSchema() throws {

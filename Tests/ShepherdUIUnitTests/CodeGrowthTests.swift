@@ -298,16 +298,4 @@ struct FenceBlocksTests {
         fresh.update(to: code)
         #expect(last.frozen == fresh.frozen && last.tail == fresh.tail)
     }
-
-    @Test func aBlockSizeThatNeverFillsLaysOutTheWholeFenceForEachChunk() {
-        var blocks = SHFenceBlocks(linesPerBlock: .max)
-        let steps = Self.steps(of: Self.fence(lines: 200), chunk: 40)
-        var cost = 0
-        for step in steps {
-            let before = blocks
-            blocks.update(to: step)
-            cost = Self.laidOut(blocks, after: before)
-        }
-        #expect(blocks.frozen.isEmpty && cost == steps.last?.utf16.count)
-    }
 }

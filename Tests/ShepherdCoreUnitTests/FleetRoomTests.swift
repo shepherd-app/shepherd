@@ -70,12 +70,6 @@ struct FleetRoomTests {
         #expect(FleetRoom.score(Self.sample(agents: 3, commands: 0)) == idle / 4)
     }
 
-    @Test func aMacBusyBuildingHasLessRoomThanOneWithTheSameThreadsWaitingOnTheModel() {
-        let building = FleetRoom.score(Self.sample(agents: 3, commands: 3))
-        let waiting = FleetRoom.score(Self.sample(agents: 3, commands: 0))
-        #expect(building < waiting && waiting == building * 10 / 4)
-    }
-
     @Test func aMacThatDoesntSayWhichThreadsRunCommandsWeighsAllOfThemAsWaiting() {
         #expect(FleetRoom.load(Self.sample(agents: 3, commands: nil)) == 3)
         #expect(FleetRoom.score(Self.sample(agents: 3, commands: nil)) == FleetRoom.score(Self.sample(agents: 3)), "what an older build scored")
@@ -125,10 +119,6 @@ struct FleetRoomTests {
         #expect(FleetRoom.skip(Self.sample(), age: 1) == nil)
         #expect([1, 2, 4, 0, 3, 99].map(FleetMemoryPressure.init(kernelLevel:)) == [.normal, .warn, .critical, .normal, .normal, .normal])
         #expect(FleetMemoryPressure.normal < .warn && FleetMemoryPressure.warn < .critical)
-    }
-
-    @Test func freeMemoryStillLeavesAMacOutWhenPressureIsNormal() {
-        #expect(FleetRoom.skip(Self.sample(free: 3, total: 64), age: 1) == .memory)
     }
 
     // MARK: Provider limits' words

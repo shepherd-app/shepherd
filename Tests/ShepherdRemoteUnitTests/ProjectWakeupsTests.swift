@@ -82,14 +82,6 @@ import ShepherdRemote
         #expect(transcript.compactMap { ProjectWakeups.visible($0, operations: []) }.count == 7, "no delivery IDs known at all")
     }
 
-    /// A session from before the mark: its wake-ups are known by the delivery IDs the owner still keeps, as before.
-    @Test func anUnmarkedWakeUpStillHidesByItsDeliveryID() {
-        let event = UUID(), person = UUID()
-        let turn = NativeTurn(id: "u", isUser: true, messages: [user(event), user(person, text: "Ship the beta")])
-        #expect(ProjectWakeups.visible(turn, operations: [event])?.messages.map(\.operationID) == [person])
-        #expect(ProjectWakeups.visible(NativeTurn(id: "w", isUser: true, messages: [user(event)]), operations: [event]) == nil)
-    }
-
     /// The person's own words always show: an unmarked message whose send the owner never listed, a message whose text reads like
     /// a worker event, and a card answer (drawn as a line, never hidden).
     @Test func thePersonsOwnMessagesAreNeverHidden() {

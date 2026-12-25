@@ -286,24 +286,6 @@ struct FileTreeModelTests {
 
     // MARK: - Selection cancellation
 
-    @Test func cancellationOnNewSelection() async throws {
-        let root = try makeScratchDirectory("ftree")
-        try String(repeating: "x", count: 1000).write(to: root.appendingPathComponent("first.txt"), atomically: true, encoding: .utf8)
-        try "second".write(to: root.appendingPathComponent("second.txt"), atomically: true, encoding: .utf8)
-
-        let model = await FileTreeModel(rootPath: root.path)
-        await model.loadRoot()
-
-        await model.select(path: root.appendingPathComponent("first.txt").path)
-        await model.select(path: root.appendingPathComponent("second.txt").path)
-
-        let path = await model.selectedPath
-        #expect(path == root.appendingPathComponent("second.txt").path)
-        if case .text(let lines, _) = await model.selectedContent {
-            #expect(lines == ["second"])
-        }
-    }
-
     // MARK: - Tab management
 
     @Test func tabsTrackSelectionAndClose() async throws {

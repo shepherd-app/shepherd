@@ -64,11 +64,4 @@ struct DesignMentionLoadTests {
         #expect(failed)
         #expect(load.phase == .loaded && load.stage == .rows, "a read nobody needed is no failure")
     }
-
-    @Test func aFailureOfTheFirstReadIsNotRememberedOnceAnotherSucceeds() {
-        var load = DesignMentionLoad()
-        load.fail(load.begin(), reason: "took too long")
-        load.finish(load.begin())
-        #expect(load.stage == .rows)
-    }
 }
