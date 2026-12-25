@@ -680,6 +680,17 @@ extension SessionServer {
         ShepherdLog.warning("agent \(agentID)'s goal stays paused after its move")
     }
 
+    /// `resumeCarriedGoal` for an engine that hasn't served yet, however long it takes, while it lives.
+    @MainActor
+    private func resumeCarriedGoalOnceServed(_ agentID: AgentID, _ goal: NativeGoal) async {
+        while await enqueueValue({
+            self.rpcThread(forAgent: agentID).map { $0.session.isAlive && !$0.isServable } == true
+        }) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        await resumeCarriedGoal(agentID, goal)
+    }
+
     /// The thread's level on its new model. The listing can ask a provider, so it is read off the main actor.
     @MainActor
     private func handOffThinking(_ plan: HandOffPlan) async -> ThinkingLevel? {
@@ -796,7 +807,7 @@ extension SessionServer {
         } catch {
             return .failed(String(describing: error))
         }
-        let deadline = ContinuousClock.now + .seconds(120)
+        let deadline = ContinuousClock.now + handOffStartLimit
         var servedSince: ContinuousClock.Instant?
         while ContinuousClock.now < deadline {
             let state = await enqueueValue { () -> (alive: Bool, servable: Bool, restored: Bool, problem: String?) in
@@ -847,7 +858,11 @@ extension SessionServer {
         }
         if restored, let goal = plan.goal { await resumeCarriedGoal(agentID, goal) }
         await enqueueValue {
-            if restored, let thread = self.rpcThread(forAgent: agentID) { thread.recordHostNotice(reason) }
+            // An engine only slow to come back is still the thread's: it says why too, and takes its goal up once it serves.
+            if let thread = self.rpcThread(forAgent: agentID), thread.session.isAlive {
+                thread.recordHostNotice(reason)
+                if !restored, let goal = plan.goal { Task { @MainActor in await self.resumeCarriedGoalOnceServed(agentID, goal) } }
+            }
             self.finishHarnessSwitch(agentID, .failure(code: "harness_failed", message: reason))
         }
     }
