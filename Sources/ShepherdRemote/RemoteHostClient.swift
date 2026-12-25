@@ -847,6 +847,8 @@ public final class RemoteHostClient: @unchecked Sendable {
             capabilities.contains(RemoteProtocol.nativeImagesCapability) ? nil : "Update Shepherd on the host to see this thread's images."
         case .setServiceTier:
             capabilities.contains(RemoteProtocol.nativeServiceTierCapability) ? nil : "Update Shepherd on the host to change its speed."
+        case .stopBackgroundTask, .backgroundOutput:
+            capabilities.contains(RemoteProtocol.nativeBackgroundTasksCapability) ? nil : "Update Shepherd on the host to control background tasks."
         case .send where !request.images.isEmpty:
             capabilities.contains(RemoteProtocol.nativeThreadV2Capability) ? nil : "Update Shepherd on the host to send images."
         default:
@@ -871,7 +873,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         for (capability, action) in [(RemoteProtocol.checkpointRecoveryCapability, "checkpointRecovery"), (RemoteProtocol.nativeRetryCapability, "retry"), (RemoteProtocol.nativeInterruptCapability, "interrupt"),
                                      (RemoteProtocol.nativeServiceTierCapability, "setServiceTier"), (RemoteProtocol.nativeGoalCapability, "goal"),
                                      (RemoteProtocol.nativeImagesCapability, "images"), (RemoteProtocol.nativeReplyImagesCapability, "replyImages"),
-                                     (RemoteProtocol.nativeQueueSubagentCapability, "queueSubagent"),
+                                     (RemoteProtocol.nativeQueueSubagentCapability, "queueSubagent"), (RemoteProtocol.nativeBackgroundTasksCapability, "backgroundTasks"),
                                      (RemoteProtocol.designReferencesCapability, "designReferences")]
         where !capabilities.contains(capability) {
             value.supportedActions.removeAll { $0 == action }
@@ -1008,7 +1010,7 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// `cancellable`). Everything with an operation id is a mutation whose outcome must be heard.
     static func isRead(_ request: NativeThreadRequest) -> Bool {
         switch request {
-        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image: true
+        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .backgroundOutput: true
         default: false
         }
     }
@@ -1126,7 +1128,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard supports(.agentActions), capabilities.contains(action.capability) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: action.updateRequired)
         }
-        let reply = try await request { .agentAction(id: $0, agentID: agentID, action: action) }
+        // A model writes the name: the host gives it up to 60 s.
+        let reply = if case .autoRename = action {
+            try await slowRequest(timeout: 75) { .agentAction(id: $0, agentID: agentID, action: action) }
+        } else {
+            try await request { .agentAction(id: $0, agentID: agentID, action: action) }
+        }
         try expectOk(reply)
     }
 

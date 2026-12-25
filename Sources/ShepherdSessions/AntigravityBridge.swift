@@ -68,6 +68,7 @@ struct AntigravityConfiguration {
     /// agy's own environment, which its commands inherit: the allowlist, nothing of Shepherd's.
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
         AntigravityHarness.environment(inherited: environment, loginPath: nil, fullAccess: fullAccess)
+            .merging(fullAccess ? CommandEnvironment.shellStartup(environment) : [:]) { $1 }
     }
 }
 
@@ -192,8 +193,8 @@ final class AntigravityBridge {
         history = try AntigravityHistory(home: configuration.home, session: configuration.session, cwd: configuration.cwd,
                                          seed: configuration.seed)
         relay = MuseToolRelay(host: host)
-        // agy loads a client's tools only when it looks for them; Shepherd's are wanted from the start.
-        relay.toolMeta = ["antigravity/alwaysLoad": true]
+        // Its tools are never marked `antigravity/alwaysLoad`. agy finds the rest on demand, but marked ones share a budget with
+        // skills and other servers, and past it agy drops the largest without a word: the ones that start subagents and threads.
         composeInstructions()
     }
 

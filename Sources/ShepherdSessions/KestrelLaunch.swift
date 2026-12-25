@@ -282,6 +282,13 @@ public enum KestrelLaunch {
         return PiLaunch.Line(script: script)
     }
 
+    /// Set after the login shell that starts Kestrel, so only the shells Kestrel starts run `CommandEnvironment`'s script.
+    static func commandStartup(_ environment: [String: String]) -> String {
+        let exports = CommandEnvironment.shellStartup(environment).sorted { $0.key < $1.key }
+            .map { " \($0.key)=\(PiLaunch.quoted($0.value))" }.joined()
+        return exports.isEmpty ? "" : "export\(exports); "
+    }
+
     static func sideChat(_ context: Context, _ agent: Agent) -> Context {
         var context = context
         context.readOnly = agent.sideChatOf != nil
@@ -340,10 +347,12 @@ public enum KestrelLaunch {
         }
         // Off is Kestrel's own default.
         let level = thinking.flatMap { $0 == .off ? nil : $0.rawValue }
-        return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
-                                         instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories,
-                                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments, coordinator: coordinator,
-                                         context: sideChat(context, agent), seedHistory: seedHistory).argv,
+        var start = line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
+                         instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories,
+                         serviceTier: agent.serviceTier, mcpServers: mcp.arguments, coordinator: coordinator,
+                         context: sideChat(context, agent), seedHistory: seedHistory)
+        start.script = commandStartup(toolEnvironment) + start.script
+        return SessionCommand(argv: start.argv,
                               // The host's tools for the thread read these, as pi's extensions do (`ShepherdHostTools`). The MCP
                               // servers' values are expanded by Kestrel from its environment, never its arguments.
                               env: engine.environment.merging(toolEnvironment) { $1 }.merging(mcp.environment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath,

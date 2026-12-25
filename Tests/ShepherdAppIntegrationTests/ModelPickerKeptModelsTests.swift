@@ -121,6 +121,8 @@ struct ModelPickerKeptModelsTests {
         piBroken.withValue { $0 = true }
         app.server.invalidateHarnessModels(.kestrel)
         _ = try await vm.remoteHosts.listModels(hostID: #require(vm.localHost).id)
+        // The first read gives the list from before; the host says when the ask behind it has failed.
+        try await eventuallyOnMain("the failure") { vm.remoteHosts.knownModels(hostID: nil)?.failedEngines == [.pi, .kestrel] }
         let known = try #require(vm.remoteHosts.knownModels(hostID: nil))
         #expect(known.newThreadModels == ["stub/model-a", "stub/model-b", "kestrel:acme/large"])
         #expect(known.failedEngines == [.pi, .kestrel])

@@ -500,6 +500,7 @@ class MainTests(unittest.TestCase):
     """verify.py end to end on stand-in checks: a pass is reused until --again, and a failure is not."""
 
     def test_a_pass_is_reused_and_again_reruns_it(self):
+        (ROOT / ".build").mkdir(exist_ok=True)  # a fresh checkout has none
         with tempfile.TemporaryDirectory(dir=ROOT / ".build") as scratch:
             ran = Path(scratch) / "ran"
             checks = [make_check("python/fake", f"echo run >> '{ran}'"), make_check("python/bad", "exit 1")]
@@ -712,6 +713,10 @@ def locked(path):
         return False
 
 
+# older_runs() finds the older checkouts' runs with macOS's lsof; without it (GitHub's Ubuntu runner) none is ever seen.
+SEES_OLDER_RUNS = unittest.skipUnless(os.access("/usr/sbin/lsof", os.X_OK), "no /usr/sbin/lsof")
+
+
 class SimulatorLaneTests(unittest.TestCase):
     """The simulator's lanes, in a scratch queue folder with no simulator listed."""
 
@@ -781,6 +786,7 @@ class SimulatorLaneTests(unittest.TestCase):
                 self.assert_runs(after)
                 self.finish(after)
 
+    @patch.object(machine_queue, "SIDE_BY_SIDE", True)
     def test_devices_are_always_taken_in_one_order(self):
         self.assertEqual(machine_queue.parse("simulator:duo,iphone"), ("simulator", ("iphone", "duo")))
         self.assertEqual(machine_queue.parse("simulator"), ("simulator", machine_queue.DEVICES))
@@ -806,6 +812,7 @@ class SimulatorLaneTests(unittest.TestCase):
         self.finish(phone)
         self.assert_runs(later)
 
+    @SEES_OLDER_RUNS
     def test_a_waiting_older_checkout_goes_before_runs_that_come_after_it(self):
         phone = self.run_on("simulator:iphone")
         self.assert_runs(phone)
@@ -831,6 +838,7 @@ class SimulatorLaneTests(unittest.TestCase):
         self.assert_runs(phone)
         self.assert_runs(pad)
 
+    @SEES_OLDER_RUNS
     def test_a_run_that_gave_way_keeps_its_place_before_older_runs_that_came_after_it(self):
         phone = self.run_on("simulator:iphone")
         self.assert_runs(phone)
@@ -867,6 +875,7 @@ class SimulatorLaneTests(unittest.TestCase):
         tool.chmod(0o755)
         yield dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}")
 
+    @unittest.skipUnless(machine_queue.SIDE_BY_SIDE, "with under 32 GB the real script takes every device")
     def test_a_shell_takes_its_devices_until_it_ends(self):
         queue = f"'{sys.executable}' '{QUEUE}'"
         script = f'set -e; lanes=$({queue} take "a \'quoted\' flow" iphone duo); eval "$lanes"; echo running; read -r'

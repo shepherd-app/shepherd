@@ -31,6 +31,32 @@ extension ShepherdViewModel {
         if pendingRenames.submit(row, name: trimmed, hostName: host) { sendPendingRename(row) }
     }
 
+    /// The host a row's thread runs on, and the thread there.
+    private func renameRef(_ row: SidebarRowID) -> RemoteAgentRef? {
+        switch row {
+        case .local(let id): localRef(id)
+        case .remote(let target): target
+        default: nil
+        }
+    }
+
+    func canAutoRename(_ row: SidebarRowID) -> Bool {
+        guard let ref = renameRef(row) else { return false }
+        return remoteHosts.allConnections.first { $0.id == ref.hostID }?.supportsAutoRename == true
+    }
+
+    /// Auto Rename: the thread's host names it with its Short text model. The old name shows until the new one arrives with the
+    /// host's state; a failure says why and changes nothing.
+    func autoRenameThread(_ row: SidebarRowID) {
+        guard let ref = renameRef(row), autoRenames.insert(row).inserted else { return }
+        // Not in line with this Mac's other writes: a model answers in seconds, not at once.
+        Task {
+            defer { autoRenames.remove(row) }
+            do { try await remoteHosts.agentAction(ref, action: .autoRename) }
+            catch { fail("Couldn’t rename the thread", error) }
+        }
+    }
+
     private func sendPendingRename(_ row: SidebarRowID) {
         guard let name = pendingRenames.beginSend(row) else { return }
         send(rename: name, of: row)
@@ -38,11 +64,7 @@ extension ShepherdViewModel {
 
     private func send(rename name: String, of row: SidebarRowID) {
         let hosts = remoteHosts
-        let ref: RemoteAgentRef? = switch row {
-        case .local(let id): localRef(id)
-        case .remote(let target): target
-        default: nil
-        }
+        let ref = renameRef(row)
         let operation: @MainActor () async -> Void = { [weak self] in
             var failure: Error?
             do {
