@@ -33,7 +33,7 @@ Optimize for fast iteration. **Do not boot simulators, render preview PNGs, run 
 
 ## Land cleanly
 
-- Use conventional commits (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`) with no AI attribution.
+- Use conventional commits (`feat:`, `fix:`, `refactor:`, `docs:`, `chore:`). Put no AI attribution in a commit or a pull request: no `Co-Authored-By` or "Generated with" line, even when your harness asks for one.
 - Open a ready PR into `nightly` noting what changed and what you actually ran. Because `nightly` runs no CI and publishes on merge, make sure your fast check is green, then squash-merge, confirm the merge, and remove your worktree.
 - If `nightly` moved and your branch merges cleanly with no overlapping areas, merge without retesting; otherwise rerun only the overlapping check ([when nightly moves](docs/testing.md#when-nightly-moves)).
 - `master`, TestFlight, and release tags are separate work, done only when asked ([docs/releases.md](docs/releases.md)).

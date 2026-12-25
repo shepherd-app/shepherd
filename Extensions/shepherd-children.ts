@@ -338,12 +338,12 @@ function claudeChildLaunch(run, parentEnv) {
   const missing = selected.filter(name => !Object.hasOwn(tools, name));
   if (missing.length) throw Error(`Claude Code helper cannot use: ${missing.join(", ")}.`);
   const native = [...new Set(selected.map(name => tools[name]))].sort().join(",");
-  const env = { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHEPHERD_CHILD: "1", SHEPHERD_HOST_TOOLS: "1" };
+  const env = { HOME: home, PATH: parentEnv.PATH || "/usr/bin:/bin:/usr/sbin:/sbin", SHEPHERD_CHILD: "1", SHEPHERD_HOST_TOOLS: "1" };
   if (parentEnv.SHEPHERD_OWNED_THREAD && run.attempt) {
     env.SHEPHERD_OWNED_THREAD = parentEnv.SHEPHERD_OWNED_THREAD;
     env.SHEPHERD_OWNED_BASH = run.attempt;
   }
-  // Where the person's git and gh settings are, for the helper's commands (ClaudeCommandShell).
+  // Where the person's programs, git and gh settings are, for the helper's commands (ClaudeCommandShell).
   for (const name of ["XDG_CONFIG_HOME", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL"]) if (parentEnv[name]) env[name] = parentEnv[name];
   Object.assign(env, commandAccess(parentEnv));
   if (run.skills?.length) env.SHEPHERD_CLAUDE_SKILLS = JSON.stringify(run.skills.map(file => path.basename(file) === "SKILL.md" ? path.dirname(file) : file));

@@ -33,7 +33,10 @@ enum ClaudeCommandShell {
     }
 
     /// What the host adds to a Claude launch: as the login shell sets them, else as the host has them. Blocking the first time.
-    static var hostLocations: [String: String] { locations(LoginShell.exported ?? ProcessInfo.processInfo.environment) }
+    static var hostLocations: [String: String] {
+        let shell = LoginShell.exported ?? ProcessInfo.processInfo.environment
+        return locations(shell).merging(shell.filter { $0.key == "PATH" && !$0.value.isEmpty }) { $1 }
+    }
 
     /// `CLAUDE_CODE_SHELL_PREFIX` for a thread. It takes Claude's stored sign-in away from what Claude runs, then gives a
     /// full-access thread their environment (`CommandEnvironment`). Any other keeps the private home, with their git and
@@ -70,7 +73,8 @@ enum ClaudeCommandShell {
         }
         // The shell Claude Code runs commands in without a prefix. `-f`: their `.zshenv` could print into an MCP
         // server's output or undo these. `noequals`: an MCP argument such as `=x` is not a command to look up.
-        lines.append(#"exec /bin/zsh -f -o noequals -c "$1""#)
+        // `nonomatch`: a pattern that matches no file (`--include=*.swift`) is passed on, as in bash, not the end of the command.
+        lines.append(#"exec /bin/zsh -f -o noequals -o nonomatch -c "$1""#)
         // Claude Code splits a prefix at " -" into a program and its arguments.
         let folder = root.path.contains(" -") ? try ClaudeAccount.temporaryDirectory() : root
         // Claude Code reads this anew for each command, while other threads' turns write theirs: one file per access.

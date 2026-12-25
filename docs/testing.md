@@ -84,6 +84,10 @@ python3 -m unittest discover -s Tests/Release -p 'test_doc_links.py'
   - `changes-review`, `seeded-thread-rename`, `scroll-owner`, `scroll-stability`: targeted behavioral gates.
   - Re-baseline deliberate changes with `scripts/regenerate_golden.py c-wire|c-state` (sets `SHEPHERD_REGENERATE_GOLDEN=1`); every changed row must trace to a named commit.
 
+A third golden, `evals/surface.json`, is what a Claude Code thread is given (instructions, tools, command shell). After a
+deliberate change to one of those, run `scripts/regenerate_golden.py eval-surface`, and score it with the
+[evals](../evals/README.md).
+
 ## Harness tests
 
 - `HarnessSwitchTests` (handoff/failed starts), `HarnessPeerTests` (cross-harness messaging), `HarnessCatalogTests`, `HarnessInstallerTests`. `ManagedKestrelTests` compiles only with `SHEPHERD_MANAGED_ENGINES=1`.

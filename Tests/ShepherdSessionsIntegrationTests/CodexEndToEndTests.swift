@@ -259,6 +259,22 @@ struct CodexEndToEndTests {
         try await h.finish()
     }
 
+    /// `agent_rename`. Codex takes the name and, unlike pi, sends no event that says so.
+    @Test func renamingACodexThreadSticks() async throws {
+        let codex = try await CodexHost.launch()
+        defer { codex.stop() }
+        let thread = try await codex.start(codex.config())
+        _ = try await thread.ready()
+        let server = codex.server, id = thread.agent.id
+        let renamed = try await withCheckedThrowingContinuation { (done: CheckedContinuation<String, any Error>) in
+            server.queue.async {
+                server.renameLiveThread(id, to: "Fix the login redirect") { done.resume(with: $0.map(\.newName).mapError { $0 as any Error }) }
+            }
+        }
+        #expect(renamed == "Fix the login redirect")
+        try await eventually("the new name to be saved") { server.state.agents.first { $0.id == id }?.name == renamed }
+    }
+
     @Test func aCodexThreadThatCantStartIsRecordedAsCodexs() async throws {
         let h = try await CodexHost.launch()
         defer { h.stop() }

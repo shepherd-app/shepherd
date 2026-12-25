@@ -275,6 +275,8 @@ for line in sys.stdin:
             open_thread(params["threadId"], params, answer, refuse)
         else:
             refuse("no rollout found for thread id " + params["threadId"])
+    elif method == "thread/name/set":
+        answer({})
     elif method == "thread/inject_items":
         keep(params["threadId"])
         answer({})

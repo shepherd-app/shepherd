@@ -142,6 +142,12 @@ struct ClaudeCommandShellTests {
         #expect(with.hasSuffix("\nsubstituted\njoined=ls\n"))
     }
 
+    @Test func aPatternThatMatchesNothingDoesNotEndTheCommand() async throws {
+        let mac = Mac(dir: try scratch.make())
+        try mac.write("", to: mac.person.appendingPathComponent(".gitconfig"))
+        #expect(try await mac.turn("echo --include=*.nothing; echo after") == "--include=*.nothing\nafter\n")
+    }
+
     /// Claude Code reads the file anew for each command and MCP server, while other threads' turns start.
     @Test(arguments: [true, false])
     func aThreadKeepsItsAccessWhenAnotherThreadsTurnStarts(fullAccessFirst: Bool) throws {
@@ -175,10 +181,10 @@ struct ClaudeCommandShellTests {
 
     @Test func theLaunchCarriesWhereTheirShellKeepsGitAndGh() {
         let shell = ["XDG_CONFIG_HOME": "/fixture/config", "GH_CONFIG_DIR": "", "GIT_CONFIG_GLOBAL": "/fixture/gitconfig",
-                     "UNRELATED": "no"]
+                     "PATH": "/fixture/bin", "UNRELATED": "no"]
         LoginShell.$suppliedEnvironment.withValue(shell) {
             #expect(ClaudeCommandShell.hostLocations
-                == ["XDG_CONFIG_HOME": "/fixture/config", "GIT_CONFIG_GLOBAL": "/fixture/gitconfig"])
+                == ["XDG_CONFIG_HOME": "/fixture/config", "GIT_CONFIG_GLOBAL": "/fixture/gitconfig", "PATH": "/fixture/bin"])
         }
     }
 }
