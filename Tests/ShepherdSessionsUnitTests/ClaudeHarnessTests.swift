@@ -49,6 +49,14 @@ struct ClaudeHarnessTests {
         }
     }
 
+    @Test func aBuiltInListIsToldFromACatalog() {
+        func row(_ value: String, _ name: String) -> [String: Any] { ["value": value, "displayName": name] }
+        let usual = row("default", "Default (recommended)")
+        #expect(ClaudeAccount.isBuiltIn([usual, row("opus", "Opus"), row("haiku", "Haiku")]))
+        #expect(!ClaudeAccount.isBuiltIn([usual, row("opus", "Opus 5.6"), row("claude-opus-5-5", "Opus 5.5")]))
+        #expect(!ClaudeAccount.isBuiltIn([usual, row("opus", "Opus 5.6"), row("claude-next-1", "claude-next-1")]), "a model named by its id")
+    }
+
     @Test func noFallbackToPersonalCLIOrPiProvider() throws {
         let root = try makeScratchDirectory("missing-claude")
         defer { try? FileManager.default.removeItem(at: root) }

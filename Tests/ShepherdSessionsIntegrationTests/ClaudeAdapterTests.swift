@@ -40,6 +40,44 @@ struct ClaudeAdapterTests {
         #expect(ClaudeHarness.tiers(models) == ["anthropic/claude-fable-5-2": ["standard", "fast"]])
     }
 
+    /// A CLI that reports its built-in list until one has stayed open long enough to download the catalog.
+    private func coldAccount(downloads: Bool, keys: any ClaudeAPIKeyStore = EmptyKeys()) throws -> ClaudeAccount {
+        let root = try scratch.make(), cli = root.appendingPathComponent("claude"), catalog = root.appendingPathComponent("catalog").path
+        try #"""
+        #!/bin/sh
+        read -r request
+        reply() { echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-0","response":{"models":['"$1"']}}}'; }
+        if [ -f "CATALOG" ]; then
+            reply '{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-5-6"},{"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-6"},{"value":"claude-opus-5-5","displayName":"Opus 5.5","resolvedModel":"claude-opus-5-5","overflow":true}'
+        else
+            reply '{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-5-6"},{"value":"opus","displayName":"Opus","resolvedModel":"claude-opus-5-6"}'
+            sleep 1
+            DOWNLOADS && : > "CATALOG"
+        fi
+        read -r never
+        """#.replacingOccurrences(of: "CATALOG", with: catalog).replacingOccurrences(of: "DOWNLOADS", with: downloads ? "true" : "false")
+            .write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        return ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: keys, temporary: root.appendingPathComponent("tmp"))
+    }
+
+    @Test func aNewInstallListsTheWholeCatalogNotTheBuiltInModels() throws {
+        #expect(try coldAccount(downloads: true).availableModels().map(\.name) == ["Opus 5.6", "Opus 5.5"])
+    }
+
+    @Test func theBuiltInModelsAreNeverPassedOffAsASubscriptions() throws {
+        let account = try coldAccount(downloads: false)
+        #expect(throws: AgentStartFailure.self) { try account.availableModels(wait: 1) }
+    }
+
+    @Test func anAPIKeyAccountKeepsWhatClaudeCodeReports() throws {
+        struct Key: ClaudeAPIKeyStore {
+            func read() -> String? { "placeholder" }
+            func write(_ value: String?) throws {}
+        }
+        #expect(try coldAccount(downloads: false, keys: Key()).availableModels(wait: 0).map(\.name) == ["Opus"])
+    }
+
     @Test func attachedSkillReachesClaudeAndRendersAsAnAttachment() async throws {
         let root = try scratch.make()
         let manifest = root.appendingPathComponent("SKILL.md")

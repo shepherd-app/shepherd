@@ -187,9 +187,40 @@ public struct ClaudeAccount: Sendable {
 
     /// The models this account can use, as Claude Code reports them to the Agent SDK's
     /// `initialize` request. That request sends no prompt and uses no tokens.
-    package func availableModels() throws -> [Model] {
-        guard let models = try control(["subtype": "initialize"])["models"] as? [[String: Any]] else { throw Failure.invalidResponse }
-        return Self.models(from: models)
+    ///
+    /// Until Claude Code has downloaded a subscription's catalog it reports a short built-in list. The download runs behind
+    /// an open CLI, which goes on reporting the short list itself: so keep that one open and ask new ones, for up to `wait`
+    /// seconds. Throws rather than pass the short list off as the account's. An API key account may never get more than it.
+    package func availableModels(wait: TimeInterval = 20) throws -> [Model] {
+        func reported() throws -> [[String: Any]] { try control(["subtype": "initialize"]) { try Self.rows($0) } }
+        if try hasKey() { return Self.models(from: try reported()) }
+        let deadline = Date().addingTimeInterval(wait)
+        return try control(["subtype": "initialize"]) { response in
+            var rows = try Self.rows(response), pause = 0.25
+            while Self.isBuiltIn(rows) {
+                guard Date().addingTimeInterval(pause) < deadline else {
+                    throw AgentStartFailure(message: "Claude Code hasn't downloaded this account's models yet.")
+                }
+                Thread.sleep(forTimeInterval: pause)
+                pause = min(pause * 2, 2)
+                if let next = try? reported() { rows = next }
+            }
+            return Self.models(from: rows)
+        }
+    }
+
+    private static func rows(_ response: [String: Any]) throws -> [[String: Any]] {
+        guard let rows = response["models"] as? [[String: Any]] else { throw Failure.invalidResponse }
+        return rows
+    }
+
+    /// The built-in list names each row by its alias alone (`opus`, "Opus"); the catalog says the version ("Opus 5.6").
+    static func isBuiltIn(_ reported: [[String: Any]]) -> Bool {
+        reported.contains { row in
+            guard let value = row["value"] as? String, let name = row["displayName"] as? String else { return false }
+            // A model named by its whole id has a version too.
+            return !value.contains(where: \.isNumber) && name.caseInsensitiveCompare(value) == .orderedSame
+        }
     }
 
     /// Asks Claude Code for the plan's limit windows (the Agent SDK's `get_usage`, as T3 Code
@@ -197,13 +228,13 @@ public struct ClaudeAccount: Sendable {
     /// only arrive near a limit, so without this the meter would stay empty.
     package func refreshSubscriptionUsage(now: Double = Date().timeIntervalSince1970) throws {
         let generation = try ClaudeUsage.generation(home: root)
-        let response = try control(["subtype": "initialize"], ["subtype": "get_usage", "skip_behaviors": true])
+        let response = try control(["subtype": "initialize"], ["subtype": "get_usage", "skip_behaviors": true]) { $0 }
         guard response["rate_limits_available"] as? Bool == true, let limits = response["rate_limits"] as? [String: Any] else { return }
         ClaudeUsage.record(limits, home: root, generation: generation, now: now)
     }
 
-    /// One short-lived CLI that answers control requests and exits. Returns the last request's response.
-    private func control(_ requests: [String: Any]...) throws -> [String: Any] {
+    /// One short-lived CLI that answers control requests. It stays open while `use` has the last request's response.
+    private func control<Result>(_ requests: [String: Any]..., use: ([String: Any]) throws -> Result) throws -> Result {
         try checkRuntime()
         let process = Process()
         process.executableURL = executable
@@ -245,7 +276,7 @@ public struct ClaudeAccount: Sendable {
                 guard reply["subtype"] as? String == "success", let response = reply["response"] as? [String: Any] else {
                     throw Failure.invalidResponse
                 }
-                return response
+                return try use(response)
             }
         }
         throw Failure.unavailable

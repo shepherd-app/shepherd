@@ -9,8 +9,6 @@ import Synchronization
 public struct ClaudeHarness: AgentHarness {
     static let argument = "--claude-rpc"
     private static let proxy = "--claude-tools"
-    /// Used only when Claude Code can't report its own list and never has (`HarnessModelsUnlisted`).
-    static let fallback = ["default", "opus", "sonnet", "haiku"].map { ClaudeAccount.Model(id: $0, effortLevels: ClaudeAdapter.effortLevels) }
     private static let cache = Mutex<(key: String, at: Date, models: [ClaudeAccount.Model])?>(nil)
     private let support: URL
     private let runtimes: HarnessRuntimeStore
@@ -34,8 +32,7 @@ public struct ClaudeHarness: AgentHarness {
         guard let executable, try ClaudeAccount(executable: executable, root: home).signedIn() else {
             return ModelListing(models: [], defaultModel: nil)
         }
-        do { return Self.listing(try available(executable)) }
-        catch { throw HarnessModelsUnlisted(reason: error, offering: Self.listing(Self.fallback)) }
+        return Self.listing(try available(executable))
     }
 
     /// The adapter has no restart recovery.
