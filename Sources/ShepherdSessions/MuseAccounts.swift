@@ -181,7 +181,7 @@ public struct MuseAccounts: Sendable {
 }
 
 /// A failed Keychain read must not silently switch a paid API-key thread to a subscription.
-private struct MuseKey: Sendable {
+struct MuseKey: Sendable {
     static let unavailable = RemoteCreateAgentError("Couldn’t access the Meta API key in the host’s Keychain. Unlock it and try again.")
     let enabled: Bool
     private let service: String

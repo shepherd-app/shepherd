@@ -9,7 +9,14 @@ import Synchronization
 public struct ClaudeHarness: AgentHarness {
     static let argument = "--claude-rpc"
     private static let proxy = "--claude-tools"
-    private static let cache = Mutex<(key: String, at: Date, models: [ClaudeAccount.Model])?>(nil)
+    private struct Listed: Sendable {
+        var kept: (key: String, at: Date, models: [ClaudeAccount.Model])?
+        /// Counts invalidations, so a catalog downloaded for an earlier sign-in isn't kept.
+        var generation = 0
+        /// The generation whose catalog is being waited for.
+        var downloading: Int?
+    }
+    private static let listed = Mutex(Listed())
     private let support: URL
     private let runtimes: HarnessRuntimeStore
     private var home: URL { support.appendingPathComponent("ClaudeCode", isDirectory: true) }
@@ -28,11 +35,14 @@ public struct ClaudeHarness: AgentHarness {
     public func listingFailed(_ error: any Error) -> Bool { true }
     public var retriesFailedListing: Bool { true }
 
-    public func models() throws -> ModelListing {
+    public func models() throws -> ModelListing { try models { _ in } }
+
+    /// Never waits for Claude Code to download the account's catalog: `revised` is given it, and later ones.
+    public func models(revised: @escaping @Sendable (ModelListing) -> Void) throws -> ModelListing {
         guard let executable, try ClaudeAccount(executable: executable, root: home).signedIn() else {
             return ModelListing(models: [], defaultModel: nil)
         }
-        return Self.listing(try available(executable))
+        return Self.listing(try available(executable, revised: revised))
     }
 
     /// The adapter has no restart recovery.
@@ -44,13 +54,11 @@ public struct ClaudeHarness: AgentHarness {
 
     static func listing(_ models: [ClaudeAccount.Model]) -> ModelListing {
         let ids = models.map { "anthropic/" + $0.id }
-        var names: [String: String] = [:]
-        for model in models { names["anthropic/" + model.id] = model.name }
         return ModelListing(models: ids, defaultModel: ids.first,
                             withoutThinking: models.filter(\.effortLevels.isEmpty).map { "anthropic/" + $0.id },
                             thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, ["off"] + $0.effortLevels) },
                                                        uniquingKeysWith: { first, _ in first }),
-                            serviceTiers: tiers(models), withoutImages: [], names: names.isEmpty ? nil : names)
+                            serviceTiers: tiers(models), withoutImages: [], names: ModelListing.names(models.map { ("anthropic/" + $0.id, $0.name) }))
     }
 
     /// The Fast switch, on the models Claude Code says support fast mode.
@@ -63,23 +71,59 @@ public struct ClaudeHarness: AgentHarness {
     /// only: asking Claude Code takes seconds, and a thread start must not wait for it. Before the
     /// first listing a thread whose Fast switch is on still asks for fast mode (`fast`).
     func supportsFast(_ model: String, fast: Bool) -> Bool {
-        guard let executable, let hit = Self.cache.withLock({ $0 }), hit.key == executable.path else { return fast }
+        guard let executable, let hit = Self.listed.withLock({ $0.kept }), hit.key == executable.path else { return fast }
         return hit.models.contains { "anthropic/" + $0.id == model && $0.fast }
     }
 
     /// Like T3 Code, ask Claude Code which models this account offers (Fable, plan-specific
     /// models, and later ones) instead of keeping a list here. Cached per runtime for ten minutes.
-    private func available(_ executable: URL) throws -> [ClaudeAccount.Model] {
+    private func available(_ executable: URL, revised: @escaping @Sendable (ModelListing) -> Void) throws -> [ClaudeAccount.Model] {
         let key = executable.path
-        if let hit = Self.cache.withLock({ $0 }), hit.key == key, hit.at.timeIntervalSinceNow > -600 { return hit.models }
-        let reported = try ClaudeAccount(executable: executable, root: home).availableModels()
-        guard !reported.isEmpty else { throw AgentStartFailure(message: "Claude Code listed no models.") }
-        Self.cache.withLock { $0 = (key, Date(), reported) }
-        return reported
+        let (hit, generation) = Self.listed.withLock { ($0.kept, $0.generation) }
+        if let hit, hit.key == key, hit.at.timeIntervalSinceNow > -600 { return hit.models }
+        let account = ClaudeAccount(executable: executable, root: home)
+        let (models, downloading) = try account.availableModels()
+        guard !models.isEmpty else { throw AgentStartFailure(message: "Claude Code listed no models.") }
+        if !downloading { Self.keep(models, key: key, generation: generation) }
+        // Behind an answer that is already given: the first catalog, or one with models released since.
+        Self.download(account, key: key, generation: generation, revised: revised)
+        // The account's own list, however old, before the shipped one.
+        if downloading, let hit, hit.key == key { return hit.models }
+        return models
+    }
+
+    @discardableResult
+    private static func keep(_ models: [ClaudeAccount.Model], key: String, generation: Int) -> Bool {
+        listed.withLock {
+            guard $0.generation == generation else { return false }
+            $0.kept = (key, Date(), models)
+            return true
+        }
+    }
+
+    /// Waits for the account's catalog off the caller's thread, once at a time.
+    private static func download(_ account: ClaudeAccount, key: String, generation: Int, revised: @escaping @Sendable (ModelListing) -> Void) {
+        let starts = listed.withLock {
+            guard $0.generation == generation, $0.downloading != generation else { return false }
+            $0.downloading = generation
+            return true
+        }
+        guard starts else { return }
+        Thread.detachNewThread {
+            let models = (try? account.downloadedModels()) ?? nil
+            listed.withLock { if $0.downloading == generation { $0.downloading = nil } }
+            guard let models, !models.isEmpty, keep(models, key: key, generation: generation) else { return }
+            revised(listing(models))
+        }
     }
 
     /// Sign-in, sign-out and key changes can change which models the account offers.
-    static func invalidateModels() { cache.withLock { $0 = nil } }
+    static func invalidateModels() {
+        listed.withLock {
+            $0.kept = nil
+            $0.generation += 1
+        }
+    }
 
     public func check(model: String) throws {
         guard model.hasPrefix("anthropic/"), ClaudeAccount.validModel(String(model.dropFirst("anthropic/".count))) else {
@@ -138,13 +182,12 @@ public struct ClaudeHarness: AgentHarness {
         guard let folder = directory(session), let app = Bundle.main.executablePath else {
             throw AgentStartFailure(message: "Could not start this Claude Code thread.")
         }
-        var env = environment
+        var env = environment.merging(launch.toolEnvironment.filter { [CommandEnvironment.key, CommandEnvironment.pathKey].contains($0.key) }) { $1 }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let coordinator = agent.coordinatorFor != nil, readOnly = agent.sideChatOf != nil
         let instructions = folder.appendingPathComponent("instructions.md")
         var sections = [String]()
         if !coordinator {
-            sections.append(KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome))
             env["SHEPHERD_CLAUDE_SKILLS"] = String(decoding: try JSONEncoder().encode(launch.skillDirectories.map(\.path)), as: UTF8.self)
             sections.append("Your working directory is \(cwd).")
             if !readOnly {
@@ -163,6 +206,8 @@ public struct ClaudeHarness: AgentHarness {
         var args = [app, Self.argument, "--executable", executable.path, "--session", folder.appendingPathComponent("messages.jsonl").path,
                     "--model", String(model.dropFirst("anthropic/".count)), "--instructions", instructions.path,
                     "--workspace", cwd, "--tools", tools]
+        // The person's and the project's AGENTS.md, which the adapter reads for each turn.
+        if !coordinator { args += ["--agents-directory", launch.instructionsDirectory.path, "--user-home", launch.userHome] }
         if let level = launch.thinking, level != .off {
             args += ["--thinking", level == .minimal ? "low" : level.rawValue]
         }
@@ -209,12 +254,13 @@ public struct ClaudeHarness: AgentHarness {
         return String(decoding: data, as: UTF8.self)
     }
 
-    func helper(_ run: ChildLauncher.Run, instructions: URL, userHome: String) throws -> ChildLauncher.Command {
+    func helper(_ run: ChildLauncher.Run, instructions: URL, userHome: String, commands: [String: String] = [:]) throws -> ChildLauncher.Command {
         guard let executable, let app = Bundle.main.executablePath else { throw AgentStartFailure(message: "Install Claude Code first.") }
         try check(model: run.model)
         let account = ClaudeAccount(executable: executable, root: home)
         var env = try account.isolatedEnvironment().merging(ClaudeCommandShell.hostLocations) { $1 }
         guard run.extensions.isEmpty else { throw AgentStartFailure(message: "Claude Code helpers cannot load Pi extensions.") }
+        env.merge(commands) { $1 }
         env["SHEPHERD_CHILD"] = "1"
         env[KestrelLaunch.hostToolsKey] = "1"
         env[ThreadProcessSweep.threadKey] = run.ownedThread

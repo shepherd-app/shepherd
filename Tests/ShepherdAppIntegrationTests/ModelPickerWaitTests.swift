@@ -13,7 +13,7 @@ import Testing
 /// Each scenario runs in its own process for the accessibility tree (`ControlPress`).
 @Suite("The model picker before this Mac's host answers", .integrationTimeLimit)
 struct ModelPickerWaitTests {
-    /// Nothing saved: the picker waits, says so only after a while, never asks for a sign-in, and fills in by itself.
+    /// Nothing saved: the picker shows no loading label, never asks for a sign-in, and fills in by itself.
     @Test func waitsThenShowsTheAnswer() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.scenario() }
@@ -42,11 +42,10 @@ struct ModelPickerWaitTests {
         window.layout()
         vm.newThread.requestPicker(.model)
         try await eventuallyOnMain("the picker to open") { said(window).contains("Search models") }
-        #expect(!said(window).contains("Loading models…"))
-        try await eventuallyOnMain("the picker to say it is loading", timeout: .seconds(20)) { said(window).contains("Loading models…") }
+        #expect(!said(window).contains("Loading") && !said(window).contains("No recent models"))
         #expect(!said(window).contains("Open Settings"))
         #expect(!said(window).contains("Sign in"))
-        #expect(vm.newThread.blocker(vm) == "Loading models…")
+        #expect(vm.newThread.blocker(vm) == "This Mac isn't ready yet.")
 
         let services = ShepherdHost.Services(
             settings: app.settings,

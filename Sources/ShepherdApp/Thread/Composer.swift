@@ -7,6 +7,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 import ShepherdSpeech
+import ShepherdViews
 
 extension EnvironmentValues {
     /// The app's recent models; offscreen fixtures use their own scratch preferences.
@@ -362,9 +363,10 @@ struct Composer: View, Equatable {
     private var accessories: [String] {
         let banner = store.startProblem.map { !(hidesNotSignedIn && $0.kind == .notSignedIn) } == true ? "cannotStart" : store.loadError != nil ? "lost" : referenceError != nil ? "reference" : store.notice != nil ? "notice" : nil
         return [banner].compactMap { $0 } + store.widgets.map(\.id) + (queueStack.isVisible ? ["queue"] : [])
-            + (showsTray ? ["tray"] : []) + (store.hasGoal ? ["goal"] : [])
+            + (showsBackgroundTasks ? ["background"] : []) + (showsTray ? ["tray"] : []) + (store.hasGoal ? ["goal"] : [])
     }
 
+    private var showsBackgroundTasks: Bool { !designChat && !store.backgroundTasks.isEmpty }
     private var showsTray: Bool { subagents != nil && store.hasTray && !subagentsInCard }
 
     /// What the tray's rows do.
@@ -478,6 +480,11 @@ struct Composer: View, Equatable {
             if store.hasGoal {
                 ThreadGoalChip(store: store, active: active)
                     .frame(maxWidth: .infinity)
+                    .shTransition(.list, edge: .bottom)
+            }
+            // What the agent left running, while any of it runs.
+            if showsBackgroundTasks {
+                BackgroundTaskTray(store: store, size: .pointer, enabled: active)
                     .shTransition(.list, edge: .bottom)
             }
             // The subagents and "Up next" grow upward from the card, which never moves.
@@ -1350,7 +1357,7 @@ struct Composer: View, Equatable {
         }
         if attachSkill(command) { return }
         let token = commandToken
-        store.draft = token?.draft(running: command.name, then: "") ?? "/\(command.name)"
+        pick(token?.draft(running: command.name, then: "") ?? "/\(command.name)")
         dismissedQuery = nil
         composing = true
         // Picked mid-draft: the words already typed become its arguments; the person sends.
@@ -1369,7 +1376,7 @@ struct Composer: View, Equatable {
     /// chip (skills already in the draft stay). Nothing is sent: the person goes on typing.
     private func attachSkill(_ command: NativeCommand) -> Bool {
         guard command.source == "skill", let token = commandToken else { return false }
-        store.draft = ComposerSkillToken.draft(picking: command.name, for: token)
+        pick(ComposerSkillToken.draft(picking: command.name, for: token))
         dismissedQuery = nil
         composing = true
         return true
@@ -1377,8 +1384,13 @@ struct Composer: View, Equatable {
 
     private func complete(_ command: NativeCommand) {
         if attachSkill(command) { return }
-        store.draft = commandToken?.draft(running: command.name, then: " ") ?? "/\(command.name) "
+        pick(commandToken?.draft(running: command.name, then: " ") ?? "/\(command.name) ")
         dismissedQuery = nil
+    }
+
+    /// The draft a menu row makes.
+    private func pick(_ draft: String) {
+        if !caret.edit(to: draft) { store.draft = draft }
     }
 
     /// Sends the draft: ↩ (`primary`) queues it while pi works, ⌘↩ (`alternate`) steers now.
@@ -2002,6 +2014,13 @@ final class ComposerCaret {
     /// The selection in UTF-16 offsets of the draft; a chip spans its whole token. Offsets, so a
     /// key never converts to `String.Index` (on a native draft that builds UTF-16 breadcrumbs, O(n)).
     var range: NSRange?
+
+    /// Puts a draft the person picked (a command, a skill) into the field as their own edit, so undo takes it back;
+    /// false when the field isn't being edited.
+    func edit(to draft: String) -> Bool {
+        guard let editor, editor.owner?.currentEditor() != nil else { return false }
+        return editor.replaceDraft(draft)
+    }
 
     /// The selection as indices into `draft`, while it still lies inside it. A draft the selection
     /// has outgrown (replaced from outside the field) reads as none.

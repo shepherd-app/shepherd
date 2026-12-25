@@ -1,6 +1,6 @@
 import Foundation
 import ShepherdCore
-import ShepherdProtocol
+@testable import ShepherdProtocol
 @testable import ShepherdRemote
 import Testing
 
@@ -35,11 +35,25 @@ struct ModelNamesTests {
         #expect(names.title("anthropic/claude-opus-5") == "Claude Opus 5")
     }
 
-    @Test func onlyNamesThatSayMoreThanTheIDAreKept() {
-        let kept = ModelListing.names([("anthropic/claude-opus-5", "Claude Opus 5"), ("local/qwen", "qwen"),
-                                       ("local/plain", "local/plain"), ("local/blank", "  "), ("local/none", nil)])
-        #expect(kept == ["anthropic/claude-opus-5": "Claude Opus 5"])
-        #expect(ModelListing.names([("local/qwen", "qwen")]) == nil)
+    @Test func aHarnessesOwnNameWinsAndAnIDRepeatedAsANameIsSpelledOut() {
+        let names = ModelListing.names([("openai/gpt-6", "GPT-6"), ("meta/muse-image-2.0", "Muse Image 2"),
+                                        ("meta/muse-wonder-full-1.0", "muse-wonder-full-1.0"), ("local/plain", "local/plain"),
+                                        ("local/blank", "  "), ("local/none", nil), ("local/model.gguf", "model.gguf")])
+        #expect(names == ["openai/gpt-6": "GPT-6", "meta/muse-image-2.0": "Muse Image 2",
+                          "meta/muse-wonder-full-1.0": "Muse Wonder Full 1.0", "local/plain": "Plain",
+                          "local/blank": "Blank", "local/none": "None"])
+        #expect(ModelListing.names([("local/model.gguf", nil)]) == nil)
+    }
+
+    @Test(arguments: [
+        ("meta/muse-ember-1.1", "Muse Ember 1.1"), ("openai/gpt-6-mini", "GPT 6 Mini"), ("zai/glm-4.6", "GLM 4.6"),
+        ("anthropic/claude-opus-4-5-20251101", "Claude Opus 4.5 20251101"), ("anthropic/claude-3-5-sonnet", "Claude 3.5 Sonnet"),
+        ("openai/gpt-4o-2024-08-06", "GPT 4o 2024-08-06"), ("ollama/qwen2.5-coder:7b", "Qwen2.5 Coder 7b"),
+        ("router/maker/some_model-v2", "Some Model V2"), ("local/Qwen3-Coder-30B", "Qwen3 Coder 30B"),
+        ("bedrock/us.maker.some-model", nil), ("local/model.gguf", nil), ("anthropic/opus[1m]", nil), ("", nil)
+    ] as [(String, String?)])
+    func anIDIsSpelledByItsShape(id: String, name: String?) {
+        #expect(ModelListing.readableName(id) == name)
     }
 
     @Test func chipsShowTheNameElseTheirIDForm() {

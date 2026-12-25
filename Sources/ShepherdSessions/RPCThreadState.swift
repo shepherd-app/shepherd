@@ -220,12 +220,12 @@ final class RPCThreadState {
     /// it waits for the update rather than the model, and the stall watch lets it wait.
     private(set) var parkedForUpdate = false
     /// When the last park ended: the stall watch counts silence from here, not from before the park.
-    var parkEndedAt: ContinuousClock.Instant?
+    var parkEndedAt: SuspendingClock.Instant?
 
     func setParkedForUpdate(_ parked: Bool) {
         guard parked != parkedForUpdate else { return }
         parkedForUpdate = parked
-        if !parked { parkEndedAt = .now }
+        if !parked { parkEndedAt = awakeNow() }
         commit()
     }
     private(set) var model: String?
@@ -246,6 +246,8 @@ final class RPCThreadState {
     var applyServiceTier: ((ServiceTier, @escaping (String?) -> Void) -> Void)?
     /// The engine keeps the speed itself (Kestrel), so a change goes to it first, then to the agent record.
     var enginesKeepServiceTier = false
+    /// The harness saves a call when it ends, not when it starts (Antigravity), so what is said meanwhile is saved above it.
+    var savesCallsAtTheirEnd = false
     /// A Kestrel thread's Shepherd tools, which the host runs itself (`ShepherdHostTools`); nil for pi's.
     var hostTools: ShepherdHostTools?
     /// What pi's Shepherd extensions do, done by the host for a Kestrel thread (`KestrelFeatures`); nil for pi's.
@@ -267,6 +269,8 @@ final class RPCThreadState {
     /// Claude Code's own breakdown of its context after the latest turn (`get_context_usage`).
     var claudeContext: ClaudeContextBreakdown?
     var usesAntigravityContext = false
+    /// Non-Pi harnesses have no provider HTTP hooks (`shepherd-status.ts`), so timing starts at each step boundary.
+    var usesHarnessTiming = false
     /// The harness keeps and compacts its own context: none of pi's compaction settings or estimates apply.
     var nativeContextPolicy: Bool { usesMuseContext || usesCodexContext || compactsItself }
     /// It compacts on its own and takes no request to.
@@ -592,6 +596,10 @@ final class RPCThreadState {
     /// The stall watch (`RPCThreadState+Stall.swift`): when pi last said anything, the tool calls
     /// running now, whether a check is scheduled, and the failure a stalled run ends with.
     var lastEventAt = ContinuousClock.now
+    /// The same moment for the stall watch, on a clock that stops while the Mac sleeps: time asleep is not silence.
+    var lastEventAwake = SuspendingClock.now
+    /// Set before anything runs, so a turn adopted from an earlier process is silent from then on, not from its first check.
+    var awakeNow: @Sendable () -> SuspendingClock.Instant = { .now } { didSet { lastEventAwake = awakeNow() } }
     /// How this pi's start is going, from when the thread was made (with its pi): `startStalled`.
     private var startProgress = StartProgress(began: .now)
 
@@ -811,6 +819,8 @@ final class RPCThreadState {
     var backgroundWork: String?
     /// When the wait on it began (ms).
     var backgroundSince: Double?
+    /// The background work itself, from an adapter that lists it (`RPCEvent.backgroundTasks`).
+    var backgroundTasks: [RPCBackgroundTask] = []
     /// The engine holds the run at a boundary the host asked for (`RPCCommand.holdAtBoundary`).
     var onBoundaryHeld: (() -> Void)?
     /// What extension commands the user ran said back, newest last, and the commands in flight
@@ -1019,6 +1029,7 @@ final class RPCThreadState {
 
     func handle(_ event: RPCEvent) {
         lastEventAt = .now
+        lastEventAwake = awakeNow()
         if case .messageEnd(let message) = event { readSaved(message) }
         switch event {
         case .sessionStatsChanged:
@@ -1037,6 +1048,18 @@ final class RPCThreadState {
             backgroundSince = work == nil ? nil : backgroundWork == nil ? Date().timeIntervalSince1970 * 1000 : backgroundSince
             backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }
             takeQueuedWhileWaiting()
+        case .backgroundTasks(let tasks):
+            // The newest matter most: one still running is never the one left out for one that ended.
+            let running = tasks.filter { $0.task.state == .running }.suffix(Self.backgroundTaskLimit)
+            let ended = tasks.filter { $0.task.state != .running }.suffix(Self.backgroundTaskLimit - running.count)
+            let kept = Set((running + ended).map(\.task.id))
+            backgroundTasks = tasks.filter { kept.contains($0.task.id) }
+        case .responseTiming(let seq, let mark, let at):
+            if let seq {
+                recordResponseMark(mark, seq: seq, at: at)
+            } else {
+                recordUnsequencedResponseMark(mark, at: at)
+            }
         case .agentStart:
             turnSequence += 1
             dropSuggestion()
@@ -1053,10 +1076,12 @@ final class RPCThreadState {
             onTurnEvent?(.started)
             running = true
             backgroundWork = nil
+            backgroundTasks = []
             runFailed = false
             runError = nil
             turnDiskFailure = nil
             watchForStall()
+            beginHarnessStep()
             // A buffered start can arrive after Stop. Only newly authorized input clears it.
             settleAwaitingSteers = false
             onRunState?(true)
@@ -1080,6 +1105,7 @@ final class RPCThreadState {
                 captureResult(message, final: true)
             }
             dropStreamingCalls()
+            if usesHarnessTiming, requestKey == nil { request = nil }
             requestFold()
             refreshState()
             refreshStats(verifiesHistory: true)
@@ -1088,6 +1114,7 @@ final class RPCThreadState {
             if let stallMessage, !runFailed { runFailed = true; runError = stallMessage }
             stallMessage = nil
             backgroundWork = nil
+            backgroundTasks = []
             endUnfinishedWork()
             runningTools.removeAll()
             commandsEnded()
@@ -1219,7 +1246,7 @@ final class RPCThreadState {
                 if let time = message.timestamp { stoppedReplies.insert(time) }
             }
             upsertAssistant(ended, ended: true)
-            requestDone()
+            requestDone(ended)
             lastTurnAssistant = live.last(where: { $0.value.role == "assistant" })?.value
             captureResult(ended)
             currentAssistant = nil
@@ -1236,6 +1263,10 @@ final class RPCThreadState {
         case .toolExecutionStart(let id, let name, let args, let parent):
             if let parent { rememberParent(parent, of: id) }
             runningTools.insert(id)
+            if usesHarnessTiming, currentAssistant == nil {
+                request = nil
+                requestKey = nil
+            }
             if Self.runsCommands(name) { commandStarted(id) }
             let operation = "tool." + DiagnosticFailureDetails.ToolKind(name: name).rawValue
             beginDiagnostic("tool:" + id, operation: operation)
@@ -1268,6 +1299,7 @@ final class RPCThreadState {
             }
             upsertTool(id: id, name: name, args: nil, content: result?.content ?? [], isError: isError, status: stopped ? "aborted" : "complete", projectAction: result?.projectAction,
                        designBoard: result?.designBoard)
+            if !stopped { beginHarnessStep() }
             onToolFinished?(name)
         case .queueUpdate(let steering, let followUp):
             piQueueChanged(steering: steering, followUp: followUp)
@@ -1287,13 +1319,22 @@ final class RPCThreadState {
             if goalCommand != nil, event == "command", path == "command:shepherd-goal" { goalCommandFailure = error }
         case .compactionStart(let reason):
             beginDiagnostic("context.compact", operation: "context.compact")
+            if usesHarnessTiming {
+                request = nil
+                requestKey = nil
+            }
             compactionStarted(reason: NativeCompactionReason(pi: reason))
         case .compactionEnd(let reason, let result, let aborted, let willRetry, let error):
             endDiagnostic("context.compact")
             if error != nil, !aborted { diagnosticActivity("context.compact_failed", details: failureDetails(error)) }
             compactionEnded(reason: NativeCompactionReason(pi: reason), result: result, aborted: aborted, willRetry: willRetry, error: error)
+            if !aborted, error == nil, request == nil { beginHarnessStep() }
         case .autoRetryStart(let attempt, let maxAttempts, let delayMs, let errorMessage):
             diagnosticActivity("model.retry")
+            if usesHarnessTiming {
+                request = nil
+                requestKey = nil
+            }
             retry = NativeThreadRetry(attempt: attempt, maxAttempts: maxAttempts,
                                       retryAt: (Date().timeIntervalSince1970 * 1000 + max(0, delayMs)).rounded())
             // A reply with nothing in it is the model's answer to this context far more often than a
@@ -1304,18 +1345,30 @@ final class RPCThreadState {
                 ShepherdLog.info("rpc session \(session.id) cancels retry \(attempt)/\(maxAttempts): the provider returned an empty reply again")
                 session.request(.abortRetry) { _ in }
             }
-        case .autoRetryEnd:
+        case .autoRetryEnd(let success):
             retry = nil
+            if success, request == nil { beginHarnessStep() }
         case .turnStart:
             beginDiagnostic("model.response", operation: "model.response")
+            if request == nil { beginHarnessStep() }
         case .entryAppended(let entry):
             entryAppended(entry)
         // A host tool's call is the server's to run (`ShepherdHostTools`); the thread shows it from the tool events.
         case .turnEnd, .sessionInfoChanged, .toolRequest, .toolCancel, .harnessRequest, .unknown:
             break
         }
+        if savesCallsAtTheirEnd { keepRunningCallsLast() }
         runDueFold()
         commit()
+    }
+
+    /// The order the calls will be saved in, so no row moves once history has it.
+    private func keepRunningCallsLast() {
+        func isRunning(_ item: LiveItem) -> Bool {
+            if case .tool(let id) = item.kind { runningTools.contains(id) } else { false }
+        }
+        guard !runningTools.isEmpty, live.firstIndex(where: isRunning).map({ live[$0...].allSatisfy(isRunning) }) == false else { return }
+        live = live.filter { !isRunning($0) } + live.filter(isRunning)
     }
 
     /// A turn that is over has nothing running, whichever harness ran it: a call that never reported back was stopped,
@@ -1495,6 +1548,12 @@ final class RPCThreadState {
                 return
             }
             serveTranscript(runID: runID, file: file, beforeEntryID: beforeEntryID, completion: completion)
+        case .backgroundOutput(let expectedSessionID, let taskID):
+            guard expectedSessionID == piSessionID else {
+                completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
+                return
+            }
+            serveBackgroundOutput(taskID: taskID, completion: completion)
         case .send(let expectedSessionID, let generation, let operationID, _, _, _, _, _, _),
              .abort(let expectedSessionID, let generation, let operationID),
              .answer(let expectedSessionID, let generation, let operationID, _, _),
@@ -1505,6 +1564,7 @@ final class RPCThreadState {
              .compact(let expectedSessionID, let generation, let operationID, _),
              .retry(let expectedSessionID, let generation, let operationID, _, _),
              .setServiceTier(let expectedSessionID, let generation, let operationID, _),
+             .stopBackgroundTask(let expectedSessionID, let generation, let operationID, _),
              .goal(let expectedSessionID, let generation, let operationID, _, _, _, _):
             guard expectedSessionID == piSessionID, generation == self.generation else {
                 completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
@@ -1812,12 +1872,20 @@ final class RPCThreadState {
             dispatchSubagentCommand(runID, action, text, mode) { error in
                 completion(error.map { .failure(code: "child_command_failed", message: $0) } ?? accepted)
             }
+        case .stopBackgroundTask(_, _, _, let taskID):
+            guard backgroundTasks.contains(where: { $0.task.id == taskID && $0.task.state == .running }) else {
+                completion(.failure(code: "unknown_task", message: "That task has already ended."))
+                return
+            }
+            session.request(.harness(type: "stop_background_task", fields: ["taskID": .string(taskID)])) { result in
+                completion(Self.dispatchFailure(result) ?? accepted)
+            }
         case .compact(_, _, _, let instructions):
             compact(instructions: instructions, operationID: operationID, completion: completion)
         case .retry(_, _, _, let entryID, let checkpoint):
             retryTurn(entryID: entryID, checkpoint: checkpoint, operationID: operationID, binding: recoveryBinding,
                       authorized: recoveryAuthorization, completion: completion)
-        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image:
+        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .backgroundOutput:
             completion(.failure(code: "invalid", message: "Not an action."))
         }
     }
@@ -1953,6 +2021,24 @@ final class RPCThreadState {
     }
 
     // MARK: - Subagent transcript
+
+    /// What a listed task printed. The file is the one its harness named for it, read off this queue.
+    private func serveBackgroundOutput(taskID: String, completion: @escaping (NativeThreadResult) -> Void) {
+        let unread = NativeThreadResult.failure(code: "output_unavailable", message: "This task's output can't be read.")
+        guard let file = backgroundTasks.first(where: { $0.task.id == taskID })?.outputFile, transcriptRequests < 32 else {
+            completion(unread)
+            return
+        }
+        transcriptRequests += 1
+        let ownerQueue = queue
+        transcriptReader.queue.async { [weak self] in
+            let output = BackgroundOutputFile.tail(file, taskID: taskID)
+            ownerQueue.async {
+                self?.transcriptRequests -= 1
+                completion(output.map { .backgroundOutput(value: $0) } ?? unread)
+            }
+        }
+    }
 
     private func serveTranscript(runID: String, file: String, beforeEntryID: String?, completion: @escaping (NativeThreadResult) -> Void) {
         guard transcriptRequests < 32 else {
@@ -3034,6 +3120,7 @@ final class RPCThreadState {
     /// session may be acted on with the old generation.
     private func resetForNewSession() {
         backgroundWork = nil
+        backgroundTasks = []
         cancelRecovery()
         stagingOpenings = []
         awaitingSaveRetry = false
@@ -3438,6 +3525,40 @@ final class RPCThreadState {
         }
     }
 
+    /// A timing mark from a harness adapter on stdout RPC without a sequence number (e.g., Claude
+    /// Code's raw SSE `message_start` reporting `firstEvent`).
+    private func recordUnsequencedResponseMark(_ mark: ResponseTimingMark, at: Double) {
+        guard at.isFinite, at > 0 else { return }
+        switch mark {
+        case .sent:
+            request = NativeResponseTiming(sentAt: at)
+            requestSeq = nil
+            requestKey = nil
+        case .headers, .firstEvent:
+            if var current = request {
+                Self.apply(mark, at: at, to: &current)
+                request = current
+                applyRequestToLive()
+            } else if let key = currentAssistant, let index = live.firstIndex(where: { $0.kind == .assistant(key) }),
+                      var timing = live[index].value.timing {
+                Self.apply(mark, at: at, to: &timing)
+                live[index].value.timing = timing
+            }
+        case .message:
+            break
+        }
+    }
+
+    /// Non-Pi harnesses have no provider HTTP hooks (`shepherd-status.ts`): start timing the next
+    /// model step when a turn begins or all running tools finish.
+    private func beginHarnessStep() {
+        guard usesHarnessTiming, running, !stopRequested, currentAssistant == nil,
+              runningTools.isEmpty, askingCalls.isEmpty, dialogs.isEmpty else { return }
+        request = NativeResponseTiming(sentAt: Date().timeIntervalSince1970 * 1000, harnessTimed: true)
+        requestSeq = nil
+        requestKey = nil
+    }
+
     /// pi started an assistant message: the request in flight made it. One that started before
     /// its send was reported (or with no hooks at all) is timed from here on without a send.
     private func requestStarted(key: Int, timestamp: Double? = nil) {
@@ -3445,6 +3566,12 @@ final class RPCThreadState {
             // The socket may be ahead by several requests. Never consume a newer send for
             // the older assistant whose stdout is only now being read.
             if linked.key == requestSeq { requestKey = key; request = linked.value.timing }
+            return
+        }
+        if usesHarnessTiming, var current = request, requestKey == nil {
+            current.endedAt = nil
+            request = current
+            requestKey = key
             return
         }
         if request == nil || requestKey != nil {
@@ -3490,12 +3617,27 @@ final class RPCThreadState {
         }
     }
 
-    /// After `upsertAssistant` used it for the ended message: nothing is in flight.
-    private func requestDone() {
-        if requestKey == currentAssistant {
-            request = nil
+    /// After `upsertAssistant` used it for the ended message: nothing is in flight, except on
+    /// non-Pi harnesses that split thinking and text into consecutive assistant messages within one
+    /// step (Codex, Muse, Antigravity).
+    private func requestDone(_ ended: RPCMessage) {
+        guard requestKey == currentAssistant else { return }
+        if usesHarnessTiming, running, !stopRequested, runningTools.isEmpty,
+           ended.stopReason != "error", ended.stopReason != "aborted", ended.stopReason != "toolUse",
+           !ended.content.contains(where: { if case .toolCall = $0 { true } else { false } }) {
+            let hasVisibleText = ended.content.contains { block in
+                if case .text(let text) = block { return text.contains { !$0.isWhitespace } }
+                return false
+            }
+            if !hasVisibleText {
+                // Thinking-only segment before the reply: keep the live wait line in `.started`.
+                request?.endedAt = nil
+            }
             requestKey = nil
+            return
         }
+        request = nil
+        requestKey = nil
     }
 
     /// The live message the request made shows its timing as it changes.
@@ -3815,6 +3957,7 @@ final class RPCThreadState {
     /// The most characters of a hook's status the live line carries.
     static let hookStatusLimit = 200
     static let backgroundWorkLimit = 200
+    static let backgroundTaskLimit = 20
 
     /// nil clears. Over-limit items are dropped with a log line, never fatal.
     /// `UPPER_SNAKE:` marker prefixes and bare JSON objects/arrays are machine widgets.
@@ -3910,6 +4053,7 @@ final class RPCThreadState {
         hasher.combine(hookStatus)
         hasher.combine(backgroundWork)
         hasher.combine(backgroundSince)
+        hasher.combine(backgroundTasks)
         hasher.combine(parkedForUpdate)
         hasher.combine(offeredSuggestion)
         hasher.combine(queueHash())
@@ -3977,7 +4121,7 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []) + (backgroundTasks.isEmpty ? [] : ["backgroundTasks"]), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,
@@ -3989,6 +4133,7 @@ final class RPCThreadState {
         base.hookStatus = running ? hookStatus : nil
         base.backgroundWork = running ? backgroundWork : nil
         base.backgroundSince = base.backgroundWork == nil ? nil : backgroundSince
+        base.backgroundTasks = running && !backgroundTasks.isEmpty ? backgroundTasks.map(\.task) : nil
         base.parkedForUpdate = running && parkedForUpdate ? true : nil
         base.suggestedPrompt = offeredSuggestion
         base.originsProblem = originsProblem
@@ -4501,6 +4646,7 @@ extension RPCThreadState {
         var runningCommands: Set<String>?
         var backgroundWork: String?
         var backgroundSince: Double?
+        var backgroundTasks: [RPCBackgroundTask]?
         var turnSequence: Int?
         var actualTurnSettled: Bool?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
@@ -4609,6 +4755,7 @@ extension RPCThreadState {
         out.runningCommands = runningCommands
         out.backgroundWork = backgroundWork
         out.backgroundSince = backgroundSince
+        out.backgroundTasks = backgroundTasks
         out.turnSequence = turnSequence
         out.actualTurnSettled = actualTurnSettled
         out.suggestedPrompt = suggestedPrompt
@@ -4682,6 +4829,7 @@ extension RPCThreadState {
         running = saved.running ?? false
         backgroundWork = saved.backgroundWork
         backgroundSince = saved.backgroundSince
+        backgroundTasks = saved.backgroundTasks ?? []
         hookStatus = saved.hookStatus
         retry = saved.retry
         compactingRun = saved.compactingRun

@@ -295,11 +295,12 @@ struct ToolHooksTests {
         for harness in Self.harnesses {
             let settings = harness.settings("run me")
             #expect(Set(settings.keys) == Set(harness.events))
-            for groups in settings.values {
+            for (event, groups) in settings {
                 let group = try #require((groups as? [[String: Any]])?.first)
                 #expect(group["matcher"] == nil)
                 let handler = try #require((group["hooks"] as? [[String: Any]])?.first)
-                #expect(handler["command"] as? String == "run me")
+                let guarded = event == "PreToolUse"
+                #expect(handler["command"] as? String == (guarded ? ToolHookHarness.blockingUnlessItRuns("run me") : "run me"))
                 #expect(handler["timeout"] as? Int == KestrelLaunch.hostToolTimeout + 60)
             }
         }

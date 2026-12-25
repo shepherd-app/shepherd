@@ -76,13 +76,13 @@ if [[ -z "$products" ]]; then
 fi
 
 echo "Building the fixture app and the UI flows"
-# The fixture app is kept in the derived data folder and rebuilt only when the app's or the fixtures' sources are newer than it.
+# The fixture app is kept in the derived data folder; build-fixture-app.sh makes it again only when it would come out different.
 fixture_app=${app:-$derived/ShepherdFixture.app}
-if [[ -z "$app" ]] && [[ ! -d "$fixture_app" || -n "$(find App/iOS Sources Packages/ShepherdUI Tests/ShepherdIOSChecks -name '*.swift' -not -path '*/UIFlows/*' -newer "$fixture_app/ShepherdFixture" 2>/dev/null | head -1)" ]]; then
+if [[ -z "$app" ]]; then
+    mkdir -p "$derived"
     python3 scripts/machine_queue.py run build -- bash -c 'log=$1; shift; exec "$@" >"$log" 2>&1' _ "$work/fixture-build.log" \
-        bash Tests/ShepherdIOSChecks/build-fixture-app.sh "$products" "$work/ShepherdFixture.app" \
+        bash Tests/ShepherdIOSChecks/build-fixture-app.sh "$products" "$fixture_app" \
         || { tail -30 "$work/fixture-build.log"; exit 1; }
-    rm -rf "$fixture_app"; mkdir -p "$derived"; cp -R "$work/ShepherdFixture.app" "$fixture_app"
 fi
 # Only the build's output goes to its log: the queue's "Waiting for" line must reach verify.py, which holds its deadline while it shows.
 python3 scripts/machine_queue.py run build -- bash -c 'log=$1; shift; exec "$@" >"$log" 2>&1' _ "$work/flows-build.log" \

@@ -341,6 +341,7 @@ struct SidebarRowMenu: View {
                 // SHComposer's agent menu: Rename… with its keys, Fork and Copy with their glyphs.
                 Button("Rename…") { vm.agentRenameTarget = id }
                     .keyboardShortcut(KeybindingsStore.shared.shortcut(.renameAgent))
+                AutoRenameMenuItem(vm: vm, row: row.id)
                 OrchestratorMenuItems(vm: vm, row: row.id)
                 PinMenuItem(vm: vm, row: row)
                 ThreadGroupMenuItems(vm: vm, row: row)
@@ -395,6 +396,20 @@ private struct SidebarDispatchMenu: View {
     }
 }
 
+/// Auto Rename, on a thread whose host can name it; off while that host is writing the name.
+struct AutoRenameMenuItem: View {
+    var vm: ShepherdViewModel
+    let row: SidebarRowID
+
+    var body: some View {
+        if vm.canAutoRename(row) {
+            let naming = vm.autoRenames.contains(row)
+            Button(naming ? "Renaming…" : "Auto Rename") { vm.autoRenameThread(row) }
+                .disabled(naming)
+        }
+    }
+}
+
 /// Pin or Unpin, named for what it does now, on a row the Activity lists mark pinnable (never an
 /// automation's run, a design, or a row of the project tree).
 struct PinMenuItem: View {
@@ -436,6 +451,7 @@ private struct RemoteRowMenu: View {
 
     var body: some View {
         Button("Rename…") { vm.remoteRenameTarget = ref }
+        AutoRenameMenuItem(vm: vm, row: row.id)
         OrchestratorMenuItems(vm: vm, row: row.id)
         PinMenuItem(vm: vm, row: row)
         ThreadGroupMenuItems(vm: vm, row: row)

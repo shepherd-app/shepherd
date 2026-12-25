@@ -39,9 +39,11 @@ struct ThreadParagraphClickTests {
         let editor = try #require(label.currentEditor(), "the click's field editor")
         editor.selectedRange = NSRange(location: 0, length: 0)
         #expect(screen.window.makeFirstResponder(elsewhere))
-        // The label's new size, if it had one, reaches SwiftUI on a later turn.
-        try await Task.sleep(for: .milliseconds(200))
-        screen.layout()
+        // The label's new size, if it had one, reaches SwiftUI on a later turn of the main queue.
+        for _ in 0..<3 {
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            ListPerf.settle(screen)
+        }
 
         #expect(label.convert(label.bounds, to: screen.host) == region)
         #expect(FrameTimer.capture(screen, region) == rest)
