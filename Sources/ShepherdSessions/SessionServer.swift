@@ -13607,7 +13607,7 @@ public final class SessionServer: @unchecked Sendable {
                 guard thread.stopRequested || holding, var deferred = thread.recoveryAtLaunch else { return true }
                 deferred.active = false
                 deferred.paused = true
-                if !holding { deferred.pending = [] }
+                if !holding { (deferred.pending, deferred.question) = ([], nil) }
                 deferred.operationID = nil
                 deferred.token = nil
                 deferred.fence = nil
