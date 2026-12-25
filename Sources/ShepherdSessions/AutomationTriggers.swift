@@ -260,6 +260,7 @@ public actor AutomationTriggers {
     /// Notes to post once the tick's state is saved.
     private var outbox: [Note] = []
     private var loop: Task<Void, Never>?
+    private var tickDay: String?
     private var origins: [String: String?] = [:]
     /// Each repository's last read this tick round and how far back it went, shared by automations watching it.
     private var reads: [String: (at: Date, since: Date, result: Result<[GitHubItem], SourceError>)] = [:]
@@ -580,8 +581,14 @@ public actor AutomationTriggers {
             await advance(automation, now: now, host: host)
         }
         guard (try? checkStorage()) != nil else { return }
+        let day = Self.dayKey(now, calendar: calendar)
+        let isNewDay = tickDay != nil && tickDay != day
+        tickDay = day
         if !sameFile(before, file) {
             save()
+            host.changed()
+        } else if isNewDay {
+            // "N today" starts over at local midnight, though nothing in the file changed.
             host.changed()
         }
         let notes = outbox
@@ -668,7 +675,7 @@ public actor AutomationTriggers {
             } else {
                 record.nextRunAt = schedule.next(after: now, calendar: calendar)?.timeIntervalSince1970
             }
-            record.lastCheckedAt = time
+            record.lastCheckedAt = nil
         case .github(let triggers):
             if let retryAt = record.retryAt, retryAt > time { break }
             if let last = record.lastCheckedAt, time - last < Self.pollInterval { break }

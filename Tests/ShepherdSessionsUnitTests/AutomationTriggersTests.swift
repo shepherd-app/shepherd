@@ -29,6 +29,8 @@ struct AutomationTriggersTests {
         var failStarts = 0
         var failures: [String] = []
         var notes: [String] = []
+        /// Times the engine said its status changed.
+        var changed = 0
         var origin: String? = "acme/app"
         /// Why the host holds runs; a start then fails as the real host's does.
         var hold: String?
@@ -108,6 +110,7 @@ struct AutomationTriggersTests {
             recordFailure: { _, event, message in world.with { $0.failures.append("\(event?.id ?? "-"): \(message)") } },
             notify: { title, _ in world.with { $0.notes.append(title) } },
             holdReason: { _ in world.with { $0.hold } })
+        host.changed = { world.with { $0.changed += 1 } }
         host.loopReading = { _, reading in world.with { $0.heard.append(reading) } }
         await engine.install(host)
         var loops = AutomationTriggers.LoopHost(
@@ -951,6 +954,99 @@ struct AutomationTriggersTests {
         #expect(world.started.count == 1 && world.started[0][0].kind == nil)
         let next = await engine.status(of: world.automations[0]).nextRunAt
         #expect(next == ISO8601DateFormatter().date(from: "2026-10-30T14:00:00Z")!.timeIntervalSince1970)
+    }
+
+    /// Every save replaces the file, so a new file number is a save even when the bytes match.
+    static func fileNumber(_ url: URL) throws -> Int {
+        try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? Int)
+    }
+
+    @Test func aScheduleBetweenRunsSavesAndPushesNothing() async throws {
+        let (root, url) = try Self.scratchTriggerFile()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let world = World()
+        world.now = Self.date("2026-12-07T08:00:00Z")
+        let automation = Self.daily()
+        world.automations = [automation]
+        await (await Self.engine(world, url: url)).tick()
+        // An older build saved the time of its last tick.
+        var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var records = try #require(saved["records"] as? [String: [String: Any]])
+        records["brief"]?["lastCheckedAt"] = world.now.timeIntervalSince1970
+        saved["records"] = records
+        try JSONSerialization.data(withJSONObject: saved).write(to: url)
+
+        let engine = await Self.engine(world, url: url)
+        world.advance(15)
+        await engine.tick()
+        #expect(await engine.status(of: automation).lastCheckedAt == nil)
+        #expect(try !String(contentsOf: url, encoding: .utf8).contains("lastCheckedAt"))
+
+        let settled = try Data(contentsOf: url)
+        let pushes = world.with { $0.changed }
+        var number = try Self.fileNumber(url), saves = 0
+        for _ in 0..<20 {
+            world.advance(15)
+            await engine.tick()
+            let current = try Self.fileNumber(url)
+            if current != number { saves += 1 }
+            number = current
+        }
+        let pushed = world.with { $0.changed } - pushes
+        #expect(pushed == 0)
+        #expect(saves == 0)
+        #expect(try Data(contentsOf: url) == settled)
+
+        world.with { $0.now = Self.date("2026-12-07T09:00:00Z") }
+        await engine.tick()
+        #expect(world.with { $0.started.count } == 1)
+        #expect(world.with { $0.changed } - pushes == pushed + 1)
+        #expect(try Self.fileNumber(url) != number)
+        let status = await engine.status(of: automation)
+        #expect(status.nextRunAt == Self.date("2026-12-08T09:00:00Z").timeIntervalSince1970 && status.runsToday == 1)
+    }
+
+    @Test func localMidnightPushesOnceWithoutSaving() async throws {
+        let (root, url) = try Self.scratchTriggerFile()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let world = World()
+        world.zone = "America/New_York"
+        world.now = Self.date("2026-12-07T13:59:00Z")
+        let automation = Self.daily()
+        world.automations = [automation]
+        let engine = await Self.engine(world, url: url)
+        await engine.tick()
+        world.advance(60)
+        await engine.tick()
+        world.live = [:]
+        #expect(await engine.status(of: automation).runsToday == 1)
+        let number = try Self.fileNumber(url), pushes = world.with { $0.changed }
+
+        // Midnight in UTC is still the same day here.
+        for time in ["2026-12-07T23:59:50Z", "2026-12-08T00:00:05Z", "2026-12-08T04:59:50Z"] {
+            world.with { $0.now = Self.date(time) }
+            await engine.tick()
+        }
+        #expect(world.with { $0.changed } == pushes)
+        for _ in 0..<3 {
+            world.advance(15)
+            await engine.tick()
+        }
+        #expect(world.with { $0.changed } == pushes + 1)
+        #expect(try Self.fileNumber(url) == number)
+        #expect(await engine.status(of: automation).runsToday == 0)
+    }
+
+    @Test func aGitHubTriggerStillRecordsItsCheck() async {
+        let world = World()
+        let automation = Self.loop()
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        for _ in 0..<2 {
+            await engine.tick()
+            #expect(await engine.status(of: automation).lastCheckedAt == world.with { $0.now.timeIntervalSince1970 })
+            world.advance(61)
+        }
     }
 
     /// A schedule time that passed while paused doesn't fire on Resume or on Pause all turned off;
