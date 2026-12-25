@@ -59,7 +59,7 @@ extension SessionServer {
     /// Respawns an agent's pi into its own pane after a launch, and binds it there. Nil, with
     /// nothing spawned, when its pane no longer holds it or is already bound to a live session,
     /// when `startNewAgent` or another respawn is still starting it, or when `stillWanted` says no. A folder that is gone keeps the agent's place with a start
-    /// problem, as does a start that throws (`keepRefusedStart`). `spawn.cwd` is ignored: the pane's folder is the agent's.
+    /// problem, as does a start that throws or that its pane refuses (`keepRefusedStart`). `spawn.cwd` is ignored: the pane's folder is the agent's.
     @MainActor
     public func respawnAgent(_ spawn: AgentSpawn) async throws -> SessionInfo? {
         let agentID = spawn.agent.id, state = self.state
@@ -100,6 +100,8 @@ extension SessionServer {
         do {
             try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
         } catch {
+            // The caller stops this engine: the thread says why it has none.
+            if !spawn.handOff { await keepRefusedStart(agentID, error: error) }
             throw PaneBindingFailed(paneID: paneID, sessionID: info.id, reason: String(describing: error))
         }
         return info
@@ -172,7 +174,7 @@ extension SessionServer {
         let mcpSpace = await projects.mcpSpace(of: owningSpace ?? cwd, state: state)
         StartTimeline.mark("spawn.project-lookups", agent.id.rawValue)
         // RPC mode ignores a positional prompt; an opening prompt goes to the session afterwards.
-        let command = try problem.map(AgentLaunch.refusedCommand)
+        let command = try problem.map { AgentLaunch.refusedCommand($0) }
             ?? AgentLaunch.rpcCommand(for: agent, cwd: cwd, pi: pi, settings: spawn.settings, sessionIsFresh: fresh,
                                       isAutomation: spawn.isAutomation,
                                       project: state.projectContext(for: agent.id),
@@ -258,7 +260,7 @@ extension SessionServer {
     @MainActor
     private func spawnHarnessAgent(_ spawn: AgentSpawn, engine: AgentEngine) async throws -> SessionInfo? {
         let agent = spawn.agent, cwd = spawn.cwd
-        var command = spawn.problem.map(AgentLaunch.refusedCommand)
+        var command = spawn.problem.map { AgentLaunch.refusedCommand($0, harness: harnessName(engine)) }
         if command == nil {
             do {
                 guard let harness = harnesses[engine] else {

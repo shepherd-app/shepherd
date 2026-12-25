@@ -157,8 +157,9 @@ extension NativeStartProblem {
                 + (host.map { ", on \($0)." } ?? ".")
         case .exited: retryAgain
         case .stopped: retryAgain + " Its conversation is saved."
-        // The title says what to do.
-        case .harnessMissing, .refused: ""
+        // The title says what to do; a client elsewhere still has to hear where.
+        case .harnessMissing: host.map { "Install it on \($0)." } ?? ""
+        case .refused: host.map { "The thread runs on \($0)." } ?? ""
         }
     }
 

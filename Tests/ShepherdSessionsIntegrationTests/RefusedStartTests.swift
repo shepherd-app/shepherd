@@ -182,6 +182,27 @@ struct RefusedStartTests {
         #expect(await rig.presented()?.startProblem == nil)
     }
 
+    /// The new engine starts but its pane can't be saved: the thread says so rather than "starting" for ever.
+    @Test func aStartItsPaneRefusesSaysWhy() async throws {
+        let rig = try await rig(.claude)
+        defer { rig.stop() }
+        try Self.install(.claude, in: rig.host.dir)
+        try await rig.serves()
+        try await rig.stopEngine()
+        let file = rig.host.stateURL.path
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file) }
+        var spawn = AgentSpawn(agent: rig.agent, cwd: "", settings: AgentLaunchSettings())
+        spawn.stillWanted = { (try? FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file)) != nil }
+
+        do {
+            _ = try await rig.server.respawnAgent(spawn)
+            Issue.record("the pane took the engine")
+        } catch let failed as PaneBindingFailed {
+            rig.server.killSession(failed.sessionID)
+        }
+        #expect(try await rig.problem().kind == .refused)
+    }
+
     @Test func aStoppedThreadWhoseFolderIsGoneSaysSoAndNothingMakesItAgain() async throws {
         let rig = try await rig(.claude)
         defer { rig.stop() }
@@ -191,7 +212,10 @@ struct RefusedStartTests {
         try FileManager.default.removeItem(at: rig.folder)
 
         _ = try await rig.server.respawnAgent(AgentSpawn(agent: rig.agent, cwd: "", settings: AgentLaunchSettings()))
-        #expect(try await rig.problem().kind == .folderMissing)
+        let problem = try await rig.problem()
+        #expect(problem.kind == .folderMissing)
+        // The line names the thread's own harness, never pi.
+        #expect(problem.lines == ["Shepherd won't start \(rig.server.harnessName(.claude)): folder missing: \(rig.folder.path)"])
         #expect(!FileManager.default.fileExists(atPath: rig.folder.path))
     }
 

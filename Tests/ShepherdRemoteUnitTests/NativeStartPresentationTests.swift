@@ -62,16 +62,14 @@ struct NativeStartPresentationTests {
         }
     }
 
-    @Test(arguments: [NativeStartProblem.Kind.harnessMissing, .refused])
-    func aStartTheHostRefusedSaysTheHostsSentenceAndOffersRetry(_ kind: NativeStartProblem.Kind) throws {
+    @Test(arguments: [(NativeStartProblem.Kind.harnessMissing, "Install it on orbit."), (.refused, "The thread runs on orbit.")])
+    func aStartTheHostRefusedSaysTheHostsSentenceWhereItRunsAndOffersRetry(_ kind: NativeStartProblem.Kind, _ away: String) throws {
         let sentence = "Install Claude Code in Settings → Claude Code to resume this thread."
         let problem = NativeStartProblem(kind: kind, lines: [sentence])
-        for host in [nil, "orbit"] {
-            let banner = try #require(NativeStartBanner(problem: problem, restart: nil, offered: true, live: true, host: host ?? "", engine: .claude))
-            #expect(banner.title == sentence && banner.message.isEmpty && banner.actions == [.retry])
-            #expect(problem.message(host: host).isEmpty)
-        }
-        #expect(problem.title == sentence)
+        let banner = try #require(NativeStartBanner(problem: problem, restart: nil, offered: true, live: true, host: "orbit", engine: .claude))
+        #expect(banner.title == sentence && banner.message == away && banner.actions == [.retry])
+        // The Mac's own app needs no other Mac named.
+        #expect(problem.message().isEmpty && problem.title == sentence)
         #expect(NativeStartProblem(kind: kind).title(for: .claude) == "Claude Code couldn't start.")
     }
 

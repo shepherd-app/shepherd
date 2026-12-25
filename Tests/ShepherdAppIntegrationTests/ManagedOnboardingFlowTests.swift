@@ -72,12 +72,19 @@ struct ManagedOnboardingFlowTests {
         try window.press("Get started")
         try await eventuallyOnMain("install action") { window.element("Install \(name)") != nil }
         #expect((google.requests + npm.requests).isEmpty && isOn() == false, "nothing asks its maker before the click")
+        // The harness's Settings page, which offers the same install.
+        let card = OffscreenWindow(size: CGSize(width: 740, height: 260),
+                                   HarnessInstallationCard(manager: manager, settings: app.settings, id: id))
+        defer { card.close() }
+        #expect(card.element("Install \(name)") != nil)
         try window.press("Install \(name)")
         // Read before the install's task has run: the button has given way to what it is doing.
-        window.layout()
         #expect(manager.state(id).activity == .installing)
-        #expect(window.element("Install \(name)") == nil)
-        #expect(window.elements().contains { [$0.label, $0.value].contains("Installing \(name)…") })
+        for shown in [window, card] {
+            shown.layout()
+            #expect(shown.element("Install \(name)") == nil)
+            #expect(shown.elements().contains { [$0.label, $0.value].contains("Installing \(name)…") })
+        }
         try await eventuallyOnMain("\(name) installed", timeout: .seconds(30)) {
             window.layout()
             return manager.state(id).version == first && vm.onboarding.signInHarness == id
@@ -183,5 +190,35 @@ struct ManagedOnboardingFlowTests {
             return vm.onboarding.signInHarness == "pi"
         }
         #expect(vm.harnessesOn.map(\.id.rawValue) == ["pi"])
+    }
+
+    /// A row low in setup's list: its refused download says why on screen, not under the list's fold.
+    @Test func aRefusedInstallLowInSetupsListIsScrolledIntoView() async throws {
+        let app = try AppHarness(), npm = try CodexReleaseServer()
+        defer { app.stop(); npm.stop() }
+        npm.publish("0.155.0", sha512: Data(count: 64))
+        let vm = try await app.start()
+        let root = app.dir.appendingPathComponent("harnesses")
+        let installer = HarnessInstaller(root: root, catalog: root, key: Data(), codex: .init(base: npm.base, verify: { _ in }))
+        let manager = HarnessManager(root: root, catalog: nil, key: nil, directMuse: true, bundled: true, defaults: app.defaults,
+                                     installer: installer) { _, _ in }
+        app.settings.harnessManager = manager
+        AccessibilityNode.enable()
+        vm.onboarding.begin(managedPiInstalled: false)
+        let window = OffscreenWindow(size: CGSize(width: 760, height: 520), OnboardingView(vm: vm))
+        defer { window.close() }
+        try window.press("Get started")
+        try await eventuallyOnMain("install action") { window.element("Install Codex") != nil }
+        let list = try #require(Self.scrollView(in: window.host))
+        let top = list.contentView.bounds.minY
+        try window.press("Install Codex")
+        try await eventuallyOnMain("the list to show the refusal", timeout: .seconds(30)) {
+            window.layout()
+            return manager.state("codex").error != nil && list.contentView.bounds.minY != top
+        }
+    }
+
+    private static func scrollView(in view: NSView) -> NSScrollView? {
+        view as? NSScrollView ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
     }
 }

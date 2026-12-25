@@ -45,6 +45,9 @@ struct PiStartRecordTests {
         Case(name: "Shepherd refused to start pi in a folder that is gone",
              stderr: [PiLaunch.folderMissingPrefix + "/code/moved"], exitCode: PiLaunch.refusedExitCode,
              kind: .folderMissing),
+        Case(name: "Shepherd refused to start another harness in a folder that is gone",
+             stderr: ["Shepherd won't start Claude Code: folder missing: /code/moved"], exitCode: PiLaunch.refusedExitCode,
+             kind: .folderMissing),
         Case(name: "anything else", stderr: ["TypeError: cannot read properties of undefined"], exitCode: 1, kind: .exited),
         Case(name: "a signal", stderr: [], exitCode: nil, kind: .exited),
     ]
