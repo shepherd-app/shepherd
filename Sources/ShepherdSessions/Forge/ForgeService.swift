@@ -92,8 +92,8 @@ public struct ForgeContext: Sendable {
 }
 
 /// GitHub issues and pull requests through the user's gh (docs/rules.md, Only these paths mutate
-/// repositories). Every request runs on demand, never on a timer; reads are reused for
-/// `ttl`; a change forgets them. Nothing throws: failures come back as `ForgeError`.
+/// repositories). Every request runs on demand, never on a timer; reads are shared while they run
+/// and reused for `ttl`; a change forgets them. Nothing throws: failures come back as `ForgeError`.
 public final class ForgeService: @unchecked Sendable {
     public typealias Runner = @Sendable (ForgeCommand) async -> ForgeOutput
 
@@ -105,7 +105,7 @@ public final class ForgeService: @unchecked Sendable {
     private let runner: Runner
     private let pinsURL: URL
     private let now: @Sendable () -> Date
-    private let cache = ChangesLocked<[ForgeCommand: (at: Date, output: ForgeOutput)]>([:])
+    private let reads = ChangesLocked(Reads())
     private let pinsLock = NSLock()
     private let lastNeedsYou = ChangesLocked(0)
 
@@ -116,6 +116,14 @@ public final class ForgeService: @unchecked Sendable {
     }
 
     // MARK: Running commands
+
+    /// What reads share. `generation` counts changes: a read belongs to the one it started in, and
+    /// a later one neither joins it nor reuses its answer.
+    private struct Reads {
+        var generation = 0
+        var cached: [ForgeCommand: (at: Date, output: ForgeOutput)] = [:]
+        var running: [ForgeCommand: Task<ForgeOutput, Never>] = [:]
+    }
 
     /// The user's gh (found by `ChangesService.ghPath`) and /usr/bin/git, bounded, never prompting,
     /// run from "/" so no checkout of the user's is touched (a merge's `--delete-branch` then
@@ -149,22 +157,44 @@ public final class ForgeService: @unchecked Sendable {
         }.value
     }
 
-    /// A read, reused for `ttl`.
+    /// A read: joins the same one already running, and is reused for `ttl` once it succeeds.
     private func read(_ arguments: [String]) async -> Result<Data, ForgeError> {
+        enum Source { case cached(ForgeOutput), running(Task<ForgeOutput, Never>) }
         let command = ForgeCommand(arguments)
-        let at = now()
-        if let hit = cache.withValue({ $0[command] }), at.timeIntervalSince(hit.at) < Self.ttl { return Self.checked(hit.output) }
-        var output = await runner(command)
+        let source: Source = reads.withValue { state in
+            let at = now()
+            if let hit = state.cached[command], at.timeIntervalSince(hit.at) < Self.ttl { return .cached(hit.output) }
+            if let running = state.running[command] { return .running(running) }
+            let generation = state.generation
+            // Its own task: a caller that is cancelled doesn't cancel the others.
+            let task = Task {
+                let output = await self.run(read: command)
+                self.reads.withValue { state in
+                    // After a change the answer may be stale, and `running` may hold a newer read.
+                    guard state.generation == generation else { return }
+                    state.running[command] = nil
+                    if case .success = Self.checked(output) { state.cached[command] = (at, output) }
+                }
+                return output
+            }
+            state.running[command] = task
+            return .running(task)
+        }
+        return switch source {
+        case .cached(let output): Self.checked(output)
+        case .running(let task): Self.checked(await task.value)
+        }
+    }
+
+    private func run(read command: ForgeCommand) async -> ForgeOutput {
+        let output = await runner(command)
         // GitHub answers 502/504 when a query runs past its own ~10 s limit, which a wide search
         // does now and then; the same query usually succeeds at once. Reads only: a change may
         // have landed behind the gateway's error.
-        if Self.isGatewayFailure(output) { output = await runner(command) }
-        let result = Self.checked(output)
-        if case .success = result { cache.withValue { $0[command] = (at, output) } }
-        return result
+        return Self.isGatewayFailure(output) ? await runner(command) : output
     }
 
-    /// A change: never reused, and it forgets every read.
+    /// A change: never shared or reused, and it forgets every read, running ones too.
     private func change(_ arguments: [String], input: Data? = nil) async -> Result<RemoteForgeResult, ForgeError> {
         await changed(arguments, input: input).map { _ in .ok }
     }
@@ -172,7 +202,7 @@ public final class ForgeService: @unchecked Sendable {
     /// A change's output (`gh issue create` prints the new issue's link).
     private func changed(_ arguments: [String], input: Data? = nil) async -> Result<Data, ForgeError> {
         let output = await runner(ForgeCommand(arguments, input: input))
-        cache.withValue { $0.removeAll() }
+        reads.withValue { $0 = Reads(generation: $0.generation + 1) }
         return Self.checked(output)
     }
 
