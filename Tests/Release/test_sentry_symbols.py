@@ -30,7 +30,7 @@ class SentrySymbolsTests(unittest.TestCase):
             symbols = Path(directory) / "Shepherd.dSYM"
             symbols.mkdir()
             with patch.object(uploader.urllib.request, "urlopen", return_value=io.BytesIO(data)), \
-                 patch.object(uploader, "CLI_SHA256", hashlib.sha256(data).hexdigest()), \
+                 patch.dict(uploader.CLI, {uploader.sys.platform: ("sentry-cli-test", hashlib.sha256(data).hexdigest())}), \
                  patch.object(uploader.subprocess, "run") as run:
                 uploader.upload(directory, environment)
             args, kwargs = run.call_args
@@ -43,6 +43,20 @@ class SentrySymbolsTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "checksum"):
                     uploader.upload(directory, environment)
             run.assert_not_called()
+
+    def test_each_runner_downloads_the_cli_built_for_it(self):
+        environment = {key: "test-only" for key in
+                       ("SENTRY_ORG", "SENTRY_PROJECT", "SENTRY_AUTH_TOKEN", "SHEPHERD_SENTRY_DSN")}
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "Shepherd.dSYM").mkdir()
+            for platform, name in (("darwin", "sentry-cli-Darwin-universal"), ("linux", "sentry-cli-Linux-x86_64")):
+                with patch.object(uploader.sys, "platform", platform), \
+                     patch.object(uploader.urllib.request, "urlopen", return_value=io.BytesIO(b"unverified")) as download, \
+                     patch.object(uploader.subprocess, "run") as run, self.assertRaisesRegex(RuntimeError, "checksum"):
+                    uploader.upload(directory, environment)
+                self.assertTrue(download.call_args[0][0].endswith("/3.8.0/" + name))
+                run.assert_not_called()
+        self.assertEqual(len({checksum for _, checksum in uploader.CLI.values()}), 2)
 
     def test_a_failure_says_why_without_credentials(self):
         environment = {"SENTRY_AUTH_TOKEN": "sntrys_secret", "SHEPHERD_SENTRY_DSN": "https://key@example.invalid/1"}

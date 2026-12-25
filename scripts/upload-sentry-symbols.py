@@ -8,8 +8,12 @@ import sys
 import tempfile
 import urllib.request
 
-CLI_URL = "https://github.com/getsentry/sentry-cli/releases/download/3.8.0/sentry-cli-Darwin-universal"
-CLI_SHA256 = "2c26914636c47ab9bf9e710484ad7b44d371cbec8bd29cafb36b3cf877bf4285"
+CLI_URL = "https://github.com/getsentry/sentry-cli/releases/download/3.8.0/"
+# By sys.platform: the iOS job uploads from a Mac, the Mac app's symbols go up from GitHub's Ubuntu runner (x86_64).
+CLI = {
+    "darwin": ("sentry-cli-Darwin-universal", "2c26914636c47ab9bf9e710484ad7b44d371cbec8bd29cafb36b3cf877bf4285"),
+    "linux": ("sentry-cli-Linux-x86_64", "13f8cb34ae01a6a272d7d7c22e277a105286615b4020de900ea95a8de47cdbb6"),
+}
 
 
 def upload(products, environment):
@@ -22,9 +26,10 @@ def upload(products, environment):
         raise RuntimeError("No release dSYMs found")
     with tempfile.TemporaryDirectory(prefix="shepherd-sentry-") as temporary:
         binary = Path(temporary) / "sentry-cli"
-        with urllib.request.urlopen(CLI_URL, timeout=30) as response:
-            data = response.read(32 * 1024 * 1024 + 1)
-        if hashlib.sha256(data).hexdigest() != CLI_SHA256:
+        name, checksum = CLI[sys.platform]
+        with urllib.request.urlopen(CLI_URL + name, timeout=30) as response:
+            data = response.read(64 * 1024 * 1024 + 1)
+        if hashlib.sha256(data).hexdigest() != checksum:
             raise RuntimeError("Sentry CLI checksum mismatch")
         binary.write_bytes(data)
         binary.chmod(0o700)

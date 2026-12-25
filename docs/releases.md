@@ -50,16 +50,16 @@ Legacy feeds (`appcast-rc.xml`, `appcast-nightly.xml`) publish untagged beta ite
 - `scripts/sign-app.sh` signs inside-out (never `--deep`) with `App/Shepherd.entitlements` (nested apps/XPC keep their own); `scripts/sign-engine.sh` signs `node` with `App/Engine.entitlements` as `node` (never strip `node`).
 - Developer ID builds get hardened runtime + timestamp; app is notarized and stapled. Beta/stable DMGs are notarized; nightly DMGs are signed only.
 - App binaries strip (`strip -S -x`); dSYMs upload as `Shepherd-dSYMs.zip` / `Shepherd-Nightly-dSYMs.zip` (dSYM zip failure never blocks release).
-- Sentry (`SHEPHERD_SENTRY_DSN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_AUTH_TOKEN`) is optional and non-blocking.
+- Sentry (`SHEPHERD_SENTRY_DSN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_AUTH_TOKEN`) is optional and non-blocking. The Mac app's symbols upload in release.yml's `symbols` job from the published dSYMs once the release is public, so a slow upload can't hold its release; a waiting nightly waits for it at most 5 minutes once its runner starts.
 - Developer ID cert uses a temporary keychain cleaned up in an `always()` step.
 
 ### Publishing pipeline
 
-`plan` → `build` (`release-build.yml`, `contents: read` only beside signing keys) → `release` → `publish-appcasts` (+ 1 retry). Keep write tokens out of `build`.
+`plan` → `build` (`release-build.yml`, `contents: read` only beside signing keys) → `release` → `publish-appcasts` (+ 1 retry), with the optional `symbols` job beside the publisher. Keep write tokens out of `build`.
 
 - `build` writes a manifest (`release_runner.py manifest`) binding DMG SHA-256 to run/attempt/SHA/build/tag/version; `release` runs `release_runner.py verify` before creating tags/releases.
 - Packages stage in `.build/release-packages/<run>-<attempt>/` on the release Mac (pruned after 2 days). On `release` failure, re-run the **whole** workflow (re-running only the failed job bumps attempt and misses the package).
-- Releases create as drafts and publish only after assets upload.
+- Releases create as drafts and publish only once the DMG and its appcast record exist.
 - `publish-appcasts` serializes on `appcast-publication`, rereads all eligible published non-ad-hoc releases, regenerates only changed feeds (`appcast-inputs.json` on `gh-pages`), caches DMGs in `.build/appcast-archives/` (never the private key), and prunes old nightlies only after feed push succeeds.
 
 ### TestFlight
@@ -70,7 +70,7 @@ Legacy feeds (`appcast-rc.xml`, `appcast-nightly.xml`) publish untagged beta ite
 
 ### The release Mac
 
-Self-hosted runner (`shepherd-release`) runs Mac releases, TestFlight, and CI Swift lanes ([testing.md](testing.md#where-ci-runs)); `retire-testflight` and tag `plan` run on `ubuntu-24.04` (pinned by `Tests/Release/test_ci_runner.py`).
+Self-hosted runner (`shepherd-release`) runs Mac releases, TestFlight, and CI Swift lanes ([testing.md](testing.md#where-ci-runs)); `retire-testflight`, `symbols` and tag `plan` run on `ubuntu-24.04` (pinned by `Tests/Release/test_ci_runner.py`).
 
 - **Security boundary:** external `ACTIONS_RUNNER_HOOK_JOB_STARTED` on the Mac refuses all jobs except Release on push/manual `nightly`/`v*` and `shepherd-app/shepherd`'s `ci.yml` on push/manual/same-repo PR. Never loosen without the maintainer.
 - **Persistent workspace:** lives on Storage volume (≥ 20 GB free). Never `git clean`; `build/`, `build-ios/`, `.build/`, and pending packages persist. Runs one job at a time.
