@@ -286,6 +286,161 @@ struct ForgeServiceTests {
         #expect(error.code == .timedOut && seen.current.count == 1)
     }
 
+    // MARK: Reads at the same time
+
+    /// Holds reads until the test answers them. The service reads its clock as each read looks for
+    /// an answer to share, so `asked` says how many have.
+    final class Held: Sendable {
+        struct State {
+            var asked = 0
+            var commands: [ForgeCommand] = []
+            var answers: [Int: ForgeOutput] = [:]
+        }
+        private typealias Waiter = (ready: @Sendable (State) -> Bool, continuation: CheckedContinuation<Void, Never>)
+        private let state = Locked<(now: State, waiters: [Waiter])>((State(), []))
+
+        var commands: [ForgeCommand] { state.withValue { $0.now.commands } }
+
+        func service() throws -> ForgeService {
+            let pins = try makeScratchDirectory("forge").appendingPathComponent("forge-pins.json")
+            return ForgeService(pinsURL: pins, runner: { command in
+                if command.arguments.contains("rerun") { return ForgeOutput() }
+                let index = self.record(command)
+                await self.until { $0.answers[index] != nil }
+                if Task.isCancelled { return ForgeOutput(errors: "cancelled", status: -1) }
+                return self.state.withValue { $0.now.answers[index]! }
+            }, now: { self.update { $0.asked += 1 }; return Date(timeIntervalSince1970: 1_000) })
+        }
+
+        /// Answers the read that ran `index`th, now or when it runs.
+        func answer(_ index: Int, _ output: ForgeOutput) { update { $0.answers[index] = output } }
+
+        func record(_ command: ForgeCommand) -> Int {
+            update { $0.commands.append(command); return $0.commands.count - 1 }
+        }
+
+        @discardableResult
+        func update<T>(_ change: (inout State) -> T) -> T {
+            let (value, ready) = state.withValue { state in
+                let value = change(&state.now)
+                let now = state.now
+                let ready = state.waiters.filter { $0.ready(now) }
+                state.waiters.removeAll { $0.ready(now) }
+                return (value, ready)
+            }
+            ready.forEach { $0.continuation.resume() }
+            return value
+        }
+
+        func until(_ ready: @escaping @Sendable (State) -> Bool) async {
+            await withCheckedContinuation { continuation in
+                let already = state.withValue { state in
+                    if ready(state.now) { return true }
+                    state.waiters.append((ready, continuation))
+                    return false
+                }
+                if already { continuation.resume() }
+            }
+        }
+    }
+
+    /// One read, one command.
+    static let log = RemoteForgeRequest.checkLog(repo: repo, jobID: 4)
+    static func logged(_ text: String) -> Result<RemoteForgeResult, ForgeError> { .success(.checkLog(text)) }
+
+    /// Two reads of `log`, the second asking while the first's command is held.
+    static func pair(_ held: Held, _ service: ForgeService)
+        async -> (first: Task<Result<RemoteForgeResult, ForgeError>, Never>, second: Task<Result<RemoteForgeResult, ForgeError>, Never>) {
+        let first = Task { await service.answer(log, context: ForgeContext()) }
+        await held.until { $0.commands.count == 1 }
+        let second = Task { await service.answer(log, context: ForgeContext()) }
+        await held.until { $0.asked == 2 }
+        return (first, second)
+    }
+
+    @Test func identicalReadsAtOnceRunOneCommand() async throws {
+        let held = Held(), service = try held.service()
+        let (first, second) = await Self.pair(held, service)
+        for index in 0..<2 { held.answer(index, .json("one")) }
+        #expect(await first.value == Self.logged("one"))
+        #expect(await second.value == Self.logged("one"))
+        #expect(await service.answer(Self.log, context: ForgeContext()) == Self.logged("one"))
+        #expect(held.commands.count == 1)
+    }
+
+    /// A read still running when a change lands answers only those who asked before the change.
+    @Test func aReadStartedBeforeAChangeIsNeitherJoinedNorCachedAfterIt() async throws {
+        let held = Held(), service = try held.service()
+        let before = Task { await service.answer(Self.log, context: ForgeContext()) }
+        await held.until { $0.commands.count == 1 }
+        #expect(await service.answer(.rerunFailed(repo: Self.repo, runID: 900), context: ForgeContext()) == .success(.ok))
+        let after = Task { await service.answer(Self.log, context: ForgeContext()) }
+        await held.until { $0.asked == 2 }
+        held.answer(0, .json("old"))
+        #expect(await before.value == Self.logged("old"))
+        // The old read ended while the new one runs: this joins the new one.
+        let joining = Task { await service.answer(Self.log, context: ForgeContext()) }
+        await held.until { $0.asked == 3 }
+        held.answer(1, .json("new"))
+        #expect(await after.value == Self.logged("new"))
+        #expect(await joining.value == Self.logged("new"))
+        #expect(await service.answer(Self.log, context: ForgeContext()) == Self.logged("new"))
+        #expect(held.commands.count == 2)
+    }
+
+    @Test func cancellingTheReadsFirstCallerStillAnswersTheOther() async throws {
+        let held = Held(), service = try held.service()
+        let (first, second) = await Self.pair(held, service)
+        first.cancel()
+        for index in 0..<2 { held.answer(index, .json("one")) }
+        #expect(await second.value == Self.logged("one"))
+        #expect(await first.value == Self.logged("one"))
+        #expect(held.commands.count == 1)
+    }
+
+    @Test func aFailureReachesEveryCallerAndTheNextReadAsksAgain() async throws {
+        let held = Held(), service = try held.service()
+        let (first, second) = await Self.pair(held, service)
+        for index in 0..<2 { held.answer(index, ForgeOutput(errors: "HTTP 404", status: 1)) }
+        for result in [await first.value, await second.value] {
+            guard case .failure(let error) = result else { Issue.record("a failed read succeeded"); continue }
+            #expect(error.code == .notFound)
+        }
+        #expect(held.commands.count == 1)
+        for index in 1...2 { held.answer(index, .json("back")) }
+        #expect(await service.answer(Self.log, context: ForgeContext()) == Self.logged("back"))
+        #expect(held.commands.count == 2)
+    }
+
+    /// 30 threads in 5 checkouts (two are worktrees) of 3 repositories: git answers once per
+    /// checkout and question, not once per thread. Each wave is held until all of it has asked.
+    @Test(.timeLimit(.minutes(1))) func aColdSidebarAsksGitOncePerCheckout() async throws {
+        let folders = ["/r/a", "/r/b", "/r/c", "/r/a-worktree", "/r/b-worktree"]
+        let agents = (0..<30).map {
+            ForgeContext.Agent(id: AgentID(rawValue: "\($0)"), title: "", running: false, branch: "agent/\($0)", worktreePath: nil,
+                               directory: folders[$0 % folders.count])
+        }
+        let held = Held()
+        let pins = try makeScratchDirectory("forge").appendingPathComponent("forge-pins.json")
+        let service = ForgeService(pinsURL: pins, runner: { command in
+            _ = held.record(command)
+            let line = command.arguments
+            // The login, and a checkout for each thread and each folder; then their remotes.
+            if line.contains("rev-parse") || line.contains("user") {
+                await held.until { $0.asked >= 36 }
+                return .json(line.contains("user") ? "baily" : line[2])
+            }
+            if line.contains("remote") {
+                await held.until { $0.asked >= 71 }
+                return .json("git@github.com:acme/\(line[2].dropFirst(3).prefix(1)).git")
+            }
+            return .json("[]")
+        }, now: { held.update { $0.asked += 1 }; return Date(timeIntervalSince1970: 1_000) })
+        _ = await service.sidebar(context: ForgeContext(agents: agents, directories: folders))
+        #expect(held.commands.filter { $0.arguments[0] == "git" }.count == 10)
+        #expect(held.commands.filter { $0.arguments[0] == "gh" }.count == 5)
+    }
+
     // MARK: Changes
 
     /// Bodies go to gh on stdin; titles and searches as one `--flag=value` argument, so text
