@@ -144,7 +144,7 @@ final class MobileHarnessPicker {
         if query.isEmpty { rebuild() } else { query = "" }
     }
 
-    /// Asks for the list that couldn't be read again: its page says it is loading until `ask`, which updates the models, ends.
+    /// Asks for the list that couldn't be read again: its action is off until `ask`, which updates the models, ends.
     func retry(_ ask: @MainActor () async -> Void) async {
         guard empty?.retries == true || failure != nil, !retrying else { return }
         attempt += 1
@@ -369,6 +369,9 @@ struct HarnessModelSheet: View {
                 settingsRows
             }
         }
+        // Only this sheet's search makes room for a keyboard. Presented while the one behind it is still coming up (New thread
+        // focuses its prompt as it appears), the sheet kept that keyboard's inset after it had gone, leaving the list a sliver.
+        .ignoresSafeArea(searching ? [] : .keyboard, edges: .bottom)
         .background(Color.sh.bgRaised)
         .presentationDetents(short ? [.height(280), .large] : [.fraction(0.65), .large])
         .onAppear {
@@ -397,9 +400,7 @@ struct HarnessModelSheet: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if picker.loading {
-                        SHBusyLabel("Loading models…").padding(.horizontal, SH.Space.s).shOnLongWait()
-                    } else if let empty = picker.query.isEmpty ? picker.empty : nil {
+                    if let empty = picker.query.isEmpty ? picker.empty : nil {
                         emptyCard(empty)
                     } else {
                         if picker.query.isEmpty, let failure = picker.failure { failureRow(failure) }
@@ -419,7 +420,8 @@ struct HarnessModelSheet: View {
                                 ForEach(section.rows) { row in self.row(row) }
                             }
                         }
-                        if picker.sections.isEmpty {
+                        // Blank until the first list comes, rather than say there are none.
+                        if picker.sections.isEmpty, !picker.loading {
                             Text(picker.query.isEmpty ? "No recent models" : "No model matches “\(picker.query)”.").shText(.caption).foregroundStyle(Color.sh.textTertiary)
                                 .padding(.horizontal, SH.Space.s)
                         }
@@ -479,19 +481,14 @@ struct HarnessModelSheet: View {
 
     /// The list couldn't be read again: over the models it had.
     private func failureRow(_ failure: SHHarnessEmpty) -> some View {
-        Group {
-            if failure.busy {
-                SHBusyLabel("Loading models…").frame(maxWidth: .infinity, alignment: .leading).shOnLongWait()
-            } else {
-                HStack(spacing: SH.Space.m) {
-                    Text(failure.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Button(failure.action) { Task { await picker.retry(retry) } }
-                        .foregroundStyle(Color.sh.lanternText)
-                        .frame(minHeight: SH.Height.touch)
-                }
-            }
+        HStack(spacing: SH.Space.m) {
+            Text(failure.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(failure.action) { Task { await picker.retry(retry) } }
+                .foregroundStyle(failure.busy ? Color.sh.textTertiary : Color.sh.lanternText)
+                .frame(minHeight: SH.Height.touch)
+                .disabled(failure.busy)
         }
         .padding(.horizontal, SH.Space.l)
         .frame(minHeight: MobileLayout.modelSheetRowHeight)
@@ -499,17 +496,14 @@ struct HarnessModelSheet: View {
 
     private func emptyCard(_ empty: SHHarnessEmpty) -> some View {
         VStack(alignment: .leading, spacing: SH.Space.s) {
-            if empty.busy {
-                SHBusyLabel("Loading models…").frame(minHeight: SH.Height.touch).shOnLongWait()
-            } else {
-                Text(empty.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button(empty.action) {
-                    if empty.retries { Task { await picker.retry(retry) } } else { openSettings(picker.settingsEngine) }
-                }
-                .foregroundStyle(Color.sh.lanternText)
-                .frame(minHeight: SH.Height.touch)
+            Text(empty.message).shText(.caption).foregroundStyle(Color.sh.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(empty.action) {
+                if empty.retries { Task { await picker.retry(retry) } } else { openSettings(picker.settingsEngine) }
             }
+            .foregroundStyle(empty.busy ? Color.sh.textTertiary : Color.sh.lanternText)
+            .frame(minHeight: SH.Height.touch)
+            .disabled(empty.busy)
         }
         .padding(SH.Space.l)
         .frame(maxWidth: .infinity, alignment: .leading)

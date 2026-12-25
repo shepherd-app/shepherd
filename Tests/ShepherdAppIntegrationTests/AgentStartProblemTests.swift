@@ -106,6 +106,32 @@ struct AgentStartProblemTests {
         #expect(store.messages.map(\.entryID) == ["user:1733234567890", "assistant:1733234567891"])
     }
 
+    /// With its harness and its folder both gone, the banner asks for the harness: its Retry asks for no folder.
+    @Test func retryOnAThreadAwaitingItsHarnessAsksForNoFolder() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let gone = app.dir.appendingPathComponent("gone").path
+        let space = Fixture.space(path: app.dir.path)
+        var fixture = Fixture.agent("worker", in: space, cwd: gone)
+        fixture.agent.engine = .claude
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [fixture]))
+        let id = fixture.agent.id, server = app.server
+        let store = vm.threadStores.store(for: id)
+        let polling = Task { await store.run { try await server.nativeThread(agentID: id, request: $0) } }
+        defer { polling.cancel(); store.stop() }
+        try await eventuallyOnMain("the thread to ask for its harness") { store.startProblem?.kind == .harnessMissing }
+
+        // The banner's own button, which is what the person presses.
+        AccessibilityNode.enable()
+        vm.selectAgent(id)
+        let window = OffscreenWindow(size: CGSize(width: 1100, height: 700), RootView(vm: vm))
+        defer { window.close() }
+        try await eventuallyOnMain("the banner's Retry") { window.layout(); return window.element("Retry") != nil }
+        try window.press("Retry")
+        #expect(vm.spacePickerTarget == nil)
+        try await eventuallyOnMain("the thread to ask for its harness again") { store.startProblem?.kind == .harnessMissing }
+    }
+
     /// A sign-in a client makes lands in the host's own store, not the app's: the host starts the waiting thread
     /// itself, so a phone's sign-in needs nothing from the Mac.
     @Test func aSignInTheHostServedStartsTheThreadWaitingForIt() async throws {

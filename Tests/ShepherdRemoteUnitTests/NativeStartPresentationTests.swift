@@ -62,16 +62,14 @@ struct NativeStartPresentationTests {
         }
     }
 
-    @Test(arguments: [NativeStartProblem.Kind.harnessMissing, .refused])
-    func aStartTheHostRefusedSaysTheHostsSentenceAndOffersRetry(_ kind: NativeStartProblem.Kind) throws {
+    @Test(arguments: [(NativeStartProblem.Kind.harnessMissing, "Install it on orbit."), (.refused, "The thread runs on orbit.")])
+    func aStartTheHostRefusedSaysTheHostsSentenceWhereItRunsAndOffersRetry(_ kind: NativeStartProblem.Kind, _ away: String) throws {
         let sentence = "Install Claude Code in Settings → Claude Code to resume this thread."
         let problem = NativeStartProblem(kind: kind, lines: [sentence])
-        for host in [nil, "orbit"] {
-            let banner = try #require(NativeStartBanner(problem: problem, restart: nil, offered: true, live: true, host: host ?? "", engine: .claude))
-            #expect(banner.title == sentence && banner.message.isEmpty && banner.actions == [.retry])
-            #expect(problem.message(host: host).isEmpty)
-        }
-        #expect(problem.title == sentence)
+        let banner = try #require(NativeStartBanner(problem: problem, restart: nil, offered: true, live: true, host: "orbit", engine: .claude))
+        #expect(banner.title == sentence && banner.message == away && banner.actions == [.retry])
+        // The Mac's own app needs no other Mac named.
+        #expect(problem.message().isEmpty && problem.title == sentence)
         #expect(NativeStartProblem(kind: kind).title(for: .claude) == "Claude Code couldn't start.")
     }
 
@@ -345,5 +343,31 @@ struct NativeStartRestartTests {
     @Test(arguments: NativeStartProblem.Kind.allCases)
     func theThreadHeaderSaysStoppedOnlyForOneThatHadServed(kind: NativeStartProblem.Kind) {
         #expect(NativeStartProblem(kind: kind).statusLabel == (kind == .stopped ? "Stopped" : "Can't start"))
+    }
+}
+
+/// A stopped thread the host starts again on a message (Claude Code's): the composer stays usable.
+@Suite("Send to a stopped thread that resumes", .timeLimit(.minutes(1)))
+@MainActor
+struct NativeResumeOnSendTests {
+    typealias F = Fixture
+
+    @Test(arguments: [true, false])
+    func aMessageGoesOnceAndTheThreadReadsAsStarting(resumes: Bool) async {
+        var snapshot = F.snapshot(generation: "preview", actions: [], messages: [F.assistant("from the file", id: "a")])
+        snapshot.preview = true
+        snapshot.startProblem = NativeStartProblem(kind: .stopped, exitCode: 69, resumesOnSend: resumes ? true : nil)
+        let host = FakeHost(snapshot)
+        let store = manualStore()
+        let task = await start(store, host)
+        defer { task.cancel() }
+        #expect(store.acceptsSend == resumes)
+        guard resumes, store.acceptsSend else { return }
+        host.acceptAll()
+        store.draft = "go on"
+        await store.send()
+        let sends = host.actions.filter { if case .send = $0 { true } else { false } }
+        #expect(sends.count == 1)
+        #expect(store.startProblem == nil && store.starting && store.draft.isEmpty)
     }
 }

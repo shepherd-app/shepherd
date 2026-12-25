@@ -450,7 +450,7 @@ struct MuseAdapterTests {
             }
             #expect(bursts.first?.label == "Read skill “taste”")
             #expect(bursts.first?.meta.contains("<read-skill") == false)
-            #expect(bursts.first?.calls.first?.output.contains("read-skill-result") == true)
+            #expect(bursts.first?.calls.first?.output == "")
         }
     }
 

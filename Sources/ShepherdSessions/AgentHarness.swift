@@ -118,7 +118,7 @@ public protocol AgentHarness: Sendable {
     var note: String { get }
     /// The models it can run now, as "provider/id" in the names Shepherd's catalog uses, for the pickers. Blocking (it
     /// may start a process or ask a provider): never called on the server queue or main. Empty when it has none; throws
-    /// when it couldn't find out (`HarnessModelsUnlisted` when it still has something to offer).
+    /// when it couldn't find out.
     func models() throws -> ModelListing
     /// `models()`, for a harness that may have a newer list just behind its answer: `revised` is then given it, later and
     /// from another thread.
@@ -154,13 +154,6 @@ public protocol AgentHarness: Sendable {
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool)
     /// Whether its threads can have a goal. A thread whose goal is working never moves to one that can't.
     var keepsGoals: Bool { get }
-}
-
-/// Why a harness couldn't list its models, with what to offer until it first does. The list it gave last comes first.
-struct HarnessModelsUnlisted: Error, CustomStringConvertible {
-    let reason: any Error
-    let offering: ModelListing
-    var description: String { String(describing: reason) }
 }
 
 extension AgentHarness {
@@ -285,6 +278,11 @@ final class HarnessOffer: @unchecked Sendable {
     /// One ask of a harness at a time: whoever waited reads its answer instead of starting another process.
     private var asking: [AgentEngine: NSLock] = [:]
     private var refreshing: Set<AgentEngine> = []
+    /// What a harness listed before its models may have changed (`invalidate`), or before this host started (`saved`): what a
+    /// picker is given until the harness answers again. Never empty, and never for whoever needs the current list.
+    private var earlier: [AgentEngine: ModelListing] = [:]
+    private let saved: HarnessListingStore
+    private var recalled: Set<AgentEngine> = []
     private var toldOfModels: (@Sendable () -> Void)?
     /// How long to wait before each ask made on its own after a failed one (`AgentHarness.retriesFailedListing`).
     private let retryDelays: [TimeInterval]
@@ -332,10 +330,12 @@ final class HarnessOffer: @unchecked Sendable {
     let runtimes: HarnessRuntimeStore?
     private let downloadedRuntime: HarnessRuntimeStore
 
-    init(pi: PiSetup, retryDelays: [TimeInterval] = [2, 5, 15, 30, 60],
+    /// `saved` is where the lists are kept between launches of the host; nil keeps none.
+    init(pi: PiSetup, saved: URL? = nil, retryDelays: [TimeInterval] = [2, 5, 15, 30, 60],
          after: @escaping @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = {
              DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
          }) {
+        self.saved = HarnessListingStore(directory: saved)
         self.retryDelays = retryDelays
         self.after = after
         #if SHEPHERD_MANAGED_ENGINES
@@ -394,6 +394,7 @@ final class HarnessOffer: @unchecked Sendable {
         lock.withLock {
             generation += 1
             versions[id, default: 0] += 1
+            if let kept = cache[id], !kept.failed { earlier[id] = kept.listing.models.isEmpty ? nil : kept.listing }
             cache[id] = nil
             retried[id] = nil
         }
@@ -419,9 +420,9 @@ final class HarnessOffer: @unchecked Sendable {
     /// fails leaves the list this runtime gave last, and is tried again sooner. `failed`: there is no list to give
     /// because the ask failed (`AgentHarness.listingFailed`).
     ///
-    /// `refreshing`: a picker's read, which never waits for a list it already has. One past its minute is given as it is and
-    /// asked for again in the background; `modelsChanged` says when that found something else. Whoever decides on the answer
-    /// once (a loop's run, a thread's start) waits for a current one instead.
+    /// `refreshing`: a picker's read, which never waits where there is any earlier list, from before a sign-in, an update or the
+    /// host's start too. That one is given as it is and asked for again in the background; `modelsChanged` says when that found
+    /// something else. Whoever decides on the answer once (a loop's run, a thread's start) waits for a current one instead.
     func offer(of harness: any AgentHarness, refreshing inBackground: Bool = false,
                clock: @escaping () -> Date = { Date() }) -> (listing: ModelListing, failed: Bool) {
         // An install can precede its notification. Never ask a missing executable or reuse a different version's reply.
@@ -436,6 +437,15 @@ final class HarnessOffer: @unchecked Sendable {
                 return (kept.listing, kept.failed)
             }
         }
+        recall(harness.id)
+        if inBackground {
+            // An updated harness lists what the last version did until it answers.
+            let old = kept.flatMap { $0.failed || $0.listing.models.isEmpty ? nil : $0.listing } ?? lock.withLock { earlier[harness.id] }
+            if let old {
+                refresh(harness, clock: clock)
+                return (old, false)
+            }
+        }
         let turn = lock.withLock { () -> NSLock in
             let turn = asking[harness.id] ?? NSLock()
             asking[harness.id] = turn
@@ -445,27 +455,36 @@ final class HarnessOffer: @unchecked Sendable {
         defer { turn.unlock() }
         let (cached, request) = lock.withLock { (cache[harness.id], versions[harness.id, default: 0]) }
         if let cached, cached.runtime == runtime, clock() < cached.until { return (cached.listing, cached.failed) }
-        let listing: ModelListing, lifetime: TimeInterval, failed: Bool
+        let listing: ModelListing, lifetime: TimeInterval, failed: Bool, answered: Bool
         do {
             listing = try harness.models { [weak self] in self?.revise(harness, to: $0, runtime: runtime, version: request) }
             lifetime = 60
             failed = false
+            answered = true
         } catch {
             ShepherdLog.warning("\(harness.name) didn't list its models: \(error)")
-            let last = lock.withLock { cache[harness.id] }
-            listing = last.flatMap { $0.runtime == runtime ? $0.listing : nil }
-                ?? (error as? HarnessModelsUnlisted)?.offering ?? ModelListing(models: [], defaultModel: nil)
+            // The list from before the host started stands in too, but never for a harness that is signed out, or since an account change.
+            let unread = harness.listingFailed(error)
+            let (last, before) = lock.withLock {
+                (cache[harness.id], unread && versions[harness.id, default: 0] == 0 ? earlier[harness.id] : nil)
+            }
+            listing = last.flatMap { $0.runtime == runtime ? $0.listing : nil } ?? before
+                ?? ModelListing(models: [], defaultModel: nil)
             // Short, but kept: a thread's start asks too, and must not wait out the same failure again.
             lifetime = 10
-            failed = listing.models.isEmpty && harness.listingFailed(error)
+            failed = listing.models.isEmpty && unread
+            // Signed out is an answer, whichever way a harness says it.
+            answered = listing.models.isEmpty && !failed
         }
         // Counted from the answer: a failure can take longer to arrive than it is kept.
         let until = clock().addingTimeInterval(lifetime)
         var wait: TimeInterval?
         let changed = lock.withLock { () -> Bool in
             guard versions[harness.id, default: 0] == request else { return false }
-            let last = cache[harness.id]
+            let last = cache[harness.id].map { ($0.listing, $0.failed) } ?? earlier[harness.id].map { ($0, false) }
             cache[harness.id] = (runtime, until, listing, failed)
+            earlier[harness.id] = nil
+            if answered { saved.save(listing, of: harness.id) }
             let count = retried[harness.id, default: 0]
             if !failed {
                 retried[harness.id] = nil
@@ -474,7 +493,7 @@ final class HarnessOffer: @unchecked Sendable {
                 retried[harness.id] = count + 1
                 wait = retryDelays[count]
             }
-            guard let last, last.listing != listing || last.failed != failed else { return false }
+            guard let last, last.0 != listing || last.1 != failed else { return false }
             generation += 1
             return true
         }
@@ -508,6 +527,7 @@ final class HarnessOffer: @unchecked Sendable {
                   entry.runtime == runtime, !entry.failed, entry.listing != listing else { return false }
             entry.listing = listing
             cache[harness.id] = entry
+            saved.save(listing, of: harness.id)
             generation += 1
             return true
         }
@@ -519,8 +539,67 @@ final class HarnessOffer: @unchecked Sendable {
         guard lock.withLock({ refreshing.insert(harness.id).inserted }) else { return }
         nonisolated(unsafe) let clock = clock
         DispatchQueue.global(qos: .utility).async { [self] in
-            _ = offer(of: harness, clock: clock)
-            _ = lock.withLock { refreshing.remove(harness.id) }
+            while true {
+                let version = lock.withLock { versions[harness.id, default: 0] }
+                _ = offer(of: harness, clock: clock)
+                // A sign-in while it was asked made that answer old: pickers still hold the list from before it.
+                let current = lock.withLock { () -> Bool in
+                    guard versions[harness.id, default: 0] == version else { return false }
+                    refreshing.remove(harness.id)
+                    return true
+                }
+                if current { return }
+            }
+        }
+    }
+
+    /// Reads what `id` listed before the host started, once.
+    private func recall(_ id: AgentEngine) {
+        guard lock.withLock({ !recalled.contains(id) }) else { return }
+        let listing = saved.load(id)
+        lock.withLock {
+            guard recalled.insert(id).inserted, cache[id] == nil, versions[id, default: 0] == 0 else { return }
+            earlier[id] = listing
+        }
+    }
+
+    /// pi's models for a picker, given like another harness's: what pi listed last, at once, while `ask` runs behind it. `current`:
+    /// `ask` answers without starting pi.
+    func piListing(current: @escaping @Sendable () -> Bool, ask: @escaping @Sendable () -> ModelListing) -> ModelListing {
+        if !current() {
+            recall(.pi)
+            if let old = lock.withLock({ earlier[.pi] }) {
+                if lock.withLock({ refreshing.insert(.pi).inserted }) {
+                    DispatchQueue.global(qos: .utility).async { [self] in
+                        var answer = ask()
+                        // A sign-in while pi was asked made that answer old. Bounded: pi's files can change under every ask.
+                        for _ in 0..<2 where answer.failedHarnesses == nil && !current() { answer = ask() }
+                        let changed = lock.withLock { [answer] () -> Bool in
+                            refreshing.remove(.pi)
+                            // pi couldn't be asked: the last list stays, and the next read asks again.
+                            guard answer.failedHarnesses == nil, answer != old else { return false }
+                            generation += 1
+                            return true
+                        }
+                        keepPi(answer)
+                        if changed { modelsChanged?() }
+                    }
+                }
+                return old
+            }
+        }
+        let answer = ask()
+        keepPi(answer)
+        return answer
+    }
+
+    private func keepPi(_ listing: ModelListing) {
+        guard listing.failedHarnesses == nil else { return }
+        lock.withLock {
+            recalled.insert(.pi)
+            guard earlier[.pi] != listing else { return }
+            earlier[.pi] = listing.models.isEmpty ? nil : listing
+            saved.save(listing, of: .pi)
         }
     }
 }

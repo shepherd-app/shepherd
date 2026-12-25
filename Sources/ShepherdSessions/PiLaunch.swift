@@ -137,15 +137,20 @@ public enum PiLaunch {
 
     /// A line that starts no pi and says why (`PiHomeProblem`), exiting `refusedExitCode`, so the
     /// agent's start fails with the reason (`NativeStartProblem.Kind.homeUnsafe`).
-    public static func refused(_ problem: PiHomeProblem) -> Line {
-        Line(script: "print -r -u2 -- \(quoted(refusalPrefix + problem.message)); exit \(refusedExitCode)")
+    public static func refused(_ problem: PiHomeProblem, harness: String = "pi") -> Line {
+        Line(script: "print -r -u2 -- \(quoted(refusalStart + harness + ": " + problem.message)); exit \(refusedExitCode)")
     }
 
-    /// How a refused start begins its one line, and exits.
-    public static let refusalPrefix = "Shepherd won't start pi: "
+    /// How a refused start begins its one line (the harness's name follows), and exits.
+    static let refusalStart = "Shepherd won't start "
+    public static let refusalPrefix = refusalStart + "pi: "
     public static let refusedExitCode: Int32 = 78
-    /// How a refusal for a missing folder begins (`NativeStartProblem.Kind.folderMissing`).
-    public static let folderMissingPrefix = refusalPrefix + "folder missing: "
+    private static let folderMissing = ": folder missing: "
+    /// pi's refusal for a missing folder (`NativeStartProblem.Kind.folderMissing`).
+    public static let folderMissingPrefix = refusalStart + "pi" + folderMissing
+
+    /// A refusal for a missing folder, whichever harness it names.
+    static func refusesMissingFolder(_ line: String) -> Bool { line.hasPrefix(refusalStart) && line.contains(folderMissing) }
 
     /// Shell words that unset every `PI_*`, `JITI_*`, `NODE_*` and `OPENSSL_CONF` but
     /// `NODE_EXTRA_CA_CERTS`, for a line that runs Shepherd's own node after a login shell: keeps

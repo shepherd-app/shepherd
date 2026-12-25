@@ -301,7 +301,10 @@ final class MuseBridge: ToolHookAdapter {
                         for key in ["approvals", "userInputs"] {
                             for question in result[key] as? [MuseFrame] ?? [] { try bridge.present(question) }
                         }
+                        try bridge.host(["type": "questions_restored"])
                     }
+                } else {
+                    try bridge.host(["type": "questions_restored"])
                 }
             }
             // Muse replays the saved approval mode even when resume selects a new profile.

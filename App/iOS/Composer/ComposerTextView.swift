@@ -84,6 +84,7 @@ struct ComposerTextView: View {
             let coordinator = context.coordinator
             coordinator.parent = self
             view.pasteImages = pasteImages
+            view.dark = dark
             view.presses = presses
             view.composerKey = composerKey
             view.tab = tab

@@ -44,6 +44,11 @@ struct ThreadHostingTests {
         let agent = try #require(h.server.state.agents.first { $0.id == id })
         #expect(agent.spaceID == space.id)
         try await eventuallyOnMain("the stub pi to launch") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue } }
+        // A thread's commands get the person's environment (`CommandEnvironment`), from a private file.
+        let script = StubPi.launches().first { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue }?.env[CommandEnvironment.key] ?? ""
+        #expect(script.hasSuffix("/command-environment/environment.sh"))
+        let mode = try FileManager.default.attributesOfItem(atPath: script)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
 
         try await client.agentAction(agentID: id, action: .rename(name: "Build check"))
         #expect(h.server.state.agents.first { $0.id == id }?.name == "Build check")

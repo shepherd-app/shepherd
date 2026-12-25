@@ -107,6 +107,8 @@ escalates to SIGKILL.
   on it starts `blocked` again, its reason (`Agent.goalWaitingOn`, persisted) as `waitingOn`. `Agent.lastFailure` (a failed
   turn's error, or why the harness couldn't start or stopped) survives it. So does
   `Agent.goalState`, the sidebar's goal mark, with a working goal read as paused; goals off clears it.
+  A Muse Code thread with a question open starts `blocked` too (`Agent.keptQuestion`, persisted): Muse keeps
+  the request, and the reopened thread puts its card back or says there is none (`questions_restored`).
 - Startup reconciliation drops shell tabs, `inspectorFor` tabs, review leaves and automation runs,
   and settles design agents into the designs space. Never keep a run agent across a server start.
 - A server start is the host's start: login, a drain, Quit and Stop Agents, a crash, or the launch
@@ -141,6 +143,20 @@ start problem. Anything that retires idle agents must stop the harness the same 
 start it again. A respawn that throws is a start problem too (`keepRefusedStart`), never left
 "starting"; a thread waiting only for its harness starts once that is installed, and a thread's
 engine is not replaced while its replacement's harness is missing.
+A thread whose harness stopped carries `Agent.harnessStopped` (live), which lists and search read as "stopped".
+Claude Code runs under an adapter, which exits when the CLI dies mid-turn so that this applies; a message to
+that thread also starts it again (`NativeStartProblem.resumesOnSend`). A helper's adapter stays and records
+the failure in its transcript.
+
+## Commands get the person's terminal environment
+
+One script (`CommandEnvironment`) serves every harness; add a harness's hook to it, not another copy.
+
+- Only a launch `MuseHarness.fullAccess` allows, with its harness's Ask before acting off, gets it. Restricted threads keep their harness's own environment.
+- Values go only into its `0600` file: never an argument, a log or a `SessionCommand`.
+- It never changes what a harness process is signed in with. A new stored key or private folder is removed there.
+- It prints nothing: Claude Code's MCP servers start through it.
+- `CommandEnvironmentTests` runs every harness; a new one joins it.
 
 ## A tool connection speaks only for its own live agent
 

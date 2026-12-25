@@ -287,8 +287,10 @@ extension ShepherdViewModel {
     /// Retry in an agent's Can't start banner: starts its pi again (`newConversation`: without
     /// looking for the conversation it was resuming).
     func retryAgentStart(_ agentID: AgentID, newConversation: Bool = false, model: String? = nil) {
-        // A thread whose folder is still gone: choose where it went (Locate Folder…) instead.
-        if let agent = state.agents.first(where: { $0.id == agentID }),
+        // A thread whose folder is still gone: choose where it went (Locate Folder…) instead. Not while its banner asks
+        // for its harness, whose Retry asks about only that.
+        if threadStores.store(for: agentID).startProblem?.kind != .harnessMissing,
+           let agent = state.agents.first(where: { $0.id == agentID }),
            let cwd = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.cwd,
            !Self.folderExists(cwd) {
             // The space's picker only when the space's folder went and took this one with it: a

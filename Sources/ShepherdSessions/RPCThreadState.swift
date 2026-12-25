@@ -220,12 +220,12 @@ final class RPCThreadState {
     /// it waits for the update rather than the model, and the stall watch lets it wait.
     private(set) var parkedForUpdate = false
     /// When the last park ended: the stall watch counts silence from here, not from before the park.
-    var parkEndedAt: ContinuousClock.Instant?
+    var parkEndedAt: SuspendingClock.Instant?
 
     func setParkedForUpdate(_ parked: Bool) {
         guard parked != parkedForUpdate else { return }
         parkedForUpdate = parked
-        if !parked { parkEndedAt = .now }
+        if !parked { parkEndedAt = awakeNow() }
         commit()
     }
     private(set) var model: String?
@@ -426,6 +426,7 @@ final class RPCThreadState {
     /// Called on the session queue when the question the thread asks first changes (nil once
     /// none is open): the sidebar's Needs you says why without reading the thread.
     var onQuestionChanged: ((AgentQuestion?) -> Void)?
+    var onQuestionsRestored: (() -> Void)?
     private var askedQuestion: AgentQuestion?
     /// The short reason of each open dialog an asking tool opened, by dialog id.
     private var dialogReasons: [String: String] = [:]
@@ -591,6 +592,10 @@ final class RPCThreadState {
     /// The stall watch (`RPCThreadState+Stall.swift`): when pi last said anything, the tool calls
     /// running now, whether a check is scheduled, and the failure a stalled run ends with.
     var lastEventAt = ContinuousClock.now
+    /// The same moment for the stall watch, on a clock that stops while the Mac sleeps: time asleep is not silence.
+    var lastEventAwake = SuspendingClock.now
+    /// Set before anything runs, so a turn adopted from an earlier process is silent from then on, not from its first check.
+    var awakeNow: @Sendable () -> SuspendingClock.Instant = { .now } { didSet { lastEventAwake = awakeNow() } }
     /// How this pi's start is going, from when the thread was made (with its pi): `startStalled`.
     private var startProgress = StartProgress(began: .now)
 
@@ -1018,6 +1023,7 @@ final class RPCThreadState {
 
     func handle(_ event: RPCEvent) {
         lastEventAt = .now
+        lastEventAwake = awakeNow()
         if case .messageEnd(let message) = event { readSaved(message) }
         switch event {
         case .sessionStatsChanged:
@@ -1030,6 +1036,8 @@ final class RPCThreadState {
             ShepherdLog.warning("Skill file observation failed for session \(session.id): \(error)")
         case .boundaryHeld:
             onBoundaryHeld?()
+        case .questionsRestored:
+            onQuestionsRestored?()
         case .backgroundWait(let work):
             backgroundSince = work == nil ? nil : backgroundWork == nil ? Date().timeIntervalSince1970 * 1000 : backgroundSince
             backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }

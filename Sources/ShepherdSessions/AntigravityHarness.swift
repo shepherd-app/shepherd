@@ -152,6 +152,7 @@ struct AntigravityHarness: AgentHarness {
     }
 
     func listingFailed(_ error: any Error) -> Bool { (error as? AntigravityModels.Failure) != .signedOut }
+    var retriesFailedListing: Bool { true }
 
     func forgetFailedListing() { catalog.forgetFailure() }
 }

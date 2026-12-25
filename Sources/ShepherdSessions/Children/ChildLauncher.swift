@@ -21,6 +21,8 @@ struct ChildLauncher: Sendable {
     var userHome: String = NSHomeDirectory()
     /// What every helper's environment starts from (the host's, without its own Shepherd variables).
     var environment: [String: String] = ProcessInfo.processInfo.environment
+    /// The parent's `CommandEnvironment`, for a helper with full access; empty for a restricted parent.
+    var commandEnvironment: [String: String] = [:]
 
     /// The parts of a helper's run its command reads.
     struct Run {
@@ -76,14 +78,16 @@ struct ChildLauncher: Sendable {
             env["SHEPHERD_OWNED_BASH"] = attempt
         }
         env["SHEPHERD_CHILD"] = "1"
-        return env
+        env[CommandEnvironment.key] = nil
+        env[CommandEnvironment.pathKey] = nil
+        return env.merging(commandEnvironment) { $1 }
     }
 
     func command(_ run: Run) throws -> Command {
         switch run.engine {
         case .claude:
             guard let claude else { throw Unavailable(description: "Install and enable Claude Code to use it for helpers.") }
-            return try claude.helper(run, instructions: instructionsDirectory, userHome: userHome)
+            return try claude.helper(run, instructions: instructionsDirectory, userHome: userHome, commands: commandEnvironment)
         case .kestrel: return try kestrelCommand(run)
         case .pi: return try piCommand(run)
         case .muse: return try museCommand(run)
@@ -167,7 +171,10 @@ struct ChildLauncher: Sendable {
         // A helper asks nothing, since the host stops one at its first question: Ask before acting only takes its full access.
         env.merge(MuseConfiguration.optionEnvironment(options, asks: false)) { $1 }
         if readOnly { env["SHEPHERD_MUSE_READ_ONLY"] = "1" }
-        else if museFullAccess && !HarnessSettings.asksFirst("muse", in: options) { env[MuseConfiguration.helperAccessKey] = "1" }
+        else if museFullAccess && !HarnessSettings.asksFirst("muse", in: options) {
+            env[MuseConfiguration.helperAccessKey] = "1"
+            env.merge(MuseHarness.commandAccess(commandEnvironment)) { $1 }
+        }
         if let owned = run.ownedThread, let attempt = run.attempt {
             env["SHEPHERD_OWNED_THREAD"] = owned
             env["SHEPHERD_OWNED_BASH"] = attempt
@@ -268,7 +275,7 @@ struct ChildLauncher: Sendable {
         if run.thinking != "off" { words += ["--thinking", run.thinking] }
         if let seed = run.seed { words += ["--seed-messages", seed.path] }
         if let skillsFolder { words += ["--skills", skillsFolder.path] }
-        let script = "cd -- \(PiLaunch.quoted(run.cwd)) && exec" + words.map { " " + PiLaunch.quoted($0) }.joined()
+        let script = KestrelLaunch.commandStartup(env) + "cd -- \(PiLaunch.quoted(run.cwd)) && exec" + words.map { " " + PiLaunch.quoted($0) }.joined()
         return Command(argv: PiLaunch.Line(script: script).argv, environment: env)
     }
 }

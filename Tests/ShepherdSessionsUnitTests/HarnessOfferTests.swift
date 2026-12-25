@@ -12,7 +12,6 @@ struct HarnessOfferTests {
         let name = "Kestrel"
         let note = "Experimental"
         var listed: ModelListing?
-        var fallback: ModelListing?
         var asks = 0
         var signedOut = true
         var forgotten = 0
@@ -30,10 +29,7 @@ struct HarnessOfferTests {
 
         func models() throws -> ModelListing {
             asks += 1
-            guard let listed else {
-                if let fallback { throw HarnessModelsUnlisted(reason: CocoaError(.fileReadUnknown), offering: fallback) }
-                throw CocoaError(.fileReadUnknown)
-            }
+            guard let listed else { throw CocoaError(.fileReadUnknown) }
             return listed
         }
 
@@ -87,25 +83,6 @@ struct HarnessOfferTests {
         // A list that was read is not asked for again.
         offer.retryFailed([harness])
         #expect(ask().listing.models == ["acme/large"] && harness.asks == 3)
-    }
-
-    @Test func aFailureOffersItsStandInsOnlyWithoutAnEarlierList() {
-        let nowhere = URL(fileURLWithPath: "/nonexistent/harness-offer")
-        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
-        let harness = Flaky()
-        var now = Date(timeIntervalSince1970: 0)
-        func ids() -> [String] { offer.models(of: harness, clock: { now }).models }
-
-        harness.fallback = ModelListing(models: ["acme/default"], defaultModel: "acme/default")
-        harness.signedOut = false
-        #expect(ids() == ["acme/default"])
-        #expect(!offer.offer(of: harness, clock: { now }).failed, "a picker with stand-ins has models to show, not a failure page")
-        harness.listed = ModelListing(models: ["acme/large"], defaultModel: "acme/large")
-        now += 11
-        #expect(ids() == ["acme/large"], "stand-ins are asked about again soon")
-        harness.listed = nil
-        now += 61
-        #expect(ids() == ["acme/large"], "a good list is not replaced by stand-ins")
     }
 
     /// The waits a `HarnessOffer` asked for, run by the test instead of the clock.
@@ -241,8 +218,44 @@ struct HarnessOfferTests {
         let notices = told.withLock { $0 }
         #expect(notices == 1)
 
+    }
+
+    /// A sign-in changes a harness's models: a picker has the ones from before it until they are read, and nobody else does.
+    @Test func aPickerNeverWaitsForAnAccountChange() async {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/harness-offer")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let harness = Flaky()
+        func ids() -> [String] { offer.offer(of: harness, refreshing: true).listing.models }
+        harness.listed = ModelListing(models: ["acme/large"], defaultModel: "acme/large")
+        #expect(ids() == ["acme/large"])
+
         offer.invalidate(.kestrel)
-        harness.listed = nil
-        #expect(ids() == [], "an account change still drops the old list")
+        harness.listed = ModelListing(models: ["acme/next"], defaultModel: "acme/next")
+        await withCheckedContinuation { told in
+            offer.modelsChanged = { told.resume() }
+            #expect(ids() == ["acme/large"], "at once")
+        }
+        offer.modelsChanged = nil
+        #expect(ids() == ["acme/next"])
+
+        offer.invalidate(.kestrel)
+        harness.listed = ModelListing(models: [], defaultModel: nil)
+        #expect(offer.models(of: harness).models.isEmpty, "a thread's start waits for the current list")
+        #expect(ids().isEmpty, "signed out keeps none")
+    }
+
+    @Test func piIsAskedBehindItsLastList() async {
+        let nowhere = URL(fileURLWithPath: "/nonexistent/harness-offer")
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: nowhere), home: nowhere))
+        let old = ModelListing(models: ["acme/old"], defaultModel: "acme/old"), new = ModelListing(models: ["acme/new"], defaultModel: "acme/new")
+        #expect(offer.piListing(current: { false }, ask: { old }) == old, "with nothing to give, it asks")
+        let before = offer.invalidations
+        await withCheckedContinuation { told in
+            offer.modelsChanged = { told.resume() }
+            #expect(offer.piListing(current: { false }, ask: { new }) == old)
+        }
+        offer.modelsChanged = nil
+        #expect(offer.invalidations > before, "the fleet's report is made again")
+        #expect(offer.piListing(current: { true }, ask: { new }) == new)
     }
 }

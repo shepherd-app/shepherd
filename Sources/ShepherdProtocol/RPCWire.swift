@@ -1027,6 +1027,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     case harnessRequest(kind: String, id: String, fields: JSONValue)
     /// A run is held before its next model request (`RPCCommand.holdAtBoundary`): everything before it has been sent.
     case boundaryHeld
+    /// A reopened thread's adapter has asked again every question its harness still held (`MuseBridge`).
+    case questionsRestored
     /// A harness's reply is over but the run goes on until the background work it names ends (`ClaudeAdapter`); nil
     /// when that wait is over.
     case backgroundWait(on: String?)
@@ -1108,6 +1110,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
                 toolCallId: try c.decodeIfPresent(String.self, forKey: .toolCallId) ?? "",
                 toolName: name, result: result, isError: isError, parentToolCallId: Self.parent(c)
             )
+        case "questions_restored":
+            self = .questionsRestored
         case "queue_update":
             self = .queueUpdate(
                 steering: try c.decodeIfPresent([String].self, forKey: .steering) ?? [],

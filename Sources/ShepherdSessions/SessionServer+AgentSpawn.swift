@@ -59,7 +59,7 @@ extension SessionServer {
     /// Respawns an agent's pi into its own pane after a launch, and binds it there. Nil, with
     /// nothing spawned, when its pane no longer holds it or is already bound to a live session,
     /// when `startNewAgent` or another respawn is still starting it, or when `stillWanted` says no. A folder that is gone keeps the agent's place with a start
-    /// problem, as does a start that throws (`keepRefusedStart`). `spawn.cwd` is ignored: the pane's folder is the agent's.
+    /// problem, as does a start that throws or that its pane refuses (`keepRefusedStart`). `spawn.cwd` is ignored: the pane's folder is the agent's.
     @MainActor
     public func respawnAgent(_ spawn: AgentSpawn) async throws -> SessionInfo? {
         let agentID = spawn.agent.id, state = self.state
@@ -100,6 +100,8 @@ extension SessionServer {
         do {
             try await updatePaneSession(tabID: tab.id, paneID: paneID, sessionID: info.id)
         } catch {
+            // The caller stops this engine: the thread says why it has none.
+            if !spawn.handOff { await keepRefusedStart(agentID, error: error) }
             throw PaneBindingFailed(paneID: paneID, sessionID: info.id, reason: String(describing: error))
         }
         return info
@@ -172,7 +174,7 @@ extension SessionServer {
         let mcpSpace = await projects.mcpSpace(of: owningSpace ?? cwd, state: state)
         StartTimeline.mark("spawn.project-lookups", agent.id.rawValue)
         // RPC mode ignores a positional prompt; an opening prompt goes to the session afterwards.
-        let command = try problem.map(AgentLaunch.refusedCommand)
+        let command = try problem.map { AgentLaunch.refusedCommand($0) }
             ?? AgentLaunch.rpcCommand(for: agent, cwd: cwd, pi: pi, settings: spawn.settings, sessionIsFresh: fresh,
                                       isAutomation: spawn.isAutomation,
                                       project: state.projectContext(for: agent.id),
@@ -188,6 +190,8 @@ extension SessionServer {
                                       })
         if MuseHarness.fullAccess(for: agent, environment: command.env) { noteAsking(agent.id, false) }
         var environment = command.env.merging(harnessEnvironment(spawn.settings.harnessOptions)) { $1 }
+        environment.merge(await Self.commandEnvironment(for: agent, launch: environment,
+                                                       support: pi.home.deletingLastPathComponent())) { $1 }
         if let selection = command.env["SHEPHERD_VISION_MODELS"], AgentEngine.parse(selection).engine == .kestrel,
            let harness = harnesses[.kestrel] as? KestrelHarness, harnessOffer.isOn(.kestrel) {
             let offer = harnessOffer
@@ -253,13 +257,22 @@ extension SessionServer {
         return servers
     }
 
+    /// The person's terminal environment for a thread's commands (`CommandEnvironment`): every harness's full-access
+    /// threads, by one rule. A thread that asks before acting is not one.
+    static func commandEnvironment(for agent: Agent, launch: [String: String], support: URL, engine: AgentEngine = .pi,
+                                   options: HarnessSettings.Values = [:]) async -> [String: String] {
+        let full = MuseHarness.fullAccess(for: agent, environment: launch, engine: engine, options: options)
+        return await Task.detached { CommandEnvironment.launch(fullAccess: full, support: support) }.value
+    }
+
     /// Spawns the harness of a thread that is not pi's (`AgentHarness`): no pi home or extensions; its MCP servers are pi's (`harnessMCP`). Its model is the
     /// thread's, else the space's or the host's default, since only pi's session keeps one. A harness this host does not
     /// have, or one that can't run the thread as it is, keeps the thread's place with the reason.
     @MainActor
     private func spawnHarnessAgent(_ spawn: AgentSpawn, engine: AgentEngine) async throws -> SessionInfo? {
         let agent = spawn.agent, cwd = spawn.cwd
-        var command = spawn.problem.map(AgentLaunch.refusedCommand)
+        var command = spawn.problem.map { AgentLaunch.refusedCommand($0, harness: harnessName(engine)) }
+        var unusable = [String]()
         if command == nil {
             do {
                 guard let harness = harnesses[engine] else {
@@ -330,10 +343,18 @@ extension SessionServer {
                 if launch.seedHistory == nil, harness.transcript(sessionID: agent.effectivePiSessionID, cwd: cwd) == nil {
                     launch.seedHistory = await seedFromPi(agent: agent, cwd: cwd)
                 }
+                launch.toolEnvironment.merge(await Self.commandEnvironment(for: agent, launch: launch.toolEnvironment,
+                                                                           support: pi.home.deletingLastPathComponent(),
+                                                                           engine: engine, options: launch.options)) { $1 }
                 // Settings ▸ Tools ▸ MCP servers, as a pi thread here gets them.
                 launch.mcp = try await harnessMCP(spawn, cwd: cwd, loopStep: launch.toolEnvironment["SHEPHERD_LOOP_STEP"]?
                     .split(separator: ":").dropFirst(2).first.map(String.init))
                 kestrelSignIns.set(launch.mcp.signIns, for: agent.id)
+                // A side chat, a coordinator and a read-only thread are meant to have none (`ClaudeMCP`).
+                if !(engine == .claude && launch.context.readOnly) {
+                    let servers = launch.mcp, home = pi.home, name = harnessName(engine)
+                    unusable = await Task.detached { HarnessMCP.unusable(engine, name: name, launch: servers, piHome: home) }.value
+                }
                 if engine == .claude {
                     // Keychain and instruction IO must not hold up the main actor.
                     command = try await Task.detached { [launch] in
@@ -350,9 +371,15 @@ extension SessionServer {
         guard spawn.stillWanted(), let started = command else { return nil }
         let releaseCheckout = try spawn.reserveCheckout?(cwd)
         defer { releaseCheckout?() }
-        return try await createSession(
+        let info = try await createSession(
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
+        if !unusable.isEmpty {
+            await enqueueValue { [unusable] in
+                for line in unusable { self.rpcSession(info.id)?.1.recordHostNotice(line, level: .info) }
+            }
+        }
+        return info
     }
 
     /// A Kestrel thread's context options (`KestrelLaunch.context`): the model lists are read off the main actor.

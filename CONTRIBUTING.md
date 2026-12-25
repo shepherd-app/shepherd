@@ -24,8 +24,9 @@ one target and runs the filtered tests. Build the app to validate the launcher, 
 configuration or app-only behavior, using `Shepherd (Dev)` with disposable state, never an
 installed copy. See [docs/build-and-run.md](docs/build-and-run.md).
 
-Tests use Swift Testing. Check your change, not the whole app, at its
-[level](AGENTS.md#check-in-proportion-to-the-change). [docs/testing.md](docs/testing.md) has the commands.
+Tests use Swift Testing. Default to [fast local checks](AGENTS.md#test-fast-by-default) —
+compile what you touched and run its targeted unit/logic tests (`scripts/verify.py` or `scripts/check.py`).
+[docs/testing.md](docs/testing.md) has the commands.
 
 **Tests must never take your focus or drive your mouse or keyboard**, and never touch your pi
 configuration, sessions or a running Shepherd.
@@ -40,7 +41,7 @@ own also states its bounds, where its data goes, what a restart and Stop do to i
 decisions you made unasked ([docs/rules.md](docs/rules.md)).
 
 [CI](docs/testing.md#ci) does not run on pull requests into `nightly`, and a push to `nightly`
-builds and ships without running tests, so run your level's checks before merging. Investigate failures,
+builds and ships without running tests, so run your fast checks before merging. Investigate failures,
 including flaky ones; don't weaken assertions, or claim a check passed unless you saw the result.
 
 Don't commit credentials, tokens, sessions, logs, caches or local runtime state.

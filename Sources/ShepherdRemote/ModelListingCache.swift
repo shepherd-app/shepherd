@@ -18,7 +18,8 @@ public struct HostListingCache<Listing: Codable & Sendable>: Sendable {
         var listing: Listing
     }
 
-    private static var version: Int { 1 }
+    /// 2: a list from before could hold only the models built into Claude Code.
+    private static var version: Int { 2 }
 
     private func file(_ host: UUID) -> URL? {
         directory?.appending(path: host.uuidString + ".json", directoryHint: .notDirectory)

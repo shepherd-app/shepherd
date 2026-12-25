@@ -29,7 +29,7 @@ struct ClaudeAdapterTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
         let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys(),
                                     temporary: root.appendingPathComponent("tmp"))
-        let models = try account.availableModels()
+        let models = try account.availableModels().models
         // Rows are named by the model they run; `default` only picks the first row.
         #expect(models == [.init(id: "claude-opus-5-6", effortLevels: ["low", "max"], name: "Opus 5.6"),
                            .init(id: "claude-fable-5-2", effortLevels: ["low", "medium", "high", "xhigh", "max"], name: "Fable 5.2", fast: true),
@@ -38,6 +38,50 @@ struct ClaudeAdapterTests {
                            .init(id: "sonnet", effortLevels: [])])
         // The Fast switch is offered only where Claude Code says fast mode works.
         #expect(ClaudeHarness.tiers(models) == ["anthropic/claude-fable-5-2": ["standard", "fast"]])
+    }
+
+    /// A CLI that reports its built-in list until one has stayed open long enough to download the catalog.
+    private func coldAccount(downloads: Bool, keys: any ClaudeAPIKeyStore = EmptyKeys()) throws -> ClaudeAccount {
+        let root = try scratch.make(), cli = root.appendingPathComponent("claude"), catalog = root.appendingPathComponent("catalog").path
+        try #"""
+        #!/bin/sh
+        read -r request
+        reply() { echo '{"type":"control_response","response":{"subtype":"success","request_id":"shepherd-0","response":{"models":['"$1"']}}}'; }
+        if [ -f "CATALOG" ]; then
+            reply '{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-5-6"},{"value":"opus","displayName":"Opus 5.6","resolvedModel":"claude-opus-5-6"},{"value":"claude-opus-5-5","displayName":"Opus 5.5","resolvedModel":"claude-opus-5-5","overflow":true}'
+        else
+            reply '{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-5-6"},{"value":"opus","displayName":"Opus","resolvedModel":"claude-opus-5-6"}'
+            sleep 1
+            DOWNLOADS && : > "CATALOG"
+        fi
+        read -r never
+        """#.replacingOccurrences(of: "CATALOG", with: catalog).replacingOccurrences(of: "DOWNLOADS", with: downloads ? "true" : "false")
+            .write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        return ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: keys, temporary: root.appendingPathComponent("tmp"))
+    }
+
+    /// A new sign-in never waits on the download, and never sees the built-in list.
+    @Test func aNewInstallListsAWholeCatalogAtOnceThenItsOwn() throws {
+        let account = try coldAccount(downloads: true)
+        let first = try account.availableModels()
+        #expect(first.models == ClaudeAccount.shipped && first.downloading)
+        #expect(try account.downloadedModels()?.map(\.name) == ["Opus 5.6", "Opus 5.5"])
+        let now = try account.availableModels()
+        #expect(now.models.map(\.name) == ["Opus 5.6", "Opus 5.5"] && !now.downloading)
+    }
+
+    @Test func aCatalogThatNeverComesIsNotTheBuiltInList() throws {
+        #expect(try coldAccount(downloads: false).downloadedModels(wait: 1) == nil)
+    }
+
+    @Test func anAPIKeyAccountListsTheWholeCatalog() throws {
+        struct Key: ClaudeAPIKeyStore {
+            func read() -> String? { "placeholder" }
+            func write(_ value: String?) throws {}
+        }
+        let listed = try coldAccount(downloads: false, keys: Key()).availableModels()
+        #expect(listed.models == ClaudeAccount.shipped && !listed.downloading)
     }
 
     @Test func attachedSkillReachesClaudeAndRendersAsAnAttachment() async throws {
@@ -120,6 +164,71 @@ struct ClaudeAdapterTests {
         let refused = try lastResponse()
         #expect(refused["success"] as? Bool == false)
         #expect(try Data(contentsOf: file) == before)
+    }
+
+    /// An update or a rollback moves the active runtime under an adapter that is already open: each turn and
+    /// `complete` run the one active now, and only after its signer is checked.
+    @Test func eachTurnRunsTheRuntimeThatIsActiveNow() async throws {
+        let root = try scratch.make()
+        let store = root.appendingPathComponent("harnesses", isDirectory: true)
+        let claude = store.appendingPathComponent("claude", isDirectory: true)
+        func program(_ version: String) -> URL { claude.appendingPathComponent("versions/\(version)/claude") }
+        for version in ["1.0.0", "2.0.0", "3.0.0"] {
+            let cli = program(version)
+            try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let body = """
+            #!/bin/sh
+            IFS= read -r request
+            echo \(version) >> "\(root.path)/ran"
+            case " $* " in *" --no-session-persistence "*) echo '{"type":"result","is_error":false,"result":"title"}' ;;
+            *) echo '{"type":"result","is_error":false}' ;;
+            esac
+            """
+            try PiHome.write(Data(body.utf8), to: cli, mode: 0o700)
+        }
+        func activate(_ version: String) throws {
+            try Data(#"{"active":"\#(version)"}"#.utf8).write(to: claude.appendingPathComponent("current.json"), options: .atomic)
+        }
+        func ran() -> [String] {
+            ((try? String(contentsOf: root.appendingPathComponent("ran"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        try activate("1.0.0")
+        let account = ClaudeAccount(executable: program("1.0.0"), root: root.appendingPathComponent("profile"), keys: EmptyKeys(),
+                                    temporary: root.appendingPathComponent("tmp"), runtimes: HarnessRuntimeStore(root: store),
+                                    verify: { if $0.path.contains("3.0.0") { throw CocoaError(.executableNotLoadable) } })
+        let frames = Locked<[Data]>([])
+        let instructions = root.appendingPathComponent("instructions.md")
+        try Data().write(to: instructions)
+        let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", root.appendingPathComponent("messages.jsonl").path,
+                                         "--instructions", instructions.path, "--executable", program("1.0.0").path,
+                                         "--workspace", root.path, "--tools", "Read",
+                                         "--mcp-config", root.appendingPathComponent("mcp.json").path],
+                                        account: account, relay: ClaudeToolRelay { data in frames.withValue { $0.append(data) } })
+        func events() throws -> [[String: Any]] {
+            try frames.withValue { $0 }.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] ?? [:] }
+        }
+        func turn(_ count: Int) async throws {
+            try adapter.receive(["type": "prompt", "id": "turn", "message": "go"])
+            try await eventually("turn \(count)") { try events().filter { $0["type"] as? String == "agent_settled" }.count >= count }
+        }
+        func complete(_ id: String) async throws -> Bool {
+            try adapter.receive(["type": "complete", "id": id, "prompt": "Name it"])
+            try await eventually("answer \(id)") { try events().contains { $0["id"] as? String == id } }
+            return try events().first { $0["id"] as? String == id }?["success"] as? Bool == true
+        }
+        try await turn(1)
+        try activate("2.0.0")
+        try await turn(2)
+        #expect(try await complete("updated"))
+        try activate("1.0.0")
+        try await turn(3)
+        #expect(ran() == ["1.0.0", "2.0.0", "2.0.0", "1.0.0"])
+        // A runtime that fails the signer check runs nothing.
+        try activate("3.0.0")
+        try adapter.receive(["type": "prompt", "id": "refused", "message": "go"])
+        #expect(try events().last { $0["id"] as? String == "refused" }?["success"] as? Bool == false)
+        #expect(try await complete("unsigned") == false)
+        #expect(ran().count == 4)
     }
 
     private typealias Frame = ClaudeAdapter.Frame
@@ -412,6 +521,20 @@ struct ClaudeAdapterTests {
         try await f.event("agent_settled")
         let failed = try #require(try f.read("messages.jsonl").first { $0["errorMessage"] != nil })
         #expect(failed["errorMessage"] as? String == "Claude Code stopped unexpectedly. Retry to resume the conversation.")
+    }
+
+    /// A thread's own adapter ends with its Claude Code, so the host says it stopped: no failed turn in the thread.
+    @Test func aThreadsAdapterReportsALostClaudeCodeInsteadOfFailingTheTurn() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        exit 3
+        """#)
+        let lost = Locked(false)
+        f.adapter.onCLILost = { lost.withValue { $0 = true } }
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await eventually("Claude Code to be lost") { lost.current }
+        #expect(try f.read("messages.jsonl").allSatisfy { $0["errorMessage"] == nil })
+        #expect(try f.events("agent_end").isEmpty)
     }
 
     /// Claude Code's markup around a failed call is its own: the row says the message alone.

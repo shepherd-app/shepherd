@@ -56,7 +56,9 @@ public enum BoundedCommand {
                     // there is news, or until `wakeBy`, the owner's next deadline.
                     wake: Int32? = nil,
                     wakeBy: (() -> ContinuousClock.Instant?)? = nil,
-                    didSpawn: (@Sendable (pid_t) -> Void)? = nil) throws -> Result {
+                    didSpawn: (@Sendable (pid_t) -> Void)? = nil,
+                    // No controlling terminal. The leader still leads its process group, so the same kill ends it.
+                    ownSession: Bool = false) throws -> Result {
         precondition(!argv.isEmpty && timeout.isFinite && timeout > 0 && timeout <= 86_400)
         precondition(outputLimit >= 0)
         try Task.checkCancellation()
@@ -86,8 +88,9 @@ public enum BoundedCommand {
         sigfillset(&defaults); sigemptyset(&mask)
         try checked(posix_spawnattr_setsigdefault(&attr, &defaults))
         try checked(posix_spawnattr_setsigmask(&attr, &mask))
-        try checked(posix_spawnattr_setpgroup(&attr, 0))
-        try checked(posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT)))
+        if !ownSession { try checked(posix_spawnattr_setpgroup(&attr, 0)) }
+        let group = ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP
+        try checked(posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | group | POSIX_SPAWN_CLOEXEC_DEFAULT)))
         let (code, pid) = try processes.spawn {
             var pid: pid_t = 0
             let code = args.withUnsafeMutableBufferPointer { args in

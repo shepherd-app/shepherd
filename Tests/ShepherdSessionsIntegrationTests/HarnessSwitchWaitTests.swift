@@ -92,6 +92,53 @@ struct HarnessSwitchWaitTests {
         #expect(pi.stdin("prompt").compactMap { $0["message"] as? String } == ["slow"], "pi was never handed the queued message")
     }
 
+    /// The wait for an engine is over at once here, so the harness gone back to is one still coming up.
+    @Test func aFailedMoveWhoseThreadIsSlowToComeBackStillSaysWhyAndResumesItsGoal() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let file = h.dir.appendingPathComponent("goal.json"), log = h.dir.appendingPathComponent("stdin.log")
+        var goal = NativeGoal(id: "00000000-0000-0000-0000-000000000001", text: "ship it", state: .working)
+        try JSONEncoder().encode(goal).write(to: file)
+        goal.state = .paused
+        let paused = try JSONEncoder().encode(goal)
+        let kestrel = StubbedHarness(id: .kestrel, environment: ["STUB_PI_GOAL_FILE": file.path, "STUB_PI_LOG": log.path,
+                                                                 "SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "1"])
+        // Made once the thread's engine is stopped: the move left the goal paused.
+        h.server.harnesses = [.kestrel: kestrel, .claude: StubbedHarness(id: .claude, starting: { try? paused.write(to: file, options: .atomic) })]
+        try RefusedStartTests.install(.claude, in: h.server.pi.home.deletingLastPathComponent())
+        h.server.setHarnesses(["kestrel": true, "claude": true])
+        h.server.setGoalsEnabled(true)
+        let space = Space(name: "acme-web", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let id = AgentID()
+        let pane = LeafPane(cwd: h.dir.path, agentID: id)
+        let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var agent = Agent(id: id, name: "Goal", spaceID: space.id, tabID: tab.id, paneID: pane.id, model: "fixture/fixture")
+        agent.engine = .kestrel
+        try await h.server.addAgent(agent, withTab: tab)
+        let info = try #require(try await h.server.respawnAgent(AgentSpawn(agent: agent, cwd: "", settings: AgentLaunchSettings())))
+        let thread = PiAgent(host: h, agent: agent, sessionID: info.id, log: log)
+        let ready = try await thread.snapshot("the goal") { $0.goal?.state == .working }
+        let server = h.server
+        try await server.enqueue { server.handOffStartLimit = .zero }
+
+        _ = try await thread.request(.setModel(expectedSessionID: ready.piSessionID, generation: ready.generation,
+                                               operationID: UUID(), model: "claude:fixture/fixture"))
+        try await eventually("the thread to say why", timeout: .seconds(20)) {
+            let snapshot = (try? await thread.request(.snapshot()))?.snapshotValue
+            return ((snapshot?.messages ?? []) + (snapshot?.provisional ?? []))
+                .contains { $0.blocks.first?.text.contains("Couldn't switch this thread to") == true }
+        }
+        #expect(server.state.agents.first { $0.id == id }?.engine == .kestrel)
+        try await eventually("the goal to be resumed", timeout: .seconds(20)) {
+            thread.stdin("prompt").contains {
+                let text = $0["message"] as? String ?? ""
+                return text.hasPrefix("/shepherd-goal ") && text.contains("\"resume\"")
+            }
+        }
+    }
+
     @Test func aThreadWithAWorkingGoalIsNotMovedToAHarnessWithoutGoals() async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()

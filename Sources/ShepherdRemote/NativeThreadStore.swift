@@ -918,8 +918,11 @@ public final class NativeThreadStore {
     /// first pull still on its way, a thread shown from disk) and the send will wait for it
     /// (every pi thread takes sends).
     public var acceptsSend: Bool {
-        supports("send") || (!ready && !busy && loadError == nil && startProblem == nil)
+        supports("send") || (!ready && !busy && loadError == nil && (startProblem == nil || resumesOnSend))
     }
+
+    /// The thread's harness stopped and a message starts it again (`NativeStartProblem.resumesOnSend`).
+    private var resumesOnSend: Bool { startProblem?.resumesOnSend == true && snapshot != nil }
 
     // MARK: Derived state
 
@@ -2739,7 +2742,8 @@ public final class NativeThreadStore {
     /// Nil when the thread is ready, or a host that holds nothing turned it away (`native_starting`): its words are back in
     /// the field and the send waits for pi as before (`readyToAct`).
     private func sendWhileStarting(images: [NativeImage], lead: String?, onCapture: (() -> Void)?) async -> Bool? {
-        guard !ready, !busy, inFlight.isEmpty, request != nil, loadError == nil, startProblem == nil, !offline,
+        let resumes = resumesOnSend
+        guard !ready, !busy, inFlight.isEmpty, request != nil, loadError == nil, startProblem == nil || resumes, !offline,
               hasDraft || lead != nil || !images.isEmpty, let current = snapshot else { return nil }
         let (typed, files, references, elements, text) = composedMessage(lead: lead)
         let operation = UUID()
@@ -2750,6 +2754,8 @@ public final class NativeThreadStore {
                                        browserElements: elements.isEmpty ? nil : elements.map(\.element)),
                                  operation: operation, current: current, sentText: text, typed: typed, files: files, references: references,
                                  elements: elements, delivery: .followUp, images: images, whileStarting: true, onCapture: onCapture)
+        // The host is starting it again: the banner goes and the thread is starting.
+        if sent, resumes { restarting() }
         guard !sent, refusedWhileStarting == operation else { return sent }
         refusedWhileStarting = nil
         // Nothing went: the words go back to the field, unless something else was typed there meanwhile (then they stay a

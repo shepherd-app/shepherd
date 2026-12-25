@@ -302,42 +302,50 @@ struct OnboardingView: View {
         }
     }
 
+    private static func problemID(_ harness: String) -> String { "problem-\(harness)" }
+
     private func harnesses(_ manager: HarnessManager) -> some View {
         let lead = manager.managesPi ? "Install one or more on this Mac. You can change this later in Settings."
             : "Pi and Kestrel are built in. You can also install Muse Code from Meta, Claude Code from Anthropic, Codex from OpenAI or Antigravity from Google."
         return VStack(spacing: 0) {
             heading("Choose your harnesses", Text(lead), balance: lead)
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(vm.settings.harnessRows, id: \.id) { row in
-                        let state = manager.state(row.id)
-                        if row.id != "pi" {
-                            Rectangle().fill(Color.sh.lineSubtle).frame(height: SHProjectSettingsMetrics.line)
+            ScrollViewReader { list in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(vm.settings.harnessRows, id: \.id) { row in
+                            let state = manager.state(row.id)
+                            if row.id != "pi" {
+                                Rectangle().fill(Color.sh.lineSubtle).frame(height: SHProjectSettingsMetrics.line)
+                            }
+                            HStack(spacing: SH.Space.l) {
+                                SHHarnessLogo(id: row.id)
+                                    .frame(width: AppLayout.onboardingIconGlyph, height: AppLayout.onboardingIconGlyph)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                                    Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
+                                    Text(manager.manages(row.id) ? state.detail(for: row.id) : "Built in").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                                }
+                                Spacer(minLength: SH.Space.m)
+                                if !manager.manages(row.id) {
+                                    SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { vm.settings.harnesses[row.id] = $0 }))
+                                } else if state.version != nil {
+                                    Text("Installed").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+                                } else if let busy = state.busyTitle(row.name) {
+                                    SHBusyLabel(busy)
+                                } else if !manager.canInstall(row.id) {
+                                    Button("Try again") { manager.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                        .accessibilityLabel("Check for \(row.name) again")
+                                } else {
+                                    Button("Install") { manager.install(row.id) }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                                        .accessibilityLabel("Install \(row.name)")
+                                }
+                            }.padding(.vertical, SH.Space.l)
+                            // A row low in the list would otherwise fail out of sight.
+                            if let error = state.error {
+                                SHInlineProblem(error).padding(.bottom, SH.Space.s).id(Self.problemID(row.id))
+                                    .onAppear { list.scrollTo(Self.problemID(row.id)) }
+                            }
                         }
-                        HStack(spacing: SH.Space.l) {
-                            SHHarnessLogo(id: row.id)
-                                .frame(width: AppLayout.onboardingIconGlyph, height: AppLayout.onboardingIconGlyph)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                                Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
-                                Text(manager.manages(row.id) ? state.detail(for: row.id) : "Built in").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                            }
-                            Spacer(minLength: SH.Space.m)
-                            if !manager.manages(row.id) {
-                                SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { vm.settings.harnesses[row.id] = $0 }))
-                            } else if state.version != nil {
-                                Text("Installed").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
-                            } else if let busy = state.busyTitle(row.name) {
-                                SHBusyLabel(busy)
-                            } else if !manager.canInstall(row.id) {
-                                Button("Try again") { manager.refresh() }.buttonStyle(SpaceLinkStyle(tone: .strong))
-                                    .accessibilityLabel("Check for \(row.name) again")
-                            } else {
-                                Button("Install") { manager.install(row.id) }.buttonStyle(SpaceLinkStyle(tone: .strong))
-                                    .accessibilityLabel("Install \(row.name)")
-                            }
-                        }.padding(.vertical, SH.Space.l)
-                        if let error = state.error { SHInlineProblem(error).padding(.bottom, SH.Space.s) }
                     }
                 }
             }

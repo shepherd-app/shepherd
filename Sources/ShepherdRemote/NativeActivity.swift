@@ -342,6 +342,7 @@ public struct NativeActivityCall: Equatable, Sendable, Identifiable {
         if kind == .other, let words = NativeToolWords.words(name) {
             return running ? words.running(nil) : failed ? words.failed(nil) : words.done(nil)
         }
+        if kind == .subagents { return running ? "Starting a subagent" : failed ? "Couldn’t start the subagent" : "Started a subagent" }
         return switch label {
         case "read": "Read"
         case "edit": "Edited"

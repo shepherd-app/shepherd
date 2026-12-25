@@ -247,6 +247,11 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// it, and never written to state.json. Nil when the agent gave none, and from older hosts:
     /// the sidebar then cuts the question itself.
     public var waitingReason: String?
+    /// True while its harness has stopped on its own and waits for Retry: lists say "stopped". Live, never saved.
+    public var harnessStopped: Bool?
+    /// The question its thread asks, kept for a harness that still has it after a restart (Muse Code), so the thread
+    /// reads Needs you before it is opened.
+    public var keptQuestion: String?
     /// The branch the agent's checkout is on and how many files differ from its HEAD, as the host
     /// last read them (`git status`). Live state: refreshed by the host after the agent's tool
     /// calls, turns, commits and focus, and broadcast so remote clients draw the same header.
@@ -393,7 +398,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
-        case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
+        case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, harnessStopped, keptQuestion, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
         case designGrants, serviceTier, goalState, goalWaitingOn, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group, engine, orchestrator
     }
 
@@ -424,6 +429,8 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         lastActiveAt = try c.decodeIfPresent(Double.self, forKey: .lastActiveAt)
         waitingOn = try c.decodeIfPresent(String.self, forKey: .waitingOn)
         waitingReason = try c.decodeIfPresent(String.self, forKey: .waitingReason)
+        harnessStopped = try c.decodeIfPresent(Bool.self, forKey: .harnessStopped)
+        keptQuestion = try c.decodeIfPresent(String.self, forKey: .keptQuestion)
         // Absent before the header's branch chip, and from hosts that don't read it.
         checkout = try c.decodeIfPresent(AgentCheckout.self, forKey: .checkout)
         // Absent before the Design tool.
@@ -477,6 +484,8 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(lastActiveAt, forKey: .lastActiveAt)
         try c.encodeIfPresent(waitingOn, forKey: .waitingOn)
         try c.encodeIfPresent(waitingReason, forKey: .waitingReason)
+        try c.encodeIfPresent(harnessStopped, forKey: .harnessStopped)
+        try c.encodeIfPresent(keptQuestion, forKey: .keptQuestion)
         try c.encodeIfPresent(checkout, forKey: .checkout)
         try c.encodeIfPresent(designID, forKey: .designID)
         try c.encodeIfPresent(coordinatorFor, forKey: .coordinatorFor)
@@ -880,7 +889,7 @@ extension ShepherdState {
     /// The state as state.json keeps it: without what only a running host knows (the question
     /// each agent waits on and its short reason, and each design's board count).
     public var persisted: ShepherdState {
-        let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil })
+        let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil || $0.harnessStopped != nil })
         let counted = designs.contains(where: { $0.boardCount != nil })
         guard waiting || counted || projectSummaries != nil || sidebarIcons != nil || sidebarIconRevision != nil || chosenSpaceIcons != nil else { return self }
         var state = self
@@ -891,6 +900,7 @@ extension ShepherdState {
         for index in state.agents.indices {
             state.agents[index].waitingOn = nil
             state.agents[index].waitingReason = nil
+            state.agents[index].harnessStopped = nil
         }
         for index in state.designs.indices {
             state.designs[index].boardCount = nil

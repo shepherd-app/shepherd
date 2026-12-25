@@ -281,6 +281,8 @@ struct CodexConfiguration {
     let launchArguments: [String]
     /// What Codex runs before and after each tool (`ToolHookChannel`); nil for a helper.
     let hookCommand: String?
+    /// `CommandEnvironment.shellStartup` for a full-access thread; empty for any other.
+    private let commandStartup: [String: String]
     /// Codex 0.174 on blocks a call whose hook leaves without an answer (`onFailure`); an older one runs it.
     let blocksFailedHooks: Bool
     let binary: String
@@ -312,6 +314,8 @@ struct CodexConfiguration {
               let session = environment["SHEPHERD_CODEX_SESSION"], MuseHarness.validID(session) else {
             throw CodexFailure("Incomplete Codex launch configuration.")
         }
+        commandStartup = CodexAccess(value: environment["SHEPHERD_CODEX_ACCESS"]) == .full
+            ? CommandEnvironment.shellStartup(environment) : [:]
         self.hookCommand = environment["SHEPHERD_CODEX_CHILD_DIR"] == nil ? hookCommand : nil
         var launch = Self.arguments
         // A thread with Shepherd's hooks has the feature on for the whole process, over a config.toml in its home that switches
@@ -454,27 +458,24 @@ struct CodexConfiguration {
     /// Codex's own environment, which its commands inherit: the allowlist and its home, nothing of Shepherd's.
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
         var environment = CodexHarness.processEnvironment(inherited: environment, loginPath: nil, home: home, fullAccess: access == .full)
+        environment.merge(commandStartup) { $1 }
         environment["ZDOTDIR"] = shellStartup?.path
         return environment
     }
 
-    /// Codex runs a hook as `zsh -c`, which reads the person's `.zshenv` first: one that prints, reads stdin or exits
-    /// would block every call, or skip a hook's answer. So zsh reads Shepherd's `.zshenv` here, which runs nothing around
-    /// a hook and hands every other shell to the person's own. (`bash -c`, the other shell Codex picks, reads none.)
-    var shellStartup: URL? { hookCommand == nil ? nil : home.appendingPathComponent("zsh", isDirectory: true) }
+    /// With tool hooks, a folder of Codex's own whose `.zshenv` keeps the person's startup files away from a hook; else
+    /// a full-access thread's `CommandEnvironment` one, which holds the same file. (`bash -c`, the other shell Codex picks,
+    /// reads none.)
+    var shellStartup: URL? {
+        if hookCommand != nil { return home.appendingPathComponent("zsh", isDirectory: true) }
+        return commandStartup["ZDOTDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
 
-    static let shellStartupFile = #"""
-    # Written by Shepherd for the shells Codex starts.
-    # Around a tool hook nothing else runs: it would swallow or add to what the hook reads and says.
-    [[ $ZSH_EXECUTION_STRING == \'*\'\ --tool-hook\ \'*\' ]] && return
-    # Every other shell starts as it would without this file.
-    unset ZDOTDIR
-    [[ -r $HOME/.zshenv ]] && source $HOME/.zshenv
-
-    """#
+    static var shellStartupFile: String { CommandEnvironment.zshenv }
 
     func writeShellStartup() throws {
-        guard let folder = shellStartup else { return }
+        // The host wrote the folder of a thread with no hooks.
+        guard hookCommand != nil, let folder = shellStartup else { return }
         let file = folder.appendingPathComponent(".zshenv")
         if (try? String(contentsOf: file, encoding: .utf8)) == Self.shellStartupFile { return }
         do {

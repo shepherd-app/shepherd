@@ -47,7 +47,7 @@ struct MuseApprovalCard {
             if ["require_escalated", "use_default"].contains(args["sandbox_permissions"] as? String) { args.removeValue(forKey: "sandbox_permissions") }
             if let sockets = args["unix_socket_paths"] as? [String] {
                 args.removeValue(forKey: "unix_socket_paths")
-                if !sockets.isEmpty { more.append("Unix sockets \(sockets.map { Self.visible($0) }.joined(separator: ", "))") }
+                if !sockets.isEmpty { more.append("Unix sockets \(sockets.map { CodexBridge.visible($0) }.joined(separator: ", "))") }
             }
             if !more.isEmpty { context.append("More access: \(more.joined(separator: "; "))") }
             if let reason = args.removeValue(forKey: "description") as? String, !reason.isEmpty { context.append("Reason: \(reason)") }
@@ -79,7 +79,7 @@ struct MuseApprovalCard {
             if let host = subject.removeValue(forKey: "host") as? String { context.append("Network: \(scheme)\(host)\(port)") }
             if let reason = args.removeValue(forKey: "description") as? String, !reason.isEmpty { context.append("Reason: \(reason)") }
         case "unixSocket":
-            action = (subject.removeValue(forKey: "path") as? String).map { Self.visible($0) } ?? ""
+            action = (subject.removeValue(forKey: "path") as? String).map { CodexBridge.visible($0) } ?? ""
             context.append("Network: Unix socket")
         case "process":
             action = subject.removeValue(forKey: "target") as? String ?? ""
@@ -110,10 +110,10 @@ struct MuseApprovalCard {
         }
 
         // Everything here is Muse Code's or the model's: nothing in it may reorder or hide what is around it.
-        action = Self.visible(action, keeping: "\n\t")
-        context = context.map { Self.visible($0, keeping: "\n\t") }
-        rest = rest.map { Self.visible($0, keeping: "\n\t") }
-        title = Self.visible("Muse Code: \(name)\(part)")
+        action = CodexBridge.visible(action, keeping: "\n\t")
+        context = context.map { CodexBridge.visible($0, keeping: "\n\t") }
+        rest = rest.map { CodexBridge.visible($0, keeping: "\n\t") }
+        title = CodexBridge.visible("Muse Code: \(name)\(part)")
         let whole = ([action] + context + rest).filter { !$0.isEmpty }.joined(separator: "\n")
         let refusal = unclear ?? (CodexBridge.fits(whole) && title.count <= CodexBridge.titleLimit ? nil
             : "This is too long to show whole, so it can only be rejected.")
@@ -146,16 +146,5 @@ struct MuseApprovalCard {
     private static func json(_ value: Any) -> String {
         let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed])
         return data.map { String(decoding: $0, as: UTF8.self) } ?? "\(value)"
-    }
-
-    /// Text comes unescaped: what wouldn't show, or would reorder what does, is written out.
-    private static func visible(_ text: String, keeping: String = "") -> String {
-        text.unicodeScalars.map { scalar in
-            if keeping.unicodeScalars.contains(scalar) { return String(scalar) }
-            return switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator: "\\u{\(String(scalar.value, radix: 16))}"
-            default: String(scalar)
-            }
-        }.joined()
     }
 }

@@ -65,8 +65,8 @@ public enum AgentLaunch {
 
     /// The command an agent gets when Shepherd won't start pi: it says why and exits, so the agent
     /// keeps its place with the reason (Thread › Can't start).
-    public static func refusedCommand(_ problem: PiHomeProblem) -> SessionCommand {
-        SessionCommand(argv: PiLaunch.refused(problem).argv, env: [:])
+    public static func refusedCommand(_ problem: PiHomeProblem, harness: String = "pi") -> SessionCommand {
+        SessionCommand(argv: PiLaunch.refused(problem, harness: harness).argv, env: [:])
     }
 
     /// `pi --mode rpc` for an agent, with Shepherd's socket, status, panes, review, subagents,
