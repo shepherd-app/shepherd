@@ -9,11 +9,7 @@ struct ThreadJumpPressTests {
     @Test func jumpingReattachesTheDetachedReaderInEachState() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors {
-                for native in [false, true] {
-                    for running in [false, true] {
-                        try await Self.pressingJump(native: native, running: running)
-                    }
-                }
+                for running in [false, true] { try await Self.pressingJump(running: running) }
             }
         }
     }
@@ -22,7 +18,7 @@ struct ThreadJumpPressTests {
     @Test func aNativeThreadMountedBeforeAccessibilityCanStillJump() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors {
-                try await Self.pressingJump(native: true, running: false, probe: "late-accessibility", accessibilityAtMount: false)
+                try await Self.pressingJump(running: false, probe: "late-accessibility", accessibilityAtMount: false)
             }
         }
     }
@@ -31,25 +27,25 @@ struct ThreadJumpPressTests {
 
 
     @MainActor
-    private static func pressingJump(native: Bool, running: Bool, probe: String = "sequential", accessibilityAtMount: Bool = true,
+    private static func pressingJump(running: Bool, probe: String = "sequential", accessibilityAtMount: Bool = true,
                                      size: CGSize = CGSize(width: 1180, height: 900), turns: Int = 85,
                                      mix: ThreadTailFlowTests.Mix = .giant) async throws {
         if accessibilityAtMount { AccessibilityNode.enable() }
         let host = ThreadTailFlowTests.FlowHost(turns: turns, mix: mix)
-        let deck = ThreadTailFlowTests.Deck(host: host, size: size, native: native)
+        let deck = ThreadTailFlowTests.Deck(host: host, size: size)
         var phase = "open", completed = false
         defer {
             if !completed {
-                print("Jump failure probe=\(probe), phase=\(phase), native=\(native), running=\(running), \(deck.reading.map(String.init(describing:)) ?? "no scroll view")")
+                print("Jump failure probe=\(probe), phase=\(phase), running=\(running), \(deck.reading.map(String.init(describing:)) ?? "no scroll view")")
                 let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["RUNNER_TEMP"] ?? NSTemporaryDirectory())
                     .appendingPathComponent("shepherd-completion-repro")
                 do {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                     let image = try ThreadWindowCapture.image(deck.window.window)
                     let bitmap = NSBitmapImageRep(cgImage: image)
-                    let prefix = "jump-\(probe)-\(native)-\(running)-\(phase)"
+                    let prefix = "jump-\(probe)-\(running)-\(phase)"
                     try bitmap.representation(using: .png, properties: [:])?.write(to: directory.appendingPathComponent(prefix + ".png"))
-                    var evidence: [String: Any] = ["probe": probe, "phase": phase, "native": native, "running": running,
+                    var evidence: [String: Any] = ["probe": probe, "phase": phase, "running": running,
                         "accessibilityAtMount": accessibilityAtMount, "historyTurns": turns,
                         "reading": deck.reading.map(String.init(describing:)) ?? "none",
                         "following": deck.tailGuard.following, "rows": deck.store.rows.count,
@@ -84,7 +80,7 @@ struct ThreadJumpPressTests {
         try await deck.expectTail("before detaching")
         phase = "detach"
         deck.command(.previousTurn)
-        try await eventuallyOnMain("reader above the tail with jump control drawn, native=\(native), running=\(running)") {
+        try await eventuallyOnMain("reader above the tail with jump control drawn, running=\(running)") {
             guard let reading = deck.state().reading else { return false }
             return !deck.tailGuard.following && reading.distance > NativeScrollFollower.threshold && jump() != nil
         }

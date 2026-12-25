@@ -64,8 +64,10 @@ struct ProseLinkTests {
     /// A new opener above a prose view does not redraw what reads the action prose gives its links: the action is made once
     /// per prose view and the opener is only handed to it, so a streaming reply under a conversation that rebuilds its
     /// opener on every body redraws no link, image chip or task chip once the window has caught up. Run in its own process:
-    /// SwiftUI's comparison of the environment is what is measured.
-    @Test func aNewOpenerAboveProseRedrawsNothingThatReadsItsLinkAction() async {
+    /// SwiftUI's comparison of the environment is what is measured. From macOS 27: macOS 26 redraws a reader under a changing opener
+    /// on every pull even when the test holds its action and no prose is involved (`redrawReport`'s control), so nothing here is ours there.
+    @Test(.enabled(if: !ListPerf.beforeMacOS27, "macOS 26 redraws every reader of a changed environment"))
+    func aNewOpenerAboveProseRedrawsNothingThatReadsItsLinkAction() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             await completingScenario { try await Self.readerBesideChangingOpeners() }
         }

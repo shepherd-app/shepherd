@@ -14,11 +14,9 @@ import Testing
 /// tail (distance 0) while the lazy stack had placed its rows elsewhere and the viewport drew
 /// nothing but the composer. It needed `defaultScrollAnchor(.bottom)` over a stack of estimated
 /// row heights and a window of modest height, and showed on macOS 27 (with a build for the
-/// macOS 26 SDK too) in the 900×600 window and not in a tall one. From 27 the thread sets no
-/// anchor (`ThreadTailAnchor`). macOS 26 still anchors, and CI's runner shows the same blank
-/// there, even at the opening, in the short windows: a known issue on 26 until the thread can
-/// reach its tail there without `scrollTo` (which builds every row of a long thread). The tall
-/// window is the control everywhere.
+/// macOS 26 SDK too) in the 900×600 window and not in a tall one. The thread lays its tail out for
+/// real and keeps the anchor (`ThreadTailAnchor`). On macOS 26 the short windows can still open
+/// blank, a known issue there. The tall window is the control everywhere.
 ///
 /// Every test runs a real `ThreadView` over a `QueueFixture` host in an off-screen window, the
 /// host changing the way pi's does, and looks at the window after each change.
@@ -445,8 +443,9 @@ struct ThreadBlankScreenTests {
         }
     }
 
-    /// The windows of the long-reply tests: the suite's, and a tall one, where the viewport is longest against the chunks.
-    nonisolated static let longReplySizes = sizes + [CGSize(width: 1400, height: 1600)]
+    /// The windows of the long-reply tests: the suite's shortest and tallest, and a taller one, where the viewport is longest
+    /// against the chunks. The suite's middle window has never failed one of these alone, and each case takes half a minute.
+    nonisolated static let longReplySizes = [sizes[0], sizes[2], CGSize(width: 1400, height: 1600)]
 
     /// A giant reply (`NativeProse.isGiant`, the only kind drawn a chunk at a time): a mix of paragraphs, fences, tables
     /// and lists, and a run of wide tables, whose chunks are the shortest (about 400 pt).

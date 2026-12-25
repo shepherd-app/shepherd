@@ -13,22 +13,16 @@ import Testing
 /// differ in height, in the workspace view. `ThreadSendScrollTests` plays the same sends back from a
 /// fake host; the layout of a long thread is chaotic enough that what a real host's timing does to it
 /// is measured here too.
-///
-/// Before macOS 27 the thread anchors itself to its tail and the lazy stack strands it differently
-/// (`ThreadTailFlowTests`), so these are intermittent known issues there.
 @Suite("Thread send scrolling against a real host", .serialized, .mainActorExclusive)
 @MainActor
 struct ThreadSendHostTests {
     typealias T = ThreadTailFlowTests
 
-    /// Runs `body` over a fresh thread of 40 turns, with the known-issue gate of the other thread-layout
-    /// suites.
+    /// Runs `body` over a fresh thread of 40 turns.
     static func withRig(size: CGSize, mix: T.Mix, _ body: (RealThreadRig) async throws -> Void) async throws {
         let rig = try await RealThreadRig(size: size, mix: mix)
         defer { rig.close() }
-        try await withKnownIssue("an anchored thread's layout strands differently before macOS 27", isIntermittent: true) {
-            try await body(rig)
-        } when: { T.beforeMacOS27 }
+        try await body(rig)
     }
 
     /// Steer now into a turn that is running: the host stops pi and sends the message at once. The echo,
