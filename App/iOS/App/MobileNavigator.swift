@@ -671,6 +671,14 @@ final class MobileNavigator {
         }
     }
 
+    /// The subagent run the open side pane shows, which the outer display keeps over its thread. The laptop arrangement draws
+    /// no pane.
+    private var runBeside: MobileRoute? {
+        guard sidePane.isOpen, sidePane.tab == .subagents, sidePane.arranged == nil, let thread = selectedThread,
+              let run = SubagentInspection.of(self).selected(in: thread) else { return nil }
+        return .subagents(.run(thread, runID: run))
+    }
+
     /// Carry the active stack across size classes, not an old selection from the other layout.
     func adopt(_ layout: Layout) {
         guard layout != self.layout else { return }
@@ -694,7 +702,8 @@ final class MobileNavigator {
             self.layout = layout
         case .phone:
             padLaptop = false
-            let carry = NavigationCarry.narrow(selection: padSelection, path: padPath, presented: presented?.route, detail: besideList)
+            let carry = NavigationCarry.narrow(selection: padSelection, path: padPath, presented: presented?.route, detail: besideList,
+                                               beside: runBeside)
             tab = carry.tab
             var path = carry.path
             // The outer display has no upper half for an open diff: it is pushed right over its thread, under any tool already

@@ -808,8 +808,14 @@ final class RPCThreadState {
     var harnessSwitches: [ThreadOriginStore.HarnessSwitch] = []
     /// The host is handing this thread to another harness (`SessionServer+HarnessSwitch`): its queue waits for the new one.
     var heldForHandOff = false {
-        didSet { if !heldForHandOff { handOffBegan = false } }
+        didSet {
+            guard !heldForHandOff else { return }
+            handOffBegan = false
+            movesTo = nil
+        }
     }
+    /// The harness that move goes to, by name, while it waits for the run to end: clients say so above the composer.
+    var movesTo: String? { didSet { if movesTo != oldValue { commit() } } }
     /// That move is under way: even an idle thread starts nothing more, and what is sent waits in the queue it takes along.
     var handOffBegan = false
     /// pi's children extension holds a helper's result it hasn't given the thread yet (`setAgentChildren`).
@@ -4055,6 +4061,7 @@ final class RPCThreadState {
         hasher.combine(backgroundSince)
         hasher.combine(backgroundTasks)
         hasher.combine(parkedForUpdate)
+        hasher.combine(movesTo)
         hasher.combine(offeredSuggestion)
         hasher.combine(queueHash())
         #if DEBUG
@@ -4135,6 +4142,7 @@ final class RPCThreadState {
         base.backgroundSince = base.backgroundWork == nil ? nil : backgroundSince
         base.backgroundTasks = running && !backgroundTasks.isEmpty ? backgroundTasks.map(\.task) : nil
         base.parkedForUpdate = running && parkedForUpdate ? true : nil
+        base.movesTo = running ? movesTo : nil
         base.suggestedPrompt = offeredSuggestion
         base.originsProblem = originsProblem
         // The rest encodes without the queue, which adds `,"queue":` and its cached size.
@@ -4647,6 +4655,7 @@ extension RPCThreadState {
         var backgroundWork: String?
         var backgroundSince: Double?
         var backgroundTasks: [RPCBackgroundTask]?
+        var movesTo: String?
         var turnSequence: Int?
         var actualTurnSettled: Bool?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
@@ -4756,6 +4765,7 @@ extension RPCThreadState {
         out.backgroundWork = backgroundWork
         out.backgroundSince = backgroundSince
         out.backgroundTasks = backgroundTasks
+        out.movesTo = movesTo
         out.turnSequence = turnSequence
         out.actualTurnSettled = actualTurnSettled
         out.suggestedPrompt = suggestedPrompt
@@ -4830,6 +4840,7 @@ extension RPCThreadState {
         backgroundWork = saved.backgroundWork
         backgroundSince = saved.backgroundSince
         backgroundTasks = saved.backgroundTasks ?? []
+        movesTo = saved.movesTo
         hookStatus = saved.hookStatus
         retry = saved.retry
         compactingRun = saved.compactingRun

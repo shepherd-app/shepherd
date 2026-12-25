@@ -112,6 +112,7 @@ struct ThreadComposer: View {
             if let notice = store.notice, !showsNoticeBesideReply(store) {
                 banner(notice)
             }
+            if let held = store.heldSwitchNote { banner(held) }
             if state.pendingImports > 0 { banner("Adding images…") }
             if threads.setAside.contains(ref) {
                 banner("Not every unsent message saved on this device is shown here: the ones below fit; the full set is kept aside on this device, unchanged.", failed: true)
@@ -150,7 +151,8 @@ struct ThreadComposer: View {
             // The goal is a chip centered over everything stacked on the composer (GoalChip board), and
             // stays while a question takes the field's place. A design's chat leaves it to the thread's own screen.
             if conversation == nil, !designChat, store.hasGoal {
-                ThreadGoalChip(store: store, active: live, size: goalSize)
+                ThreadGoalChip(store: store, active: live, size: goalSize,
+                               open: Binding(get: { presentation.showingGoal }, set: { presentation.showingGoal = $0 }))
                     .frame(maxWidth: .infinity)
                     .shTransition(.list, edge: .bottom)
             }

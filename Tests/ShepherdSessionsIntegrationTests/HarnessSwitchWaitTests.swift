@@ -73,6 +73,8 @@ struct HarnessSwitchWaitTests {
         let held = try await server.enqueue { server.holdForHarnessSwitch(agentID, piSessionID: sessionID, park: (-1, 0)) }
         #expect(!held, "pi's boundary does not stop the run for this move")
         #expect(server.state.agents.first { $0.id == agentID }?.engine == nil)
+        let said = try await pi.snapshot("the thread to say the move waits for the turn") { $0.movesTo != nil }
+        #expect(said.running)
 
         _ = try await pi.send("after the move", from: running)
         let answered = Locked(false)
@@ -86,6 +88,7 @@ struct HarnessSwitchWaitTests {
             return snapshot?.messages.contains(where: { $0.entryID.hasPrefix("h:") }) == true
         }
         #expect(server.state.agents.first { $0.id == agentID }?.engine == engine)
+        #expect((try await pi.request(.snapshot())).snapshotValue?.movesTo == nil, "the line goes once the thread has moved")
         _ = try await pi.snapshot("the queued message on the new harness", timeout: .seconds(60)) { s in
             s.messages.contains { $0.role == "user" && $0.blocks.first?.text == "after the move" }
         }

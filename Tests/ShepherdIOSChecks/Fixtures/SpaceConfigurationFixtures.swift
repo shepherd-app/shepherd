@@ -119,10 +119,14 @@ extension FixtureCatalog {
                 SidebarAutomationsCheck.enableAccessibility()
                 @MainActor func settingsLink() -> NSObject? {
                     SidebarAutomationsCheck.all.first {
-                        $0.accessibilityLabel?.hasPrefix("settings.json") == true
+                        // The space's settings file is the "Context and tools" row under Harness settings.
+                        $0.accessibilityLabel?.hasPrefix("Context and tools") == true
                             && $0.accessibilityTraits.contains(.button) && !$0.accessibilityTraits.contains(.notEnabled)
                     }
                 }
+                // The row is below the fold on a phone, and a lazy page makes it only once it scrolls there.
+                await FixtureCheck.wait("the loaded space", seconds: 8) { TriggerFlowCheck.element("Skills", prefix: true) != nil }
+                await TriggerFlowCheck.scrollDown(holding: nil)
                 await FixtureCheck.wait("the enabled settings file link", seconds: 8) { settingsLink() != nil }
                 guard settingsLink()?.accessibilityActivate() == true else { FixtureCheck.fail("Could not open settings.json") }
                 @MainActor func editor(in view: UIView) -> InstructionsTextView? {

@@ -8,6 +8,7 @@ import ShepherdProtocol
 final class ComposerPresentation {
     var choosingModel = false
     var showingContext = false
+    var showingGoal = false
     // The compact and regular shells rebuild their transcript when the scene changes width.
     // Keep reader intent and disclosures here with this window's existing scroll/find intent.
 
