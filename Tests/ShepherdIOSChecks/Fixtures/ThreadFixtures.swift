@@ -124,6 +124,8 @@ extension FixtureCatalog {
                           prepare: { app in app.threads.store(for: running).draft = "Keep the PR title short" }),
             // MobileSteer: one message steering.
             FixtureScreen(name: "steer", hosts: ThreadFixtures.hosts(running: ThreadFixtures.steering()), routes: [.thread(running)]),
+            // BackgroundTasks: what the agent left running, above the composer.
+            FixtureScreen(name: "background-tasks", hosts: ThreadFixtures.hosts(running: ThreadFixtures.background()), routes: [.thread(running)]),
             // A paused queue with a deleted message's Undo row.
             FixtureScreen(name: "queue-paused", hosts: ThreadFixtures.refunds(ThreadFixtures.idle(ThreadFixtures.hosts(running: ThreadFixtures.paused()))),
                           routes: [.thread(running)],
@@ -843,6 +845,26 @@ enum ThreadFixtures {
         refunds(NativeQueue(items: [
             NativeQueuedMessage(id: steer, text: "Keep the sidebar at 232pt when a pane opens beside it.", sentAt: FixtureData.start, state: .steering),
         ]))
+    }
+
+    /// The reply is over and two commands go on, beside one that failed.
+    static func background() -> NativeThreadSnapshot {
+        typealias F = FixtureData
+        let now = Date.now.timeIntervalSince1970 * 1000
+        var snapshot = rpc(F.snapshot([
+            F.user("b1", "Move refunds to the new picker and check it on iOS and the web."),
+            F.assistant("b2", "The picker is in on both platforms. I've started the build and the tests, and I'll go through the results when they finish.", at: 9_000),
+        ], running: true))
+        snapshot.supportedActions.append("backgroundTasks")
+        snapshot.backgroundWork = "Build the iOS app, Run the integration tests"
+        snapshot.backgroundTasks = [
+            NativeBackgroundTask(id: "t1", title: "Build the iOS app", detail: "xcodebuild -scheme Checkout -sdk iphonesimulator build",
+                                 startedAt: now - 309_000, hasOutput: true),
+            NativeBackgroundTask(id: "t2", title: "Run the integration tests", detail: "npm run test:integration", startedAt: now - 102_000, hasOutput: true),
+            NativeBackgroundTask(id: "t3", title: "Lint the workspace", detail: "npm run lint", state: .failed, startedAt: now - 124_000,
+                                 endedAt: now - 100_000, hasOutput: true),
+        ]
+        return snapshot
     }
 
     /// A queue that waits: pi was stopped.

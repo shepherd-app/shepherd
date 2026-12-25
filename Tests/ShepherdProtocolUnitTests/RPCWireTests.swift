@@ -92,6 +92,10 @@ struct RPCWireTests {
         #expect(try Self.event(#"{"type":"boundary_held"}"#) == .boundaryHeld)
         #expect(try Self.event(#"{"type":"background_wait","on":"Render"}"#) == .backgroundWait(on: "Render"))
         #expect(try Self.event(#"{"type":"background_wait"}"#) == .backgroundWait(on: nil))
+        let task = RPCBackgroundTask(task: NativeBackgroundTask(id: "b1", title: "Render", startedAt: 5), outputFile: "/tmp/b1.output")
+        #expect(try Self.event(#"{"type":"background_tasks","tasks":[{"id":"b1","title":"Render","startedAt":5,"outputFile":"/tmp/b1.output"}]}"#)
+                == .backgroundTasks([task]))
+        #expect(try Self.event(#"{"type":"background_tasks","tasks":[]}"#) == .backgroundTasks([]))
     }
 
     @Test func aHostToolsRequestAndItsCancelDecode() throws {

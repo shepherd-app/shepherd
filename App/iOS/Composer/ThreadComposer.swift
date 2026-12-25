@@ -156,6 +156,11 @@ struct ThreadComposer: View {
             }
             // A Project conversation's waiting messages are its owner's, drawn in the transcript: no native queue here.
             if conversation == nil, store.dialogs.isEmpty {
+                // What the agent left running, while any of it runs.
+                if !designChat, !store.backgroundTasks.isEmpty {
+                    BackgroundTaskSection(store: store, size: wide ? .pad : .phone, enabled: live)
+                        .shTransition(.list, edge: .bottom)
+                }
                 // A design's chat draws the pill alone (iPadDesign): the subagents are on the thread's own screen.
                 if !designChat, store.hasTray, !subagentsInCard {
                     SHDockStack(size: wide ? .pad : .phone, showsTray: true, showsQueue: !state.rows.isEmpty) {
@@ -219,6 +224,7 @@ struct ThreadComposer: View {
         .modifier(QueueEditorHost(store: store, state: state, presentation: presentation, queued: conversation == nil))
         .shAnimation(.content, value: store.dialogs.isEmpty)
         .shAnimation(.list, value: store.hasTray)
+        .shAnimation(.list, value: store.backgroundTasks.isEmpty)
         .shAnimation(.list, value: store.goalID)
         .onAppear { state.restoreDraft(in: store) }
         .task(id: store.draft) {

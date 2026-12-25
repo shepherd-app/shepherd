@@ -2629,6 +2629,23 @@ struct NativeThreadStoreTests {
         #expect(!store.showsThinking, "the reply last shown is a turn still being written")
     }
 
+    /// A host that lists the tasks: the tray names them, so the line only counts what runs and leaves the clocks to it.
+    @Test func aWaitOnListedTasksCountsThem() async {
+        var waiting = F.snapshot(running: true, messages: [F.user(id: "u"), F.assistant("Started both.", id: "a")])
+        waiting.backgroundWork = "Build, Test"
+        waiting.backgroundSince = 5_000
+        waiting.backgroundTasks = [NativeBackgroundTask(id: "b1", title: "Build", startedAt: 1), NativeBackgroundTask(id: "b2", title: "Test", startedAt: 2),
+                                   NativeBackgroundTask(id: "b3", title: "Lint", state: .failed, startedAt: 1, endedAt: 2)]
+        let (store, host, task) = await started(waiting)
+        defer { task.cancel() }
+        #expect(store.liveWait.title == "Waiting for 2 background tasks" && store.liveWait.since == nil)
+        #expect(NativeBackgroundTray(store.backgroundTasks).title == "3 background tasks")
+        #expect(NativeBackgroundTray(store.backgroundTasks).tally == "2 running, 1 failed")
+        host.snapshot = F.snapshot(revision: 2, messages: [F.user(id: "u"), F.assistant("All done.", id: "a")])
+        await store.refresh()
+        #expect(store.backgroundTasks.isEmpty)
+    }
+
     /// The Files tab's working file: the path of the edit in flight, and none once it lands.
     @Test func editingPathFollowsTheEditInFlight() async throws {
         let prompt = F.user(id: "u")

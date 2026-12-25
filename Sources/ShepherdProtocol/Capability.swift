@@ -104,6 +104,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let loops = Capability("loops.v1")
     public static let loopsExperiment = Capability("experiments.loops.v1")
     public static let moveThread = Capability("agent.move.v1")
+    public static let nativeBackgroundTasks = Capability("native.backgroundTasks.v1")
     public static let nativeContext = Capability("native.context.v1")
     public static let nativeFleetDigest = Capability("native.fleetDigest.v1")
     public static let nativeGoal = Capability("native.goal.v1")
