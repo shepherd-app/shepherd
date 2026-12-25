@@ -813,6 +813,8 @@ final class RPCThreadState {
     var backgroundWork: String?
     /// When the wait on it began (ms).
     var backgroundSince: Double?
+    /// The background work itself, from an adapter that lists it (`RPCEvent.backgroundTasks`).
+    var backgroundTasks: [RPCBackgroundTask] = []
     /// The engine holds the run at a boundary the host asked for (`RPCCommand.holdAtBoundary`).
     var onBoundaryHeld: (() -> Void)?
     /// What extension commands the user ran said back, newest last, and the commands in flight
@@ -1039,6 +1041,12 @@ final class RPCThreadState {
             backgroundSince = work == nil ? nil : backgroundWork == nil ? Date().timeIntervalSince1970 * 1000 : backgroundSince
             backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }
             takeQueuedWhileWaiting()
+        case .backgroundTasks(let tasks):
+            // The newest matter most: one still running is never the one left out for one that ended.
+            let running = tasks.filter { $0.task.state == .running }.suffix(Self.backgroundTaskLimit)
+            let ended = tasks.filter { $0.task.state != .running }.suffix(Self.backgroundTaskLimit - running.count)
+            let kept = Set((running + ended).map(\.task.id))
+            backgroundTasks = tasks.filter { kept.contains($0.task.id) }
         case .responseTiming(let seq, let mark, let at):
             if let seq {
                 recordResponseMark(mark, seq: seq, at: at)
@@ -1061,6 +1069,7 @@ final class RPCThreadState {
             onTurnEvent?(.started)
             running = true
             backgroundWork = nil
+            backgroundTasks = []
             runFailed = false
             runError = nil
             turnDiskFailure = nil
@@ -1098,6 +1107,7 @@ final class RPCThreadState {
             if let stallMessage, !runFailed { runFailed = true; runError = stallMessage }
             stallMessage = nil
             backgroundWork = nil
+            backgroundTasks = []
             endUnfinishedWork()
             runningTools.removeAll()
             commandsEnded()
@@ -1521,6 +1531,12 @@ final class RPCThreadState {
                 return
             }
             serveTranscript(runID: runID, file: file, beforeEntryID: beforeEntryID, completion: completion)
+        case .backgroundOutput(let expectedSessionID, let taskID):
+            guard expectedSessionID == piSessionID else {
+                completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
+                return
+            }
+            serveBackgroundOutput(taskID: taskID, completion: completion)
         case .send(let expectedSessionID, let generation, let operationID, _, _, _, _, _, _),
              .abort(let expectedSessionID, let generation, let operationID),
              .answer(let expectedSessionID, let generation, let operationID, _, _),
@@ -1531,6 +1547,7 @@ final class RPCThreadState {
              .compact(let expectedSessionID, let generation, let operationID, _),
              .retry(let expectedSessionID, let generation, let operationID, _, _),
              .setServiceTier(let expectedSessionID, let generation, let operationID, _),
+             .stopBackgroundTask(let expectedSessionID, let generation, let operationID, _),
              .goal(let expectedSessionID, let generation, let operationID, _, _, _, _):
             guard expectedSessionID == piSessionID, generation == self.generation else {
                 completion(.failure(code: "stale_session", message: "Refresh the thread before acting."))
@@ -1838,12 +1855,20 @@ final class RPCThreadState {
             dispatchSubagentCommand(runID, action, text, mode) { error in
                 completion(error.map { .failure(code: "child_command_failed", message: $0) } ?? accepted)
             }
+        case .stopBackgroundTask(_, _, _, let taskID):
+            guard backgroundTasks.contains(where: { $0.task.id == taskID && $0.task.state == .running }) else {
+                completion(.failure(code: "unknown_task", message: "That task has already ended."))
+                return
+            }
+            session.request(.harness(type: "stop_background_task", fields: ["taskID": .string(taskID)])) { result in
+                completion(Self.dispatchFailure(result) ?? accepted)
+            }
         case .compact(_, _, _, let instructions):
             compact(instructions: instructions, operationID: operationID, completion: completion)
         case .retry(_, _, _, let entryID, let checkpoint):
             retryTurn(entryID: entryID, checkpoint: checkpoint, operationID: operationID, binding: recoveryBinding,
                       authorized: recoveryAuthorization, completion: completion)
-        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image:
+        case .snapshot, .transcriptSnapshot, .subagentTranscript, .image, .backgroundOutput:
             completion(.failure(code: "invalid", message: "Not an action."))
         }
     }
@@ -1979,6 +2004,24 @@ final class RPCThreadState {
     }
 
     // MARK: - Subagent transcript
+
+    /// What a listed task printed. The file is the one its harness named for it, read off this queue.
+    private func serveBackgroundOutput(taskID: String, completion: @escaping (NativeThreadResult) -> Void) {
+        let unread = NativeThreadResult.failure(code: "output_unavailable", message: "This task's output can't be read.")
+        guard let file = backgroundTasks.first(where: { $0.task.id == taskID })?.outputFile, transcriptRequests < 32 else {
+            completion(unread)
+            return
+        }
+        transcriptRequests += 1
+        let ownerQueue = queue
+        transcriptReader.queue.async { [weak self] in
+            let output = BackgroundOutputFile.tail(file, taskID: taskID)
+            ownerQueue.async {
+                self?.transcriptRequests -= 1
+                completion(output.map { .backgroundOutput(value: $0) } ?? unread)
+            }
+        }
+    }
 
     private func serveTranscript(runID: String, file: String, beforeEntryID: String?, completion: @escaping (NativeThreadResult) -> Void) {
         guard transcriptRequests < 32 else {
@@ -3060,6 +3103,7 @@ final class RPCThreadState {
     /// session may be acted on with the old generation.
     private func resetForNewSession() {
         backgroundWork = nil
+        backgroundTasks = []
         cancelRecovery()
         stagingOpenings = []
         awaitingSaveRetry = false
@@ -3896,6 +3940,7 @@ final class RPCThreadState {
     /// The most characters of a hook's status the live line carries.
     static let hookStatusLimit = 200
     static let backgroundWorkLimit = 200
+    static let backgroundTaskLimit = 20
 
     /// nil clears. Over-limit items are dropped with a log line, never fatal.
     /// `UPPER_SNAKE:` marker prefixes and bare JSON objects/arrays are machine widgets.
@@ -3991,6 +4036,7 @@ final class RPCThreadState {
         hasher.combine(hookStatus)
         hasher.combine(backgroundWork)
         hasher.combine(backgroundSince)
+        hasher.combine(backgroundTasks)
         hasher.combine(parkedForUpdate)
         hasher.combine(offeredSuggestion)
         hasher.combine(queueHash())
@@ -4058,7 +4104,7 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []) + (backgroundTasks.isEmpty ? [] : ["backgroundTasks"]), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,
@@ -4070,6 +4116,7 @@ final class RPCThreadState {
         base.hookStatus = running ? hookStatus : nil
         base.backgroundWork = running ? backgroundWork : nil
         base.backgroundSince = base.backgroundWork == nil ? nil : backgroundSince
+        base.backgroundTasks = running && !backgroundTasks.isEmpty ? backgroundTasks.map(\.task) : nil
         base.parkedForUpdate = running && parkedForUpdate ? true : nil
         base.suggestedPrompt = offeredSuggestion
         base.originsProblem = originsProblem
@@ -4582,6 +4629,7 @@ extension RPCThreadState {
         var runningCommands: Set<String>?
         var backgroundWork: String?
         var backgroundSince: Double?
+        var backgroundTasks: [RPCBackgroundTask]?
         var turnSequence: Int?
         var actualTurnSettled: Bool?
         /// The suggested prompt, and the turn it was asked for: the next build shows it and asks for no other.
@@ -4690,6 +4738,7 @@ extension RPCThreadState {
         out.runningCommands = runningCommands
         out.backgroundWork = backgroundWork
         out.backgroundSince = backgroundSince
+        out.backgroundTasks = backgroundTasks
         out.turnSequence = turnSequence
         out.actualTurnSettled = actualTurnSettled
         out.suggestedPrompt = suggestedPrompt
@@ -4763,6 +4812,7 @@ extension RPCThreadState {
         running = saved.running ?? false
         backgroundWork = saved.backgroundWork
         backgroundSince = saved.backgroundSince
+        backgroundTasks = saved.backgroundTasks ?? []
         hookStatus = saved.hookStatus
         retry = saved.retry
         compactingRun = saved.compactingRun

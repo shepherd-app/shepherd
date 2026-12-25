@@ -414,6 +414,35 @@ struct NativeThreadWireTests {
         #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
     }
 
+    /// Background tasks ride on the snapshot; an older host sends none, and a newer host's state still reads.
+    @Test func aSnapshotsBackgroundTasksRoundTripAndAnOlderHostSendsNone() throws {
+        var snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
+        #expect(snapshot.backgroundTasks == nil)
+        snapshot.backgroundTasks = [NativeBackgroundTask(id: "b1", title: "Build", detail: "make", startedAt: 1, hasOutput: true),
+                                    NativeBackgroundTask(id: "b2", title: "Lint", state: .failed, startedAt: 1, endedAt: 2)]
+        #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
+        let newer = try Wire.decode(NativeBackgroundTask.self, #"{"id":"b","title":"t","startedAt":1,"state":"napping"}"#)
+        #expect(newer.state == .done && !newer.hasOutput)
+        for request in [NativeThreadRequest.stopBackgroundTask(expectedSessionID: "s", generation: "g", operationID: UUID(), taskID: "b1"),
+                        .backgroundOutput(expectedSessionID: "s", taskID: "b1")] {
+            #expect(try Wire.roundTrip(request) == request)
+        }
+        let output = NativeThreadResult.backgroundOutput(value: NativeBackgroundOutput(taskID: "b1", text: "ok", clipped: true))
+        #expect(try Wire.roundTrip(output) == output)
+    }
+
+    /// Every way Claude Code says a command went on in the background names its task and output file; nothing else does.
+    @Test func aBackgroundLaunchIsReadFromTheFileItNames() {
+        let asked = BackgroundLaunch.parse("Command running in background with ID: b1. Output is being written to: /private/tmp/a b/tasks/b1.output. You will be notified.")
+        #expect(asked?.id == "b1" && asked?.outputFile == "/private/tmp/a b/tasks/b1.output")
+        let slow = BackgroundLaunch.parse("Command did not complete within its 600s timeout and was moved to the background (ID: bn_2). Output is being written to: /tmp/tasks/bn_2.output. You")
+        #expect(slow?.id == "bn_2" && slow?.outputFile == "/tmp/tasks/bn_2.output")
+        for text in ["ok", "Output is being written to: /tmp/tasks/b1.output", "Command failed", "Command x. Output is being written to: /etc/b1.output",
+                     "Command x. Output is being written to: tasks/b1.output", "Command x. Output is being written to: /tmp/\n/tasks/b1.output"] {
+            #expect(BackgroundLaunch.parse(text) == nil, "\(text)")
+        }
+    }
+
     /// A turn held for an update says so on the snapshot; an older host sends nothing, which reads as not held.
     @Test func aSnapshotsParkForTheUpdateRoundTripsAndAnOlderHostSendsNone() throws {
         var snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)

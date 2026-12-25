@@ -56,6 +56,12 @@ public enum NativeThreadRequest: Codable, Hashable, Sendable {
     /// Goal controls execute even during work or evaluation; fenced by the displayed goal revision.
     case goal(expectedSessionID: String, generation: String, operationID: UUID, action: NativeGoalAction,
               expectedGoalID: String? = nil, expectedGoalRevision: Int? = nil, expectedGoalState: NativeGoalState? = nil)
+    /// End one background task the snapshot lists (`backgroundTasks`), leaving the turn and the others alone. Gated by
+    /// `backgroundTasks` in `supportedActions` and, remotely, `native.backgroundTasks.v1`.
+    case stopBackgroundTask(expectedSessionID: String, generation: String, operationID: UUID, taskID: String)
+    /// The end of what a listed background task has printed, gated as `stopBackgroundTask` is. The host reads the file its
+    /// harness named for that task, never a path from a client.
+    case backgroundOutput(expectedSessionID: String, taskID: String)
 
     public var images: [NativeImage] {
         if case .send(_, _, _, _, _, let images, _, _, _) = self { return images ?? [] }
@@ -500,6 +506,8 @@ public enum NativeThreadResult: Codable, Hashable, Sendable {
     case transcript(value: NativeSubagentTranscript)
     /// v5: one piece of an image for `.image`.
     case imageChunk(value: NativeImageChunk)
+    /// What a background task printed, for `.backgroundOutput`.
+    case backgroundOutput(value: NativeBackgroundOutput)
 }
 
 /// One piece of an image the host read from pi's saved thread (`NativeThreadRequest.image`). The client
@@ -685,6 +693,9 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     public var backgroundWork: String?
     /// When that wait began (ms, the host's clock): the line's clock runs from it.
     public var backgroundSince: Double?
+    /// The work the agent has in the background while any of it runs, oldest first, with what finished beside it. nil when
+    /// nothing runs, and from older hosts and harnesses that only name it (`backgroundWork`).
+    public var backgroundTasks: [NativeBackgroundTask]?
     /// The host holds the running turn before its next model request until Shepherd restarts into an update
     /// (`HostDrain`); the next build continues it. nil when it doesn't, and from older hosts.
     public var parkedForUpdate: Bool?

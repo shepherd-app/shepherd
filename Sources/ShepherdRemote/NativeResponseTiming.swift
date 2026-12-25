@@ -173,11 +173,14 @@ public struct NativeLiveWait: Equatable, Sendable {
     public var parkedForUpdate: Bool
     /// The background work the turn waits for (`NativeThreadSnapshot.backgroundWork`).
     public var backgroundWork: String?
+    /// How many tasks that is, from a host that lists them: the tray has their names and clocks, so the line only counts.
+    public var backgroundTasks: Int
     /// True when `since` is a harness step start rather than a provider HTTP request hook.
     public var harnessTimed: Bool
 
     public init(phase: Phase = .waiting, since: Double? = nil, hookStatus: String? = nil, parkedForUpdate: Bool = false,
-                backgroundWork: String? = nil, harnessTimed: Bool = false) {
+                backgroundWork: String? = nil, backgroundTasks: Int = 0, harnessTimed: Bool = false) {
+        self.backgroundTasks = backgroundTasks
         self.backgroundWork = backgroundWork
         self.phase = phase
         self.since = since
@@ -188,18 +191,19 @@ public struct NativeLiveWait: Equatable, Sendable {
 
     /// The live line for the request in flight, as the host reported it.
     public init(_ request: NativeResponseTiming?, hookStatus: String? = nil, parkedForUpdate: Bool = false,
-                backgroundWork: String? = nil, backgroundSince: Double? = nil) {
+                backgroundWork: String? = nil, backgroundSince: Double? = nil, backgroundTasks: Int = 0) {
         // A background wait has no request in flight: its clock runs from when the wait began.
         let waitingBackground = backgroundWork != nil && hookStatus == nil && !parkedForUpdate
-        let since = waitingBackground ? backgroundSince : request?.sentAt
+        let since = waitingBackground ? (backgroundTasks > 0 ? nil : backgroundSince) : request?.sentAt
         self.init(phase: request?.firstEventAt == nil ? .waiting : .started, since: since, hookStatus: hookStatus,
-                  parkedForUpdate: parkedForUpdate, backgroundWork: backgroundWork,
+                  parkedForUpdate: parkedForUpdate, backgroundWork: backgroundWork, backgroundTasks: backgroundTasks,
                   harnessTimed: !waitingBackground && request?.harnessTimed == true)
     }
 
     public var title: String {
         if parkedForUpdate { return "Waiting to update Shepherd" }
         if let hookStatus { return hookStatus.hasSuffix("…") ? hookStatus : hookStatus + "…" }
+        if backgroundWork != nil, backgroundTasks > 0 { return "Waiting for " + nativeCount(backgroundTasks, "background task") }
         if let backgroundWork { return "Waiting for background work: " + backgroundWork }
         switch phase {
         case .waiting: return "Waiting for response"

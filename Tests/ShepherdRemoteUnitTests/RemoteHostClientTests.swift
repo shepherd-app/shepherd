@@ -174,6 +174,8 @@ struct RemoteHostClientTests {
         (.queue(expectedSessionID: "s", generation: "g", operationID: UUID(), action: .subagent(id: UUID())), RemoteProtocol.nativeQueueSubagentCapability),
         (.setServiceTier(expectedSessionID: "s", generation: "g", operationID: UUID(), tier: "fast"), RemoteProtocol.nativeServiceTierCapability),
         (.image(expectedSessionID: "s", imageID: "user:1|0|0123456789abcdef", offset: 0), RemoteProtocol.nativeImagesCapability),
+        (.stopBackgroundTask(expectedSessionID: "s", generation: "g", operationID: UUID(), taskID: "b1"), RemoteProtocol.nativeBackgroundTasksCapability),
+        (.backgroundOutput(expectedSessionID: "s", taskID: "b1"), RemoteProtocol.nativeBackgroundTasksCapability),
     ])
     func newerRequestsNeedTheirCapability(_ request: NativeThreadRequest, capability: String) {
         let all = Set(RemoteProtocol.capabilities)

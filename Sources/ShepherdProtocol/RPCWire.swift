@@ -1032,6 +1032,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     /// A harness's reply is over but the run goes on until the background work it names ends (`ClaudeAdapter`); nil
     /// when that wait is over.
     case backgroundWait(on: String?)
+    /// All the background work a harness's agent has while any of it runs; empty once none does (`ClaudeAdapter`).
+    case backgroundTasks([RPCBackgroundTask])
     /// A harness or adapter's own timing mark for the model request in flight (`sent`, `headers`, `firstEvent`,
     /// `message`). `seq` correlates across requests when given; nil attaches to the current request.
     case responseTiming(seq: Int?, mark: ResponseTimingMark, at: Double)
@@ -1042,7 +1044,7 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case type, messages, willRetry, message, toolResults, assistantMessageEvent
         case toolCallId, parentToolCallId, toolName, args, partialResult, result, isError, steering, followUp
         case extensionPath, event, error, reason, aborted, errorMessage
-        case attempt, maxAttempts, delayMs, success, entry, name, on
+        case attempt, maxAttempts, delayMs, success, entry, name, on, tasks
         case seq, mark, at
     }
 
@@ -1169,6 +1171,8 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
             self = .boundaryHeld
         case "background_wait":
             self = .backgroundWait(on: try? c.decodeIfPresent(String.self, forKey: .on))
+        case "background_tasks":
+            self = .backgroundTasks((try? c.decodeIfPresent([RPCBackgroundTask].self, forKey: .tasks)) ?? [])
         case "response_timing":
             if let mark = try? c.decode(ResponseTimingMark.self, forKey: .mark),
                let at = try? c.decode(Double.self, forKey: .at), at.isFinite, at > 0 {
