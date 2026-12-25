@@ -280,7 +280,7 @@ jobs:
               # Pictures drawn off screen measure no time and share nothing, so on a Mac with room check.py draws them in
               # up to three processes, one test at a time in each.
               if [ "$module" = ShepherdPreviewTests ] && [ -n "${SHEPHERD_PREVIEW_DIR:-}" ]; then
-                command=(env SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 python3 scripts/check.py "$module" --results "$2" --verbose)
+                command=(env SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 python3 scripts/check.py --results "$2" --verbose "$module")
               fi
               "${command[@]}" "^(?=$module\.)(?=.*?(?:$1))" 2>&1 | tee -a "$3" \
                 || { code=$?; echo "$module" >> "$2/failed-modules"; }

@@ -2,7 +2,7 @@
 """Build one Swift test target and run it without taking over the Mac.
 
     scripts/check.py <TestTarget> [filter] [--build-only] [--rebuild] [--verbose] [--larger-text] [-- <testing-helper args>]
-    scripts/check.py <TestTarget> <filter> --results <folder>
+    scripts/check.py --results <folder> <TestTarget> <filter>
     scripts/check.py --tier fast|slow [--build-only] [--rebuild] [--verbose] [--larger-text]
 
 `swift test --filter` still builds every test target; this builds only <TestTarget> and its
@@ -383,8 +383,17 @@ def drop_results(target, results):
         path.unlink()
 
 
+def finished(suite, target, results, number=1):
+    """Whether a process got to its end, and its results say why if it failed. One can still crash after its summary."""
+    if suite.hung or suite.process.returncode < 0 or not SUMMARY.search("".join(suite.text)):
+        return False
+    part = results / f"{target}-part{number}.xml"
+    return part.is_file() and (not suite.process.returncode or "<failure" in part.read_text(errors="replace"))
+
+
 def run(target, test_filter, extra, verbose, results=None):
     command, env = helper(target)
+    drop_results(target, results)
     extra = extra + part_results(target, results)
     command += ["--filter", test_filter] if test_filter else []
     output, suites = queue.Queue(), []
@@ -393,7 +402,7 @@ def run(target, test_filter, extra, verbose, results=None):
         suites.append(Suite(target, command + extra, env, events, output))
         follow(target, suites, output, verbose)
         record_durations(target, timings(events)[0])
-    if results and not SUMMARY.search("".join(suites[0].text)):
+    if results and not finished(suites[0], target, results):
         drop_results(target, results)
         return exit_status(suites[0]) or 1
     return exit_status(suites[0])
@@ -469,6 +478,7 @@ def merge_pictures(folders, destination):
 
 def run_split(target, test_filter, shards, tests, verbose, results=None):
     command, env = helper(target)
+    drop_results(target, results)
     command += ["--filter", test_filter] if test_filter else []
     pictures = ROOT / os.environ["SHEPHERD_PREVIEW_DIR"]
     output, suites, folders = queue.Queue(), [], []
@@ -498,8 +508,9 @@ def run_split(target, test_filter, shards, tests, verbose, results=None):
             ran |= seen
     record_durations(target, durations)
     status = next((code for code in map(exit_status, suites) if code), 0)
-    missing = set() if test_filter else {test for test in tests if "(" in test} - ran
-    whole = not (twice or missing or unfinished)
+    missing = {test for test in (matching(tests, test_filter) if results or not test_filter else ()) if "(" in test} - ran
+    whole = not (twice or missing or unfinished) and (not results or all(finished(suite, target, results, number)
+                                                                         for number, suite in enumerate(suites, 1)))
     for problem, found in (("ran in two processes", twice), ("did not run", missing), ("did not finish", unfinished)):
         for test in sorted(found):
             print(f"{test} {problem}", flush=True)
@@ -510,6 +521,7 @@ def run_split(target, test_filter, shards, tests, verbose, results=None):
         status = status or 1
     if silent or not whole:
         drop_results(target, results)
+        status = status or 1
     if summaries:
         count, groups, issues = (sum(int(found[index] or 0) for found in summaries) for index in (1, 2, 4))
         passed = not status
