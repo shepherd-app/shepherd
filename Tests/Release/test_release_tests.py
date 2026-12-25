@@ -28,6 +28,12 @@ class ReleaseTestsTests(unittest.TestCase):
         self.assertEqual(status, 0, text)
         self.assertIn("Ran 6 tests in 3 files", text)
 
+    def test_skipped_tests_are_counted_out_loud(self):
+        status, text = self.run_files(a=PASSES.replace("    def test_one", "    @unittest.skip('no lantern')\n    def test_one"), b=PASSES)
+        self.assertEqual(status, 0, text)
+        self.assertIn("test_a.py (2 tests, 1 skipped,", text)
+        self.assertIn("OK (skipped=1)", text)
+
     def test_one_failure_fails_the_run_and_shows_its_output(self):
         status, text = self.run_files(a=PASSES, b=PASSES.replace("pass", "self.fail('the lantern is out')", 1))
         self.assertEqual(status, 1)
@@ -43,7 +49,7 @@ class ReleaseTestsTests(unittest.TestCase):
         for name in ("ci.yml", "release.yml"):
             workflow = (ROOT / ".github/workflows" / name).read_text()
             self.assertEqual(workflow.count("run: python3 scripts/release_tests.py\n"), 1, name)
-        self.assertEqual({file.name for file in release_tests.ordered(list(release_tests.FOLDER.glob("test_*.py")))},
+        self.assertEqual({file.name for file in release_tests.ordered(list(release_tests.FOLDER.glob("test*.py")))},
                          {file.name for file in release_tests.FOLDER.glob("test_*.py")})
         for name in release_tests.SLOWEST:
             self.assertTrue((release_tests.FOLDER / name).is_file(), name)

@@ -687,9 +687,8 @@ def locked(path):
         return False
 
 
-# On a machine with less memory every run takes every device (machine_queue.SIDE_BY_SIDE), so there is no order to test:
-# GitHub's Ubuntu runner, for one, which has no simulator either.
-SIDE_BY_SIDE = unittest.skipUnless(sys.platform == "darwin" and machine_queue.SIDE_BY_SIDE, "runs on different devices take turns here")
+# older_runs() finds the older checkouts' runs with macOS's lsof; without it (GitHub's Ubuntu runner) none is ever seen.
+SEES_OLDER_RUNS = unittest.skipUnless(os.access("/usr/sbin/lsof", os.X_OK), "no /usr/sbin/lsof")
 
 
 class SimulatorLaneTests(unittest.TestCase):
@@ -761,7 +760,7 @@ class SimulatorLaneTests(unittest.TestCase):
                 self.assert_runs(after)
                 self.finish(after)
 
-    @SIDE_BY_SIDE
+    @patch.object(machine_queue, "SIDE_BY_SIDE", True)
     def test_devices_are_always_taken_in_one_order(self):
         self.assertEqual(machine_queue.parse("simulator:duo,iphone"), ("simulator", ("iphone", "duo")))
         self.assertEqual(machine_queue.parse("simulator"), ("simulator", machine_queue.DEVICES))
@@ -787,7 +786,7 @@ class SimulatorLaneTests(unittest.TestCase):
         self.finish(phone)
         self.assert_runs(later)
 
-    @SIDE_BY_SIDE
+    @SEES_OLDER_RUNS
     def test_a_waiting_older_checkout_goes_before_runs_that_come_after_it(self):
         phone = self.run_on("simulator:iphone")
         self.assert_runs(phone)
@@ -813,7 +812,7 @@ class SimulatorLaneTests(unittest.TestCase):
         self.assert_runs(phone)
         self.assert_runs(pad)
 
-    @SIDE_BY_SIDE
+    @SEES_OLDER_RUNS
     def test_a_run_that_gave_way_keeps_its_place_before_older_runs_that_came_after_it(self):
         phone = self.run_on("simulator:iphone")
         self.assert_runs(phone)
@@ -850,7 +849,7 @@ class SimulatorLaneTests(unittest.TestCase):
         tool.chmod(0o755)
         yield dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}")
 
-    @SIDE_BY_SIDE
+    @unittest.skipUnless(machine_queue.SIDE_BY_SIDE, "with under 32 GB the real script takes every device")
     def test_a_shell_takes_its_devices_until_it_ends(self):
         queue = f"'{sys.executable}' '{QUEUE}'"
         script = f'set -e; lanes=$({queue} take "a \'quoted\' flow" iphone duo); eval "$lanes"; echo running; read -r'
