@@ -1578,6 +1578,8 @@ public final class SessionServer: @unchecked Sendable {
     private var remoteStateOwed = false
 
     // MARK: Sidebar icons (server queue, except `iconResolver`: `iconQueue` only)
+    /// Holds an idle-sleep assertion while any thread is working on AC power. Server queue only.
+    let sleepAssertion = SleepAssertion()
     private var iconScan: DispatchSourceTimer?
     private var iconScanBusy = false
     private let iconQueue = DispatchQueue(label: "shepherd.sidebar-icons", qos: .utility)
@@ -2934,6 +2936,8 @@ public final class SessionServer: @unchecked Sendable {
             if !repair { try finishStart(recovered: recovered) }
             queue.sync {
                 isStarted = true
+                sleepAssertion.start(queue: queue)
+                updateSleepAssertion()
                 if !repair && !recovered { startIconScan() }
                 pushNotifications.load()
                 if !repair { changes.startSweepingIndexes() }
@@ -3404,6 +3408,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func stopOnQueue() {
+        sleepAssertion.stop()
         iconScan?.cancel()
         iconScan = nil
         chosenSpaceIcons = nil
@@ -9185,6 +9190,17 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// `restoring`: the thread goes back to where it rested, which is no new completion and moves nothing in Recents.
+    private func updateSleepAssertion() {
+        let working = isStarted && (
+            store.state.agents.contains { $0.status == .working }
+                || sessions.values.contains {
+                    if case .rpc(_, let thread) = $0 { return thread.running }
+                    return false
+                }
+        )
+        sleepAssertion.setWorking(working)
+    }
+
     private func applyAgentStatus(agentID: AgentID, status: AgentStatus, restoring: Bool = false) {
         let thread = rpcThread(forAgent: agentID)
         // A turn began after the helpers ended: its own settle is judged from here.
@@ -9237,6 +9253,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             runLog.record(from: before, to: store.state)
             observeLoops(from: before, to: store.state)
+            updateSleepAssertion()
             // A turn's failure outlives the status (which a relaunch resets): written to state.json.
             if status == .done, let message = failure?.message { recordAgentFailure(agentID: agentID, message) }
             else if status == .working || status == .done { recordAgentFailure(agentID: agentID, nil) }
@@ -13188,6 +13205,7 @@ public final class SessionServer: @unchecked Sendable {
         peerDeliveries = peerDeliveries.filter { $0.value.sessionID != sessionID }
         let agent = agentID(forSession: sessionID)
         if let agent { fleetCommandAgents.set(agent, false) }
+        defer { updateSleepAssertion() }
         if let agent {
             if let thread = sessions[sessionID]?.thread, thread.pushRunArmed, !thread.stopRequested, isStarted {
                 thread.pushRunArmed = false
@@ -13308,6 +13326,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             runLog.record(from: before, to: store.state)
             observeLoops(from: before, to: store.state)
+            updateSleepAssertion()
             changed = true
         }
         // A Project task's run follows the task, not the worker's pi.
