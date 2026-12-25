@@ -4173,10 +4173,11 @@ final class RPCThreadState {
         return .snapshot(value: budgeted.snapshot)
     }
 
-    /// Fills `value` with the page of `history` that ends before `end`: up to 50 entries, newest
-    /// last, within what is left of the snapshot budget. `olderCursor` marks older history, in
-    /// `history` or, with `moreBefore`, before it.
-    static func fillPage(_ value: inout NativeThreadSnapshot, from history: [NativeThreadMessage], end: Int, moreBefore: Bool = false) {
+    /// Fills `value`, which holds no messages yet, with the page of `history` that ends before `end`: up to `rowLimit`
+    /// entries (nil for no limit), newest last, within what is left of the snapshot budget. `olderCursor` marks older
+    /// history, in `history` or, with `moreBefore`, before it.
+    static func fillPage(_ value: inout NativeThreadSnapshot, from history: [NativeThreadMessage], end: Int, moreBefore: Bool = false,
+                         rowLimit: Int? = pageSize) {
         var size = bytes(value)
         var index = end - 1
         while index >= 0 {
@@ -4185,10 +4186,11 @@ final class RPCThreadState {
             size += messageBytes + 1
             // What does not fit is an older page (`olderCursor`), not clipped.
             if size > snapshotLimit, !value.messages.isEmpty || messageBytes > RPCSession.maxRecordBytes || bytes(message.entryID) > textLimit * 8 { break }
-            value.messages.insert(message, at: 0)
+            value.messages.append(message)
             index -= 1
-            if value.messages.count == pageSize { break }
+            if value.messages.count == rowLimit { break }
         }
+        value.messages.reverse()
         if index >= 0 || moreBefore, let first = value.messages.first { value.olderCursor = first.entryID }
     }
 
