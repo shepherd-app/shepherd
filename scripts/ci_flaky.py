@@ -14,7 +14,8 @@ stopped telling anyone anything.
 
 A lane runs `swift test` once per test module (`modules`), because SwiftPM writes no results at all when
 one module's process crashes, which would hide every other module's failures. RESULTS is the folder of
-those runs: `<Module>.xml` from `--xunit-output`, Swift Testing's `<Module>-swift-testing.xml` beside it,
+those runs: `<Module>.xml` from `--xunit-output`, Swift Testing's `<Module>-swift-testing.xml` beside it, or
+`<Module>-part<N>.xml` from each process of a preview run (check.py --results, which leaves none if one crashed),
 and `failed-modules`, one line per module whose run exited non-zero. A module listed there with no
 failure recorded crashed: its whole selection is retried, and the crash is reported as `<Module> (crashed)`.
 Exits 1 when `settle` finds anything that must fail the run.
@@ -40,7 +41,7 @@ OCR_SKIP = "Vision text recognition unavailable"
 
 
 def result_files(folder: Path, module: str | None = None) -> list[Path]:
-    names = ("*.xml",) if module is None else (f"{module}.xml", f"{module}-swift-testing.xml")
+    names = ("*.xml",) if module is None else (f"{module}.xml", f"{module}-swift-testing.xml", f"{module}-part*.xml")
     return sorted(path for name in names for path in folder.glob(name) if path.is_file())
 
 

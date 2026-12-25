@@ -119,6 +119,7 @@ Unit targets may import `ShepherdTestKit`; integration/preview targets import `S
 CI runs on PRs to `master`, pushes to `master`, and manual dispatch. **PRs to `nightly` run no CI.** `scripts/ci_plan.py` selects the tier:
 
 - **full** (every CI event): fast tier + integration + previews across 4 lanes + real-pi Node tests (text scale 1).
+  In CI the previews run through `check.py --results`, so they split across processes there as they do locally (one on a hosted runner, which has too few cores). Every other target runs in one `swift test` process.
 - **larger-text** (`-f larger_text=true`): adds text scale 1.3 previews.
 - **pin canary**: on `pi-engine-pin.json` or `Extensions/shepherd-pi/` changes, or manual dispatch.
 - **UI diagnostics** (`diagnostics=ui`): slow UI suites only, reports `UI diagnostics` (not `CI`).
