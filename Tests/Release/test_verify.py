@@ -36,8 +36,13 @@ class PlanTests(unittest.TestCase):
     def test_docs_build_nothing(self):
         self.assertEqual(ids(["docs/testing.md"]), ["python/doc_links"])
 
-    def test_touch_ui_renders_every_platform_from_one_build(self):
-        checks, _ = verify.plan(["App/iOS/Settings/SettingsView.swift"])
+    def test_touch_ui_stays_fast_by_default_and_opts_into_simulators(self):
+        fast_checks, fast_notes = verify.plan(["App/iOS/Settings/SettingsView.swift"])
+        fast_names = [check.id for check in fast_checks]
+        self.assertEqual(fast_names, ["ios/logic", "ios/build"])
+        self.assertTrue(any("fast default" in note for note in fast_notes), fast_notes)
+
+        checks, _ = verify.plan(["App/iOS/Settings/SettingsView.swift"], simulator=True)
         names = [check.id for check in checks]
         self.assertEqual([n for n in names if "/screens" in n],
                          ["iphone/screens", "ipad/screens", "duo/screens-closed", "duo/screens-open"])
@@ -46,7 +51,12 @@ class PlanTests(unittest.TestCase):
         self.assertIn("settings", next(c for c in checks if c.id == "iphone/screens").command)
 
     def test_a_view_both_apps_draw_is_checked_on_the_mac_and_every_device(self):
-        checks, notes = verify.plan(["Sources/ShepherdViews/HostAwayBar.swift"])
+        fast_names = ids(["Sources/ShepherdViews/HostAwayBar.swift"])
+        self.assertIn("mac/ShepherdAppUnitTests", fast_names)
+        self.assertIn("ios/build", fast_names)
+        self.assertFalse([n for n in fast_names if "/screens" in n or n == "ios/fixture"])
+
+        checks, notes = verify.plan(["Sources/ShepherdViews/HostAwayBar.swift"], simulator=True)
         names = [check.id for check in checks]
         for name in ("mac/ShepherdAppUnitTests", "iphone/screens", "ipad/screens", "duo/screens-open"):
             self.assertIn(name, names)
@@ -57,7 +67,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([c.id for c in checks if c.id.startswith("flows/")], ["flows/iphone,ipad-landscape,duo-open"])
 
     def test_an_ipad_only_view_stays_on_ipad_and_says_so(self):
-        checks, notes = verify.plan(["App/iOS/DesignPad/DesignPadView.swift"])
+        checks, notes = verify.plan(["App/iOS/DesignPad/DesignPadView.swift"], simulator=True)
         self.assertEqual({c.id.split("/")[0] for c in checks if "/screens" in c.id}, {"ipad"})
         self.assertTrue(any("not planned: iphone, duo" in note for note in notes), notes)
 
@@ -98,8 +108,11 @@ class PlanTests(unittest.TestCase):
         names = ids(["Extensions/x.ts", "App/ShepherdLauncher.swift"])
         self.assertEqual(names.count("node/stage"), 1)
 
-    def test_an_extension_file_runs_the_suites_for_its_part_and_its_type(self):
-        checks, notes = verify.plan(["Sources/ShepherdSessions/SessionServer+Loops.swift"])
+    def test_an_extension_file_runs_only_unit_tests_by_default_and_matches_integration_on_opt_in(self):
+        fast_names = ids(["Sources/ShepherdSessions/SessionServer+Loops.swift"])
+        self.assertEqual(fast_names, ["mac/ShepherdSessionsUnitTests"])
+
+        checks, notes = verify.plan(["Sources/ShepherdSessions/SessionServer+Loops.swift"], integration=True)
         chosen = suite_names(next(c for c in checks if c.id == "mac/ShepherdSessionsIntegrationTests").command[-1])
         self.assertIn("LoopCycleServerTests", chosen)
         self.assertEqual(len(chosen), verify.MATCHED_SUITES)
@@ -160,7 +173,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual({a for a in verify.SCREENS if not (ROOT / "App/iOS" / a).is_dir()}, set())
 
     def test_screens_that_need_a_second_window_get_their_own_duo_check(self):
-        for options in ({}, {"screens": ["windows-fold"]}):
+        for options in ({"simulator": True}, {"screens": ["windows-fold"]}):
             with self.subTest(options=options):
                 checks, _ = verify.plan([f"{verify.IOS}/Fixtures/WindowsFixtures.swift"], **options)
                 renders = [c for c in checks if "/screens" in c.id]
@@ -170,7 +183,7 @@ class PlanTests(unittest.TestCase):
                 [windows] = [c for c in renders if c.id == "duo/screens-windows"]
                 self.assertIn("windows-fold", windows.command)
                 self.assertEqual(windows.command[windows.command.index("-w"):][:5], ["-w", "-f", "open", "-r", "portrait"])
-                self.assertEqual(len(renders) == 1, bool(options))
+                self.assertEqual(len(renders) == 1, "screens" in options)
 
     def test_window_screens_without_a_duo_are_noted(self):
         checks, notes = verify.plan([f"{verify.IOS}/Fixtures/WindowsFixtures.swift"], platforms=("iphone",))

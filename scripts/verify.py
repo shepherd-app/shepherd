@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Verify the current change on every platform it affects, with one command that shares the machine.
+"""Verify the current change quickly by default, with heavy checks opt-in.
 
-    scripts/verify.py                 plan from the diff against origin/nightly (uncommitted work included), then run it
+    scripts/verify.py                 fast default from origin/nightly diff: unit tests, ios/logic, compile checks, edited suites (no simulators)
     scripts/verify.py --plan          print the plan and run nothing
     scripts/verify.py --failed        run only what did not pass last time (after a fix)
-    scripts/verify.py --no-simulator  the Mac and host checks alone
-    scripts/verify.py --full          also every Duo pose, iPad landscape and the default motion flows
+    scripts/verify.py --integration   also run matched Mac/host integration suites for changed sources
+    scripts/verify.py --previews      also run matched Mac preview suites for changed sources
+    scripts/verify.py --simulators    also build the iOS fixture app and render simulator screens / area flows
+    scripts/verify.py --full          integration + previews + every Duo pose, iPad landscape and default motion flows
+    scripts/verify.py --no-simulator  force-skip simulators even with --full or --platforms/--screens/--flows
 
     --platforms iphone,ipad,duo   --screens home,thread   --flows TapOpenThread   --base <ref>   --again
 
@@ -143,8 +146,12 @@ def suite_filter(suites: list[str]) -> str:
 
 
 def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None = None, screens: list[str] | None = None,
-         flows: list[str] | None = None, full: bool = False, simulator: bool = True) -> tuple[list[Check], list[str]]:
-    """The checks for a change, cheapest first, and notes on what they leave out."""
+         flows: list[str] | None = None, full: bool = False, simulator: bool | None = None,
+         integration: bool = False, previews: bool = False) -> tuple[list[Check], list[str]]:
+    """The checks for a change, cheapest first, and notes on what they leave out.
+    Fast by default: unit tests, ios/logic, compile checks, and directly edited test suites.
+    Integration matching, preview matching, and iOS simulators are opt-in."""
+    run_simulators = (full or bool(platforms or screens or flows)) if simulator is None else simulator
     notes: list[str] = []
     units: set[str] = set()
     suites: dict[str, set[str]] = collections.defaultdict(set)
@@ -249,11 +256,14 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
     if ios_logic:
         checks.append(Check("ios/logic", ["bash", f"{IOS}/run.sh", "--fast"], lane="build"))
     for target in sorted(t for t in targets if re.search(r"(Integration|Preview)Tests$", t)):
-        # Most specific first, because only the first MATCHED_SUITES run.
-        matched = list(dict.fromkeys(suites_named_for(root, target, file_parts) + matching_suites(root, target, types)
-                                     + matching_suites(root, target, extended)))
-        if left := [s for s in matched[MATCHED_SUITES:] if s not in suites[target]]:
-            notes.append(f"{target}: {len(left)} more suites mention the changed types ({', '.join(left[:4])}{', …' if len(left) > 4 else ''})")
+        want_auto = (previews or full) if target.endswith("PreviewTests") else (integration or full)
+        matched: list[str] = []
+        if want_auto:
+            # Most specific first, because only the first MATCHED_SUITES run.
+            matched = list(dict.fromkeys(suites_named_for(root, target, file_parts) + matching_suites(root, target, types)
+                                         + matching_suites(root, target, extended)))
+            if left := [s for s in matched[MATCHED_SUITES:] if s not in suites[target]]:
+                notes.append(f"{target}: {len(left)} more suites mention the changed types ({', '.join(left[:4])}{', …' if len(left) > 4 else ''})")
         chosen = sorted(suites[target] | set(matched[:MATCHED_SUITES]))
         if chosen:
             env = {"SHEPHERD_PREVIEW_DIR": str(OUT / "shots/mac")} if target.endswith("PreviewTests") else {}
@@ -276,9 +286,10 @@ def plan(paths: list[str], root: Path = ROOT, platforms: tuple[str, ...] | None 
                                       "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", str(DERIVED), "-clonedSourcePackagesDirPath", ".build",
                                       "-skipPackagePluginValidation", "-skipMacroValidation", "-onlyUsePackageVersionsFromResolvedFile",
                                       "-jobs", str(machine_queue.jobs()), "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO", "build", "-quiet"], lane="build"))
-    if not simulator:
+    if not run_simulators:
         if touch_ui:
-            notes.append("simulators skipped (--no-simulator): iPhone, iPad and Duo were not checked")
+            why = "--no-simulator" if simulator is False else "fast default; pass --simulators or --full to run"
+            notes.append(f"simulators skipped ({why}): iPhone, iPad and Duo were not checked")
     elif touch_ui:
         chosen_platforms = platforms or tuple(p for p in PLATFORMS if shared_ui or fixture_screens or changed_flows or screens or flows or p in named)
         checks.append(Check("ios/fixture", ["bash", f"{IOS}/build-fixture-app.sh", str(PRODUCTS), str(FIXTURE)], lane="build", needs=("ios/build",)))
@@ -851,6 +862,9 @@ def main() -> int:
     parser.add_argument("--failed", action="store_true")
     parser.add_argument("--again", action="store_true", help="rerun checks that already passed on these files")
     parser.add_argument("--serial", action="store_true", help="run one check at a time")
+    parser.add_argument("--integration", action="store_true", help="also run matched integration suites for changed sources")
+    parser.add_argument("--previews", action="store_true", help="also run matched Mac preview suites for changed sources")
+    parser.add_argument("--simulators", action="store_true", help="also build the fixture app and run iOS simulator renders/flows")
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--no-simulator", action="store_true")
     parser.add_argument("--base", default="origin/nightly")
@@ -861,8 +875,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.platforms and (bad := set(args.platforms) - set(PLATFORMS)):
         parser.error(f"unknown platform {', '.join(sorted(bad))}")
+    simulator = False if args.no_simulator else True if args.simulators else None
     checks, notes = plan(changed_paths(args.base), platforms=tuple(args.platforms or ()) or None, screens=args.screens,
-                         flows=args.flows, full=args.full, simulator=not args.no_simulator)
+                         flows=args.flows, full=args.full, simulator=simulator,
+                         integration=args.integration, previews=args.previews)
     if not args.plan:
         OUT.mkdir(parents=True, exist_ok=True)
     results_file = OUT / "results.json"
