@@ -487,6 +487,7 @@ class MainTests(unittest.TestCase):
     """verify.py end to end on stand-in checks: a pass is reused until --again, and a failure is not."""
 
     def test_a_pass_is_reused_and_again_reruns_it(self):
+        (ROOT / ".build").mkdir(exist_ok=True)  # a fresh checkout has none
         with tempfile.TemporaryDirectory(dir=ROOT / ".build") as scratch:
             ran = Path(scratch) / "ran"
             checks = [make_check("python/fake", f"echo run >> '{ran}'"), make_check("python/bad", "exit 1")]
