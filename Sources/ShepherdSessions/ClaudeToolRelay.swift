@@ -22,7 +22,31 @@ final class ClaudeToolRelay: @unchecked Sendable {
     private let output = NSLock()
     private let sink: @Sendable (Data) -> Void
 
-    init(id: UUID = UUID(), sink: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) }) {
+    /// What the peer check asks macOS about a process. Tests answer for processes they don't start.
+    struct Processes: Sendable {
+        var parent: @Sendable (pid_t) -> pid_t?
+        var executable: @Sendable (pid_t) -> String?
+
+        static let system = Processes(parent: { pid in
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+            return pid_t(info.pbi_ppid)
+        }, executable: { pid in
+            var path = [CChar](repeating: 0, count: 4096)
+            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
+            return String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        })
+    }
+
+    private let processes: Processes
+    /// Where this program was when the relay started. An update in place replaces the file there while this
+    /// adapter runs on, so macOS then names the adapter's own file somewhere else, or nowhere.
+    private var program: String?
+
+    init(id: UUID = UUID(), processes: Processes = .system,
+         sink: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) }) {
+        self.processes = processes
         directory = Self.directory(for: id)
         self.sink = sink
     }
@@ -54,6 +78,7 @@ final class ClaudeToolRelay: @unchecked Sendable {
     }
 
     func start() throws {
+        program = processes.executable(getpid())
         guard mkdir(directory, 0o700) == 0 else { throw POSIXError(.EACCES) }
         ownsDirectory = true
         listener = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -67,7 +92,7 @@ final class ClaudeToolRelay: @unchecked Sendable {
                 let client = accept(fd, nil, nil)
                 guard client >= 0 else { return }
                 let stream = FileHandle(fileDescriptor: client, closeOnDealloc: true)
-                guard let pid = SessionServer.peerProcessID(of: client), Self.isProxy(pid) else { continue }
+                guard let pid = SessionServer.peerProcessID(of: client), admits(pid) else { continue }
                 var one: Int32 = 1
                 setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout.size(ofValue: one)))
                 lock.withLock { peer = stream }
@@ -86,21 +111,11 @@ final class ClaudeToolRelay: @unchecked Sendable {
         }
     }
 
-    // Only the same executable launched directly by our own Claude subprocess can use the relay.
-    private static func isProxy(_ pid: pid_t) -> Bool {
-        func parent(_ pid: pid_t) -> pid_t? {
-            var info = proc_bsdinfo()
-            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
-            return pid_t(info.pbi_ppid)
-        }
-        func executable(_ pid: pid_t) -> String? {
-            var path = [CChar](repeating: 0, count: 4096)
-            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return nil }
-            return String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        }
-        guard let cli = parent(pid), parent(cli) == getpid(), let own = executable(getpid()) else { return false }
-        return executable(pid) == own
+    // Only the program at our own path, launched directly by our own Claude subprocess, can use the relay. A shell
+    // or another MCP server is the subprocess's child too, so the path is what tells them apart.
+    func admits(_ pid: pid_t) -> Bool {
+        guard let cli = processes.parent(pid), processes.parent(cli) == getpid(), let program else { return false }
+        return processes.executable(pid) == program
     }
 
     func stop() {

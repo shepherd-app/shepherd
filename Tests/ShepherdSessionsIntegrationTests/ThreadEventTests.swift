@@ -86,6 +86,35 @@ struct ThreadEventTests {
         }
     }
 
+    /// Antigravity talks on while a command runs, and saves the command when it ends: the thread shows the saved order at once.
+    @Test func whatIsSaidDuringACallSavedAtItsEndShowsAboveIt() async throws {
+        for savesAtEnd in [true, false] {
+            let t = try Thread()
+            defer { t.stop() }
+            _ = try await t.ready()
+            t.queue.sync { t.state.savesCallsAtTheirEnd = savesAtEnd }
+            func rows() async throws -> [String] {
+                try await t.snapshot().provisional.map { $0.toolName ?? $0.blocks.compactMap(\.text).joined() }
+            }
+            var shown = [String]()
+            try await t.feed(#"{"type":"agent_start"}"#,
+                             #"{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"slow"}}"#,
+                             #"{"type":"tool_execution_start","toolCallId":"b","toolName":"grep","args":{"pattern":"x"}}"#,
+                             #"{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":3}}"#,
+                             #"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Working on it."}}"#)
+            shown = try await rows()
+            #expect(shown == (savesAtEnd ? ["Working on it.", "bash", "grep"] : ["bash", "grep", "Working on it."]), "\(shown)")
+            // The second command ends, and is saved, first.
+            try await t.feed(#"{"type":"tool_execution_end","toolCallId":"b","toolName":"grep","result":{"content":[]},"isError":false}"#)
+            shown = try await rows()
+            #expect(shown == (savesAtEnd ? ["Working on it.", "grep", "bash"] : ["bash", "grep", "Working on it."]), "\(shown)")
+            // A message the person sent is read while the first still runs.
+            try await t.feed(#"{"type":"message_start","message":{"role":"user","content":"And this","timestamp":4}}"#)
+            shown = try await rows()
+            #expect(shown == (savesAtEnd ? ["Working on it.", "grep", "And this", "bash"] : ["bash", "grep", "Working on it.", "And this"]), "\(shown)")
+        }
+    }
+
     /// Whatever the harness left out, a settled thread has nothing running: a call with no end reads stopped.
     @Test func aSettledThreadHasNothingRunning() async throws {
         let t = try Thread()

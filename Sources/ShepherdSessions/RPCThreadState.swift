@@ -220,12 +220,12 @@ final class RPCThreadState {
     /// it waits for the update rather than the model, and the stall watch lets it wait.
     private(set) var parkedForUpdate = false
     /// When the last park ended: the stall watch counts silence from here, not from before the park.
-    var parkEndedAt: ContinuousClock.Instant?
+    var parkEndedAt: SuspendingClock.Instant?
 
     func setParkedForUpdate(_ parked: Bool) {
         guard parked != parkedForUpdate else { return }
         parkedForUpdate = parked
-        if !parked { parkEndedAt = .now }
+        if !parked { parkEndedAt = awakeNow() }
         commit()
     }
     private(set) var model: String?
@@ -246,6 +246,8 @@ final class RPCThreadState {
     var applyServiceTier: ((ServiceTier, @escaping (String?) -> Void) -> Void)?
     /// The engine keeps the speed itself (Kestrel), so a change goes to it first, then to the agent record.
     var enginesKeepServiceTier = false
+    /// The harness saves a call when it ends, not when it starts (Antigravity), so what is said meanwhile is saved above it.
+    var savesCallsAtTheirEnd = false
     /// A Kestrel thread's Shepherd tools, which the host runs itself (`ShepherdHostTools`); nil for pi's.
     var hostTools: ShepherdHostTools?
     /// What pi's Shepherd extensions do, done by the host for a Kestrel thread (`KestrelFeatures`); nil for pi's.
@@ -594,6 +596,10 @@ final class RPCThreadState {
     /// The stall watch (`RPCThreadState+Stall.swift`): when pi last said anything, the tool calls
     /// running now, whether a check is scheduled, and the failure a stalled run ends with.
     var lastEventAt = ContinuousClock.now
+    /// The same moment for the stall watch, on a clock that stops while the Mac sleeps: time asleep is not silence.
+    var lastEventAwake = SuspendingClock.now
+    /// Set before anything runs, so a turn adopted from an earlier process is silent from then on, not from its first check.
+    var awakeNow: @Sendable () -> SuspendingClock.Instant = { .now } { didSet { lastEventAwake = awakeNow() } }
     /// How this pi's start is going, from when the thread was made (with its pi): `startStalled`.
     private var startProgress = StartProgress(began: .now)
 
@@ -1023,6 +1029,7 @@ final class RPCThreadState {
 
     func handle(_ event: RPCEvent) {
         lastEventAt = .now
+        lastEventAwake = awakeNow()
         if case .messageEnd(let message) = event { readSaved(message) }
         switch event {
         case .sessionStatsChanged:
@@ -1350,8 +1357,18 @@ final class RPCThreadState {
         case .turnEnd, .sessionInfoChanged, .toolRequest, .toolCancel, .harnessRequest, .unknown:
             break
         }
+        if savesCallsAtTheirEnd { keepRunningCallsLast() }
         runDueFold()
         commit()
+    }
+
+    /// The order the calls will be saved in, so no row moves once history has it.
+    private func keepRunningCallsLast() {
+        func isRunning(_ item: LiveItem) -> Bool {
+            if case .tool(let id) = item.kind { runningTools.contains(id) } else { false }
+        }
+        guard !runningTools.isEmpty, live.firstIndex(where: isRunning).map({ live[$0...].allSatisfy(isRunning) }) == false else { return }
+        live = live.filter { !isRunning($0) } + live.filter(isRunning)
     }
 
     /// A turn that is over has nothing running, whichever harness ran it: a call that never reported back was stopped,

@@ -182,7 +182,7 @@ public struct ClaudeHarness: AgentHarness {
         guard let folder = directory(session), let app = Bundle.main.executablePath else {
             throw AgentStartFailure(message: "Could not start this Claude Code thread.")
         }
-        var env = environment
+        var env = environment.merging(launch.toolEnvironment.filter { [CommandEnvironment.key, CommandEnvironment.pathKey].contains($0.key) }) { $1 }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let coordinator = agent.coordinatorFor != nil, readOnly = agent.sideChatOf != nil
         let instructions = folder.appendingPathComponent("instructions.md")
@@ -253,12 +253,13 @@ public struct ClaudeHarness: AgentHarness {
         return String(decoding: data, as: UTF8.self)
     }
 
-    func helper(_ run: ChildLauncher.Run, instructions: URL, userHome: String) throws -> ChildLauncher.Command {
+    func helper(_ run: ChildLauncher.Run, instructions: URL, userHome: String, commands: [String: String] = [:]) throws -> ChildLauncher.Command {
         guard let executable, let app = Bundle.main.executablePath else { throw AgentStartFailure(message: "Install Claude Code first.") }
         try check(model: run.model)
         let account = ClaudeAccount(executable: executable, root: home)
         var env = try account.isolatedEnvironment().merging(ClaudeCommandShell.hostLocations) { $1 }
         guard run.extensions.isEmpty else { throw AgentStartFailure(message: "Claude Code helpers cannot load Pi extensions.") }
+        env.merge(commands) { $1 }
         env["SHEPHERD_CHILD"] = "1"
         env[KestrelLaunch.hostToolsKey] = "1"
         env[ThreadProcessSweep.threadKey] = run.ownedThread

@@ -376,6 +376,7 @@ extension SessionServer {
                 guard await sessionInfo(sessionID: session)?.isAlive != true else { return }
                 await retryStart(sessionID: session)
             }
+            await retryUnboundStart(agentID)
             await startThreadPi(agentID, hosting: hosting, checksResume: !newConversation, model: model)
         case .markSeen(let upTo): try await markCompletionSeen(agentID, upTo: upTo)
         case .mutePushes(let muted): try await setPushMuted(agentID, muted: muted)

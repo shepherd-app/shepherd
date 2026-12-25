@@ -39,6 +39,23 @@ configuration from a space's `.pi/`. The home folder is never treated as a space
 The boundaries below are deliberate. A report about one should show behavior outside what is
 described here, or a way around the protection it states.
 
+### Commands get your terminal's environment
+
+- In an ordinary thread, on every harness, commands run with your real `HOME`, settings folders, login
+  `PATH`, SSH agent and exported variables, any keys and tokens among them. Shepherd reads these once
+  from your interactive login shell (`$SHELL -ilc`, else `zsh -l`).
+- It keeps them in `<support>/command-environment/environment.sh` (mode `0600`, rewritten at each
+  launch), which the command's shell sources. Values that your startup files compute, such as a token
+  fetched from a password manager, are therefore on disk there. Anything running as you can read it,
+  restricted threads included, as it can your startup files.
+- Claude's stored sign-in and Muse Code's stored key are removed from what commands get; a key you
+  export yourself is given. Each harness keeps its own account folder.
+- Muse Code and Antigravity document no way to give commands another environment. Their commands get the
+  script only when they start zsh or bash and pass the environment on. Their own process is given your
+  login `PATH`, SSH agent and proxies either way. A shell other than zsh or bash (fish, for one) is not
+  restored on any harness but Pi and Claude Code.
+- Restricted threads get none of this.
+
 ### Codex threads
 
 - Shepherd downloads `codex` itself, from OpenAI's package on npm's registry and only when you ask. It
@@ -47,7 +64,7 @@ described here, or a way around the protection it states.
 - Its `CODEX_HOME` is `<support>/codex` (mode `0700`), with its own sign-in and its MCP servers'
   sign-ins kept in files there, never in the Keychain. Codex threads don't use the sign-in, settings or history in `~/.codex`, except the hooks Shepherd
   reads while the `.codex` reader in Settings ▸ Hooks is on. Keys, `CODEX_HOME` and `SHEPHERD_*`
-  values from your environment are not passed to it.
+  values from your environment are not passed to it (an ordinary thread's commands get your keys, as above).
 - **Ordinary threads run with full access and ask you for no approval**, on start and on resume: Codex
   may read, change and run anything you can, with network access and your SSH agent (`SSH_AUTH_SOCK`).
   Codex is told to ask before what it would otherwise hold back, which Shepherd allows, so that an MCP
