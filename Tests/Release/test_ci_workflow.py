@@ -194,6 +194,21 @@ class SwiftRunTests(unittest.TestCase):
         self.assertEqual(files["swift-selected-tests.txt"], "Module.Suite/a()\nModule.Suite/b()\n")
         self.assertEqual(files["swift-test.log"].count("native run"), 1)
 
+    def test_only_previews_with_a_folder_to_draw_into_go_through_check_py(self):
+        fixture = """swift() {
+          if [ "$2" = list ]; then printf 'ShepherdPreviewTests.Suite/a()\\n'; return 0; fi
+          echo "swift: $*"
+        }
+        env() { echo "env: $*"; }
+        """
+        for previews, runner in (("none", "swift: test --no-parallel --skip-build"), ("light-dark", "env: SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 "
+                                                                                 "python3 scripts/check.py ShepherdPreviewTests --results")):
+            with self.subTest(previews), tempfile.TemporaryDirectory() as directory:
+                result = self.run_swift(directory, fixture, SWIFT_FILTERS='["Preview"]', PREVIEWS=previews, SHEPHERD_PREVIEW_DIR="")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(runner, result.stdout)
+                self.assertIn(r"^(?=ShepherdPreviewTests\.)(?=.*?(?:(?:Preview)))", result.stdout)
+
     def test_a_failure_that_passes_on_its_own_retry_passes_the_run_and_is_reported_flaky(self):
         result, files = self.run_step(FIRST_FAILS="Module.Suite/a()")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

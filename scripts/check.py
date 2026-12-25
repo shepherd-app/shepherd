@@ -2,6 +2,7 @@
 """Build one Swift test target and run it without taking over the Mac.
 
     scripts/check.py <TestTarget> [filter] [--build-only] [--rebuild] [--verbose] [--larger-text] [-- <testing-helper args>]
+    scripts/check.py <TestTarget> <filter> --results <folder>
     scripts/check.py --tier fast|slow [--build-only] [--rebuild] [--verbose] [--larger-text]
 
 `swift test --filter` still builds every test target; this builds only <TestTarget> and its
@@ -30,6 +31,10 @@ to 3 processes, fewer on a small Mac or one short of memory: previews take turns
 Each has its own temporary home, preferences and preview folder (its tests make their own scratch directories, as always);
 the pictures are then moved into `SHEPHERD_PREVIEW_DIR`. The run fails if a test ran twice or did not finish, if a process
 ended without Swift Testing's summary or, unfiltered, if a test did not run.
+
+`--results` is for CI (ci.yml), which has already built every target: it builds nothing, and each process writes its
+xUnit results into the folder as `<TestTarget>-part<N>.xml` for scripts/ci_flaky.py. A run in which a process crashed, or a
+test ran twice or did not finish, leaves none, so that CI runs the whole selection again, not only the failures it saw.
 
 A test process that prints nothing for 10 minutes is sampled and stopped, and the run fails naming the tests it was
 running. Each run records how long its tests took in `.build/check/<TestTarget>.durations.json`.
@@ -365,8 +370,22 @@ def stopping_on_signals(suites):
         signal.signal(signal.SIGTERM, previous)
 
 
-def run(target, test_filter, extra, verbose):
+def part_results(target, results, number=1):
+    """The helper arguments that make one process write its xUnit results."""
+    if not results:
+        return []
+    results.mkdir(parents=True, exist_ok=True)
+    return ["--xunit-output", str(results / f"{target}-part{number}.xml")]
+
+
+def drop_results(target, results):
+    for path in results.glob(f"{target}-part*.xml") if results else ():
+        path.unlink()
+
+
+def run(target, test_filter, extra, verbose, results=None):
     command, env = helper(target)
+    extra = extra + part_results(target, results)
     command += ["--filter", test_filter] if test_filter else []
     output, suites = queue.Queue(), []
     with tempfile.TemporaryDirectory(prefix="shc-") as scratch, stopping_on_signals(suites):
@@ -374,6 +393,9 @@ def run(target, test_filter, extra, verbose):
         suites.append(Suite(target, command + extra, env, events, output))
         follow(target, suites, output, verbose)
         record_durations(target, timings(events)[0])
+    if results and not SUMMARY.search("".join(suites[0].text)):
+        drop_results(target, results)
+        return exit_status(suites[0]) or 1
     return exit_status(suites[0])
 
 
@@ -445,7 +467,7 @@ def merge_pictures(folders, destination):
                 shutil.move(path, destination / name)
 
 
-def run_split(target, test_filter, shards, tests, verbose):
+def run_split(target, test_filter, shards, tests, verbose, results=None):
     command, env = helper(target)
     command += ["--filter", test_filter] if test_filter else []
     pictures = ROOT / os.environ["SHEPHERD_PREVIEW_DIR"]
@@ -462,7 +484,7 @@ def run_split(target, test_filter, shards, tests, verbose):
                         (own / name).mkdir(parents=True)
                     folders.append(own / "previews")
                     apart = dict(env, HOME=str(own / "home"), CFFIXED_USER_HOME=str(own / "home"), SHEPHERD_PREVIEW_DIR=str(own / "previews"))
-                    suites.append(Suite(target, command + skip_others(target, shards, index), apart,
+                    suites.append(Suite(target, command + skip_others(target, shards, index) + part_results(target, results, index + 1), apart,
                                         own / "events.jsonl", output, announce=not index))
                 follow(target, suites, output, verbose)
         finally:
@@ -477,6 +499,7 @@ def run_split(target, test_filter, shards, tests, verbose):
     record_durations(target, durations)
     status = next((code for code in map(exit_status, suites) if code), 0)
     missing = set() if test_filter else {test for test in tests if "(" in test} - ran
+    whole = not (twice or missing or unfinished)
     for problem, found in (("ran in two processes", twice), ("did not run", missing), ("did not finish", unfinished)):
         for test in sorted(found):
             print(f"{test} {problem}", flush=True)
@@ -485,6 +508,8 @@ def run_split(target, test_filter, shards, tests, verbose):
     if silent := len(suites) - len(summaries):  # exit(0) partway looks like success to everything else
         print(f"{silent} of {len(suites)} processes ended without Swift Testing's summary", flush=True)
         status = status or 1
+    if silent or not whole:
+        drop_results(target, results)
     if summaries:
         count, groups, issues = (sum(int(found[index] or 0) for found in summaries) for index in (1, 2, 4))
         passed = not status
@@ -507,6 +532,7 @@ def main():
     parser.add_argument("filter", nargs="?", help="Swift Testing filter, e.g. PaneNodeTests")
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--rebuild", action="store_true", help="build even when no file has changed since the last build")
+    parser.add_argument("--results", type=lambda folder: Path(folder).resolve(), help="CI: run the target as already built and write xUnit results here")
     parser.add_argument("--verbose", action="store_true", help="print every build and test line")
     parser.add_argument("--larger-text", action="store_true", help="previews also render at text scale 1.3")
     args, extra = parser.parse_known_args()
@@ -514,6 +540,8 @@ def main():
     if args.larger_text:
         os.environ["SHEPHERD_PREVIEW_LARGER_TEXT"] = "1"
     extra = [arg for arg in extra if arg != "--"]
+    if args.results and (args.tier or not args.target or extra or args.build_only or args.rebuild):
+        parser.error("--results runs one target that is already built")
     if args.tier:
         if args.target or args.filter or extra:
             parser.error("--tier runs whole targets: give it no target, filter or helper arguments")
@@ -524,6 +552,9 @@ def main():
         return 1 if any(statuses) else 0
     if not args.target:
         parser.error("give a test target, or --tier fast|slow")
+    if args.results:
+        with build_output_in_use():
+            return run_tests(args.target, args.filter, [], args.verbose, args.results)
     return check(args.target, args.filter, extra, args.build_only, args.verbose, args.rebuild)
 
 
@@ -577,13 +608,18 @@ def build_and_run(target, test_filter, extra, build_only, verbose, rebuild):
         return status
     if HEAVY.search(target) and (status := stage_engine()):
         return status
+    return run_tests(target, test_filter, extra, verbose)
+
+
+def run_tests(target, test_filter, extra, verbose, results=None):
     whole = HEAVY.search(target) and test_filter in (None, "", ".*")
     if not whole and not split(target, test_filter, extra):
-        return run(target, test_filter, extra, verbose)
+        return run(target, test_filter, extra, verbose, results)
     with machine_queue.lane("suite", f"the whole {target} suite"):
         # Split once the lane is held: the Mac can run short of memory during the wait.
         shared = split(target, test_filter, extra)
-        return run_split(target, test_filter, *shared, verbose) if shared else run(target, test_filter, extra, verbose)
+        return (run_split(target, test_filter, *shared, verbose, results) if shared
+                else run(target, test_filter, extra, verbose, results))
 
 
 if __name__ == "__main__":

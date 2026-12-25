@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import check
+import ci_flaky
 
 TARGET = "AtlasUnitTests"
 
@@ -295,6 +296,10 @@ failed = os.environ.get("ATLAS_FAIL") in [test.split(".")[1].split("/")[0] for t
 outcome = "failed" if failed else "passed"
 if os.environ.get("ATLAS_MUTE") in [test.split(".")[1].split("/")[0] for test in chosen]:
     sys.exit(0)
+for xunit in value("--xunit-output"):
+    failure = lambda test: '<failure message="x"/>' if test.split(".")[1].split("/")[0] == os.environ.get("ATLAS_FAIL") else ""
+    cases = "".join(f'<testcase classname="{test.split("/")[0]}" name="{test.split("/")[1]}">{failure(test)}</testcase>' for test in chosen)
+    Path(xunit).write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>")
 print(f"* Test run with {len(chosen)} tests in {len(chosen)} suites {outcome} after 0.1 seconds.", flush=True)
 sys.exit(int(failed))
 """
@@ -376,6 +381,35 @@ class SplitTests(unittest.TestCase):
             status, output = self.run_previews("Suite[0-8]/")
         self.assertEqual(status, 1)
         self.assertIn("1 of 3 processes ended without Swift Testing's summary", output)
+
+    def run_for_ci(self, test_filter="Suite", **environment):
+        """What ci.yml runs: an already built target, with results for ci_flaky.py."""
+        folder, output = self.root / "results", io.StringIO()
+        arguments = ["check.py", "AtlasPreviewTests", "--results", str(folder), "--verbose", test_filter]
+        with contextlib.redirect_stdout(output), patch.dict(os.environ, environment), patch.object(sys, "argv", arguments), \
+                patch.object(check, "select_xcode", lambda: None), patch.object(check, "build", self.fail), \
+                patch.object(check.machine_queue, "lane", lambda *_: contextlib.nullcontext()):
+            status = check.main()
+        return status, ci_flaky.read_results(folder, "AtlasPreviewTests"), output.getvalue()
+
+    def test_ci_gets_every_processs_results_without_a_build(self):
+        status, (ran, failed), output = self.run_for_ci()
+        self.assertEqual((status, len(ran), failed), (0, 10, set()), output)
+        self.assertEqual(len(list((self.root / "results").iterdir())), 3)
+        status, (ran, failed), _ = self.run_for_ci(ATLAS_FAIL="Suite4")
+        self.assertEqual((status, len(ran), failed), (1, 10, {"AtlasPreviewTests.Suite4/draws()"}))
+
+    def test_a_retry_too_small_to_split_reports_its_result_too(self):
+        status, (ran, _), output = self.run_for_ci("Suite4/")
+        self.assertEqual((status, ran), (0, {"AtlasPreviewTests.Suite4/draws()"}), output)
+
+    def test_a_crash_leaves_ci_no_results_even_beside_another_processs_failure(self):
+        # With the failure alone on record, CI would run only that test again and never what the crash cut off.
+        for test_filter in ("Suite", "Suite[45]/"):
+            for how in ("ATLAS_EXIT", "ATLAS_MUTE"):
+                with self.subTest(test_filter, how=how):
+                    status, (ran, failed), output = self.run_for_ci(test_filter, ATLAS_FAIL="Suite5", **{how: "Suite4"})
+                    self.assertEqual((status, ran, failed), (1, set(), set()), output)
 
     def test_memory_is_judged_once_the_suite_lane_is_held(self):
         for test_filter in (None, "Suite"):

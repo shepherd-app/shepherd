@@ -336,6 +336,9 @@ Motion on and run slower.
 - **Toolchain:** the mini uses `/Applications/Xcode-27.1.0.app` (Swift 6.4), GitHub's image Xcode 27.2.
   Swift 6.3 overflows a test thread's stack.
 
+In CI the previews run through `check.py --results`, so they split across processes there as they do locally
+(one on a hosted runner, which has too few cores). Every other target runs in one `swift test` process.
+
 ### Failures and skips
 
 **Flaky tests.** A failed Swift test is retried once (`scripts/ci_flaky.py`). A second failure is a
