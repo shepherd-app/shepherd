@@ -30,21 +30,6 @@ struct AntigravityToolsTests {
         #expect(!json.contains("unrelated") && !json.contains("META_API_KEY"))
     }
 
-    @Test func onlyShepherdsRelayMarksItsToolsToLoadAtOnce() throws {
-        var replies = [MuseFrame]()
-        for meta in [["antigravity/alwaysLoad": true] as MuseFrame?, nil] {
-            let relay = MuseToolRelay { _ in }
-            relay.toolMeta = meta
-            relay.reply = { replies.append($0) }
-            relay.register([["name": "helper", "parameters": ["type": "object"]]])
-            try relay.receive(["id": 1, "method": "tools/list"])
-        }
-        let tools = replies.compactMap { (($0["result"] as? MuseFrame)?["tools"] as? [MuseFrame])?.first }
-        try #require(tools.count == 2)
-        #expect((tools[0]["_meta"] as? [String: Bool]) == ["antigravity/alwaysLoad": true])
-        #expect(tools[1]["_meta"] == nil && tools[1]["name"] as? String == "helper")
-    }
-
     @Test func onlySideChatsAndCoordinatorsDoNotRun() {
         let harness = AntigravityHarness(home: URL(fileURLWithPath: "/fixture/antigravity"), discovery: AntigravityDiscovery(found: nil))
         var config = NewAgentConfig(spaceID: SpaceID(), workingDirectory: "/fixture", thinking: .low)

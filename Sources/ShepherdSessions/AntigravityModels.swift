@@ -123,7 +123,7 @@ enum AntigravityModels {
     }
 }
 
-/// The last probe's answer: an unchanged agy isn't asked again until Check again (`clear`), and a failure is kept a minute, or
+/// The last probe's answer: an unchanged agy is asked again after an hour, for new models, or on Check again (`clear`). A failure is kept a minute, or
 /// until a picker's Try again (`forgetFailure`).
 final class AntigravityModelCache: @unchecked Sendable {
     static let shared = AntigravityModelCache()
@@ -145,7 +145,7 @@ final class AntigravityModelCache: @unchecked Sendable {
         let modified = (try? FileManager.default.attributesOfItem(atPath: binary.path))?[.modificationDate] as? Date
         if let entry, entry.binary == binary.path, entry.modified == modified, now() < entry.until { return try entry.answer.get() }
         let answer = Result(catching: probe)
-        let until: Date = if case .success = answer { .distantFuture } else { now().addingTimeInterval(60) }
+        let until = if case .success = answer { now().addingTimeInterval(3600) } else { now().addingTimeInterval(60) }
         entry = Entry(binary: binary.path, modified: modified, until: until, answer: answer)
         return try answer.get()
     }

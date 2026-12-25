@@ -22,9 +22,17 @@ struct AntigravityTool {
         output = update.given("rawOutput") ?? output
     }
 
-    /// Shepherd's row name, so a read, an edit, a command and a search look as any thread's do.
+    /// An MCP server's tool, which agy runs through a tool of its own that says which one.
+    private var served: (server: String, tool: String, arguments: AntigravityFrame)? {
+        guard let fields = input as? AntigravityFrame, let server = fields["ServerName"] as? String, !server.isEmpty,
+              let tool = fields["ToolName"] as? String, !tool.isEmpty else { return nil }
+        return (server, tool, fields["Arguments"] as? AntigravityFrame ?? [:])
+    }
+
+    /// Shepherd's row name, so a read, an edit, a command, a search and an MCP tool look as any thread's do.
     var name: String {
-        switch kind {
+        if let served { return served.server == "shepherd" ? served.tool : "mcp__\(served.server)__\(served.tool)" }
+        return switch kind {
         case "read": "read"
         case "edit": "edit"
         case "execute": "bash"
@@ -48,6 +56,7 @@ struct AntigravityTool {
     var command: String? { word(["command", "CommandLine", "cmd"]) }
 
     var arguments: AntigravityFrame {
+        if let served { return served.arguments }
         var result = input as? AntigravityFrame ?? [:]
         if let input, !(input is AntigravityFrame) { result["input"] = input }
         if let path { result["path"] = path }
