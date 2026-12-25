@@ -322,7 +322,7 @@ def jobs_of_build():
 
 
 class SymbolUploadTests(unittest.TestCase):
-    """The job that sends the published dSYMs to Sentry holds up nothing and can fail nothing."""
+    """The job that sends the published dSYMs to Sentry comes after the release and can fail nothing."""
 
     def setUp(self):
         self.job = RELEASE.split("\n  symbols:\n", 1)[1].split("\n  publish-appcasts:\n", 1)[0]
@@ -355,10 +355,18 @@ esac
     def test_nothing_waits_for_it_and_its_failure_does_not_fail_the_run(self):
         self.assertIn("    continue-on-error: true\n", self.job)
         self.assertIn("    needs: [plan, release]\n", self.job)
-        self.assertIn("    timeout-minutes: 10\n", self.job)
+        # The run's concurrency group makes the next nightly wait for this job too, so every part of it is short.
+        self.assertEqual(re.findall(r"timeout-minutes: (\d+)", self.job), ["5", "1", "2"])
         self.assertNotRegex(RELEASE, r"needs: .*\bsymbols\b")
         self.assertIn("contents: read", self.job)
         self.assertNotIn("concurrency:", self.job)
+
+    def test_only_the_upload_sees_the_token_and_only_once_there_are_symbols(self):
+        before, upload = self.job.split("      - name: Upload optional Sentry symbols\n")
+        self.assertNotIn("SENTRY", before)
+        self.assertIn("secrets.SENTRY_AUTH_TOKEN", upload)
+        self.assertIn("if: steps.dsyms.outputs.ready == 'true'", upload)
+        self.assertIn('run: python3 scripts/upload-sentry-symbols.py "$RUNNER_TEMP/dsyms"', upload)
 
     def test_the_published_dsyms_are_unpacked_where_the_uploader_looks(self):
         result, output = self.fetch("Shepherd-Nightly.dmg\nShepherd-Nightly-dSYMs.zip")

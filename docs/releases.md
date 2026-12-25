@@ -104,7 +104,8 @@ editing their XML invalidates no signature.
 - Sentry is optional: `SHEPHERD_SENTRY_DSN` (repository variable) embeds reporting, and
   `SENTRY_ORG`, `SENTRY_PROJECT` and the `SENTRY_AUTH_TOKEN` secret enable symbol upload. The Mac app's
   symbols go up in release.yml's `symbols` job, from the published dSYMs, once the release is public. A
-  missing setting, slow or failed upload never holds or fails a release.
+  missing setting or failed upload never fails a release. A slow one can't hold the release it belongs to, and
+  holds a waiting nightly for a few minutes at most.
 - A failed dSYM zip never fails a release either.
 - The Developer ID certificate goes into a temporary keychain that an `always()` step removes,
   restoring the keychain search list.

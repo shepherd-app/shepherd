@@ -228,7 +228,9 @@ jobs:
           fi
           gh release create "$TAG" "$PACKAGE_DIR/$DMG" "$PACKAGE_DIR/shepherd-appcast.json" "${ARGS[@]}"
           if [[ -f "$PACKAGE_DIR/$DSYMS" ]]; then
-            gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" \
+            # Twice, because this is the only copy: Sentry's symbols come from it too (the symbols job).
+            gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" --clobber \
+              || gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" --clobber \
               || echo "::warning::Could not attach dSYMs to $TAG."
           fi
           # Publish last: nobody may consume a partly uploaded release.
@@ -250,14 +252,15 @@ jobs:
 
   # Crash symbols for Sentry, from the dSYMs the release just published. Its own job, on GitHub's runner beside the
   # appcast publisher: on the release Mac the upload stalled until its time limit in one release out of five, and the
-  # release waited for it. Optional, so nothing needs this job and its failure never fails the run.
+  # release waited for it. Optional, so nothing needs this job and its failure never fails the run. The next nightly
+  # waits for this whole run, though, so its limits are short: both steps normally take seconds.
   symbols:
     name: upload Sentry symbols
     needs: [plan, release]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: read
     env:
@@ -270,6 +273,7 @@ jobs:
       # A nightly that stood down for a newer one published nothing, and a release can lack its dSYMs.
       - name: Fetch the published dSYMs
         id: dsyms
+        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -288,7 +292,7 @@ jobs:
           echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Upload optional Sentry symbols
         if: steps.dsyms.outputs.ready == 'true'
-        timeout-minutes: 5
+        timeout-minutes: 2
         env:
           SHEPHERD_SENTRY_DSN: ${{ vars.SHEPHERD_SENTRY_DSN }}
           SENTRY_ORG: ${{ vars.SENTRY_ORG }}
