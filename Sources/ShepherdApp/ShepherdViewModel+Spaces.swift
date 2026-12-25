@@ -154,14 +154,17 @@ extension ShepherdViewModel {
 
     /// Locate Folder… on a thread whose own folder is gone (a worktree that moved): this thread and
     /// its conversation go to the checkout chosen, as the branch picker's "move here" takes them.
+    /// A thread with no project goes to any folder.
     func relocateThread(_ agentID: AgentID, to path: String) async {
         func folder() -> String? {
             guard let agent = state.agents.first(where: { $0.id == agentID }) else { return nil }
             return state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.cwd
         }
         let old = folder()
+        let spaceID = state.agents.first { $0.id == agentID }?.spaceID
+        let noProject = state.spaces.first { $0.id == spaceID }?.holdsThreads == true
         do {
-            let branch = await Task.detached(priority: .userInitiated) { GitWorktree.currentBranch(repo: path) }.value
+            let branch = noProject ? "" : await Task.detached(priority: .userInitiated) { GitWorktree.currentBranch(repo: path) }.value
             guard let branch else { throw GitWorktree.Failure(message: "Choose a git checkout that is on a branch.") }
             try await moveThreadToCheckout(agentID, path: path, branch: branch)
         } catch { return fail("Couldn’t move the thread", error) }

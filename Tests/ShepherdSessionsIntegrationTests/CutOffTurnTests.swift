@@ -5,33 +5,86 @@ import ShepherdProtocol
 import ShepherdTestSupport
 @testable import ShepherdSessions
 
-/// A Claude Code turn or question a restart cuts off can't be continued, so the thread says so and waits.
-@Suite("A Claude turn cut off by a restart", .integrationTimeLimit)
+/// A Claude Code turn cut off by a restart or crash continues by itself (with a note in the thread),
+/// while open questions, user-stopped turns, and crash loops do not.
+@Suite("A Claude turn cut off by a restart or crash", .integrationTimeLimit)
 struct CutOffTurnTests {
     private static let claude = ["SHEPHERD_HARNESS_ENGINE": "claude"]
 
-    @Test(arguments: [("stall", RPCThreadState.turnCutOff), ("ask", RPCThreadState.questionCutOff)])
-    func theThreadSaysWhatWasCutOff(message: String, notice: String) async throws {
+    @Test func openQuestionCutOffByRestartWaitsForUser() async throws {
         let h = try ScratchServer.fresh()
         let pi = try await PiAgent.launch(on: h, env: Self.claude, engine: .claude)
-        #expect(try await pi.send(message, from: try await pi.ready()).failureCode == nil)
-        _ = try await pi.snapshot("the turn to wait") { message == "ask" ? !$0.dialogs.isEmpty : $0.running }
+        #expect(try await pi.send("ask", from: try await pi.ready()).failureCode == nil)
+        _ = try await pi.snapshot("the question to open") { !$0.dialogs.isEmpty }
         h.stop(keepFiles: true)
 
         let restarted = try ScratchServer(dir: h.dir)
         defer { restarted.stop() }
         let restored = try await resume(pi, on: restarted)
-        let said = try await restored.snapshot("the thread to say it was cut off") { s in
-            (s.messages + s.provisional).contains { $0.blocks.first?.text == notice }
+        let said = try await restored.snapshot("the thread to say the question was cut off") { s in
+            (s.messages + s.provisional).contains { $0.blocks.first?.text == RPCThreadState.questionCutOff }
         }
         #expect(!said.running && said.dialogs.isEmpty)
-        #expect(restored.stdin("prompt").isEmpty && restored.stdin("resume_session").isEmpty && restored.stdin("get_restart_recovery").isEmpty)
+        #expect(restored.stdin("resume_session").isEmpty && restored.stdin("get_restart_recovery").isEmpty)
+    }
 
-        // The next message goes straight through, and the line stays.
-        #expect(try await restored.send("go on", from: said).failureCode == nil)
-        #expect(try await restored.waitForStdin("prompt")["message"] as? String == "go on")
-        let after = try await restored.snapshot { !$0.running && ($0.messages + $0.provisional).contains { $0.role == "user" && $0.blocks.first?.text == "go on" } }
-        #expect((after.messages + after.provisional).filter { $0.blocks.first?.text == notice }.count == 1)
+    @Test func turnCutOffByRestartContinuesWithNote() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h, env: Self.claude, engine: .claude)
+        #expect(try await pi.send("slow", from: try await pi.ready()).failureCode == nil)
+        _ = try await pi.snapshot("the turn to run") { $0.running && !$0.provisional.isEmpty }
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        _ = try await restored.waitForStdin("resume_session")
+        let noted = try await restored.snapshot("the thread to note continuation") { s in
+            (s.messages + s.provisional).contains { $0.blocks.first?.text == RPCThreadState.turnContinuing }
+        }
+        #expect((noted.messages + noted.provisional).contains { $0.blocks.first?.text == RPCThreadState.turnContinuing })
+    }
+
+    @Test func turnStoppedByUserDoesNotContinueAfterRestart() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h, env: Self.claude, engine: .claude)
+        let ready = try await pi.ready()
+        #expect(try await pi.send("stall", from: ready).failureCode == nil)
+        let running = try await pi.snapshot("the turn to run") { $0.running }
+        _ = try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+        _ = try await pi.snapshot("the turn to stop") { !$0.running }
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let settled = try await restored.ready()
+        #expect(!settled.running)
+        #expect(restored.stdin("resume_session").isEmpty)
+        #expect(!(settled.messages + settled.provisional).contains { $0.blocks.first?.text == RPCThreadState.turnContinuing })
+    }
+
+    @Test func repeatedCrashRestartsStopAfterAttemptLimit() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h, env: Self.claude, engine: .claude)
+        #expect(try await pi.send("stall", from: try await pi.ready()).failureCode == nil)
+        _ = try await pi.snapshot("the turn to run") { $0.running }
+        h.stop(keepFiles: true)
+
+        // Pre-seed checkpoint at attemptLimit so the next restart exceeds the cap and stops looping.
+        let store = AgentRecoveryStore(directory: h.dir.appendingPathComponent("agent-recovery", isDirectory: true))
+        var checkpoint = try #require(try store.checkpoint(for: pi.agent.id))
+        checkpoint.attempts = AgentRecoveryStore.attemptLimit
+        try store.save(checkpoint, for: pi.agent.id, force: true)
+
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let paused = try await restored.snapshot("recovery to stop after repeated interruptions") { s in
+            (s.messages + s.provisional).contains { ($0.blocks.first?.text ?? "").contains("Automatic recovery stopped") }
+        }
+        #expect(!paused.running)
+        #expect(restored.stdin("resume_session").isEmpty)
     }
 
     private func resume(_ original: PiAgent, on host: ScratchServer) async throws -> PiAgent {

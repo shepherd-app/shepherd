@@ -55,7 +55,9 @@ areas HEAD...origin/nightly    # nightly's
 
 - **Flags:** `--plan` (dry-run), `--failed` (rerun failures), `--again` (ignore cached passes), `--serial`, `--integration`, `--previews`, `--simulators` (implied by `--platforms`/`--screens`/`--flows`), `--no-simulator`, `--full` (integration + previews + all Duo poses + iPad landscape + light/dark flows). Artifacts go to `.build/verify/`.
 - **Cached passes (`reused`):** skipped while inputs in the check's dependency closure (`Package.swift`, Xcode project, toolchain, macOS/simulator runtimes, `SHEPHERD_*` env) are unchanged. Python/Node tests always rerun on any change.
-- **Machine sharing (`scripts/machine_queue.py`):** caps concurrent heavy builds (2, or 1 if < 12 cores) and serializes per simulator device (`iphone`, `ipad`, `duo`; all three combined if < 32 GB RAM). `check.py`, `verify.py`, and simulator scripts queue automatically; wrap raw commands with `scripts/machine_queue.py run build -- …` or `run simulator:ipad -- …`. Check status with `scripts/machine_queue.py status`. Never run two builds concurrently in the same checkout's `.build`.
+- **Machine sharing (`scripts/machine_queue.py`):** caps concurrent heavy builds (2, or 1 if < 12 cores) and serializes per simulator device (`iphone`, `ipad`, `duo`; all three combined if < 32 GB RAM). `check.py`, `verify.py`, the simulator scripts and the iOS checks (`run.sh`) queue automatically; wrap raw commands with `scripts/machine_queue.py run build -- …` or `run simulator:ipad -- …`. Check status with `scripts/machine_queue.py status`. Never run two builds concurrently in the same checkout's `.build`.
+- **Fixture app:** kept in `.build/fixture-app` and compiled again only when its sources, the iOS build or the toolchain changed.
+  An `xcodebuild` wrapped this way gets the queue's job cap unless it names its own `-jobs`; Xcode's default is one per core.
 
 ## Local validation
 
@@ -117,6 +119,7 @@ Unit targets may import `ShepherdTestKit`; integration/preview targets import `S
 CI runs on PRs to `master`, pushes to `master`, and manual dispatch. **PRs to `nightly` run no CI.** `scripts/ci_plan.py` selects the tier:
 
 - **full** (every CI event): fast tier + integration + previews across 4 lanes + real-pi Node tests (text scale 1).
+  In CI the previews run through `check.py --results`, so they split across processes there as they do locally (one on a hosted runner, which has too few cores). Every other target runs in one `swift test` process.
 - **larger-text** (`-f larger_text=true`): adds text scale 1.3 previews.
 - **pin canary**: on `pi-engine-pin.json` or `Extensions/shepherd-pi/` changes, or manual dispatch.
 - **UI diagnostics** (`diagnostics=ui`): slow UI suites only, reports `UI diagnostics` (not `CI`).

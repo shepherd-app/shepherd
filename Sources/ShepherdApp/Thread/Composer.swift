@@ -362,7 +362,7 @@ struct Composer: View, Equatable {
     /// What sits above the card: a banner, the notice, extension widgets, the queue.
     private var accessories: [String] {
         let banner = store.startProblem.map { !(hidesNotSignedIn && $0.kind == .notSignedIn) } == true ? "cannotStart" : store.loadError != nil ? "lost" : referenceError != nil ? "reference" : store.notice != nil ? "notice" : nil
-        return [banner].compactMap { $0 } + store.widgets.map(\.id) + (queueStack.isVisible ? ["queue"] : [])
+        return [banner].compactMap { $0 } + store.widgets.map(\.id) + (store.heldSwitchNote.map { [$0] } ?? []) + (queueStack.isVisible ? ["queue"] : [])
             + (showsBackgroundTasks ? ["background"] : []) + (showsTray ? ["tray"] : []) + (store.hasGoal ? ["goal"] : [])
     }
 
@@ -473,6 +473,11 @@ struct Composer: View, Equatable {
                         .padding(.horizontal, SH.Space.xs)
                         .shTransition(.list, edge: .bottom)
                 }
+            }
+            if let held = store.heldSwitchNote {
+                Text(held).font(Font.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                    .padding(.horizontal, SH.Space.xs)
+                    .shTransition(.list, edge: .bottom)
             }
             // A Project's strip ("2 of 3 done · 1 needs you") sits over the card, as the board draws it.
             if let dock = projectSend?.dock { dock().shTransition(.list, edge: .bottom) }
@@ -1357,7 +1362,7 @@ struct Composer: View, Equatable {
         }
         if attachSkill(command) { return }
         let token = commandToken
-        store.draft = token?.draft(running: command.name, then: "") ?? "/\(command.name)"
+        pick(token?.draft(running: command.name, then: "") ?? "/\(command.name)")
         dismissedQuery = nil
         composing = true
         // Picked mid-draft: the words already typed become its arguments; the person sends.
@@ -1376,7 +1381,7 @@ struct Composer: View, Equatable {
     /// chip (skills already in the draft stay). Nothing is sent: the person goes on typing.
     private func attachSkill(_ command: NativeCommand) -> Bool {
         guard command.source == "skill", let token = commandToken else { return false }
-        store.draft = ComposerSkillToken.draft(picking: command.name, for: token)
+        pick(ComposerSkillToken.draft(picking: command.name, for: token))
         dismissedQuery = nil
         composing = true
         return true
@@ -1384,8 +1389,13 @@ struct Composer: View, Equatable {
 
     private func complete(_ command: NativeCommand) {
         if attachSkill(command) { return }
-        store.draft = commandToken?.draft(running: command.name, then: " ") ?? "/\(command.name) "
+        pick(commandToken?.draft(running: command.name, then: " ") ?? "/\(command.name) ")
         dismissedQuery = nil
+    }
+
+    /// The draft a menu row makes.
+    private func pick(_ draft: String) {
+        if !caret.edit(to: draft) { store.draft = draft }
     }
 
     /// Sends the draft: ↩ (`primary`) queues it while pi works, ⌘↩ (`alternate`) steers now.
@@ -2009,6 +2019,13 @@ final class ComposerCaret {
     /// The selection in UTF-16 offsets of the draft; a chip spans its whole token. Offsets, so a
     /// key never converts to `String.Index` (on a native draft that builds UTF-16 breadcrumbs, O(n)).
     var range: NSRange?
+
+    /// Puts a draft the person picked (a command, a skill) into the field as their own edit, so undo takes it back;
+    /// false when the field isn't being edited.
+    func edit(to draft: String) -> Bool {
+        guard let editor, editor.owner?.currentEditor() != nil else { return false }
+        return editor.replaceDraft(draft)
+    }
 
     /// The selection as indices into `draft`, while it still lies inside it. A draft the selection
     /// has outgrown (replaced from outside the field) reads as none.

@@ -13,7 +13,7 @@ public enum GoalExtension {
         let words = text.dropFirst("/goal".count).trimmingCharacters(in: .whitespacesAndNewlines)
         switch words {
         case "": return ["action": "ready"]
-        case "off": return ["action": "clear"]
+        case "off", "stop": return ["action": "clear"]
         case "status", "pause", "resume", "clear": return ["action": words]
         default: return ["action": "set", "text": words]
         }

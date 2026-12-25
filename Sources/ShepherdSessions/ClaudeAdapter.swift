@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import ShepherdProtocol
@@ -6,12 +7,33 @@ import ShepherdProtocol
 /// (the most recent session on the Mac). The reader stays live for abort and tool replies.
 final class ClaudeAdapter: @unchecked Sendable {
     static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
+    /// Maximum Bash tool timeout (2 hours) so background commands in `-p` mode can request up to 2h
+    /// without raising `BASH_DEFAULT_TIMEOUT_MS` (which also changes foreground commands).
+    static let bashMaxTimeoutMs = "7200000"
     typealias Frame = [String: Any]
     private let options: [String: String]
     private let skillRoots: [URL]
     private let file: URL
     private let session: String
+    struct ActiveTool: Codable, Equatable {
+        var id: String
+        var name: String
+        var summary: String?
+    }
+
+    struct RecoveryState: Codable, Equatable {
+        var active = false
+        var activeTools: [ActiveTool] = []
+        var interruptedTools: [ActiveTool] = []
+        var operationID: String?
+        var token: String?
+        var fence: String?
+        var operationState: String?
+    }
+
     private var binding: URL { file.deletingLastPathComponent().appendingPathComponent("native.json") }
+    private var recoveryURL: URL { file.deletingLastPathComponent().appendingPathComponent("recovery.json") }
+    private var recovery = RecoveryState()
     private var nativeID: String?
     /// The last turn was too long for the model: the host hands over the whole conversation, compacted, when the thread
     /// next comes back (`ClaudeHarness.pendingHandover`).
@@ -160,6 +182,10 @@ final class ClaudeAdapter: @unchecked Sendable {
             refused = state["refused"] != nil
             remembers = state["memory"] != nil
             counted = state["counted"].flatMap(Double.init)
+        }
+        if let data = try? Data(contentsOf: recoveryURL),
+           let saved = try? JSONDecoder().decode(RecoveryState.self, from: data) {
+            recovery = saved
         }
         if let path = args["--seed-history"] {
             guard var seed = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: path))) as? Frame,
@@ -322,6 +348,57 @@ final class ClaudeAdapter: @unchecked Sendable {
             self.unread.removeAll()
             reply(["steering": unread, "followUp": messages])
             emitQueue()
+        case "get_recovery_operation":
+            guard let id = command["operationID"] as? String, !id.isEmpty else {
+                return reply(error: "Missing operationID.")
+            }
+            if let saved = recovery.operationID, saved.lowercased() == id.lowercased() {
+                reply(["receipt": ["operationID": saved, "sessionID": session,
+                                   "token": recovery.token ?? "",
+                                   "state": recovery.operationState ?? "accepted"] as Frame])
+            } else {
+                reply(["receipt": NSNull()])
+            }
+        case "get_restart_recovery":
+            if !recovery.active {
+                reply(["refusal": "recovery_completed"])
+                return
+            }
+            guard let nativeID, !nativeID.isEmpty else {
+                reply(["checkpoint": NSNull()])
+                return
+            }
+            let fence = Self.recoveryFence(session: session, nativeID: nativeID, lines: history.count)
+            if recovery.fence != fence || recovery.token == nil {
+                recovery.fence = fence
+                recovery.token = UUID().uuidString.lowercased()
+                try saveRecovery()
+            }
+            reply(["checkpoint": ["token": recovery.token!, "fence": fence] as Frame])
+        case "resume_session":
+            guard let token = command["token"] as? String,
+                  let opID = command["operationID"] as? String, !opID.isEmpty else {
+                return reply(error: "Missing recovery token or operationID.")
+            }
+            guard !busy, recovery.active, let nativeID, !nativeID.isEmpty,
+                  recovery.token == token else {
+                return reply(error: "No matching interrupted turn to resume.")
+            }
+            let cutOffTools = recovery.interruptedTools.isEmpty ? recovery.activeTools : recovery.interruptedTools
+            recovery.operationID = opID
+            recovery.operationState = "accepted"
+            recovery.activeTools = []
+            recovery.interruptedTools = []
+            try saveRecovery()
+            let continuation = Self.continuationPrompt(interruptedTools: cutOffTools)
+            do {
+                try prompt(["type": "prompt", "message": continuation], custom: false, rows: [],
+                           emitUserMessage: false, resumingRecovery: true)
+                reply(["operationID": opID, "token": token, "sessionID": session, "state": "accepted"])
+            } catch {
+                stop()
+                reply(error: "Could not start Claude Code to continue the interrupted turn.")
+            }
         case "abort", "abort_retry": stop(); reply()
         case "prompt", "custom_message":
             if busy, type == "custom_message" {
@@ -448,6 +525,10 @@ final class ClaudeAdapter: @unchecked Sendable {
 
     private func stop() {
         aborted = true
+        recovery.active = false
+        recovery.activeTools = []
+        recovery.interruptedTools = []
+        try? saveRecovery()
         unread += steered
         // A report it never read still joins the thread when the turn ends.
         pending.insert(contentsOf: steers.map(\.command).filter(Self.isReport), at: 0)
@@ -475,7 +556,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
     }
 
-    private func prompt(_ command: Frame, custom: Bool, rows: [Frame] = []) throws {
+    private func prompt(_ command: Frame, custom: Bool, rows: [Frame] = [],
+                        emitUserMessage: Bool = true, resumingRecovery: Bool = false) throws {
         let account = try account?.onActiveRuntime()
         guard let executable = account?.program.path ?? options["--executable"], let instructions = options["--instructions"],
               let config = options["--mcp-config"], let workspace = options["--workspace"], let tools = options["--tools"] else {
@@ -483,12 +565,16 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         let skills = ClaudeSkills(skillRoots)
         let raw = command[custom ? "content" : "message"] as? String ?? ""
-        let text = try custom ? raw : skills.expanded(raw)
+        let text = try (custom || resumingRecovery) ? raw : skills.expanded(raw)
         let images = command["images"] as? [Frame] ?? []
         var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now, "content": [["type": "text", "text": text]] + images]
         if custom {
             if command["triggerTurn"] as? Bool != true { return try join(message, from: command) }
             for key in ["customType", "details", "display"] { message[key] = command[key] }
+        }
+        if !resumingRecovery {
+            recovery = RecoveryState(active: true)
+            try? saveRecovery()
         }
         let prefix = Self.contextText(rows)
         var blocks: [Frame] = [["type": "text", "text": (context ?? "") + (prefix.isEmpty ? "" : prefix + "\n") + text]]
@@ -526,7 +612,12 @@ final class ClaudeAdapter: @unchecked Sendable {
         // A rule in a project or in Shepherd's own Claude home is an instruction file too.
         let excludes = #""**/CLAUDE.md","**/CLAUDE.local.md""# + (memory ? #","**/.claude/rules/**","**/config/rules/**""# : "")
         let settings = #"{"disableAllHooks":\#(hooks.isEmpty),"disableBundledSkills":true,"disableSkillShellExecution":true,\#(autoMemory)"claudeMdExcludes":[\#(excludes)]"# + extra + "}"
-        let prompt = try String(contentsOfFile: instructions, encoding: .utf8) + "\n" + skills.automatic + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
+        // This process outlives edits to AGENTS.md, so each turn reads it as it is now.
+        let agents = options["--agents-directory"].map {
+            KestrelLaunch.instructions(cwd: workspace, instructionsDirectory: URL(fileURLWithPath: $0), userHome: options["--user-home"] ?? "")
+        } ?? ""
+        let fixed = try String(contentsOfFile: instructions, encoding: .utf8)
+        let prompt = [agents, fixed].filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n" + skills.automatic + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
         let system = file.deletingLastPathComponent().appendingPathComponent("system.md")
         try PiHome.write(Data(prompt.utf8), to: system, mode: 0o600)
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages",
@@ -558,6 +649,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         // `idle` says no turn is queued, so stdin can close without waiting one out. It follows each `result`, with
         // background work still running or not, so it says nothing about that work.
         env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
+        // Allow background Bash commands to request up to 2 hours without raising BASH_DEFAULT_TIMEOUT_MS.
+        env["BASH_MAX_TIMEOUT_MS"] = Self.bashMaxTimeoutMs
         usageEnvironment = [:]
         if account != nil, let home = env["HOME"], env["ANTHROPIC_API_KEY"] == nil {
             let generation = try ClaudeUsage.generation(home: URL(fileURLWithPath: home))
@@ -582,7 +675,9 @@ final class ClaudeAdapter: @unchecked Sendable {
         if nativeID == nil { counted = 0 }
         relay.emit(["type": "agent_start"])
         try appendRows(rows)
-        relay.emit(["type": "message_start", "message": message]); try finish(message)
+        if emitUserMessage {
+            relay.emit(["type": "message_start", "message": message]); try finish(message)
+        }
         self.input = writer
         writes.async { [input] in try? writer.write(contentsOf: input) }
         Thread.detachNewThread { [self] in
@@ -655,6 +750,11 @@ final class ClaudeAdapter: @unchecked Sendable {
         for request in stops.keys { answerStop(request, error: nil) }
         tasks.removeAll()
         reportTasks()
+        if !finished, !aborted, !recovery.activeTools.isEmpty {
+            recovery.interruptedTools = recovery.activeTools
+            recovery.activeTools = []
+            try? saveRecovery()
+        }
         for (id, name) in tools.sorted(by: { $0.key < $1.key }) {
             try finish(["role": "toolResult", "toolCallId": id, "toolName": name, "isError": true, "stopReason": "aborted",
                         "content": [["type": "text", "text": "Claude Code exited before this call finished."]], "timestamp": now])
@@ -836,6 +936,10 @@ final class ClaudeAdapter: @unchecked Sendable {
                     tools[id] = label
                     var args = item["input"] as? Frame ?? [:]
                     if let path = args["file_path"] { args["path"] = path }
+                    if !recovery.activeTools.contains(where: { $0.id == id }) {
+                        recovery.activeTools.append(ActiveTool(id: id, name: label, summary: Self.toolSummary(label, args: args)))
+                        try? saveRecovery()
+                    }
                     tasks.called(id, command: label == "bash" ? args["command"] as? String : nil)
                     blocks.append(["type": "toolCall", "id": id, "name": label, "arguments": args])
                     relay.emit(["type": "tool_execution_start", "toolCallId": id, "toolName": label, "args": args])
@@ -864,6 +968,10 @@ final class ClaudeAdapter: @unchecked Sendable {
             guard let content = message["content"] as? [Frame] else { return }
             for block in content where block["type"] as? String == "tool_result" {
                 guard let id = block["tool_use_id"] as? String, let name = tools.removeValue(forKey: id) else { continue }
+                if recovery.activeTools.contains(where: { $0.id == id }) {
+                    recovery.activeTools.removeAll { $0.id == id }
+                    try? saveRecovery()
+                }
                 let failed = block["is_error"] as? Bool ?? false
                 // Claude's image blocks carry a base64 `source`; Shepherd's carry `data` and `mimeType`, as Pi's do.
                 let result = (block["content"] as? [Frame] ?? [["type": "text", "text": block["content"] as? String ?? ""]]).map { item -> Frame in
@@ -930,6 +1038,11 @@ final class ClaudeAdapter: @unchecked Sendable {
             // stdin closed none of that turn's hooks or Shepherd's tools could be answered.
             turnOver = true
             stoppedWork.removeAll()
+            recovery.active = false
+            recovery.activeTools = []
+            recovery.interruptedTools = []
+            if recovery.operationID != nil { recovery.operationState = "settled" }
+            try? saveRecovery()
             closeWhenDone()
         case "control_response":
             guard let reply = event["response"] as? Frame else { return }
@@ -1183,6 +1296,45 @@ final class ClaudeAdapter: @unchecked Sendable {
         var result: Frame = ["system": system, "instructions": loaded, "systemParts": systemParts, "instructionParts": instructionParts]
         if let messages { result["messages"] = messages }
         return result
+    }
+
+    private func saveRecovery() throws {
+        try PiHome.write(JSONEncoder().encode(recovery), to: recoveryURL, mode: 0o600)
+    }
+
+    static func recoveryFence(session: String, nativeID: String, lines: Int) -> String {
+        let material = "\(session)|\(nativeID)|\(lines)"
+        return SHA256.hash(data: Data(material.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func toolSummary(_ name: String, args: Frame) -> String? {
+        let raw: String?
+        if name == "bash" {
+            raw = args["command"] as? String
+        } else if let path = args["path"] as? String ?? args["file_path"] as? String {
+            raw = path
+        } else {
+            raw = nil
+        }
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed.count > 200 ? String(trimmed.prefix(200)) + "…" : trimmed
+    }
+
+    static func continuationPrompt(interruptedTools: [ActiveTool]) -> String {
+        var lines = [
+            "The previous turn was cut off by a restart or crash. Continue from where you left off."
+        ]
+        if !interruptedTools.isEmpty {
+            let list = interruptedTools.map { tool in
+                if let summary = tool.summary { return "- \(tool.name): \(summary)" }
+                return "- \(tool.name)"
+            }.joined(separator: "\n")
+            lines.append("These tool call(s) were still running when the process stopped and may have partially completed or had side effects:\n\(list)")
+            lines.append("Check their current state before deciding whether to re-run anything. Do not blindly repeat a half-finished command.")
+        } else {
+            lines.append("Before running any command with side effects, verify what already happened so you do not blindly repeat a half-finished step.")
+        }
+        return lines.joined(separator: "\n\n")
     }
 
     static func tokens(_ usage: Frame) -> [String: Int] {

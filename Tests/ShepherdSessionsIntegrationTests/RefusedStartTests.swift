@@ -320,6 +320,26 @@ struct RefusedStartHandoffTests {
         }
     }
 
+    @Test func aStoppedThreadStillReadsStoppedInTheNextBuild() async {
+        await #expect(processExitsWith: .success) {
+            await HostHandoffTests.reported {
+                let old = try ScratchServer.fresh()
+                let (agent, session) = try await RefusedStartHandoffTests.claudeThread(on: old)
+                await old.server.stopKeepingAgent(sessionID: session)
+                try await eventually("the engine to stop") { await old.server.sessionInfo(sessionID: session)?.isAlive != true }
+
+                // As one that stopped on its own is handed over.
+                let next = try await HostHandoffTests.handOver(old, edit: { handoff in
+                    for index in handoff.held.kept.indices { handoff.held.kept[index].problem = NativeStartProblem(kind: .stopped) }
+                })
+                defer { next.stop() }
+                try await eventually("its row to say stopped") {
+                    next.server.state.agents.first { $0.id == agent.id }?.harnessStopped == true
+                }
+            }
+        }
+    }
+
     @Test func aThreadTheBuildBeforeLeftStoppedStartsWhenItIsOpened() async {
         await #expect(processExitsWith: .success) {
             await HostHandoffTests.reported {

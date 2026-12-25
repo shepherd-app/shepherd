@@ -11,6 +11,7 @@ public enum MuseAdapter {
             var configuration = try MuseConfiguration(environment: environment)
             // A helper's calls run no hooks, as pi's subagents' don't.
             let hooks = try configuration.isHelper ? nil : ToolHookChannel()
+            defer { hooks?.cleanup() }
             if let hooks, let hookExecutable { configuration.hookCommand = hooks.command(hookExecutable) }
             defer { if let config = configuration.skillConfig { try? FileManager.default.removeItem(at: config) } }
             process.executableURL = URL(fileURLWithPath: configuration.binary)

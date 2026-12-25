@@ -210,7 +210,8 @@ that scales row heights, never controls. Text size scales type only.
   every surface, some state words on their tints) is listed there in `exceptions` with its measured
   ratio, not recolored.
 - A value the design draws without its unit is still read with it ("100 percent").
-- iOS keeps 44pt touch targets.
+- iOS keeps 44pt touch targets. One exception: the sidebar's rows on iPad and iPhone Duo open stay
+  40pt (`SHSidebarMetrics.touchRowHeight`), as the touch boards draw them.
 
 ## Performance
 

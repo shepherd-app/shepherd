@@ -452,6 +452,15 @@ struct NativeThreadWireTests {
         #expect(try Wire.object(snapshot)["parkedForUpdate"] as? Bool == true)
     }
 
+    /// A switch held until the turn ends names its harness on the snapshot; an older host sends none.
+    @Test func aSnapshotsHeldSwitchRoundTripsAndAnOlderHostSendsNone() throws {
+        var snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
+        #expect(snapshot.movesTo == nil)
+        snapshot.movesTo = "Claude Code"
+        #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
+        #expect(try Wire.object(snapshot)["movesTo"] as? String == "Claude Code")
+    }
+
     /// A suggested prompt round trips, and stays off the wire when there is none.
     @Test func aSuggestedPromptRoundTripsAndStaysOffTheWireWithoutOne() throws {
         var snapshot = NativeThreadSnapshot(piSessionID: "s", generation: "g", revision: 2, running: false, supportedActions: [],

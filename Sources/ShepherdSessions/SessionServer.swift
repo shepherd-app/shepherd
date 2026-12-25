@@ -1582,6 +1582,8 @@ public final class SessionServer: @unchecked Sendable {
     private var remoteStateOwed = false
 
     // MARK: Sidebar icons (server queue, except `iconResolver`: `iconQueue` only)
+    /// Holds an idle-sleep assertion while any thread is working on AC power. Server queue only.
+    let sleepAssertion = SleepAssertion()
     private var iconScan: DispatchSourceTimer?
     private var iconScanBusy = false
     private let iconQueue = DispatchQueue(label: "shepherd.sidebar-icons", qos: .utility)
@@ -2984,6 +2986,8 @@ public final class SessionServer: @unchecked Sendable {
             if !repair { try finishStart(recovered: recovered) }
             queue.sync {
                 isStarted = true
+                sleepAssertion.start(queue: queue)
+                updateSleepAssertion()
                 if !repair && !recovered { startIconScan() }
                 pushNotifications.load()
                 if !repair { changes.startSweepingIndexes() }
@@ -3454,6 +3458,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func stopOnQueue() {
+        sleepAssertion.stop()
         iconScan?.cancel()
         iconScan = nil
         chosenSpaceIcons = nil
@@ -5875,6 +5880,8 @@ public final class SessionServer: @unchecked Sendable {
             case .addNote(let text):
                 let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return fail("invalid_note", "A note needs some text.") }
+                // Such a loop, kept by an older state file, has no journal to write to.
+                guard LoopStore.isFolderID(automationID) else { return fail("invalid_automation", Self.unnamedLoopID) }
                 loops.append(automationID, LoopJournalEntry(at: Date().timeIntervalSince1970, kind: .note,
                                                             text: AutomationRunText.bounded(text, bytes: 4 * 1024)))
                 return reply(.ok)
@@ -8518,28 +8525,55 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Push a peer-thread message to an agent's registered extension
-    /// connection. Returns false when the agent has no live registered
-    /// connection (extension not loaded or not yet connected), or dispatch fails.
-    /// Success means queued on the socket, not accepted or consumed by pi.
+    /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
+    /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
     public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil) async -> Bool {
-        await enqueueValue { [self] in
-            guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
-                  peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64,
-                  let client = clients.values.first(where: { $0.agentID == agentID }) else { return false }
-            nextPeerDeliveryID += 1
-            let id = nextPeerDeliveryID
-            guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else { return false }
-            guard let payload = try? NDJSON.encode(ExtensionReply.message(id: id, text: text, delivery: delivery)),
-                  payload.count - 1 <= NDJSON.maxPayloadBytes else { return false }
-            let runtime = sessions.first { _, value in
-                if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
-                return false
-            }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
-                store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
+                      peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64 else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                if let client = clients.values.first(where: { $0.agentID == agentID }) {
+                    nextPeerDeliveryID += 1
+                    let id = nextPeerDeliveryID
+                    guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    guard let payload = try? NDJSON.encode(ExtensionReply.message(id: id, text: text, delivery: delivery)),
+                          payload.count - 1 <= NDJSON.maxPayloadBytes else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    let runtime = sessions.first { _, value in
+                        if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
+                        return false
+                    }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
+                        store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
+                    }
+                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
+                    enqueuePayload(payload, to: client)
+                    continuation.resume(returning: clients[client.fd] === client)
+                    return
+                }
+                // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
+                // deliver tasks directly to their live RPC thread.
+                guard delivery == .task,
+                      let agent = store.state.agents.first(where: { $0.id == agentID }), (agent.engine ?? .pi) != .pi,
+                      let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive,
+                      text.utf8.count <= NDJSON.maxPayloadBytes else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                thread.lastInputFromPerson = false
+                thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true,
+                            fleetResultID: fleetResultID, fromPerson: false) { result in
+                    if case .accepted = result { continuation.resume(returning: true) }
+                    else { continuation.resume(returning: false) }
+                }
             }
-            peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
-            enqueuePayload(payload, to: client)
-            return clients[client.fd] === client
         }
     }
 
@@ -8646,7 +8680,8 @@ public final class SessionServer: @unchecked Sendable {
             return retiredRPCSessions.keys.contains(sessionID) ? .leftToRetry : .notStarted
         }
         guard session.isAlive else { return .leftToRetry }
-        let serves = session.thread?.isServable == true && clients.values.contains { $0.agentID == agentID }
+        let isPi = (agent.engine ?? .pi) == .pi
+        let serves = session.thread?.isServable == true && (!isPi || clients.values.contains { $0.agentID == agentID })
         return serves ? .ready : .starting
     }
 
@@ -9233,6 +9268,17 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// `restoring`: the thread goes back to where it rested, which is no new completion and moves nothing in Recents.
+    private func updateSleepAssertion() {
+        let working = isStarted && (
+            store.state.agents.contains { $0.status == .working }
+                || sessions.values.contains {
+                    if case .rpc(_, let thread) = $0 { return thread.running }
+                    return false
+                }
+        )
+        sleepAssertion.setWorking(working)
+    }
+
     private func applyAgentStatus(agentID: AgentID, status: AgentStatus, restoring: Bool = false) {
         let thread = rpcThread(forAgent: agentID)
         // A turn began after the helpers ended: its own settle is judged from here.
@@ -9285,6 +9331,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             runLog.record(from: before, to: store.state)
             observeLoops(from: before, to: store.state)
+            updateSleepAssertion()
             // A turn's failure outlives the status (which a relaunch resets): written to state.json.
             if status == .done, let message = failure?.message { recordAgentFailure(agentID: agentID, message) }
             else if status == .working || status == .done { recordAgentFailure(agentID: agentID, nil) }
@@ -10609,7 +10656,7 @@ public final class SessionServer: @unchecked Sendable {
     public func addAutomation(_ automation: Automation) async throws {
         try await enqueue {
             guard automation.projectID == nil else { throw Self.projectAutomationScopeError }
-            guard !self.store.state.automations.contains(where: { $0.id == automation.id }) else {
+            guard !self.store.state.automations.contains(where: { LoopStore.sharesFolder($0.id, automation.id) }) else {
                 throw SessionServerError.conflict("automation \(automation.id) already exists")
             }
             try self.mutateState { $0.automations.append(automation) }
@@ -12058,7 +12105,8 @@ public final class SessionServer: @unchecked Sendable {
     /// follows. No git command runs and neither checkout's files change; the worktree it leaves
     /// stays on disk. In a linked worktree the thread records it and its branch (as a worktree
     /// thread); in the main checkout it is an ordinary thread of its space again. False when it
-    /// is already there. The caller restarts its pi.
+    /// is already there. The caller restarts its pi. A thread with no project has no repository:
+    /// `path` is any folder, `branch` is ignored, and it goes there only once its own folder is gone.
     @discardableResult public func moveThreadToCheckout(_ agentID: AgentID, path: String, branch: String) async throws -> Bool {
         let snapshot = state
         guard let agent = snapshot.agents.first(where: { $0.id == agentID }),
@@ -12067,6 +12115,14 @@ public final class SessionServer: @unchecked Sendable {
             throw ProjectFileError("no_such_agent", "The thread no longer exists.")
         }
         let target = PiSessionFolder.realPath((path as NSString).expandingTildeInPath)
+        if space.holdsThreads {
+            return try await relocateThread(agentID, missing: "That folder is missing.", plan: { _, _, pane in
+                guard pane.cwd == from, !Self.folderExists(from) else {
+                    throw ProjectFileError("workspace_changed", "The thread's folder changed. Nothing was moved.")
+                }
+                return target
+            }, apply: { _, _, _ in })
+        }
         // Read-only git: the folder is a registered checkout of the space's repository, on `branch`.
         let main = try await Task.detached(priority: .userInitiated) { () throws -> Bool in
             let notACheckout = ProjectFileError("not_a_checkout", "That folder is not a checkout of this space's repository.")
@@ -13227,6 +13283,7 @@ public final class SessionServer: @unchecked Sendable {
         peerDeliveries = peerDeliveries.filter { $0.value.sessionID != sessionID }
         let agent = agentID(forSession: sessionID)
         if let agent { fleetCommandAgents.set(agent, false) }
+        defer { updateSleepAssertion() }
         if let agent {
             if let thread = sessions[sessionID]?.thread, thread.pushRunArmed, !thread.stopRequested, isStarted {
                 thread.pushRunArmed = false
@@ -13254,6 +13311,19 @@ public final class SessionServer: @unchecked Sendable {
             }
             keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
             if let problem, problem.kind == .stopped, let agent {
+                if store.state.agents.first(where: { $0.id == agent })?.engine == .claude,
+                   isStarted, !handingOff.contains(agent), onNativeThreadDemand != nil,
+                   let thread, allowsAgentRecovery(agent, thread: thread),
+                   let checkpoint = thread.recoveryCheckpoint(sessionID: thread.piSessionID ?? ""),
+                   checkpoint.active, checkpoint.question != true,
+                   checkpoint.attempts < AgentRecoveryStore.attemptLimit {
+                    ShepherdLog.warning("Claude Code session \(sessionID) stopped mid-turn; auto-continuing (attempt \(checkpoint.attempts + 1)/\(AgentRecoveryStore.attemptLimit))")
+                    checkpointAgentRecovery(sessionID: sessionID, thread: thread, force: true, holding: false)
+                    keptStarts[sessionID] = KeptStart(problem: nil, openingPrompts: thread.unreadOpeningPrompts, retrying: true)
+                    threadRevised(sessionID: sessionID)
+                    hopToMain { [weak self] in self?.onNativeThreadDemand?(agent) }
+                    return
+                }
                 ShepherdLog.warning("rpc session \(sessionID) stopped on its own after it served (\(problem.signal.map { "signal \($0)" } ?? "code \(code.map(String.init) ?? "-")")); its agent stays: \(problem.lines.last ?? "")")
                 // The queue and the turn wait for Retry: nothing continues on its own, now or at a launch.
                 if let thread { checkpointAgentRecovery(sessionID: sessionID, thread: thread, holding: true) }
@@ -13334,6 +13404,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             runLog.record(from: before, to: store.state)
             observeLoops(from: before, to: store.state)
+            updateSleepAssertion()
             changed = true
         }
         // A Project task's run follows the task, not the worker's pi.
@@ -14502,6 +14573,10 @@ extension SessionServer {
                 continue
             }
             keptStarts[kept.session] = KeptStart(problem: kept.problem, openingPrompts: kept.openingPrompts)
+            // What lists say of a stopped thread is live state, which the state file drops.
+            if kept.problem?.kind == .stopped, let agent = agentID(forSession: kept.session), setHarnessStopped(true, agentID: agent) {
+                scheduleRemoteState()
+            }
         }
         waitingForPi.merge(held.waitingForEngine) { $1 + $0 }
         for move in held.moves {
