@@ -122,6 +122,71 @@ struct ClaudeAdapterTests {
         #expect(try Data(contentsOf: file) == before)
     }
 
+    /// An update or a rollback moves the active runtime under an adapter that is already open: each turn and
+    /// `complete` run the one active now, and only after its signer is checked.
+    @Test func eachTurnRunsTheRuntimeThatIsActiveNow() async throws {
+        let root = try scratch.make()
+        let store = root.appendingPathComponent("harnesses", isDirectory: true)
+        let claude = store.appendingPathComponent("claude", isDirectory: true)
+        func program(_ version: String) -> URL { claude.appendingPathComponent("versions/\(version)/claude") }
+        for version in ["1.0.0", "2.0.0", "3.0.0"] {
+            let cli = program(version)
+            try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let body = """
+            #!/bin/sh
+            IFS= read -r request
+            echo \(version) >> "\(root.path)/ran"
+            case " $* " in *" --no-session-persistence "*) echo '{"type":"result","is_error":false,"result":"title"}' ;;
+            *) echo '{"type":"result","is_error":false}' ;;
+            esac
+            """
+            try PiHome.write(Data(body.utf8), to: cli, mode: 0o700)
+        }
+        func activate(_ version: String) throws {
+            try Data(#"{"active":"\#(version)"}"#.utf8).write(to: claude.appendingPathComponent("current.json"), options: .atomic)
+        }
+        func ran() -> [String] {
+            ((try? String(contentsOf: root.appendingPathComponent("ran"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        try activate("1.0.0")
+        let account = ClaudeAccount(executable: program("1.0.0"), root: root.appendingPathComponent("profile"), keys: EmptyKeys(),
+                                    temporary: root.appendingPathComponent("tmp"), runtimes: HarnessRuntimeStore(root: store),
+                                    verify: { if $0.path.contains("3.0.0") { throw CocoaError(.executableNotLoadable) } })
+        let frames = Locked<[Data]>([])
+        let instructions = root.appendingPathComponent("instructions.md")
+        try Data().write(to: instructions)
+        let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", root.appendingPathComponent("messages.jsonl").path,
+                                         "--instructions", instructions.path, "--executable", program("1.0.0").path,
+                                         "--workspace", root.path, "--tools", "Read",
+                                         "--mcp-config", root.appendingPathComponent("mcp.json").path],
+                                        account: account, relay: ClaudeToolRelay { data in frames.withValue { $0.append(data) } })
+        func events() throws -> [[String: Any]] {
+            try frames.withValue { $0 }.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] ?? [:] }
+        }
+        func turn(_ count: Int) async throws {
+            try adapter.receive(["type": "prompt", "id": "turn", "message": "go"])
+            try await eventually("turn \(count)") { try events().filter { $0["type"] as? String == "agent_settled" }.count >= count }
+        }
+        func complete(_ id: String) async throws -> Bool {
+            try adapter.receive(["type": "complete", "id": id, "prompt": "Name it"])
+            try await eventually("answer \(id)") { try events().contains { $0["id"] as? String == id } }
+            return try events().first { $0["id"] as? String == id }?["success"] as? Bool == true
+        }
+        try await turn(1)
+        try activate("2.0.0")
+        try await turn(2)
+        #expect(try await complete("updated"))
+        try activate("1.0.0")
+        try await turn(3)
+        #expect(ran() == ["1.0.0", "2.0.0", "2.0.0", "1.0.0"])
+        // A runtime that fails the signer check runs nothing.
+        try activate("3.0.0")
+        try adapter.receive(["type": "prompt", "id": "refused", "message": "go"])
+        #expect(try events().last { $0["id"] as? String == "refused" }?["success"] as? Bool == false)
+        #expect(try await complete("unsigned") == false)
+        #expect(ran().count == 4)
+    }
+
     private typealias Frame = ClaudeAdapter.Frame
 
     private struct GateFixture {

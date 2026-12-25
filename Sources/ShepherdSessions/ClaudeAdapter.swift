@@ -252,15 +252,20 @@ final class ClaudeAdapter: @unchecked Sendable {
         case "set_session_name": reply()
         case "complete":
             // A one-off reply outside the conversation (a title when no title model is set): no tools, no session.
-            guard let executable = options["--executable"], let prompt = command["prompt"] as? String else {
-                return reply(error: "Claude Code needs a prompt.")
-            }
+            guard let prompt = command["prompt"] as? String else { return reply(error: "Claude Code needs a prompt.") }
+            // A runtime that fails its check never runs, with credentials or without.
+            let executable: String, env: [String: String]?
+            do {
+                let account = try self.account?.onActiveRuntime()
+                guard let path = account?.program.path ?? options["--executable"] else { throw CocoaError(.fileReadCorruptFile) }
+                executable = path
+                env = try account?.environment()
+            } catch { return reply(error: "Claude Code couldn't answer.") }
             let chosen = (command["model"] as? String).map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? model
             var args = ["-p", "--output-format", "json", "--model", chosen, "--tools", "", "--no-session-persistence",
                         "--disable-slash-commands", "--setting-sources", "user", "--strict-mcp-config",
                         "--settings", #"{"disableAllHooks":true,"autoMemoryEnabled":false}"#]
             if let system = command["systemPrompt"] as? String, !system.isEmpty { args += ["--system-prompt", system] }
-            let env = (try? account?.environment()) ?? nil
             let home = file.deletingLastPathComponent()
             Thread.detachNewThread { [relay] in
                 var result: Frame = ["type": "response", "command": type, "id": command["id"] as Any]
@@ -448,7 +453,8 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func prompt(_ command: Frame, custom: Bool, rows: [Frame] = []) throws {
-        guard let executable = options["--executable"], let instructions = options["--instructions"],
+        let account = try account?.onActiveRuntime()
+        guard let executable = account?.program.path ?? options["--executable"], let instructions = options["--instructions"],
               let config = options["--mcp-config"], let workspace = options["--workspace"], let tools = options["--tools"] else {
             throw CocoaError(.fileReadCorruptFile)
         }
