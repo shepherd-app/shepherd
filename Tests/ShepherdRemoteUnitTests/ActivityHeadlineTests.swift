@@ -505,4 +505,18 @@ struct ActivityHeadlineTests {
         let ended = burst([("render a", false), ("render b", true)])
         #expect(ended.state == .failed && ended.meta.contains("failed") && !ended.meta.contains("then done"), "\(ended.meta)")
     }
+
+    /// A command that went on in the background only launched: its line claims no result and no duration, whatever it is.
+    @Test func aCommandLaunchedInTheBackgroundClaimsNoResult() {
+        let launch = "Command running in background with ID: b1. Output is being written to: /tmp/tasks/b1.output. You will be notified."
+        func call(_ command: String, _ output: String, _ id: String, from start: Double) -> NativeActivityCall {
+            NativeActivityCall(F.tool("bash", args: #"{"command":"\#(command)","description":"Build the app"}"#, output: output, id: id, callID: id,
+                                      startedAt: start, timestamp: start + 2_300))
+        }
+        let build = call("swift build", launch, "a", from: 0)
+        #expect(build.inBackground && build.stat == "in the background")
+        #expect(nativeActivityBurst([build]).meta == "in the background")
+        let mixed = nativeActivityBurst([build, call("swift build", "Build complete!", "b", from: 3_000)])
+        #expect(mixed.meta == "build ok · 1 in the background · 5.3s")
+    }
 }

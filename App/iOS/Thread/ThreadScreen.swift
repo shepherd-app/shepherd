@@ -25,6 +25,7 @@ struct ThreadScreen: View {
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.threadTitleMaxWidth) private var titleMaxWidth
     /// False while iPad keeps this thread mounted behind the selected one (`PadDetailRoot`).
     @Environment(\.threadDetailActive) private var detailActive
@@ -315,7 +316,8 @@ struct ThreadScreen: View {
     private func composer(verticalBars: Bool, room: CGFloat? = nil) -> some View {
         ThreadComposer(ref: ref)
             .environment(\.composerMaxHeight, room ?? (height > 0 ? height * MobileLayout.composerShare : .infinity))
-            .environment(\.composerFitsRoom, room != nil)
+            // A phone on its side has little height, less with the keyboard up: there too the scrolling parts give way.
+            .environment(\.composerFitsRoom, room != nil || verticalSizeClass == .compact)
             .environment(\.composerBottomPadding, MobileLayout.composerBottomPadding(compact: sizeClass != .regular,
                                                                                      bottomInset: bottomInset, sideBars: verticalBars))
     }

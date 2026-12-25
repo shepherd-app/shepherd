@@ -56,6 +56,12 @@ public enum NativeThreadRequest: Codable, Hashable, Sendable {
     /// Goal controls execute even during work or evaluation; fenced by the displayed goal revision.
     case goal(expectedSessionID: String, generation: String, operationID: UUID, action: NativeGoalAction,
               expectedGoalID: String? = nil, expectedGoalRevision: Int? = nil, expectedGoalState: NativeGoalState? = nil)
+    /// End one background task the snapshot lists (`backgroundTasks`), leaving the turn and the others alone. Gated by
+    /// `backgroundTasks` in `supportedActions` and, remotely, `native.backgroundTasks.v1`.
+    case stopBackgroundTask(expectedSessionID: String, generation: String, operationID: UUID, taskID: String)
+    /// The end of what a listed background task has printed, gated as `stopBackgroundTask` is. The host reads the file its
+    /// harness named for that task, never a path from a client.
+    case backgroundOutput(expectedSessionID: String, taskID: String)
 
     public var images: [NativeImage] {
         if case .send(_, _, _, _, _, let images, _, _, _) = self { return images ?? [] }
@@ -500,6 +506,8 @@ public enum NativeThreadResult: Codable, Hashable, Sendable {
     case transcript(value: NativeSubagentTranscript)
     /// v5: one piece of an image for `.image`.
     case imageChunk(value: NativeImageChunk)
+    /// What a background task printed, for `.backgroundOutput`.
+    case backgroundOutput(value: NativeBackgroundOutput)
 }
 
 /// One piece of an image the host read from pi's saved thread (`NativeThreadRequest.image`). The client
@@ -685,9 +693,15 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     public var backgroundWork: String?
     /// When that wait began (ms, the host's clock): the line's clock runs from it.
     public var backgroundSince: Double?
+    /// The work the agent has in the background while any of it runs, oldest first, with what finished beside it. nil when
+    /// nothing runs, and from older hosts and harnesses that only name it (`backgroundWork`).
+    public var backgroundTasks: [NativeBackgroundTask]?
     /// The host holds the running turn before its next model request until Shepherd restarts into an update
     /// (`HostDrain`); the next build continues it. nil when it doesn't, and from older hosts.
     public var parkedForUpdate: Bool?
+    /// The harness a pick made mid-turn moves this thread to once the running turn ends, by its name
+    /// (`SessionServer+HarnessSwitch`). nil when no move waits for that, and from older hosts.
+    public var movesTo: String?
     /// What the person might send next, written by the host once a turn finished well and dropped when another starts
     /// (`HostSettings.promptSuggestions`). Only ever offered in an empty composer, never sent for them. nil when there is none,
     /// and from older hosts.
@@ -975,10 +989,14 @@ public struct NativeResponseTiming: Codable, Hashable, Sendable {
     /// pi's provider and model ids for the request ("anthropic", "claude-opus-4-5").
     public var provider: String?
     public var model: String?
+    /// True when `sentAt` is when the host saw a non-Pi harness begin waiting for a response
+    /// (turn start or after tools finished) rather than a provider HTTP request hook. Nil for
+    /// provider-hooked timing so Pi's wire payload stays unchanged.
+    public var harnessTimed: Bool?
 
     public init(sentAt: Double? = nil, headersAt: Double? = nil, firstEventAt: Double? = nil, firstThinkingAt: Double? = nil,
                 firstTextAt: Double? = nil, endedAt: Double? = nil, inputTokens: Int? = nil, outputTokens: Int? = nil,
-                provider: String? = nil, model: String? = nil, mixedPhases: Bool? = nil) {
+                provider: String? = nil, model: String? = nil, mixedPhases: Bool? = nil, harnessTimed: Bool? = nil) {
         self.mixedPhases = mixedPhases
         self.sentAt = sentAt
         self.headersAt = headersAt
@@ -990,6 +1008,7 @@ public struct NativeResponseTiming: Codable, Hashable, Sendable {
         self.outputTokens = outputTokens
         self.provider = provider
         self.model = model
+        self.harnessTimed = harnessTimed
     }
 }
 

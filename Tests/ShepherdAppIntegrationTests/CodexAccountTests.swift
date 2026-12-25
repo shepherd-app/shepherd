@@ -155,6 +155,29 @@ struct CodexAccountTests {
         let refused = try await signIn(.signIn)
         try await eventuallyAsync("the refused address") { try await progress(refused).phase == .failed }
 
+        // A client that goes away without cancelling leaves a sign-in running: the next change ends it.
+        try FileManager.default.removeItem(at: home.appendingPathComponent("bad-address"))
+        try Data().write(to: wait)
+        func abandoned() async throws -> UUID {
+            let id = try await signIn(.signIn)
+            try await eventuallyAsync("the device code") { try await progress(id).phase == .waiting }
+            return id
+        }
+        _ = try await abandoned()
+        let held = running(home)
+        #expect(held.count == 1)
+        _ = try await abandoned()
+        #expect(running(home).allSatisfy { !held.contains($0) })
+        // A request that means nothing leaves it alone.
+        let third = try await abandoned()
+        await #expect(throws: RemoteHostClientError.self) { try await perform("openai", .saveKey("wrong-row")) }
+        #expect(try await progress(third).phase == .waiting)
+        guard case .providers(let replaced) = try await perform("openai-api", .saveKey("fixture-secret")) else {
+            Issue.record("Expected Codex accounts"); return
+        }
+        #expect(replaced.map(\.auth) == [.notSignedIn, .apiKey])
+        #expect(try await progress(third).phase == .failed)
+
         #expect(!replies.contains("sam.rivera@example.com"))
         #expect(!replies.contains("fixture-secret"))
         #expect(!replies.contains("evil.invalid"))

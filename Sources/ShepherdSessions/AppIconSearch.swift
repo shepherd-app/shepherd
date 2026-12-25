@@ -171,8 +171,17 @@ enum LayeredIcon {
         if name.lowercased().hasSuffix(".svg") {
             guard let (safe, size) = StaticIconSVG.sized(data), let image = NSImage(data: safe) else { return nil }
             let edge = 192.0, scale = edge / max(size.width, size.height)
-            var rect = CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale)
-            guard let picture = image.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: AffineTransform(scale: 1)]) else { return nil }
+            let width = max(1, Int((size.width * scale).rounded())), height = max(1, Int((size.height * scale).rounded()))
+            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            // Render into an explicit CGContext instead of `NSImage.cgImage(forProposedRect:context:nil)`: querying a nil
+            // context connects the headless host to LaunchServices/WindowServer as a second Foreground app in the Dock,
+            // which also causes LaunchServices error -600 ("is no longer open") when relaunching after an update.
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            image.draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+            NSGraphicsContext.restoreGraphicsState()
+            guard let picture = context.makeImage() else { return nil }
             return (picture, size)
         }
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),

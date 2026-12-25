@@ -343,6 +343,7 @@ function claudeChildLaunch(run, parentEnv) {
   }
   // Where the person's programs, git and gh settings are, for the helper's commands (ClaudeCommandShell).
   for (const name of ["XDG_CONFIG_HOME", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL"]) if (parentEnv[name]) env[name] = parentEnv[name];
+  Object.assign(env, commandAccess(parentEnv));
   if (run.skills?.length) env.SHEPHERD_CLAUDE_SKILLS = JSON.stringify(run.skills.map(file => path.basename(file) === "SKILL.md" ? path.dirname(file) : file));
   let prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");
   if (run.inheritProjectContext !== false) prompt += "\n" + kestrelInstructions(run.cwd, parentEnv.SHEPHERD_INSTRUCTIONS_DIR);
@@ -392,6 +393,13 @@ function adapterEnvironment(run, parentEnv) {
     env.SHEPHERD_OWNED_BASH = run.attempt;
   }
   return env;
+}
+// The parent's script of the person's environment (CommandEnvironment.swift), for a helper's own commands.
+function commandAccess(parentEnv) {
+  const script = parentEnv._SHEPHERD_COMMAND_ENV;
+  if (!script) return {};
+  return { _SHEPHERD_COMMAND_ENV: script, _SHEPHERD_COMMAND_PATH: parentEnv._SHEPHERD_COMMAND_PATH ?? "",
+    ZDOTDIR: path.join(path.dirname(script), "zsh"), BASH_ENV: script };
 }
 function adapterInstructions(run, parentEnv, name) {
   const prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");
@@ -483,7 +491,7 @@ export function kestrelChildLaunch({ run, parentEnv = process.env, setup = kestr
   const model = kestrelModel(run.model.slice(KESTREL_PREFIX.length), setup);
   const env = { ...parentEnv };
   for (const key of Object.keys(env)) if (key.startsWith("SHEPHERD_") || key.startsWith("PI_")) delete env[key];
-  Object.assign(env, setup.environment ?? {});
+  Object.assign(env, setup.environment ?? {}, commandAccess(parentEnv));
   env.SHEPHERD_CHILD = "1";
   const own = ["shepherd_parent_message", ...(run.tools.includes("bash") ? [WAIT_TOOL] : [])];
   let prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");

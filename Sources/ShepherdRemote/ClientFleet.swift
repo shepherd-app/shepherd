@@ -16,6 +16,8 @@ public protocol FleetViewClient: SettingsClient {
     func fleetWatching(_ on: Bool) async throws -> FleetResult
     /// Asks the host to update Shepherd on a Mac of its fleet, or to stop that (`fleet.update.view.v1`). Answers with the view, which carries the job.
     func fleetUpdate(_ hostID: UUID, _ command: FleetUpdateCommand) async throws -> FleetResult
+    /// Asks the host about Shepherd updates on itself (`host.update.v1`).
+    func hostUpdate(_ request: RemoteHostUpdateRequest) async throws -> HostUpdateStatus
 }
 
 extension RemoteHostClient: FleetViewClient {
@@ -44,12 +46,37 @@ public final class ClientFleet {
         case failed(String)
     }
 
+    public struct UpdateCheck: Equatable, Sendable {
+        public enum Phase: Equatable, Sendable {
+            case idle
+            case checking(macCount: Int)
+            case upToDate(version: String?, macCount: Int)
+            case available(version: String, macID: UUID, macName: String, offerID: UUID?, macCount: Int)
+            case failed(reason: String)
+        }
+
+        public var phase: Phase
+        public var checkedAt: Date?
+        public var installing: Bool
+
+        public init(phase: Phase = .idle, checkedAt: Date? = nil, installing: Bool = false) {
+            self.phase = phase
+            self.checkedAt = checkedAt
+            self.installing = installing
+        }
+    }
+
     public private(set) var page = FleetPage.empty
     public private(set) var phase = Phase.idle
     /// The Mac the page is read from, by name.
     public private(set) var sourceName: String?
     /// Why an update the person asked for couldn't be asked of the Mac, in words.
     public private(set) var updateProblem: String?
+    /// Manual "Check for updates" state on the Fleet page (FleetUpdatesStates).
+    public private(set) var updateCheck = UpdateCheck()
+    /// Wait between `.status` polls while a host is checking its feed; tests replace this with `{}`.
+    @ObservationIgnored public var updatePoll: @Sendable () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }
+    @ObservationIgnored public var updatePollAttempts = 30
 
     /// Whether each host shares its settings with other Macs: its fleet has any. No entry until it has said.
     public private(set) var sharing: [UUID: Bool] = [:]
@@ -172,6 +199,127 @@ public final class ClientFleet {
     /// The Mac this page is read from can be asked to update Shepherd on a Mac of its fleet (`fleet.update.view.v1`): an older Mac shows no Update.
     public func canUpdate(_ hosts: [SettingsHost]) -> Bool {
         source(in: hosts)?.serves(RemoteProtocol.fleetUpdateViewCapability) == true
+    }
+
+    /// Connected hosts that support remote update checks (`host.update.v1`).
+    public static func updateTargets(_ hosts: [SettingsHost]) -> [SettingsHost] {
+        hosts.filter { $0.isConnected && $0.serves(RemoteProtocol.hostUpdateCapability) && $0.client is any FleetViewClient }
+    }
+
+    /// At least one connected Mac can be asked to check for Shepherd updates.
+    public func canCheckUpdates(_ hosts: [SettingsHost]) -> Bool {
+        !Self.updateTargets(hosts).isEmpty
+    }
+
+    /// Ask every connected Mac that supports `host.update.v1` to check its Sparkle feed, and fold the answers into `updateCheck`.
+    public func checkForUpdates(_ hosts: [SettingsHost]) async {
+        if case .checking = updateCheck.phase { return }
+        let targets = Self.updateTargets(hosts)
+        guard !targets.isEmpty else {
+            updateCheck = UpdateCheck(phase: .failed(reason: "No connected Mac supports update checks."), checkedAt: now())
+            return
+        }
+        updateCheck = UpdateCheck(phase: .checking(macCount: targets.count), checkedAt: updateCheck.checkedAt)
+
+        var available: [(host: SettingsHost, status: HostUpdateStatus)] = []
+        var upToDate: [(host: SettingsHost, status: HostUpdateStatus)] = []
+        var failures: [(host: SettingsHost, reason: String)] = []
+
+        for host in targets {
+            guard let client = host.client as? any FleetViewClient else { continue }
+            switch await checkOneHost(host, client: client) {
+            case .available(let status): available.append((host, status))
+            case .upToDate(let status): upToDate.append((host, status))
+            case .failed(let reason): failures.append((host, reason))
+            }
+        }
+
+        if let first = available.first {
+            let offered = (first.status.offeredVersion?.isEmpty == false ? first.status.offeredVersion : nil) ?? first.status.version
+            updateCheck = UpdateCheck(
+                phase: .available(version: offered, macID: first.host.id, macName: first.host.name, offerID: first.status.offerID, macCount: available.count),
+                checkedAt: now()
+            )
+        } else if let first = failures.first {
+            updateCheck = UpdateCheck(phase: .failed(reason: first.reason), checkedAt: now())
+        } else {
+            let version = upToDate.compactMap { $0.status.version.isEmpty ? nil : $0.status.version }.first
+            updateCheck = UpdateCheck(phase: .upToDate(version: version, macCount: upToDate.count), checkedAt: now())
+        }
+    }
+
+    /// Start installing the update `checkForUpdates` found. Uses fleet update when supported so the host tracks the job;
+    /// otherwise asks the Mac directly through `host.update.v1`.
+    public func installAvailableUpdate(_ hosts: [SettingsHost]) async {
+        guard case .available(_, let macID, let macName, let offerID, _) = updateCheck.phase, !updateCheck.installing else { return }
+        updateCheck.installing = true
+        defer { updateCheck.installing = false }
+
+        if canUpdate(hosts) {
+            await update(macID, .start(when: .idle), hosts)
+            if let problem = updateProblem {
+                updateCheck.phase = .failed(reason: problem)
+            } else {
+                updateCheck = UpdateCheck(phase: .idle, checkedAt: now())
+            }
+            return
+        }
+
+        guard let host = hosts.first(where: { $0.id == macID }),
+              let client = host.client as? any FleetViewClient,
+              let offerID else {
+            updateCheck.phase = .failed(reason: "\(macName) isn't connected.")
+            return
+        }
+        do {
+            let request: RemoteHostUpdateRequest = host.serves(RemoteProtocol.fleetUpdateCapability)
+                ? .installWhenIdle(offerID: offerID, authorized: true)
+                : .install(offerID: offerID, authorized: true)
+            let status = try await client.hostUpdate(request)
+            if let error = status.error, !error.isEmpty {
+                updateCheck.phase = .failed(reason: error)
+            } else if status.phase == .failed {
+                updateCheck.phase = .failed(reason: "\(macName) couldn't start the update.")
+            } else {
+                updateCheck = UpdateCheck(phase: .idle, checkedAt: now())
+            }
+        } catch {
+            updateCheck.phase = .failed(reason: settingsProblem(error))
+        }
+    }
+
+    private enum HostCheckOutcome {
+        case available(HostUpdateStatus)
+        case upToDate(HostUpdateStatus)
+        case failed(String)
+    }
+
+    private func checkOneHost(_ host: SettingsHost, client: any FleetViewClient) async -> HostCheckOutcome {
+        do {
+            var status = try await client.hostUpdate(.check)
+            var remaining = updatePollAttempts
+            while status.phase == .checking && remaining > 0 {
+                remaining -= 1
+                await updatePoll()
+                status = try await client.hostUpdate(.status)
+            }
+            switch status.phase {
+            case .available:
+                return .available(status)
+            case .upToDate, .idle:
+                return .upToDate(status)
+            case .downloading, .installing:
+                return .available(status)
+            case .checking:
+                return .failed("\(host.name) didn't respond")
+            case .unsupported:
+                return .failed(status.error ?? "\(host.name) can't check for updates.")
+            case .failed:
+                return .failed(status.error ?? "\(host.name) couldn't check for updates.")
+            }
+        } catch {
+            return .failed("\(host.name) didn't respond")
+        }
     }
 
     /// Update Shepherd on the Mac `hostID`, or stop that: an action on that Mac, like starting a thread there, asked through the Mac this page is

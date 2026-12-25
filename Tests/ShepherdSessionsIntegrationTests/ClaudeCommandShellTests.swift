@@ -142,27 +142,41 @@ struct ClaudeCommandShellTests {
         #expect(with.hasSuffix("\nsubstituted\njoined=ls\n"))
     }
 
-    /// As the CLI's shell snapshot does, each command here starts by setting the CLI's own PATH.
-    @Test func commandsFindThePersonsProgramsAfterTheSystems() async throws {
-        let mac = Mac(dir: try scratch.make())
-        let bin = mac.person.appendingPathComponent("bin")
-        try mac.write("", to: mac.person.appendingPathComponent(".gitconfig"))
-        for name in ["lantern", "stat"] {
-            try mac.write("#!/bin/sh\necho theirs\n", to: bin.appendingPathComponent(name))
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
-        }
-        let person = ClaudePerson(home: mac.person, shell: ["PATH": "relative:/usr/bin:\(bin.path)"])
-        let account = ClaudeAccount(executable: mac.dir.appendingPathComponent("cli"), root: mac.root, keys: NoKeys(), person: { person })
-        let path = try #require(try account.threadEnvironment()["PATH"])
-        #expect(path == "/usr/bin:/bin:/usr/sbin:/sbin:\(bin.path)")
-        #expect(try account.environment()["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin", "sign-in runs nothing of theirs")
-        #expect(try await mac.turn("export PATH=\(shellQuoted(path)); lantern; command -v stat") == "theirs\n/usr/bin/stat\n")
-    }
-
     @Test func aPatternThatMatchesNothingDoesNotEndTheCommand() async throws {
         let mac = Mac(dir: try scratch.make())
         try mac.write("", to: mac.person.appendingPathComponent(".gitconfig"))
         #expect(try await mac.turn("echo --include=*.nothing; echo after") == "--include=*.nothing\nafter\n")
+    }
+
+    /// Claude Code reads the file anew for each command and MCP server, while other threads' turns start.
+    @Test(arguments: [true, false])
+    func aThreadKeepsItsAccessWhenAnotherThreadsTurnStarts(fullAccessFirst: Bool) throws {
+        let mac = Mac(dir: try scratch.make())
+        let restore = mac.dir.appendingPathComponent("environment.sh")
+        try mac.write("export HOME=/fixture/theirs FIXTURE_THEIRS=theirs\n", to: restore)
+        func prefix(fullAccess: Bool) throws -> String {
+            let shell = [CommandEnvironment.key: fullAccess ? restore.path : ""]
+            return try ClaudeCommandShell.prefix(root: mac.root, person: ClaudePerson(home: mac.person, shell: shell))
+        }
+        let first = try prefix(fullAccess: fullAccessFirst)
+        let second = try prefix(fullAccess: !fullAccessFirst)
+        for (script, fullAccess) in [(first, fullAccessFirst), (second, !fullAccessFirst)] {
+            let result = try BoundedCommand.run([script, #"echo "$HOME|${FIXTURE_THEIRS-}""#],
+                                                environment: ["HOME": mac.root.path, "PATH": "/usr/bin:/bin"], timeout: 30)
+            #expect(String(decoding: result.output, as: UTF8.self) == (fullAccess ? "/fixture/theirs|theirs\n" : "\(mac.root.path)|\n"))
+        }
+    }
+
+    /// An app started from Finder has no locale of its own to give a command.
+    @Test(arguments: [("", "en_US.UTF-8"), ("export LANG=de_DE.UTF-8", "de_DE.UTF-8")])
+    func aCommandKeepsALocale(theirs: String, expected: String) throws {
+        let mac = Mac(dir: try scratch.make())
+        let restore = mac.dir.appendingPathComponent("environment.sh")
+        try mac.write(theirs + "\n", to: restore)
+        let script = try ClaudeCommandShell.prefix(root: mac.root, person: ClaudePerson(home: mac.person, shell: [CommandEnvironment.key: restore.path]))
+        let result = try BoundedCommand.run([script, #"echo "$LANG""#],
+                                            environment: ["HOME": mac.root.path, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"], timeout: 30)
+        #expect(String(decoding: result.output, as: UTF8.self) == expected + "\n")
     }
 
     @Test func theLaunchCarriesWhereTheirShellKeepsGitAndGh() {

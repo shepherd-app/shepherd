@@ -9,7 +9,8 @@ struct ThreadGoalChip: View {
     let store: NativeThreadStore
     let active: Bool
     var size: SHGoalSize = .touch
-    @State private var open = false
+    /// Whether the panel is open: the window's (`ComposerPresentation`), so it outlives a fold or a resize.
+    @Binding var open: Bool
     /// The panel's measured height: the iPhone sheet fits it, as the context sheet does.
     @State private var panelHeight: CGFloat = 0
     /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
