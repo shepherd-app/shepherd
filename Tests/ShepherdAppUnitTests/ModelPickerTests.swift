@@ -217,7 +217,7 @@ struct ModelPickerTests {
         #expect(ProjectThreadModels.workerHome(owner: .local, destination: nil) { _ in binding } == nil)
     }
 
-    @MainActor @Test func aPickerOpenedBeforeTheModelsArriveSaysItIsLoading() {
+    @MainActor @Test func aPickerOpenedBeforeTheModelsArriveFillsIn() {
         let state = HarnessPickerState(nil, recent: ["openai/gpt-5"], current: "kestrel:openai-codex/gpt-6")
         #expect(state.loading && state.sections.isEmpty)
         state.update(Self.harnesses, current: "kestrel:openai-codex/gpt-6")

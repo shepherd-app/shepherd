@@ -29,7 +29,7 @@ struct ClaudeAdapterTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
         let account = ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys(),
                                     temporary: root.appendingPathComponent("tmp"))
-        let models = try account.availableModels()
+        let models = try account.availableModels().models
         // Rows are named by the model they run; `default` only picks the first row.
         #expect(models == [.init(id: "claude-opus-5-6", effortLevels: ["low", "max"], name: "Opus 5.6"),
                            .init(id: "claude-fable-5-2", effortLevels: ["low", "medium", "high", "xhigh", "max"], name: "Fable 5.2", fast: true),
@@ -61,21 +61,27 @@ struct ClaudeAdapterTests {
         return ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: keys, temporary: root.appendingPathComponent("tmp"))
     }
 
-    @Test func aNewInstallListsTheWholeCatalogNotTheBuiltInModels() throws {
-        #expect(try coldAccount(downloads: true).availableModels().map(\.name) == ["Opus 5.6", "Opus 5.5"])
+    /// A new sign-in never waits on the download, and never sees the built-in list.
+    @Test func aNewInstallListsAWholeCatalogAtOnceThenItsOwn() throws {
+        let account = try coldAccount(downloads: true)
+        let first = try account.availableModels()
+        #expect(first.models == ClaudeAccount.shipped && first.downloading)
+        #expect(try account.downloadedModels()?.map(\.name) == ["Opus 5.6", "Opus 5.5"])
+        let now = try account.availableModels()
+        #expect(now.models.map(\.name) == ["Opus 5.6", "Opus 5.5"] && !now.downloading)
     }
 
-    @Test func theBuiltInModelsAreNeverPassedOffAsASubscriptions() throws {
-        let account = try coldAccount(downloads: false)
-        #expect(throws: AgentStartFailure.self) { try account.availableModels(wait: 1) }
+    @Test func aCatalogThatNeverComesIsNotTheBuiltInList() throws {
+        #expect(try coldAccount(downloads: false).downloadedModels(wait: 1) == nil)
     }
 
-    @Test func anAPIKeyAccountKeepsWhatClaudeCodeReports() throws {
+    @Test func anAPIKeyAccountListsTheWholeCatalog() throws {
         struct Key: ClaudeAPIKeyStore {
             func read() -> String? { "placeholder" }
             func write(_ value: String?) throws {}
         }
-        #expect(try coldAccount(downloads: false, keys: Key()).availableModels(wait: 0).map(\.name) == ["Opus"])
+        let listed = try coldAccount(downloads: false, keys: Key()).availableModels()
+        #expect(listed.models == ClaudeAccount.shipped && !listed.downloading)
     }
 
     @Test func attachedSkillReachesClaudeAndRendersAsAnAttachment() async throws {
