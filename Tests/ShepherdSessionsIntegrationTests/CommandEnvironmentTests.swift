@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 import ShepherdTestKit
 import ShepherdTestSupport
 import Testing
@@ -183,6 +184,14 @@ struct CommandEnvironmentTests {
             #expect(KestrelLaunch.commandStartup(commands).isEmpty)
             #expect(MuseHarness.commandAccess(commands).isEmpty)
         }
+    }
+
+    @Test(arguments: [AgentEngine.codex, .muse, .antigravity])
+    func aThreadThatAsksBeforeActingGetsNoScript(engine: AgentEngine) async throws {
+        let commands = await SessionServer.commandEnvironment(
+            for: Agent(name: "Thread", spaceID: SpaceID(), tabID: TabID()), launch: [:], support: try scratch.make(),
+            engine: engine, options: [engine.rawValue: [HarnessSettings.Option.askFirst: HarnessSetting.on]])
+        #expect(commands == [CommandEnvironment.key: "", CommandEnvironment.pathKey: ""])
     }
 
     /// An MCP server's own settings, and a command's, are not the harness's to replace.
