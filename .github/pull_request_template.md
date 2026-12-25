@@ -2,20 +2,12 @@
 
 ## Summary
 
-<!-- The observable change and why. "Fixes #123" if it closes an issue. -->
+<!-- What changed and why. "Fixes #123" if it closes an issue. -->
 
 ## Checks
 
-<!-- Level (small, medium or large) and why: AGENTS.md, "Check in proportion to the change". Then commands, results, platforms, and what failed or wasn't run. Large: the independent verifier's revision and verdicts. -->
+<!-- Commands you ran and their results (compile + fast targeted tests; opt-in checks if any). -->
 
-## UI changes
+## Notes
 
-<!-- Delete if no UI changed. -->
-
-- **Design:** <!-- docs/design/boards/<Name>.png, or the user's words -->
-- **Departures:** <!-- each difference you kept, with a reason, or "none" -->
-- **Previews:** <!-- light and dark renders of the affected surfaces -->
-
-## Notes for reviewers
-
-<!-- Risks, tradeoffs, open questions, decisions nobody asked for, where to start. -->
+<!-- Optional: risks, tradeoffs, or anything worth calling out. Delete if not needed. -->

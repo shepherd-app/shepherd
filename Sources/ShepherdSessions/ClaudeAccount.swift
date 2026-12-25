@@ -188,25 +188,67 @@ public struct ClaudeAccount: Sendable {
     /// The models this account can use, as Claude Code reports them to the Agent SDK's
     /// `initialize` request. That request sends no prompt and uses no tokens.
     ///
-    /// Until Claude Code has downloaded a subscription's catalog it reports a short built-in list. The download runs behind
-    /// an open CLI, which goes on reporting the short list itself: so keep that one open and ask new ones, for up to `wait`
-    /// seconds. Throws rather than pass the short list off as the account's. An API key account may never get more than it.
-    package func availableModels(wait: TimeInterval = 20) throws -> [Model] {
-        func reported() throws -> [[String: Any]] { try control(["subtype": "initialize"]) { try Self.rows($0) } }
-        if try hasKey() { return Self.models(from: try reported()) }
+    /// Until Claude Code has downloaded an account's catalog it reports a short built-in list, never shown: the catalog
+    /// Shepherd ships (`shipped`) stands in at once. `downloading`: the account's own is still to come (`downloadedModels`).
+    /// An API key account may never get one.
+    package func availableModels() throws -> (models: [Model], downloading: Bool) {
+        let rows = try reportedRows()
+        guard Self.isBuiltIn(rows) else { return (Self.models(from: rows), false) }
+        return (Self.shipped(over: Self.models(from: rows)), try !hasKey())
+    }
+
+    /// The account's own catalog, once Claude Code has downloaded it, or again where it had one (new models). The download runs
+    /// behind an open CLI, which goes on reporting the list it opened with: so keep one open and ask new ones. Blocking, for up
+    /// to `wait` seconds, or `refresh` where there was a catalog; nil when none came.
+    package func downloadedModels(wait: TimeInterval = 30, refresh: TimeInterval = 10) throws -> [Model]? {
         let deadline = Date().addingTimeInterval(wait)
         return try control(["subtype": "initialize"]) { response in
             var rows = try Self.rows(response), pause = 0.25
+            if !Self.isBuiltIn(rows) {
+                Thread.sleep(forTimeInterval: refresh)
+                rows = try reportedRows()
+                return Self.isBuiltIn(rows) ? nil : Self.models(from: rows)
+            }
             while Self.isBuiltIn(rows) {
-                guard Date().addingTimeInterval(pause) < deadline else {
-                    throw AgentStartFailure(message: "Claude Code hasn't downloaded this account's models yet.")
-                }
+                guard Date().addingTimeInterval(pause) < deadline else { return nil }
                 Thread.sleep(forTimeInterval: pause)
                 pause = min(pause * 2, 2)
-                if let next = try? reported() { rows = next }
+                if let next = try? reportedRows() { rows = next }
             }
             return Self.models(from: rows)
         }
+    }
+
+    private func reportedRows() throws -> [[String: Any]] { try control(["subtype": "initialize"]) { try Self.rows($0) } }
+
+    /// Claude Code's catalog as of 2.1.358, for the moment before an account's own has downloaded.
+    static let shipped: [Model] = {
+        let all = ClaudeAdapter.effortLevels
+        return [Model(id: "claude-opus-5-6", effortLevels: all, name: "Opus 5.6"),
+                Model(id: "claude-fable-5-2", effortLevels: all, name: "Fable 5.2", fast: true),
+                Model(id: "claude-sonnet-5-6", effortLevels: all, name: "Sonnet 5.6"),
+                Model(id: "claude-haiku-5-5", effortLevels: all, name: "Haiku 5.5"),
+                Model(id: "claude-opus-5-5", effortLevels: all, name: "Opus 5.5", fast: true),
+                Model(id: "claude-sonnet-5-5", effortLevels: all, name: "Sonnet 5.5"),
+                Model(id: "claude-fable-5-1", effortLevels: all, name: "Fable 5.1"),
+                Model(id: "claude-haiku-4-5-20251001", effortLevels: [], name: "Haiku 4.5"),
+                Model(id: "claude-sonnet-5", effortLevels: all, name: "Sonnet 5"),
+                Model(id: "claude-opus-5", effortLevels: all, name: "Opus 5", fast: true),
+                Model(id: "claude-fable-5", effortLevels: all, name: "Fable 5"),
+                Model(id: "claude-opus-4-8", effortLevels: all, name: "Opus 4.8", fast: true),
+                Model(id: "claude-opus-4-7", effortLevels: all, name: "Opus 4.7"),
+                Model(id: "claude-opus-4-6", effortLevels: all.filter { $0 != "xhigh" }, name: "Opus 4.6")]
+    }()
+
+    /// `shipped` behind the built-in models, whose order and default stand. A built-in one newer than `shipped` goes by its id,
+    /// which says its version as "Opus" doesn't.
+    static func shipped(over builtIn: [Model]) -> [Model] {
+        builtIn.map { model in
+            if let known = shipped.first(where: { $0.id == model.id }) { return known }
+            var model = model
+            model.name = nil
+            return model
+        } + shipped.filter { known in !builtIn.contains { $0.id == known.id } }
     }
 
     private static func rows(_ response: [String: Any]) throws -> [[String: Any]] {
