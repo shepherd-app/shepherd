@@ -1032,6 +1032,9 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
     /// A harness's reply is over but the run goes on until the background work it names ends (`ClaudeAdapter`); nil
     /// when that wait is over.
     case backgroundWait(on: String?)
+    /// A harness or adapter's own timing mark for the model request in flight (`sent`, `headers`, `firstEvent`,
+    /// `message`). `seq` correlates across requests when given; nil attaches to the current request.
+    case responseTiming(seq: Int?, mark: ResponseTimingMark, at: Double)
     case unknown(type: String)
 
     enum CodingKeys: String, CodingKey {
@@ -1040,6 +1043,7 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
         case toolCallId, parentToolCallId, toolName, args, partialResult, result, isError, steering, followUp
         case extensionPath, event, error, reason, aborted, errorMessage
         case attempt, maxAttempts, delayMs, success, entry, name, on
+        case seq, mark, at
     }
 
     /// A nested call's parent id. A value that is not a non-empty string is no parent: a malformed
@@ -1165,6 +1169,13 @@ public enum RPCEvent: Decodable, Hashable, Sendable {
             self = .boundaryHeld
         case "background_wait":
             self = .backgroundWait(on: try? c.decodeIfPresent(String.self, forKey: .on))
+        case "response_timing":
+            if let mark = try? c.decode(ResponseTimingMark.self, forKey: .mark),
+               let at = try? c.decode(Double.self, forKey: .at), at.isFinite, at > 0 {
+                self = .responseTiming(seq: try? c.decodeIfPresent(Int.self, forKey: .seq), mark: mark, at: at)
+            } else {
+                self = .unknown(type: type)
+            }
         default:
             self = .unknown(type: type)
         }
