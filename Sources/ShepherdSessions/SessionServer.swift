@@ -1015,7 +1015,7 @@ public final class SessionServer: @unchecked Sendable {
     }
     /// Main actor: agents `respawnAgent` is spawning and binding now, which a second respawn leaves alone.
     @MainActor var respawningAgents = Set<AgentID>()
-    @MainActor var readingPeerCheckouts = false
+    @MainActor var peerCheckoutScan: Task<[String: PeerCheckouts.Observation], Never>?
     /// Designs whose agent is starting, and spaces whose system build is, by this Mac or for a client.
     @MainActor public var startingDesignAgents = Set<DesignID>()
     @MainActor public var startingSystemBuilds = Set<SpaceID>()
