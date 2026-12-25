@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 import urllib.parse
@@ -1691,6 +1692,33 @@ class RetireWorkflowTests(unittest.TestCase):
         self.assertIn('"$RUNNER_TEMP/asc/AuthKey.p8"', self.job)
         self.assertIn("BEGIN PRIVATE KEY", self.job)
         self.assertRegex(self.job, r"- name: Remove the App Store Connect key\n\s+if: always\(\)\n\s+run: rm -rf \"\$RUNNER_TEMP/asc\"")
+
+
+class AttemptTests(unittest.TestCase):
+    def attempt(self, limits, text):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            return release.run_attempts(limits, ["bash", "-c", text]), out.getvalue()
+
+    def test_a_command_that_works_runs_once_and_says_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(self.attempt([5, 5], f"echo ran >> {directory}/log"), (0, ""))
+            self.assertEqual(Path(directory, "log").read_text(), "ran\n")
+
+    def test_a_stalled_command_that_ignores_signals_is_killed_with_its_children(self):
+        with tempfile.TemporaryDirectory() as directory:
+            started = time.monotonic()
+            status, said = self.attempt([0.5, 0.5], f"trap '' ALRM TERM INT; sleep 30 & echo $! >> {directory}/pids; wait")
+            self.assertEqual((status, said.count("did not finish in 0.5s")), (124, 2))
+            self.assertLess(time.monotonic() - started, 10)
+            for pid in Path(directory, "pids").read_text().split():
+                state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
+                self.assertTrue(not state or state.startswith("Z"), f"{pid} is still running ({state})")
+
+    def test_the_last_attempts_status_is_the_answer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(self.attempt([5, 5], f"[ -f {directory}/seen ] || {{ touch {directory}/seen; exit 7; }}")[0], 0)
+        self.assertEqual(self.attempt([5, 5], "exit 7")[0], 7)
 
 
 if __name__ == "__main__":

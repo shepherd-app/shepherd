@@ -369,7 +369,9 @@ jobs:
                 return 0
               fi
             fi
-            gh release download "$tag" -p "$asset" -O "$dest" </dev/null
+            # On the release Mac this download has stopped moving and held the runner until the job's 45-minute
+            # limit. It normally takes seconds, so give up early and start again, with more time each time.
+            python3 scripts/release.py attempt 90,180,600 gh release download "$tag" -p "$asset" -O "$dest" --clobber
             if [[ -n "${APPCAST_ARCHIVE_CACHE:-}" ]]; then
               python3 scripts/release.py cache-archive "$APPCAST_ARCHIVE_CACHE" "$RUNNER_TEMP/appcast-inputs.jsonl" "$tag" "$dest"
             fi
@@ -429,7 +431,7 @@ jobs:
               deltas=()
               while IFS= read -r delta; do deltas+=("$delta"); done < "$RUNNER_TEMP/deltas.txt"
               if [[ ${#deltas[@]} -gt 0 ]]; then
-                gh release upload "$latest" "${deltas[@]}" --clobber </dev/null
+                python3 scripts/release.py attempt 180,600 gh release upload "$latest" "${deltas[@]}" --clobber
               fi
             fi
             echo "Appcast generation/deltas ($dir): $((SECONDS - phase))s"
