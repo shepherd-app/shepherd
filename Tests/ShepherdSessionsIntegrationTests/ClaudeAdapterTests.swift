@@ -428,7 +428,7 @@ struct ClaudeAdapterTests {
         echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$id\"}}"
         echo '{"type":"system","subtype":"task_notification","task_id":"b1","status":"stopped","summary":"Build"}'
         echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2","task_type":"local_bash","description":"Test"}]}'
-        record
+        until [ -f leave ]; do sleep 0.05; done
         """#)
         func rows() throws -> [Frame] { try f.events("background_tasks").last?["tasks"] as? [Frame] ?? [] }
         try f.adapter.receive(["type": "prompt", "message": "go"])
@@ -446,7 +446,7 @@ struct ClaudeAdapterTests {
         let asked = try #require(try f.read("received").last?["request"] as? Frame)
         #expect(asked["subtype"] as? String == "stop_task" && asked["task_id"] as? String == "b1")
         // Claude Code leaves: only what nobody stopped was unfinished.
-        try f.adapter.receive(["type": "prompt", "message": "bye", "streamingBehavior": "steer"])
+        try Data().write(to: f.root.appendingPathComponent("leave"))
         try await f.event("agent_settled")
         #expect(try rows().isEmpty)
         let note = try #require(try f.read("messages.jsonl").first { $0["customType"] as? String == "claude-background" })

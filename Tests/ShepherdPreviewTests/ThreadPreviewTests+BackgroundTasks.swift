@@ -60,6 +60,7 @@ extension ThreadPreviewTests {
             }
             .padding(SH.Space.xxl)
             .background(Color.sh.bgWindow)
+            .task { await fixture.store.run(request: fixture.request) }
         }
     }
 }
