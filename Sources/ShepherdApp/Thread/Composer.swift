@@ -430,23 +430,18 @@ struct Composer: View, Equatable {
             if let problem = store.startProblem, !(hidesNotSignedIn && problem.kind == .notSignedIn) {
                 let message = problem.message(host: restartPi == nil ? store.hostName ?? "the host" : nil)
                 SHBanner(.failed, title: problem.title(for: harness), message: message.isEmpty ? nil : message) {
-                    // Retry opens Locate Folder… while the folder is still gone (`retryAgentStart`).
+                    // `retryAgentStart` reads the problem before it takes the banner away, and opens Locate Folder… while the folder
+                    // is still gone.
                     ForEach(problem.actions(canRestart: restartPi != nil, canLocateFolder: true), id: \.self) { action in
                         switch action {
                         case .startNewConversation:
-                            Button("Start new conversation") {
-                                store.restarting()
-                                restartPi?(true)
-                            }
+                            Button("Start new conversation") { restartPi?(true) }
                             .buttonStyle(.sh(.ghost, size: .s))
                         case .locateFolder:
                             Button("Locate Folder…") { restartPi?(false) }
                                 .buttonStyle(.sh(.secondary, size: .s))
                         case .retry:
-                            Button("Retry") {
-                                store.restarting()
-                                restartPi?(false)
-                            }
+                            Button("Retry") { restartPi?(false) }
                             .buttonStyle(.sh(.secondary, size: .s))
                         }
                     }
