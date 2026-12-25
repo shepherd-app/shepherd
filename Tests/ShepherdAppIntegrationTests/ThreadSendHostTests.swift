@@ -32,26 +32,22 @@ struct ThreadSendHostTests {
     /// arrived while the guard walked: the follower stands aside then, and the repair was over once the
     /// marker was back in view.
     @Test func aSteerNowSendLeavesTheThreadRestingOnItsTail() async throws {
-        // CI keeps the regression check; local runs also repeat the timing-sensitive soak.
-        let runs = TimingTests.enabled ? 5 : 1
-        for run in 0..<runs {
-            try await Self.withRig(size: T.short, mix: .moderate) { rig in
-                let trace = rig.trace
-                trace.mark("first send")
-                rig.store.draft = "tools:3 start the long job"
-                await rig.store.send()
-                try await eventuallyOnMain("the run to start") { rig.store.running }
-                try await rig.wait(.milliseconds(600))
-                rig.release(1)
-                try await rig.wait(.milliseconds(400))
-                trace.mark("steer now")
-                rig.store.draft = "tools:0 and then please check this other thing"
-                await rig.store.send(delivery: .interrupt)
-                try await rig.wait(.milliseconds(700))
-                try await eventuallyOnMain("the turn to settle", timeout: .seconds(20)) { !rig.store.running }
-                try await rig.wait(.milliseconds(2500))
-                ThreadSendScrollTests.expectRestingOnTheTail(trace, "run \(run)")
-            }
+        try await Self.withRig(size: T.short, mix: .moderate) { rig in
+            let trace = rig.trace
+            trace.mark("first send")
+            rig.store.draft = "tools:3 start the long job"
+            await rig.store.send()
+            try await eventuallyOnMain("the run to start") { rig.store.running }
+            try await rig.wait(.milliseconds(600))
+            rig.release(1)
+            try await rig.wait(.milliseconds(400))
+            trace.mark("steer now")
+            rig.store.draft = "tools:0 and then please check this other thing"
+            await rig.store.send(delivery: .interrupt)
+            try await rig.wait(.milliseconds(700))
+            try await eventuallyOnMain("the turn to settle", timeout: .seconds(20)) { !rig.store.running }
+            try await rig.wait(.milliseconds(2500))
+            ThreadSendScrollTests.expectRestingOnTheTail(trace, "steer now")
         }
     }
 

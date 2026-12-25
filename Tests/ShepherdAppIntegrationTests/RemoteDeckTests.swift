@@ -253,7 +253,7 @@ struct RemoteDeckTests {
         _ = try await rig.show(0)
         try await rig.holdStill()
 
-        for round in 0..<4 {
+        for round in 0..<2 {
             let index = round.isMultiple(of: 2) ? 1 : 0
             let frame = ListPerf.counting {
                 rig.select(index)

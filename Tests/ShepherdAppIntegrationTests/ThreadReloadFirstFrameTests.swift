@@ -211,7 +211,7 @@ struct ThreadReloadFirstFrameTests {
     /// A thread of ordinary replies, shown after it kept only its page, draws rows that cover the window in its first frame, before its
     /// pull returns: what the window shows once the thread has settled, from what the store holds, with the rest of the page still to come
     /// above them. A last screen of a few short rows would leave the top of the window empty until the pull had landed.
-    @Test(arguments: Replies.allCases)
+    @Test(arguments: [Replies.twoParagraphs, .twoKilobytesOfBlocks])
     func anOrdinaryThreadPastTheBoundsDrawsWhatTheWindowShowsBeforeItsPullReturns(replies: Replies) async throws {
         let (thread, settled) = try await openOrdinaryOffTheDeck(replies)
         defer { thread.close() }

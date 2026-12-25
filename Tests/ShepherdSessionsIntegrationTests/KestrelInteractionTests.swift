@@ -223,13 +223,17 @@ struct KestrelInteractionTests {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         let hooks: [String: Any] = ["hooks": ["SessionStart": [["matcher": "startup", "hooks": [["type": "command",
-            "command": "sleep 3; echo 'the fixture context'"]]]]]]
+            "command": "while [ ! -f go ]; do sleep 0.1; done; echo 'the fixture context'"]]]]]]
         let folder = kestrel.project.appendingPathComponent(".shepherd", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: hooks).write(to: folder.appendingPathComponent("hooks.json"))
         let thread = try await kestrel.startThread()
 
-        _ = try await thread.send("recall it", from: try await thread.ready())
+        let ready = try await thread.ready()
+        async let sent = thread.send("recall it", from: ready)
+        try await Self.messageHeld(thread, on: kestrel)
+        try Data().write(to: kestrel.project.appendingPathComponent("go"))
+        #expect(try await sent.failureCode == nil)
         let settled = try await thread.settled("the start hook and the reply") {
             $0.messages.contains { $0.hook?.event == "SessionStart" } && $0.messages.last { $0.role == "assistant" } != nil
         }
