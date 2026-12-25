@@ -65,7 +65,7 @@ class PublicationTests(unittest.TestCase):
                     "FAKE_RELEASES": str(self.state), "FAKE_LOG": str(self.log),
                     "SPARKLE_PRIVATE_KEY": "fixture-not-secret", "TAG": "trigger", "GH_TOKEN": "fake"}
         self.pin = {"identity": "sparkle", "state": {"revision": "c" * 40}}
-        self.limits = ("attempt 90,180,600", "attempt 10,10,10")  # the workflow's, and a shorter pause between attempts
+        self.limits = ("attempt 90,180,1200", "attempt 10,10,10")  # the workflow's, and a shorter pause between attempts
         self.program("curl", '''#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
@@ -307,7 +307,7 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         self.env["FAKE_REAL_ASSETS"] = "1"
         self.env["APPCAST_ARCHIVE_CACHE"] = str(self.root / "archives")
         night = {"tag": "nightly-202610010001", "asset": "Shepherd-Nightly.dmg", "stalls": True}
-        self.limits = ("attempt 90,180,600", "attempt 6,30")
+        self.limits = ("attempt 90,180,1200", "attempt 6,30")
         result = self.publish([night])
         self.assertIn("Attempt 1 of 2 did not finish in 6s", result.stderr)
         self.assertEqual(self.archive_downloads(), [night["tag"]] * 2)
