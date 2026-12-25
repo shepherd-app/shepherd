@@ -62,7 +62,9 @@ enum ClaudeCommandShell {
         if let restore {
             // Only what Claude Code itself was started with: a server's own setting stays.
             lines += ["[ \"${HOME-}\" != \(shellQuoted(root.path)) ] || unset HOME", "[ \"${LANG-}\" != en_US.UTF-8 ] || unset LANG",
-                      ". \(shellQuoted(restore))"] + export(fallbacks)
+                      ". \(shellQuoted(restore))",
+                      // An app started from Finder has no locale to hand on, and without one a command garbles accented text.
+                      "[ -n \"${LANG-}${LC_ALL-}${LC_CTYPE-}\" ] || export LANG=en_US.UTF-8"] + export(fallbacks)
         } else if hasGit || hasGH {
             lines += export(set.merging(["HOME": person.home.path]) { $1 }.merging(fallbacks) { $1 })
         }

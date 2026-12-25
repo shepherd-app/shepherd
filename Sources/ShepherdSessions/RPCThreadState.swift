@@ -593,8 +593,9 @@ final class RPCThreadState {
     /// running now, whether a check is scheduled, and the failure a stalled run ends with.
     var lastEventAt = ContinuousClock.now
     /// The same moment for the stall watch, on a clock that stops while the Mac sleeps: time asleep is not silence.
-    lazy var lastEventAwake = awakeNow()
-    var awakeNow: @Sendable () -> SuspendingClock.Instant = { .now }
+    var lastEventAwake = SuspendingClock.now
+    /// Set before anything runs, so a turn adopted from an earlier process is silent from then on, not from its first check.
+    var awakeNow: @Sendable () -> SuspendingClock.Instant = { .now } { didSet { lastEventAwake = awakeNow() } }
     /// How this pi's start is going, from when the thread was made (with its pi): `startStalled`.
     private var startProgress = StartProgress(began: .now)
 
