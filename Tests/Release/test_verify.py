@@ -676,6 +676,18 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(machine_queue.held(), {"suite"})
         self.assertEqual(machine_queue.held(), set())
 
+    def test_a_queued_xcodebuild_that_names_no_job_count_gets_the_machines(self):
+        jobs = str(machine_queue.jobs())
+        for command, ran in ((["xcodebuild", "-scheme", "Shepherd iOS", "build"], ["xcodebuild", "-jobs", jobs, "-scheme", "Shepherd iOS", "build"]),
+                             (["/usr/bin/xcodebuild", "build"], ["/usr/bin/xcodebuild", "-jobs", jobs, "build"]),
+                             (["xcodebuild", "-jobs", "4", "build"], ["xcodebuild", "-jobs", "4", "build"]),
+                             (["swift", "build"], ["swift", "build"])):
+            with self.subTest(command=command), patch.object(machine_queue.shared_packages, "share"), \
+                    patch.object(machine_queue.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(machine_queue.main(["run", "build", "--", *command]), 0)
+                self.assertEqual(run.call_args.args[0], ["nice", "-n", "10", *ran])
+
     def test_the_build_lane_cannot_wait_for_the_simulator(self):
         with machine_queue.lane("build", "a build"), self.assertRaises(SystemExit):
             with machine_queue.lane("simulator", "a flow"):
