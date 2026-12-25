@@ -9,7 +9,7 @@ import ShepherdUI
 /// thread works in a git checkout or has subagents. Where the transcript's column and the card both
 /// fit beside each other it is the whole card; narrower (a small window), it folds to one row that
 /// opens on hover or a click, so it never sits on the transcript's text. It reads only while its
-/// thread is on screen, and never takes focus.
+/// thread is on screen in a window that can be seen, and never takes focus.
 /// Wide enough, the card takes a column at the right and the transcript centers in the rest;
 /// narrower, the card folds to one row over the corner.
 struct BranchCardDock: ViewModifier {
@@ -46,23 +46,39 @@ struct BranchCardDock: ViewModifier {
             }
             .onGeometryChange(for: Bool.self) { $0.size.width >= AppLayout.branchCardWideThread } action: { wide = $0 }
             // On the thread, not the card: the card draws nothing until its first read lands.
-            .task(id: store.flatMap { store in
-                branch.map { ReadKey(branch: $0, changedFiles: changedFiles, active: active, request: store.refreshRequest) }
-            }) {
-                guard let store, active else { return }
-                while !Task.isCancelled {
-                    await store.refresh()
-                    try? await Task.sleep(for: BranchCardStore.interval)
-                }
+            .modifier(BranchCardReads(store: store, branch: branch, changedFiles: changedFiles, active: active))
+    }
+}
+
+/// Reads the card while its thread is on screen and the main window can be seen: nobody sees a covered, minimized or hidden
+/// window's card, and each read is several git processes and a `gh`. It reads the window's presence itself, so a window
+/// showing or hiding reruns this modifier and no `BranchCardDock` body.
+private struct BranchCardReads: ViewModifier {
+    let store: BranchCardStore?
+    let branch: String?
+    let changedFiles: Int
+    let active: Bool
+    @Environment(\.mainWindowVisible) private var visible
+
+    func body(content: Content) -> some View {
+        content.task(id: store.flatMap { store in
+            branch.map { ReadKey(branch: $0, changedFiles: changedFiles, active: active, visible: visible, request: store.refreshRequest) }
+        }) {
+            guard let store, active, visible else { return }
+            while !Task.isCancelled {
+                await store.refresh()
+                try? await Task.sleep(for: BranchCardStore.interval)
             }
+        }
     }
 
     /// Read again when the branch moves, a turn ends, the view model asks (its checkout's count
-    /// moved while the thread was on screen), or the thread shows.
+    /// moved while the thread was on screen), or the thread or its window shows.
     private struct ReadKey: Equatable {
         let branch: String
         let changedFiles: Int
         let active: Bool
+        let visible: Bool
         let request: Int
     }
 }
