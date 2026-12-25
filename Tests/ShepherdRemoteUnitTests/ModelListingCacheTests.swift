@@ -183,6 +183,37 @@ struct AccountListingCacheTests {
         #expect(rows != nil && config.accounts(on: host, page: .claude) == rows)
     }
 
+    @Test func aPagesFailedReadStopsBeingSaidOnceThePageIsReadAgain() async {
+        let (client, host) = host(), config = ClientHostConfig()
+        await config.refresh(.kestrel, on: host)
+        await config.refresh(.claude, on: host)
+        client.refuses = true
+        await config.refresh(.claude, on: host)
+        #expect(config.problems[host.id] != nil)
+        client.refuses = false
+        await config.refresh(.kestrel, on: host)
+        #expect(config.problems[host.id] != nil, "another page's read says nothing about this one")
+        await config.refresh(.claude, on: host)
+        #expect(config.problems[host.id] == nil)
+
+        // What a tap was refused stays until it is dismissed.
+        client.drops = true
+        await config.perform(.harnessAccount(harness: "claude", provider: "subscription", action: .signIn), on: host)
+        let refused = config.problems[host.id]
+        await config.refresh(.claude, on: host)
+        #expect(refused != nil && config.problems[host.id] == refused)
+
+        // A tap refused in the words a failed read used is still the tap's.
+        client.drops = false
+        client.refuses = true
+        await config.refresh(.claude, on: host)
+        await config.perform(.harnessAccount(harness: "claude", provider: "subscription", action: .signIn), on: host)
+        let words = config.problems[host.id]
+        client.refuses = false
+        await config.refresh(.claude, on: host)
+        #expect(words != nil && config.problems[host.id] == words)
+    }
+
     @Test func oneAccountThatCannotBeReadKeepsWhatItSaidAndTheOthersAreSaved() async throws {
         let root = try makeScratchDirectory("alc")
         defer { try? FileManager.default.removeItem(at: root) }

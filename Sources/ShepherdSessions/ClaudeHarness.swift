@@ -78,8 +78,13 @@ public struct ClaudeHarness: AgentHarness {
         let reported = try ClaudeAccount(executable: executable, root: home).availableModels()
         guard !reported.isEmpty else { throw AgentStartFailure(message: "Claude Code listed no models.") }
         Self.cache.withLock { $0 = (key, Date(), reported) }
+        // The adapter is another process: this is how it knows which models take thinking summaries.
+        ClaudeOptions.saveEffortModels(reported.filter { !$0.effortLevels.isEmpty }.map(\.id), root: home)
         return reported
     }
+
+    /// Settings ▸ Claude Code, which a running thread's adapter reads before each turn.
+    func writeOptions(_ values: HarnessSettings.Values) throws { try ClaudeOptions.write(values, root: home) }
 
     /// Sign-in, sign-out and key changes can change which models the account offers.
     static func invalidateModels() { cache.withLock { $0 = nil } }
@@ -125,6 +130,8 @@ public struct ClaudeHarness: AgentHarness {
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         guard let executable else { throw AgentStartFailure(message: "Install Claude Code in Settings ▸ Claude Code, then retry.") }
         let account = ClaudeAccount(executable: executable, root: home)
+        // Before the environment is built, which reads them.
+        try writeOptions(launch.options)
         guard account.isSignedIn() else {
             throw AgentStartFailure(message: "Sign in to Claude Code or add an API key in Settings ▸ Claude Code, then retry.")
         }
@@ -141,6 +148,7 @@ public struct ClaudeHarness: AgentHarness {
         guard let folder = directory(session), let app = Bundle.main.executablePath else {
             throw AgentStartFailure(message: "Could not start this Claude Code thread.")
         }
+        try writeOptions(launch.options)
         var env = environment
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let coordinator = agent.coordinatorFor != nil, readOnly = agent.sideChatOf != nil

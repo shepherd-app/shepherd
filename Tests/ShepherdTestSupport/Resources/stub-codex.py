@@ -47,6 +47,11 @@ if "--version" in sys.argv:
     print("codex-cli 0.154.0")
     sys.exit(0)
 
+# The list a binary ships with, which takes no account and no settings.
+if sys.argv[1:] == ["debug", "models", "--bundled"]:
+    print(json.dumps({"models": [{"slug": "gpt-fixture", "context_window": 272000}]}))
+    sys.exit(0)
+
 unset = [setting for setting in ('cli_auth_credentials_store="file"', 'mcp_oauth_credentials_store="file"', "features.plugins=false")
          if setting not in sys.argv]
 if unset:

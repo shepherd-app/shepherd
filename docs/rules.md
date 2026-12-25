@@ -194,7 +194,7 @@ persisted, with no sidebar rows; a subagent's question goes to its parent, never
 - Run it only after Google's signature (team `EQHXZ8M8AV`) and the minimum version pass. Never log its
   stderr or show its error text: either can hold secrets.
 - Ordinary threads get agy's full-access flag on each launch, start and resume. Restricted threads
-  (`MuseHarness.fullAccess` is false) never do. Never answer a permission request with an
+  (`MuseHarness.fullAccess` is false, or Ask before acting is on) never do. Never answer a permission request with an
   always-allow option, which agy could save.
 - Never offer Antigravity to another harness as a model provider, nor for titles, commit text, suggested prompts or image
   description: Google's terms forbid using it as a raw model proxy.

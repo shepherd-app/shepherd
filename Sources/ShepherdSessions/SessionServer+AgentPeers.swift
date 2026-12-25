@@ -161,7 +161,7 @@ extension SessionServer {
                                                    thinking: thinking ?? defaults.thinking, initialPrompt: prompt)
             // It nests under the thread that started it, one deeper; nothing else ties them together.
             request.startedBy = StartedBy(agentID: sender.id, agentTitle: sender.name, at: Self.nowMilliseconds(), depth: sender.threadDepth + 1,
-                                          asksFirst: Self.asksFirst(sender, in: state))
+                                          asksFirst: startsAskingThreads(sender, in: state))
             if place == .checkout, branch != nil {
                 respond(.failed(code: "invalid", message: "branch is for place worktree; a checkout works on the branch it has"))
                 return

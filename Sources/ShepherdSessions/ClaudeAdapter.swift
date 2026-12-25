@@ -16,6 +16,9 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// The last turn was too long for the model: the host hands over the whole conversation, compacted, when the thread
     /// next comes back (`ClaudeHarness.pendingHandover`).
     private var refused = false
+    /// Settings ▸ Claude Code ▸ Memory as this Claude session started. A resumed session keeps its first system prompt,
+    /// so a later change reaches only the next session.
+    private var remembers = false
     private var history = [Data]()
     private var context: String?
     /// How much of `context` the running turn was given. A row that joins the thread mid-turn adds past it, for the next one.
@@ -145,6 +148,7 @@ final class ClaudeAdapter: @unchecked Sendable {
             nativeID = state["id"]
             context = state["context"]
             refused = state["refused"] != nil
+            remembers = state["memory"] != nil
             counted = state["counted"].flatMap(Double.init)
         }
         if let path = args["--seed-history"] {
@@ -170,6 +174,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         state["id"] = nativeID
         state["context"] = context
         state["refused"] = refused ? "1" : nil
+        state["memory"] = remembers ? "1" : nil
         state["counted"] = counted.map { String($0) }
         try PiHome.write(JSONEncoder().encode(state), to: binding, mode: 0o600)
     }
@@ -477,7 +482,23 @@ final class ClaudeAdapter: @unchecked Sendable {
         input += try JSONSerialization.data(withJSONObject: frame) + Data([10])
         // Fast mode goes in the session's settings, Anthropic's documented way to use it with `-p`.
         let speed = fast == nil ? "" : #","fastMode":\#(fast == true)"#
-        let settings = #"{"disableAllHooks":\#(hooks.isEmpty),"disableBundledSkills":true,"disableSkillShellExecution":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/CLAUDE.md","**/CLAUDE.local.md"]"# + speed + "}"
+        // Settings ▸ Claude Code, read again for each turn. A side chat and a helper keep no memory.
+        let chosen = account.map { ClaudeOptions.read(root: $0.root) } ?? ClaudeOptions()
+        let helper = options["--helper"] != nil
+        if nativeID == nil { remembers = chosen.memory }
+        let memory = remembers && tools == "default" && !helper
+        var extra = speed
+        if !helper, let style = chosen.answerStyle { extra += #","outputStyle":"\#(style)""# }
+        if !chosen.commitCredit { extra += #","attribution":{"commit":"","pr":"","sessionUrl":false}"# }
+        let known = [(stats["windows"] as? [String: Int])?[model], account.flatMap { ClaudeOptions.window(of: model, root: $0.root) }]
+        if !helper, let window = chosen.compactWindow(modelWindow: known.compactMap { $0 }.max()) {
+            extra += #","autoCompactWindow":\#(window)"#
+        }
+        // Memory never brings in the person's or a project's instruction files, which Shepherd passes itself.
+        let autoMemory = memory ? "" : #""autoMemoryEnabled":false,"#
+        // A rule in a project or in Shepherd's own Claude home is an instruction file too.
+        let excludes = #""**/CLAUDE.md","**/CLAUDE.local.md""# + (memory ? #","**/.claude/rules/**","**/config/rules/**""# : "")
+        let settings = #"{"disableAllHooks":\#(hooks.isEmpty),"disableBundledSkills":true,"disableSkillShellExecution":true,\#(autoMemory)"claudeMdExcludes":[\#(excludes)]"# + extra + "}"
         let prompt = try String(contentsOfFile: instructions, encoding: .utf8) + "\n" + skills.automatic + "\n" + sections.keys.sorted().compactMap { sections[$0] }.joined(separator: "\n")
         let system = file.deletingLastPathComponent().appendingPathComponent("system.md")
         try PiHome.write(Data(prompt.utf8), to: system, mode: 0o600)
@@ -487,15 +508,24 @@ final class ClaudeAdapter: @unchecked Sendable {
         // Full permissions, as on every harness. Leave out only what needs Claude Code to stay open
         // between turns (Shepherd runs one CLI per turn) or what Shepherd does itself.
         if tools == "default" {
-            args += ["--disallowedTools", Self.disallowedTools(environment: ProcessInfo.processInfo.environment).joined(separator: ",")]
+            let denied = Self.disallowedTools(environment: ProcessInfo.processInfo.environment) + (chosen.webAccess ? [] : ["WebSearch", "WebFetch"])
+            args += ["--disallowedTools", denied.joined(separator: ",")]
         }
         if !tools.isEmpty { args += ["--add-dir", workspace] }
         if let effort { args += ["--effort", effort] }
+        // Only for a model that lists effort levels: another refuses adaptive thinking.
+        if !helper, chosen.thinkingSummaries, let account, ClaudeOptions.effortModels(root: account.root).contains(model) {
+            args += ["--thinking", "adaptive", "--thinking-display", "summarized"]
+        }
         if let nativeID { args += ["--resume", nativeID] }
         let cli = Process(), stdin = Pipe(), stdout = Pipe()
         cli.executableURL = URL(fileURLWithPath: executable)
         cli.arguments = args
         var env = try account?.threadEnvironment() ?? ["HOME": file.deletingLastPathComponent().path, "PATH": "/usr/bin:/bin"]
+        if memory {
+            env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = nil
+            env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = nil
+        }
         env[ThreadProcessSweep.threadKey] = ProcessInfo.processInfo.environment[ThreadProcessSweep.threadKey]
         env[ThreadProcessSweep.bashKey] = ProcessInfo.processInfo.environment[ThreadProcessSweep.bashKey]
         // `idle` says no turn is queued, so stdin can close without waiting one out. It follows each `result`, with
@@ -801,7 +831,15 @@ final class ClaudeAdapter: @unchecked Sendable {
             stats["contextUsage"] = nil
             stats["contextModel"] = model
             // The thread's own model: Claude Code also calls a small model for side tasks in the same turn.
-            if let window = Self.contextWindow(event["modelUsage"] as? [String: Frame], model: model), let contextTokens {
+            let window = Self.contextWindow(event["modelUsage"] as? [String: Frame], model: model)
+            if let window {
+                // The largest seen: a turn under a smaller Compact at may report that as its window.
+                var windows = stats["windows"] as? [String: Int] ?? [:]
+                windows[model] = max(window, windows[model] ?? 0)
+                stats["windows"] = windows
+                if let account { ClaudeOptions.saveWindow(window, of: model, root: account.root) }
+            }
+            if let window, let contextTokens {
                 stats["contextUsage"] = ["tokens": contextTokens, "contextWindow": window,
                                          "percent": 100 * Double(contextTokens) / Double(window)] as Frame
             }

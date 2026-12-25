@@ -1,3 +1,4 @@
+import UIKit
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
@@ -14,6 +15,9 @@ extension FixtureCatalog {
             // Settings ▸ Harnesses: Pi (its switch, the providers that moved from Models) and Kestrel (its switch, its own subscriptions
             // and keys); Studio has Kestrel on.
             FixtureScreen(name: "settings-pi", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings),
+            // Pi's Limits, the last of its cards, where a menu's longest value has the least room.
+            FixtureScreen(name: "settings-pi-options", hosts: FixtureData.configuredHosts(), routes: [.settings(.pi)], tab: .settings,
+                          prepare: { _ in await FixtureData.scrollToEnd() }),
             FixtureScreen(name: "settings-kestrel", hosts: FixtureData.configuredHosts(), routes: [.settings(.kestrel)], tab: .settings),
             FixtureScreen(name: "settings-claude", hosts: FixtureData.configuredHosts(claude: true), routes: [.settings(.claude)], tab: .settings),
             FixtureScreen(name: "settings-claude-missing", hosts: FixtureData.configuredHosts(claude: false), routes: [.settings(.claude)], tab: .settings),
@@ -39,6 +43,13 @@ extension FixtureCatalog {
             FixtureScreen(name: "settings-codex-old",
                           hosts: FixtureData.configuredHosts(codex: [], codexNote: "0.140.0, needs 0.154.0"),
                           routes: [.settings(.codex(host: nil))], tab: .settings),
+            // A harness's own cards, further down its page than the first screen reaches.
+            FixtureScreen(name: "settings-muse-options", hosts: FixtureData.configuredHosts(muse: FixtureData.museSignedOut),
+                          routes: [.settings(.muse(host: FixtureData.studio))], tab: .settings,
+                          prepare: { _ in await FixtureData.scrollToEnd() }),
+            FixtureScreen(name: "settings-codex-options", hosts: FixtureData.configuredHosts(codex: FixtureData.codexSignedOut),
+                          routes: [.settings(.codex(host: FixtureData.studio))], tab: .settings,
+                          prepare: { _ in await FixtureData.scrollToEnd() }),
             // Settings ▸ Antigravity on Studio: on and signed in, signed out, too old and not installed.
             FixtureScreen(name: "settings-antigravity", hosts: FixtureData.configuredHosts(antigravity: FixtureData.antigravity(.signedIn)),
                           routes: [.settings(.antigravity(host: FixtureData.studio))], tab: .settings,
@@ -123,6 +134,26 @@ extension FixtureCatalog {
 }
 
 extension FixtureData {
+    /// Puts every scrolling page at its end, once what it reads from the host has stopped making it taller.
+    @MainActor static func scrollToEnd() async {
+        func scrolls(in view: UIView) -> [UIScrollView] {
+            (view as? UIScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls)
+        }
+        var heights: [CGFloat] = []
+        for _ in 0..<50 {
+            try? await Task.sleep(for: .milliseconds(200))
+            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            let pages = windows.flatMap(scrolls)
+            let now = pages.map(\.contentSize.height)
+            for page in pages {
+                let end = page.contentSize.height + page.adjustedContentInset.bottom - page.bounds.height
+                if end > page.contentOffset.y { page.contentOffset.y = end }
+            }
+            if now == heights { break }
+            heights = now
+        }
+    }
+
     static let museSignedOut = [
         HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .notSignedIn),
         HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .notSignedIn),

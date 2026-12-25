@@ -476,6 +476,9 @@ struct SettingsSearchHit: Identifiable, Hashable {
             default: return nil
             }
         }
+        if let setting = HarnessSettings.settings(of: "pi").first(where: { $0.title == item }) {
+            return HarnessOptionGroups.id("pi", setting.group)
+        }
         switch item {
         case "Extensions": return ExtensionsSettingsGroup.scrollID
         case "APPEND_SYSTEM.md": return PiSettings.instructionsID

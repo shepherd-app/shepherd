@@ -9,6 +9,9 @@ public struct AntigravityPresentation: Equatable, Sendable {
         + "Deny rules in your own Antigravity settings still apply."
     public static let restricted = "Loops and threads sent from another Mac ask first, and so do the threads they start, "
         + "unless your own Antigravity settings allow it."
+    public static let asking = "Antigravity threads ask before acting. Allow and deny rules in your own Antigravity settings still apply."
+    /// What the page says Antigravity threads may do, which Ask before acting decides.
+    public static func access(asks: Bool) -> [String] { asks ? [asking] : [fullAccess, restricted] }
     public static let thisMac = "this Mac"
     /// The host's `problem` when Antigravity isn't installed. Nothing is broken then, so it isn't drawn as a problem.
     public static let notInstalled = "Install Antigravity in Settings ▸ Antigravity on this Mac."

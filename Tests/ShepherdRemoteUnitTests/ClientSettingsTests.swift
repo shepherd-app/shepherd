@@ -253,6 +253,24 @@ actor SettingsRequestGate {
     }
 }
 
+@Suite("Another Mac's Ask before acting")
+struct RemoteAsksFirstTests {
+    private func host(_ client: FakeSettingsClient?, _ capabilities: Set<String>) -> SettingsHost {
+        SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: capabilities)
+    }
+
+    @Test func theWordsAboutAccessFollowThatMacsSwitch() async {
+        let serves: Set<String> = [Capability.hostSettings.rawValue, Capability.hostSettingsHarnessOptions.rawValue]
+        let on = FakeSettingsClient(settings: HostSettings(harnessOptions: ["codex": ["askFirst": "on"]]))
+        #expect(await host(on, serves).asksFirst("codex") == true)
+        #expect(await host(on, serves).asksFirst("antigravity") == false)
+        #expect(await host(nil, serves).asksFirst("codex") == nil, "not connected: nothing is claimed")
+        let older = FakeSettingsClient()
+        #expect(await host(older, [Capability.hostSettings.rawValue]).asksFirst("codex") == false, "it has no switch")
+        #expect(older.requests.isEmpty)
+    }
+}
+
 @Suite("Client settings")
 @MainActor
 struct ClientSettingsTests {

@@ -51,6 +51,8 @@ struct HarnessAccountSettings: View {
     var preview: [HostProviderStatus]? = nil
     private var config: ClientHostConfig { vm.harnessAccountConfig }
     @State private var selected: HostProviderStatus?
+    /// Another Mac's Ask before acting, once it has said.
+    @State private var remoteAsks: Bool?
 
     private var host: SettingsHost? {
         if let id = vm.harnessSettingsHostID {
@@ -76,7 +78,9 @@ struct HarnessAccountSettings: View {
             }
             if engine == .codex {
                 VStack(alignment: .leading, spacing: SH.Space.xs) {
-                    SettingsNote(text: CodexAccount.access)
+                    if let asks = remote ? remoteAsks : HarnessSettings.asksFirst("codex", in: vm.settings.harnessOptions) {
+                        SettingsNote(text: CodexAccount.access(asks: asks))
+                    }
                     SettingsNote(text: CodexAccount.home)
                 }
                 .padding(.horizontal, SH.Space.xs)
@@ -84,6 +88,15 @@ struct HarnessAccountSettings: View {
             if showAccounts {
                 accountGroups(target: target, remote: remote, supported: supported)
             }
+            // Another Mac's settings are changed there, or from a phone.
+            if !remote {
+                HarnessOptionGroups(settings: vm.settings, harness: engine.rawValue)
+            }
+        }
+        .task(id: remote && engine == .codex && target?.isConnected == true ? target?.id : nil) {
+            remoteAsks = nil
+            guard remote, engine == .codex else { return }
+            remoteAsks = await target?.asksFirst("codex")
         }
         // Load after installation, and whenever the host reports an account change.
         .task(id: Load(serves: showAccounts && target?.isConnected == true ? supported : nil,

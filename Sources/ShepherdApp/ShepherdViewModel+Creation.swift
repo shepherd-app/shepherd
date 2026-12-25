@@ -164,6 +164,13 @@ extension ShepherdViewModel {
             return
         }
         settings.resetToDefaults()
+        // Pi's retries, response timeout and cache warming have their only copy in Shepherd's pi settings.json.
+        let home = pi.files
+        PiLimits.queue.async {
+            for option in PiLimits.values(in: home).keys {
+                do { try PiLimits.set(option, to: nil, in: home) } catch { NSLog("Shepherd: Pi setting not reset: \(error)") }
+            }
+        }
         keybindings.resetAll()
         _ = themeManager.resetToDefault()
         themeManager.applyApplicationAppearance()

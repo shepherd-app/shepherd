@@ -240,8 +240,9 @@ final class MuseBridge: ToolHookAdapter {
         }
         var params: MuseFrame = ["commandId": Self.commandID(), "config": config, "modelId": model]
         // Approval mode alone cannot remove a saved session's filesystem and network grants.
-        if configuration.fullAccess || resume {
-            params["permissionProfile"] = configuration.fullAccess ? ":unrestricted" : ":auto-review"
+        if configuration.fullAccess || configuration.asksPerson || resume {
+            params["permissionProfile"] = configuration.fullAccess ? ":unrestricted"
+                : configuration.asksPerson ? ":ask-me" : ":auto-review"
         }
         if resume {
             params["sessionId"] = destination.nativeID

@@ -151,7 +151,8 @@ public enum SHRowDot: Sendable {
 }
 
 /// A card row (settings): title, optional description and inline problem (in `failed`), and a
-/// trailing control. At least 52pt, scaled by density. The problem line discloses; animate the
+/// trailing control. At least 52pt, scaled by density. A Settings hint is one line unless `wrapsDescription`, for one
+/// that must be read whole. The problem line discloses; animate the
 /// page around it (`shAnimation(.disclosure, value: problem)`) so the card grows in step.
 /// `problemHelp` is the problem's tooltip: the technical reason behind the plain sentence.
 public struct SHCardRow<Control: View>: View {
@@ -164,12 +165,14 @@ public struct SHCardRow<Control: View>: View {
     let monoTitle: Bool
     let indented: Bool
     let descriptionTone: SHRowTone
+    let wrapsDescription: Bool
     @ViewBuilder let control: () -> Control
 
     public init(_ title: String, description: String? = nil, descriptionTone: SHRowTone = .normal, problem: String? = nil, problemHelp: String? = nil,
                 style: SHCardRowStyle = .standard, dot: SHRowDot? = nil, monoTitle: Bool = false, indented: Bool = false,
-                @ViewBuilder control: @escaping () -> Control) {
+                wrapsDescription: Bool = false, @ViewBuilder control: @escaping () -> Control) {
         self.descriptionTone = descriptionTone
+        self.wrapsDescription = wrapsDescription
         self.dot = dot
         self.monoTitle = monoTitle
         self.indented = indented
@@ -196,7 +199,8 @@ public struct SHCardRow<Control: View>: View {
                         if settings {
                             SHMarkupText(description, size: SHTextStyle.caption.size,
                                            lineHeight: SHCardRowMetrics.settingsDescriptionLineHeight)
-                                .lineLimit(1).truncationMode(.tail)
+                                .lineLimit(wrapsDescription ? nil : 1).truncationMode(.tail)
+                                .fixedSize(horizontal: false, vertical: wrapsDescription)
                                 .frame(minHeight: SHCardRowMetrics.settingsLineHeight, alignment: .leading)
                         } else {
                             Text(description).shText(.caption)

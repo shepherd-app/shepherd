@@ -33,7 +33,12 @@ The app sets these and never reads them from the user's environment.
   one or put it in an argument. Only the commands it runs get `SHEPHERD_OWNED_THREAD` and
   `SHEPHERD_OWNED_BASH` (below), which the adapter names in codex's `shell_environment_policy.set`, never
   in codex's own environment.
-  `SHEPHERD_CODEX_CHILD` lets Pi's children extension launch a Codex model.
+  `SHEPHERD_CODEX_CHILD` lets Pi's children extension launch a Codex model. `SHEPHERD_CODEX_OPTIONS` holds
+  what was changed on Settings ▸ Codex, as JSON, and is absent otherwise.
+- The Muse Code adapter gets `SHEPHERD_MUSE_SHARE`, `_WEB_OFF`, `_USAGE_OFF` and `_ASK`, each `1` only when
+  Settings ▸ Muse Code says so. It always tells `muse serve` `--contributor-mode on` or `off`.
+- `SHEPHERD_EXT_ANSWER_STYLE`: the file a pi agent's answer-style extension rereads on each request; no
+  file is pi's own default.
 - `SHEPHERD_KESTREL_CHILD`: with Kestrel on, lets Pi's children extension launch a Kestrel model.
 - Kestrel gets `SHEPHERD_AGENT_ID`, `SHEPHERD_SOCKET` and `SHEPHERD_HARNESS_SESSION`.
   `SHEPHERD_HOST_TOOLS=1` marks host-provided tools, not permission to act for a thread. A Kestrel side
@@ -57,6 +62,8 @@ The app sets these and never reads them from the user's environment.
   the verified `agy`, Shepherd's files and what the thread runs.
 - `SHEPHERD_ANTIGRAVITY_FULL_ACCESS=1`: ordinary threads only, decided on every launch and never
   inherited. The adapter then starts `agy acp` with its full-access flag.
+- `SHEPHERD_ANTIGRAVITY_COMPACT_AT`: Settings ▸ Antigravity ▸ Compact at, when chosen; the adapter gives `agy`
+  `AGY_CLI_AUTO_COMPACT_OVERRIDE`, which is never taken from your own environment.
 - `SHEPHERD_ANTIGRAVITY_SEED` (another harness's conversation), `_MCP` (Settings' MCP servers, secrets
   included), `_INSTRUCTIONS` (a file) and `_SKILLS` (folders).
 - `agy` itself gets only `PATH`, `HOME`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `SHELL`,
@@ -128,7 +135,7 @@ other tool. The threads it dispatches to never have it set.
 | `SHEPHERD_PI_ENGINE` | Debug builds only: one executable the launcher starts instead of the bundled engine; never looked up on `PATH`. |
 | `SHEPHERD_HOOKS_HOME` | Debug builds: the home whose hooks files (`.shepherd/hooks.json`, `.claude/settings.json`, `.codex/…`) Settings ▸ Hooks reads and writes, instead of `HOME`. The host also passes the resolved home to every pi agent under this name, in any build. |
 | `SHEPHERD_YOUR_PI` | A decoy standalone pi folder in tests, planted to prove Shepherd never reads it. |
-| `SHEPHERD_COMMAND_LIMIT_SECONDS` | Test seam, never set by the app: replaces the 20-minute limit on a bash call with no timeout. |
+| `SHEPHERD_COMMAND_LIMIT_SECONDS` | Replaces the 20-minute limit on a pi bash call with no timeout. The host sets it only when Settings ▸ Pi ▸ Command time limit is not the default, and helpers inherit it. |
 | `SHEPHERD_PREVIEW_DIR`, `SHEPHERD_LIVE_MODEL`, `SHEPHERD_PERF_REPORT` | Enable preview renders, the live-model run and timing reports ([testing](testing.md)). |
 | `SHEPHERD_PREVIEW_ONLY` | Comma-separated words limiting `everySurfaceRenders` to matching surfaces. |
 | `SHEPHERD_REQUIRE_OCR=1` | Fail, rather than skip, tests where Vision can't read text. |

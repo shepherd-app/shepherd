@@ -432,7 +432,7 @@ struct OnboardingView: View {
                         }
                         if engine == .muse { SettingsNote(text: MuseAccount(host: "this Mac").sharing) }
                         if engine == .codex {
-                            SettingsNote(text: CodexAccount.access)
+                            SettingsNote(text: CodexAccount.access(asks: HarnessSettings.asksFirst("codex", in: vm.settings.harnessOptions)))
                             SettingsNote(text: CodexAccount.home)
                         }
                         let keys = rows.filter { $0.badge == "API key" }

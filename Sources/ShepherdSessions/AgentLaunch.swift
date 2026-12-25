@@ -25,6 +25,8 @@ public struct AgentLaunchSettings: Equatable, Sendable {
     public var threadsStartThreads = false
     /// Settings ▸ Experiments ▸ Computer use.
     public var computerUse = false
+    /// What a person changed on the harness pages (`HarnessSettings`), but for Pi's three in its own settings.json.
+    public var harnessOptions: HarnessSettings.Values = [:]
 
     public init() {}
 }
@@ -77,7 +79,7 @@ public enum AgentLaunch {
                                   inherited: SpaceInheritedDefaults? = nil,
                                   socketPath: String = ShepherdPaths.socketURL().path,
                                   mcp: () throws -> MCPLaunch?) throws -> SessionCommand {
-        try StatusExtension.command(
+        var command = try StatusExtension.command(
             home: pi.files,
             cwd: cwd,
             agentID: agent.id,
@@ -127,6 +129,16 @@ public enum AgentLaunch {
             model: modelOverride ?? (sessionIsFresh ? agent.model ?? inherited?.model : nil),
             thinking: sessionIsFresh ? agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:)) : nil
         )
+        command.env.merge(piCommandLimit(settings.harnessOptions)) { $1 }
+        return command
+    }
+
+    /// Settings ▸ Pi ▸ Command time limit, which the status extension gives a command without one. Nothing at its default.
+    static let commandLimitKey = "SHEPHERD_COMMAND_LIMIT_SECONDS"
+    static func piCommandLimit(_ options: HarnessSettings.Values) -> [String: String] {
+        guard let setting = HarnessSettings.setting("pi", HarnessSettings.Option.commandTimeLimit) else { return [:] }
+        let value = setting.value(in: options)
+        return value == setting.defaultValue ? [:] : [commandLimitKey: value]
     }
 
     /// The panes extension (pane_*, agent_*, automation_*, notify) is for threads. A design's

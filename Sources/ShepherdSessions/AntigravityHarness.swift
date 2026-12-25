@@ -96,7 +96,7 @@ struct AntigravityHarness: AgentHarness {
             throw Problem(description: "Antigravity couldn't open this session.")
         }
         // Muse Code's rule for who runs without asking, decided on every launch and never inherited from a parent.
-        let fullAccess = MuseHarness.fullAccess(for: agent, environment: launch.toolEnvironment)
+        let fullAccess = MuseHarness.fullAccess(for: agent, environment: launch.toolEnvironment, engine: id, options: launch.options)
         var env = Self.environment(inherited: discovery.inherited(), loginPath: discovery.loginPath, fullAccess: fullAccess)
         env.merge(launch.toolEnvironment) { $1 }
         env["SHEPHERD_AGENT_ID"] = agent.id.rawValue
@@ -105,6 +105,8 @@ struct AntigravityHarness: AgentHarness {
         env["SHEPHERD_SOCKET"] = launch.socketPath
         env[SessionServer.harnessSessionKey] = session
         env["SHEPHERD_ANTIGRAVITY_FULL_ACCESS"] = fullAccess ? "1" : nil
+        let share = HarnessSettings.value(id.rawValue, HarnessSettings.Option.compactAt, in: launch.options)
+        env[AntigravityConfiguration.compactKey] = share == HarnessSetting.unset ? nil : share
         env["SHEPHERD_ANTIGRAVITY_BINARY"] = binary.path
         env["SHEPHERD_ANTIGRAVITY_HOME"] = home.path
         env["SHEPHERD_ANTIGRAVITY_SESSION"] = session

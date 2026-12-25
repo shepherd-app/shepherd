@@ -105,6 +105,7 @@ public final class ClientHostConfig {
         loginPage[host] = nil
         harnessLoginProvider[host] = nil
         problems[host] = nil
+        readProblems[host] = nil
     }
 
     private func saved(_ host: UUID) -> [String: [HostProviderStatus]] {
@@ -203,6 +204,8 @@ public final class ClientHostConfig {
     }
     /// What failed last, per host and page, in words.
     public private(set) var problems: [UUID: String] = [:]
+    /// The problem each host's last failed read left, which reading that page again takes back.
+    @ObservationIgnored private var readProblems: [UUID: (page: Page, message: String)] = [:]
     public private(set) var busy: Set<UUID> = []
     @ObservationIgnored private var forgotten: Set<UUID> = []
     // The page, a host notification and a finished login can all read accounts at once.
@@ -234,6 +237,10 @@ public final class ClientHostConfig {
     /// Reads a page of the host afresh.
     public func refresh(_ page: Page, on host: SettingsHost) async {
         guard canRead(host), let client = host.client, !forgotten.contains(host.id) else { return }
+        if let failed = readProblems[host.id], failed.page == page {
+            readProblems[host.id] = nil
+            if problems[host.id] == failed.message { problems[host.id] = nil }
+        }
         let readID: UUID?
         if page.harness != nil {
             guard host.serves(RemoteProtocol.harnessAccountsCapability) else { return }
@@ -270,7 +277,10 @@ public final class ClientHostConfig {
             if let readID, accountRead[page]?[host.id] != readID { return }
             // The page asked by itself and says the Mac is offline; it reads again once it's back.
             if (error as? RemoteHostClientError)?.isLostConnection == true { return }
-            problems[host.id] = settingsProblem(error)
+            let message = settingsProblem(error)
+            // Words a tap was already refused in stay the tap's, which only dismissing it takes back.
+            if problems[host.id] != message || readProblems[host.id] != nil { readProblems[host.id] = (page, message) }
+            problems[host.id] = message
         }
     }
 
@@ -292,6 +302,7 @@ public final class ClientHostConfig {
             if case .subagent(let text) = try await client.hostInventory(.subagent(file: file)) { return text }
         } catch {
             problems[host.id] = settingsProblem(error)
+            readProblems[host.id] = nil
         }
         return nil
     }
@@ -348,6 +359,7 @@ public final class ClientHostConfig {
         }
         busy.insert(host.id)
         problems[host.id] = nil
+        readProblems[host.id] = nil
         defer { busy.remove(host.id) }
         do {
             let result = try await client.hostConfig(request)

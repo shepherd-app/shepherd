@@ -207,7 +207,7 @@ struct MuseAdapterTests {
         #expect(child["OTHER_API_KEY"] == nil && !child.keys.contains { $0.hasPrefix("SHEPHERD_") })
         env["SHEPHERD_MUSE_READ_ONLY"] = "1"
         let readOnly = try MuseConfiguration(environment: env)
-        #expect(readOnly.arguments == ["serve", "--disable-shell", "--disable-write"])
+        #expect(readOnly.arguments == ["serve", "--disable-shell", "--disable-write", "--contributor-mode", "off"])
         #expect(readOnly.config["mcpServers"] == nil)
     }
 
@@ -797,6 +797,28 @@ struct MuseAdapterTests {
         let setting = try #require(configuration.arguments.first { $0.hasPrefix("hooks=") })
         let hooks = try #require(try JSONSerialization.jsonObject(with: Data(setting.dropFirst(6).utf8)) as? MuseFrame)
         #expect(Set(hooks.keys) == ["PreToolUse", "PostToolUse", "PostToolUseFailure"])
+    }
+
+    /// Ask before acting changes who asks, not whether hooks run. A hook that says nothing leaves the call to Muse
+    /// Code's own approval, so an asking thread's card still comes.
+    @Test(arguments: [("SHEPHERD_MUSE_FULL_ACCESS", ":unrestricted"), ("SHEPHERD_MUSE_ASK", ":ask-me")])
+    func hooksRunWhetherOrNotTheThreadAsks(key: String, profile: String) throws {
+        let fixture = Fixture()
+        var environment = fixture.environment
+        environment["SHEPHERD_MUSE_FULL_ACCESS"] = nil
+        environment[key] = "1"
+        var configuration = try MuseConfiguration(environment: environment, cwd: "/fixture")
+        configuration.hookCommand = "shepherd --tool-hook /tmp/s"
+        #expect(configuration.arguments.starts(with: ["serve", "--contributor-mode", "off", "-c"])
+                || configuration.arguments.starts(with: ["serve", "--trust-workspace", "--contributor-mode", "off", "-c"]))
+        #expect(configuration.arguments.contains { $0.hasPrefix("hooks=") })
+        let bridge = try MuseBridge(configuration: configuration, host: { fixture.host.append($0) },
+                                    server: { fixture.server.append($0) })
+        try bridge.initialize()
+        try bridge.receiveHost(["id": "state", "type": "get_state"])
+        try bridge.receiveServer(["id": 1, "result": ["schema": ["version": 1], "sessionDurability": "durable",
+                                                      "grantedCapabilities": ["sessionMcp"]] as MuseFrame])
+        #expect(try fixture.params("session/start")["permissionProfile"] as? String == profile)
     }
 
     @Test func stopBlocksACallThatWaitsOnItsHooks() throws {
