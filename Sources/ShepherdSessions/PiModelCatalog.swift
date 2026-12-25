@@ -110,6 +110,9 @@ public final class PiModelCatalog: @unchecked Sendable {
         return asked.isEmpty && available ? PiConfig.modelEntries(in: home) : asked
     }
 
+    /// Whether `listing()` answers without starting pi.
+    var isKept: Bool { !available || lock.withLock { answered(changeKey) != nil } }
+
     /// Forgets the kept catalog, so the next ask runs pi again.
     public func invalidate() {
         lock.withLock {
