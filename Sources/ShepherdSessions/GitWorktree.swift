@@ -171,7 +171,7 @@ public enum GitWorktree {
         let arguments = try addArguments(destination: destination, branch: branch, from: startPoint, checkout: checkout)
         let repo = (repo as NSString).expandingTildeInPath
         try retryingUnreadableSibling {
-            try run(["-C", repo] + arguments)
+            try run(["-C", repo] + parallelCheckout(repo: repo) + arguments)
         } cleanup: {
             // git made the branch before it failed; `-b` refuses one that was there already, so this one is ours.
             _ = try? run(["-C", repo, "branch", "-D", "--", branch])
@@ -189,6 +189,14 @@ public enum GitWorktree {
                 usleep(useconds_t(attempt * 50_000))
             }
         }
+    }
+
+    /// git writes a new checkout's files one at a time unless told otherwise, and a thread waits for all of them before it starts.
+    /// Several workers write them at once; git itself keeps to one for a small checkout, and for files a filter makes.
+    /// The person's own `checkout.workers` stands.
+    static func parallelCheckout(repo: String) -> [String] {
+        guard (try? run(["-C", repo, "config", "--get", "checkout.workers"])) == nil else { return [] }
+        return ["-c", "checkout.workers=\(min(8, ProcessInfo.processInfo.activeProcessorCount))"]
     }
 
     static func addArguments(destination: String, branch: String, from startPoint: String?, checkout: Bool) throws -> [String] {
@@ -223,10 +231,10 @@ public enum GitWorktree {
         let hasLocal = (try? run(["-C", repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/\(local)"])) != nil
         if remote, !hasLocal {
             try retryingUnreadableSibling {
-                try run(["-C", repoPath, "worktree", "add", "--track", "-b", local, "--", destination, "refs/remotes/\(branch)"])
+                try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + ["worktree", "add", "--track", "-b", local, "--", destination, "refs/remotes/\(branch)"])
             } cleanup: { _ = try? run(["-C", repoPath, "branch", "-D", "--", local]) }
         } else {
-            try retryingUnreadableSibling { try run(["-C", repoPath, "worktree", "add", "--", destination, local]) }
+            try retryingUnreadableSibling { try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + ["worktree", "add", "--", destination, local]) }
         }
         return (destination, local)
     }
