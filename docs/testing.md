@@ -196,6 +196,7 @@ saves light and dark PNGs of fixture screens headless (`--list` prints the scree
 this Mac's `Shepherd Verify` device for the platform, as the flows and `verify.py` do: a new simulator's first boot is
 its most expensive. `--set <dir>` creates a clean one there and deletes it, only for a run that needs it; `-d <udid>` uses another. Each uses the newest installed runtime that has it. Duo poses (`-f`) need Xcode
 27.1 or newer (`DEVELOPER_DIR=…`, SwiftUI 8.0.85+). A device that cannot be created prints `not run`.
+The fixture app is kept in `.build/fixture-app` and compiled again only when its sources, the iOS build or the toolchain changed.
 
 ## UI flows (motion)
 
