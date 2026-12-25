@@ -2,8 +2,9 @@ import Foundation
 import ShepherdProtocol
 
 extension RPCThreadState {
-    /// What a Claude Code thread says when Shepherd can't go on with what was cut off.
+    /// What a Claude Code thread says when Shepherd can't go on with what was cut off, or is continuing it.
     static let turnCutOff = "This turn was cut off when Shepherd or Claude Code stopped. Nothing was resent. Send a message to continue."
+    static let turnContinuing = "This turn was cut off by a restart or crash, so Shepherd is continuing it."
     static let questionCutOff = "A question waiting for your answer was cut off when Shepherd or Claude Code stopped. Nothing was resent. Send a message to continue."
 
     static var recoverySaveFailure: NativeThreadResult {
@@ -127,9 +128,8 @@ extension RPCThreadState {
         if onlyWaiting, let work = checkpoint.background {
             recordHostNotice("The restart ended background work that hadn't finished: \(work)", level: .info, kept: true)
         }
-        // The Claude Code adapter has no restart recovery: the thread says what was cut off and waits for the person.
-        let cutOff = !usesClaudeContext ? nil
-            : checkpoint.question == true ? Self.questionCutOff : interrupted ? Self.turnCutOff : nil
+        // A Claude Code question cut off by a restart cannot be continued without the person's answer.
+        let cutOff = usesClaudeContext && checkpoint.question == true ? Self.questionCutOff : nil
         if let cutOff { recordHostNotice(cutOff, level: .info, kept: true) }
         if checkpoint.attempts > AgentRecoveryStore.attemptLimit {
             pauseRecovery("Automatic recovery stopped after repeated interruptions. Send a message to continue.")
@@ -181,7 +181,11 @@ extension RPCThreadState {
                     self.recoveryDispatchID = nil
                     self.recoveryToken = nil
                     self.recoveryFence = nil
-                    self.commit()
+                    if self.usesClaudeContext, response.data?["state"]?.stringValue == "accepted" {
+                        self.recordHostNotice(Self.turnContinuing, level: .info, kept: true)
+                    } else {
+                        self.commit()
+                    }
                     if !self.paused { self.drainIfReady() }
                 } else {
                     self.pauseRecovery("Recovery delivery was interrupted or is uncertain. Nothing was resent.")
@@ -254,7 +258,11 @@ extension RPCThreadState {
                         self.pauseRecovery("The engine could not confirm continuation. Nothing will be resent automatically.")
                         return
                     }
-                    self.commit()
+                    if self.usesClaudeContext, response.data?["state"]?.stringValue == "accepted" {
+                        self.recordHostNotice(Self.turnContinuing, level: .info, kept: true)
+                    } else {
+                        self.commit()
+                    }
                 }
             }
             self.prepareRecovery(self.recoveryCheckpoint(sessionID: self.piSessionID ?? ""), operation: id) { [weak self] saved in

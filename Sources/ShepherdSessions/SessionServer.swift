@@ -13204,6 +13204,19 @@ public final class SessionServer: @unchecked Sendable {
             }
             keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
             if let problem, problem.kind == .stopped, let agent {
+                if store.state.agents.first(where: { $0.id == agent })?.engine == .claude,
+                   isStarted, !handingOff.contains(agent), onNativeThreadDemand != nil,
+                   let thread, allowsAgentRecovery(agent, thread: thread),
+                   let checkpoint = thread.recoveryCheckpoint(sessionID: thread.piSessionID ?? ""),
+                   checkpoint.active, checkpoint.question != true,
+                   checkpoint.attempts < AgentRecoveryStore.attemptLimit {
+                    ShepherdLog.warning("Claude Code session \(sessionID) stopped mid-turn; auto-continuing (attempt \(checkpoint.attempts + 1)/\(AgentRecoveryStore.attemptLimit))")
+                    checkpointAgentRecovery(sessionID: sessionID, thread: thread, force: true, holding: false)
+                    keptStarts[sessionID] = KeptStart(problem: nil, openingPrompts: thread.unreadOpeningPrompts, retrying: true)
+                    threadRevised(sessionID: sessionID)
+                    hopToMain { [weak self] in self?.onNativeThreadDemand?(agent) }
+                    return
+                }
                 ShepherdLog.warning("rpc session \(sessionID) stopped on its own after it served (\(problem.signal.map { "signal \($0)" } ?? "code \(code.map(String.init) ?? "-")")); its agent stays: \(problem.lines.last ?? "")")
                 // The queue and the turn wait for Retry: nothing continues on its own, now or at a launch.
                 if let thread { checkpointAgentRecovery(sessionID: sessionID, thread: thread, holding: true) }
