@@ -162,9 +162,13 @@ struct ComposerSkillChipTests {
             editor.transpose(nil)
             #expect(draft.text == "ab /skill:debug cd", "transpose at \(caret)")
         }
+        // The case commands change the words around the chip, never its name.
         editor.selectAll(nil)
         editor.uppercaseWord(nil)
-        editor.capitalizeWord(nil)
+        #expect(draft.text == "AB /skill:debug CD")
+        #expect(isChip(editor, at: 3))
+        editor.selectAll(nil)
+        editor.lowercaseWord(nil)
         #expect(draft.text == "ab /skill:debug cd")
         #expect(isChip(editor, at: 3))
 

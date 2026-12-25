@@ -623,7 +623,7 @@ struct NewThreadPage: View {
     private func choose(_ command: NativeCommand) {
         if attachSkill(command) { return }
         let token = commandToken
-        draft.prompt = token?.draft(running: command.name, then: "") ?? "/\(command.name)"
+        pick(token?.draft(running: command.name, then: "") ?? "/\(command.name)")
         dismissedQuery = nil
         composing = true
         guard token?.before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true else { return }
@@ -632,14 +632,19 @@ struct NewThreadPage: View {
 
     private func complete(_ command: NativeCommand) {
         if attachSkill(command) { return }
-        draft.prompt = commandToken?.draft(running: command.name, then: " ") ?? "/\(command.name) "
+        pick(commandToken?.draft(running: command.name, then: " ") ?? "/\(command.name) ")
         dismissedQuery = nil
+    }
+
+    /// The draft a menu row makes.
+    private func pick(_ prompt: String) {
+        if !caret.edit(to: prompt) { draft.prompt = prompt }
     }
 
     /// A skill takes the place of its "$de" or "/skill:de" as an inline chip, as in the thread composer.
     private func attachSkill(_ command: NativeCommand) -> Bool {
         guard command.source == "skill", let token = commandToken else { return false }
-        draft.prompt = ComposerSkillToken.draft(picking: command.name, for: token)
+        pick(ComposerSkillToken.draft(picking: command.name, for: token))
         dismissedQuery = nil
         composing = true
         return true

@@ -74,6 +74,8 @@ struct GoalProjectionTests {
             }
         }
         #expect(result.failureCode == "goal_rejected")
+        let line = try #require(try await t.snapshot().messages.first { $0.entryID.hasPrefix("n:") })
+        #expect(line.role == "custom" && line.blocks.first?.text == "Goal changed; refresh it.", "a refusal reads as its sentence alone")
     }
 
     @Test func aSecondGoalControlWaitsForTheFirstCommandToFinish() async throws {

@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 import ShepherdRemote
 import ShepherdTestKit
 import ShepherdTestSupport
@@ -164,6 +165,32 @@ struct ClaudeAdapterTests {
         let refused = try lastResponse()
         #expect(refused["success"] as? Bool == false)
         #expect(try Data(contentsOf: file) == before)
+    }
+
+    /// An adapter lives as long as its thread's engine: each turn still sends AGENTS.md as it is now.
+    @Test func eachTurnReadsTheInstructionsAsTheyAreNow() async throws {
+        let root = try scratch.make()
+        let cli = root.appendingPathComponent("claude"), instructions = root.appendingPathComponent("instructions.md")
+        try PiHome.write(Data("#!/bin/sh\nIFS= read -r request\necho '{\"type\":\"result\",\"is_error\":false}'\n".utf8), to: cli, mode: 0o700)
+        try Data("Thread rules.".utf8).write(to: instructions)
+        let agents = root.appendingPathComponent(InstructionFile.agents.fileName)
+        let frames = Locked<[Data]>([])
+        let adapter = try ClaudeAdapter(["--model", "sonnet", "--session", root.appendingPathComponent("messages.jsonl").path,
+                                         "--instructions", instructions.path, "--executable", cli.path, "--workspace", root.path,
+                                         "--tools", "Read", "--mcp-config", root.appendingPathComponent("mcp.json").path,
+                                         "--agents-directory", root.path, "--user-home", root.path],
+                                        account: ClaudeAccount(executable: cli, root: root.appendingPathComponent("profile"), keys: EmptyKeys(),
+                                                               temporary: root.appendingPathComponent("tmp")),
+                                        relay: ClaudeToolRelay { data in frames.withValue { $0.append(data) } })
+        for (turn, words) in ["Use tabs.", "Use spaces."].enumerated() {
+            try Data(words.utf8).write(to: agents)
+            try adapter.receive(["type": "prompt", "message": "go"])
+            try await eventually("turn \(turn + 1)") {
+                frames.withValue { $0.filter { String(decoding: $0, as: UTF8.self).contains("agent_settled") }.count } == turn + 1
+            }
+            let system = try String(contentsOf: root.appendingPathComponent("system.md"), encoding: .utf8)
+            #expect(system.contains(words) && system.contains("Thread rules."))
+        }
     }
 
     /// An update or a rollback moves the active runtime under an adapter that is already open: each turn and

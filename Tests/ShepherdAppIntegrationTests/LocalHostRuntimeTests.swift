@@ -88,6 +88,7 @@ struct LocalHostRuntimeTests {
         let clientDir = try makeScratchDirectory("cli")
         let defaults = ScratchDefaults()
         let settings = AppSettings(store: defaults)
+        settings.followOtherProcesses(notice: "shepherd-test-settings-\(UUID().uuidString)")
         settings.projectsEnabled = true
         let hosts = RemoteHostStore(defaults: defaults, childRefreshInterval: .milliseconds(200))
         let vm = ShepherdViewModel(settings: settings,

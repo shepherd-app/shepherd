@@ -5825,6 +5825,8 @@ public final class SessionServer: @unchecked Sendable {
             case .addNote(let text):
                 let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return fail("invalid_note", "A note needs some text.") }
+                // Such a loop, kept by an older state file, has no journal to write to.
+                guard LoopStore.isFolderID(automationID) else { return fail("invalid_automation", Self.unnamedLoopID) }
                 loops.append(automationID, LoopJournalEntry(at: Date().timeIntervalSince1970, kind: .note,
                                                             text: AutomationRunText.bounded(text, bytes: 4 * 1024)))
                 return reply(.ok)
@@ -10559,7 +10561,7 @@ public final class SessionServer: @unchecked Sendable {
     public func addAutomation(_ automation: Automation) async throws {
         try await enqueue {
             guard automation.projectID == nil else { throw Self.projectAutomationScopeError }
-            guard !self.store.state.automations.contains(where: { $0.id == automation.id }) else {
+            guard !self.store.state.automations.contains(where: { LoopStore.sharesFolder($0.id, automation.id) }) else {
                 throw SessionServerError.conflict("automation \(automation.id) already exists")
             }
             try self.mutateState { $0.automations.append(automation) }
@@ -12008,7 +12010,8 @@ public final class SessionServer: @unchecked Sendable {
     /// follows. No git command runs and neither checkout's files change; the worktree it leaves
     /// stays on disk. In a linked worktree the thread records it and its branch (as a worktree
     /// thread); in the main checkout it is an ordinary thread of its space again. False when it
-    /// is already there. The caller restarts its pi.
+    /// is already there. The caller restarts its pi. A thread with no project has no repository:
+    /// `path` is any folder, `branch` is ignored, and it goes there only once its own folder is gone.
     @discardableResult public func moveThreadToCheckout(_ agentID: AgentID, path: String, branch: String) async throws -> Bool {
         let snapshot = state
         guard let agent = snapshot.agents.first(where: { $0.id == agentID }),
@@ -12017,6 +12020,14 @@ public final class SessionServer: @unchecked Sendable {
             throw ProjectFileError("no_such_agent", "The thread no longer exists.")
         }
         let target = PiSessionFolder.realPath((path as NSString).expandingTildeInPath)
+        if space.holdsThreads {
+            return try await relocateThread(agentID, missing: "That folder is missing.", plan: { _, _, pane in
+                guard pane.cwd == from, !Self.folderExists(from) else {
+                    throw ProjectFileError("workspace_changed", "The thread's folder changed. Nothing was moved.")
+                }
+                return target
+            }, apply: { _, _, _ in })
+        }
         // Read-only git: the folder is a registered checkout of the space's repository, on `branch`.
         let main = try await Task.detached(priority: .userInitiated) { () throws -> Bool in
             let notACheckout = ProjectFileError("not_a_checkout", "That folder is not a checkout of this space's repository.")
@@ -14452,6 +14463,10 @@ extension SessionServer {
                 continue
             }
             keptStarts[kept.session] = KeptStart(problem: kept.problem, openingPrompts: kept.openingPrompts)
+            // What lists say of a stopped thread is live state, which the state file drops.
+            if kept.problem?.kind == .stopped, let agent = agentID(forSession: kept.session), setHarnessStopped(true, agentID: agent) {
+                scheduleRemoteState()
+            }
         }
         waitingForPi.merge(held.waitingForEngine) { $1 + $0 }
         for move in held.moves {

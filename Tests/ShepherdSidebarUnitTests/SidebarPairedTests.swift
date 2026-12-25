@@ -84,6 +84,13 @@ struct SidebarPairedTests {
         #expect(headers == ["Needs you 1", "Working 1", "Done 1", "Recents 1"])
     }
 
+    @Test func aPairedMacsStoppedThreadSaysSo() {
+        var stopped = agent("stopped")
+        stopped.harnessStopped = true
+        let row = lists([SidebarSource.Host(id: studio, name: "Studio", state: ShepherdState(agents: [stopped]))]).recents.first
+        #expect(row?.leading == .dot(.failed) && row?.accessory == .text("stopped", tone: .failed))
+    }
+
     /// The touch sidebars (iPhone, iPhone Duo, iPad) list what the Mac lists, from the same derivation: a paired Mac's Projects (with
     /// their status), automations and threads come out in the same sections and order as the same state on This Mac.
     @Test func aPairedMacsSidebarHasTheMacsSectionsWithItsProjects() {

@@ -188,7 +188,6 @@ public struct ClaudeHarness: AgentHarness {
         let instructions = folder.appendingPathComponent("instructions.md")
         var sections = [String]()
         if !coordinator {
-            sections.append(KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome))
             env["SHEPHERD_CLAUDE_SKILLS"] = String(decoding: try JSONEncoder().encode(launch.skillDirectories.map(\.path)), as: UTF8.self)
             sections.append("Your working directory is \(cwd).")
             if !readOnly {
@@ -207,6 +206,8 @@ public struct ClaudeHarness: AgentHarness {
         var args = [app, Self.argument, "--executable", executable.path, "--session", folder.appendingPathComponent("messages.jsonl").path,
                     "--model", String(model.dropFirst("anthropic/".count)), "--instructions", instructions.path,
                     "--workspace", cwd, "--tools", tools]
+        // The person's and the project's AGENTS.md, which the adapter reads for each turn.
+        if !coordinator { args += ["--agents-directory", launch.instructionsDirectory.path, "--user-home", launch.userHome] }
         if let level = launch.thinking, level != .off {
             args += ["--thinking", level == .minimal ? "low" : level.rawValue]
         }
