@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import UniformTypeIdentifiers
 import ShepherdCore
 import ShepherdRemote
 import ShepherdSpeech
@@ -304,14 +305,6 @@ enum ComposerFieldFixture {
         if !held { failures.append("the caret recorded after a chip") }
         print("FIXTURE CHECK \(held ? "ok" : "not ok"): the caret recorded after a chip is a place in the draft: \(recorded.range.map(NSStringFromRange) ?? "none")")
 
-        // Dictation's caret is a place in the draft too: the field shows it after the heard word, past the chip.
-        let key = MobileDictation.key(FixtureData.ref(FixtureData.preview), window: MobileWindowSeed.lone.id)
-        await start(token + " fix it", 0)
-        MobileDictation.shared.showListening(key, live: DictationLive(start: nil, startedAt: Date(), meter: DictationMeter(),
-            display: DictationDisplay(settling: nil, caret: (token + " fix").utf16.count)))
-        await expect("the caret dictation gives lands after its word", token + " fix it", caret: 5)
-        MobileDictation.shared.cancel()
-
         // A new appearance redraws the chips where they are: what was typed can still be undone.
         await start(token)
         type("q")
@@ -321,6 +314,61 @@ enum ComposerFieldFixture {
         field.undoManager?.undo()
         await expect("undo after a new appearance", token, caret: 1)
         app.appearance.mode = appearance
+
+        // Cut, copy and paste, on a pasteboard of the check's own.
+        let board = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: board.name) }
+        var composer: ComposerPasteTextView {
+            guard let composer = field as? ComposerPasteTextView else { FixtureCheck.fail("no composer text view") }
+            composer.pasteboard = board
+            return composer
+        }
+        func holds(_ what: String, _ ok: Bool) {
+            if !ok { failures.append(what) }
+            print("FIXTURE CHECK \(ok ? "ok" : "not ok"): \(what): pasteboard \(String(reflecting: board.string ?? "")) draft \(String(reflecting: store.draft))")
+        }
+
+        for cuts in [true, false] {
+            let name = cuts ? "cut" : "copied"
+            await start("fix " + token + " the bug", 4, 1)
+            if cuts { composer.cut(nil) } else { composer.copy(nil) }
+            await settle()
+            holds("a \(name) chip reads as its words elsewhere", board.string == token)
+            if cuts {
+                await expect("a cut chip leaves the words around it", "fix  the bug", caret: 4)
+                composer.undoManager?.undo()
+                await expect("one undo brings a cut chip back", "fix " + token + " the bug", caret: field.selectedRange.location)
+                composer.undoManager?.redo()
+                await settle()
+            }
+            field.selectedRange = NSRange(location: (field.text as NSString).length, length: 0)
+            composer.paste(nil)
+            let before = cuts ? "fix  the bug " : "fix " + token + " the bug "
+            await expect("a \(name) chip pastes back apart from the word before it", before + token,
+                         caret: (field.text as NSString).length)
+            holds("a \(name) chip pastes back as a chip", field.textStorage.string.last == "\u{FFFC}")
+        }
+
+        await start("fix " + token + " the bug", 0, 9)
+        composer.cut(nil)
+        await settle()
+        holds("words and a chip are cut together", board.string == "fix " + token + " the" && store.draft == " bug")
+        field.selectedRange = NSRange(location: (field.text as NSString).length, length: 0)
+        composer.paste(nil)
+        await expect("words and a chip paste back together", " bugfix " + token + " the", caret: 13)
+
+        await start(token + " fix", 2, 3)
+        board.items = [[UTType.utf8PlainText.identifier: token, SHSkillChips.pasteboardType: Data()]]
+        composer.paste(nil)
+        await expect("a chip pasted over a word keeps apart from the chip before it", token + " " + token, caret: 3)
+
+        // Dictation's caret is a place in the draft too: the field shows it after the heard word, past the chip. This step
+        // stays last: a drawn dictation has no run to cancel, so it goes on moving the field's caret.
+        let key = MobileDictation.key(FixtureData.ref(FixtureData.preview), window: MobileWindowSeed.lone.id)
+        await start(token + " fix it", 0)
+        MobileDictation.shared.showListening(key, live: DictationLive(start: nil, startedAt: Date(), meter: DictationMeter(),
+            display: DictationDisplay(settling: nil, caret: (token + " fix").utf16.count)))
+        await expect("the caret dictation gives lands after its word", token + " fix it", caret: 5)
 
         store.draft = ""
         FixtureCheck.report("FIXTURE CHECK \(failures.isEmpty ? "ok" : "FAILED"): words stay apart from a skill chip\(failures.isEmpty ? "" : ": " + failures.joined(separator: "; "))")

@@ -369,6 +369,9 @@ struct HarnessModelSheet: View {
                 settingsRows
             }
         }
+        // Only this sheet's search makes room for a keyboard. Presented while the one behind it is still coming up (New thread
+        // focuses its prompt as it appears), the sheet kept that keyboard's inset after it had gone, leaving the list a sliver.
+        .ignoresSafeArea(searching ? [] : .keyboard, edges: .bottom)
         .background(Color.sh.bgRaised)
         .presentationDetents(short ? [.height(280), .large] : [.fraction(0.65), .large])
         .onAppear {

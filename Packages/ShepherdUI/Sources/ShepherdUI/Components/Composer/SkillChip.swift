@@ -186,6 +186,32 @@ public enum SHSkillChips {
         return (lead, trail)
     }
 
+    // MARK: Copied chips
+
+    /// Marks copied words that held a skill chip, beside their plain text (each chip as its token): a composer pasting
+    /// them makes the chips again, and anything else reads the words.
+    public static let pasteboardType = "com.shepherd.composer.skill-chips"
+
+    /// `chips` (pasted words, as `attributed` makes them) ready to replace `range` of `attributed`, with the spaces, in
+    /// `attributes`, that keep every chip it meets or brings apart from the words around it; `caret` is where it lands
+    /// once they are in.
+    public static func placing(_ chips: NSAttributedString, replacing range: NSRange, in attributed: NSAttributedString,
+                               attributes: [NSAttributedString.Key: Any]) -> (words: NSAttributedString, caret: Int) {
+        let spaces = spaces(for: chips.string, replacing: range, in: attributed)
+        let text = attributed.string as NSString
+        func isWord(at: Int) -> Bool {
+            at >= 0 && at < text.length && Character(text.substring(with: text.rangeOfComposedCharacterSequence(at: at))).isWhitespace == false
+        }
+        func isChip(at: Int) -> Bool { at >= 0 && at < chips.length && chips.attribute(.attachment, at: at, effectiveRange: nil) != nil }
+        let lead = !spaces.lead.isEmpty || isChip(at: 0) && isWord(at: range.location - 1)
+        let trail = !spaces.trail.isEmpty || isChip(at: chips.length - 1) && isWord(at: NSMaxRange(range))
+        let words = NSMutableAttributedString(attributedString: chips)
+        if lead { words.insert(NSAttributedString(string: " ", attributes: attributes), at: 0) }
+        let caret = range.location + words.length
+        if trail { words.append(NSAttributedString(string: " ", attributes: attributes)) }
+        return (words, caret)
+    }
+
     /// A field range as a range of the draft: a chip spans its whole token.
     public static func draftRange(_ range: NSRange, in attributed: NSAttributedString) -> NSRange {
         let start = draftOffset(range.location, in: attributed)

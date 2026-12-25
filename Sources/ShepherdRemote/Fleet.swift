@@ -596,7 +596,7 @@ public struct FleetModel: Equatable, Sendable {
 
     static func row(_ agent: Agent, ref: FleetRef, digest: FleetDigest?, space: Space?, hostName: String,
                     hostTag: String?, offline: Bool) -> FleetThreadRow {
-        let word = statusWord(agent.status)
+        let word = statusWord(agent.status, stopped: agent.harnessStopped == true)
         let live = agent.status == .working && !offline
         let activity = live ? digest?.activity : nil
         // A thread Home never read (an idle one: reading it would start its pi) moves when the
@@ -624,8 +624,9 @@ public struct FleetModel: Equatable, Sendable {
     }
 
     /// The row's status word, as the Mac's sidebar says it.
-    public static func statusWord(_ status: AgentStatus) -> String {
-        switch status {
+    public static func statusWord(_ status: AgentStatus, stopped: Bool = false) -> String {
+        if stopped, status == .idle { return "stopped" }
+        return switch status {
         case .working: "running"
         case .blocked: "needs you"
         case .idle: "idle"

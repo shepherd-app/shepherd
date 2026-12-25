@@ -37,6 +37,15 @@ extension FixtureCatalog {
                           setup: { FixtureData.pairing(found: [], code: "") }),
             // Each host's own settings (hostSettings.v1), on Macs of one fleet: the page says which Mac it changes.
             FixtureScreen(name: "settings-models", hosts: FixtureData.inFleet(), routes: [.settings(.models)], tab: .settings),
+            // A settings model field's picker (`HarnessModelField`): the default model's, as a tap on its row opens it.
+            FixtureScreen(name: "settings-models-picker", hosts: FixtureData.inFleet(), routes: [.settings(.models)], tab: .settings,
+                          prepare: { _ in
+                              SidebarAutomationsCheck.enableAccessibility()
+                              await FixturePress.press(anyOf: ["Default model"], "Open the default model's picker") {
+                                  MobileHarnessPicker.active?.loading == false
+                              }
+                              await ModelPickerCheck.run()
+                          }),
             FixtureScreen(name: "settings-agents", hosts: FixtureData.inFleet(), routes: [.settings(.agents)], tab: .settings),
             FixtureScreen(name: "settings-worktrees", hosts: FixtureData.inFleet(), routes: [.settings(.worktrees)], tab: .settings),
             // Its lower half: When work is done and Deleting a worktree agent.

@@ -298,4 +298,71 @@ struct StartProblemTests {
         let snapshot = try await retried.snapshot("the new pi to serve") { $0.startProblem == nil && !$0.piSessionID.isEmpty }
         #expect(snapshot.generation != SessionServer.startProblemGeneration)
     }
+
+    /// Claude Code that stops says so as any harness does, every client's state included, and a message
+    /// still picks the conversation up. Retry alone sends nothing again.
+    @Test(arguments: [true, false])
+    func aStoppedClaudeThreadStartsAgainOnAMessageOrRetry(byMessage: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let demanded = Locked<[AgentID]>([])
+        h.server.onNativeThreadDemand = { id in demanded.withValue { $0.append(id) } }
+        let callbacks = Callbacks(h.server)
+        let claude = try await PiAgent.launch(on: h, engine: .claude)
+        _ = try await claude.send("die", from: try await claude.ready())
+        try await eventually("Claude Code to stop") { callbacks.exited(claude.sessionID) }
+        let stopped = try #require(try await claude.request(.snapshot()).snapshotValue?.startProblem)
+        #expect(stopped.kind == .stopped && stopped.resumesOnSend == true)
+        let agent = try #require(h.server.state.agents.first { $0.id == claude.agent.id })
+        #expect(agent.harnessStopped == true && agent.status == .idle)
+        #expect(FleetModel.statusWord(agent.status, stopped: agent.harnessStopped == true) == "stopped")
+        #expect(h.server.state.persisted.agents.allSatisfy { $0.harnessStopped == nil })
+
+        if byMessage {
+            let send = NativeThreadRequest.send(expectedSessionID: "s", generation: "g", operationID: UUID(),
+                                                text: "carry on", delivery: .followUp)
+            #expect(try await claude.request(send).failureCode == nil)
+            try await eventually("the thread to be asked for") { demanded.current == [claude.agent.id] }
+        } else {
+            await h.server.retryStart(sessionID: claude.sessionID)
+        }
+        #expect(h.server.state.agents.first { $0.id == claude.agent.id }?.harnessStopped == nil)
+        #expect(await code { try await claude.request(.snapshot()) } == NativeThreadCode.starting)
+
+        let log = h.dir.appendingPathComponent("again.log")
+        let info = try await h.server.createSession(params: CreateSessionParams(
+            cwd: h.dir.path, command: StubPi.command, env: ["STUB_PI_LOG": log.path], runtime: .rpc))
+        try await h.server.updatePaneSession(tabID: claude.agent.tabID, paneID: try #require(claude.agent.paneID), sessionID: info.id)
+        let again = PiAgent(host: h, agent: claude.agent, sessionID: info.id, log: log)
+        _ = try await again.snapshot("the new process to serve") { $0.startProblem == nil && !$0.piSessionID.isEmpty }
+        if byMessage {
+            #expect(try await again.waitForStdin("prompt")["message"] as? String == "carry on")
+        } else {
+            _ = try await again.send("after", from: try await again.ready())
+            _ = try await again.waitForStdin("prompt")
+        }
+        #expect(again.stdin("prompt").map { $0["message"] as? String } == [byMessage ? "carry on" : "after"])
+    }
+
+    /// Muse Code holds an open question across a restart, so its thread reads Needs you before it is opened, and
+    /// stops once the reopened thread has nothing to put back. Other harnesses lose the question with their process.
+    @Test(arguments: [AgentEngine.muse, .codex])
+    func anOpenQuestionSurvivesARestartWhereItsHarnessKeepsIt(engine: AgentEngine) async throws {
+        let host = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: host, engine: engine)
+        _ = try await pi.send("ask", from: try await pi.ready())
+        try await eventually("the question") { host.server.state.agents.first?.waitingOn != nil }
+        let question = try #require(host.server.state.agents.first?.waitingOn)
+        host.stop(keepFiles: true)
+
+        let next = try ScratchServer(dir: host.dir)
+        defer { next.stop() }
+        let restored = try #require(next.server.state.agents.first)
+        #expect(restored.status == (engine == .muse ? .blocked : .idle))
+        #expect(restored.waitingOn == (engine == .muse ? question : nil))
+
+        try await next.server.enqueue { next.server.endKeptQuestion(agentID: restored.id) }
+        let after = try #require(next.server.state.agents.first)
+        #expect(after.status == .idle && after.waitingOn == nil && after.keptQuestion == nil)
+    }
 }

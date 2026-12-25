@@ -171,8 +171,10 @@ extension MuseBridge {
         case "toolCall":
             guard let id = item["callId"] as? String, let tool = Self.toolName(item) else { return }
             let raw = item["tool"] as? String ?? ""
+            var args = MuseCall.arguments(raw, Self.decodedArguments(item))
+            if raw == "read_skill", args["name"] == nil,
+               let name = (item["visibleOutput"] as? String).flatMap(MuseToolOutput.skillName) { args["name"] = name }
             if first {
-                let args = MuseCall.arguments(raw, Self.decodedArguments(item))
                 let block: MuseFrame = ["type": "toolCall", "name": tool, "id": id, "arguments": args]
                 try finish(assistant([block], stop: "toolUse"))
                 try host(["type": "tool_execution_start", "toolName": tool, "toolCallId": id, "args": args])
@@ -188,8 +190,11 @@ extension MuseBridge {
             let shell = MuseShellOutput.tools.contains(tool) ? shown.flatMap { MuseShellOutput.text($0, cutOff: lost) } : nil
             let answered = item["tool"] as? String == "request_user_input"
                 ? shown.flatMap { MuseQuestionOutput.text($0, args: item["args"] as? String) } : nil
-            let result = shell ?? [answered ?? shown, item["failureReason"] as? String].compactMap { $0?.isEmpty == false ? $0 : nil }
-                .joined(separator: "\n")
+            let said = answered ?? shown.flatMap { MuseToolOutput.text(tool, $0, args: args) }
+            let reason = item["failureReason"] as? String
+            let result = shell ?? said.map { [$0, reason ?? ""].filter { !$0.isEmpty }.joined(separator: "\n") }
+                ?? (failed ? MuseToolOutput.failure(raw, shown ?? "", reason: reason)
+                    : [shown, reason].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: "\n"))
             let content = [["type": "text", "text": result]]
             // A call stopped by `work_stop` was not a failure: its saved result alone ends the row, as stopped.
             let cancelled = item["status"] as? String == "cancelled" || lost
@@ -200,7 +205,8 @@ extension MuseBridge {
             // Execution ends the live row. Like Pi, also announce the saved result so the
             // history fold replaces that row in place instead of trailing the final reply.
             var saved: MuseFrame = ["role": "toolResult", "toolName": tool, "toolCallId": id, "isError": failed,
-                                    "content": content, "timestamp": Date().timeIntervalSince1970 * 1000, MuseShellOutput.read: true]
+                                    "content": content, "timestamp": Date().timeIntervalSince1970 * 1000, MuseShellOutput.read: true,
+                                    MuseToolOutput.read: true]
             if cancelled { saved["stopReason"] = "aborted" }
             try finish(saved)
             // Muse Code's item keeps the model's arguments, and so does the row above: the thread says what replaced them.

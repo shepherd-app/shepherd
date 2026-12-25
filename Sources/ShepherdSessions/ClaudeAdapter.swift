@@ -42,6 +42,8 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// Bumped whenever a wait for the CLI's next turn should stop counting.
     private var resultWait = 0
     private var retrying = false
+    /// Set for a thread's own adapter. A helper's stays and records the failure, which its parent reads.
+    var onCLILost: (() -> Void)?
     private var aborted = false
     private var streaming = false
     private var finished = false
@@ -86,10 +88,11 @@ final class ClaudeAdapter: @unchecked Sendable {
     private var failed = false
     private var now: Double { Date().timeIntervalSince1970 * 1000 }
 
-    static func run(arguments: [String], account: ClaudeAccount? = nil) throws {
+    static func run(arguments: [String], account: ClaudeAccount? = nil, onCLILost: (() -> Void)? = nil) throws {
         let paths = ProcessInfo.processInfo.environment["SHEPHERD_CLAUDE_SKILLS"] ?? "[]"
         let roots = try JSONDecoder().decode([String].self, from: Data(paths.utf8)).map { URL(fileURLWithPath: $0, isDirectory: true) }
         let adapter = try ClaudeAdapter(arguments, account: account, skillRoots: roots)
+        adapter.onCLILost = onCLILost
         let queue = DispatchQueue(label: "shepherd.claude.skills")
         let watcher = FleetWatcher(queue: queue) { adapter.relay.emit(["type": "skills_changed"]) }
         let existing = roots.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -550,6 +553,14 @@ final class ClaudeAdapter: @unchecked Sendable {
                 if turnOver, !aborted { finished = true }
                 try? closeOpenWork()
                 setWaiting(on: nil)
+                // A thread whose Claude Code died ends its adapter, as another harness's process ends: the host
+                // says it stopped and Retry starts it. Nothing below runs; `exit` never returns.
+                if !finished, !aborted, let lost = onCLILost {
+                    closeInput()
+                    relay.cancelAll()
+                    lost()
+                    return
+                }
                 if !finished { try? failure(aborted ? "Stopped." : "Claude Code stopped unexpectedly. Retry to resume the conversation.") }
                 closeInput()
                 _ = gates.takeAll()

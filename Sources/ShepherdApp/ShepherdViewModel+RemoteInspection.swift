@@ -109,7 +109,8 @@ extension ShepherdViewModel {
             for agent in connection.state.agents where connection.state.isOrdinaryThread(agent) && agent.sideChatOf == nil {
                 guard !existing.contains("remoteAgent.\(connection.id.uuidString).\(agent.id.rawValue)") else { continue }
                 targets.append(SearchTarget(host: connection.id, hostName: connection.config.name, agent: agent.id,
-                                            title: agent.name, status: agent.status, space: nil, online: true, searchable: true))
+                                            title: agent.name, status: agent.status, space: nil, online: true, searchable: true,
+                                            stopped: agent.harnessStopped == true))
             }
         }
         let hosts = remoteHosts

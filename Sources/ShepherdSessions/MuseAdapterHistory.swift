@@ -60,7 +60,9 @@ final class MuseHistory {
 
     func page(_ request: MuseFrame) throws -> MuseFrame {
         var page = try transcript.page(request)
-        page["messages"] = (page["messages"] as? [MuseFrame])?.map(MuseShellOutput.readable).map(MuseCall.readable)
+        page["messages"] = (page["messages"] as? [MuseFrame]).map {
+            MuseToolOutput.readable($0.map(MuseShellOutput.readable).map(MuseCall.readable))
+        }
         return page
     }
 }

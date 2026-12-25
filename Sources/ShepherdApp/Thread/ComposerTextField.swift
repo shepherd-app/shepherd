@@ -707,21 +707,9 @@ struct ComposerTextField: NSViewRepresentable {
         /// Puts the words of a draft in place of `range`, their skills as chips and a space kept beside each.
         private func insert(_ words: String, replacing range: NSRange) -> Bool {
             guard let textStorage, let chips = owner?.insertable(words) else { return false }
-            let spaces = SHSkillChips.spaces(for: chips.string, replacing: range, in: textStorage)
-            let text = textStorage.string as NSString
-            func isWord(at: Int) -> Bool {
-                at >= 0 && at < text.length && Character(text.substring(with: text.rangeOfComposedCharacterSequence(at: at))).isWhitespace == false
-            }
-            let startsWithChip = chips.attribute(.attachment, at: 0, effectiveRange: nil) != nil
-            let endsWithChip = chips.attribute(.attachment, at: chips.length - 1, effectiveRange: nil) != nil
-            let lead = !spaces.lead.isEmpty || startsWithChip && isWord(at: range.location - 1)
-            let trail = !spaces.trail.isEmpty || endsWithChip && isWord(at: NSMaxRange(range))
             var attributes = typingAttributes
             attributes[.attachment] = nil
-            let shown = NSMutableAttributedString(attributedString: chips)
-            if lead { shown.insert(NSAttributedString(string: " ", attributes: attributes), at: 0) }
-            let caret = range.location + shown.length
-            if trail { shown.append(NSAttributedString(string: " ", attributes: attributes)) }
+            let (shown, caret) = SHSkillChips.placing(chips, replacing: range, in: textStorage, attributes: attributes)
             // Already spaced: past the typing rule, to AppKit's own.
             guard super.shouldChangeText(in: range, replacementString: shown.string) else { return false }
             textStorage.replaceCharacters(in: range, with: shown)
@@ -838,8 +826,7 @@ struct ComposerTextField: NSViewRepresentable {
             if !super.readSelection(from: board, type: type) { NSSound.beep() }
             breakUndoCoalescing()
         }
-        /// Marks copied words that held a skill chip.
-        private static let chipType = NSPasteboard.PasteboardType("com.shepherd.composer.skill-chips")
+        private static let chipType = NSPasteboard.PasteboardType(SHSkillChips.pasteboardType)
         /// A copied or dragged chip is its skill's token, never the attachment character.
         override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
             guard isRichText else { return super.writablePasteboardTypes }

@@ -435,7 +435,8 @@ final class MobileSearchStore {
             for agent in threads {
                 inputs.targets.append(SearchTarget(host: host.id, hostName: host.name, agent: agent.id, title: agent.name,
                                                    status: agent.status, space: spaces[agent.spaceID], online: online,
-                                                   searchable: searchable))
+                                                   searchable: searchable,
+                                                   stopped: agent.harnessStopped == true))
             }
             inputs.hosts.append(SearchHost(id: host.id, name: host.name, online: online, searchable: searchable,
                                            agentCount: threads.count))

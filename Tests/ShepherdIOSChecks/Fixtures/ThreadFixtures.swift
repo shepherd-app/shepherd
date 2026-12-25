@@ -189,7 +189,10 @@ extension FixtureCatalog {
                           prepare: FollowFixture.focusRotateAndCheck),
             // The thread's model picker, New thread's (PickerPhone, PickerIPad), on a host with only pi: Pi's models by provider.
             FixtureScreen(name: "models", hosts: ThreadFixtures.levels(ThreadFixtures.hosts()), routes: [.thread(preview)],
-                          prepare: { app in app.navigator.composerPresentation.state(for: preview).choosingModel = true }),
+                          prepare: { app in
+                              app.navigator.composerPresentation.state(for: preview).choosingModel = true
+                              await ModelPickerCheck.run()
+                          }),
             // A pi thread's picker where the host has Kestrel on: it opens on Pi, Kestrel a tap away (a pick there switches harness).
             FixtureScreen(name: "thread-models-harnesses", hosts: ThreadFixtures.harnesses(kestrelThread: false), routes: [.thread(preview)],
                           prepare: { app in app.navigator.composerPresentation.state(for: preview).choosingModel = true }),

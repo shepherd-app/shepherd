@@ -297,6 +297,20 @@ struct ClaudeAdapterTests {
         #expect(failed["errorMessage"] as? String == "Claude Code stopped unexpectedly. Retry to resume the conversation.")
     }
 
+    /// A thread's own adapter ends with its Claude Code, so the host says it stopped: no failed turn in the thread.
+    @Test func aThreadsAdapterReportsALostClaudeCodeInsteadOfFailingTheTurn() async throws {
+        let f = try GateFixture(scratch.make(), script: #"""
+        record
+        exit 3
+        """#)
+        let lost = Locked(false)
+        f.adapter.onCLILost = { lost.withValue { $0 = true } }
+        try f.adapter.receive(["type": "prompt", "message": "go"])
+        try await eventually("Claude Code to be lost") { lost.current }
+        #expect(try f.read("messages.jsonl").allSatisfy { $0["errorMessage"] == nil })
+        #expect(try f.events("agent_end").isEmpty)
+    }
+
     /// Claude Code's markup around a failed call is its own: the row says the message alone.
     @Test func aFailedCallsRowCarriesNoneOfClaudeCodesMarkup() async throws {
         let f = try GateFixture(scratch.make(), script: #"""

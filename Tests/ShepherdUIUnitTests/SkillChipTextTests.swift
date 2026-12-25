@@ -112,4 +112,22 @@ struct SkillChipSpacingTests {
         let spaces = SHSkillChips.spaces(for: "x", replacing: NSRange(location: 1, length: 1), in: try field("◆ ◆"))
         #expect(spaces.lead == " " && spaces.trail == " ")
     }
+
+    @Test(arguments: [
+        ("fix ", 4, 0, "fix ◆", 5),
+        ("fix", 3, 0, "fix ◆", 5),
+        ("fix", 0, 0, "◆ fix", 1),
+        ("◆", 1, 0, "◆ ◆", 3),
+        ("◆ fix", 2, 3, "◆ ◆", 3),
+    ])
+    func aPastedChipKeepsItsSpaces(shown: String, location: Int, length: Int, result: String, caret: Int) throws {
+        let into = try field(shown)
+        let range = NSRange(location: location, length: length)
+        let placed = SHSkillChips.placing(try field("◆"), replacing: range, in: into,
+                                          attributes: [.font: NSFont.systemFont(ofSize: 13)])
+        let after = NSMutableAttributedString(attributedString: into)
+        after.replaceCharacters(in: range, with: placed.words)
+        #expect(SHSkillChips.text(of: after) == result.replacingOccurrences(of: "◆", with: "/skill:debug"))
+        #expect(placed.caret == caret)
+    }
 }
