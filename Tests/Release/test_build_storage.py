@@ -87,6 +87,8 @@ class BuildStorageTests(unittest.TestCase):
         for process in (building, other):
             self.addCleanup(process.wait)
             self.addCleanup(process.kill)
+            while not subprocess.check_output(["ps", "-p", str(process.pid), "-o", "args="]).startswith(process.args[0].encode()):
+                self.assertIsNone(process.poll())  # Linux can list a new process before its arguments are there
         for process, expected in ((building.pid, {"older"}), (other.pid, {"old", "older"}), (10 ** 30, {"old", "older"})):
             (self.old / ".build/.lock").write_text(str(process))
             self.age(self.old, 5)

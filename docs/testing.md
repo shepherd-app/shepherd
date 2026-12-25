@@ -109,6 +109,7 @@ SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews scripts/check.py ShepherdPreviewTest
 python3 scripts/pi_engine.py stage   # for Node; check.py stages it itself before an integration or preview target
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" NODE="$PWD/.build/pi-engine/Helpers/node" python3 scripts/node_tests.py fast   # or pi, canary, all
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" .build/pi-engine/Helpers/node --test Tests/Extensions/instructions.test.mjs
+python3 scripts/release_tests.py     # every Python test, several files at once, as CI runs them
 python3 -m unittest discover -s Tests/Release -p 'test_doc_links.py'
 ```
 
