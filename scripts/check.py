@@ -102,7 +102,8 @@ BUILT_FOLDERS = ("Sources/", "Packages/", "Vendor/", "Extensions/")  # everythin
 
 def build_reads(name):
     """Whether `swift build` could read this file: CI's own list of what it doesn't (ci_plan.py), used more strictly."""
-    return name.startswith(BUILT_FOLDERS) or ci_plan.affects_swift([name])
+    in_test_target = name.startswith("Tests/") and TARGET.search(name.split("/")[1])  # its fixtures are copied into the bundle
+    return name.startswith(BUILT_FOLDERS) or bool(in_test_target) or ci_plan.affects_swift([name])
 
 
 def fingerprint():

@@ -101,7 +101,7 @@ class SkipTests(unittest.TestCase):
     def test_every_file_in_a_folder_the_build_reads_builds_again(self):
         self.run_builds()
         for name in ("Sources/Atlas/NOTES.md", "Packages/Lantern/README.md", "Vendor/lantern/README.md", "Extensions/skill/SKILL.md",
-                     "Package.swift", "Package.resolved", "Tests/AtlasUnitTests/Fixtures/a.json", "scripts/pi_engine.py", "unplaced.txt"):
+                     "Package.swift", "Package.resolved", "Tests/AtlasUnitTests/Fixtures/a.json", "Tests/AtlasUnitTests/Fixtures/a.md", "scripts/pi_engine.py", "unplaced.txt"):
             with self.subTest(name):
                 self.write(name, "new")
                 self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
