@@ -268,7 +268,7 @@ struct MuseConfiguration {
                        "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]
         var result = environment.filter { allowed.contains($0.key) }
         // Only a full-access launch carries the script (`CommandEnvironment`), and with it the agent and proxies.
-        let commands = CommandEnvironment.shellStartup(environment)
+        let commands = fullAccess ? CommandEnvironment.shellStartup(environment) : [:]
         if !commands.isEmpty {
             result.merge(environment.filter { HarnessConnections.names(fullAccess: true).contains($0.key) }) { $1 }
             result.merge(commands) { $1 }
