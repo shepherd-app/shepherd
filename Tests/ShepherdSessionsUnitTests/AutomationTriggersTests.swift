@@ -1014,14 +1014,14 @@ struct AutomationTriggersTests {
             try? FileManager.default.removeItem(at: root)
         }
         let world = World()
-        world.now = Self.date("2026-12-07T08:59:45Z")
+        world.now = Self.date("2026-12-07T08:59:00Z")
         let automation = Self.daily()
         world.automations = [automation]
         let engine = await Self.engine(world, url: url)
         await engine.tick()
 
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
-        world.advance(15)
+        world.advance(60)
         await engine.tick()
         await engine.tick()
         #expect(world.with { $0.started.count } == 1)
