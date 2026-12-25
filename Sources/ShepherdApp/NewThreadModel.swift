@@ -697,7 +697,7 @@ final class NewThreadState {
             if loadingDefaults { return "Loading \(connection.config.name)'s defaults…" }
         } else if let space = place.space, vm.missingSpaces.contains(space) {
             return "This space's folder is missing. Locate it or remove the space from the sidebar."
-        } else if loadingDefaults { return "Loading models…" }
+        } else if loadingDefaults { return "This Mac isn't ready yet." }
         // Where the Mac says what New thread offers (a harness beside pi, or pi off), only that starts: never pi's default behind it.
         if place.host == nil, pickedMac(vm) == nil, vm.settings.harnessManager?.managesPi == true,
            model.isEmpty || !vm.harnessesOn.contains(where: { $0.id == AgentEngine.parse(model).engine }) {

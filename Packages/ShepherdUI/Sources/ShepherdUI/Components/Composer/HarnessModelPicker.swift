@@ -192,6 +192,7 @@ public struct SHHarnessModelPicker: View {
     let signIn: String?
     /// The harness showing lists what it had, since it couldn't be read just now.
     let failure: SHHarnessEmpty?
+    /// No list has come yet: the picker is blank rather than say there are no models.
     let loading: Bool
     let thinking: [SHThinkingOption]
     let currentThinking: String?
@@ -226,7 +227,6 @@ public struct SHHarnessModelPicker: View {
     static let settingsID = "#settings"
     static let signInID = "#sign-in"
     static let failureID = "#failure"
-    static let loadingID = "#loading"
 
     public init(query: Binding<String>, rail: [SHHarnessRailItem], tab: String?, sections: [SHHarnessModelSection],
                 empty: SHHarnessEmpty? = nil, signIn: String? = nil, failure: SHHarnessEmpty? = nil, loading: Bool = false,
@@ -439,14 +439,7 @@ public struct SHHarnessModelPicker: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if loading && items.filter(\.selectable).isEmpty {
-                        SHBusyLabel("Loading models…")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, SH.Space.m)
-                            .frame(height: SHHarnessPickerMetrics.rowHeight)
-                            .shOnLongWait()
-                            .id(Self.loadingID)
-                    } else if items.isEmpty {
+                    if items.isEmpty, !loading {
                         Text(emptyText).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .padding(.horizontal, SH.Space.m)
                             .frame(height: SHHarnessPickerMetrics.rowHeight)
@@ -478,7 +471,7 @@ public struct SHHarnessModelPicker: View {
     }
 
     private var emptyText: String {
-        if loading && items.filter(\.selectable).isEmpty { return "Loading models…" }
+        if loading { return "" }
         return query.isEmpty ? "No recent models" : "No matching models"
     }
 
@@ -496,29 +489,26 @@ public struct SHHarnessModelPicker: View {
         let sh = Color.sh
         let lit = zone == .list && self.lit == Self.settingsID
         return VStack(alignment: .leading, spacing: SH.Space.s) {
-            if empty.busy {
-                SHBusyLabel("Loading models…").shOnLongWait()
-            } else {
-                Text(empty.message)
-                    .font(.shSans(SHHarnessPickerMetrics.messageSize))
-                    .lineSpacing(SHHarnessPickerMetrics.messageLine - SHHarnessPickerMetrics.messageSize * 1.2)
-                    .foregroundStyle(sh.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(empty.action)
-                    .font(.sh(.ui, weight: .medium))
-                    .foregroundStyle(sh.lanternText)
-                    .padding(.horizontal, SH.Space.m)
-                    .frame(height: SHHarnessPickerMetrics.railItemHeight)
-                    .background(lit ? sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
-                    .contentShape(RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
-                    .onTapGesture { act(on: empty) }
-                    .onHover { if $0 { highlighted = Self.settingsID } }
-                    .padding(.horizontal, -SH.Space.m)
-                    .padding(.top, SH.Space.xs)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { act(on: empty) }
-            }
+            Text(empty.message)
+                .font(.shSans(SHHarnessPickerMetrics.messageSize))
+                .lineSpacing(SHHarnessPickerMetrics.messageLine - SHHarnessPickerMetrics.messageSize * 1.2)
+                .foregroundStyle(sh.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(empty.action)
+                .font(.sh(.ui, weight: .medium))
+                .foregroundStyle(empty.busy ? sh.textTertiary : sh.lanternText)
+                .padding(.horizontal, SH.Space.m)
+                .frame(height: SHHarnessPickerMetrics.railItemHeight)
+                .background(lit ? sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
+                .contentShape(RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
+                .onTapGesture { act(on: empty) }
+                .onHover { if $0, !empty.busy { highlighted = Self.settingsID } }
+                .padding(.horizontal, -SH.Space.m)
+                .padding(.top, SH.Space.xs)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { act(on: empty) }
+                .disabled(empty.busy)
         }
         .padding(SHHarnessPickerMetrics.emptyInsets)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -818,15 +808,12 @@ struct SHHarnessListRow: View, Equatable {
                     #if os(macOS)
                     Color.clear.frame(width: M.checkWidth)
                     #endif
-                    if failure.busy {
-                        SHBusyLabel("Loading models…").shOnLongWait().frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        Text(failure.message).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
-                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(failure.action).font(.sh(.ui, weight: .medium)).foregroundStyle(sh.lanternText).fixedSize()
-                    }
+                    Text(failure.message).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(failure.action).font(.sh(.ui, weight: .medium))
+                        .foregroundStyle(failure.busy ? sh.textTertiary : sh.lanternText).fixedSize()
                 }
-                .accessibilityLabel(failure.busy ? "Loading models" : failure.message + ", " + failure.action)
+                .accessibilityLabel(failure.message + ", " + failure.action)
             }
         }
     }
