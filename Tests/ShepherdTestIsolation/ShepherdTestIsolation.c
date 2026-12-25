@@ -244,6 +244,8 @@ static void shepherd_test_isolation_install(void) {
     char home[600];
     make("home", home, sizeof home);
     if (setenv("HOME", home, 1) != 0) fail("setenv");
+    // Shepherd reads the person's environment from their own shell: keep it the one ZDOTDIR isolates.
+    if (setenv("SHELL", "/bin/zsh", 1) != 0) fail("setenv");
 
     char piAgent[600], piEngine[700];
     make("pi-agent", piAgent, sizeof piAgent);
