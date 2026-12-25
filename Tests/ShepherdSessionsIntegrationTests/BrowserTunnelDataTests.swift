@@ -189,6 +189,9 @@ struct BrowserTunnelDataTests {
         // 40 tunnels, each with a full window of credit: 10 MiB against a 2 MiB write queue.
         for tunnel in 1...40 { try client.sendTunnel(.open(tunnel: tunnel, agentID: host.agent, port: Int(firehose.port))) }
         _ = try await Self.writesStopped(written, "the host to stop reading the firehose")
+        // Measured before the client reads: the host refills the queue as it drains, so what arrives later is no measure of it.
+        let waiting = host.server.remoteClientBacklog
+        #expect(waiting > 0 && waiting <= 2 * 1024 * 1024, "\(waiting) bytes waited for a client that read nothing")
         // Still connected: it reads what was queued, opened and data frames alike, and answers a request.
         try client.send(.stateFetch(id: 77))
         var sawState = false
@@ -202,7 +205,6 @@ struct BrowserTunnelDataTests {
         }
         #expect(sawState)
         #expect(received > 0)
-        #expect(received <= 2 * 1024 * 1024, "no more than the write queue's cap waited for a client that read nothing")
     }
 
     /// The viewer's connection to the host going away resets every page's connection, and closes
