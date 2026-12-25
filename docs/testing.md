@@ -88,6 +88,7 @@ time, as does `--serial`.
 **Sharing the machine.** `scripts/machine_queue.py` allows two heavy builds (one on a Mac with fewer than 12 cores) and one run per simulator device
 across every checkout, runs them at low priority on part of the cores, and waits up to two minutes when macOS is short of memory. `check.py`,
 `verify.py` and the simulator scripts take their turn by themselves; wrap anything else: `scripts/machine_queue.py run build -- xcodebuild …`.
+An `xcodebuild` wrapped this way gets the queue's job cap unless it names its own `-jobs`; Xcode's default is one per core.
 A run can wait a while for its turn, so give it a terminal or a long timeout. If it is cut off, start it again: [kept passes](#verify-a-change) are not rerun.
 
 The iPhone, iPad and Duo each have their own lane, so runs on different devices go at once; `scripts/machine_queue.py status` lists them. Flows
