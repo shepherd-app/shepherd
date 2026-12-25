@@ -364,9 +364,10 @@ struct ClaudeAdapterTests {
         #expect(!plain.args.contains("--thinking") && !plain.args.contains("--thinking-display"))
         #expect(!plain.args.joined(separator: " ").contains("WebSearch"))
         #expect(plain.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1" && plain.env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1")
-        for key in ["BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"] {
+        for key in ["BASH_DEFAULT_TIMEOUT_MS", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING"] {
             #expect(plain.env[key] == nil, "\(key)")
         }
+        #expect(plain.env["BASH_MAX_TIMEOUT_MS"] == "7200000")
 
         let chosen = try await f.turn(["answerStyle": "Concise", "thinkingSummaries": "on", "webAccess": "off", "memory": "on",
                                        "commitCredit": "off", "compactAt": "60", "commandTimeLimit": "1200", "usageData": "off"])
@@ -378,8 +379,8 @@ struct ClaudeAdapterTests {
         #expect(chosen.args.joined(separator: " ").contains("--thinking adaptive --thinking-display summarized"))
         #expect(chosen.args[try #require(chosen.args.firstIndex(of: "--disallowedTools")) + 1].hasSuffix("WebSearch,WebFetch"))
         #expect(chosen.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1")
-        #expect(chosen.env["BASH_DEFAULT_TIMEOUT_MS"] == nil && chosen.env["BASH_MAX_TIMEOUT_MS"] == nil,
-                "a time limit an earlier build stored sets nothing")
+        #expect(chosen.env["BASH_DEFAULT_TIMEOUT_MS"] == nil && chosen.env["BASH_MAX_TIMEOUT_MS"] == "7200000",
+                "a time limit an earlier build stored changes nothing")
         #expect(chosen.env["DISABLE_TELEMETRY"] == "1" && chosen.env["DISABLE_ERROR_REPORTING"] == "1")
     }
 
