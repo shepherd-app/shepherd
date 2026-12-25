@@ -10,11 +10,11 @@ final class ClaudeToolRelay: @unchecked Sendable {
     static func directory(for id: UUID) -> String { "/tmp/sh-claude-\(id.uuidString)" }
     /// Tools that only look. Claude Code runs an MCP tool beside other calls only when it is marked `readOnlyHint`, and
     /// otherwise finishes each call before it starts the next, so three waits asked for together took their sum.
-    /// A tool belongs here only if calling it changes nothing and calls may overlap. Left out for that: `agent_list` (the
-    /// host answers an overlapping detailed list with unknown checkouts), `shepherd_child_result` (it takes back the
-    /// helper's pending notice), and the browser, board drawing and computer use tools (each shares one page or screen).
+    /// A tool belongs here only if calling it changes nothing and calls may overlap. Left out for that:
+    /// `shepherd_child_result` (it takes back the helper's pending notice), and the browser, board drawing and computer use
+    /// tools (each shares one page or screen).
     static let readOnly: Set<String> = [
-        "agent_read", "agent_wait", "app_list", "app_logs", "automation_list", "board_search", "comment_list", "design_list",
+        "agent_list", "agent_read", "agent_wait", "app_list", "app_logs", "automation_list", "board_search", "comment_list", "design_list",
         "design_read", "fleet_hosts", "fleet_read", "fleet_wait", "loop_list", "loop_read", "shepherd_child_agents",
         "system_read", "terminal_list", "terminal_read",
     ]
