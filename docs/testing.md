@@ -120,7 +120,7 @@ exercise it.
 `scripts/check.py <TestTarget> [filter]` builds only that target (its folder under `Tests/`) and its
 dependencies; `swift test --filter` builds every test target, about twice the CPU. It holds a per-user
 lock, so builds from several worktrees queue; a whole integration or preview suite (no filter), and a
-split preview run, also queue while they run. When no file has changed since the target last built, it skips the build and the
+split preview run, also queue while they run. When no file `swift build` reads has changed since the target last built, it skips the build and the
 queue (`--rebuild` builds anyway). It runs at most 4 integration or preview tests at once, or one unit
 test per core; Swift Testing's default is no limit. A preview run over 8 or more suites splits them
 across up to 3 processes (one on a small or short-of-memory Mac), each with its own home,
