@@ -190,6 +190,6 @@ struct CodexHarnessTests {
         #expect(listing.withoutThinking == ["openai/gpt-b"])
         #expect(listing.serviceTiers == ["openai/gpt-a": ["standard", "fast"]])
         #expect(listing.withoutImages == ["openai/gpt-b"])
-        #expect(listing.names == ["openai/gpt-a": "A"])
+        #expect(listing.names == ["openai/gpt-a": "A", "openai/gpt-b": "GPT B"])
     }
 }
