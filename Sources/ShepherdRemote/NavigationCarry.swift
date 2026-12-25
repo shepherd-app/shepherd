@@ -28,12 +28,14 @@ public enum NavigationCarry {
     /// it; other tabs start at their last owned screen, omitting any tab root.
     ///
     /// `detail` is what the list on top showed beside it, which regular width never pushed: it is pushed over that list here,
-    /// and only there.
+    /// and only there. `beside` is the screen the open side pane shows that compact width keeps (a subagent's run): it is
+    /// pushed over its thread, unless something else already covers the pane.
     public static func narrow(selection: AgentRef?, path: [MobileRoute], presented: MobileRoute?,
-                              detail: [MobileRoute] = [])
+                              detail: [MobileRoute] = [], beside: MobileRoute? = nil)
         -> (tab: MobileTab, path: [MobileRoute], search: MobileRoute?) {
         var stack = (selection.map { [MobileRoute.thread($0)] } ?? []) + path
         if let root = detail.first.flatMap(listRoot(of:)), path.last == root { stack += detail }
+        if let beside, let thread = beside.thread, stack.last == .thread(thread) { stack.append(beside) }
         let search: MobileRoute? = switch presented {
         case .search(.palette(let query))?, .search(.goTo(let query))?: .search(.search(query: query))
         default: nil

@@ -161,7 +161,7 @@ final class HarnessPickerState {
         if query.isEmpty { rebuild() } else { query = "" }
     }
 
-    /// Asks for the list that couldn't be read again: its page says it is loading until `ask`, which updates the picker, ends.
+    /// Asks for the list that couldn't be read again: its action is off until `ask`, which updates the picker, ends.
     func retry(_ ask: @MainActor () async -> Void) async {
         guard empty?.retries == true || failure != nil, !retrying else { return }
         attempt += 1

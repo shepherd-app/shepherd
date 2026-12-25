@@ -143,11 +143,13 @@ extension SessionServer {
             // The newer pick wins; the run still moves at its next boundary, unless the pick before it had to wait for the end.
             if !canContinueTurn(pending.target), canContinueTurn(target), let live,
                live.running || helpersHoldMove(agent.id, live) {
+                live.movesTo = nil
                 askForBoundaryHold(agent.id, thread: live, engine: current)
             }
             pending.target = target
             pending.model = model
             if !canContinueTurn(target), let live { letGoalMove(pending, live) }
+            else if live?.movesTo != nil { live?.movesTo = name }
             pending.projectPick = projectReplay ? nil : projectModelPick(agent.id, model: target.qualified(model))
             answer(operationID, .accepted(operationID: operationID), reply)
             return nil
@@ -225,8 +227,9 @@ extension SessionServer {
         harnesses[pending.target]?.keepsGoals == false && thread.goal?.isActive == true
     }
 
-    /// Server queue: the move waits for the run to end, so a goal that moves along must not keep it going.
+    /// Server queue: the move waits for the run to end, which the thread says, so a goal that moves along must not keep it going.
     private func letGoalMove(_ pending: HarnessSwitchPending, _ thread: RPCThreadState) {
+        thread.movesTo = harnessName(pending.target)
         if pending.target == .pi || harnesses[pending.target]?.keepsGoals == true { thread.yieldGoalToMove() }
         else { thread.endGoalYieldToMove() }
     }
@@ -400,6 +403,7 @@ extension SessionServer {
     private func beginHarnessSwitch(_ agentID: AgentID, midTurn: Bool) {
         guard let pending = harnessSwitches[agentID], !pending.started, projectAllowsHandOff(agentID) else { return }
         pending.started = true
+        rpcThread(forAgent: agentID)?.movesTo = nil
         let operationID = pending.operationID
         Task { @MainActor in await self.performHarnessSwitch(agentID, operationID: operationID, midTurn: midTurn) }
     }
@@ -680,6 +684,17 @@ extension SessionServer {
         ShepherdLog.warning("agent \(agentID)'s goal stays paused after its move")
     }
 
+    /// `resumeCarriedGoal` for an engine that hasn't served yet, however long it takes, while it lives.
+    @MainActor
+    private func resumeCarriedGoalOnceServed(_ agentID: AgentID, _ goal: NativeGoal) async {
+        while await enqueueValue({
+            self.rpcThread(forAgent: agentID).map { $0.session.isAlive && !$0.isServable } == true
+        }) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        await resumeCarriedGoal(agentID, goal)
+    }
+
     /// The thread's level on its new model. The listing can ask a provider, so it is read off the main actor.
     @MainActor
     private func handOffThinking(_ plan: HandOffPlan) async -> ThinkingLevel? {
@@ -796,7 +811,7 @@ extension SessionServer {
         } catch {
             return .failed(String(describing: error))
         }
-        let deadline = ContinuousClock.now + .seconds(120)
+        let deadline = ContinuousClock.now + handOffStartLimit
         var servedSince: ContinuousClock.Instant?
         while ContinuousClock.now < deadline {
             let state = await enqueueValue { () -> (alive: Bool, servable: Bool, restored: Bool, problem: String?) in
@@ -847,7 +862,11 @@ extension SessionServer {
         }
         if restored, let goal = plan.goal { await resumeCarriedGoal(agentID, goal) }
         await enqueueValue {
-            if restored, let thread = self.rpcThread(forAgent: agentID) { thread.recordHostNotice(reason) }
+            // An engine only slow to come back is still the thread's: it says why too, and takes its goal up once it serves.
+            if let thread = self.rpcThread(forAgent: agentID), thread.session.isAlive {
+                thread.recordHostNotice(reason)
+                if !restored, let goal = plan.goal { Task { @MainActor in await self.resumeCarriedGoalOnceServed(agentID, goal) } }
+            }
             self.finishHarnessSwitch(agentID, .failure(code: "harness_failed", message: reason))
         }
     }

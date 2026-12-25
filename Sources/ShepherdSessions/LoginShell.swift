@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Async login-shell runner for commits from review and branch actions. `zsh -l`
@@ -151,18 +152,45 @@ extension LoginShell {
         }
     }
 
-    private static let loginEnvironment = readEnvironment()
+    /// What their login shell sets without a terminal (`zsh -l`), as Shepherd's Pi and Kestrel launches see it.
+    static var profile: [String: String]? { suppliedEnvironment == nil ? profileEnvironment : nil }
+
+    private static let loginEnvironment = readInteractiveEnvironment() ?? profileEnvironment
+    private static let profileEnvironment = readEnvironment()
+
+    /// Their shell as a terminal starts it, so what only `.zshrc` (or its like) sets is there. Nil when it fails, takes
+    /// too long or answers with no environment.
+    static func readInteractiveEnvironment(
+        shell: String? = personShell, environment: [String: String] = ProcessInfo.processInfo.environment,
+        timeout: TimeInterval = 10
+    ) -> [String: String]? {
+        guard let shell, FileManager.default.isExecutableFile(atPath: shell) else { return nil }
+        var environment = environment
+        environment["TERM"] = "dumb"
+        let found = readEnvironment([shell, "-ilc"], environment: environment, timeout: timeout)
+        guard let found, found["PATH"]?.isEmpty == false, found["HOME"]?.isEmpty == false else { return nil }
+        return found
+    }
+
+    private static var personShell: String? {
+        ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.hasPrefix("/") ? $0 : nil }
+            ?? getpwuid(geteuid()).flatMap { $0.pointee.pw_shell.map { String(cString: $0) } }
+    }
 
     private final class Read: @unchecked Sendable { var environment: [String: String]? }
 
     /// Reads on a thread of its own: `BoundedCommand` honours task cancellation, so a first caller in a
     /// cancelled task would otherwise settle on nil for the life of the process.
-    static func readEnvironment() -> [String: String]? {
+    static func readEnvironment(_ shell: [String] = ["/bin/zsh", "-l", "-c"],
+                                environment: [String: String] = ProcessInfo.processInfo.environment,
+                                timeout: TimeInterval = 10) -> [String: String]? {
         let read = Read(), done = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
             defer { done.signal() }
-            guard let result = try? BoundedCommand.run(["/bin/zsh", "-l", "-c", "printf '\\0'; /usr/bin/env -0"], input: nil,
-                                                       timeout: 10, outputLimit: 4 << 20),
+            // A session of its own: an interactive shell must never reach for a terminal Shepherd was started from.
+            guard let result = try? BoundedCommand.run(shell + ["printf '\\0'; /usr/bin/env -0"], directoryFD: nil,
+                                                       environment: environment, input: nil, timeout: timeout,
+                                                       outputLimit: 4 << 20, ownSession: true),
                   result.status == 0 else { return }
             let found = variables(result.output)
             if !found.isEmpty { read.environment = found }

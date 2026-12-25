@@ -30,6 +30,6 @@ extension SHResponseTimingModel {
                 return Segment(label: segment.phase.label, value: segment.text, seconds: segment.seconds, tone: tone)
             },
             marks: report.marks.map { Mark(label: $0.label, value: $0.value, measured: $0.measured) },
-            usage: report.usage, note: report.note)
+            usage: report.usage, note: report.note, totalSubtitle: report.totalSubtitle, marksTitle: report.marksTitle)
     }
 }

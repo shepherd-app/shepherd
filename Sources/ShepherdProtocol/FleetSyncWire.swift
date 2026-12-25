@@ -182,8 +182,9 @@ public struct FleetOp: Codable, Hashable, Sendable {
 /// it describes, so its op follows theirs in its origin's log: a Mac that holds it holds every file
 /// op the digest covers, and applies the unit only once the files on disk match the digest.
 /// Credentials, for Macs only (`FleetAccess`): `credential:<provider>` is one provider's entry in pi's
-/// `auth.json` (a sign-in or a key) and `mcpAuth:<key>` one MCP server's sign-in in `mcp-auth.json`,
-/// each inline JSON as pi stores it. Each op of one is a new generation of that sign-in.
+/// `auth.json` (a sign-in or a key), `mcpAuth:<key>` one MCP server's sign-in in `mcp-auth.json`, and
+/// `harnessAuth:<id>` a file-backed non-Pi harness sign-in (`codex`, `kestrel/openai`), each inline
+/// JSON. Each op of one is a new generation of that sign-in.
 public enum FleetUnit {
     public static func setting(_ key: String) -> String { "setting:" + key }
     public static func instruction(_ file: InstructionFile) -> String { "instruction:" + file.fileName }
@@ -193,11 +194,15 @@ public enum FleetUnit {
     public static func extensionMeta(_ id: String) -> String { "extmeta:" + id }
     public static func credential(_ provider: String) -> String { credentialKind + provider }
     public static func mcpAuth(_ key: String) -> String { mcpAuthKind + key }
+    public static func harnessAuth(_ harness: String) -> String { harnessAuthKind + harness }
     public static let credentialKind = "credential:"
     public static let mcpAuthKind = "mcpAuth:"
+    public static let harnessAuthKind = "harnessAuth:"
 
     /// Whether a unit is a sign-in. Nothing that isn't a Mac in the fleet is ever sent one.
-    public static func isCredential(_ unit: String) -> Bool { unit.hasPrefix(credentialKind) || unit.hasPrefix(mcpAuthKind) }
+    public static func isCredential(_ unit: String) -> Bool {
+        unit.hasPrefix(credentialKind) || unit.hasPrefix(mcpAuthKind) || unit.hasPrefix(harnessAuthKind)
+    }
 
     /// A skill unit's skill and, for a file, its path inside the skill ("pdf", "scripts/fill.py");
     /// nil path is the skill's state.

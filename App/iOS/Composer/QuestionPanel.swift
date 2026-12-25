@@ -69,7 +69,7 @@ struct QuestionPanel: View {
             // The details and answers scroll inside a panel too tall for the screen (long
             // details, a large text size); Answer stays in reach under them. A picture question with nothing
             // more to say goes straight from its headline to its cards (AskPicsPhone).
-            if !prompt.hasPictures || prompt.details != nil || prompt.message != nil || notice != nil {
+            if pinsYesNo ? prompt.details != nil || prompt.message != nil : !prompt.hasPictures || prompt.details != nil || prompt.message != nil || notice != nil {
             VStack(alignment: .leading, spacing: SH.Space.xs) {
                 if let details = prompt.details { SHQuestionDetails(details, maxHeight: nil).padding(.horizontal, SHTouchQuestionMetrics.headInset) }
                 if let message = prompt.message {
@@ -81,13 +81,11 @@ struct QuestionPanel: View {
                         .shBorder(sh.lineSubtle, radius: SH.Radius.m)
                         .padding(.horizontal, SHTouchQuestionMetrics.headInset)
                 }
-                choices.disabled(!enabled || prompt.blocked != nil)
-                if let notice {
-                    Text(notice).font(.sh(.caption)).foregroundStyle(sh.textTertiary).padding(.horizontal, SHTouchQuestionMetrics.headInset)
-                }
+                if !pinsYesNo { answers }
             }
             .fittedScroll(maxHeight: maxHeight * MobileLayout.questionScrollShare)
             }
+            if pinsYesNo { VStack(alignment: .leading, spacing: SH.Space.xs) { answers } }
             if prompt.hasPictures {
                 pictureCards
                 pictureFooter
@@ -137,6 +135,18 @@ struct QuestionPanel: View {
             }
         }
         return drawn
+    }
+
+    /// A yes and a no answer on a tap, so they stay under the scrolling part as Answer does; stacked at accessibility sizes
+    /// they are too tall for that and scroll with the rest.
+    private var pinsYesNo: Bool { prompt.kind == .yesNo && !typeSize.isAccessibilitySize }
+
+    /// The answers, then why they can't be taken.
+    @ViewBuilder private var answers: some View {
+        choices.disabled(!enabled || prompt.blocked != nil)
+        if let notice {
+            Text(notice).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).padding(.horizontal, SHTouchQuestionMetrics.headInset)
+        }
     }
 
     /// Picking another option moves the pick (and empties the field); nothing is answered until Answer.

@@ -356,6 +356,8 @@ public final class NativeThreadStore {
     /// Whether the tray shows, kept by `tray`. Written only when it flips: the composer docks the
     /// tray on this, and the tray's own view reads the rows, which move with each child tool call.
     public private(set) var hasTray = false
+    /// The work the agent has in the background while any of it runs, for the tray above the composer.
+    public private(set) var backgroundTasks: [NativeBackgroundTask] = [] { didSet { chromeVersion &+= 1 } }
     /// When the prompt that opened the current turn was sent (ms). A queued follow-up has not
     /// opened a turn yet; nil while the newest prompt is an echo.
     public private(set) var lastPromptAt: Double?
@@ -380,6 +382,8 @@ public final class NativeThreadStore {
     /// What the thread's origins file says is wrong with it, read apart from `snapshot` so a notice that rarely changes does not
     /// redraw its readers with every snapshot.
     public private(set) var originsProblem: String? { didSet { threadVersion &+= 1 } }
+    /// The line above the composer while a harness switch waits for the turn to end (`nativeHeldSwitchNote`).
+    public private(set) var heldSwitchNote: String? { didSet { chromeVersion &+= 1 } }
     /// Extension widgets of the kinds this client draws.
     /// The next prompt the host suggests (`NativeThreadSnapshot.suggestedPrompt`), until a message goes. Views read
     /// `composerSuggestion`, which also holds it back while the composer isn't empty.
@@ -1382,6 +1386,8 @@ public final class NativeThreadStore {
         if value?.suggestedPrompt != retiredSuggestion { retiredSuggestion = nil }
         let suggestion = settledRunning || value?.running == true || !dialogs.isEmpty || retiredSuggestion != nil ? nil : value?.suggestedPrompt
         if suggestion != suggestedPrompt { suggestedPrompt = suggestion }
+        let held = nativeHeldSwitchNote(movesTo: value?.movesTo, running: value?.running == true)
+        if held != heldSwitchNote { heldSwitchNote = held }
         let widgets = (value?.widgets ?? []).filter { $0.kind != .unknown }
         if widgets != self.widgets { self.widgets = widgets }
         let commands = value?.commands ?? []
@@ -1421,13 +1427,16 @@ public final class NativeThreadStore {
             let details = value?.context.map { NativeContextDetails(context: $0, model: value?.model, modelName: modelName) }
             if details != contextDetails { contextDetails = details }
         }
+        let tasks = running ? value?.backgroundTasks ?? [] : []
+        if tasks != backgroundTasks { backgroundTasks = tasks }
         let background = running && dialogs.isEmpty ? value?.backgroundWork : nil
         // A reply that waits on background work ends in the live line, though its last row is prose.
         let thinking = background != nil || showsThinking(running: running, dialogs: dialogs)
         if thinking != showsThinking { showsThinking = thinking }
         let wait = NativeLiveWait(thinking ? value?.liveRequest : nil, hookStatus: thinking ? value?.hookStatus : nil,
                                   parkedForUpdate: thinking && value?.parkedForUpdate == true, backgroundWork: background,
-                                  backgroundSince: value?.backgroundSince)
+                                  backgroundSince: value?.backgroundSince,
+                                  backgroundTasks: value?.backgroundTasks?.count { $0.state == .running } ?? 0)
         if wait != liveWait { liveWait = wait }
         let userTurns = projection.userCount
         if userTurns != userTurnCount { userTurnCount = userTurns }
@@ -3224,6 +3233,21 @@ public final class NativeThreadStore {
         let operation = UUID()
         await perform(.subagentCommand(expectedSessionID: current.piSessionID, generation: current.generation, operationID: operation,
                                        runID: runID, action: action, text: text, mode: mode), operation: operation, current: current)
+    }
+
+    /// Ends one background task, leaving the turn alone. Gated by `backgroundTasks` in `supportedActions`.
+    public func stopBackgroundTask(_ id: String) async {
+        guard supports("backgroundTasks"), let current = snapshot else { return }
+        let operation = UUID()
+        await perform(.stopBackgroundTask(expectedSessionID: current.piSessionID, generation: current.generation, operationID: operation,
+                                          taskID: id), operation: operation, current: current)
+    }
+
+    /// The end of what a background task printed; nil when the host can't be asked or can't read it.
+    public func backgroundOutput(_ id: String) async -> NativeBackgroundOutput? {
+        guard supportedActions.contains("backgroundTasks"), let request, let current = snapshot else { return nil }
+        guard case .backgroundOutput(let value)? = try? await request(.backgroundOutput(expectedSessionID: current.piSessionID, taskID: id)) else { return nil }
+        return value
     }
 
     /// One transcript page for the inspector; nil when the thread is not ready or the host refused.

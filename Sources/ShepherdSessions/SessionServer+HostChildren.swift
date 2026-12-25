@@ -27,6 +27,7 @@ extension SessionServer {
                                      instructionsDirectory: instructions.directory, userHome: pi.userHome)
         if harnessOffer.isOn(.claude) { launcher.claude = harnesses[.claude] as? ClaudeHarness }
         if harnessOffer.isOn(.muse) { launcher.muse = harnesses[.muse] as? MuseHarness }
+        launcher.commandEnvironment = env.filter { [CommandEnvironment.key, CommandEnvironment.pathKey].contains($0.key) }
         launcher.museFullAccess = env["SHEPHERD_MUSE_FULL_ACCESS"] == "1"
         if harnessOffer.isOn(.codex) { launcher.codex = harnesses[.codex] as? CodexHarness }
         if parentEngine != .claude {

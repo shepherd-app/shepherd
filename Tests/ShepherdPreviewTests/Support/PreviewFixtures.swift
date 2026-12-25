@@ -29,6 +29,7 @@ final class PreviewWorkspace {
         try PreviewEnvironment.install()
         scratch = try ScratchServer(dir: dir, modelCatalog: modelCatalog, forgeRunner: forgeRunner)
         settings = AppSettings(store: defaults)
+        settings.followOtherProcesses(notice: "shepherd-test-settings-\(UUID().uuidString)")
         // Never ask a real model to draft a commit message while rendering the commit sheet.
         settings.worktreeGeneratePRDescription = false
         vm = ShepherdViewModel(

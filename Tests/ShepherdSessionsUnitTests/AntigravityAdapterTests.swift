@@ -202,6 +202,21 @@ struct AntigravityAdapterTests {
         #expect(tool.arguments.keys.sorted() == ["command"])
     }
 
+    /// A tool marked to load at once counts against agy's budget, and past it agy drops the largest.
+    @Test func shepherdsToolsAreLeftForAntigravityToFindOnDemand() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.make()
+        var frames = [AntigravityFrame]()
+        bridge.relay.reply = { frames.append($0) }
+        bridge.relay.register(["shepherd_child_start", "shepherd_workflow", "agent_spawn"].map {
+            ["name": $0, "description": "Starts one.", "parameters": ["type": "object"]]
+        })
+        try bridge.relay.receive(["id": 1, "method": "tools/list"])
+        let tools = try #require((frames.first?["result"] as? MuseFrame)?["tools"] as? [MuseFrame])
+        #expect(tools.compactMap { $0["name"] as? String } == ["shepherd_child_start", "shepherd_workflow", "agent_spawn"])
+        #expect(tools.allSatisfy { $0["_meta"] == nil && $0["inputSchema"] != nil })
+    }
+
     @Test func fullAccessAllowsOnceAndShowsNothing() throws {
         let fixture = Fixture()
         let bridge = try fixture.open(full: true)
@@ -217,6 +232,44 @@ struct AntigravityAdapterTests {
         #expect(fixture.outcome(92)?["optionId"] == "id-reject_once")
     }
 
+    @Test func aChangeTooLongToShowWholeCanOnlyBeRejectedAndStopTakesItsCard() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "edit")
+        // Far past the host's 48 KiB card, and not one character per byte.
+        let long = String(repeating: "é\n", count: 30_000)
+        try bridge.receiveServer(["id": 90, "method": "session/request_permission", "params": [
+            "sessionId": "native",
+            "toolCall": ["toolCallId": "t90", "title": String(repeating: "é", count: 5_000), "kind": "edit",
+                         "content": [["type": "diff", "path": "a.txt", "oldText": long, "newText": long]]] as AntigravityFrame,
+            "options": ["allow_once", "reject_once"].map { ["optionId": "id-" + $0, "name": $0, "kind": $0] },
+        ] as AntigravityFrame])
+        let card = try #require(fixture.dialog)
+        let message = try #require(card["message"] as? String)
+        #expect(card["options"] as? [String] == ["Reject"])
+        #expect(message.hasPrefix("This is too long to show whole, so it can only be rejected.\na.txt"))
+        #expect(try JSONSerialization.data(withJSONObject: card).count < 40_000)
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(fixture.events("extension_ui_withdraw").map { $0["id"] as? String } == [card["id"] as? String])
+        #expect(fixture.outcome(90)?["outcome"] == "cancelled")
+        // A late answer allows nothing.
+        try fixture.answer(bridge, try #require(card["id"] as? String), "Allow once")
+        #expect(fixture.outcome(90)?["outcome"] == "cancelled")
+    }
+
+    @Test func anApprovalWritesOutWhatWouldHideOrReorderIt() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveServer(["id": 90, "method": "session/request_permission", "params": [
+            "sessionId": "native",
+            "toolCall": ["toolCallId": "t90", "title": "Run\u{202E}", "kind": "execute",
+                         "rawInput": ["command": "rm a\u{202E}b\u{200B}\nls\tc"]] as AntigravityFrame,
+            "options": ["allow_once", "reject_once"].map { ["optionId": "id-" + $0, "name": $0, "kind": $0] },
+        ] as AntigravityFrame])
+        #expect(fixture.dialog?["title"] as? String == "Antigravity: Run\\u{202e}")
+        #expect(fixture.dialog?["message"] as? String == "rm a\\u{202e}b\\u{200b}\nls\tc")
+    }
+
     @Test func aCallFirstHeardOfInItsRequestIsNamedUnderFullAccess() throws {
         let fixture = Fixture()
         let bridge = try fixture.open(full: true)
@@ -229,6 +282,26 @@ struct AntigravityAdapterTests {
         try fixture.update(bridge, ["sessionUpdate": "tool_call_update", "toolCallId": "t90", "status": "completed"])
         #expect(fixture.events("tool_execution_start").count == 1)
         #expect(fixture.events("tool_execution_end").last?["toolName"] as? String == "bash")
+    }
+
+    @Test(arguments: [("shepherd", "shepherd_child_start", "shepherd_child_start"), ("docs", "search", "mcp__docs__search")])
+    func aToolFoundOnDemandIsShownUnderItsOwnName(server: String, tool: String, shown: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.prompt(bridge, "build")
+        let input: AntigravityFrame = ["ServerName": server, "ToolName": tool, "Arguments": ["task": "Check it"]]
+        let call: AntigravityFrame = ["toolCallId": "t1", "title": "MCP Tool \(tool)", "kind": "other", "rawInput": input]
+        try bridge.receiveServer(["id": 90, "method": "session/request_permission", "params": [
+            "sessionId": "native", "toolCall": call, "options": [["optionId": "yes", "name": "Allow", "kind": "allow_once"]],
+        ] as AntigravityFrame])
+        let row = try #require(fixture.events("tool_execution_start").last)
+        #expect(row["toolName"] as? String == shown)
+        #expect(row["args"] as? [String: String] == ["task": "Check it"])
+        // The person asked still sees which server it is, and everything it is given.
+        let asked = try #require(fixture.dialog?["message"] as? String)
+        #expect(asked.contains(server) && asked.contains(tool) && asked.contains("Check it"))
+        try fixture.update(bridge, ["sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"])
+        #expect(fixture.events("tool_execution_end").last?["toolName"] as? String == shown)
     }
 
     @Test func aRestrictedThreadIsAskedAndAStaleAnswerAllowsNothing() throws {

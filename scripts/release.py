@@ -33,6 +33,10 @@ usage:
                                         check a downloaded archive against its release asset, then keep it
   release.py seed-archive <cache> <tag> <file>
                                         cache a published Nightly DMG using gh release view JSON on stdin
+  release.py attempt <seconds,seconds,...> <command> [<argument>...]
+                                        run a command that may stall or fail, once per limit: at each limit it and
+                                        what it started are killed, and it runs again; prints the output of the last
+                                        attempt alone and exits with its status
   release.py prune-archives <cache> <snapshot.jsonl>
                                         drop cached archives of releases no longer in the snapshot
   release.py fix-urls <appcast> <dir>   point a feed's archives at their per-tag release assets
@@ -74,6 +78,7 @@ import os
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -480,6 +485,36 @@ def _store_archive(cache: str, row: dict, path: str) -> None:
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+
+
+def run_attempts(limits: list[float], command: list[str]) -> int:
+    """`gh` has no limit of its own on a transfer that stops moving, and ignores SIGALRM, so a limit has to kill it.
+    Only for commands that are safe to run again."""
+    status = 1
+    for number, limit in enumerate(limits, 1):
+        # Held back until the attempt ends: the workflow sends some of it to a file, where half an answer must not stay.
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True)
+        try:
+            output, _ = process.communicate(timeout=limit)
+            status, why = process.returncode, "failed"
+        except subprocess.TimeoutExpired:
+            status, why, output = 124, f"did not finish in {limit:g}s", b""
+        finally:
+            # The whole group: a wrapper script's child would keep the connection, and this job's output, open.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass  # it had already ended (macOS answers EPERM for a group of zombies)
+            process.wait()
+            process.stdout.close()
+        if status:
+            print(f"::warning::Attempt {number} of {len(limits)} {why} (exit {status}): {' '.join(command[:4])}", file=sys.stderr, flush=True)
+        if status == 0 or number == len(limits):
+            sys.stdout.buffer.write(output)
+            sys.stdout.flush()
+            return status
+        time.sleep(min(5, limit / 10))  # a refused connection fails at once: don't spend every attempt on the same second
+    return status
 
 
 def prune_archive_cache(cache: str, snapshot: str) -> list[str]:
@@ -1568,6 +1603,8 @@ def main(argv: list[str]) -> int:
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             print(f"Archive cache not seeded: {error}", file=sys.stderr)
             return 1
+    elif command == "attempt" and len(args) >= 2:
+        return run_attempts([float(limit) for limit in args[0].split(",")], args[1:])
     elif command == "prune-archives" and len(args) == 2:
         print("\n".join(prune_archive_cache(*args)))
     elif command == "latest" and len(args) == 1:

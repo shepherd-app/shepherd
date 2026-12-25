@@ -210,7 +210,8 @@ that scales row heights, never controls. Text size scales type only.
   every surface, some state words on their tints) is listed there in `exceptions` with its measured
   ratio, not recolored.
 - A value the design draws without its unit is still read with it ("100 percent").
-- iOS keeps 44pt touch targets.
+- iOS keeps 44pt touch targets. One exception: the sidebar's rows on iPad and iPhone Duo open stay
+  40pt (`SHSidebarMetrics.touchRowHeight`), as the touch boards draw them.
 
 ## Performance
 
@@ -230,17 +231,13 @@ rule below; add one with any new long list.
 
 ## Verifying visuals
 
-Render the affected surfaces and states, then compare the light and dark PNGs, made from real data,
-with the design. Unrelated previews need not run.
+Visual preview renders are opt-in: run them when requested, when debugging layout/appearance, or
+before a release ([fast default](AGENTS.md#test-fast-by-default),
+[heavy and release checks](docs/testing.md#heavy-and-release-checks)).
 
 ```sh
 SHEPHERD_PREVIEW_DIR=<scratch dir> scripts/check.py ShepherdPreviewTests '<preview suite or test>'
 ```
 
 `SHEPHERD_PREVIEW_ONLY=<surface name>` renders one surface of a suite's `everySurfaceRenders`.
-
-Appearance-only changes don't also need the app launched. For changed interactions, focus, menus or
-app lifecycle, add focused tests and check at the change's
-[level](AGENTS.md#check-in-proportion-to-the-change); a large or risky one also needs
-[feature acceptance](docs/testing.md#feature-acceptance). Tests use `ControlPress`, never posted
-input or the installed app.
+Tests use `ControlPress`, never posted input or the installed app.

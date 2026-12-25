@@ -12,8 +12,8 @@ lock while it runs, so helpers working in parallel run those one at a time. Befo
 target runs, the pinned pi engine is staged (`scripts/pi_engine.py stage`) if it is missing or stale, as CI does.
 Output keeps errors, failing tests and the summary.
 
-When no file has changed since the target last built, the tests run at once, without waiting for the lock;
-`--rebuild` builds anyway. With little disk space free, a build first clears idle worktrees' build output
+When no file that `swift build` reads has changed since the target last built, the tests run at once, without waiting
+for the lock (docs, workflows, the iOS app and the Python tests do not count); `--rebuild` builds anyway. With little disk space free, a build first clears idle worktrees' build output
 (scripts/build_storage.py). A run starts at most 4 integration or preview tests at a time, or one unit test per core:
 Swift Testing's own default is no limit, which times tests out on a busy Mac. SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH
 overrides it.
@@ -65,6 +65,7 @@ import threading
 import time
 
 import build_storage
+import ci_plan
 import machine_queue
 import shared_packages
 
@@ -101,6 +102,15 @@ def select_xcode():
                     return
 
 
+BUILT_FOLDERS = ("Sources/", "Packages/", "Vendor/", "Extensions/")  # everything here can be compiled or bundled, notes included
+
+
+def build_reads(name):
+    """Whether `swift build` could read this file: CI's own list of what it doesn't (ci_plan.py), used more strictly."""
+    in_test_target = name.startswith("Tests/") and TARGET.search(name.split("/")[1])  # its fixtures are copied into the bundle
+    return name.startswith(BUILT_FOLDERS) or bool(in_test_target) or ci_plan.affects_swift([name])
+
+
 def fingerprint():
     """Every file a build could read, by path, size and time, and the environment that changes what it makes.
     None when git can't list the files: then nothing is ever skipped."""
@@ -111,6 +121,8 @@ def fingerprint():
     digest = hashlib.sha256(repr([os.environ.get("DEVELOPER_DIR"), xcode.exists() and xcode.read_bytes(),
                                   os.environ.get("SHEPHERD_MANAGED_ENGINES")]).encode())
     for name in sorted(set(listed.stdout.split(b"\0")) - {b""}):
+        if not build_reads(os.fsdecode(name)):
+            continue
         try:
             info = os.lstat(os.path.join(os.fsencode(ROOT), name))
             digest.update(b"%s\0%d\0%d\0%d\0" % (name, info.st_size, info.st_mtime_ns, info.st_mode))

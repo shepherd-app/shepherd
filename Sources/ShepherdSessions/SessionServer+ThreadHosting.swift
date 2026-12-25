@@ -88,6 +88,9 @@ extension SessionServer {
                 do {
                     try await self.perform(action, on: agentID, hosting: hosting)
                     completion(.success(()))
+                } catch let refusal as RemoteCreateAgentError {
+                    // Said to the person as it is, not as a Swift value.
+                    completion(.failure(refusal))
                 } catch {
                     completion(.failure(RemoteCreateAgentError(String(describing: error))))
                 }
@@ -373,10 +376,12 @@ extension SessionServer {
                 guard await sessionInfo(sessionID: session)?.isAlive != true else { return }
                 await retryStart(sessionID: session)
             }
+            await retryUnboundStart(agentID)
             await startThreadPi(agentID, hosting: hosting, checksResume: !newConversation, model: model)
         case .markSeen(let upTo): try await markCompletionSeen(agentID, upTo: upTo)
         case .mutePushes(let muted): try await setPushMuted(agentID, muted: muted)
         case .setGroup(let group): try await setThreadGroup(agentID, group)
+        case .autoRename: try await autoRename(agentID, hosting: hosting)
         case .readCheckout: onThreadFocused?(agentID)
         case .moveToMac(let request):
             // The thread named by the request is the one the action is on, whatever the request says.
