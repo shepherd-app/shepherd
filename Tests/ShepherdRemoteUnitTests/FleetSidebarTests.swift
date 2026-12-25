@@ -363,12 +363,15 @@ struct FleetSidebarTests {
         func offline(_ capabilities: Set<String>) -> FleetThreadAbilities {
             FleetThreadAbilities(agent: agent, state: state, connected: false, capabilities: capabilities)
         }
-        #expect(full.rename && full.delete && full.pin && full.review)
+        #expect(full.rename && full.autoRename && full.delete && full.pin && full.review)
         #expect(full.moveSpaces.map(\.id) == [F.space.id, space2.id], "never a hidden space")
 
         let older = FleetThreadAbilities(agent: agent, state: state, connected: true,
                                          capabilities: all.subtracting([RemoteProtocol.moveThreadCapability]))
         #expect(older.moveSpaces.isEmpty && older.rename)
+        let unnaming = FleetThreadAbilities(agent: agent, state: state, connected: true,
+                                            capabilities: all.subtracting([RemoteProtocol.agentAutoRenameCapability]))
+        #expect(unnaming.rename && !unnaming.autoRename, "an older host names nothing on request")
         #expect(full.muted == false && offline(all).muted == nil, "Mute reads the host's setting, only while connected")
         #expect(FleetThreadAbilities(agent: agent, state: state, connected: true,
                                      capabilities: all.subtracting([RemoteProtocol.pushMuteCapability])).muted == nil, "an older host keeps no mutes")
@@ -377,7 +380,7 @@ struct FleetSidebarTests {
         #expect(FleetThreadAbilities(agent: muted, state: state, connected: true, capabilities: all).muted == true)
 
         let offline = offline(all)
-        #expect(!offline.rename && !offline.delete && !offline.review && offline.moveSpaces.isEmpty)
+        #expect(!offline.rename && !offline.autoRename && !offline.delete && !offline.review && offline.moveSpaces.isEmpty)
         #expect(offline.pin, "a pin is this device's, so Unpin stays while the host is offline")
 
         var worktree = agent
