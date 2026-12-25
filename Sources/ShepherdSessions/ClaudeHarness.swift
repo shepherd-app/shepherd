@@ -193,6 +193,7 @@ public struct ClaudeHarness: AgentHarness {
             if !readOnly {
                 sections.append(KestrelLaunch.threadRules)
                 sections.append("Shepherd tools have the mcp__shepherd__ prefix. Use them for the thread's terminals, browser, designs and other Shepherd actions when available.")
+                sections.append("Long-running background Bash commands (run_in_background) default to 30 minutes; pass an explicit timeout up to 7200000 ms (2 hours) when a job may run longer, and use Shepherd terminals for indefinite dev servers or watchers.")
                 let subagents = KestrelLaunch.subagentRules(launch.toolEnvironment)
                 if !subagents.isEmpty { sections.append(subagents) }
                 if launch.toolEnvironment["SHEPHERD_COMPUTER_USE"] != nil {

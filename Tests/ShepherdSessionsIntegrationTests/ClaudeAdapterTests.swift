@@ -1413,4 +1413,33 @@ struct ClaudeAdapterTests {
         }.first { $0["id"] as? String == "r5" }
         #expect((doneFrame?["data"] as? [String: Any])?["refusal"] as? String == "recovery_completed")
     }
+
+    @Test func adapterSetsTwoHourBashMaxWithoutRaisingDefaultTimeout() async throws {
+        let root = try scratch.make()
+        let file = root.appendingPathComponent("messages.jsonl")
+        let envLog = root.appendingPathComponent("env.txt")
+        let cli = root.appendingPathComponent("cli")
+        let fixture = #"""
+        #!/bin/sh
+        set -eu
+        IFS= read -r _
+        printf 'MAX=%s\nDEFAULT=%s\n' "${BASH_MAX_TIMEOUT_MS:-UNSET}" "${BASH_DEFAULT_TIMEOUT_MS:-UNSET}" > "ENVLOG"
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}'
+        echo '{"type":"result","is_error":false,"result":"ok"}'
+        """#.replacingOccurrences(of: "ENVLOG", with: envLog.path)
+        try PiHome.write(Data(fixture.utf8), to: cli, mode: 0o700)
+        let args = ["--model", "sonnet", "--session", file.path, "--instructions", cli.path,
+                    "--executable", cli.path, "--workspace", root.path, "--tools", "default",
+                    "--mcp-config", root.appendingPathComponent("mcp.json").path]
+        let frames = Locked<[Data]>([])
+        let relay = ClaudeToolRelay { data in frames.withValue { $0.append(data) } }
+        let adapter = try ClaudeAdapter(args, relay: relay)
+        try adapter.receive(["type": "prompt", "message": "check env"])
+        try await eventually("turn settled") {
+            frames.withValue { $0.contains(where: { String(decoding: $0, as: UTF8.self).contains("agent_settled") }) }
+        }
+        let recorded = try String(contentsOf: envLog, encoding: .utf8)
+        #expect(recorded.contains("MAX=7200000"))
+        #expect(recorded.contains("DEFAULT=UNSET"))
+    }
 }

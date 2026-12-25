@@ -7,6 +7,9 @@ import ShepherdProtocol
 /// (the most recent session on the Mac). The reader stays live for abort and tool replies.
 final class ClaudeAdapter: @unchecked Sendable {
     static let effortLevels = ["low", "medium", "high", "xhigh", "max"]
+    /// Maximum Bash tool timeout (2 hours) so background commands in `-p` mode can request up to 2h
+    /// without raising `BASH_DEFAULT_TIMEOUT_MS` (which also changes foreground commands).
+    static let bashMaxTimeoutMs = "7200000"
     typealias Frame = [String: Any]
     private let options: [String: String]
     private let skillRoots: [URL]
@@ -616,6 +619,8 @@ final class ClaudeAdapter: @unchecked Sendable {
         // `idle` says no turn is queued, so stdin can close without waiting one out. It follows each `result`, with
         // background work still running or not, so it says nothing about that work.
         env["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"] = "1"
+        // Allow background Bash commands to request up to 2 hours without raising BASH_DEFAULT_TIMEOUT_MS.
+        env["BASH_MAX_TIMEOUT_MS"] = Self.bashMaxTimeoutMs
         usageEnvironment = [:]
         if account != nil, let home = env["HOME"], env["ANTHROPIC_API_KEY"] == nil {
             let generation = try ClaudeUsage.generation(home: URL(fileURLWithPath: home))
