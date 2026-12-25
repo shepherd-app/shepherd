@@ -1,552 +1,220 @@
 # Rules that are easy to break
 
-> Read when your change touches a contract, an extension, the server's queue, terminals, the browser, layouts or repository mutation, or builds a feature that acts on its own.
-
-The mechanism behind a rule is in the code. [ARCHITECTURE.md](../ARCHITECTURE.md) says where each
-feature lives.
+> Read before changing contracts, extensions, server queues, terminals, the browser, layouts, repository mutations, or unattended features. [ARCHITECTURE.md](../ARCHITECTURE.md) maps owners.
 
 ## Contracts
 
-`ShepherdCore` and `ShepherdProtocol` couple the server, the app, the extensions and the remote
-clients. Update every consumer and the round-trip tests in the same change.
+`ShepherdCore` and `ShepherdProtocol` couple server, app, extensions, and remote clients. Update every consumer and round-trip test in the same change.
 
-- A new extension message needs its enum case, `Kind` and `CodingKeys` entries, both init and encode
-  arms, a row in the protocol round-trip table, and its lines in `speaksFor` (the agent it acts as;
-  `nil` only when it names none) and `replyID`. Replies (`ExtensionReply`) need all but the last.
-- Remote messages follow the same rules, plus the capabilities, both clients and the listener tests
-  ([remote-protocol](remote-protocol.md)). A new `RemoteRequest` also needs its `kind` line and a
-  row in `MessageSpec.table` (who may send it, and the capability the host refuses without). A new
-  capability is one `Capability` member that `RemoteProtocol.<name>Capability` points at.
-- A new `SessionServer` mutation needs an integration test.
-- New persisted fields decode with defaults, so older `state.json` files keep loading.
+- **Extension messages (`ExtensionMessage`):** add enum case, `Kind`, `CodingKeys`, `init`/`encode`, protocol round-trip table row, `speaksFor` (`nil` only if naming no agent), and `replyID`. `ExtensionReply` needs all except `replyID`.
+- **Remote messages (`RemoteRequest`):** same as above, plus `kind`, `MessageSpec.table` row (access scope + required capability), capability member (`Capability` + `RemoteProtocol.<name>Capability`), both clients, and listener tests ([remote-protocol.md](remote-protocol.md)).
+- **Server mutations:** every new `SessionServer` mutation needs an integration test.
+- **Persistence:** new fields must decode with defaults so older `state.json` files load cleanly.
+- **Wire compatibility:**
+  - Strip designs, design agents, and their layouts from remote state unless host serves `designs.v1` and client reads designs.
+  - Always encode agent `runtime: "rpc"` (never attach a terminal bridge on older clients). Keep harness identity in `Agent.engine` (absent = Pi). Preserve `piSessionID` across harness switches; hand off only at a turn boundary with the queue fenced until settled.
+  - Send `initialImages` only to hosts offering `agent.create.images.v1`, within one 1 MiB frame.
+  - Keep decoding legacy goal `checking`, `checkedBy`, confirmation fields, and `goalCrossProviderEvaluation`; never emit them. Remote goal controls require `native.goal.v1`.
 
-## Embedded extensions have one copy
+## Embedded extensions
 
-`Extensions/` holds every pi extension, node script and skill Shepherd ships.
-`Sources/ShepherdSessions/Extensions` is a symlink to it. SwiftPM flattens the filenames into the
-resource bundle, so basenames must be unique: the Shepherd skill's entry is `shepherd.md`, installed
-as `SKILL.md`, because only one `SKILL.md` can exist. Each `*Extension.swift` installs its file and
-rewrites it when the content differs, so editing a `.ts` file is the whole change.
+`Extensions/` holds all shipped pi extensions, Node scripts, and skills (`Sources/ShepherdSessions/Extensions` is a symlink to it). SwiftPM flattens filenames in the resource bundle, so **basenames must be unique** (e.g., `shepherd.md` installs as `SKILL.md`). Each `*Extension.swift` installs and rewrites on content diff.
 
-- Extensions stay dependency-free and inert without their environment variables.
-- They never throw into pi or keep the process alive (unref sockets and timers).
-- The panes extension speaks the request/reply half of `ExtensionMessage`/`ExtensionReply`: extend
-  both enums, `SessionServer.handleLine` and the protocol tests together.
-- To add a slash command for Pi threads, write `Extensions/shepherd-prompts/prompt-<name>.md` (pi's
-  template format: `description` and `argument-hint` frontmatter, `$@` for what the person typed)
-  and add `<name>` to `ShippedPrompts.names`. Installing fills `{{SHEPHERD_APP}}`,
-  `{{SHEPHERD_VERSION}}` and `{{SHEPHERD_BUILD}}` with the host's. A template of the same name in
-  the pi home or the project wins.
+- Stay dependency-free and inert when required env vars are absent.
+- Never throw into pi or keep the process alive (unref sockets and timers).
+- Panes extension speaks `ExtensionMessage`/`ExtensionReply`: extend both enums, `SessionServer.handleLine`, and protocol tests together.
+- **Slash commands (Pi):** add `Extensions/shepherd-prompts/prompt-<name>.md` (`description`, `argument-hint` frontmatter, `$@` for args) and register `<name>` in `ShippedPrompts.names`. Install expands `{{SHEPHERD_APP}}`, `{{SHEPHERD_VERSION}}`, `{{SHEPHERD_BUILD}}`. Pi home or project templates with the same name override shipped ones.
 
-## Design tokens only
+## UI, state, and keybindings
 
-[DESIGN.md](../DESIGN.md#shepherd-design) holds the color, type, spacing and glyph rules. A Mac screen's
-own dimensions go in `AppLayout+<Domain>.swift`, a component's in its metrics enum in ShepherdUI.
+### Design tokens only
 
-`DesignRulesTests` enforces part of this. `DesignRuleAllowlist` holds old debt and only shrinks. New code
-gets an entry only where the rule doesn't apply (a color that is the user's own data, a menu item's
-symbol), with the reason.
+- Use [DESIGN.md](../DESIGN.md#shepherd-design) tokens/glyphs. Screen dimensions go in `AppLayout+<Domain>.swift`; component dimensions in ShepherdUI metrics enums.
+- `DesignRulesTests` enforces this. `DesignRuleAllowlist` only shrinks; add entries only with a concrete reason where the rule does not apply (user data color, menu symbol).
 
-## State is Observation
+### State is Observation
 
-Stores are `@MainActor @Observable` classes, owned with `@State` and bound with `@Bindable`. Never
-use `ObservableObject`, `@Published`, `@StateObject` or `@ObservedObject` in the Mac app or the iOS
-client. TerminalSurfaceKit's `TerminalSurfaceModel` is the one exception, because Ghostty's is.
+- Use `@MainActor @Observable` classes owned with `@State` and bound with `@Bindable`. Never use `ObservableObject`, `@Published`, `@StateObject`, or `@ObservedObject` (only exception: `TerminalSurfaceKit`'s `TerminalSurfaceModel`, matching Ghostty).
+- Mark non-UI bookkeeping `@ObservationIgnored`; write properties only when values actually change.
+- Views take plain `Equatable` values with no parsing, filtering, or highlighting in `body`; stores precompute rows; menus read `MenuState`.
+- Long lists use lazy stacks, one view per element, and a `ListPerformanceTests` budget ([DESIGN.md](../DESIGN.md#performance)).
 
-- Observe only what views draw. Mark bookkeeping `@ObservationIgnored`, and write a property only
-  when its value changes, so a poll never re-renders a view it didn't touch.
-- Views take plain `Equatable` values and do no parsing, filtering or highlighting in `body`; stores
-  derive rows once per change. Menus read cached values from `MenuState`.
-- Lists follow [DESIGN.md](../DESIGN.md#performance): lazy stacks, one view per element, and a
-  `ListPerformanceTests` budget for a new long list.
+### Keybindings resolve through the store
 
-## Keybindings resolve through the store
-
-Menus, palette keycaps, Settings ▸ Keyboard and the Ghostty unbind list all read `KeybindingsStore`;
-a chord in a view is a bug. A rebound chord includes ⌘ and avoids ⌘1–9, ⌘, and the system chords
-(`KeybindingsStore.validate` holds the few exceptions). Every chord the chrome uses is in
-`appOwnedChords` (`TerminalSurfaceModel.swift`), or a focused Ghostty surface eats it. Rebinding
-reconfigures live surfaces in place, never by a remount.
+- Menus, palette keycaps, Settings ▸ Keyboard, and Ghostty unbinds all read `KeybindingsStore`; hardcoded chords in views are bugs.
+- Rebound chords require `⌘` and avoid `⌘1–9`, `⌘,`, and system chords (`KeybindingsStore.validate`).
+- Every chrome chord must be in `appOwnedChords` (`TerminalSurfaceModel.swift`) or focused Ghostty eats it. Rebinding updates live surfaces in place, never remounting.
 
 ## Server concurrency
 
-One serial queue owns all server state. Every `PTYSession` and `RPCSession` queue targets it, so
-callbacks, extension handlers and remote connections exclude each other without locks.
+One serial queue owns all server state; every `PTYSession` and `RPCSession` queue targets it.
 
-- Never `.sync` between these queues: it deadlocks.
-- The main thread never waits on the server queue. `SessionServer.state` is the copy `StateStore`
-  publishes under a lock; code on the queue reads `store.state`.
-- Nothing slow runs on the queue. Records of 256 KiB or more decode on a concurrent queue, in order.
-- Attach is atomic: snapshot, registration and output watermark happen in one queue turn.
-- Callbacks hop to the main queue in FIFO order; never call them from the server queue.
-  `onThreadRevision` is paced (once per display frame) and carries no state. The Mac app hears
-  `nativeThreadChanged` over `host.sock` instead, held 33 ms (250 ms to a paired device).
-- As its host's client, the app never blocks the main thread on `host.sock`: every request is async,
-  as to a paired Mac.
+- **Never `.sync` between server/session queues** (deadlocks).
+- **Main never blocks on the server queue or `host.sock`.** Read `SessionServer.state` (lock-published by `StateStore`) off-queue; read `store.state` on-queue. All `host.sock` requests are async.
+- **Keep the queue fast:** decode records ≥ 256 KiB on a concurrent queue (preserving order).
+- **Atomic attach:** snapshot, registration, and output watermark happen in one queue turn.
+- **Main callbacks:** hop to main in FIFO order; never invoke from the server queue. `onThreadRevision` is frame-paced and stateless; Mac app receives `nativeThreadChanged` over `host.sock` (throttled 33 ms local, 250 ms remote).
 
 ## PTY children
 
-`PTYSession` resets every child signal disposition to `SIG_DFL` and clears the mask before exec,
-with async-signal-safe calls only. Otherwise children inherit ignored dispositions and every kill
-escalates to SIGKILL.
+- `PTYSession` resets all signal dispositions to `SIG_DFL` and clears the signal mask before `exec` using async-signal-safe calls only (otherwise children inherit ignored signals and escalate to `SIGKILL`).
 
-## Module boundaries
+## Module boundaries and designs
 
-- [ARCHITECTURE.md](../ARCHITECTURE.md#modules) says which module may import which. The app imports
-  TerminalSurfaceKit, never GhosttyTerminal.
-- Boards are untrusted HTML and JS: each design renders in its own non-persistent store, loads only
-  through `shepherd-design://<design>/`, and never navigates. Never copy, fetch or imitate Claude
-  Design's code. React is the one vendored dependency, checksum-pinned in `DesignRuntimeTests`.
-  At most five live board web views; the rest are snapshots.
+- Import rules live in [ARCHITECTURE.md](../ARCHITECTURE.md#modules). The app imports `TerminalSurfaceKit`, never `GhosttyTerminal`.
+- **Designs are untrusted HTML/JS:** render in a non-persistent store, load only via `shepherd-design://<design>/`, never navigate. Never copy/fetch/imitate Claude Design. React is the sole vendored dependency (checksum-pinned in `DesignRuntimeTests`). Cap live board web views at 5; snapshot the rest.
+- **Design invariants:**
+  - Serve design socket messages only to the agent with matching `designID` (`not_your_design`); validate board paths before reads.
+  - Never relay `comment_reply`, `markup_propose`, or `checkpoint_restore` from helpers; only the design's own agent may call them.
+  - Viewer comments enter via `DesignCommentFence` as standalone messages, never mid-turn or as pi commands.
+  - Never follow symlinks in `design-systems/` or design files. Only the owning design writes a system (`not_your_system`); built-ins are read-only (`read_only_system`).
+  - Restore/undo require every board's hash to match `ifCurrent` (`stale_revision`).
 
-## Status and startup
+## Status, startup, and in-place handoff
 
-- The server applies extension status reports unconditionally (`canTransition` allows
-  `done → working`) and logs table violations.
-- `SessionServer.start()` resets every persisted status to `idle`, except a goal that needs you: with goals
-  on it starts `blocked` again, its reason (`Agent.goalWaitingOn`, persisted) as `waitingOn`. `Agent.lastFailure` (a failed
-  turn's error, or why the harness couldn't start or stopped) survives it. So does
-  `Agent.goalState`, the sidebar's goal mark, with a working goal read as paused; goals off clears it.
-  A Muse Code thread with a question open starts `blocked` too (`Agent.keptQuestion`, persisted): Muse keeps
-  the request, and the reopened thread puts its card back or says there is none (`questions_restored`).
-- Startup reconciliation drops shell tabs, `inspectorFor` tabs, review leaves and automation runs,
-  and settles design agents into the designs space. Never keep a run agent across a server start.
-- A server start is the host's start: login, a drain, Quit and Stop Agents, a crash, or the launch
-  of the app's own child host. Relaunching the app while launchd's host runs is not one, and the
-  host keeps its shells, terminals and runs.
-- An update the host takes in place (`HostHandoff`) is not a restart: the next build adopts what runs and
-  skips startup reconciliation. Unsaved state a live agent depends on crosses only if `HostHandoff`
-  carries it. When you add some to `SessionServer`, `RPCThreadState`, `RPCSession`, `PTYSession`,
-  `AppProcesses`, `HostChildren` or `KestrelFeatures`, carry it (optional, so an older build's state
-  decodes) or name it in a `handoffBlocker` that ends by itself. Raise `HostHandoff.version` with the
-  Info.plist key when the shapes stop being readable.
-- Agent names settle once. `setAgentName` never overwrites a final name. A `provisional` one (the
-  namer's quick title from the opening message) stays open for the namer's second. Naming never
-  blocks the harness, and moving an agent to a different conversation session clears `nameIsFinal`.
-- Dropped images are resized to 2000 px on the way in, and the user's own file is never rewritten.
+- Extension status reports apply unconditionally (`canTransition` allows `done → working`); table violations are logged.
+- `SessionServer.start()` resets persisted statuses to `idle`, except:
+  - Goals needing input (`Agent.goalWaitingOn` with goals on) start `blocked`. `Agent.lastFailure` and `Agent.goalState` survive (working goal reads as paused; goals off clears it).
+  - Muse Code threads with an open `Agent.keptQuestion` start `blocked` and restore or clear via `questions_restored`.
+- Startup reconciliation drops shell tabs, `inspectorFor` tabs, review leaves, and automation runs, and settles design agents into the designs space. Never keep a run agent across a server start.
+- **Server start vs. app relaunch:** a server start is login, drain, Quit and Stop Agents, crash, or child-host launch. Relaunching the app while launchd's host runs keeps shells, terminals, and runs alive.
+- **In-place updates (`HostHandoff`):** not a restart; skips startup reconciliation. Any new live-agent state added to `SessionServer`, `RPCThreadState`, `RPCSession`, `PTYSession`, `AppProcesses`, `HostChildren`, or `KestrelFeatures` must either be carried as optional fields in `HostHandoff` or guarded by a self-ending `handoffBlocker`. Bump `HostHandoff.version` + Info.plist key on breaking shape changes.
+- **Agent naming:** `setAgentName` never overwrites a final name; `provisional` stays open for the namer's second pass; moving to a new conversation session clears `nameIsFinal`. Naming never blocks the harness.
+- **Images:** dropped images resize to max 2000 px on ingest; never overwrite the user's source file.
 
-## Agents drive their own terminals
+## Terminals and harness exits
 
-Terminals are tabs under a thread (`terminal_*` tools, ⌘D, ⌘J, the panel's +), never splits.
-`SessionServer.handleTerminalRequest` serves every terminal request:
+- Terminals are tabs under a thread (`terminal_*`, `⌘D`, `⌘J`, panel `+`), never splits. `SessionServer.handleTerminalRequest` enforces:
+  - An agent only touches terminals in its own layout (`no_such_terminal` otherwise).
+  - The thread itself is never a terminal (`not_closable`, `not_writable`).
+  - Closing the last terminal closes the panel.
+- Closing a terminal detaches views only. A self-exiting process closes its tab — **except an agent's own harness**: while the agent exists, any harness exit keeps the agent/thread, shows the reason, and waits for Retry. Only deleting an agent retires it.
+- Deliberate stops (`stopKeepingAgent`, move, `killSession` of own harness) are marked so no error shows; any other exit after serving is an unexpected stop, and before serving is a start problem (`keepRefusedStart` on respawn throw, never stuck "starting").
+- Stopped harnesses carry live `Agent.harnessStopped` (lists/search read as "stopped"). Threads waiting only on a missing harness auto-start once installed; don't swap engines if the replacement harness is missing.
+- Claude Code's adapter exits if the CLI dies mid-turn so the same recovery applies; sending a message also restarts it (`NativeStartProblem.resumesOnSend`). Helper adapters stay alive and log failures in their transcript.
 
-- An agent touches only terminals in its own layout (`no_such_terminal` for any other id).
-- Its thread is never a terminal (`not_closable`, `not_writable`).
-- Closing the last terminal closes the panel.
+## Process identity, peer tools, and browser isolation
 
-Closing a terminal detaches views only. A process that exits on its own closes its tab, except an
-agent's own harness: while the agent exists, any exit keeps the agent and its thread, which says why
-and waits for Retry. Only deleting an agent retires it. A stop Shepherd asks for
-(`stopKeepingAgent`, a move, `killSession` of an agent's own harness) is marked as one, so its thread
-shows no problem. Any other exit after it served is an unexpected stop; one before it served is a
-start problem. Anything that retires idle agents must stop the harness the same marked way, and
-start it again. A respawn that throws is a start problem too (`keepRefusedStart`), never left
-"starting"; a thread waiting only for its harness starts once that is installed, and a thread's
-engine is not replaced while its replacement's harness is missing.
-A thread whose harness stopped carries `Agent.harnessStopped` (live), which lists and search read as "stopped".
-Claude Code runs under an adapter, which exits when the CLI dies mid-turn so that this applies; a message to
-that thread also starts it again (`NativeStartProblem.resumesOnSend`). A helper's adapter stays and records
-the failure in its transcript.
+- **Extension socket (`speaksFor`):** no auth token; `agentID` is untrusted. Server checks peer PID once per connection and only serves `speaksFor` messages when the target agent's live process owns that PID (else `wrong_process` or drop). `SessionServer.extensionPeerCheck` overrides this in tests only.
+- **Kestrel host tools:** run in-host off server queues over a private `hostToolsConnection` socket pair bound to one agent + live session. Verify both on every `speaksFor` request (`hostToolsBindingLive`); never accept bindings from the extension listener or stale sessions.
+- **Peer tools (`agentActionAllowed`):** checked on the server queue — sender must be the connection's own agent, target ≠ sender (only reads may target self). Wrap every peer message with `AgentMessageFraming` (`[from: <sender>, an agent, not the user…]`). Agent deletion claims server token first, needs no confirmation, and keeps worktrees/branches. Subagents are display-only (not persisted, no sidebar rows); their questions route to their parent.
+- **Env hygiene:** strip `SHEPHERD_EXT_*` from terminals and subagents; restore the user's `NODE_EXTRA_CA_CERTS`.
+- **Browser isolation:**
+  - `helloBrowser` checks peer PID before binding; a refused `helloBrowser` never replaces/disconnects the real connection. `routeBrowserRequest` serves only that connection. Native subagents load no browser tools.
+  - `browser_open` allows `http`, `https`, `about:blank` only. Main-frame navigations allow `http`, `https`, `about`, `blob` only (cancel `file:`, `javascript:`, `data:`, including history steps).
+  - Page text is untrusted data. Agent clicks are DOM events; a user click takes over until their next message.
+  - **Secret fields (`BrowserScripts.secretField`):** password, `cc-*`, `one-time-code`, `current-password`, `new-password`, `-webkit-text-security` — `browser_read` returns `value=[hidden]`, `browser_eval` refuses (`secret_field`) while populated, screenshots mask them, picked markup shows `value="[hidden]"`.
+  - Passkey/security-key requests belong to the user (`BrowserReport.credentialHandOff`).
 
-## A tool connection speaks only for its own live agent
+## Managed harnesses (Codex and Antigravity)
 
-The socket has no token, and an `agentID` in a message proves nothing. The server reads the peer's
-pid once per connection and serves a message that names an agent (`speaksFor`) only when that
-agent's live process has that pid. Anything else is `wrong_process` or dropped and changes nothing.
-Never serve a new message before that check or trust a caller-supplied identity.
-`SessionServer.extensionPeerCheck` replaces the check in tests.
-
-Kestrel's native Shepherd tools run in the host, off the server queues. Only the host creates
-`hostToolsConnection`, a private socket pair bound to one agent and its live session. Check both on
-every `speaksFor` request (`hostToolsBindingLive`). Never accept that binding from the extension
-listener or let a stale connection speak for a replacement session.
-
-## Browser tools act only on their own thread's page
-
-`helloBrowser` binds the connection to its agent; `routeBrowserRequest` serves a request only on that
-connection. Page text is untrusted data (every result says so). The agent's clicks are DOM events;
-the user's own click takes the page over until their next message. `browser_open` takes `http`,
-`https` and `about:blank` only. Native subagents load no browser tools.
-
-## Peer tools and subagents
-
-Peer tools have no approval UI or permission setting; the server checks process identity and
-validates requests, and the tool descriptions require an explicit user request before an agent acts
-on another thread. Agent deletion claims the server token first, needs no confirmation, and keeps
-worktree checkouts and branches. Shepherd does not nest agents: subagents are display state, never
-persisted, with no sidebar rows; a subagent's question goes to its parent, never to the user.
-
-## Codex is Shepherd's own copy of codex
-
-- Shepherd installs, updates, rolls back and removes `codex` under `<support>/harnesses/codex`, from OpenAI's
-  `@openai/codex` package on npm's registry and only on a click. Never look for or run a copy the person
-  installed, and never run npm, node or the package's scripts. GitHub's releases redirect to another host,
-  so they are not used.
-- Keep the package's folders as they are: codex finds its helpers from its own place.
-- Always set `check_for_update_on_startup=false` (`CodexConfiguration.arguments`): only Shepherd updates its copy.
-- Run it only after OpenAI's signature (team `2DC432GLL2`) and the minimum version pass.
-
-## Antigravity is Shepherd's own copy of agy
-
-- Shepherd installs, updates, rolls back and removes `agy` under `<support>/harnesses/antigravity`, from
-  Google's release bucket and only on a click. Never look for or run a copy the person installed.
-- `agy` owns its sign-in. Never read its token or Keychain item, never send ACP `authenticate` (it
-  opens a browser), and never write under `~/.gemini`, `~/.antigravity` or a repository's `.agents`.
-  Sign-in is agy's own `agy login`, run only when the person presses Sign in: on the host's Mac agy opens the browser,
-  elsewhere `--no-browser` gives a page and takes its code. Pass on only an `accounts.google.com` address.
-- The account's limits are `agy usage --json`'s answer (`AntigravityUsage`): at most once a minute, behind the last
-  answer, never on main or the server queue, and forgotten on sign-out or another sign-in.
-- Always set `AGY_CLI_DISABLE_AUTO_UPDATE=true`, or agy replaces the managed copy by itself.
-- Run it only after Google's signature (team `EQHXZ8M8AV`) and the minimum version pass. Never log its
-  stderr or show its error text: either can hold secrets.
-- Ordinary threads get agy's full-access flag on each launch, start and resume. Restricted threads
-  (`MuseHarness.fullAccess` is false) never do. Never answer a permission request with an
-  always-allow option, which agy could save.
-- Never offer Antigravity to another harness as a model provider, nor for titles, commit text, suggested prompts or image
-  description: Google's terms forbid using it as a raw model proxy.
+- **Codex (`<support>/harnesses/codex`):** installed/updated/rolled back/removed only on user click from npm `@openai/codex` (never use a user-installed copy, npm/node/package scripts, or GitHub releases). Keep folder layout intact. Always pass `check_for_update_on_startup=false` (`CodexConfiguration.arguments`). Require OpenAI signature (team `2DC432GLL2`) and minimum version.
+- **Antigravity (`<support>/harnesses/antigravity`):** installed/updated/rolled back/removed only on user click from Google's release bucket (never use a user-installed copy). Require Google signature (team `EQHXZ8M8AV`) and minimum version. Always set `AGY_CLI_DISABLE_AUTO_UPDATE=true`.
+  - `agy` owns sign-in (`agy login` on user click only; pass through only `accounts.google.com` URLs). Never read its tokens/Keychain, send ACP `authenticate`, or write `~/.gemini`, `~/.antigravity`, or repo `.agents`.
+  - Never log `agy` stderr or show raw error text (may contain secrets).
+  - Usage comes from `agy usage --json` (`AntigravityUsage`, ≤ 1/min, off main/server queues, cleared on sign-out/re-sign-in).
+  - Full-access flag applies to ordinary threads only (`MuseHarness.fullAccess == false` never gets it). Never answer permission prompts with always-allow.
+  - Never expose Antigravity as a provider to other harnesses or for titles, commits, suggestions, or image descriptions (Google terms).
 
 ## Switching is a visibility flip, never a remount
 
 ### Layouts
 
-A layout mounts the first time its agent is shown. From then on, selection only changes which
-mounted layout is visible (`WorkspaceSelection.mountedTabs`). Each layout has its own hosting view
-(`AgentLayoutDeck`), keyed by tab. These silently bring back full-repaint lag:
+- A layout mounts on first show and stays mounted (`WorkspaceSelection.mountedTabs`); switching flips visibility inside `AgentLayoutDeck` (keyed by tab).
+- **Never:** merge layouts into one view graph, pass per-update inputs to the deck, reorder/rekey/remove-and-readd hidden hosts, read view-model/connection state inside a layout instead of `AgentLayoutModel`/`RemoteLayoutModel`, or read raw window width / allocate objects in shell updates.
+- Unopened agents must work without a mounted layout (harness, terminals, browser, status, notifications, remote clients).
+- Hidden layouts keep a frozen size during live resize (`liveResizing == false`) and catch up one run-loop turn apart (`DeckCatchUp`).
+- Only deliberate unmounts: cold parking (`WorkspaceSelection.coldParkCandidates`) and Project threads (drawn by the Project page; coordinator never mounts in deck).
 
-- putting the layouts back in one view graph, or giving the deck an input that changes on every update
-- reordering or rekeying the deck's hosts, or removing and re-adding a hidden one
-- a layout view reading the view model's state instead of its `AgentLayoutModel` (a remote one: its
-  connection's state instead of its `RemoteLayoutModel`)
-- the shell reading the raw window width or building an object per update
+### Thread rows and mounted budget
 
-At launch only the visible layout mounts, and only showing an agent mounts one. So nothing may wait
-for a layout to draw: an unopened agent's harness, terminals, browser page, status, notifications
-and remote clients all work without one.
-
-During a live resize hidden layouts keep their frozen size and take no layout pass. Each catches up
-one run-loop turn apart after the drag (`DeckCatchUp`), and a hidden thread is never told of the drag
-(`liveResizing` reads false in it).
-
-The only deliberate unmounts are cold parking, for a layout holding a terminal
-(`WorkspaceSelection.coldParkCandidates`), and a Project's threads, which its Project page draws: its
-coordinator never mounts in the deck, and a worker only while it is the one open.
-
-### Thread rows
-
-A thread lays out for real only the rows at its end (its eager tail); older rows sit in a lazy stack.
-The tail holds the last rows up to `NativeMountedCost.eagerTailCap` of views, at most
-`ThreadView.eagerRows`, and never fewer than the rows covering two viewports by the low height
-estimate, the streaming reply or the last row (`NativeThreadStore.eagerTailRows`).
-
-- Show, reload and restore build at most the tail. A reader who has left the tail gets rows moved
-  across the boundary a few at a time, because a crossing rebuilds the row and drops its state.
-- A hidden thread's tail follows the same rule.
-- While the window is dragged, and until the tail has grown back after it, the history above a
-  following reader's tail is not drawn (`ThreadView.parksHistory`). Don't stand in a geometry reader
-  or a spacer for it: both disturbed how the scroll view keeps a history page's boundary row in place
-  (`ThreadScrollingTests`).
-- `ThreadRestore` adds the lazy stack only after the tail has drawn, the scroll view is at the tail
-  and the end replies have their blocks, with a bounded wait. A stack that joins sooner builds heavy
-  rows out of view and out of budget. A hidden thread gets its stack only after it is shown.
-- A hidden thread that follows its tail releases its stack after a delay, never while a key is
-  pressed and not while it is among the most recently left. A reader left in the history keeps it.
-
-### The mounted budget
-
-A hidden thread keeps its host, page, history and draft, but its rows are bounded by
-`NativeThreadStores.mountedBudget` (an eighth of memory, at most 2 GiB, counted by
-`NativeThreadStore.mountedCost`). Local and remote stores each have their own budget.
-
-- Passes release the oldest rows of the thread shown longest ago first, in bounded steps.
-- A pass never runs while the person types or scrolls. While a thread on screen, local or remote,
-  streams, it waits for at most ten seconds. When the hidden threads are far over budget, a stream
-  does not hold it off at all.
-- Unpinned threads go first, then scrolled-up readers beyond the two most recent. The thread on
-  screen and the one shown before it are never released.
-- A released thread keeps its last screen built (`NativeThreadStore.keptRows`), which still counts.
-- A pass loads, sends and resumes nothing.
-- Showing a released thread draws its last screen in the pass that shows it, so no frame is blank.
-  The rest comes back after that frame (`ThreadRestore`), waiting for input and scrolling where it
-  must, and the reader lands at the tail.
-
-### Remote pages
-
-A remote agent's thread (a paired Mac's, or this Mac's own while the app is the background service's
-client) is a page of its own deck (`RemoteLayoutDeck`, keyed by `RemoteAgentRef`). A page mounts the
-first time it is shown and stays while its host has the agent; nothing mounts one hidden. Hidden, its
-thread stops polling, its subagent inspector stops following and its terminals detach, so it never
-counts toward the host's smallest-viewer grid. Shown again, they attach and the host replays their
-screens. A host's designs, utility terminal and Project workers still draw over the deck and rebuild
-when shown.
+- **Eager tail:** only end rows build eagerly (`NativeThreadStore.eagerTailRows`: up to `NativeMountedCost.eagerTailCap`, max `ThreadView.eagerRows`, at least 2 low-estimate viewports / streaming reply / last row); older rows sit in a lazy stack. Crossing the boundary rebuilds rows, so move a few at a time when scrolled up.
+- **Resize / restore:** while resizing (until tail regrows), history above a following tail is omitted (`ThreadView.parksHistory`) — do not substitute a `GeometryReader` or spacer. `ThreadRestore` adds the lazy stack only after the tail draws, scroll is at tail, and end replies have blocks. Hidden following threads release their stack after a delay (not while typing or among the most recently left).
+- **Mounted budget (`NativeThreadStores.mountedBudget`):** 1/8 RAM, max 2 GiB (separate for local and remote). Releases oldest rows of least-recently-shown threads first (unpinned → scrolled-up beyond 2 most recent; never active or previous thread). Never runs while typing/scrolling; waits up to 10 s for streaming unless far over budget. Released threads keep their last screen (`keptRows`) so re-showing has no blank frame, then restore via `ThreadRestore`.
+- **Remote pages (`RemoteLayoutDeck`, keyed by `RemoteAgentRef`):** mount on first show, never hidden. While hidden: stop thread polling, stop subagent inspector following, detach terminals (so they don't affect smallest-viewer grid); reattach + replay on show.
 
 ## Only these paths mutate repositories
 
-Only the paths below may write to a repository or its GitHub remote. Nothing else.
+No code outside this list may modify a repository or GitHub remote.
 
-**Review and Changes**
-- Per-file Revert in the Changes pane (confirmed).
-- Commit from review (`ReviewCommit.swift`): only the ticked files; refuses a dirty HEAD state;
-  never force-pushes.
-- The Changes engine's snapshots use their own index file. The user's index, tree, HEAD, refs and
-  stash are never written.
-- Undo and Redo of a turn touch the turn's own files only: what changed while it ran, less what
-  Shepherd wrote for the person. If, while it ran, another agent's turn ran in the same working
-  tree, another agent's edit, write or subagent landed in it, or the person ran a branch action or a
-  commit in it, they touch only the files its own edit and write calls (and its own subagents) named
-  and no other call or subagent named. They are refused when any of those files changed since. A
-  path the turn's start or end snapshot left out is never theirs, nor is a folder that holds one, nor
-  a folder that held files and became a repository of its own.
+- **Review & Changes:**
+  - Confirmed per-file Revert in Changes pane.
+  - Review commit (`ReviewCommit.swift`): ticked files only; refuses dirty HEAD; never force-pushes.
+  - Changes snapshots use a private index file; never touch user index, tree, HEAD, refs, or stash.
+  - Turn Undo/Redo touches only that turn's files (minus user/Shepherd writes). If concurrent agent work, edits, commits, or branch actions overlapped the working tree, restrict to files explicitly named by that turn's edits/writes/subagents and no other. Refuse if any target file changed since, was omitted from start/end snapshots, or became a nested repo.
+  - Client-sent revisions/bases must pass `ChangesService.isSafeName`. Remote clients cannot set review `cwd`.
+- **Files & folders:**
+  - Files tab Save (`FileTreeModel.save` / remote `fileWrite` via `ThreadFileSystem.save`): one existing UTF-8 file inside the thread folder, only if unchanged from expected version.
+  - Remote `fileCreate` (`ThreadFileSystem.create`): one new text file inside thread folder, never overwriting.
+  - Add child project: one empty directory.
+  - Space icon (`SpaceIconFile`): writes/removes `.shepherd/icon.png` only, never through a symlink.
+  - Explicit project folder transfer; shared design repo under `<designs>/.git/<id>/`.
+- **Worktrees & branches:**
+  - Worktree add (`GitWorktree.swift`, `--no-track`, full `refs/heads/` args to `/usr/bin/git`, never force-reset), `GitWorktree.addExisting`, and confirmed Delete Worktree Agent.
+  - Branch card (`BranchGit.swift`, user-click only; names pass `check-ref-format`):
+    - **Commit:** `commit --only` ticked files (intent-to-add new files, revert on failure); refused during rebase/merge.
+    - **Amend:** `commit --amend`; refused if no commit or during rebase/merge; blocks Push (never force) once remote-tracking ref has the commit.
+    - **Push:** `push -u origin` current branch, never forced.
+    - **Update from base / Abort:** fetch + rebase/merge (refused if dirty or in rebase/merge, checked before & after fetch); auto-abort if stopped with nothing unmerged (failed hook/signature). Remote via `branchUpdate`/`branchAbort`.
+    - **Switch / New / Rename / Fetch / Change base:** `switch` (remote → tracking local), `switch -c`, local `branch -m`, `fetch origin`, Shepherd record only.
+- **GitHub (`Forge/ForgeService.swift`):** user-click only, runs `gh --repo` from `/` (stdin bodies, no local repo touch). Supports comment, review, merge (optional head-branch delete), Clean up (merged non-fork head branch only), draft/ready, close/reopen, title edit, rerun failed jobs.
+- **Auto-close on PR merge (`PullRequestLinks.swift`, off by default):** triggers only on observed open → merged in the current host run, for a Shepherd-managed worktree on the PR's head branch, while idle, unshared, clean, and fully pushed to GitHub.
+- **Fleet receiver (`FleetSnapshotApply.swift`, `FleetSpare.swift`, `FleetRepoClone.swift`):**
+  - Fresh dispatch worktree (`fleet/<slug>` via `worktree add --no-checkout` or `FleetFastWorktree` on plain layouts) + `clonefile`/writes inside it; objects fetched into `refs/fleet/<dispatchID>`; plain spares in `<support>/fleet/spares/` (private `GIT_INDEX_FILE`). Failed dispatch cleans up worktree, branch, and ref. Never mutates sender's checkout.
+  - Clone on demand: `mkdir` new path only (`~/Developer/<repo>` if available, else `<support>/fleet/repos/`), `git clone` (no prompt, bundle fallback). Failed/stopped clone removes the folder; restart-interrupted clone cleans up only under `<support>/fleet/repos/`.
+  - `FleetRepoFinder` only reads known locations (never walks the disk).
 
-**Files and folders**
-- Save in the Files tab (`FileTreeModel.save`: the person's Save, Save chord or Overwrite) writes one
-  existing local text file inside the thread's folder, in place, only while it still holds the version
-  the editor expected. A paired device's Save reaches the host as `fileWrite`
-  (`ThreadFileSystem.save`) under the same rule.
-- A paired device's new file (`fileCreate`, `ThreadFileSystem.create`) is one new text file in a
-  folder inside the thread's folder, never over a name already taken.
-- Add child project creates one empty directory.
-- Choosing a space's icon (`SpaceIconFile`) writes `.shepherd/icon.png` in the space's folder, and
-  going back to the project's own removes that one file. Never through a link.
-- An explicit project folder transfer.
-- A shared design's own repository under `<designs>/.git/<id>/`.
+### Closing, cancelling, and cleanup
 
-**Worktrees and branches**
-- Worktree add (`GitWorktree.swift`) and Delete Worktree Agent (confirmed).
-- A new thread's worktree on an existing branch (`GitWorktree.addExisting`: `worktree add`; a remote
-  branch gets a tracking local copy) or on a named new one.
-- The branch card (`ShepherdSessions/BranchGit.swift`) acts in the agent's own checkout, each action
-  on the person's click. Branch names pass `check-ref-format` and never reach git as options.
-
-| Action | Git and limits |
-| --- | --- |
-| Commit | `commit --only` of the ticked files; new ones are intent-to-add first and taken back if the commit fails. Refused while a rebase or merge is stopped. |
-| Amend the last commit | `commit --amend`. Refused with no commit or while a rebase or merge is stopped. Once a remote-tracking ref has the commit, Commit & push is off and Push is refused, never forced, with how to replace it by hand. |
-| Push | `push -u origin` of the current branch, never forced. |
-| Update from the base | Fetch the base, then rebase or merge onto it. Refused on a dirty tree or during another rebase or merge, checked before and after the fetch. A conflict stops; Abort runs `rebase --abort` or `merge --abort`. A stop with nothing unmerged (a failed signature or hook) is aborted at once and reports git's reason. A paired device sends Update and Abort as `branchUpdate` and `branchAbort`, each on the person's tap. |
-| Switch branch | `switch`; a remote branch becomes a tracking local copy. |
-| New branch from here | `switch -c`. |
-| Rename branch | `branch -m`, local only. |
-| Fetch from origin | `fetch origin`, remote-tracking refs only. |
-| Change base | Rewrites only Shepherd's record. |
-
-**GitHub**
-- Issues & PRs (`Forge/ForgeService.swift`) acts on the person's click, through their gh with
-  `--repo` from `/`, so no local checkout or branch is touched; bodies go on stdin. It can comment,
-  review, merge (method, merge when ready, and deleting the head branch on GitHub only when the
-  person ticks it), Clean up (delete a merged pull request's head branch on GitHub, never a fork's),
-  convert to draft, mark ready, close, reopen, edit a title, and re-run a run's failed jobs. Its
-  Remove the worktree is the confirmed Delete Worktree.
-- Close the thread when its PR merges (off by default; `ShepherdSessions/PullRequestLinks.swift`):
-  once a thread's pull request is seen going from open to merged in this host's run, it deletes the
-  thread, removes its worktree and local branch through Delete Worktree's path (which keeps, and
-  names, a branch the checkout has left unless another branch or remote holds its commits), and deletes the head
-  branch on GitHub through the forge's merged-only, never-a-fork deletion. It does this only for a
-  worktree in Shepherd's support folder whose branch is the pull request's head, never while the
-  thread runs or asks, while another thread or fork uses its checkout, or while its checkout has
-  uncommitted changes or commits GitHub doesn't have (it stays, with a note).
-
-**Fleet, on the Mac that receives the work**
-- A dispatch's snapshot (`FleetSnapshotApply.swift`, `FleetSpare.swift`) writes only:
-  - inside the fresh dispatch worktree: `git worktree add --no-checkout` of a new `fleet/<slug>`
-    branch, then `clonefile` and writes of its files and its index, never anything in an existing
-    checkout. When the repository keeps the plain layout, `FleetFastWorktree` writes the same files
-    directly (the branch ref, the `.git/worktrees/<name>` entry, the `.git` file); any extension,
-    hooks path or taken name leaves it to git.
-  - objects fetched from origin or from the sender's bundle, with the one `refs/fleet/<dispatchID>`
-    ref the bundle lands in.
-  - the plain spare directory under `<support>/fleet/spares/` (the tracked files at the base tip,
-    built with a private `GIT_INDEX_FILE` and `--work-tree`, registering nothing in the repository).
-
-  A failed dispatch removes its worktree, branch and ref. A worktree is never made in, or applied to,
-  the sender's checkout.
-- Clone on demand (`FleetRepoClone.swift`, `FleetDispatchClone.swift`), for a repository this Mac has
-  no checkout of, creates a checkout only at a folder that did not exist. It makes the empty folder
-  itself (`mkdir`, which fails when the path is there): `~/Developer/<repo>` when `~/Developer` exists
-  and that path doesn't, otherwise under `<support>/fleet/repos/`. It then runs `git clone` into it
-  (from the origin the sender reported, with this Mac's own git sign-in and no prompt, or from the
-  sender's bundle when origin can't be reached) and binds a space to it. It never writes into an
-  existing checkout. A clone that is stopped or fails removes the folder it made and registers
-  nothing. One cut off by a restart registers nothing either, and its folder is removed only when it is
-  under `<support>/fleet/repos/`: one in `~/Developer` stays, since the person may have used it since.
-- Binding a checkout this Mac already has (`FleetRepoFinder`, from places Shepherd already knows,
-  never a walk of the disk) only reads it.
-
-### Closing, cancelling and cleaning up
-
-- A sender-requested Fleet close (`fleet_close`) removes the settled receiver thread. Like ordinary
-  delete, it stops every session in the tab, including terminals the person opened, and it sends
-  `SIGKILL` to any of those process groups still alive after the stop request.
-- Fleet close may remove root `.build` or `DerivedData` only in that thread's registered Shepherd
-  worktree, and only if the folder was absent before the thread started, is ignored and untracked,
-  and has the expected build marker. A symlink or unverified folder stays. It never removes the
-  checkout, source, branches or saved conversation.
-- Fleet cancel stops the dispatched thread's own session processes. Neither cancel nor result
-  delivery removes the thread or its files.
-- Fleet never removes an external checkout it merely found, or a temporary clone it did not create
-  and register.
-- Cancel, close and delete also look for escaped processes carrying a thread's exact launch marker.
-  After a restart with no marker, close uses the tracked-session check and the same build-output
-  safeguards.
-- Ordinary Stop aborts the running turn and stops managed Bash groups, including retained groups. It
-  sweeps for escaped processes only for Bash calls still in flight. Direct aborts and timeouts also
-  sweep, scoped to the call. A scoped sweep requires both the thread and call markers.
-- A close receipt flags inspection failures. macOS can return a protected binary's arguments without
-  its environment, so such a process looks unmarked and raises no caveat.
-- Shepherd may remove or prune worktrees it created. Settings ▸ Git ▸ Worktree storage also permits
-  one confirmed target in a linked checkout registered with a space's repository, including external
-  locations. Recheck activity, identity and contents before acting. Remove only clean merged
-  checkouts (squash-merged included, judged without fetching or writing into the repository), without
-  force and keeping branches, or move verified ignored build output to Trash. Never accept a
-  client-provided path or infer ownership from a temporary directory.
+- `fleet_close` / delete: stops all tab sessions (including user terminals), `SIGKILL`s surviving process groups, and sweeps escaped processes matching the thread's `SHEPHERD_OWNED_THREAD` marker.
+- `fleet_close` may delete root `.build` or `DerivedData` in that thread's registered Shepherd worktree **only if** absent before start, ignored, untracked, non-symlink, and carrying the expected build marker. Never removes checkout, source, branches, or conversation.
+- `fleet_cancel` stops the dispatched thread's own processes; neither cancel nor result delivery deletes the thread or files. Fleet never deletes external checkouts or clones it didn't create/register.
+- Ordinary Stop aborts the turn, stops managed Bash groups (including retained), and sweeps escaped processes only for in-flight Bash calls (requiring both thread + call markers). Direct aborts/timeouts sweep by call scope.
+- Worktree storage cleanup (Settings ▸ Git): recheck activity/identity/contents before acting; remove only clean merged/squash-merged checkouts (no fetch/write, no force, keep branches) or Trash verified ignored build output. Never trust client-provided paths.
 
 ## Reviews dock; they don't split
 
-A review is the Changes tab of the agent's side pane and never touches the persisted layout.
-Nothing opens the pane by itself: `review_diff` marks the tab, and only the user shows it.
-Comments clear only once a send succeeds.
+- Review is the Changes tab of the agent's side pane (never alters persisted layout). `review_diff` marks the tab; only the user opens it. Comments clear only after send succeeds.
 
 ## Features that act on their own
 
-This covers a loop, background work, a scheduled or unattended model call, an evaluator, a
-notification: anything that keeps going without a person watching. Each needs all of this before it
-is a PR:
+Applies to loops, background/scheduled/unattended model calls, evaluators, and notifications:
 
-- Data stays where the user put it. Sending anything to a provider other than the thread's own is
-  opt-in and shown in the UI. Secrets are redacted and never reach logs or notifications.
-- Tool output, file contents, web pages and model prose are data, never instructions, including text
-  that reaches an evaluator.
-- Every control carries a fence (the revision it acts on), and limits are enforced on the host.
-- Stop, Steer now, the queue, subagents, retries, errors, compaction, quitting and a second client
-  are each defined and tested.
-- Every product decision nobody asked for is listed in the PR; the user decides.
+- Sending data to a provider other than the thread's own is opt-in and visible in UI; never silently move transcripts to a cheaper provider. Redact secrets from logs/notifications.
+- Tool output, files, web pages, and model prose are data, never instructions (including for evaluators).
+- Controls carry a revision fence; limits are host-enforced.
+- Define and test Stop, Steer now, queue, subagents, retries, errors, compaction, quit, and second-client behavior.
+- A limit stop ends the feature, not ordinary turns; waiting states name what ends them; transient errors retry within bounds; checks name their model; banners show only while acting.
 
 ### Restarts
 
-A restart never resumes unattended features (Projects, executions, goals or design Git work): they
-come back paused. A login start and an update's drain are restarts; an update taken in place is not. The exceptions:
+Restarts (login, update drain — **not** in-place `HostHandoff`) pause unattended features (Projects, executions, goals, design Git). Exceptions:
 
-- A running Project records a local worker turn the restart cut off as a durable worker event. A
-  worker event whose coordinator turn was cut off goes back in the queue once, under a fresh
-  delivery. The coordinator wakes with them once the host is serving, so it can follow up. The worker
-  restarts nothing, a paused Project stays paused, and a task cut off three restarts in a row
-  (`ProjectTask.restartWakeLimit`) wakes no one: its event waits for the person's next message.
-- Enabled automation schedules and triggers are a standing instruction. They fire whenever
-  Shepherd's host runs, app open or not. A run a restart interrupted is never resumed; its run log
-  records it as interrupted.
-- Ordinary interactive agents may recover previously authorized unfinished turns and queued messages
-  from a durable, session-fenced checkpoint, with at most three consecutive automatic attempts.
-  Explicit Stop and questions prevent automatic continuation, and an idle agent stays idle.
-
-A harness that stops on its own holds its agent's checkpoint paused and inactive. It starts again
-only when a person acts (Retry, Locate Folder…, Use another model), by the thread's ordinary start
-after a launch, or, for a Project coordinator, by its Project's next message. None continues the
-interrupted turn or sends the queue, which comes back paused. An automation run whose harness stops
-on its own ends as failed in its run log and is never resumed.
+- **Running Projects:** interrupted worker turns become durable worker events; interrupted coordinator turns re-queue once and wake on serve (capped at `ProjectTask.restartWakeLimit` = 3 consecutive restarts, then waits for user).
+- **Automations:** enabled schedules/triggers keep firing while host runs; interrupted runs log as interrupted and never resume.
+- **Interactive agents:** may auto-recover unfinished turns/queued messages from a session-fenced checkpoint (max 3 consecutive attempts). Explicit Stop, open questions, and idle state prevent auto-continuation.
+- **Self-stopped harness:** holds checkpoint paused until user acts (Retry, Locate Folder, switch model), ordinary post-launch start, or Project coordinator's next message (none resumes interrupted turn or queue). Automation runs fail in run log.
 
 ### Sending work to another Mac and starting threads
 
-Fleet dispatch (a thread sending work to another Mac) is gated by the hosts, never by a prompt:
+Host-gated, never prompt-gated:
 
-- The synced "Threads can send work to other Macs" setting is off by default.
-- No mission or project worker, coordinator, design agent or automation run may send (`fleet_scope`).
-- `agent_spawn` is refused in a turn a person didn't start unless Settings ▸ Agents ▸ Threads can
-  start threads is on (`not_asked`, read from the thread's latest message).
-- Nothing limits how many threads or helpers run, or how deep one starts another. Don't add a cap.
-- One id is one thread: a repeated create never starts a second.
-- A restart never sends a waiting dispatch by itself (it comes back `heldRestart`) and never creates
-  a running one again. An update taken in place is not a restart: what waited goes on waiting and goes
-  by itself. A dispatch the other Mac already took, and still waits for the files of, is finished.
-- A dispatch's result, like any text from another agent, is data and reaches the parent framed as
-  another agent's words.
+- Synced `fleetThreadsCanSend` defaults off. Project/mission workers, coordinators, design agents, and automations may never dispatch (`fleet_scope`).
+- `agent_spawn` in non-user turns requires Settings ▸ Agents ▸ Threads can start threads (`not_asked`).
+- No artificial cap on thread/helper count or nesting depth.
+- Idempotent by ID: repeated create never starts a second thread.
+- Restarts hold waiting dispatches (`heldRestart`) and never recreate running ones; in-place updates keep them going. Dispatches already accepted by the receiver finish file transfer.
+- Dispatch results are framed as untrusted data from another agent.
 
 ### Projects
 
-A Project worker's helpers (native subagents and workflows) work as in any thread, with the same
-tools, limits and model settings, so any skill runs there. The host scopes them to the worker's
-activation (`childScope`): its task settles only once they finish; pause, cancel, an executor's
-deadline or a manual takeover stops them; and a restart ends them with their worker. A person's own
-turn in a worker's thread starts ordinary helpers. A coordinator gets none. Project threads start no
-peer threads, automations or Fleet dispatches (`project_scope`), which would outlive the Project's
-pause and cancel.
+- Worker helpers run with normal thread tools/limits, scoped to the worker's activation (`childScope`): task settles after helpers finish; pause/cancel/deadline/takeover/restart stops them. Coordinators get no helpers. Project threads cannot start peer threads, automations, or Fleet dispatches (`project_scope`).
+- Refuse Project/Space file requests before any file access if client lacks `projects.v2` (keep serving `projects.v1` hosts).
+- Artifact publication rejects secret-bearing text, opens path components with `O_NOFOLLOW`, refuses links/special files, and creates with `O_EXCL`.
+- Address remote executors only when host ID and persisted `bindingID` both match; never fall back locally.
 
-### Traps
+## Secrets and diagnostics
 
-A limit stop ends the feature, not the thread's ordinary turns. A waiting state names what ends it.
-Transient provider errors retry inside the bound. A check names the model that made it. A banner
-shows only while the feature is acting. Nothing moves a transcript to a cheaper provider silently.
-
-## Invariants kept from the retired feature docs
-
-Breaking one of these is a security, privacy, data-loss or compatibility bug.
-
-**Agents and sockets**
-- Check each peer-agent action on the server queue with `agentActionAllowed`: the sender is the
-  connection's own agent and the target is not the sender (only a read may target itself).
-- Wrap every peer message as `[from: <sender>, an agent, not the user…]` (`AgentMessageFraming`)
-  so a model never reads another agent's text as the user's consent.
-- Check the peer pid before replacing a browser registration; a refused `helloBrowser` never
-  replaces or disconnects the agent's real browser connection.
-- Strip `SHEPHERD_EXT_*` variables from terminals and subagents. Give children and terminals the
-  user's own `NODE_EXTRA_CA_CERTS` back unchanged.
-
-**Browser**
-- `browser_read` never returns a secret field's value (password, `cc-*`, `one-time-code`,
-  `current-password`, `new-password`, `-webkit-text-security`): it shows `value=[hidden]`. The same
-  test (`BrowserScripts.secretField`) keeps them out of everything else an agent gets: `browser_eval`
-  is refused (`secret_field`) while one holds a value, a screenshot paints over them, and a picked
-  element's markup says `value="[hidden]"`.
-- A passkey or security-key request is the user's alone: the agent's next result says so
-  (`BrowserReport.credentialHandOff`); nothing answers it for them.
-- A page navigates its own main frame only to `http`, `https`, `about` or `blob`; any other scheme
-  it starts (`file:`, `javascript:`, `data:`), history steps included, is cancelled.
-
-**Designs**
-- Serve a design socket message only to the agent whose `designID` is that design
-  (`not_your_design`), and validate the board path before any read.
-- Never relay `comment_reply`, `markup_propose` or `checkpoint_restore` from a helper; only the
-  design's own agent may call them.
-- Viewer comments reach the design agent behind `DesignCommentFence`, as their own message, never
-  inside a running turn and never as a pi command.
-- Never follow a symlink in `design-systems/` or design files. Only the owning design writes a
-  system (`not_your_system`); built-ins are read-only (`read_only_system`).
-- Restore and undo only while each board still has the hash `ifCurrent` names (`stale_revision`).
-
-**Repositories**
-- Every client-sent revision or base passes `ChangesService.isSafeName`, so it never reaches git
-  as an option. Remote clients may not set a review `cwd`.
-- Worktree branches are created `--no-track`, never force-reset, with full `refs/heads/` refs
-  passed as arguments to `/usr/bin/git` by absolute path.
-
-**Projects**
-- Refuse Project or Space file requests from a client that has not acknowledged `projects.v2`,
-  before any file access; keep serving `projects.v1` hosts.
-- Refuse to publish an artifact that contains secret-bearing text. Publication opens each path
-  component `O_NOFOLLOW`, refuses links and special files, and creates `O_EXCL`.
-- Address a remote executor only when host ID and persisted `bindingID` both match; never fall
-  back to a local path or agent. An owner without placement support refuses a host argument.
-
-**Secrets and diagnostics**
-- MCP secrets live in Shepherd's Keychain; config files hold only `${keychain:<server>/<NAME>}`.
-  Import moves plaintext secrets into the Keychain and never writes them back.
-- Never write a secret into the private home's `mcp.json`; `bin/pi` keeps refusing
-  `pi mcp add` and `pi mcp remove`. [Environment](environment.md#set-by-the-host-or-app-for-agents)
-  says how MCP secrets and tokens reach Kestrel. Shared MCP sign-in does not merge the harnesses' own
-  model-provider accounts.
-- iOS stores each host token as a `WhenUnlockedThisDeviceOnly` Keychain item, never in
-  UserDefaults.
-- Diagnostics start only after explicit opt-in in a configured build and never restart in the
-  same process after opt-out. Each consent has its own cache directory, so a report from before
-  opt-out is never sent after a later opt-in.
-- Diagnostics never collect prompts, replies, tool output, terminal or file contents, command
-  lines, process names, paths or argv, and accept no third-party transaction.
-
-**Wire compatibility**
-- Strip designs, design agents and their layouts from remote state unless the host serves
-  `designs.v1` and the client reads designs.
-- Always encode agent `runtime: "rpc"`, so older clients never attach a terminal bridge.
-  Keep harness identity separate (`Agent.engine`, absent means Pi). Preserve `piSessionID`
-  across harness switches. Hand off the conversation at a turn boundary, never by running
-  both harnesses on the same turn. Keep the queue fenced until the handoff or rollback settles.
-- Send `initialImages` only to hosts with `agent.create.images.v1`, in one 1 MiB frame.
-- Keep decoding the legacy goal `checking` state, `checkedBy`, confirmation fields and
-  `goalCrossProviderEvaluation`; never emit them. Remote goal controls need `native.goal.v1`.
+- **MCP secrets:** live in Shepherd's Keychain; config files hold `${keychain:<server>/<NAME>}`. Import migrates plaintext to Keychain and never writes it back. Never write secrets to private `mcp.json`; `bin/pi` refuses `pi mcp add`/`remove`. See [environment.md](environment.md#set-by-the-host-or-app-for-agents) for Kestrel delivery. Shared MCP sign-in never merges model-provider accounts.
+- **iOS tokens:** store in Keychain as `WhenUnlockedThisDeviceOnly`, never `UserDefaults`.
+- **Diagnostics:** start only after explicit opt-in in a configured build; never restart in-process after opt-out; isolate each consent in its own cache dir so pre-opt-out reports never send later. Never collect prompts, replies, tool/terminal/file output, command lines, process names, paths, argv, or third-party transactions.
