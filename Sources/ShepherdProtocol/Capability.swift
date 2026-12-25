@@ -161,6 +161,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let skills = Capability("skills.v1")
     public static let spaceIcon = Capability("spaces.icon.v1")
     public static let spaceLifecycle = Capability("spaces.lifecycle.v1")
+    public static let stateDelta = Capability("state.delta.v1")
     public static let suggestions = Capability("suggestions.v1")
     public static let terminalActivity = Capability("terminal.activity.v1")
     public static let terminalControl = Capability("terminal.control.v1")

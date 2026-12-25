@@ -1913,6 +1913,18 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     // Resolve references before pushed states are coalesced for the main queue.
     private var sidebarIcons: (revision: UUID, data: [String: Data])?
+    /// The workspace as the host last sent it, and how many deltas it is past a whole one: what the next
+    /// `stateDelta` starts from. Nil before the first, and once a frame could not be read. Client queue only.
+    /// `wholeBytes` is the size of the last frame that carried it whole.
+    private var heldState: (state: ShepherdState, sequence: Int, wholeBytes: Int)?
+    /// The host's workspace moved on in a frame that could not be used, so the last one handed on is behind until a whole one
+    /// arrives. Client queue only.
+    private var stateOwed = false
+    /// A whole workspace is being asked for, or will be after a pause (`askForState`). Client queue only.
+    private var askingForState = false
+
+    private struct ReplyType: Decodable { var type: String }
+    private static let workspaceReplies: Set<String> = ["state", "stateChanged", "stateDelta"]
 
     private func handleLine(_ line: Data) {
         let reply: RemoteReply
@@ -1920,13 +1932,18 @@ public final class RemoteHostClient: @unchecked Sendable {
             reply = try NDJSON.decode(RemoteReply.self, from: line)
         } catch {
             ShepherdLog.warning("undecodable remote reply: \(error)")
+            // It may have carried the workspace, which the host now takes this client to hold.
+            if capabilities.contains(RemoteProtocol.stateDeltaCapability), heldState != nil,
+               (try? NDJSON.decode(ReplyType.self, from: line)).map({ Self.workspaceReplies.contains($0.type) }) ?? true {
+                loseHeldState()
+            }
             return
         }
         func push(_ event: PushedEvent) { self.push(event, bytes: line.count) }
         switch reply {
         case .fleetDigest(let id, _), .nativeThread(let id, _), .uploadResult(let id, _), .creationOptions(let id, _), .agentResult(let id, _), .helloOk(let id, _, _, _, _),
              .fleetIdentity(let id, _, _, _, _), .fleetPaired(let id, _, _, _), .fleetResult(let id, _), .fleetSyncReply(let id, _), .fleetRepoManifestAck(let id, _), .fleetSnapshotAck(let id, _), .fleetDevices(let id, _), .fleetPressureSample(let id, _, _), .fleetCheckReport(let id, _), .fleetDispatchAccepted(let id, _), .fleetDispatchState(let id, _), .ok(let id), .paneOpened(let id, _),
-             .state(let id, _), .attached(let id, _),
+             .attached(let id, _),
              .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
              .suggestions(let id, _), .dictation(let id, _), .usage(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
@@ -1939,18 +1956,27 @@ public final class RemoteHostClient: @unchecked Sendable {
             servePeerCall(id: id, request: request)
         case .nativeThreadChanged(let agentID):
             push(.nativeThreadChanged(agentID))
-        case .stateChanged(var state):
-            if let revision = state.sidebarIconRevision {
-                if let data = state.sidebarIcons {
-                    sidebarIcons = (revision, data)
-                } else if sidebarIcons?.revision == revision {
-                    state.sidebarIcons = sidebarIcons?.data
-                }
-                state.sidebarIconRevision = nil
-            } else {
-                sidebarIcons = nil
+        case .state(let id, let state):
+            heldState = (state, 0, line.count)
+            // Even when the request it answers was given up on: the host counts from here now.
+            if stateOwed {
+                stateOwed = false
+                push(.state(Self.shown(state, capabilities: capabilities)))
             }
-            push(.state(Self.shown(state, capabilities: capabilities)))
+            resumePending(id: id, with: reply)
+        case .stateChanged(let state):
+            heldState = (state, 0, line.count)
+            stateOwed = false
+            pushState(state, bytes: line.count)
+        case .stateDelta(let base, let sequence, let delta):
+            guard let held = heldState, held.sequence == base, let state = try? delta.applied(to: held.state) else {
+                loseHeldState()
+                return
+            }
+            // What waits for the main queue is the whole workspace, so it counts as one.
+            let bytes = max(held.wholeBytes, line.count)
+            heldState = (state, sequence, bytes)
+            pushState(state, bytes: bytes)
         case .output(let sessionID, let data):
             push(.output(sessionID, data))
         case .sessionExited(let sessionID, let code):
@@ -2013,6 +2039,50 @@ public final class RemoteHostClient: @unchecked Sendable {
         case .capabilitiesChanged(let list):
             capabilities = Set(list)
             push(.capabilities(Set(list)))
+        }
+    }
+
+    /// Hands on a workspace the host pushed, whole or as a delta, with the thumbnails its revision names.
+    private func pushState(_ pushed: ShepherdState, bytes: Int) {
+        var state = pushed
+        if let revision = state.sidebarIconRevision {
+            if let data = state.sidebarIcons {
+                sidebarIcons = (revision, data)
+            } else if sidebarIcons?.revision == revision {
+                state.sidebarIcons = sidebarIcons?.data
+            }
+            state.sidebarIconRevision = nil
+        } else {
+            sidebarIcons = nil
+        }
+        push(.state(Self.shown(state, capabilities: capabilities)), bytes: bytes)
+    }
+
+    /// The next delta can't be used: the workspace is asked for whole, and `handleLine` hands on the one that comes.
+    private func loseHeldState() {
+        heldState = nil
+        stateOwed = true
+        guard !askingForState else { return }
+        ShepherdLog.connection("a pushed workspace change could not be used; asking for the workspace whole")
+        askForState(after: 0)
+    }
+
+    /// Asks until a whole workspace arrives, ever more seldom while the host refuses or this build can't read it: nothing
+    /// else may come that would correct what is shown.
+    private func askForState(after delay: TimeInterval) {
+        askingForState = true
+        let generation = connectionGeneration
+        queue.asyncAfter(deadline: .now() + delay * timeScale) { [weak self] in
+            guard let self, self.connectionGeneration == generation else { return }
+            guard self.stateOwed else { self.askingForState = false; return }
+            Task { [weak self] in
+                _ = try? await self?.request(connectionGeneration: generation, keepConnectionOnTimeout: true) { .stateFetch(id: $0) }
+                self?.queue.async { [weak self] in
+                    guard let self, self.connectionGeneration == generation else { return }
+                    self.askingForState = false
+                    if self.stateOwed { self.askForState(after: min(15, max(1, delay * 2))) }
+                }
+            }
         }
     }
 
@@ -2229,6 +2299,9 @@ public final class RemoteHostClient: @unchecked Sendable {
         flowWanted.removeAll()
         flowTold.removeAll()
         sidebarIcons = nil
+        heldState = nil
+        stateOwed = false
+        askingForState = false
         resetQueuedStates()
         deliveryInFlight = false
         for continuation in pendingReplies.values {

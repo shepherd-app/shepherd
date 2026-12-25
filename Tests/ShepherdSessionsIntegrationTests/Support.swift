@@ -155,6 +155,10 @@ final class RawRemote: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer = Data()
     private var closed = false
+    /// The workspace held and how many deltas it is past a whole one, as the typed client holds it.
+    private var held: (state: ShepherdState, sequence: Int)?
+    /// The last frame read, as it came. Only for the task reading.
+    private(set) var lastLine = Data()
 
     init(port: UInt16, receiveBufferBytes: Int32? = nil) throws {
         fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -230,10 +234,26 @@ final class RawRemote: @unchecked Sendable {
         return capabilities
     }
 
-    /// The next frame, or a timeout error.
+    /// The next frame, or a timeout error. A state delta reads as the whole workspace it makes, as every
+    /// client hands it on; one that does not follow the workspace held throws.
     func next(timeout: Duration = .seconds(10)) async throws -> RemoteReply {
-        let line = try await blocking { [self] in try self.readLine(timeout: timeout) }
-        return try NDJSON.decode(RemoteReply.self, from: line)
+        lastLine = try await blocking { [self] in try self.readLine(timeout: timeout) }
+        let frame = try NDJSON.decode(RemoteReply.self, from: lastLine)
+        switch frame {
+        case .state(_, let state), .stateChanged(let state): held = (state, 0)
+        case .stateDelta(let base, let sequence, let delta):
+            guard let last = held, last.sequence == base else { throw WireError("delta from \(base), held \(held?.sequence ?? -1)") }
+            let state = try delta.applied(to: last.state)
+            held = (state, sequence)
+            return .stateChanged(state: state)
+        default: break
+        }
+        return frame
+    }
+
+    /// The next request, for a test that is the host.
+    func nextRequest() async throws -> RemoteRequest {
+        try NDJSON.decode(RemoteRequest.self, from: try await blocking { [self] in try self.readLine(timeout: .seconds(10)) })
     }
 
     /// Frames up to and including the first that satisfies `last`.

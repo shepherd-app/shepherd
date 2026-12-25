@@ -280,7 +280,8 @@
           "terminal.flow.v1",
           "loops.v1",
           "logicalProjects.summaries.v1",
-          "native.goal.ready.v1"
+          "native.goal.ready.v1",
+          "state.delta.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 1,
@@ -330,7 +331,8 @@
           "terminal.flow.v1",
           "loops.v1",
           "logicalProjects.summaries.v1",
-          "native.goal.ready.v1"
+          "native.goal.ready.v1",
+          "state.delta.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 1,
@@ -380,7 +382,8 @@
           "terminal.flow.v1",
           "loops.v1",
           "logicalProjects.summaries.v1",
-          "native.goal.ready.v1"
+          "native.goal.ready.v1",
+          "state.delta.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 1,
@@ -430,7 +433,8 @@
           "terminal.flow.v1",
           "loops.v1",
           "logicalProjects.summaries.v1",
-          "native.goal.ready.v1"
+          "native.goal.ready.v1",
+          "state.delta.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 1,
@@ -480,7 +484,8 @@
           "terminal.flow.v1",
           "loops.v1",
           "logicalProjects.summaries.v1",
-          "native.goal.ready.v1"
+          "native.goal.ready.v1",
+          "state.delta.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 2,

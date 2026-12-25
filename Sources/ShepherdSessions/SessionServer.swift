@@ -160,12 +160,30 @@ public final class SessionServer: @unchecked Sendable {
         struct PendingReply {
             var payload: Data
             var revocation: (() -> ExtensionReply?)?
-            /// A whole-state frame: a newer one makes an unsent one worthless.
+            /// A pushed state: a newer one makes an unsent one worthless.
             var state = false
+            /// The workspace the client holds once this has reached it; nil when it carries none, or the client reads no deltas.
+            var holds: RemoteStateHeld?
         }
         var pendingReplies: [PendingReply] = []
         var pendingReplyOffset = 0
         var queuedReplyBytes = 0
+        /// The workspace the frames written so far left the client with, for a client that reads deltas.
+        private var writtenState: RemoteStateHeld?
+        /// The one it holds once every frame a newer state can't replace has reached it: what the next delta starts from.
+        var heldState: RemoteStateHeld? {
+            for index in pendingReplies.indices.reversed() where !canDrop(index) {
+                if let holds = pendingReplies[index].holds { return holds }
+            }
+            return writtenState
+        }
+        /// Whether the frame at `index` is a pushed state the client has not begun to read.
+        func canDrop(_ index: Int) -> Bool { pendingReplies[index].state && (index > 0 || pendingReplyOffset == 0) }
+        /// The first frame is written.
+        func finishFirstReply() {
+            if let holds = pendingReplies.removeFirst().holds { writtenState = holds }
+            pendingReplyOffset = 0
+        }
         var upload: RemoteFileUpload?
         /// A Claude Design ZIP this client is uploading to import (`design.import.v1`), and whether
         /// the app is importing it now.
@@ -1572,7 +1590,7 @@ public final class SessionServer: @unchecked Sendable {
     private var recoveryAgentIndices: (version: UInt64, indices: [AgentID: Int])?
     private(set) var recoveryAgentIndexBuildCount = 0
     private var projectDeliveries: (version: UInt64, byAgent: [AgentID: UUID?])?
-    /// Whole-state frames encoded for remote clients, one per view per broadcast. Written on the
+    /// Whole-state frames encoded for remote clients, at most one per view per broadcast. Written on the
     /// server queue; a test reads it from anywhere.
     private let encodedStateFramesLock = NSLock()
     private var encodedStateFramesCount = 0
@@ -6894,7 +6912,14 @@ public final class SessionServer: @unchecked Sendable {
             disconnect(client, reason: "reply over the \(maxPayloadBytes(for: client))-byte frame cap (\(payload.count - 1) B)")
             return
         }
-        enqueuePayload(payload, to: client)
+        // The workspace a fetch answers with is one the next push can be a delta of.
+        var holds: RemoteStateHeld?
+        if case .state(_, let state) = reply, takesStateDeltas(client) {
+            holds = RemoteStateHeld(snapshot: RemoteStateSnapshot(state, wholeBytes: payload.count), sequence: 0)
+        }
+        enqueuePayload(payload, to: client, holds: holds)
+        // It named no icon revision: the next push does, with the thumbnails, which that delta leaves out when they are the same.
+        if holds != nil { client.sentIconRevision = nil }
     }
 
     /// Send a terminal reply (an auth failure) and close once it flushes.
@@ -6968,13 +6993,14 @@ public final class SessionServer: @unchecked Sendable {
         broadcastRemoteState(full, to: stateReaders)
     }
 
-    /// Each client's view of `full` (`remoteState`), encoded once per view actually sent: with
-    /// or without designs, and with legacy thinking levels only while an older client is
-    /// connected and an agent has a level it cannot decode.
+    /// Each client's view of `full` (`remoteState`): with or without designs, and with legacy thinking
+    /// levels only while an older client is connected and an agent has a level it cannot decode. A
+    /// client that reads deltas is sent what changed since the workspace it holds, any other its whole
+    /// view, encoded once per view actually sent (`RemoteStateFrames`).
     private func broadcastRemoteState(_ full: ShepherdState, to remotes: [ExtensionConnection]) {
         guard !remotes.isEmpty else { return }
         let full = withFailuresBeingSaved(full)
-        var payloads: [RemoteStateView: Data?] = [:]
+        var frames = RemoteStateFrames(), counted = 0
         let revision = sidebarIcons != nil ? iconRevision : nil
         var skipped = false
         for client in remotes {
@@ -6983,9 +7009,10 @@ public final class SessionServer: @unchecked Sendable {
             let whole = takesWholeWorkspace(client)
             let summaries = wantsProjectSummaries(client, whole: whole)
             let includeIcons = revision != nil && client.sentIconRevision != revision
-            let view = RemoteStateView(designs: designs, legacy: legacy, whole: whole, summaries: summaries, includeIcons: includeIcons)
-            if payloads[view] == nil {
-                encodedStateFramesLock.withLock { encodedStateFramesCount += 1 }
+            var view = RemoteStateView(designs: designs, legacy: legacy, whole: whole, summaries: summaries, includeIcons: includeIcons)
+            let held = takesStateDeltas(client) ? client.heldState : nil, limit = maxPayloadBytes(for: client)
+            // The client's own view is made first; only that is kept and compared.
+            func shown() -> ShepherdState {
                 // A thread that moved to another Mac is this host's tombstone, never a thread a client sees.
                 let shown = (designs ? full : full.withoutDesigns).withoutMoved
                 var state = whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
@@ -6993,32 +7020,42 @@ public final class SessionServer: @unchecked Sendable {
                 state.sidebarIconRevision = revision
                 state.chosenSpaceIcons = chosenSpaceIcons
                 state.sidebarIcons = includeIcons ? sidebarIcons : nil
-                payloads[view] = .some(Self.stateChangedPayload(legacy && !state.usesOnlyLegacyThinkingLevels
-                    ? state.legacyThinkingLevels() : state))
+                return legacy ? state.legacyThinkingLevels() : state
             }
-            // Over a paired client's frame cap, its last state stands; the local app's cap holds it.
-            var payload = payloads[view] ?? nil
+            var frame = frames.frame(of: shown(), as: view, after: held, limit: limit)
             var deliveredRevision = revision
-            if revision != nil, let data = payload, data.count - 1 > maxPayloadBytes(for: client) {
+            if revision != nil, frame == nil {
                 // A decoration must not displace a workspace near this reader's frame cap.
                 var plain = remoteState(full, for: client)
                 plain.sidebarIcons = nil
                 plain.sidebarIconRevision = nil
-                payload = Self.stateChangedPayload(legacy ? plain.legacyThinkingLevels() : plain)
+                view.plain = true
+                frame = frames.frame(of: legacy ? plain.legacyThinkingLevels() : plain, as: view, after: held, limit: limit)
                 deliveredRevision = nil
             }
-            if let data = payload, data.count - 1 <= maxPayloadBytes(for: client) {
+            let encoded = frames.wholeEncodes - counted
+            counted += encoded
+            encodedStateFramesLock.withLock { encodedStateFramesCount += encoded }
+            // Over a paired client's frame cap, its last state stands; the local app's cap holds it.
+            if let frame {
                 dropUnsentStateFrames(for: client)
                 // Retain the first frame carrying new pixels until written. Otherwise a
                 // coalesced successor could reference an image set the reader never saw.
                 let baseline = deliveredRevision != nil && includeIcons
                 client.sentIconRevision = deliveredRevision
-                enqueuePayload(data, to: client, state: true, retainBaseline: baseline)
+                enqueuePayload(frame.payload, to: client, state: true, retainBaseline: baseline,
+                               holds: takesStateDeltas(client) ? frame.holds : nil)
             } else if !skipped {
                 skipped = true
-                ShepherdLog.error("state broadcast of \((payloads[view] ?? nil)?.count ?? 0) B exceeds a client's frame cap; skipped for it")
+                ShepherdLog.error("state broadcast of \(frames.largestWhole) B exceeds a client's frame cap; skipped for it")
             }
         }
+    }
+
+    /// Whether `client` is pushed what changed instead of the whole workspace (`RemoteReply.stateDelta`).
+    private func takesStateDeltas(_ client: ExtensionConnection) -> Bool {
+        client.fleetPeerID == nil && client.clientCapabilities.contains(RemoteProtocol.stateDeltaCapability)
+            && advertisedCapabilities.contains(RemoteProtocol.stateDeltaCapability)
     }
 
     /// A turn's failure is committed only once it is on disk (`recordAgentFailure`), after the status it goes with.
@@ -7037,12 +7074,13 @@ public final class SessionServer: @unchecked Sendable {
         client.isLocal ? NDJSON.localMaxPayloadBytes : NDJSON.maxPayloadBytes
     }
 
-    /// A burst of live changes queues one whole-state frame each; only the newest matters, so
-    /// the ones a slow client has not begun to read go.
+    /// A burst of live changes queues one state frame each; only the newest matters, so the ones a
+    /// slow client has not begun to read go. The newest was made from a state no dropped one carries
+    /// (`ExtensionConnection.heldState`).
     private func dropUnsentStateFrames(for client: ExtensionConnection) {
-        var index = client.pendingReplyOffset == 0 ? 0 : 1
+        var index = 0
         while index < client.pendingReplies.count {
-            guard client.pendingReplies[index].state else { index += 1; continue }
+            guard client.canDrop(index) else { index += 1; continue }
             client.queuedReplyBytes -= client.pendingReplies[index].payload.count
             client.pendingReplies.remove(at: index)
         }
@@ -7081,10 +7119,6 @@ public final class SessionServer: @unchecked Sendable {
 
     private func takesWholeWorkspace(_ client: ExtensionConnection) -> Bool {
         client.isLocal && client.clientCapabilities.contains(RemoteProtocol.localThreadsCapability)
-    }
-
-    private static func stateChangedPayload(_ state: ShepherdState) -> Data? {
-        try? NDJSON.encode(RemoteReply.stateChanged(state: state))
     }
 
     // MARK: - Extension socket (server queue)
@@ -9089,7 +9123,8 @@ public final class SessionServer: @unchecked Sendable {
     /// by `maxQueuedReplyBytes`. Shared by extension replies and remote
     /// replies/broadcasts.
     private func enqueuePayload(_ payload: Data, to client: ExtensionConnection, limit: Int? = nil,
-                                revocation: (() -> ExtensionReply?)? = nil, state: Bool = false, retainBaseline: Bool = false) {
+                                revocation: (() -> ExtensionReply?)? = nil, state: Bool = false, retainBaseline: Bool = false,
+                                holds: RemoteStateHeld? = nil) {
         guard clients[client.fd] === client else { return }
         // A paired device's checkout counts can wait: they never hold a frame back.
         if client.isRemote, client.authenticated, !state, remoteStateOwed || client.isLocal && localCheckoutOwed {
@@ -9101,7 +9136,7 @@ public final class SessionServer: @unchecked Sendable {
             disconnect(client, reason: "reply queue overflow (\(client.queuedReplyBytes) B queued, \(payload.count) B more, limit \(limit) B)")
             return
         }
-        client.pendingReplies.append(.init(payload: payload, revocation: revocation, state: state && !retainBaseline))
+        client.pendingReplies.append(.init(payload: payload, revocation: revocation, state: state && !retainBaseline, holds: holds))
         client.queuedReplyBytes += payload.count
         drainReplies(for: client)
     }
@@ -9170,8 +9205,7 @@ public final class SessionServer: @unchecked Sendable {
             let payload = client.pendingReplies[0].payload
             let offset = client.pendingReplyOffset
             guard offset < payload.count else {
-                client.pendingReplies.removeFirst()
-                client.pendingReplyOffset = 0
+                client.finishFirstReply()
                 continue
             }
 
@@ -9193,10 +9227,7 @@ public final class SessionServer: @unchecked Sendable {
                         self.sendStaleOutput(to: client)
                     }
                 }
-                if client.pendingReplyOffset == payload.count {
-                    client.pendingReplies.removeFirst()
-                    client.pendingReplyOffset = 0
-                }
+                if client.pendingReplyOffset == payload.count { client.finishFirstReply() }
                 continue
             }
             if result < 0, errno == EINTR { continue }
@@ -14248,16 +14279,6 @@ public final class SessionServer: @unchecked Sendable {
         }
         return addr
     }
-}
-
-/// One way a state broadcast is encoded for remote clients (`SessionServer.remoteState`).
-private struct RemoteStateView: Hashable {
-    var designs: Bool
-    var legacy: Bool
-    var whole: Bool
-    /// Project summaries instead of full records (a client that listed `logicalProjects.summaries.v1`).
-    var summaries: Bool
-    var includeIcons: Bool
 }
 
 /// The id of a remote request the host could not decode, so it can refuse it.
