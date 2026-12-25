@@ -6,9 +6,14 @@ extension CodexBridge {
     func event(_ method: String, _ params: CodexFrame) throws {
         // Said while the thread is still opening, before it has an id here.
         if method == "mcpServer/startupStatus/updated" { return try serverStatus(params) }
+        // The account's, not a thread's.
+        if method == "account/rateLimits/updated" { return limits(params) }
         // Another thread's (a subagent's, a previous session's) is not this one's.
         guard let thread = params["threadId"] as? String, thread == threadID else { return }
         switch method {
+        case "hook/completed":
+            guard let run = params["run"] as? CodexFrame else { return }
+            try hookRan(run)
         case "serverRequest/resolved":
             if let request = params["requestId"] { try resolved(request) }
         case "turn/started":
@@ -18,7 +23,15 @@ extension CodexBridge {
             guard let turn = params["turn"] as? CodexFrame else { return }
             try turnCompleted(turn)
         case "item/started", "item/completed":
-            guard let item = params["item"] as? CodexFrame, try accepts(params["turnId"] as? String) else { return }
+            guard let item = params["item"] as? CodexFrame else { return }
+            // A command its turn left running ends after it, when the turn's row is already written.
+            if method == "item/completed", let id = item["id"] as? String, let command = outlived.removeValue(forKey: id) {
+                let code = item["exitCode"] as? Int ?? 0
+                return try notice("The background command finished\(code == 0 ? "" : " with exit code \(code)"): \(Self.clip(command, 200))")
+            }
+            guard try accepts(params["turnId"] as? String) else { return }
+            // The model is answering again, so every call it made is over.
+            if ["agentMessage", "reasoning"].contains(item["type"] as? String ?? "") { try sayRefusedPatches() }
             try project(item, complete: method == "item/completed")
         case "item/agentMessage/delta", "item/plan/delta":
             try delta(params, reasoning: false, part: nil)
@@ -38,10 +51,14 @@ extension CodexBridge {
             guard let usage = params["tokenUsage"] as? CodexFrame else { return }
             try measure(usage)
         case "error":
-            // One Codex will retry keeps the turn running.
-            guard params["willRetry"] as? Bool != true, params["turnId"] as? String == turn,
-                  let error = params["error"] as? CodexFrame else { return }
-            turnProblem = CodexProblem.of(info: error["codexErrorInfo"])
+            guard params["turnId"] as? String == turn, let error = params["error"] as? CodexFrame else { return }
+            let problem = CodexProblem.of(info: error["codexErrorInfo"])
+            // One Codex will retry keeps the turn running; what it was still says more than a failure with no name.
+            if params["willRetry"] as? Bool == true {
+                if let problem, problem != .other { retriedProblem = problem }
+            } else {
+                turnProblem = problem
+            }
         default: break
         }
     }
@@ -86,6 +103,7 @@ extension CodexBridge {
         var problem: CodexProblem?
         if status == "failed" {
             problem = CodexProblem.of(info: (completed["error"] as? CodexFrame)?["codexErrorInfo"]) ?? turnProblem ?? CodexProblem.other
+            if problem == .other { problem = retriedProblem ?? .other }
         }
         if problem != nil, compactionTurn == nil { try begin() }
         // A compaction that failed before its item still says so.
@@ -93,18 +111,19 @@ extension CodexBridge {
         if status != "completed" { try endCommands() }
         let stop = status == "completed" ? nil : status == "interrupted" ? "aborted" : "error"
         let compacted = compactionTurn == id
-        try closeTurn(stop: stop, error: problem?.message)
+        let said = problem.map { describe($0, completed) }
+        try closeTurn(stop: stop, error: said)
         // A compaction's tokens are no pass of the goal's.
         if compacted { spent = 0 }
         // The gate is asked before the run ends; a signed-out process is going, so nothing can carry on.
         let asks = gates.settle && started && !compacted && problem != .signedOut
-        if !asks { try endRun(stop: stop, error: problem?.message) }
+        if !asks { try endRun(stop: stop, error: said) }
         // It can finish before the interrupt reaches it.
         let stopped = id == stoppedTurn || !stops.isEmpty
         try answerStops()
         // Codex keeps its sign-in in the process, so a retry needs a new one.
         if problem == .signedOut { throw CodexFailure(.signedOut) }
-        if asks { return try askSettle(stop: stop, error: problem?.message, stopped: stopped) }
+        if asks { return try askSettle(stop: stop, error: said, stopped: stopped) }
         try drain()
     }
 
@@ -116,11 +135,50 @@ extension CodexBridge {
             ? CodexProblem.of(info: (completed["error"] as? CodexFrame)?["codexErrorInfo"]) ?? CodexProblem.other : nil
         let stopped = id == stoppedTurn || !stops.isEmpty
         try answerStops()
+        let said = problem.map { describe($0, completed) }
         if problem == .signedOut {
-            try endRun(stop: stop, error: problem?.message)
+            try endRun(stop: stop, error: said)
             throw CodexFailure(.signedOut)
         }
-        try askSettle(stop: stop, error: problem?.message, stopped: stopped)
+        try askSettle(stop: stop, error: said, stopped: stopped)
+    }
+
+    /// Shepherd's own check that left without reaching the adapter (its program gone, or its socket) blocked the call, and
+    /// Codex shows nothing of a blocked call: the thread says so once a turn.
+    private func hookRan(_ run: CodexFrame) throws {
+        guard run["eventName"] as? String == "preToolUse", run["status"] as? String == "blocked",
+              (run["sourcePath"] as? String)?.hasPrefix("/<session-flags>/") == true, let id = run["id"] as? String,
+              !toldHookFailed, !hooked.contains(where: { id.hasSuffix(":" + $0) }) else { return }
+        toldHookFailed = true
+        try notice("Codex couldn't run Shepherd's hook check, so it blocked a tool call and will block the next ones too. "
+            + "Quit and reopen Shepherd on the thread's Mac. If tools are still blocked, reinstall it.")
+    }
+
+    private func limits(_ params: CodexFrame) {
+        let windows = params["rateLimits"] as? CodexFrame ?? [:]
+        // The later of the spent ones: both have to open.
+        limitResets = ["primary", "secondary"].compactMap { windows[$0] as? CodexFrame }
+            .filter { ($0["usedPercent"] as? Double ?? 0) >= 100 }
+            .compactMap { ($0["resetsAt"] as? Double).map { Date(timeIntervalSince1970: $0) } }.max()
+    }
+
+    /// The problem's sentence, with when a limit lifts where Codex says: only that part of its own words is kept.
+    private func describe(_ problem: CodexProblem, _ completed: CodexFrame) -> String {
+        guard problem == .usageLimit || problem == .rateLimit else { return problem.message }
+        let words = (completed["error"] as? CodexFrame)?["message"] as? String ?? ""
+        var wait: String?
+        if let time = words.firstMatch(of: #/try again at ([A-Za-z0-9 ,:]{3,40})\./#) {
+            wait = "at \(time.1)"
+        } else if let delay = words.firstMatch(of: #/[Tt]ry again in ([0-9]+(?:\.[0-9]+)?) ?(ms|s)\b/#), let number = Double(delay.1) {
+            let seconds = max(1, Int((delay.2 == "ms" ? number / 1000 : number).rounded(.up)))
+            wait = "in \(seconds) second\(seconds == 1 ? "" : "s")"
+        } else if let date = limitResets, date > now() {
+            let today = Calendar.current.isDate(date, inSameDayAs: now())
+            wait = "at " + date.formatted(date: today ? .omitted : .abbreviated, time: .shortened)
+        }
+        guard let wait else { return problem.message }
+        return problem == .usageLimit ? "Codex reached your usage limit. Try again \(wait)."
+            : "Codex is being rate limited. Try again \(wait)."
     }
 
     /// The process or the adapter is going: whatever runs ends as failed.
@@ -133,23 +191,33 @@ extension CodexBridge {
     /// What Codex's turn leaves open. `stop` is nil for a turn that completed.
     private func closeTurn(stop: String?, error: String?) throws {
         try closeStream(stop: stop ?? "stop")
+        try sayRefusedPatches()
         for call in calls {
             if stop == nil, commands[call.id] != nil {
                 try endCall(call.id, text: "Still running in the background.", failed: false)
+                outlived[call.id] = names[call.id] ?? ""
             } else {
                 try endCall(call.id, text: stop == "aborted" ? "Stopped." : "The call did not finish.", failed: true)
             }
         }
+        // A call Codex shows no row for still says it was changed.
+        for id in rewritten.keys.sorted() { try sayRewrite(id) }
         try endCompaction(aborted: true, error: error)
-        try withdrawQuestions()
+        try withdrawQuestions(turnOnly: stop != "aborted")
         // The host dropped the message that opened the turn when Codex took it, so it is said here when Codex never said it.
         if let turn, let opening = try unread(by: turn) { try sayUser(opening) }
         turn = nil
         compactionTurn = nil
         turnProblem = nil
+        retriedProblem = nil
+        hooked.removeAll()
+        toldHookFailed = false
         tails.removeAll()
         itemCalls.removeAll()
+        moves.removeAll()
         commands.removeAll()
+        names.removeAll()
+        exitCodes.removeAll()
     }
 
     /// The host's end of the run, which can span several of Codex's turns.
@@ -259,6 +327,24 @@ extension CodexBridge {
         // Like Pi, also announce the saved result, so the history replaces the live row in place.
         try finish(["role": "toolResult", "toolName": name, "toolCallId": id, "isError": failed,
                     "content": content, "timestamp": timestamp])
+        try sayRewrite(id)
+    }
+
+    /// A failed edit's row, with why, for each patch that changed nothing.
+    private func sayRefusedPatches() throws {
+        let refused = patches
+        patches.removeAll()
+        for patch in refused {
+            try begin()
+            try startCall(patch.id, "edit", ["path": patch.path])
+            try endCall(patch.id, text: patch.refusal ?? "Codex refused this patch, so nothing was changed.", failed: true)
+        }
+    }
+
+    private func sayRewrite(_ id: String) throws {
+        guard let input = rewritten.removeValue(forKey: id) else { return }
+        try finish(["role": "custom", "customType": ToolHookRewrite.customType, "context": false, "display": true,
+                    "content": ToolHookRewrite.note(input), "timestamp": timestamp])
     }
 
     private func project(_ item: CodexFrame, complete: Bool) throws {
@@ -278,6 +364,7 @@ extension CodexBridge {
         case "agentMessage", "plan":
             guard complete else { return }
             try completeMessage(id, text: item["text"] as? String ?? "", reasoning: false)
+            if item["delivery"] as? String == "async" { try askLater(id, item["questions"] as? [CodexFrame] ?? []) }
         case "reasoning":
             guard complete else { return }
             let summary = item["summary"] as? [String] ?? []
@@ -285,17 +372,21 @@ extension CodexBridge {
             try completeMessage(id, text: parts.joined(separator: "\n\n"), reasoning: true)
         case "commandExecution":
             if !complete { commandStarted() }
-            try startCall(id, "bash", ["command": item["command"] as? String ?? ""])
+            names[id] = Self.script(of: item["command"] as? String ?? "")
+            try startCall(id, "bash", ["command": names[id] ?? ""])
             if let process = item["processId"] as? String { commands[id] = process }
             guard complete else { return }
             commands.removeValue(forKey: id)
             var output = String((item["aggregatedOutput"] as? String ?? tails[id] ?? "").suffix(65536))
             let code = item["exitCode"] as? Int ?? 0
-            // The thread reads the exit code from these words, as Pi's shell says them.
-            if code != 0 { output += "\nCommand exited with code \(code)" }
+            if code != 0 {
+                output += "\n" + Self.exitLine(code)
+                exitCodes[id] = code
+            }
             if status == "declined" { output = "The command was declined." }
             try endCall(id, text: output, failed: status != "completed" || code != 0)
         case "fileChange":
+            patches.removeAll { $0.id == id }
             try fileChange(id, item["changes"] as? [CodexFrame] ?? [], status: status, complete: complete)
         case "mcpToolCall":
             guard let tool = item["tool"] as? String else { return }
@@ -338,14 +429,21 @@ extension CodexBridge {
             guard let path = change["path"] as? String else { continue }
             let call = id + ":" + path
             let diff = change["diff"] as? String ?? ""
+            let kind = change["kind"] as? CodexFrame
+            // A moved file is shown under its new name; the thread says what it was.
+            let moved = kind?["move_path"] as? String
             seen.append(call)
             if !(itemCalls[id] ?? []).contains(call) {
                 itemCalls[id, default: []].append(call)
-                switch (change["kind"] as? CodexFrame)?["type"] as? String {
+                switch kind?["type"] as? String {
                 case "add": try startCall(call, "write", ["path": path, "content": diff])
-                case "delete": try startCall(call, "edit", ["path": path, "edits": [["oldText": diff, "newText": ""]]])
-                default: try startCall(call, "edit", ["path": path, "edits": Self.edits(diff)])
+                // The file's last newline ends its last line, rather than starting another.
+                case "delete": try startCall(call, "edit", ["path": path, "edits": [["oldText": diff.hasSuffix("\n") ? String(diff.dropLast()) : diff,
+                                                                                   "newText": ""]]])
+                default: try startCall(call, "edit", ["path": moved ?? path, "edits": Self.edits(diff)])
                 }
+                if let moved { moves[call] = "Codex moved \(short(path)) to \(short(moved))." }
+                if kind?["type"] as? String == "delete" { moves[call] = "Codex deleted \(short(path))." }
             }
         }
         guard complete else { return }
@@ -353,7 +451,46 @@ extension CodexBridge {
             let applied = status == "completed" && seen.contains(call)
             try endCall(call, text: applied ? "" : status == "declined" ? "The change was declined." : "The change was not applied.",
                         failed: !applied)
+            if let change = moves.removeValue(forKey: call), applied { try notice(change) }
         }
+    }
+
+    /// A path inside the thread's folder as the folder spells it.
+    private func short(_ path: String) -> String {
+        path.hasPrefix(configuration.cwd + "/") ? String(path.dropFirst(configuration.cwd.count + 1)) : path
+    }
+
+    /// The command as the model wrote it. Codex names the shell it ran it with, as `/bin/zsh -lc '…'`, quoted as one
+    /// shell word; anything else is shown as it came.
+    static func script(of command: String) -> String {
+        let parts = command.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count == 3, ["zsh", "bash", "sh"].contains(parts[0].split(separator: "/").last.map(String.init) ?? ""),
+              ["-lc", "-c"].contains(parts[1]), let script = word(parts[2]) else { return command }
+        return script
+    }
+
+    /// The one shell word `text` spells, or nil when it spells more or ends inside a quote.
+    private static func word(_ text: Substring) -> String? {
+        var word = "", quote: Character?, escaped = false
+        for character in text {
+            if escaped {
+                // Inside double quotes a backslash stays unless it escapes something.
+                if quote == "\"", !"$`\"\\\n".contains(character) { word.append("\\") }
+                word.append(character)
+                escaped = false
+            } else if character == "\\", quote != "'" {
+                escaped = true
+            } else if let open = quote {
+                if character == open { quote = nil } else { word.append(character) }
+            } else if character == "'" || character == "\"" {
+                quote = character
+            } else if character.isWhitespace {
+                return nil
+            } else {
+                word.append(character)
+            }
+        }
+        return quote == nil && !escaped && !text.isEmpty ? word : nil
     }
 
     /// A unified diff's hunks as the replacements they make.

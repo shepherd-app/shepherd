@@ -35,8 +35,8 @@ final class KestrelFeatures {
     enum Gate { case input, settle, tool }
     var holds: Set<Gate> {
         switch AgentEngine(rawValue: harness) {
-        case .muse: !gated ? [] : toolGated ? [.input, .settle, .tool] : [.input, .settle]
-        case .codex, .antigravity: gated ? [.input, .settle] : []
+        case .muse, .codex: !gated ? [] : toolGated ? [.input, .settle, .tool] : [.input, .settle]
+        case .antigravity: gated ? [.input, .settle] : []
         default: [.input, .settle, .tool]
         }
     }
@@ -98,7 +98,7 @@ final class KestrelFeatures {
     private(set) var runsOver = 0
     /// False for a thread adopted from a build that gave its adapter no gates, which has none until it restarts.
     private var gated = true
-    /// False for a Muse Code thread adopted from a build that hooked no tools, whose adapter still doesn't.
+    /// False for a Muse Code or Codex thread adopted from a build that hooked no tools, whose adapter still doesn't.
     private var toolGated = true
 
     /// `stateDirectory` keeps what the host remembers of a thread between its launches (a goal).
@@ -390,12 +390,10 @@ final class KestrelFeatures {
         return calls.keys.contains { id in !dialogs.keys.contains { $0.hasSuffix(id) } } ? "running a tool" : nil
     }
 
-    private var hooksTools: Bool { AgentEngine(rawValue: harness) == .muse }
-
     var handoff: Handoff {
         Handoff(running: running, calls: Array(asked.values), goal: goal?.handoff, hooks: hooks?.handoff, namer: namer?.handoff,
                 goalToolsShown: goalToolsShown, goalReminder: goalReminder, sentHidden: sentHidden, sentInstructions: sentInstructions,
-                contextWindow: contextWindow, gated: gated, toolGated: hooksTools ? toolGated : nil,
+                contextWindow: contextWindow, gated: gated, toolGated: toolGated,
                 goalSaid: goalSaid, sentGoal: sentGoal)
     }
 
@@ -414,6 +412,7 @@ final class KestrelFeatures {
         goalSaid = saved.goalSaid ?? false
         contextWindow = saved.contextWindow
         gated = !adapterAsks || saved.gated == true
+        let hooksTools = [.muse, .codex].contains(AgentEngine(rawValue: harness))
         toolGated = !hooksTools || saved.toolGated == true
         // Once: what is handed on from here says it was told. Later, when the thread reads its pipe again.
         if hooksTools, saved.toolGated == nil, let hooks { later { hooks.toolsNeedRestart() } }
@@ -435,7 +434,8 @@ final class KestrelFeatures {
         }
         // Nothing waits on this one: the call's hook left, so its question goes too.
         if kind == "tool_gate_lost" {
-            hooks?.lost(fields["toolName"]?.stringValue ?? "", fields["arguments"] ?? .object([:]))
+            hooks?.lost(fields["toolName"]?.stringValue ?? "", fields["arguments"] ?? .object([:]),
+                        blocked: fields["blocked"]?.boolValue == true)
             let callID = fields["toolCallId"]?.stringValue ?? ""
             endCalls { $0 == callID }
             return

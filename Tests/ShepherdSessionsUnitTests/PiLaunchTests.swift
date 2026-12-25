@@ -125,7 +125,7 @@ struct PiLaunchTests {
         }
     }
 
-    @Test(arguments: ["kestrel", "muse", "codex", "antigravity"])
+    @Test(arguments: ["kestrel", "muse", "antigravity"])
     func hookProposalsOfferOnlyTheEventsTheHarnessRuns(_ harness: String) throws {
         let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
             "SHEPHERD_HARNESS_ENGINE": harness, HooksExtension.environmentKey: "/fixture/hooks",
@@ -134,11 +134,11 @@ struct PiLaunchTests {
         let choices = try #require(tool.parameters["properties"]?["event"]?["enum"]?.arrayValue)
         let events = choices.compactMap(\.stringValue)
         #expect(events.contains("SessionStart"))
-        #expect(events.contains("PreToolUse") == ["kestrel", "muse"].contains(harness))
+        #expect(events.contains("PreToolUse") == (harness != "antigravity"))
         #expect(events.contains("Stop"))
     }
 
-    @Test(arguments: [("codex", "Codex"), ("antigravity", "Antigravity")])
+    @Test(arguments: [("antigravity", "Antigravity")])
     func aRefusedHookProposalNamesTheThreadsOwnHarness(_ harness: String, _ name: String) throws {
         let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: "/fixture", environment: [
             "SHEPHERD_HARNESS_ENGINE": harness, HooksExtension.environmentKey: "/fixture/hooks",

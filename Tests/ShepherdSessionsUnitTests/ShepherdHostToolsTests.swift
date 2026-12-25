@@ -122,6 +122,12 @@ struct ShepherdHostToolsTests {
         #expect(environment == ["SHEPHERD_PANES": "1", "PATH": "/launch", "HOME": "/Users/fixture"])
     }
 
+    /// The tools run in the host's process, so the thread's folder is told to them.
+    @Test func theToolsAreToldTheThreadsFolder() {
+        let environment = ShepherdHostTools.environment(launch: [:], folder: "/thread", host: [ShepherdTools.folderKey: "/another"])
+        #expect(ShepherdTools.Context(environment: environment).folder == "/thread")
+    }
+
     /// agent_read of a harness's thread reads as the panes extension reads pi's branch: text only, the latest page or the
     /// next after a cursor, each entry and the whole page bounded.
     @Test func aHostedReadPagesTheThreadsTextAsThePanesExtensionDoes() throws {

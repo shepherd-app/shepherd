@@ -58,9 +58,16 @@ extension RPCThreadState {
         var reason: NativeCompactionReason
         var before: Int?
         var after: Int?
+        var timestamp: Double? = nil
     }
 
     static let compactionNoteLimit = 16
+
+    /// The note of the compaction a saved summary came from: by its words, and by its time where the harness's summaries
+    /// all read alike.
+    static func compactionNote(_ notes: [CompactionNote], summary: String, timestamp: Double?) -> CompactionNote? {
+        notes.last { $0.summary == summary && ($0.timestamp == nil || $0.timestamp == timestamp) }
+    }
 
     // MARK: - Events
 
@@ -423,6 +430,7 @@ extension RPCThreadState.CompactionNote {
     init(summary: String, reason: NativeCompactionReason, result: RPCCompactionResult) {
         self.init(summary: summary, reason: reason, before: result.tokensBefore.flatMap(Int.init(reportedCount:)),
                   after: result.estimatedTokensAfter.flatMap(Int.init(reportedCount:)))
+        timestamp = result.timestamp
     }
 }
 

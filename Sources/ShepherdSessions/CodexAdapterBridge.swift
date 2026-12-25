@@ -6,7 +6,7 @@ import ShepherdCore
 ///
 /// Codex's `turn/start` steers a running turn, so none is sent while a turn or a compaction runs: a prompt that arrives
 /// then waits here, and the host's request is answered only when Codex has accepted it.
-final class CodexBridge {
+final class CodexBridge: ToolHookAdapter {
     typealias Sink = (CodexFrame) throws -> Void
     typealias Reply = (CodexBridge, CodexFrame, CodexError?) throws -> Void
 
@@ -106,6 +106,33 @@ final class CodexBridge {
     private var hostCommands: [CodexFrame] = []
 
     var gates = AdapterGates()
+    var heldHooks: [String: HeldToolHook] = [:]
+    var hookHarness: ToolHookHarness { .codex }
+    var hookTime: Date { now() }
+    var blocksFailedHooks: Bool { configuration.blocksFailedHooks }
+    /// The turn's patches Codex has shown no change of yet, with why a hook or Shepherd refused one. Codex shows nothing
+    /// of a patch it doesn't apply.
+    var patches: [(id: String, path: String, refusal: String?)] = []
+    /// The turn's calls whose hook reached the adapter, and whether the thread was told of one that didn't.
+    var hooked: Set<String> = []
+    var toldHookFailed = false
+    func answering(_ input: CodexFrame, _ answer: @escaping (ToolHookAnswer) throws -> Void) -> (ToolHookAnswer) throws -> Void {
+        if input["hook_event_name"] as? String == "PreToolUse", let id = input["tool_use_id"] as? String { hooked.insert(id) }
+        guard input["hook_event_name"] as? String == "PreToolUse", input["tool_name"] as? String == "apply_patch",
+              let id = input["tool_use_id"] as? String, turn != nil else { return answer }
+        let patch = (input["tool_input"] as? CodexFrame)?["command"] as? String ?? ""
+        patches.append((id, ToolHookHarness.patchPaths(patch).joined(separator: ", "), nil))
+        return { [weak self] said in
+            if said.exit == 2, let index = self?.patches.firstIndex(where: { $0.id == id }) { self?.patches[index].refusal = said.stderr }
+            try answer(said)
+        }
+    }
+    /// The input a hook gave a call in place of the model's, by call, said once Codex has run it.
+    var rewritten: [String: CodexFrame] = [:]
+    func rewrote(_ callID: String, _ input: CodexFrame) { rewritten[callID] = input }
+    func failure(of callID: String) -> String? { exitCodes[callID].map(Self.exitLine) }
+    /// The thread reads an exit code from these words, as Pi's shell says them.
+    static func exitLine(_ code: Int) -> String { "Command exited with code \(code)" }
     /// The input gate that holds a message.
     private var gatedInput: String?
     /// Codex's turn is over and the run's end waits on the settle gate.
@@ -141,11 +168,21 @@ final class CodexBridge {
     var itemCalls: [String: [String]] = [:]
     /// Codex's own id for a running command's process, by call.
     var commands: [String: String] = [:]
+    /// The exit codes of the turn's commands that failed, which Codex leaves out of what it hands an after-hook.
+    var exitCodes: [String: Int] = [:]
+    /// What an edit's row can't say of its file (that it moved or went), by call, said once it has applied.
+    var moves: [String: String] = [:]
+    /// The turn's commands by call, and those a finished turn left running, whose end is still to be said.
+    var names: [String: String] = [:]
+    var outlived: [String: String] = [:]
     /// A command runs now, before the host hears of it.
     var commandStarted: () -> Void = {}
     var stream: (id: String, reasoning: Bool, text: String, part: Int?)?
     var compaction: (reason: String, tokensBefore: Int?, measured: Bool)?
     var turnProblem: CodexProblem?
+    var retriedProblem: CodexProblem?
+    /// When the account's spent usage window opens again, as Codex last said.
+    var limitResets: Date?
 
     init(configuration: CodexConfiguration, now: @escaping () -> Date = Date.init,
          host: @escaping Sink, server: @escaping Sink,
@@ -199,7 +236,7 @@ final class CodexBridge {
 
     func respond(_ command: CodexFrame, _ data: CodexFrame = [:], error: String? = nil) throws {
         // The adapter's own turn answers no request.
-        guard command[Self.carried] == nil else { return }
+        guard command[Self.carried] == nil, command[Self.answered] == nil else { return }
         var reply: CodexFrame = ["type": "response", "success": error == nil, "data": data]
         reply["id"] = command["id"]
         reply["command"] = command["type"]
@@ -279,7 +316,8 @@ final class CodexBridge {
 
     private var tier: String { serviceTier == .fast && current?.fast == true ? "priority" : "default" }
 
-    private func threadParams(servers: CodexFrame) -> CodexFrame {
+    /// `hooks` are the other hooks Codex would run for this folder, by key, switched off; nil registers none of Shepherd's.
+    private func threadParams(servers: CodexFrame, hooks: [String]?) -> CodexFrame {
         var config: CodexFrame = [
             // Untrusted, so the project's own Codex configuration, hooks, rules and AGENTS.md stay out.
             "projects": [configuration.cwd: ["trust_level": "untrusted"]],
@@ -290,6 +328,17 @@ final class CodexBridge {
             "skills": ["include_instructions": false, "bundled": ["enabled": false]] as CodexFrame,
         ]
         if !servers.isEmpty { config["mcp_servers"] = servers }
+        if let hooks, let command = configuration.hookCommand {
+            var settings = ToolHookHarness.codex.settings(command)
+            var state = Dictionary(uniqueKeysWithValues: hooks.map { ($0, ["enabled": false]) })
+            // A config.toml in Codex's home can switch these off by key; the thread's own word wins over it.
+            for key in ToolHookHarness.codex.codexKeys { state[key] = ["enabled": true] }
+            settings["state"] = state
+            config["hooks"] = settings
+            config["features"] = Dictionary(uniqueKeysWithValues: CodexConfiguration.featuresOff.map { ($0, $0 == "hooks") })
+            // An unreviewed hook is skipped, and these are Shepherd's alone: every other one is off above.
+            config["bypass_hook_trust"] = true
+        }
         var params: CodexFrame = ["cwd": configuration.cwd, "sandbox": configuration.sandbox,
                                   "approvalPolicy": configuration.approvalPolicy, "approvalsReviewer": "user",
                                   "serviceTier": tier, "config": config]
@@ -301,6 +350,25 @@ final class CodexBridge {
     /// Resumes `destination`'s Codex thread, or starts one. `replacing` is the `new_session` waiting for it, and `lost`
     /// that Codex no longer has a thread it was given something in.
     private func open(_ destination: CodexConversation, replacing: CodexFrame? = nil, lost: Bool = false) throws {
+        guard configuration.hookCommand != nil else {
+            return try open(destination, replacing: replacing, lost: lost, hooks: nil)
+        }
+        // Trusting Shepherd's hooks trusts every one Codex has, such as a hooks.json a command wrote in its home.
+        try request("hooks/list", ["cwds": [configuration.cwd]]) { bridge, result, error in
+            var keys: [String] = []
+            for entry in result["data"] as? [CodexFrame] ?? [] {
+                for hook in entry["hooks"] as? [CodexFrame] ?? [] where hook["isManaged"] as? Bool != true {
+                    if let key = hook["key"] as? String { keys.append(key) }
+                }
+            }
+            if error != nil {
+                try bridge.notice("Codex couldn't list its hooks, so Shepherd's hooks before and after tools don't run in this thread.")
+            }
+            try bridge.open(destination, replacing: replacing, lost: lost, hooks: error == nil ? keys : nil)
+        }
+    }
+
+    private func open(_ destination: CodexConversation, replacing: CodexFrame?, lost: Bool, hooks: [String]?) throws {
         let binding = destination.binding
         // A thread that may or may not have taken the earlier conversation is not trusted with it.
         let resume = lost || binding.injecting == true ? nil : binding.threadID
@@ -317,7 +385,7 @@ final class CodexBridge {
             servers["shepherd"] = CodexTools.shepherd(try fresh.server())
             channel = fresh
         }
-        var params = threadParams(servers: servers)
+        var params = threadParams(servers: servers, hooks: hooks)
         if let resume {
             params["threadId"] = resume
             params["excludeTurns"] = true
@@ -386,9 +454,9 @@ final class CodexBridge {
         let broader = rank(type) > rank(asked)
             || configuration.access != .full && sandbox?["networkAccess"] as? Bool == true
             // Another reviewer would answer for the person.
-            || configuration.approvalPolicy == "on-request" && reviewer != nil && reviewer != "user"
+            || configuration.approvalPolicy as? String == "on-request" && reviewer != nil && reviewer != "user"
         if broader { throw CodexFailure("Codex gave this thread more access than Shepherd asked for, so it was not started.") }
-        return type != asked || result["approvalPolicy"] as? String != configuration.approvalPolicy
+        return type != asked || !configuration.approvalPolicyIs(result["approvalPolicy"])
     }
 
     /// Gives Codex's thread what it lacks of the conversation, exactly once, then serves it.
@@ -461,6 +529,10 @@ final class CodexBridge {
             try withdrawQuestions()
             try respond(replacing, ["cancelled": false])
         }
+        for call in destination.transcript.openCalls() {
+            try finish(["role": "toolResult", "toolCallId": call.id, "toolName": call.name, "isError": true, "stopReason": "aborted",
+                        "content": [["type": "text", "text": "Stopped: Codex ended before this call finished."]], "timestamp": timestamp])
+        }
         for text in notices { try notice(text) }
         for name in unsaidServers { try sayServerFailed(name) }
         unsaidServers.removeAll()
@@ -498,16 +570,18 @@ final class CodexBridge {
             try relay.answer(frame)
             return try respond(frame)
         }
-        if type == "input_gate_response" || type == "settle_gate_response" {
+        if type?.hasSuffix("_gate_response") == true || type == "tool_result_response" {
             try gates.take(answer: frame)?(frame)
             return
         }
         guard ready else { waiting.append(frame); return }
         switch type {
-        case "set_input_gate", "set_settle_gate":
+        case "set_tool_gate", "set_input_gate", "set_settle_gate":
             _ = gates.enable(frame)
             try respond(frame)
-        case "prompt": try prompt(frame)
+        case "prompt":
+            try withdrawLaterQuestions()
+            try prompt(frame)
         case "custom_message": try customMessage(frame)
         case "set_instructions":
             guard let text = frame["text"] as? String else { return try respond(frame, error: "Missing instructions.") }
@@ -576,6 +650,12 @@ final class CodexBridge {
     }
 
     private var busy: Bool { turn != nil || starting || compactPending || gatedInput != nil || settling != nil }
+
+    /// Set on the person's answer to a question Codex didn't wait on, which the host sent no request for.
+    private static let answered = "shepherdAnswer"
+    func sayAnswer(_ text: String) throws {
+        try prompt(["type": "prompt", "message": text, "streamingBehavior": "steer", Self.answered: true])
+    }
 
     private static func steers(_ frame: CodexFrame) -> Bool { frame["streamingBehavior"] as? String == "steer" }
 
@@ -923,6 +1003,7 @@ final class CodexBridge {
     private func abort(_ frame: CodexFrame) throws {
         try withdrawQuestions()
         try relay.cancelAll(answerPeer: true)
+        try stopToolHooks()
         // Stopped while the run waited to end: it ends as stopped, and a late answer to the first gate counts for nothing.
         if let waiting = settling {
             _ = gates.take(waiting.gate)

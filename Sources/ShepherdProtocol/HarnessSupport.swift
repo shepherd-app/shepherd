@@ -42,7 +42,7 @@ public enum HarnessSupport {
     }
 
     /// The harnesses that run some hooks but not all of them.
-    private static let partialHooks: Set<String> = ["codex", "antigravity"]
+    private static let partialHooks: Set<String> = ["antigravity", "codex"]
 
     private static let compaction: Set<HookEvent> = [.preCompact, .postCompact]
     private static let tools: Set<HookEvent> = [.preToolUse, .permissionRequest, .postToolUse]
@@ -50,7 +50,6 @@ public enum HarnessSupport {
     /// What `harness` can't run. A harness this build doesn't know runs everything.
     private static func skipped(harness id: String) -> Set<HookEvent> {
         switch id {
-        case "codex": tools
         case "antigravity": tools.union(compaction)
         default: []
         }
@@ -69,9 +68,11 @@ public enum HarnessSupport {
 
     private static func hooksGap(_ harness: HostSettings.Harness) -> String? {
         switch harness.id {
-        case "codex": "On \(harness.name), hooks before and after tools don’t run, so they block nothing there."
         case "antigravity":
             "On \(harness.name), hooks before and after tools and on compaction don’t run, so they block nothing there."
+        case "codex":
+            "On \(harness.name), hooks before and after tools miss text typed into a running command and Codex’s own web and tool "
+                + "search, and nothing runs after a failed patch, MCP or Shepherd tool."
         default: nil
         }
     }
@@ -87,7 +88,7 @@ public enum HarnessSupport {
     }
 
     /// "Not on Kestrel yet" (or "Not on Kestrel or Codex yet") while a harness that lacks `feature` is on; nil otherwise.
-    /// Hooks are only ever partly missing, so theirs reads "Partly on Codex".
+    /// Hooks are only ever partly missing, so theirs reads "Partly on Antigravity".
     public static func note(_ feature: HarnessFeature, among harnesses: [HostSettings.Harness]) -> String? {
         let names = lacking(feature, among: harnesses)
         guard !names.isEmpty else { return nil }

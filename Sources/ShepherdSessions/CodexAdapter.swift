@@ -12,10 +12,15 @@ public enum CodexAdapter {
     static func run(environment: [String: String], cwd: String = FileManager.default.currentDirectoryPath,
                     input: FileHandle = .standardInput, output: FileHandle = .standardOutput,
                     verify: (URL) throws -> Void = { try CodexInstallation.verify($0) },
-                    makeChannel: @escaping () throws -> MuseToolChannel = { try MuseToolChannel() }) throws {
+                    makeChannel: @escaping () throws -> MuseToolChannel = { try MuseToolChannel() },
+                    hookExecutable: URL? = Bundle.main.executableURL) throws {
         do {
-            let configuration = try CodexConfiguration(environment: environment, cwd: cwd)
+            // A helper's calls run no hooks, as pi's subagents' don't.
+            let hooks = try environment["SHEPHERD_CODEX_CHILD_DIR"] == nil ? ToolHookChannel() : nil
+            let configuration = try CodexConfiguration(environment: environment, cwd: cwd,
+                                                       hookCommand: hookExecutable.flatMap { hooks?.command($0) })
             try configuration.checkBinary(verify)
+            try configuration.writeShellStartup()
             let process = Process(), toServer = Pipe(), fromServer = Pipe()
             process.executableURL = URL(fileURLWithPath: configuration.binary)
             process.arguments = configuration.launchArguments
@@ -42,7 +47,7 @@ public enum CodexAdapter {
             }
             do {
                 try bridge.initialize()
-                try pump(bridge, input: input, output: fromServer.fileHandleForReading, parent: process.processIdentifier,
+                try pump(bridge, hooks: hooks, input: input, output: fromServer.fileHandleForReading, parent: process.processIdentifier,
                          tree: tree)
             } catch {
                 // A turn cut off says why before the adapter goes.
@@ -82,7 +87,7 @@ public enum CodexAdapter {
 
     /// Own the translator on one thread, including while a question waits on a person; `poll` also wakes it for a
     /// request's time limit.
-    private static func pump(_ bridge: CodexBridge, input: FileHandle, output: FileHandle, parent: pid_t,
+    private static func pump(_ bridge: CodexBridge, hooks: ToolHookChannel?, input: FileHandle, output: FileHandle, parent: pid_t,
                              tree: OwnedProcessTree) throws {
         // Skill changes are told on the same loop, never interleaved with another write.
         let changes = Pipe()
@@ -108,6 +113,8 @@ public enum CodexAdapter {
             let channel = bridge.channel
             var fds = [input.fileDescriptor, output.fileDescriptor, changes.fileHandleForReading.fileDescriptor]
             if let channel { fds.append(channel.descriptor) }
+            let hookIndex = fds.count
+            fds += hooks?.descriptors ?? []
             var descriptors = fds.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
             var wait = bridge.deadline.map { Int32(max(0, min(3_600, $0.timeIntervalSinceNow) * 1000).rounded(.up)) } ?? -1
             if running { wait = wait < 0 ? 1000 : min(wait, 1000) }
@@ -115,6 +122,12 @@ public enum CodexAdapter {
             if count == -1 && errno == EINTR { continue }
             guard count >= 0 else { throw CodexFailure(.exited) }
             for i in descriptors.indices where descriptors[i].revents != 0 {
+                if i >= hookIndex {
+                    try hooks?.service(descriptors[i].fd, parent: parent, receive: { key, input in
+                        try bridge.toolHook(key, input) { hooks?.answer(key, $0) }
+                    }, closed: bridge.dropToolHook)
+                    continue
+                }
                 if i == 2 {
                     if read(descriptors[i].fd, &bytes, bytes.count) > 0 { try bridge.host(["type": "skills_changed"]) }
                     continue
@@ -195,7 +208,7 @@ enum CodexProblem: Sendable {
         case "usageLimitExceeded", "sessionBudgetExceeded": return .usageLimit
         case "rateLimitExceeded": return .rateLimit
         case "contextWindowExceeded": return .contextFull
-        case "serverOverloaded": return .overloaded
+        case "serverOverloaded", "internalServerError": return .overloaded
         case "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
              "responseTooManyFailedAttempts": return .network
         default: return .other
@@ -249,6 +262,10 @@ struct CodexConfiguration {
 
     /// `arguments`, and this thread's marks for the commands Codex runs.
     let launchArguments: [String]
+    /// What Codex runs before and after each tool (`ToolHookChannel`); nil for a helper.
+    let hookCommand: String?
+    /// Codex 0.174 on blocks a call whose hook leaves without an answer (`onFailure`); an older one runs it.
+    let blocksFailedHooks: Bool
     let binary: String
     let home: URL
     /// Where this thread's transcript and binding live: a helper's own folder.
@@ -270,13 +287,20 @@ struct CodexConfiguration {
     let mcpServers: [String: CodexFrame]
     let skillRoots: [URL]
 
-    init(environment: [String: String], cwd: String) throws {
+    init(environment: [String: String], cwd: String, hookCommand: String? = nil) throws {
         guard let binary = environment["SHEPHERD_CODEX_BINARY"], binary.hasPrefix("/"),
               let home = environment["SHEPHERD_CODEX_HOME"], home.hasPrefix("/"),
               let session = environment["SHEPHERD_CODEX_SESSION"], MuseHarness.validID(session) else {
             throw CodexFailure("Incomplete Codex launch configuration.")
         }
-        launchArguments = Self.arguments + Self.commandMarks(environment)
+        self.hookCommand = environment["SHEPHERD_CODEX_CHILD_DIR"] == nil ? hookCommand : nil
+        var launch = Self.arguments
+        // A thread with Shepherd's hooks has the feature on for the whole process, over a config.toml in its home that switches
+        // it off: with it off `hooks/list` names nothing, so the others there couldn't be switched off (`threadParams`).
+        if self.hookCommand != nil, let off = launch.firstIndex(of: "features.hooks=false") { launch[off] = "features.hooks=true" }
+        launchArguments = launch + Self.commandMarks(environment)
+        let version = environment["SHEPHERD_CODEX_VERSION"].flatMap(HarnessRelease.versionNumbers) ?? []
+        blocksFailedHooks = !version.lexicographicallyPrecedes([0, 174, 0])
         self.binary = binary
         self.home = URL(fileURLWithPath: home, isDirectory: true)
         let child = environment["SHEPHERD_CODEX_CHILD_DIR"]
@@ -333,7 +357,24 @@ struct CodexConfiguration {
         }
     }
 
-    var approvalPolicy: String { access == .restricted && !helper ? "on-request" : "never" }
+    /// Under `never` Codex declines an MCP server's questions itself, so a full-access thread asks to be asked: those
+    /// reach the person, and what it would have run unasked the adapter approves. A helper has nobody to ask.
+    var approvalPolicy: Any {
+        if access == .restricted && !helper { return "on-request" }
+        // Nobody to ask for a helper, and a read-only thread is refused anything broader.
+        if access != .full || helper { return "never" }
+        // `rules: false`: a command one of the person's rules says to ask about stays refused, as under `never`.
+        return ["granular": ["sandbox_approval": true, "rules": false, "mcp_elicitations": true]]
+    }
+
+    /// Whether `echoed`, what Codex says of a thread, is what was asked: every switch asked for, as asked.
+    func approvalPolicyIs(_ echoed: Any?) -> Bool {
+        guard let asked = (approvalPolicy as? [String: [String: Bool]])?["granular"] else {
+            return echoed as? String == approvalPolicy as? String
+        }
+        guard let granular = (echoed as? [String: Any])?["granular"] as? [String: Any] else { return false }
+        return asked.allSatisfy { granular[$0.key] as? Bool == $0.value }
+    }
 
     /// The binary the host checked, still there and still OpenAI's.
     func checkBinary(_ verify: (URL) throws -> Void) throws {
@@ -344,6 +385,35 @@ struct CodexConfiguration {
 
     /// Codex's own environment, which its commands inherit: the allowlist and its home, nothing of Shepherd's.
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
-        CodexHarness.processEnvironment(inherited: environment, loginPath: nil, home: home, fullAccess: access == .full)
+        var environment = CodexHarness.processEnvironment(inherited: environment, loginPath: nil, home: home, fullAccess: access == .full)
+        environment["ZDOTDIR"] = shellStartup?.path
+        return environment
+    }
+
+    /// Codex runs a hook as `zsh -c`, which reads the person's `.zshenv` first: one that prints, reads stdin or exits
+    /// would block every call, or skip a hook's answer. So zsh reads Shepherd's `.zshenv` here, which runs nothing around
+    /// a hook and hands every other shell to the person's own. (`bash -c`, the other shell Codex picks, reads none.)
+    var shellStartup: URL? { hookCommand == nil ? nil : home.appendingPathComponent("zsh", isDirectory: true) }
+
+    static let shellStartupFile = #"""
+    # Written by Shepherd for the shells Codex starts.
+    # Around a tool hook nothing else runs: it would swallow or add to what the hook reads and says.
+    [[ $ZSH_EXECUTION_STRING == \'*\'\ --tool-hook\ \'*\' ]] && return
+    # Every other shell starts as it would without this file.
+    unset ZDOTDIR
+    [[ -r $HOME/.zshenv ]] && source $HOME/.zshenv
+
+    """#
+
+    func writeShellStartup() throws {
+        guard let folder = shellStartup else { return }
+        let file = folder.appendingPathComponent(".zshenv")
+        if (try? String(contentsOf: file, encoding: .utf8)) == Self.shellStartupFile { return }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Data(Self.shellStartupFile.utf8).write(to: file, options: .atomic)
+        } catch {
+            throw CodexFailure("Couldn't prepare the shell for Codex's hooks. Retry the thread.")
+        }
     }
 }

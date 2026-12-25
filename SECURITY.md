@@ -48,8 +48,10 @@ described here, or a way around the protection it states.
   sign-ins kept in files there, never in the Keychain. Codex threads don't use the sign-in, settings or history in `~/.codex`, except the hooks Shepherd
   reads while the `.codex` reader in Settings ▸ Hooks is on. Keys, `CODEX_HOME` and `SHEPHERD_*`
   values from your environment are not passed to it.
-- **Ordinary threads run with full access and ask for no approval**, on start and on resume: Codex
+- **Ordinary threads run with full access and ask you for no approval**, on start and on resume: Codex
   may read, change and run anything you can, with network access and your SSH agent (`SSH_AUTH_SOCK`).
+  Codex is told to ask before what it would otherwise hold back, which Shepherd allows, so that an MCP
+  server's questions reach you.
   On a managed Mac, Codex may give such a thread less access than Shepherd asked for. Shepherd then shows
   a notice in the thread, and still allows whatever Codex asks for without asking you.
 - Restricted threads (automations, loop steps, threads sent from another Mac, Project threads, and any
@@ -58,7 +60,12 @@ described here, or a way around the protection it states.
   access, and never ask: what would need approval is refused. None of these is given your SSH agent.
 - The project's own `.codex` configuration, hooks and rules are not loaded by Codex
   (the folder is marked untrusted). Shepherd's own hooks still follow the settings above.
-- Hooks before and after tools don't run in Codex threads, so they block nothing there.
+- To run those before and after tools, Shepherd gives each Codex thread one hook of its own, trusted
+  for that thread with Codex's `bypass_hook_trust`, and switches off every other hook Codex lists,
+  such as a `hooks.json` a command wrote into Shepherd's `CODEX_HOME`. A `config.toml` there that turns
+  hooks off is overridden for the thread, so Codex still lists them for Shepherd to switch off. Hooks your administrator
+  manages still run, and a managed Mac that allows only those runs none of Shepherd's. If Codex can't
+  list its hooks, the thread gets none and says so.
 - Questions meant for you are still shown.
 
 ### Muse Code threads
@@ -75,19 +82,33 @@ described here, or a way around the protection it states.
 - Shepherd's hook before and after tools is passed to `muse serve` on its command line, in place of
   any hooks in Muse Code's own settings, so a command that writes those settings can't change it.
 
-### Hooks in Muse Code threads
+### Hooks in Codex and Muse Code threads
 
-The hook it is given runs Shepherd's own executable, which hands the call to the thread's adapter
+The hook each is given runs Shepherd's own executable, which hands the call to the thread's adapter
 over a private socket in `/tmp` (mode `0600`); your hooks then run in Shepherd, as for every other
 harness. The socket takes only this app's own code started below that harness. Its path is in
 arguments other processes can read, and is no secret: a thread's own command can run the same helper
 and so have your hooks run on input it made up, but its answer reaches only that command, never a
-real call. A call the helper can't ask about is blocked. Muse Code lets a call run when a hook
-fails in other ways (it is killed, or can't start), so these hooks are weaker there than on pi.
+real call. A call the helper can't ask about is blocked. A hook that fails in other ways (it is
+killed, or can't start) lets the call run on Muse Code. Shepherd asks Codex to block it instead,
+which Codex 0.174 and later does. On Muse Code and an older Codex these hooks are weaker than on pi.
 A command the thread runs, as your user, can kill it. When it goes while Shepherd is deciding, the
-thread says the call may have run unchecked; one ended before it reaches Shepherd shows nothing.
+thread says the call may have run unchecked; one ended before it reaches Shepherd shows nothing,
+except on Codex 0.174 and later, where the call is blocked and the thread says so.
 Hooks see the text `monitor` runs and `bash_input` types as `bash` commands. Typed text arrives as
 the model sends it, so a command split over several writes is seen in pieces.
+
+On Codex, tool hooks see less:
+
+- Text typed into a command that is still running (`write_stdin`) reaches no hook, so a command they
+  would deny can be typed into a running shell.
+- Codex's own web search and tool search reach no hook.
+- Nothing runs after a patch, an MCP tool or a Shepherd tool that failed. A failed command's after-hook
+  does run, and is told it failed.
+- A hook can't change a patch; one that tries blocks it.
+- Codex runs the hook through your login shell. Shepherd keeps your own zsh startup files away from it
+  (they still run for the thread's commands), but `/etc/zshenv` still runs first, and one that prints,
+  reads input, exits or sets `ZDOTDIR` can block calls or keep a hook's answer from counting.
 Helpers run no hooks.
 
 ### The local extension socket

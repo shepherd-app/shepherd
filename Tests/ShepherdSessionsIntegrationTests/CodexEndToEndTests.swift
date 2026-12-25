@@ -19,9 +19,9 @@ private struct CodexHost {
 
     var server: SessionServer { host.server }
 
-    static func launch() async throws -> CodexHost {
+    static func launch(userHome: URL? = nil) async throws -> CodexHost {
         let host = try ScratchServer.fresh()
-        let codex = try StubCodex.install(in: try makeScratchDirectory("codex-e2e"))
+        let codex = try StubCodex.install(in: try makeScratchDirectory("codex-e2e"), userHome: userHome)
         let project = host.dir.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         // The stub pi a thread moves to reports the session it was launched on.
@@ -143,7 +143,8 @@ private func expectAccess(_ opens: [[String: Any]], sandbox: String, approval: S
     #expect(!opens.isEmpty, sourceLocation: sourceLocation)
     for params in opens {
         #expect(params["sandbox"] as? String == sandbox, sourceLocation: sourceLocation)
-        #expect(params["approvalPolicy"] as? String == approval, sourceLocation: sourceLocation)
+        let asked = params["approvalPolicy"] as? String ?? ((params["approvalPolicy"] as? [String: Any])?.keys.first ?? "")
+        #expect(asked == approval, sourceLocation: sourceLocation)
         let agents = (params["config"] as? [String: Any])?["agents"] as? [String: Any]
         #expect(agents?["enabled"] as? Bool == false, sourceLocation: sourceLocation)
     }
@@ -155,6 +156,119 @@ private func userCount(_ snapshot: NativeThreadSnapshot, _ text: String) -> Int 
 
 @Suite("A Codex thread from start to finish", .integrationTimeLimit)
 struct CodexEndToEndTests {
+    /// The person's hooks block, change and review a Codex thread's commands, through the adapter's private socket.
+    @Test func aThreadsCommandsRunThePersonsHooks() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        let script = h.project.appendingPathComponent("guard.py")
+        try Data(#"""
+        import json, sys
+        event = json.load(sys.stdin)
+        command = event["tool_input"]["command"]
+        def out(**fields):
+            print(json.dumps({"hookSpecificOutput": dict(fields, hookEventName=event["hook_event_name"])}))
+        if event["hook_event_name"] == "PostToolUse":
+            if command == "reviewed":
+                print(json.dumps({"decision": "block", "reason": "tidy it"}))
+        elif command == "forbidden":
+            sys.stderr.write("not that one")
+            sys.exit(2)
+        elif command == "old":
+            out(updatedInput={"command": "new"})
+        elif command == "ask":
+            out(permissionDecision="ask", permissionDecisionReason="are you sure")
+        """#.utf8).write(to: script)
+        let folder = h.project.appendingPathComponent(".shepherd", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let handler = [["matcher": "Bash", "hooks": [["type": "command", "command": "/usr/bin/python3 -I '\(script.path)'"]]]]
+        try JSONSerialization.data(withJSONObject: ["hooks": ["PreToolUse": handler, "PostToolUse": handler]])
+            .write(to: folder.appendingPathComponent("hooks.json"))
+
+        let thread = try await h.start(h.config())
+        var s = try await thread.turn("run forbidden", reply: "blocked: not that one", from: try await thread.ready())
+        s = try await thread.turn("run old", reply: "ran: new", from: s)
+        s = try await thread.turn("run reviewed", reply: "ran: reviewed PostToolUse hook /usr/bin/python3: tidy it", from: s)
+
+        _ = try await thread.pi.send("run ask", from: s)
+        let asking = try await thread.snapshot("the hook's question") { !$0.dialogs.isEmpty }
+        let dialog = try #require(asking.dialogs.first)
+        #expect(dialog.options == ["Deny", "Allow once"])
+        let denied = try await thread.pi.request(.answer(expectedSessionID: asking.piSessionID, generation: asking.generation,
+                                                         operationID: UUID(), dialogID: dialog.id, answer: .select(value: "Deny")))
+        #expect(denied.failureCode == nil, "\(denied)")
+        s = try await thread.settled("the denial") {
+            $0.messages.last?.blocks.last?.text == "blocked: The person denied this call after a hook asked."
+        }
+
+        _ = try await thread.pi.send("run ask", from: s)
+        let waiting = try await thread.snapshot("the hook's question again") { !$0.dialogs.isEmpty }
+        let stopped = try await thread.pi.request(.abort(expectedSessionID: waiting.piSessionID, generation: waiting.generation,
+                                                         operationID: UUID()))
+        #expect(stopped.failureCode == nil, "\(stopped)")
+        _ = try await thread.settled("the stop") { $0.dialogs.isEmpty }
+
+        let opened = try #require(h.opens.first?["config"] as? [String: Any])
+        let state = (opened["hooks"] as? [String: Any])?["state"] as? [String: [String: Bool]]
+        #expect(state == [
+            "/elsewhere/hooks.json:pre_tool_use:0:0": ["enabled": false],
+            "/<session-flags>/config.toml:pre_tool_use:0:0": ["enabled": true],
+            "/<session-flags>/config.toml:post_tool_use:0:0": ["enabled": true],
+        ])
+        #expect(h.codex.refused == nil)
+        try await h.finish()
+    }
+
+    /// Codex runs a hook through the person's shell. Nothing in their `.zshenv` may block a call, or keep a hook from
+    /// denying or changing one, and every other shell still reads it.
+    @Test(arguments: [#"echo "[startup] tools ready""#, #"echo "{ready}""#, "echo Welcome back",
+                      "[[ -o interactive ]] || exit 0", "read -t 1 answer"])
+    func aShellStartupFileNeverTouchesAHook(_ profile: String) async throws {
+        let home = try makeScratchDirectory("codex-home")
+        try Data((profile + "\n").utf8).write(to: home.appendingPathComponent(".zshenv"))
+        let h = try await CodexHost.launch(userHome: home)
+        defer { h.stop() }
+        let folder = h.project.appendingPathComponent(".shepherd", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script = h.project.appendingPathComponent("guard.py")
+        try Data(#"""
+        import json, sys
+        command = json.load(sys.stdin)["tool_input"]["command"]
+        if command == "forbidden":
+            sys.stderr.write("not that one")
+            sys.exit(2)
+        if command == "old":
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {"command": "new"}}}))
+        """#.utf8).write(to: script)
+        let handler = [["matcher": "Bash", "hooks": [["type": "command", "command": "/usr/bin/python3 -I '\(script.path)'"]]]]
+        try JSONSerialization.data(withJSONObject: ["hooks": ["PreToolUse": handler]])
+            .write(to: folder.appendingPathComponent("hooks.json"))
+
+        let thread = try await h.start(h.config())
+        var s = try await thread.turn("run allowed", reply: "ran: allowed", from: try await thread.ready())
+        s = try await thread.turn("run forbidden", reply: "blocked: not that one", from: s)
+        _ = try await thread.turn("run old", reply: "ran: new", from: s)
+
+        // A shell of Codex's own, started with what it was started with.
+        try Data("echo mine\n".utf8).write(to: home.appendingPathComponent(".zshenv"))
+        let shell = try await blocking {
+            try BoundedCommand.run(["/bin/zsh", "-c", "print -r -- after ${ZDOTDIR:-unset}"], environment: [
+                "HOME": home.path, "ZDOTDIR": h.codex.home.appendingPathComponent("zsh").path,
+            ], input: Data(), timeout: 20, outputLimit: 4096)
+        }
+        #expect(String(decoding: shell.output, as: UTF8.self) == "mine\nafter unset\n")
+        try await h.finish()
+    }
+
+    @Test func aCodexThreadThatCantStartIsRecordedAsCodexs() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        try Data().write(to: h.codex.folder.appendingPathComponent("signed-out"))
+        _ = try? await h.server.startNewAgent(h.config(), launch: AgentLaunchSettings(), defaultServiceTier: .standard)
+        try await eventually("the failure to be recorded") { h.server.state.agents.first?.lastFailure != nil }
+        #expect(h.server.state.agents.first?.lastFailure == "Codex exited while starting (code 69).")
+        try await h.finish()
+    }
+
     @Test func aThreadWorksSteersStopsAndResumesAfterARestart() async throws {
         var h = try await CodexHost.launch()
         defer { h.stop() }
@@ -189,7 +303,7 @@ struct CodexEndToEndTests {
         #expect(stopped.failureCode == nil, "\(stopped)")
         _ = try await thread.settled("the stop") { _ in true }
         #expect(codex.requests("turn/interrupt").count == 1)
-        expectAccess(h.opens, sandbox: "danger-full-access", approval: "never")
+        expectAccess(h.opens, sandbox: "danger-full-access", approval: "granular")
 
         let agent = thread.agent.id, opened = h.opens.count
         try h.restart()
@@ -201,7 +315,7 @@ struct CodexEndToEndTests {
         #expect(userCount(s, "Hello") == 1)
         let resumes = Array(h.opens.dropFirst(opened))
         #expect(codex.requests("thread/resume").count == 1)
-        expectAccess(resumes, sandbox: "danger-full-access", approval: "never")
+        expectAccess(resumes, sandbox: "danger-full-access", approval: "granular")
 
         for text in ["Hello", #"call notify {"title":"Hi"}"#, "ask me", "hang on", "go left", "still there?"] {
             #expect((h.texts("turn/start") + h.texts("turn/steer")).filter { $0 == text }.count == 1, "\(text)")
@@ -306,7 +420,7 @@ struct CodexEndToEndTests {
         s = try await returned.settled("the goal to stop again") { s in
             s.goal?.state == .needsYou && s.messages.contains { $0.blocks.last?.text == "Reply to welcome back" }
         }
-        expectAccess(Array(h.opens.dropFirst(opened)), sandbox: "danger-full-access", approval: "never")
+        expectAccess(Array(h.opens.dropFirst(opened)), sandbox: "danger-full-access", approval: "granular")
         #expect(h.texts("thread/inject_items").filter { $0.contains("said on Pi") }.count == 1)
         #expect(!h.texts("thread/inject_items").contains { $0.contains("Hello") }, "Codex's own thread already has it")
         #expect(userCount(s, "Hello") == 1)
@@ -318,7 +432,7 @@ struct CodexEndToEndTests {
         let fork = try await h.start(forkConfig)
         let forked = try await fork.snapshot("the fork's history") { userCount($0, "Hello") == 1 && !$0.running }
         _ = try await fork.turn("a fork", reply: "Reply to a fork", from: forked)
-        expectAccess(Array(h.opens.dropFirst(beforeFork)), sandbox: "danger-full-access", approval: "never")
+        expectAccess(Array(h.opens.dropFirst(beforeFork)), sandbox: "danger-full-access", approval: "granular")
         let handOver = h.texts("thread/inject_items").dropFirst(injected)
         #expect(handOver.filter { $0.contains("Hello") }.count >= 1)
         #expect(handOver.filter { $0.contains("said on Pi") }.count == 1)
@@ -436,6 +550,19 @@ struct CodexEndToEndTests {
         try await h.finish()
     }
 
+    /// The host runs Shepherd's tools, so "your own folder" is the thread's, never the folder the host was launched in.
+    @Test func aThreadStartedWithoutAFolderWorksInTheCallersFolder() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        await h.server.serveStubThreads()
+        let thread = try await h.start(h.config())
+        _ = try await thread.pi.send(#"call agent_spawn {"prompt":"Look around"}"#, from: try await thread.ready())
+        let s = try await thread.settled("the spawn") { $0.messages.last?.blocks.last?.text == "Called agent_spawn" }
+        let said = s.messages.flatMap(\.blocks).map(\.text).first { $0.hasPrefix("spawned agent ") }
+        #expect(said?.hasSuffix(" in \(h.project.path)") == true, "\(said ?? "nothing")")
+        try await h.finish()
+    }
+
     @Test func restrictedThreadsSideChatsAndHelpersGetLess() async throws {
         let h = try await CodexHost.launch()
         defer { h.stop() }
@@ -443,7 +570,7 @@ struct CodexEndToEndTests {
         settings.nativeSubagents = true
         let thread = try await h.start(h.config(), settings: settings)
         let s = try await thread.turn("Hello", reply: "Reply to Hello", from: try await thread.ready())
-        expectAccess(h.opens, sandbox: "danger-full-access", approval: "never")
+        expectAccess(h.opens, sandbox: "danger-full-access", approval: "granular")
 
         var startedByAnother = h.config()
         startedByAnother.startedBy = StartedBy(agentID: thread.agent.id, agentTitle: "Cedar", at: 0, depth: 1, asksFirst: true)

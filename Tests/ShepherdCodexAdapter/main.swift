@@ -9,6 +9,7 @@ import ShepherdSessions
 // (`Shepherd --codex-rpc`), which a test process has none of. It runs the stub in place of OpenAI's signed binary, so
 // only the signature check is left out, and only in a debug build.
 if ShepherdToolServer.requested { ShepherdToolServer.main() }
+if ShepherdToolHook.requested { ShepherdToolHook.main() }
 #if DEBUG
 do {
     try CodexAdapter.run(environment: ProcessInfo.processInfo.environment, verify: { _ in })

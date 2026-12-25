@@ -115,7 +115,7 @@ struct CodexHarness: AgentHarness {
         if let model { try check(model: model) }
         if let reason = discovery.unavailableReason { throw Problem(description: reason) }
         let session = agent.effectivePiSessionID
-        guard case .ready(_, let binary)? = discovery.snapshot, MuseHarness.validID(session), let executable else {
+        guard case .ready(let version, let binary)? = discovery.snapshot, MuseHarness.validID(session), let executable else {
             throw Problem(description: "Codex couldn't open this session.")
         }
         // Decided on every launch, so a parent's is never inherited.
@@ -130,6 +130,7 @@ struct CodexHarness: AgentHarness {
         env[SessionServer.harnessSessionKey] = session
         env["SHEPHERD_CODEX_ACCESS"] = access.rawValue
         env["SHEPHERD_CODEX_BINARY"] = binary.path
+        env["SHEPHERD_CODEX_VERSION"] = version
         env["SHEPHERD_CODEX_HOME"] = home.path
         env["SHEPHERD_CODEX_SESSION"] = session
         env["SHEPHERD_CODEX_MODEL"] = model.map { String($0.dropFirst("openai/".count)) }

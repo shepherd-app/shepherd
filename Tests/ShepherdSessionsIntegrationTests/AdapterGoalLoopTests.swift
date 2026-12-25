@@ -197,8 +197,9 @@ struct AdapterGoalLoopTests {
     }
 
     /// A thread handed over by a build whose adapter hooked no tools has no hook around them, and says so once.
-    @Test func anAdoptedThreadWithNoToolHookSaysSoOnce() async throws {
-        let loop = try Loop("muse")
+    @Test(arguments: ["muse", "codex"])
+    func anAdoptedThreadWithNoToolHookSaysSoOnce(_ harness: String) async throws {
+        let loop = try Loop(harness, hooks: ["PreToolUse": [["hooks": [["type": "command", "command": "true"]]]]])
         defer { loop.stop() }
         try await loop.ready()
         var saved = loop.queue.sync { loop.features.handoff }
@@ -216,6 +217,20 @@ struct AdapterGoalLoopTests {
         try await loop.until("the marker") { $0.sent.contains { $0["type"] as? String == "marker" } }
         #expect(notices() == 1)
         #expect(loop.queue.sync { loop.features.holds } == [.input, .settle])
+    }
+
+    /// With no hooks around tools listed, such a thread is missing nothing.
+    @Test(arguments: ["muse", "codex"])
+    func anAdoptedThreadWithNoHooksSaysNothing(_ harness: String) async throws {
+        let loop = try Loop(harness, hooks: ["Notification": [["hooks": [["type": "command", "command": "true"]]]]])
+        defer { loop.stop() }
+        try await loop.ready()
+        let looked = Locked(false)
+        loop.queue.sync { loop.features.hooks?.toolsNeedRestart { looked.withValue { $0 = true } } }
+        try await eventually("the hooks to be read") { looked.current }
+        loop.queue.sync { loop.features.send("marker", [:]) }
+        try await loop.until("the marker") { $0.sent.contains { $0["type"] as? String == "marker" } }
+        #expect(!loop.sent.contains { ($0["content"] as? String)?.contains("until it is restarted") == true })
     }
 
     @Test(arguments: ["muse", "antigravity"])

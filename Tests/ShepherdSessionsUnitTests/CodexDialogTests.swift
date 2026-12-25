@@ -27,7 +27,7 @@ struct CodexDialogTests {
         let asked = try fixture.params("thread/start")
         let sandbox = ["danger-full-access": "dangerFullAccess", "workspace-write": "workspaceWrite",
                        "read-only": "readOnly"][asked["sandbox"] as? String ?? ""] ?? ""
-        try fixture.answer(bridge, "thread/start", Fixture.opened("native", sandbox: sandbox, approval: asked["approvalPolicy"] as? String ?? ""))
+        try fixture.answer(bridge, "thread/start", Fixture.opened("native", sandbox: sandbox, approval: asked["approvalPolicy"] ?? ""))
         fixture.host.removeAll()
         return (fixture, bridge)
     }

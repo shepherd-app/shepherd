@@ -22,7 +22,7 @@ struct CodexHookTests {
             "SHEPHERD_HARNESS_ENGINE": "codex", HooksExtension.environmentKey: folder.appendingPathComponent("support/hooks").path,
         ], userHome: folder.appendingPathComponent("home").path, stateDirectory: folder, queue: queue)
         defer { withExtendedLifetime(features) {} }
-        #expect(features.adapterAsks && features.holds == [.input, .settle] && features.harnessName == "Codex")
+        #expect(features.adapterAsks && features.holds == [.input, .settle, .tool] && features.harnessName == "Codex")
         func failed(_ message: String) -> RPCEvent {
             .agentEnd(messages: [RPCMessage(role: "assistant", content: [], stopReason: "error", errorMessage: message)], willRetry: false)
         }
@@ -35,6 +35,33 @@ struct CodexHookTests {
             let heard = (try? String(contentsOf: space.appendingPathComponent("heard"), encoding: .utf8)) ?? ""
             return ["failed", "signed_out", "question"].allSatisfy { heard.contains("\"\($0)\"") }
         }
+    }
+
+    /// Codex's own hooks files name its patch tool `apply_patch`; the host is told of one as `write` or `edit`.
+    @Test(arguments: [("codex", "apply_patch", "edit", false), ("codex", "apply_patch", "write", false),
+                      ("codex", "apply_patch", "bash", true), ("claude", "apply_patch", "edit", true),
+                      ("codex", "Edit|Write", "edit", false)])
+    func aHookOnApplyPatchSeesCodexsPatches(_ harness: String, _ matcher: String, _ tool: String, _ allowed: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("codex-hooks-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let space = folder.appendingPathComponent("space")
+        try FileManager.default.createDirectory(at: space.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        let hooks: [String: Any] = ["hooks": ["PreToolUse": [["matcher": matcher, "hooks": [["type": "command", "command": "echo no >&2; exit 2"]]]]]]
+        try JSONSerialization.data(withJSONObject: hooks).write(to: space.appendingPathComponent(".shepherd/hooks.json"))
+
+        let queue = DispatchQueue(label: "codex-hooks-patch")
+        let features = KestrelFeatures(agentID: AgentID(), sessionID: "test", cwd: space.path, environment: [
+            "SHEPHERD_HARNESS_ENGINE": harness, HooksExtension.environmentKey: folder.appendingPathComponent("support/hooks").path,
+        ], userHome: folder.appendingPathComponent("home").path, stateDirectory: folder, queue: queue)
+        defer { withExtendedLifetime(features) {} }
+        let answered = Locked<Bool?>(nil)
+        queue.sync {
+            features.hooks?.beforeTool(name: tool, callID: "call", arguments: .object(["path": .string("a.txt")])) { verdict in
+                answered.withValue { $0 = verdict.allowed }
+            }
+        }
+        try await eventually("the hooks' verdict") { answered.current != nil }
+        #expect(answered.current == allowed)
     }
 
     /// A thread can go while its hook still runs, on another queue than the one the hook's answer comes back on.

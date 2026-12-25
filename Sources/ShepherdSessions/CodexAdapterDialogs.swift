@@ -12,6 +12,8 @@ struct CodexQuestion {
         case form(server: String, message: String, fields: [CodexField], values: CodexFrame)
         /// An MCP server's address for the person to open.
         case address
+        /// `request_user_input_async`, one card a question: Codex waits for nothing, so the answers go as a message.
+        case later(questions: [CodexFrame], answers: [String])
     }
 
     /// Codex's request id, answered once.
@@ -320,8 +322,43 @@ extension CodexBridge {
             case .number, .integer: card["placeholder"] = field.required ? "Enter a number" : "Optional number"
             }
             try show(question, card)
+        case .later(let questions, let answers):
+            guard answers.count < questions.count else {
+                let said = zip(questions, answers).map { "\($0["title"] as? String ?? "")\n\($1)" }.joined(separator: "\n\n")
+                return try sayAnswer(said)
+            }
+            let current = questions[answers.count]
+            let options = KestrelAsk.offered(Self.options(current)).shown
+            var card: CodexFrame = ["method": "input", "title": current["title"] as? String ?? "Codex"]
+            if options.isEmpty {
+                card["placeholder"] = "Enter an answer"
+            } else {
+                card["options"] = options
+                card["placeholder"] = KestrelAsk.freeAnswer
+            }
+            try show(question, card)
         case .approval, .address: break
         }
+    }
+
+    private static func options(_ question: CodexFrame) -> [CodexFrame] {
+        (question["options"] as? [String] ?? []).map { ["label": $0] }
+    }
+
+    /// The questions on a message Codex sent without waiting (`delivery: "async"`).
+    func askLater(_ id: String, _ questions: [CodexFrame]) throws {
+        // The host stops a helper that opens a card.
+        guard !configuration.helper, !questions.isEmpty else { return }
+        try next(CodexQuestion(request: id, cancellation: [:], kind: .later(questions: questions, answers: [])))
+    }
+
+    /// Their cards go once the person writes something else.
+    func withdrawLaterQuestions() throws {
+        for question in questions {
+            guard case .later = question.kind else { continue }
+            try host(["type": "extension_ui_withdraw", "id": question.dialog])
+        }
+        questions.removeAll { if case .later = $0.kind { true } else { false } }
     }
 
     private func show(_ question: CodexQuestion, _ card: CodexFrame) throws {
@@ -388,6 +425,12 @@ extension CodexBridge {
             }
             question.kind = .form(server: server, message: message, fields: fields, values: values)
             try next(question)
+        case .later(let asked, var answers):
+            guard let value else { return }
+            let (options, labels) = KestrelAsk.offered(Self.options(asked[answers.count]))
+            answers.append(options.firstIndex(of: value).map { labels[$0] } ?? value)
+            question.kind = .later(questions: asked, answers: answers)
+            try next(question)
         }
     }
 
@@ -399,9 +442,11 @@ extension CodexBridge {
     }
 
     /// Stop, the end of a turn, a new session: every card goes, and Codex hears that nobody answered.
-    func withdrawQuestions() throws {
-        let open = questions
-        questions.removeAll()
+    /// A turn's end leaves the questions Codex waits on nothing for.
+    func withdrawQuestions(turnOnly: Bool = false) throws {
+        if !turnOnly { try withdrawLaterQuestions() }
+        let open = questions.filter { if case .later = $0.kind { false } else { true } }
+        questions.removeAll { if case .later = $0.kind { false } else { true } }
         for question in open {
             // Codex may be gone already, which must not stop the turn from ending.
             try? reply(question.request, question.cancellation)

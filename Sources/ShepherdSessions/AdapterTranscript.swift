@@ -88,6 +88,20 @@ final class AdapterTranscript {
         lines.append(line)
     }
 
+    /// The calls saved with no result, in order: what an adapter that was ended left running.
+    func openCalls() -> [(id: String, name: String)] {
+        var open: [(id: String, name: String)] = []
+        for line in lines {
+            guard let message = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            if message["role"] as? String == "toolResult" { open.removeAll { $0.id == message["toolCallId"] as? String } }
+            guard message["role"] as? String == "assistant" else { continue }
+            for block in message["content"] as? [[String: Any]] ?? [] where block["type"] as? String == "toolCall" {
+                if let id = block["id"] as? String { open.append((id, block["name"] as? String ?? "")) }
+            }
+        }
+        return open
+    }
+
     /// The answer to `get_messages`: from the line `after` names, up to about `maxBytes`.
     func page(_ request: [String: Any]) throws -> [String: Any] {
         let limit = request["maxBytes"] as? Int ?? Int.max

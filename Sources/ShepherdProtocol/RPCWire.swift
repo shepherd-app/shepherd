@@ -847,8 +847,12 @@ public struct RPCCompactionResult: Decodable, Hashable, Sendable {
     public var tokensBefore: Double?
     public var estimatedTokensAfter: Double?
     public var firstKeptEntryId: String?
+    /// The saved summary's time, from a harness whose summaries all read alike. pi sends none.
+    public var timestamp: Double?
 
-    public init(summary: String? = nil, tokensBefore: Double? = nil, estimatedTokensAfter: Double? = nil, firstKeptEntryId: String? = nil) {
+    public init(summary: String? = nil, tokensBefore: Double? = nil, estimatedTokensAfter: Double? = nil, firstKeptEntryId: String? = nil,
+                timestamp: Double? = nil) {
+        self.timestamp = timestamp
         self.summary = summary
         self.tokensBefore = tokensBefore
         self.estimatedTokensAfter = estimatedTokensAfter
