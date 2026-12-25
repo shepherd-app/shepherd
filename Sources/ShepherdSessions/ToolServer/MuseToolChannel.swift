@@ -33,7 +33,11 @@ final class MuseToolChannel {
         }
     }
 
-    deinit { unlink(path) }
+    deinit { cleanup() }
+
+    func cleanup() {
+        unlink(path)
+    }
 
     func server() throws -> MuseFrame {
         guard let executable else { throw MuseFailure("Could not locate Shepherd's tools.") }
