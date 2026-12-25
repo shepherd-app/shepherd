@@ -14,9 +14,10 @@ import ShepherdTestSupport
 @Suite("Threads hosted by the server", .mainActorExclusive)
 @MainActor
 struct ThreadHostingTests {
-    private func host(threadsStartThreads: Bool = false) throws -> (ScratchServer, path: String, token: String) {
+    private func host(threadsStartThreads: Bool = false, worktreeBaseMode: WorktreeBaseMode = .head,
+                      fetch: Bool = false) throws -> (ScratchServer, path: String, token: String) {
         let h = try ScratchServer.fresh()
-        h.server.serveStubThreads(threadsStartThreads: threadsStartThreads)
+        h.server.serveStubThreads(threadsStartThreads: threadsStartThreads, worktreeBaseMode: worktreeBaseMode, worktreeFetchBeforeCreate: fetch)
         let path = h.dir.appendingPathComponent("h.sock").path
         let tokenURL = h.dir.appendingPathComponent("remote-token")
         try h.server.startLocalListener(path: path, tokenURL: tokenURL)
@@ -495,6 +496,140 @@ struct ThreadHostingTests {
         #expect(h.server.state.agents.first { $0.id == deeper.first?.id }?.startedBy?.depth == 4)
         // An older build didn't say what the top one may do, so all of them ask first: none starts a freer one.
         #expect(h.server.state.agents.compactMap { $0.startedBy?.asksFirst } == [true, true])
+    }
+
+    /// A space whose repository is a clone of a scratch origin, on a host that starts new worktrees fresh. `contacts` counts how often
+    /// anything reached the origin: its upload-pack writes a line each time.
+    private struct ClonedSpace {
+        let h: ScratchServer
+        let client: RemoteHostClient
+        let origin: URL, clone: URL, log: URL
+        let space: Space
+
+        var contacts: Int { ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").count }
+        func commit(_ ref: String, in repo: URL) throws -> String {
+            try git(["rev-parse", ref], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        /// A commit someone else pushed to `branch`.
+        func push(to branch: String) throws -> String {
+            try git(["switch", "-q", branch], in: origin)
+            try git(["commit", "-q", "--allow-empty", "-m", "pushed to \(branch)"], in: origin)
+            return try commit("HEAD", in: origin)
+        }
+        func stop() {
+            client.disconnect()
+            h.stop()
+        }
+    }
+
+    private func clonedSpace(fetch: Bool = true, projectBase: String? = nil, originHead: String = "main") async throws -> ClonedSpace {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host(worktreeBaseMode: .fresh, fetch: fetch)
+        let origin = try makeScratchRepo()
+        for branch in ["release", "trunk"] { try git(["branch", branch], in: origin) }
+        try git(["switch", "-q", originHead], in: origin)
+        let clone = h.dir.appendingPathComponent("acme-web"), log = h.dir.appendingPathComponent("contacts")
+        try git(["clone", "-q", origin.path, clone.path], in: h.dir)
+        let uploadPack = h.dir.appendingPathComponent("upload-pack")
+        try "#!/bin/sh\necho contact >> '\(log.path)'\nexec /usr/bin/git upload-pack \"$@\"\n".write(to: uploadPack, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: uploadPack.path)
+        try git(["config", "remote.origin.uploadpack", "'\(uploadPack.path)'"], in: clone)
+        var space = Space(name: "acme-web", path: clone.path)
+        space.worktreeBase = projectBase
+        try await h.server.addSpace(space)
+        return ClonedSpace(h: h, client: try await connect(path, token), origin: origin, clone: clone, log: log, space: space)
+    }
+
+    /// Starts a thread in a new worktree as a phone does, and returns the commit its checkout is at.
+    private func startedCommit(_ s: ClonedSpace, base: String?, fetchFirst: Bool?) async throws -> String {
+        let id = try await s.client.createAgent(spaceID: s.space.id, cwd: s.clone.path, model: nil, thinking: nil, initialPrompt: "Go",
+                                                worktreeBranch: "worktree/phone", worktreeBase: base, worktreeFetchFirst: fetchFirst)
+        let path = try #require(s.h.server.state.agents.first { $0.id == id }?.worktreePath)
+        try await eventuallyOnMain("its worktree") { FileManager.default.fileExists(atPath: path + "/README.md") }
+        return try s.commit("HEAD", in: URL(fileURLWithPath: path))
+    }
+
+    /// What a phone sends back at Start.
+    enum SentBase: Sendable { case asGiven, none, typed(String), typedNewCommit }
+
+    /// The new-thread form reads local refs, and Start's fetch is the only one, whatever base the phone sends back.
+    @Test(arguments: [
+        (nil, .asGiven, "main", "fetched when the thread starts"),
+        ("origin/release", .asGiven, "release", "project default · fetched when the thread starts"),
+        (nil, .none, "main", "fetched when the thread starts"),
+        ("origin/release", .none, "release", "project default · fetched when the thread starts"),
+        (nil, .typed("origin/release"), "release", "fetched when the thread starts"),
+        (nil, .typed("origin/HEAD"), "main", "fetched when the thread starts"),
+        (nil, .typedNewCommit, "main", "fetched when the thread starts"),
+    ] as [(String?, SentBase, String, String)])
+    func theFormFetchesNothingAndStartFetchesOnce(projectBase: String?, sent: SentBase, branch: String, note: String) async throws {
+        let s = try await clonedSpace(projectBase: projectBase)
+        defer { s.stop() }
+        let cached = try s.commit("origin/\(branch)", in: s.clone)
+
+        let options = try await s.client.creationOptions(spaceID: s.space.id, cwd: s.clone.path, fetchFirst: nil)
+        #expect(options.base == projectBase ?? "origin/main")
+        #expect(options.fetchFirst)
+        #expect(options.note == note)
+        #expect(s.contacts == 0, "a form opened and left fetches nothing")
+
+        let pushed = try s.push(to: branch)
+        #expect(pushed != cached)
+        _ = try await s.client.creationOptions(spaceID: s.space.id, cwd: s.clone.path, fetchFirst: true)
+        #expect(try s.commit("origin/\(branch)", in: s.clone) == cached, "the form leaves the cached ref alone")
+
+        let before = s.contacts
+        let base: String? = switch sent {
+        case .asGiven: options.base
+        case .none: nil
+        case .typed(let name): name
+        case .typedNewCommit: pushed
+        }
+        #expect(try await startedCommit(s, base: base, fetchFirst: options.fetchFirst) == pushed)
+        #expect(s.contacts - before == 1, "Start fetches once")
+    }
+
+    /// Only the remote knows its default branch when origin/HEAD was never recorded: the form still asks, and fetches nothing.
+    @Test func theFormAsksTheRemoteForAnUnknownDefaultBranch() async throws {
+        let s = try await clonedSpace(originHead: "trunk")
+        defer { s.stop() }
+        try git(["remote", "set-head", "origin", "--delete"], in: s.clone)
+        let cached = try s.commit("origin/trunk", in: s.clone)
+        let pushed = try s.push(to: "trunk")
+
+        let options = try await s.client.creationOptions(spaceID: s.space.id, cwd: s.clone.path, fetchFirst: nil)
+        #expect(options.base == "origin/trunk", "not the origin/main that is there too")
+        #expect(options.note == "fetched when the thread starts")
+        #expect(try s.commit("origin/trunk", in: s.clone) == cached)
+        #expect(s.contacts == 1, "the lookup alone")
+        #expect(try await startedCommit(s, base: options.base, fetchFirst: options.fetchFirst) == pushed)
+        #expect(s.contacts == 2)
+    }
+
+    /// With fetching off nothing contacts the remote, not even for an unknown default branch, and the notes say what they did.
+    @Test(arguments: [(nil, "origin/main", "cached — fetch disabled in settings"),
+                      ("origin/release", "origin/release", "project default · cached")] as [(String?, String, String)])
+    func withFetchingOffNothingContactsTheRemote(projectBase: String?, base: String, note: String) async throws {
+        let s = try await clonedSpace(fetch: false, projectBase: projectBase)
+        defer { s.stop() }
+        try git(["remote", "set-head", "origin", "--delete"], in: s.clone)
+        let cached = try s.commit(base, in: s.clone)
+        _ = try s.push(to: String(base.dropFirst("origin/".count)))
+
+        let options = try await s.client.creationOptions(spaceID: s.space.id, cwd: s.clone.path, fetchFirst: nil)
+        #expect(options.base == base && options.note == note && !options.fetchFirst)
+        #expect(try await startedCommit(s, base: options.base, fetchFirst: options.fetchFirst) == cached)
+        #expect(s.contacts == 0)
+    }
+
+    /// Start's fetch failing leaves the cached base, as it did.
+    @Test func aThreadStartsFromTheCachedBaseWhenItsFetchFails() async throws {
+        let s = try await clonedSpace()
+        defer { s.stop() }
+        let options = try await s.client.creationOptions(spaceID: s.space.id, cwd: s.clone.path, fetchFirst: nil)
+        let cached = try s.commit("origin/main", in: s.clone)
+        try git(["remote", "set-url", "origin", s.h.dir.appendingPathComponent("gone").path], in: s.clone)
+        #expect(try await startedCommit(s, base: options.base, fetchFirst: options.fetchFirst) == cached)
     }
 
     /// With Threads can start threads off, a thread whose turn a person didn't start is refused; one whose turn a person started may start
