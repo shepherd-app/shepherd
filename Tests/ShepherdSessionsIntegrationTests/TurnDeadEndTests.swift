@@ -31,6 +31,27 @@ struct TurnDeadEndTests {
         _ = try await h.snapshot("Retry to continue it") { !$0.running && $0.messages.last?.blocks.first?.text == "Recovered: stall" }
     }
 
+    /// Silence is counted on a clock that stops while the Mac sleeps, so a turn isn't stopped on waking. The test's
+    /// clock stands still, as that one does asleep, while the real time passes the bound several times.
+    @Test func timeAsleepIsNotSilence() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        host.server.threadStallBound = .milliseconds(200)
+        let clock = Locked((now: SuspendingClock.now, reads: 0))
+        host.server.threadAwakeClock = { clock.withValue { $0.reads += 1; return $0.now } }
+        let h = try await PiAgent.launch(on: host)
+        #expect(try await h.send("stall", from: try await h.ready()).wasAccepted)
+        _ = try await h.snapshot("the turn to run") { $0.running }
+        let started = clock.withValue { $0.reads }
+        try await eventually("several stall checks") { clock.withValue { $0.reads } >= started + 6 }
+        #expect(h.stdin("abort").isEmpty)
+        #expect(try await h.snapshot().running)
+
+        clock.withValue { $0.now = $0.now.advanced(by: .seconds(1)) }
+        _ = try await h.snapshot("the silent turn to fail", timeout: .seconds(10)) { !$0.running && $0.messages.last?.status == "error" }
+        #expect(h.stdin("abort").count == 1)
+    }
+
     @Test func aQuietToolCallIsNotAStall() async throws {
         let host = try ScratchServer()
         defer { host.stop() }

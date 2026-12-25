@@ -1359,6 +1359,8 @@ public final class SessionServer: @unchecked Sendable {
     var designRelayReconnectWait: TimeInterval = 5
     /// How long a run may hear nothing from pi while it waits on the model (`RPCThreadState+Stall`).
     var threadStallBound = RPCThreadState.defaultStallBound
+    /// The clock that silence is counted on, which stops while the Mac sleeps; tests set their own.
+    var threadAwakeClock: @Sendable () -> SuspendingClock.Instant = { .now }
     /// How long a helper the host runs may write nothing before it is stopped (`HostChildren.stallBound`); tests shorten it.
     var childStallBound: TimeInterval?
     /// How long a Project helper drain waits for the children extension's answer before asking again (tests shorten it).
@@ -12141,6 +12143,7 @@ public final class SessionServer: @unchecked Sendable {
             thread.projectInputMark = inputMark
             thread.keepsProjectInputs = coordinator && !onPi
             thread.stallBound = threadStallBound
+            thread.awakeNow = threadAwakeClock
             thread.workAdmission = { [weak self] in self?.hostUpdateReserved == false }
             if adopting == nil, let id = session.launchAgentID {
                 do { thread.recoveryAtLaunch = try agentRecovery.checkpoint(for: id) }
