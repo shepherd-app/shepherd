@@ -535,8 +535,15 @@ public func nativeTurnPresentation(
     if !live, !endsInError {
         let replies = messages.filter { $0.role == "assistant" && $0.question == nil }
         if let last = replies.last, last.status != "error", last.status != "aborted", let measured = last.timing {
+            let requests: Int
+            if measured.harnessTimed == true {
+                // Back-to-back thinking and reply messages from one harness step share `sentAt`.
+                requests = max(1, Set(replies.compactMap { $0.timing?.sentAt }).count)
+            } else {
+                requests = replies.count
+            }
             timing = NativeResponseTimingReport(measured, hasText: last.blocks.contains { $0.kind == .text && nativeThinkingIsReadable($0.text) },
-                                                requests: replies.count)
+                                                requests: requests)
             if errors.host != nil, var report = timing {
                 report.note = report.note.replacingOccurrences(of: "this Mac", with: "the agent’s host")
                 timing = report

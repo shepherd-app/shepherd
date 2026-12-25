@@ -61,18 +61,8 @@ extension SessionServer {
         case .list(_, let details):
             let list = Self.peerList(in: state, sender: sender.id, details: details)
             guard details, !list.rows.isEmpty else { return respond(.agents(list.rows, omitted: list.omitted)) }
-            guard !readingPeerCheckouts else {
-                // Refuse overlapping scans instead of leaving unbounded work queued.
-                return respond(.agents(list.rows.map { row in
-                    var row = row
-                    row.checkoutStatus = .unknown
-                    return row
-                }, omitted: list.omitted))
-            }
-            readingPeerCheckouts = true
             Task { @MainActor in
-                let observations = await Task.detached(priority: .utility) { PeerCheckouts.read(list.directories) }.value
-                readingPeerCheckouts = false
+                let observations = await peerCheckouts(list.directories)
                 var rows = list.rows
                 for i in rows.indices {
                     let observation = observations[list.directories[i]] ?? .unknown
@@ -197,6 +187,19 @@ extension SessionServer {
                 }
             }
         }
+    }
+
+    /// One scan at a time, however many threads list at once: a list that overlaps one takes what that scan finds, since every
+    /// detailed list names the same threads. A checkout the scan didn't cover reads as unknown.
+    @MainActor
+    func peerCheckouts(_ directories: [String],
+                       read: @escaping @Sendable ([String]) -> [String: PeerCheckouts.Observation] = { PeerCheckouts.read($0) }) async
+        -> [String: PeerCheckouts.Observation] {
+        if let scan = peerCheckoutScan { return await scan.value }
+        let scan = Task.detached(priority: .utility) { read(directories) }
+        peerCheckoutScan = scan
+        defer { peerCheckoutScan = nil }
+        return await scan.value
     }
 
     /// Where a thread `agent_spawn` starts in a new worktree begins: the commit `cwd`'s checkout is at, in the same folder of the repository,

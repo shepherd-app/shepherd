@@ -3,6 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-all}
 case "$mode" in all|--fast|--sidebar-only) ;; *) echo "Unknown check selection: $mode" >&2; exit 2 ;; esac
+# It compiles for a minute or more, so on a Mac that people share it takes its turn with the other builds. CI runs one job at a time.
+if [ -z "${GITHUB_ENV:-}" ] && [ -z "${SHEPHERD_IOS_CHECKS_QUEUED:-}" ]; then
+    SHEPHERD_IOS_CHECKS_QUEUED=1 exec python3 scripts/machine_queue.py run build -- bash Tests/ShepherdIOSChecks/run.sh "$@"
+fi
 build=$(mktemp -d /tmp/shepherd-ios-check.XXXXXX)
 if [ -n "${GITHUB_ENV:-}" ]; then printf 'MOBILE_CLIENT_CHECK_BUILD=%s\n' "$build" >> "$GITHUB_ENV"; fi
 # Retain compiler outputs on failure; CI collects this owned root with the failing log, and removes it itself.
@@ -23,6 +27,18 @@ for failure in timeout failed-check cancelled; do
 done
 echo 'PASS: fixture readiness failures exit without READY'
 
+# The three modules are kept in .build under a digest of all they are made from, so a run that changed none of it only compiles
+# the checks. CI always compiles them.
+modules_digest() {
+    { xcrun swiftc --version 2>&1; echo "$sdk $(uname -m)"
+      shasum -a 256 Tests/ShepherdIOSChecks/run.sh Sources/ShepherdCore/*.swift Sources/ShepherdProtocol/*.swift Sources/ShepherdRemote/*.swift
+    } | shasum -a 256 | cut -c1-32
+}
+digest=$(modules_digest)
+kept=.build/ios-checks/$digest
+if [ -z "${GITHUB_ENV:-}" ] && [ -d "$kept" ] && cp -c "$kept"/* "$build/"; then
+echo "Core, Protocol and Remote are unchanged since they were last compiled"
+else
 for module in ShepherdCore ShepherdProtocol ShepherdRemote; do
     links=(-L "$build")
     if [[ "$module" != ShepherdCore ]]; then links+=(-lShepherdCore); fi
@@ -31,6 +47,14 @@ for module in ShepherdCore ShepherdProtocol ShepherdRemote; do
         -module-name "$module" -emit-module-path "$build/$module.swiftmodule" \
         Sources/"$module"/*.swift -o "$build/lib$module.dylib"
 done
+# Renamed into place whole, and not kept when an edit during the compile may have missed the compiler. Another run from this
+# checkout can clear the folder meanwhile: then nothing is kept, which is no failure.
+if [ -z "${GITHUB_ENV:-}" ] && [ "$(modules_digest)" = "$digest" ]; then
+    partial=.build/ios-checks/partial-$$
+    { rm -rf .build/ios-checks && mkdir -p "$partial" && cp -c "$build"/Shepherd*.swift* "$build"/libShepherd*.dylib "$partial/" &&
+        mv "$partial" "$kept"; } || echo "the compiled modules were not kept for the next run"
+fi
+fi
 
 # A check compiled from its own sources against the three modules, then run.
 check() {

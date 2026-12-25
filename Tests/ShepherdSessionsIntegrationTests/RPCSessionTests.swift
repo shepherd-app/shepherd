@@ -72,6 +72,8 @@ struct RPCSessionTests {
             case .boundaryHeld: "boundary_held"
             case .questionsRestored: "questions_restored"
             case .backgroundWait: "background_wait"
+            case .backgroundTasks: "background_tasks"
+            case .responseTiming: "response_timing"
             case .unknown(let type): "unknown:\(type)"
             }
         }

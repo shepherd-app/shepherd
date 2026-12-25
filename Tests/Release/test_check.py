@@ -90,6 +90,22 @@ class SkipTests(unittest.TestCase):
                     change()
                     self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
 
+    def test_a_file_no_swift_build_reads_does_not_build_again(self):
+        self.run_builds()
+        for name in ("docs/notes.md", "README.md", ".github/workflows/release.yml", "App/iOS/Home/HomeView.swift",
+                     "Tests/Release/test_atlas.py", "Tests/Extensions/atlas.test.mjs", "scripts/release.py"):
+            with self.subTest(name):
+                self.write(name, "new")
+                self.assertEqual(self.run_builds(), 0)
+
+    def test_every_file_in_a_folder_the_build_reads_builds_again(self):
+        self.run_builds()
+        for name in ("Sources/Atlas/NOTES.md", "Packages/Lantern/README.md", "Vendor/lantern/README.md", "Extensions/skill/SKILL.md",
+                     "Package.swift", "Package.resolved", "Tests/AtlasUnitTests/Fixtures/a.json", "Tests/AtlasUnitTests/Fixtures/a.md", "scripts/pi_engine.py", "unplaced.txt"):
+            with self.subTest(name):
+                self.write(name, "new")
+                self.assertEqual([self.run_builds(), self.run_builds()], [1, 0])
+
     def test_a_framework_another_build_deleted_builds_again(self):
         framework = self.root / ".build/debug/Lantern.framework"
         self.during = lambda: framework.mkdir(parents=True, exist_ok=True)

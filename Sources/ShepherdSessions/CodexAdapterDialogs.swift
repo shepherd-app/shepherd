@@ -201,8 +201,10 @@ extension CodexBridge {
         case .approve: try reply(question.request, allow)
         case .refuse: try reply(question.request, reject)
         case .ask:
-            let title = "Codex: \(request.tool)", context = request.context.filter { !$0.isEmpty }
-            let whole = ([request.action] + context).filter { !$0.isEmpty }.joined(separator: "\n")
+            // Codex's and the model's own words: nothing in them may reorder or hide what is around it.
+            let title = Self.visible("Codex: \(request.tool)"), action = Self.visible(request.action, keeping: "\n\t")
+            let context = request.context.filter { !$0.isEmpty }.map { Self.visible($0, keeping: "\n\t") }
+            let whole = ([action] + context).filter { !$0.isEmpty }.joined(separator: "\n")
             // Only what the person can read whole may be allowed.
             let refusal = request.unclear ?? (Self.fits(whole) && title.count <= Self.titleLimit ? nil
                 : "This is too long to show whole, so it can only be rejected.")
@@ -211,7 +213,7 @@ extension CodexBridge {
             }
             var question = question
             question.kind = .approval(allow: reject, reject: reject)
-            let shown = [refusal] + context.map { Self.clip($0, 1_000) } + [request.action]
+            let shown = [refusal] + context.map { Self.clip($0, 1_000) } + [action]
             try show(question, ["method": "select", "title": title, "options": ["Reject"],
                                 "message": shown.filter { !$0.isEmpty }.joined(separator: "\n")])
         }
@@ -220,6 +222,17 @@ extension CodexBridge {
     static let titleLimit = 1_000, messageLimit = 8_000
     /// Whether a card shows `message` whole, within the host's own limit too.
     static func fits(_ message: String) -> Bool { message.count <= messageLimit && message.utf8.count <= 4 * messageLimit }
+
+    /// Text comes unescaped: what wouldn't show, or would reorder what does, is written out.
+    static func visible(_ text: String, keeping: String = "") -> String {
+        text.unicodeScalars.map { scalar in
+            if keeping.unicodeScalars.contains(scalar) { return String(scalar) }
+            return switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: "\\u{\(String(scalar.value, radix: 16))}"
+            default: String(scalar)
+            }
+        }.joined()
+    }
 
     private func ask(_ id: Any, _ params: CodexFrame, over: Bool) throws {
         let none: CodexFrame = ["answers": CodexFrame()]
@@ -260,8 +273,8 @@ extension CodexBridge {
             }
             // Shepherd opens nothing: the person has the whole address, and says when they have opened it.
             return try show(CodexQuestion(request: id, cancellation: action("cancel"), kind: .address),
-                            ["method": "select", "title": "Codex: \(server) asks you to open an address",
-                             "message": [Self.clip(message, 2_000), address].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                            ["method": "select", "title": Self.visible("Codex: \(server) asks you to open an address"),
+                             "message": [Self.visible(Self.clip(message, 2_000), keeping: "\n\t"), Self.visible(address)].filter { !$0.isEmpty }.joined(separator: "\n\n"),
                              "options": ["Decline", "I opened it"]])
         }
         guard let fields = CodexField.fields(params["requestedSchema"]), !fields.contains(where: \.secret) else {

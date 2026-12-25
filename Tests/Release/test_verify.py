@@ -500,6 +500,7 @@ class MainTests(unittest.TestCase):
     """verify.py end to end on stand-in checks: a pass is reused until --again, and a failure is not."""
 
     def test_a_pass_is_reused_and_again_reruns_it(self):
+        (ROOT / ".build").mkdir(exist_ok=True)  # a fresh checkout has none
         with tempfile.TemporaryDirectory(dir=ROOT / ".build") as scratch:
             ran = Path(scratch) / "ran"
             checks = [make_check("python/fake", f"echo run >> '{ran}'"), make_check("python/bad", "exit 1")]
@@ -630,6 +631,86 @@ class ClientCheckTests(unittest.TestCase):
                 self.assertEqual(result.returncode, status)
 
 
+@unittest.skipUnless(sys.platform == "darwin", "it clones with APFS")
+class KeptModulesTests(unittest.TestCase):
+    """run.sh --sidebar-only in a scratch checkout, with a stand-in for the compiler."""
+
+    XCRUN = """#!/bin/bash
+case "$*" in
+    *--version*) cat "$TOOLCHAIN"; exit ;;
+    *--show-sdk-path*) echo /sdk; exit ;;
+esac
+name=check
+while [[ $# -gt 0 ]]; do
+    case "$1" in -module-name) name=$2 ;; -emit-module-path) echo module > "$2" ;; -o) out=$2 ;; esac
+    shift
+done
+echo "$name" >> "$COMPILES"
+[[ "$name" != "${EDIT_DURING:-}" ]] || echo "// edited meanwhile" >> Sources/ShepherdCore/Pane.swift
+printf '%s\\n' '#!/bin/bash' '[[ "$1" != success ]] || { echo "FIXTURE READY readiness-check"; exit 0; }' \\
+    '[[ -z "$1" ]] || { echo "FIXTURE FAILED no snapshot"; exit 1; }' > "$out"
+chmod +x "$out"
+"""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        for module in ("ShepherdCore", "ShepherdProtocol", "ShepherdRemote"):
+            self.write(f"Sources/{module}/Pane.swift", module)
+        self.script = self.write(f"{verify.IOS}/run.sh", (ROOT / verify.IOS / "run.sh").read_text())
+        self.compiles, self.toolchain = self.write("compiles", ""), self.write("toolchain", "Swift 6.4")
+        self.write("tools/xcrun", self.XCRUN).chmod(0o755)
+        # CI's build folder outlives the run: here it goes with the scratch folder.
+        self.write("tools/mktemp", f"#!/bin/bash\nexec /usr/bin/mktemp -d '{self.root}/build.XXXXXX'\n").chmod(0o755)
+
+    def write(self, path, text):
+        file = self.root / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        return file
+
+    def compiled(self, **environment):
+        """The modules this run compiled, after checking that it passed and compiled its two check programs."""
+        self.compiles.write_text("")
+        result = subprocess.run(["bash", str(self.script), "--sidebar-only"], capture_output=True, text=True, timeout=60,
+                                env={**os.environ, "PATH": f"{self.root / 'tools'}:{os.environ['PATH']}", "COMPILES": str(self.compiles),
+                                     "TOOLCHAIN": str(self.toolchain), "SHEPHERD_IOS_CHECKS_QUEUED": "1", "GITHUB_ENV": "", **environment})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        names = self.compiles.read_text().split()
+        self.assertEqual(names.count("check"), 3)  # the readiness, hosts and sidebar checks
+        return [name.removeprefix("Shepherd") for name in names if name != "check"]
+
+    def test_unchanged_modules_are_kept_and_any_input_compiles_all_three(self):
+        every = ["Core", "Protocol", "Remote"]
+        self.assertEqual(self.compiled(), every)
+        self.assertEqual(self.compiled(), [])
+        for path, text in (("Sources/ShepherdCore/Pane.swift", "edited"), ("Sources/ShepherdRemote/New.swift", "new"), ("toolchain", "Swift 6.5")):
+            with self.subTest(path):
+                self.write(path, text)
+                self.assertEqual(self.compiled(), every)
+                self.assertEqual(self.compiled(), [])
+        (self.root / "Sources/ShepherdRemote/New.swift").unlink()
+        self.assertEqual(self.compiled(), every)
+        self.assertEqual(len(list((self.root / ".build/ios-checks").iterdir())), 1)
+
+    def test_modules_edited_while_they_compiled_are_not_kept(self):
+        self.compiled(EDIT_DURING="ShepherdRemote")
+        self.assertEqual(len(self.compiled()), 3)
+        self.assertEqual(self.compiled(), [])
+
+    def test_ci_always_compiles(self):
+        self.compiled()
+        self.assertEqual(len(self.compiled(GITHUB_ENV=str(self.root / "github-env"))), 3)
+
+    def test_a_run_by_hand_takes_a_build_slot(self):
+        self.write("tools/python3", "#!/bin/bash\necho \"$@\"\n").chmod(0o755)
+        result = subprocess.run(["bash", str(self.script), "--fast"], capture_output=True, text=True, timeout=60,
+                                env={name: value for name, value in dict(os.environ, PATH=f"{self.root / 'tools'}:{os.environ['PATH']}").items()
+                                     if name not in ("GITHUB_ENV", "SHEPHERD_IOS_CHECKS_QUEUED")})
+        self.assertEqual(result.stdout, f"scripts/machine_queue.py run build -- bash {verify.IOS}/run.sh --fast\n")
+
+
 class PickTests(unittest.TestCase):
     def runtime(self, version, *types, available=True):
         return {"identifier": "rt-" + version, "version": version, "isAvailable": available,
@@ -752,6 +833,18 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(machine_queue.held(), {"suite"})
         self.assertEqual(machine_queue.held(), set())
 
+    def test_a_queued_xcodebuild_that_names_no_job_count_gets_the_machines(self):
+        jobs = str(machine_queue.jobs())
+        for command, ran in ((["xcodebuild", "-scheme", "Shepherd iOS", "build"], ["xcodebuild", "-jobs", jobs, "-scheme", "Shepherd iOS", "build"]),
+                             (["/usr/bin/xcodebuild", "build"], ["/usr/bin/xcodebuild", "-jobs", jobs, "build"]),
+                             (["xcodebuild", "-jobs", "4", "build"], ["xcodebuild", "-jobs", "4", "build"]),
+                             (["swift", "build"], ["swift", "build"])):
+            with self.subTest(command=command), patch.object(machine_queue.shared_packages, "share"), \
+                    patch.object(machine_queue.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(machine_queue.main(["run", "build", "--", *command]), 0)
+                self.assertEqual(run.call_args.args[0], ["nice", "-n", "10", *ran])
+
     def test_the_build_lane_cannot_wait_for_the_simulator(self):
         with machine_queue.lane("build", "a build"), self.assertRaises(SystemExit):
             with machine_queue.lane("simulator", "a flow"):
@@ -775,6 +868,10 @@ def locked(path):
         except BlockingIOError:
             return True
         return False
+
+
+# older_runs() finds the older checkouts' runs with macOS's lsof; without it (GitHub's Ubuntu runner) none is ever seen.
+SEES_OLDER_RUNS = unittest.skipUnless(os.access("/usr/sbin/lsof", os.X_OK), "no /usr/sbin/lsof")
 
 
 class SimulatorLaneTests(unittest.TestCase):
@@ -846,6 +943,7 @@ class SimulatorLaneTests(unittest.TestCase):
                 self.assert_runs(after)
                 self.finish(after)
 
+    @patch.object(machine_queue, "SIDE_BY_SIDE", True)
     def test_devices_are_always_taken_in_one_order(self):
         self.assertEqual(machine_queue.parse("simulator:duo,iphone"), ("simulator", ("iphone", "duo")))
         self.assertEqual(machine_queue.parse("simulator"), ("simulator", machine_queue.DEVICES))
@@ -871,6 +969,7 @@ class SimulatorLaneTests(unittest.TestCase):
         self.finish(phone)
         self.assert_runs(later)
 
+    @SEES_OLDER_RUNS
     def test_a_waiting_older_checkout_goes_before_runs_that_come_after_it(self):
         phone = self.run_on("simulator:iphone")
         self.assert_runs(phone)
@@ -896,6 +995,7 @@ class SimulatorLaneTests(unittest.TestCase):
         self.assert_runs(phone)
         self.assert_runs(pad)
 
+    @SEES_OLDER_RUNS
     def test_a_run_that_gave_way_keeps_its_place_before_older_runs_that_came_after_it(self):
         phone = self.run_on("simulator:iphone")
         self.assert_runs(phone)
@@ -932,6 +1032,7 @@ class SimulatorLaneTests(unittest.TestCase):
         tool.chmod(0o755)
         yield dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}")
 
+    @unittest.skipUnless(machine_queue.SIDE_BY_SIDE, "with under 32 GB the real script takes every device")
     def test_a_shell_takes_its_devices_until_it_ends(self):
         queue = f"'{sys.executable}' '{QUEUE}'"
         script = f'set -e; lanes=$({queue} take "a \'quoted\' flow" iphone duo); eval "$lanes"; echo running; read -r'

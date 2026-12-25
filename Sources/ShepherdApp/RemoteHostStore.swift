@@ -204,6 +204,8 @@ final class RemoteHostStore {
         /// The host answers native-thread requests (Stop all stops each thread through its own).
         var supportsNativeThread: Bool { client?.supports(.nativeThread) == true }
         var supportsThreadMove: Bool { client?.supports(.moveThread) == true }
+        /// The host names a thread from its conversation when asked (`agent.autoRename.v1`).
+        var supportsAutoRename: Bool { client?.supports(.agentAutoRename) == true }
         /// The host saves a space's icon for this Mac (`spaces.icon.v1`).
         var supportsSpaceIcon: Bool { client?.supports(.spaceIcon) == true }
         var supportsPushMute: Bool { client?.supports(.pushMute) == true }

@@ -1015,7 +1015,7 @@ public final class SessionServer: @unchecked Sendable {
     }
     /// Main actor: agents `respawnAgent` is spawning and binding now, which a second respawn leaves alone.
     @MainActor var respawningAgents = Set<AgentID>()
-    @MainActor var readingPeerCheckouts = false
+    @MainActor var peerCheckoutScan: Task<[String: PeerCheckouts.Observation], Never>?
     /// Designs whose agent is starting, and spaces whose system build is, by this Mac or for a client.
     @MainActor public var startingDesignAgents = Set<DesignID>()
     @MainActor public var startingSystemBuilds = Set<SpaceID>()
@@ -1121,6 +1121,8 @@ public final class SessionServer: @unchecked Sendable {
     var projectFolderOperation = false
     private var projectDirectoryRequests = 0
     let modelCatalog: ModelCatalog
+    /// `modelCatalog` for a picker, which is given pi's last list rather than wait for pi (`HarnessOffer.piListing`).
+    private let pickerModelCatalog: ModelCatalog
     private let refreshesModelCatalog: Bool
     /// Which pi this server's agents run, and its home (`PiSetup`).
     public let pi: PiSetup
@@ -1279,8 +1281,13 @@ public final class SessionServer: @unchecked Sendable {
     /// exists), until another session is bound to their pane: their thread answers with why,
     /// instead of pi.
     private var keptStarts: [SessionID: KeptStart] = [:]
+    /// Why a thread didn't start when its pane couldn't be saved to keep that (a full or read-only disk), by agent, until
+    /// Retry or an engine is bound to the pane. Kept in memory only.
+    private var unboundStarts: [AgentID: NativeStartProblem] = [:]
     /// Server queue: the threads moving to another harness (`SessionServer+HarnessSwitch`), by agent.
     var harnessSwitches: [AgentID: HarnessSwitchPending] = [:]
+    /// How long a hand-off waits for the engine it started to serve the thread.
+    var handOffStartLimit = Duration.seconds(120)
     /// The most conversation a move hands over as text, by the model's window.
     var handoverLimit: @Sendable (Int?) -> Int = { HarnessHistory.handoverLimit(window: $0) }
     /// Server queue: the newest look due at a move an idle thread's helpers hold (`recheckHeldMove`).
@@ -1359,6 +1366,8 @@ public final class SessionServer: @unchecked Sendable {
     var designRelayReconnectWait: TimeInterval = 5
     /// How long a run may hear nothing from pi while it waits on the model (`RPCThreadState+Stall`).
     var threadStallBound = RPCThreadState.defaultStallBound
+    /// The clock that silence is counted on, which stops while the Mac sleeps; tests set their own.
+    var threadAwakeClock: @Sendable () -> SuspendingClock.Instant = { .now }
     /// How long a helper the host runs may write nothing before it is stopped (`HostChildren.stallBound`); tests shorten it.
     var childStallBound: TimeInterval?
     /// How long a Project helper drain waits for the children extension's answer before asking again (tests shorten it).
@@ -1779,10 +1788,10 @@ public final class SessionServer: @unchecked Sendable {
 
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
-    /// `modelListing` is. `refreshing` is a picker's read: once each has answered, it gets the last answer while the harness is
+    /// `modelListing` is. `refreshing` is a picker's read: it gets each one's last answer, saved ones too, while the harness is
     /// asked again (`HarnessOffer.offer`). `retryFailed` asks the harnesses whose last ask failed again (`HarnessOffer.retryFailed`).
     func offeredModels(retryFailed: Bool = false, refreshing: Bool = false) -> ModelListing {
-        var listing = modelCatalog()
+        var listing = refreshing && !retryFailed ? pickerModelCatalog() : modelCatalog()
         defer { harnessOffer.remember(names: listing.names) }
         let others = AgentEngine.byDefault(harnesses.values.sorted { $0.name < $1.name }, engine: { $0.id }).filter { harnessOffer.isOn($0.id) }
         let piOn = harnessOffer.isOn(.pi)
@@ -1859,7 +1868,7 @@ public final class SessionServer: @unchecked Sendable {
                                              home: URL(fileURLWithPath: pi.userHome, isDirectory: true), sessions: pi.sessionsRoot,
                                              systems: stateURL.deletingLastPathComponent().appendingPathComponent("design-systems"),
                                              globalDirectories: { [pi.home] }, pi: pi)
-        let offer = HarnessOffer(pi: pi)
+        let offer = HarnessOffer(pi: pi, saved: stateURL.deletingLastPathComponent().appendingPathComponent("harness-models", isDirectory: true))
         self.harnessOffer = offer
         harnesses[.claude] = ClaudeHarness(support: pi.home.deletingLastPathComponent())
         #if SHEPHERD_MANAGED_ENGINES
@@ -1872,9 +1881,22 @@ public final class SessionServer: @unchecked Sendable {
         harnesses[.codex] = CodexHarness(home: CodexSessionFile.home(beside: pi.home), discovery: offer.codex)
         harnesses[.antigravity] = AntigravityHarness(home: AntigravityHarness.home(beside: pi.home), discovery: offer.antigravity)
         let catalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
-        self.modelCatalog = {
+        let asked: ModelCatalog = {
             if offer.runtimes != nil, !offer.isOn(.pi) { return ModelListing(models: [], defaultModel: nil, withoutImages: []) }
             return catalog()
+        }
+        self.modelCatalog = asked
+        if modelCatalog == nil {
+            let own = pi.catalog
+            let picker: ModelCatalog = {
+                // Off pi lists none, which is no reason to forget what it had.
+                if offer.runtimes != nil, !offer.isOn(.pi) { return asked() }
+                return offer.piListing(current: { own.isKept }, ask: asked)
+            }
+            self.pickerModelCatalog = picker
+        } else {
+            // One passed in answers for itself.
+            self.pickerModelCatalog = asked
         }
         self.refreshesModelCatalog = refreshesModelCatalog
         self.originStore = ThreadOriginStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("thread-origins", isDirectory: true))
@@ -2007,6 +2029,12 @@ public final class SessionServer: @unchecked Sendable {
     var fleetSettingsForTests: HostSettings? { queue.sync { fleetSettings } }
     /// Places promised to dispatches that haven't started (`FleetPressureSample.reserved`), for any thread.
     private let fleetReserved = FleetCounter()
+    /// Tests: overrides Kestrel's ChatGPT `account.json` location for Fleet sync so tests stay in scratch directories.
+    var fleetKestrelOpenAIFile: URL?
+    /// Tests: overrides Shepherd's Keychain API key store for Fleet sync so tests never touch the macOS Keychain.
+    var fleetHarnessKeyStore: (any FleetHarnessKeyStore)?
+    /// Tests: overrides `/usr/bin/security` Keychain sync (Claude subscription, Antigravity) so tests never touch the macOS Keychain.
+    var fleetSecurityKeychain: (any FleetSecurityKeychain)?
     /// The agents whose pi is running a shell command now (`FleetPressureSample.commandAgents`), for any thread.
     private let fleetCommandAgents = FleetAgentSet()
 
@@ -2018,6 +2046,50 @@ public final class SessionServer: @unchecked Sendable {
         queue.async { [self] in
             skillsSyncPushPending = false
             pushSettingsChanged(.skills)
+        }
+    }
+
+    private func harnessAuthSyncWrote(_ engine: AgentEngine) {
+        queue.async { [self] in
+            if engine == .muse {
+                MuseUsage.clear(home: MuseSessionFile.home(beside: pi.home))
+            }
+            invalidateHarnessModels(engine)
+            pushSettingsChanged(.harnessAccounts)
+        }
+    }
+
+    private func harnessSecurityAuthSyncWrote(_ entry: FleetSecurityKeychainEntry) {
+        queue.async { [self] in
+            switch entry.engine {
+            case .claude:
+                ClaudeHarness.invalidateModels()
+                try? ClaudeUsage.clear(home: supportDirectory.appendingPathComponent("ClaudeCode", isDirectory: true))
+            case .antigravity:
+                AntigravityModelCache.shared.clear()
+                AntigravityUsage(home: AntigravityHarness.home(beside: pi.home)).clear()
+            default:
+                break
+            }
+            invalidateHarnessModels(entry.engine)
+            pushSettingsChanged(.harnessAccounts)
+        }
+    }
+
+    private func harnessKeySyncWrote(_ entry: FleetHarnessKeyEntry) {
+        queue.async { [self] in
+            switch entry.engine {
+            case .claude:
+                ClaudeHarness.invalidateModels()
+            case .muse:
+                MuseUsage.clear(home: MuseSessionFile.home(beside: pi.home))
+            case .kestrel:
+                Task { @MainActor [weak self] in self?.kestrelKeyChanged(provider: entry.provider) }
+            default:
+                break
+            }
+            invalidateHarnessModels(entry.engine)
+            pushSettingsChanged(.harnessAccounts)
         }
     }
 
@@ -2247,6 +2319,42 @@ public final class SessionServer: @unchecked Sendable {
                 for (file, kind) in [("auth.json", FleetCredentialsSource.Kind.providers), ("mcp-auth.json", .mcpServers)] {
                     service.syncEngine.add(FleetCredentialsSource(file: pi.files.directory.appendingPathComponent(file), kind: kind, exclusions: kept))
                 }
+                // File-backed non-Pi harness sign-ins (Codex `auth.json`, Muse `auth.json`, Kestrel ChatGPT `account.json`).
+                let codexAuth = CodexSessionFile.home(beside: pi.home).appendingPathComponent("auth.json")
+                service.syncEngine.add(FleetHarnessAuthSource(file: codexAuth, kind: .codex, exclusions: kept) { [weak self] in
+                    self?.harnessAuthSyncWrote(.codex)
+                })
+                let museAuth = MuseSessionFile.home(beside: pi.home).appendingPathComponent("config/muse/auth.json")
+                service.syncEngine.add(FleetHarnessAuthSource(file: museAuth, kind: .muse, exclusions: kept,
+                                                              privateRoot: MuseSessionFile.home(beside: pi.home)) { [weak self] in
+                    self?.harnessAuthSyncWrote(.muse)
+                })
+                let kestrelLocation: (file: URL, privateRoot: URL)? = fleetKestrelOpenAIFile.map { ($0, $0.deletingLastPathComponent()) }
+                    ?? FleetHarnessAuthSource.kestrelOpenAILocation(kestrelHome: (harnesses[.kestrel] as? KestrelHarness)?.engine.home)
+                if let kestrelLocation {
+                    service.syncEngine.add(FleetHarnessAuthSource(file: kestrelLocation.file, kind: .kestrelOpenAI,
+                                                                  exclusions: kept, privateRoot: kestrelLocation.privateRoot) { [weak self] in
+                        self?.harnessAuthSyncWrote(.kestrel)
+                    })
+                }
+                // Shepherd-owned Keychain API keys for Claude Code, Muse Code, and Kestrel.
+                let keyStore: (any FleetHarnessKeyStore)? = fleetHarnessKeyStore
+                    ?? ShepherdHarnessKeychainStore.forHost(supportDirectory: supportDirectory,
+                                                            kestrelHome: (harnesses[.kestrel] as? KestrelHarness)?.engine.home)
+                if let keyStore {
+                    service.syncEngine.add(FleetHarnessKeysSource(store: keyStore, exclusions: kept) { [weak self] entry in
+                        self?.harnessKeySyncWrote(entry)
+                    })
+                }
+                // CLI-owned `/usr/bin/security` Keychain sign-ins (Claude Code subscription & Antigravity).
+                let securityKeychain: (any FleetSecurityKeychain)? = fleetSecurityKeychain ?? SecurityCLIKeychain.forHost()
+                if let securityKeychain {
+                    let entries = FleetSecurityKeychainEntry.defaults(supportDirectory: supportDirectory)
+                    service.syncEngine.add(FleetSecurityKeychainSource(keychain: securityKeychain, exclusions: kept,
+                                                                       entries: entries) { [weak self] entry in
+                        self?.harnessSecurityAuthSyncWrote(entry)
+                    })
+                }
                 service.listenerChanged(remoteListenPort)
                 // Which checkouts the content index reads: the spaces' (`fleet.snapshot.v1`).
                 service.index.host = FleetIndexService.Host(
@@ -2433,7 +2541,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 return FleetThreadFacts(status: agent.status, waitingOn: agent.waitingOn, lastThreadEventAt: thread?.lastTurnEventAt,
                                         completedAt: agent.completedAt, worktree: agent.worktreePath, failure: thread?.turnFailure,
-                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem }, served: thread?.isServable == true,
+                                        stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem } ?? self.unboundStarts[agentID], served: thread?.isServable == true,
                                         waitingOnHelpers: self.isWaitingOnHelpers(agentID))
             },
             threadResult: { [weak self] agentID in
@@ -3562,7 +3670,7 @@ public final class SessionServer: @unchecked Sendable {
         let unavailable = { (message: String) in completion(.failure(code: NativeThreadCode.unavailable, message: message)) }
         if hostUpdateReserved {
             switch request {
-            case .snapshot, .transcriptSnapshot, .image, .subagentTranscript, .abort: break
+            case .snapshot, .transcriptSnapshot, .image, .subagentTranscript, .backgroundOutput, .abort: break
             default:
                 completion(.result(.failure(code: "host_updating", message: "Host update in progress. Try again after reconnecting.")))
                 return
@@ -3597,6 +3705,19 @@ public final class SessionServer: @unchecked Sendable {
         if case .transcriptSnapshot(let expectedSessionID, let beforeEntryID) = request {
             serveTranscriptSnapshot(agent: agent, leaf: leaf, expectedSessionID: expectedSessionID,
                                     beforeEntryID: beforeEntryID, authorized: transportAuthorization, completion: completion)
+            return
+        }
+        // Why it didn't start couldn't be saved on its pane: it says so all the same, and holds nothing sent to it.
+        if let problem = unboundStarts[agentID], leaf.sessionID.flatMap({ sessions[$0] })?.isAlive != true {
+            if case .snapshot = request {
+                if previews {
+                    servePreviewSnapshot(agent: agent, cwd: leaf.cwd, startProblem: problem, findsLevel: previewLevel, completion: completion)
+                } else {
+                    completion(.result(.snapshot(value: Self.startProblemSnapshot(problem, piSessionID: agent.effectivePiSessionID))))
+                }
+            } else {
+                unavailable("The agent stopped before it started.")
+            }
             return
         }
         // A pi that stopped, before it served or on its own after: its agent waits, and says why (or
@@ -7065,7 +7186,10 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Any thread: `pushSettingsChanged` on the server queue.
     public func settingsChanged(_ page: RemoteSettingsPage) {
-        queue.async { [self] in pushSettingsChanged(page) }
+        queue.async { [self] in
+            pushSettingsChanged(page)
+            if page == .harnessAccounts { fleet?.syncEngine.localChanged() }
+        }
     }
 
     /// Server queue: sends `reply` to each of this Mac's apps that show the host's threads as their own.
@@ -8380,7 +8504,9 @@ public final class SessionServer: @unchecked Sendable {
         let failure = error as? AgentStartFailure
         let problem = NativeStartProblem(kind: failure?.kind ?? .refused, lines: [failure?.message ?? String(describing: error)])
         // The workspace's own short holds pass by themselves: a thread with no engine is asked again at its next read.
-        let passing = error is ProjectFileError || error is SessionServerError
+        // A workspace that can't be saved doesn't: asked again, it would only start and stop engines.
+        let unsaved = if case SessionServerError.persistFailed = error { true } else { false }
+        let passing = error is ProjectFileError || (error is SessionServerError && !unsaved)
         let unbound = await enqueueValue { () -> (tab: TabID, pane: PaneID, session: SessionID)? in
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }), let paneID = agent.paneID,
                   let leaf = self.store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: paneID) else { return nil }
@@ -8407,8 +8533,30 @@ public final class SessionServer: @unchecked Sendable {
             await enqueueValue { self.fleet?.dispatch.agentStopped(agentID, problem: problem, title: self.failureTitle(problem, agent: agentID)) }
         } catch {
             ShepherdLog.warning("couldn't keep why \(agentID) didn't start: \(error)")
-            await enqueueValue { self.keptStarts[unbound.session] = nil }
+            await enqueueValue {
+                self.keptStarts[unbound.session] = nil
+                self.unboundStarts[agentID] = problem
+                self.recordAgentFailure(agentID: agentID, self.failureTitle(problem, agent: agentID))
+                self.sendToLocalApps(.agentStartProblem(agentID: agentID, problem: problem))
+                self.fleet?.dispatch.agentStopped(agentID, problem: problem, title: self.failureTitle(problem, agent: agentID))
+            }
         }
+    }
+
+    /// Server queue: the thread is being started again, or has an engine.
+    private func clearUnboundStart(_ agentID: AgentID) {
+        guard unboundStarts.removeValue(forKey: agentID) != nil else { return }
+        if setHarnessStopped(false, agentID: agentID) {
+            let committedState = store.state
+            scheduleRemoteState()
+            hopToMain { [weak self] in self?.onStateChanged?(committedState) }
+        }
+        sendToLocalApps(.agentStartProblem(agentID: agentID, problem: nil))
+    }
+
+    /// Retry for a thread whose pane couldn't be saved.
+    func retryUnboundStart(_ agentID: AgentID) async {
+        await enqueueValue { self.clearUnboundStart(agentID) }
     }
 
     /// Threads waiting only for a harness that is installed now start, as Retry starts them.
@@ -8435,9 +8583,11 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: what a thread's engine needs before an automation's message can reach it.
     private func automationEngine(_ agentID: AgentID) -> AutomationEngine {
-        guard let agent = store.state.agents.first(where: { $0.id == agentID }), agent.runsOnPi, agent.coordinatorFor == nil,
+        // A side chat has no host tools, so its engine would never connect to be sent anything.
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }), agent.coordinatorFor == nil, agent.sideChatOf == nil,
               let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
               let paneID = agent.paneID, let leaf = tab.layout.leaf(withID: paneID) else { return .leftToRetry }
+        guard unboundStarts[agentID] == nil else { return .leftToRetry }
         guard let sessionID = leaf.sessionID else { return .notStarted }
         if let kept = keptStarts[sessionID], sessions[sessionID]?.isAlive != true {
             return kept.retrying ? .starting : .leftToRetry
@@ -9710,6 +9860,7 @@ public final class SessionServer: @unchecked Sendable {
                     for prompt in kept.openingPrompts { thread.hold(prompt) }
                 }
             }
+            if let sessionID, let agent = self.agentID(forSession: sessionID) { self.clearUnboundStart(agent) }
             // Messages sent before this pi existed go to it, after its opening prompt; to the next one when it already stopped.
             if let sessionID, let agent = self.agentID(forSession: sessionID) { self.askedWithoutPi[agent] = nil }
             if let sessionID, let agent = self.agentID(forSession: sessionID), let waiting = self.waitingForPi.removeValue(forKey: agent) {
@@ -10518,6 +10669,7 @@ public final class SessionServer: @unchecked Sendable {
             // Nothing will come for it now: a message waiting for its pi goes with it.
             self.waitingForPi[agentID] = nil
             self.askedWithoutPi[agentID] = nil
+            self.unboundStarts[agentID] = nil
             var tracked = Set<OwnedProcessTree.Birth>()
             for sessionID in layoutSessions {
                 // A stopped pi's session is already retired; its kept start (and the opening
@@ -12141,6 +12293,7 @@ public final class SessionServer: @unchecked Sendable {
             thread.projectInputMark = inputMark
             thread.keepsProjectInputs = coordinator && !onPi
             thread.stallBound = threadStallBound
+            thread.awakeNow = threadAwakeClock
             thread.workAdmission = { [weak self] in self?.hostUpdateReserved == false }
             if adopting == nil, let id = session.launchAgentID {
                 do { thread.recoveryAtLaunch = try agentRecovery.checkpoint(for: id) }
@@ -12156,8 +12309,11 @@ public final class SessionServer: @unchecked Sendable {
             thread.hiddenCommands = hiddenSlashCommands
             thread.setGoalsEnabled(goalsEnabled, notifyController: false)
             thread.onCommandsListed = { [weak serverWeak] listed in serverWeak?.mergeSlashCommands(listed) }
-            if let id = session.launchAgentID, store.state.agents.first(where: { $0.id == id })?.runsOnPi == false {
+            let launched = session.launchAgentID.flatMap { id in store.state.agents.first(where: { $0.id == id }) }
+            thread.savesCallsAtTheirEnd = launched?.engine == .antigravity
+            if !onPi || params.env?["SHEPHERD_HARNESS_ENGINE"] != nil || launched?.runsOnPi == false {
                 thread.enginesKeepServiceTier = true
+                thread.usesHarnessTiming = true
             }
             thread.applyServiceTier = { [weak serverWeak] tier, done in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { done("The agent is gone."); return }
@@ -13261,7 +13417,7 @@ public final class SessionServer: @unchecked Sendable {
             return (agent, problem)
         }, uniquingKeysWith: { first, _ in first })
         for agent in store.state.agents {
-            send(.agentStartProblem(agentID: agent.id, problem: waiting[agent.id]), to: client)
+            send(.agentStartProblem(agentID: agent.id, problem: waiting[agent.id] ?? unboundStarts[agent.id]), to: client)
         }
     }
 
@@ -13604,7 +13760,7 @@ public final class SessionServer: @unchecked Sendable {
                 guard thread.stopRequested || holding, var deferred = thread.recoveryAtLaunch else { return true }
                 deferred.active = false
                 deferred.paused = true
-                if !holding { deferred.pending = [] }
+                if !holding { (deferred.pending, deferred.question) = ([], nil) }
                 deferred.operationID = nil
                 deferred.token = nil
                 deferred.fence = nil

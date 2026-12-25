@@ -163,11 +163,8 @@ final class KestrelNamer {
     }
 
     private func generate(prompt: String, reply: String?, work: [String], completion: @escaping (String?) -> Void) {
-        var text = "Task given to the agent:\n<task>\n\(prompt.prefix(Self.promptBudget))\n</task>"
-        if !work.isEmpty { text += "\n\nTools the agent has called:\n<work>\n\(work.joined(separator: "\n"))\n</work>" }
-        if let reply { text += "\n\nThe agent's reply:\n<reply>\n\(reply.suffix(Self.replyBudget))\n</reply>" }
         let siblings = Array((features.siblingNames?() ?? []).prefix(Self.maxSiblings))
-        if !siblings.isEmpty { text += "\n\nOther threads' titles (do not reuse):\n<titles>\n\(siblings.joined(separator: "\n"))\n</titles>" }
+        let text = Self.prompt(task: prompt, work: work, reply: reply, siblings: siblings)
         let finish: (String?) -> Void = { [weak features] title in
             // Held while the title is taken up (`KestrelFeatures.later`).
             guard let features else { return }
@@ -180,6 +177,19 @@ final class KestrelNamer {
             KestrelFeatures.complete(session: features.session, prompt: text, systemPrompt: Self.systemPrompt(tool: true),
                                      model: preferred, tools: [Self.titleTool]) { finish(Self.title(from: $0)) }
         }
+    }
+
+    /// `later` is what the developer asked after the opening, for a thread named again (`AutoRename`).
+    static func prompt(task: String, later: [String] = [], work: [String], reply: String?, siblings: [String]) -> String {
+        var text = "Task given to the agent:\n<task>\n\(task.prefix(promptBudget))\n</task>"
+        if !later.isEmpty {
+            text += "\n\nWhat the developer asked for most recently (if the work has moved on from the task, name this work):\n<later>\n"
+                + later.joined(separator: "\n\n") + "\n</later>"
+        }
+        if !work.isEmpty { text += "\n\nTools the agent has called:\n<work>\n\(work.joined(separator: "\n"))\n</work>" }
+        if let reply { text += "\n\nThe agent's reply:\n<reply>\n\(reply.suffix(replyBudget))\n</reply>" }
+        if !siblings.isEmpty { text += "\n\nOther threads' titles (do not reuse):\n<titles>\n\(siblings.joined(separator: "\n"))\n</titles>" }
+        return text
     }
 
     static func title(from reply: JSONValue?) -> String? {
