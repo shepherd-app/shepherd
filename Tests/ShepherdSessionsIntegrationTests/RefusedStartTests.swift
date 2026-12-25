@@ -62,7 +62,7 @@ struct RefusedStartTests {
         (.kestrel, "Helpers/kestrel"),
     ]
 
-    nonisolated fileprivate static func install(_ engine: AgentEngine, in dir: URL) throws {
+    nonisolated static func install(_ engine: AgentEngine, in dir: URL) throws {
         let root = dir.appendingPathComponent("harnesses/\(engine.rawValue)")
         let program = try #require(programs.first { $0.0 == engine }?.1)
         // Muse's versions are its maker's own shape.
@@ -201,6 +201,39 @@ struct RefusedStartTests {
             rig.server.killSession(failed.sessionID)
         }
         #expect(try await rig.problem().kind == .refused)
+    }
+
+    /// After a relaunch the pane holds no engine to keep the reason on: the thread still says it, and holds no message.
+    @Test func aFirstStartItsPaneRefusesSaysWhyUntilRetried() async throws {
+        let rig = try await rig(.claude)
+        defer { rig.stop() }
+        try Self.install(.claude, in: rig.host.dir)
+        try await rig.serves()
+        try await rig.stopEngine()
+        let leaf = try #require(rig.server.state.tabs.first { $0.id == rig.agent.tabID }?.layout.leaves.first)
+        try await rig.server.updatePaneSession(tabID: rig.agent.tabID, paneID: leaf.id, sessionID: nil)
+        let file = rig.host.stateURL.path
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file) }
+        var spawn = AgentSpawn(agent: rig.agent, cwd: "", settings: AgentLaunchSettings())
+        spawn.stillWanted = { (try? FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file)) != nil }
+
+        do {
+            _ = try await rig.server.respawnAgent(spawn)
+            Issue.record("the pane took the engine")
+        } catch let failed as PaneBindingFailed {
+            rig.server.killSession(failed.sessionID)
+        }
+        #expect(try await rig.problem().kind == .refused)
+        // Refused, never "accepted" and held where nothing would send it.
+        await #expect(throws: (any Error).self) {
+            _ = try await rig.server.nativeThread(agentID: rig.agent.id, request: .send(
+                expectedSessionID: rig.agent.effectivePiSessionID, generation: SessionServer.startProblemGeneration,
+                operationID: UUID(), text: "hello", delivery: .followUp))
+        }
+
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file)
+        try await rig.client.agentAction(agentID: rig.agent.id, action: .restartPi(newConversation: false))
+        try await rig.serves()
     }
 
     @Test func aStoppedThreadWhoseFolderIsGoneSaysSoAndNothingMakesItAgain() async throws {

@@ -100,6 +100,16 @@ struct MuseHarness: AgentHarness {
         return env
     }
 
+    /// What a full-access launch adds: the script its commands run, and the login PATH, SSH agent and proxies, which
+    /// Muse Code's commands get from its own process when they start no zsh or bash. No key is among them.
+    static func commandAccess(_ commands: [String: String]) -> [String: String] {
+        guard commands[CommandEnvironment.key]?.isEmpty == false else { return [:] }
+        let names = HarnessConnections.names(fullAccess: true)
+        var env = (LoginShell.exported ?? [:]).filter { names.contains($0.key) }
+        env["PATH"] = LoginShell.path
+        return env.merging(commands) { $1 }
+    }
+
     fileprivate func environment() throws -> [String: String] {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return try Self.environment(home: home, inherited: ProcessInfo.processInfo.environment)
@@ -123,6 +133,7 @@ struct MuseHarness: AgentHarness {
         env[SessionServer.harnessSessionKey] = session
         // Only interactive, unscoped threads opt in. Never inherit this grant from a parent.
         env["SHEPHERD_MUSE_FULL_ACCESS"] = Self.fullAccess(for: agent, environment: env) ? "1" : nil
+        env.merge(Self.commandAccess(launch.toolEnvironment)) { $1 }
         env["SHEPHERD_MUSE_BINARY"] = binary.path
         env["SHEPHERD_MUSE_HOME"] = home.path
         env["SHEPHERD_MUSE_SESSION"] = session

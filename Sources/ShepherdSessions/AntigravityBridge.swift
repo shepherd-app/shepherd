@@ -68,6 +68,7 @@ struct AntigravityConfiguration {
     /// agy's own environment, which its commands inherit: the allowlist, nothing of Shepherd's.
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
         AntigravityHarness.environment(inherited: environment, loginPath: nil, fullAccess: fullAccess)
+            .merging(fullAccess ? CommandEnvironment.shellStartup(environment) : [:]) { $1 }
     }
 }
 

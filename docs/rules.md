@@ -59,6 +59,13 @@ One serial queue owns all server state; every `PTYSession` and `RPCSession` queu
 
 - `PTYSession` resets all signal dispositions to `SIG_DFL` and clears the signal mask before `exec` using async-signal-safe calls only (otherwise children inherit ignored signals and escalate to `SIGKILL`).
 
+## Commands get the person's terminal environment
+
+- One script (`CommandEnvironment`) serves every harness: add a new harness's hook to it and to `CommandEnvironmentTests`, never another copy.
+- Only a launch `MuseHarness.fullAccess` allows gets it; restricted threads keep their harness's own environment.
+- Values go only into its `0600` file, never an argument, log or `SessionCommand`. It prints nothing (Claude Code's MCP servers start through it).
+- It never changes what a harness process is signed in with. A new stored key or private folder is removed there.
+
 ## Module boundaries and designs
 
 - Import rules live in [ARCHITECTURE.md](../ARCHITECTURE.md#modules). The app imports `TerminalSurfaceKit`, never `GhosttyTerminal`.
