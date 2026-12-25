@@ -36,7 +36,10 @@ struct EvalSurfaceTests {
         let command = try ClaudeHarness(support: root).command(for: agent, cwd: project.path, launch: launch,
                                                                executable: root.appendingPathComponent("fixture"), environment: [:])
         let written = root.appendingPathComponent("ClaudeCode/threads/\(agent.effectivePiSessionID)/instructions.md")
-        let text = try String(contentsOf: written, encoding: .utf8).replacingOccurrences(of: project.path, with: "{{cwd}}")
+        // As ClaudeAdapter builds each turn's prompt: the AGENTS.md sections, read anew every turn, then the fixed file.
+        let agents = KestrelLaunch.instructions(cwd: project.path, instructionsDirectory: instructions, userHome: root.path)
+        let text = [agents, try String(contentsOf: written, encoding: .utf8)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            .replacingOccurrences(of: project.path, with: "{{cwd}}")
 
         let features = KestrelFeatures(agentID: agent.id, sessionID: "eval", cwd: project.path, environment: command.env,
                                        userHome: root.path, stateDirectory: root, queue: .main)
@@ -49,7 +52,8 @@ struct EvalSurfaceTests {
         let home = root.appendingPathComponent("home")
         try files.createDirectory(at: home, withIntermediateDirectories: true)
         try Data().write(to: home.appendingPathComponent(".gitconfig"))
-        let person = ClaudePerson(home: home, shell: ["PATH": "/person/bin"])
+        // Their PATH arrives as the app hands it on (`CommandEnvironment`).
+        let person = ClaudePerson(home: home, shell: [CommandEnvironment.pathKey: "/person/bin"])
         let account = ClaudeAccount(executable: root.appendingPathComponent("fixture"), root: root.appendingPathComponent("ClaudeCode"),
                                     keys: NoKeys(), person: { person })
         let turn = try account.threadEnvironment()
