@@ -39,8 +39,9 @@ struct SkillsDirectorySheet: View {
 
     enum Sort: String, CaseIterable { case installs, name }
 
-    private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
-    private var listKey: String { "\(query)|\(ranking.rawValue)|\(topic ?? "")|\(retry)" }
+    private var term: String { SkillsDirectory.searchTerm(query) }
+    private var searching: Bool { !term.isEmpty }
+    private var listKey: String { "\(term)|\(ranking.rawValue)|\(topic ?? "")|\(retry)" }
 
     var body: some View {
         let hosts = vm.skillsHosts
@@ -77,8 +78,8 @@ struct SkillsDirectorySheet: View {
         Group {
             if searching {
                 HStack(spacing: AppLayout.skillsFilterGap) {
-                    let term = Text("“\(query.trimmingCharacters(in: .whitespaces))”").foregroundStyle(sh.textPrimary)
-                    Text("\(results.count) \(results.count == 1 ? "skill" : "skills") for \(term)")
+                    let quoted = Text("“\(term)”").foregroundStyle(sh.textPrimary)
+                    Text("\(results.count) \(results.count == 1 ? "skill" : "skills") for \(quoted)")
                         .font(.shSans(AppLayout.skillsSummarySize))
                         .foregroundStyle(sh.textSecondary)
                     Spacer(minLength: SH.Space.m)
@@ -162,7 +163,7 @@ struct SkillsDirectorySheet: View {
                             SkillResultRow(rank: searching || topic != nil ? nil : index + 1, skill: skill,
                                            state: SkillResultState(skill, model: model, hosts: hosts),
                                            selected: selected == skill.id, first: index == 0,
-                                           highlight: searching ? query : "") {
+                                           highlight: term) {
                                 selected = skill.id
                             } install: {
                                 selected = skill.id
@@ -296,7 +297,7 @@ struct SkillsDirectorySheet: View {
         do {
             let found: [DirectorySkill]
             if searching {
-                found = try await directory.search(query)
+                found = try await directory.search(term)
             } else if let topic, let item = SkillsDirectory.topics.first(where: { $0.title == topic }) {
                 found = try await directory.search(item.query)
             } else {
