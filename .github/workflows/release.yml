@@ -137,7 +137,6 @@ jobs:
       NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
       NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
       NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
   release:
     name: publish selected package
@@ -248,6 +247,54 @@ jobs:
       - name: Remove the published package
         if: runner.environment == 'self-hosted'
         run: rm -rf ".build/release-packages/$PARENT_RUN-$PARENT_ATTEMPT"
+
+  # Crash symbols for Sentry, from the dSYMs the release just published. Its own job, on GitHub's runner beside the
+  # appcast publisher: on the release Mac the upload stalled until its time limit in one release out of five, and the
+  # release waited for it. Optional, so nothing needs this job and its failure never fails the run.
+  symbols:
+    name: upload Sentry symbols
+    needs: [plan, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ fromJSON(needs.plan.outputs.plan).tag }}
+      DSYMS: ${{ fromJSON(needs.plan.outputs.plan).dsyms }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # A nightly that stood down for a newer one published nothing, and a release can lack its dSYMs.
+      - name: Fetch the published dSYMs
+        id: dsyms
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>"$RUNNER_TEMP/lookup") || {
+            if grep -qi 'release not found' "$RUNNER_TEMP/lookup"; then
+              echo "::notice::$TAG has no release, so there are no symbols to upload." && exit 0
+            fi
+            cat "$RUNNER_TEMP/lookup" >&2 && exit 1
+          }
+          if ! grep -Fxq "$DSYMS" <<<"$assets"; then
+            echo "::notice::$TAG has no $DSYMS, so there are no symbols to upload." && exit 0
+          fi
+          gh release download "$TAG" -p "$DSYMS" -O "$RUNNER_TEMP/dsyms.zip"
+          mkdir "$RUNNER_TEMP/dsyms"
+          unzip -q "$RUNNER_TEMP/dsyms.zip" -d "$RUNNER_TEMP/dsyms"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Upload optional Sentry symbols
+        if: steps.dsyms.outputs.ready == 'true'
+        timeout-minutes: 5
+        env:
+          SHEPHERD_SENTRY_DSN: ${{ vars.SHEPHERD_SENTRY_DSN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: python3 scripts/upload-sentry-symbols.py "$RUNNER_TEMP/dsyms"
 
   publish-appcasts:
     name: publish appcasts

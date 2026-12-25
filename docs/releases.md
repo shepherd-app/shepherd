@@ -102,8 +102,9 @@ editing their XML invalidates no signature.
 - App binaries are stripped (`strip -S -x`). dSYMs are attached to each release
   (`Shepherd-dSYMs.zip`, `Shepherd-Nightly-dSYMs.zip`).
 - Sentry is optional: `SHEPHERD_SENTRY_DSN` (repository variable) embeds reporting, and
-  `SENTRY_ORG`, `SENTRY_PROJECT` and the `SENTRY_AUTH_TOKEN` secret enable symbol upload. A missing
-  setting or failed upload never blocks a release.
+  `SENTRY_ORG`, `SENTRY_PROJECT` and the `SENTRY_AUTH_TOKEN` secret enable symbol upload. The Mac app's
+  symbols go up in release.yml's `symbols` job, from the published dSYMs, once the release is public. A
+  missing setting, slow or failed upload never holds or fails a release.
 - A failed dSYM zip never fails a release either.
 - The Developer ID certificate goes into a temporary keychain that an `always()` step removes,
   restoring the keychain search list.
@@ -111,7 +112,7 @@ editing their XML invalidates no signature.
 ### Publishing
 
 A Mac run is `plan` → `build` (`release-build.yml`) → `release` → `publish-appcasts` (with one retry
-job). `build` compiles repository code beside the signing keys and has only `contents: read`. Only
+job), with the optional `symbols` job beside the publisher. `build` compiles repository code beside the signing keys and has only `contents: read`. Only
 `release` and the publishers hold the repository write token; keep them separate.
 
 - The build records a manifest (`release_runner.py manifest`) binding the DMG's SHA-256 to the run,
@@ -150,8 +151,8 @@ Connect key.
 ### The release Mac
 
 The maintainer's self-hosted Mac (runner label `shepherd-release`, that label only) runs the whole Mac
-release, TestFlight, and CI's Swift lanes ([testing](testing.md#where-ci-runs)). `retire-testflight`
-and a tag's `plan` job (which runs the release tests) stay on GitHub's `ubuntu-24.04`.
+release, TestFlight, and CI's Swift lanes ([testing](testing.md#where-ci-runs)). `retire-testflight`,
+`symbols` and a tag's `plan` job (which runs the release tests) stay on GitHub's `ubuntu-24.04`.
 `Tests/Release/test_ci_runner.py` holds these `runs-on` lines, and keeps `shepherd-release` out of any
 Release job that could run for a pull request.
 

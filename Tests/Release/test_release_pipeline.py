@@ -21,7 +21,7 @@ from workflow_text import script, step
 
 RELEASE = (ROOT / ".github/workflows/release.yml").read_text()
 BUILD = (ROOT / ".github/workflows/release-build.yml").read_text()
-NOTARIZE = "Notarize, zip dSYMs and upload symbols"
+NOTARIZE = "Notarize and zip dSYMs"
 
 
 def bash(code, cwd, env, timeout=30):
@@ -210,7 +210,7 @@ class PackageStagingTests(unittest.TestCase):
 
 
 class NotarizationOverlapTests(unittest.TestCase):
-    """The Notarize step zips the dSYMs and uploads their symbols while Apple's service works."""
+    """The Notarize step zips the dSYMs while Apple's service works."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -228,30 +228,22 @@ class NotarizationOverlapTests(unittest.TestCase):
         self.log = self.root / "log"
         self.log.write_text("")
         self.program("xcrun", r'''#!/bin/bash
-echo "xcrun $1 $2 sentry=${SENTRY_AUTH_TOKEN:-unset}" >> "$FAKE_LOG"
+echo "xcrun $1 $2" >> "$FAKE_LOG"
 case "$1 $2" in
   "notarytool submit")
-    # Apple takes its time; the side tasks must finish meanwhile (they are what this waits for).
+    # Apple takes its time; the side task must finish meanwhile (it is what this waits for).
     for _ in $(seq 1 300); do
-      [ -f "$FAKE_WORK/sentry-done" ] && [ -f "$FAKE_WORK/Shepherd-Nightly-dSYMs.zip" ] && break
+      [ -f "$FAKE_WORK/Shepherd-Nightly-dSYMs.zip" ] && break
       sleep 0.02
     done
-    [ -f "$FAKE_WORK/sentry-done" ] && echo "side tasks overlapped" >> "$FAKE_LOG"
+    [ -f "$FAKE_WORK/Shepherd-Nightly-dSYMs.zip" ] && echo "side task overlapped" >> "$FAKE_LOG"
     exit "${FAKE_NOTARY_STATUS:-0}" ;;
   "stapler staple")
-    [ -f "$FAKE_WORK/sentry-done" ] && echo "staple after join" >> "$FAKE_LOG"
+    [ -f "$RUNNER_TEMP/release-side-tasks/dsyms.status" ] && echo "staple after join" >> "$FAKE_LOG"
     exit 0 ;;
 esac
 ''')
         self.program("ditto", '#!/bin/bash\nfor last; do :; done\ntouch "$last"\n')
-        (self.work / "scripts/upload-sentry-symbols.py").write_text(
-            "import os, pathlib, sys\n"
-            "pathlib.Path(os.environ['FAKE_LOG']).open('a').write('sentry notary=' + os.environ.get('NOTARY_KEY', 'unset') + '\\n')\n"
-            "if os.environ.get('FAKE_SENTRY_FAIL'):\n"
-            "    print('::warning::Sentry symbol upload failed (fixture)')\n"
-            "    sys.exit(1)\n"
-            "pathlib.Path(os.environ['FAKE_WORK'], 'sentry-done').write_text('')\n"
-            "print('Sentry release symbols uploaded.')\n")
 
     def program(self, name, text):
         path = self.bin / name
@@ -263,7 +255,7 @@ esac
                 "GITHUB_WORKSPACE": str(self.work), "PRODUCTS": "build/Build/Products/Nightly",
                 "PRODUCT": "Shepherd Nightly.app", "DSYMS": "Shepherd-Nightly-dSYMs.zip",
                 "IDENTITY": "Developer ID Application: Fixture", "NOTARY_KEY": "notary-secret", "NOTARY_KEY_ID": "id",
-                "NOTARY_ISSUER_ID": "issuer", "SENTRY_AUTH_TOKEN": "sentry-secret", "FAKE_LOG": str(self.log),
+                "NOTARY_ISSUER_ID": "issuer", "FAKE_LOG": str(self.log),
                 "FAKE_WORK": str(self.work), **extra}
 
     def run_step(self, **extra):
@@ -275,31 +267,18 @@ esac
     def lines(self):
         return self.log.read_text().splitlines()
 
-    def test_the_side_tasks_finish_during_the_wait_and_before_the_app_is_stapled(self):
+    def test_the_dsym_zip_finishes_during_the_wait_and_before_the_app_is_stapled(self):
         result = self.run_step()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("side tasks overlapped", self.lines())
+        self.assertIn("side task overlapped", self.lines())
         self.assertIn("staple after join", self.lines())
-        self.assertLess(self.lines().index("side tasks overlapped"), self.lines().index("staple after join"))
+        self.assertLess(self.lines().index("side task overlapped"), self.lines().index("staple after join"))
         self.assertTrue((self.work / "Shepherd-Nightly-dSYMs.zip").is_file())
-        self.assertIn("Sentry release symbols uploaded.", result.stdout)
         self.assertEqual(self.report("Zip dSYMs").returncode, 0)
-        self.assertEqual(self.report("Upload optional Sentry symbols").returncode, 0)
 
-    def test_each_tool_sees_only_its_own_credentials(self):
-        self.run_step()
-        self.assertIn("xcrun notarytool submit sentry=unset", self.lines())
-        self.assertIn("sentry notary=unset", self.lines())
-
-    def test_a_failed_sentry_upload_stays_non_fatal_and_still_warns(self):
-        result = self.run_step(FAKE_SENTRY_FAIL="1")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("::warning::Sentry symbol upload failed (fixture)", result.stdout)
-        self.assertTrue(any(line.startswith("xcrun stapler staple") for line in self.lines()))
-        # Reported by a continue-on-error step, as before, so the release goes on.
-        self.assertNotEqual(self.report("Upload optional Sentry symbols").returncode, 0)
-        self.assertEqual(self.report("Zip dSYMs").returncode, 0)
-        self.assertIn("continue-on-error: true", step(BUILD, "Upload optional Sentry symbols"))
+    def test_the_build_beside_the_signing_keys_uploads_no_symbols_and_never_sees_sentrys_token(self):
+        self.assertNotIn("SENTRY_AUTH_TOKEN", BUILD)
+        self.assertNotIn("upload-sentry-symbols", BUILD)
 
     def test_a_failed_dsym_zip_is_reported_removes_the_partial_file_and_does_not_stop_notarization(self):
         for child in (self.work / "build/Build/Products/Nightly").glob("*.dSYM"):
@@ -314,37 +293,89 @@ esac
         self.assertNotEqual(self.report("Zip dSYMs").returncode, 0)
         self.assertIn("continue-on-error: true", step(BUILD, "Zip dSYMs"))
 
-    def test_a_rejected_notarization_fails_the_step_after_the_side_tasks_end_and_never_staples(self):
+    def test_a_rejected_notarization_fails_the_step_after_the_zip_ends_and_never_staples(self):
         result = self.run_step(FAKE_NOTARY_STATUS="7")
         self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
         self.assertIn("::error::Notarization failed (exit 7).", result.stdout)
         self.assertFalse(any(line.startswith("xcrun stapler") for line in self.lines()))
-        self.assertTrue((self.work / "sentry-done").exists(), "the side tasks are joined, not abandoned")
-        self.assertTrue((self.work / "Shepherd-Nightly-dSYMs.zip").is_file())
-        self.assertIn("Sentry release symbols uploaded.", result.stdout)
+        self.assertTrue((self.work / "Shepherd-Nightly-dSYMs.zip").is_file(), "the zip is joined, not abandoned")
 
-    def test_an_ad_hoc_build_skips_notarization_but_still_zips_and_uploads(self):
+    def test_an_ad_hoc_build_skips_notarization_but_still_zips(self):
         result = self.run_step(IDENTITY="-")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(any(line.startswith("xcrun") for line in self.lines()))
         self.assertTrue((self.work / "Shepherd-Nightly-dSYMs.zip").is_file())
-        self.assertTrue((self.work / "sentry-done").exists())
 
-    def test_a_hung_symbol_upload_is_bounded_like_its_own_step_was(self):
-        self.assertIn("alarm shift; exec @ARGV' 300", script(BUILD, NOTARIZE))
+    def test_the_step_takes_the_identity_from_its_environment(self):
         self.assertNotIn("steps.cert", step(BUILD, NOTARIZE).split("        run: |")[1])
 
     def test_the_step_order_keeps_signing_and_verification_before_notarization_and_the_dmg_after(self):
         names = re.findall(r"(?m)^      - name: (.*)$", jobs_of_build())
         for earlier in ("Strip debug symbols", "Sign", "Verify the iCloud entitlements", "Smoke test the shipped SDK"):
             self.assertLess(names.index(earlier), names.index(NOTARIZE))
-        for later in ("Zip dSYMs", "Upload optional Sentry symbols", "Package DMG", "Record package provenance"):
+        for later in ("Zip dSYMs", "Package DMG", "Record package provenance"):
             self.assertLess(names.index(NOTARIZE), names.index(later))
-        self.assertLess(names.index("Upload optional Sentry symbols"), names.index("Package DMG"))
 
 
 def jobs_of_build():
     return BUILD.split("\njobs:\n", 1)[1]
+
+
+class SymbolUploadTests(unittest.TestCase):
+    """The job that sends the published dSYMs to Sentry holds up nothing and can fail nothing."""
+
+    def setUp(self):
+        self.job = RELEASE.split("\n  symbols:\n", 1)[1].split("\n  publish-appcasts:\n", 1)[0]
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name in ("bin", "temp", "published/Shepherd Nightly.app.dSYM/Contents"):
+            (self.root / name).mkdir(parents=True)
+        (self.root / "published/Shepherd Nightly.app.dSYM/Contents/Info.plist").write_text("symbols")
+
+    def fetch(self, answer, status=0):
+        """Runs the fetch step against a stand-in gh whose `release view` answers this."""
+        gh = self.root / "bin/gh"
+        gh.write_text(f"""#!/bin/bash
+[ "$3" = nightly-1 ] || exit 9
+case "$2" in
+  view) printf '%s\\n' '{answer}' >&{1 if status == 0 else 2}; exit {status} ;;
+  download) for last; do :; done; cd "$PUBLISHED" && zip -qr "$last" ./*.dSYM ;;
+esac
+""")
+        gh.chmod(0o700)
+        output = self.root / "output"
+        output.write_text("")
+        result = bash(script(RELEASE, "Fetch the published dSYMs"), self.root, {
+            **os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}", "RUNNER_TEMP": str(self.root / "temp"),
+            "GITHUB_OUTPUT": str(output), "TAG": "nightly-1", "DSYMS": "Shepherd-Nightly-dSYMs.zip",
+            "PUBLISHED": str(self.root / "published")})
+        return result, output.read_text()
+
+    def test_nothing_waits_for_it_and_its_failure_does_not_fail_the_run(self):
+        self.assertIn("    continue-on-error: true\n", self.job)
+        self.assertIn("    needs: [plan, release]\n", self.job)
+        self.assertIn("    timeout-minutes: 10\n", self.job)
+        self.assertNotRegex(RELEASE, r"needs: .*\bsymbols\b")
+        self.assertIn("contents: read", self.job)
+        self.assertNotIn("concurrency:", self.job)
+
+    def test_the_published_dsyms_are_unpacked_where_the_uploader_looks(self):
+        result, output = self.fetch("Shepherd-Nightly.dmg\nShepherd-Nightly-dSYMs.zip")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(output, "ready=true\n")
+        self.assertTrue((self.root / "temp/dsyms/Shepherd Nightly.app.dSYM/Contents/Info.plist").is_file())
+
+    def test_a_release_without_dsyms_or_a_run_that_published_none_uploads_nothing(self):
+        for answer, status in (("Shepherd-Nightly.dmg", 0), ("release not found", 1)):
+            result, output = self.fetch(answer, status)
+            self.assertEqual((result.returncode, output), (0, ""), result.stdout + result.stderr)
+            self.assertIn("::notice::", result.stdout)
+
+    def test_any_other_lookup_error_is_reported(self):
+        result, output = self.fetch("HTTP 502", 1)
+        self.assertEqual((result.returncode, output), (1, ""))
+        self.assertIn("HTTP 502", result.stderr)
 
 
 class ArchiveCacheTests(unittest.TestCase):
