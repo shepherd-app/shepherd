@@ -86,7 +86,7 @@ enum MuseTools {
             guard let source = try JSONSerialization.jsonObject(with: Data(argument.utf8)) as? MuseFrame,
                   let name = source["name"] as? String, name.lowercased() != "shepherd",
                   // Stable MSP cannot enforce per-tool or loop write restrictions. Never widen access.
-                  source["tools"] == nil, source["exclude"] == nil, source["readOnly"] == nil else { continue }
+                  HarnessMCP.unlimited(source) else { continue }
             if let address = source["url"] as? String {
                 let headers = (source["headers"] as? [String: String] ?? [:]).mapValues(expand)
                 servers[name] = ["transport": "streamableHttp", "mode": "optional", "url": expand(address), "headers": headers]
@@ -116,8 +116,6 @@ enum MuseTools {
 final class MuseToolRelay {
     typealias Sink = MuseBridge.Sink
     private var tools = [MuseFrame]()
-    /// Each tool's MCP `_meta`, for a harness that reads one.
-    var toolMeta: MuseFrame?
     private var calls = [String: Any]()
     private let host: Sink
     var reply: Sink?
@@ -127,9 +125,7 @@ final class MuseToolRelay {
     func register(_ list: [MuseFrame]) {
         tools = list.compactMap { tool in
             guard let name = tool["name"] as? String, let schema = tool["parameters"] as? MuseFrame else { return nil }
-            var listed: MuseFrame = ["name": name, "description": tool["description"] as? String ?? "", "inputSchema": schema]
-            listed["_meta"] = toolMeta
-            return listed
+            return ["name": name, "description": tool["description"] as? String ?? "", "inputSchema": schema]
         }
     }
 

@@ -71,7 +71,7 @@ jobs:
           clean: ${{ runner.environment == 'github-hosted' }}
       - name: Test the release rules
         if: github.ref != 'refs/heads/nightly'
-        run: python3 -m unittest discover -s Tests/Release -v
+        run: python3 scripts/release_tests.py
       # Secrets cannot appear in `if:`, so only whether all three are set
       # leaves this step; their values never reach the plan.
       - name: App Store Connect key

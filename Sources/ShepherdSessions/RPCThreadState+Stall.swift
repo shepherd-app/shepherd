@@ -32,8 +32,8 @@ extension RPCThreadState {
         guard running, session.isAlive else { stallWatching = false; return }
         let bound = stallBound
         // A turn the host holds for an update hears nothing from pi by design: that is not a stall. Its
-        // silence counts from the park's end (`setParkedForUpdate`).
-        let quiet = max(lastEventAt, parkEndedAt ?? lastEventAt).duration(to: .now)
+        // silence counts from the park's end (`setParkedForUpdate`). Neither does time asleep (`lastEventAwake`).
+        let quiet = max(lastEventAwake, parkEndedAt ?? lastEventAwake).duration(to: awakeNow())
         let waitingOnModel = runningTools.isEmpty && dialogs.isEmpty && retry == nil && hookStatus == nil
             && compactingRun == nil && backgroundWork == nil && !stopRequested && stallMessage == nil && !parkedForUpdate
         guard waitingOnModel, quiet >= bound else {

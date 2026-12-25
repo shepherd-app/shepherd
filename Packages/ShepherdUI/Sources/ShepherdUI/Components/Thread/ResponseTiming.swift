@@ -42,22 +42,29 @@ public struct SHResponseTimingModel: Equatable, Sendable {
     /// "45.0s".
     public var total: String
     public var totalSeconds: Double
+    /// Words beside the total ("request sent to response ended", or "step started to response ended").
+    public var totalSubtitle: String
     /// "45s", the axis' end.
     public var axisEnd: String
     /// Empty when the phases can't be told apart: no bar, no Phases.
     public var segments: [Segment]
+    /// Heading above `marks`.
+    public var marksTitle: String
     public var marks: [Mark]
     /// "14.2k in · 2.9k out"; nil leaves Usage out.
     public var usage: String?
     public var note: String
 
     public init(source: String?, total: String, totalSeconds: Double, axisEnd: String, segments: [Segment], marks: [Mark],
-                usage: String?, note: String) {
+                usage: String?, note: String, totalSubtitle: String = "request sent to response ended",
+                marksTitle: String = "Since the request was sent") {
         self.source = source
         self.total = total
         self.totalSeconds = totalSeconds
+        self.totalSubtitle = totalSubtitle
         self.axisEnd = axisEnd
         self.segments = segments
+        self.marksTitle = marksTitle
         self.marks = marks
         self.usage = usage
         self.note = note
@@ -99,7 +106,7 @@ public struct SHResponseTiming: View {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
                 Text(model.total).font(.shSans(SHContextMetrics.totalSize, .semibold)).tracking(SHResponseTimingMetrics.totalTracking).foregroundStyle(sh.textPrimary)
                     .monospacedDigit()
-                Text("request sent to response ended").font(.shSans(SHResponseTimingMetrics.labelSize)).foregroundStyle(sh.textSecondary)
+                Text(model.totalSubtitle).font(.shSans(SHResponseTimingMetrics.labelSize)).foregroundStyle(sh.textSecondary)
             }
             .padding(.top, SH.Space.s)
             .accessibilityElement(children: .combine)
@@ -118,7 +125,7 @@ public struct SHResponseTiming: View {
                     row(segment.label, value: segment.value, swatch: Self.color(segment.tone, sh))
                 }
             }
-            section("Since the request was sent")
+            section(model.marksTitle)
             ForEach(model.marks) { mark in
                 row(mark.label, value: mark.value, quiet: !mark.measured)
             }

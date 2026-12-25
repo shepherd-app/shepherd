@@ -374,6 +374,43 @@ struct AutomationHostingTests {
         #expect(runs.count == 1 && runs.first?.endedAt == nil && runs.first?.failure == nil)
     }
 
+    /// The same for a thread on another harness, whose engine is that harness's own.
+    @Test(arguments: [AgentEngine.kestrel, .muse, .claude, .codex, .antigravity])
+    func anAutomationStartsAnotherHarnessesThreadBeforeSendingToIt(_ engine: AgentEngine) async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.harnesses = [engine: StubbedHarness(id: engine)]
+        h.server.setHarnesses([engine.rawValue: true])
+        // Kestrel is bundled here; the others start only once installed.
+        if engine != .kestrel { try RefusedStartTests.install(engine, in: h.server.pi.home.deletingLastPathComponent()) }
+        h.server.serveStubThreads()
+        serve(h)
+        let space = Space(name: "acme-web", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let id = AgentID()
+        let pane = LeafPane(cwd: h.dir.path, agentID: id)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var agent = Agent(id: id, name: "brief", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+        agent.engine = engine
+        try await h.server.addAgent(agent, withTab: tab)
+        let automation = sender(to: id, in: h.dir)
+        try await h.server.addAutomation(automation)
+
+        let server = h.server
+        let run = Task { @MainActor in try await server.startTriggeredRun(automation, events: []) }
+        try await eventuallyOnMain("the thread's engine to start") {
+            h.server.state.tabs.first { $0.id == tab.id }?.layout.leaves.first?.sessionID != nil
+        }
+        let reporter = try ExtensionClient(path: h.socketPath)
+        defer { reporter.closeConnection() }
+        try reporter.send(.helloAgent(agentID: id))
+        try await run.value
+
+        guard case .message(_, let text, _) = try reporter.readReply() else { Issue.record("expected the message"); return }
+        #expect(text.hasPrefix("Brief me."))
+    }
+
     @Test func anAutomationLeavesAStoppedThreadToRetry() async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()

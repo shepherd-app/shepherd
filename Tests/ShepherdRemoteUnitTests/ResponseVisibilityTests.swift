@@ -127,6 +127,44 @@ struct ResponseVisibilityTests {
         #expect(sent.help == "Request sent. No model event observed yet. The model may already be processing input or thinking.")
         let started = NativeLiveWait(NativeResponseTiming(sentAt: 5_000, firstEventAt: 6_000))
         #expect(started.phase == .started && started.since == 5_000 && started.title == "Response started")
+        let harness = NativeLiveWait(NativeResponseTiming(sentAt: 5_000, harnessTimed: true))
+        #expect(harness == NativeLiveWait(phase: .waiting, since: 5_000, harnessTimed: true))
+        #expect(harness.help.hasPrefix("Waiting for the harness’s next response."))
+    }
+
+    /// Non-Pi harnesses time from step start rather than an HTTP request hook: the popover labels
+    /// the origin honestly, omits unmeasured HTTP headers, and counts split thinking+text messages
+    /// from one step as a single request.
+    @Test func harnessTimedResponsesLabelStepOriginAndDeduplicateSplitSteps() throws {
+        let step = NativeResponseTiming(sentAt: 1_000_000, firstEventAt: 1_001_400, firstThinkingAt: 1_001_400,
+                                        firstTextAt: 1_005_400, endedAt: 1_010_000, inputTokens: 8_000, outputTokens: 1_200,
+                                        provider: "openai", model: "gpt-5.4", harnessTimed: true)
+        let report = try #require(NativeResponseTimingReport(step, hasText: true))
+        #expect(report.total == "10.0s")
+        #expect(report.totalSubtitle == "step started to response ended")
+        #expect(report.marksTitle == "Since the step started")
+        #expect(report.marks.map(\.label) == ["Step started", "First model event", "First visible text", "Response ended"])
+        #expect(report.marks.map(\.value) == ["0s", "1.4s", "5.4s", "10.0s"])
+        #expect(report.segments.map(\.phase) == [.waiting, .thinking, .writing])
+        #expect(report.note.contains("when the harness began this step"))
+        #expect(report.note.hasSuffix("Times are what this Mac saw."))
+
+        // Split thinking + text messages sharing `sentAt` count as one step, not two requests.
+        var thought = F.assistant("", thinking: "Checking.", status: "stop")
+        thought.timing = NativeResponseTiming(sentAt: 1_000_000, firstEventAt: 1_001_400, firstThinkingAt: 1_001_400,
+                                              endedAt: 1_005_000, harnessTimed: true)
+        var reply = F.assistant("Done.", status: "stop")
+        reply.timing = step
+        let singleStep = nativeTurnPresentation([thought, reply], live: false)
+        #expect(singleStep.timing?.note.hasPrefix("The last of ") == false)
+
+        // Two distinct steps separated by a tool call count as 2 requests.
+        var firstCall = F.assistant("", status: "toolUse")
+        firstCall.timing = NativeResponseTiming(sentAt: 900_000, endedAt: 905_000, harnessTimed: true)
+        let twoSteps = nativeTurnPresentation([firstCall, F.tool("read", args: #"{"path":"a"}"#), thought, reply], live: false,
+                                              errors: NativeTurnErrorContext(host: "orbit"))
+        #expect(twoSteps.timing?.note.hasPrefix("The last of 2 model requests") == true)
+        #expect(twoSteps.timing?.note.contains("the agent’s host") == true)
     }
 
     /// A call the model is still writing says how much of its arguments came; once it runs, it

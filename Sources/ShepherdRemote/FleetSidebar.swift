@@ -377,6 +377,8 @@ public struct FleetThreadAbilities: Equatable, Sendable {
     public var connected: Bool
     public var worktree: Bool
     public var rename: Bool
+    /// Auto Rename: the host names the thread with its Short text model (`RemoteProtocol.agentAutoRenameCapability`).
+    public var autoRename: Bool
     public var delete: Bool
     /// Not an automation's run (the next run replaces it) or a design's agent (its design is the row).
     public var pin: Bool
@@ -398,6 +400,7 @@ public struct FleetThreadAbilities: Equatable, Sendable {
         self.connected = connected
         worktree = agent.worktreeBranch != nil
         rename = actions
+        autoRename = actions && capabilities.contains(RemoteProtocol.agentAutoRenameCapability)
         delete = ordinary && (worktree ? connected && capabilities.contains(RemoteProtocol.worktreeActionsCapability) : actions)
         pin = ordinary && !run
         let moves = actions && capabilities.contains(RemoteProtocol.moveThreadCapability) && !worktree && !run

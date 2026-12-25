@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 import ShepherdCore
@@ -350,6 +351,31 @@ struct DesignSystemTests {
         #expect(result.changed && result.summary.info.spaceID == nil && result.summary.info.syncedAt == nil)
         #expect(result.summary.info.sources == ["web/static/tokens.css"] && result.notes.isEmpty)
         await #expect(throws: DesignSystemError.self) { try await w.h.server.resyncDesignSystem("sketch") }
+    }
+
+    /// The host serves the tool from its own process, so the folder read is the one the thread's environment names.
+    @Test func designCheckReadsTheThreadsFolderWithNoSystemInstalled() async throws {
+        let w = try await workspace()
+        defer { w.h.stop() }
+        let (answers, answer) = AsyncStream.makeStream(of: RPCCommand.self)
+        let socket = w.h.socketPath
+        let tools = ShepherdHostTools(agentID: w.otherDrawer.rawValue, connect: {
+            let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            var address = try SessionServer.socketAddress(for: socket)
+            let status = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            }
+            guard status == 0 else { throw ToolFailure("no host") }
+            return fd
+        }, send: { answer.yield($0) })
+        _ = tools.registration(environment: ShepherdHostTools.environment(launch: ["SHEPHERD_DESIGN_ID": w.other.rawValue],
+                                                                          folder: w.repo.path))
+        tools.call(id: "check", name: "design_check", arguments: nil)
+        var iterator = answers.makeAsyncIterator()
+        guard case .toolResponse(_, let content, let failed)? = await iterator.next() else { Issue.record("no answer"); return }
+        guard case .text(let report)? = content.first else { Issue.record("no report"); return }
+        #expect(!failed, "\(report)")
+        #expect(report.contains(w.repo.lastPathComponent), "\(report)")
     }
 
     @Test func aSystemInstalledFromElsewhereKeepsItsFolder() async throws {

@@ -12,16 +12,41 @@ enum PeerCheckouts {
 
     /// Run off the main actor and server queue. Check a directory only once per batch; don't queue
     /// or cache the observations. A slow checkout must not hold up listing for the tool's full timeout.
-    static func read(_ directories: [String]) -> [String: Observation] {
-        let clock = ProcessInfo.processInfo
-        let deadline = clock.systemUptime + 8
-        var statuses: [String: Observation] = [:]
-        for directory in directories where statuses[directory] == nil {
-            let remaining = deadline - clock.systemUptime
-            guard remaining > 0 else { break }
-            statuses[directory] = status(in: directory, timeout: min(2, remaining))
+    ///
+    /// `width` checks run at a time: one by one, some forty worktrees took over 5 s, and those past the deadline read as unknown.
+    /// More than four gains little, since git reads each checkout on several threads itself.
+    static func read(_ directories: [String], check: @escaping @Sendable (String, TimeInterval) -> Observation = { status(in: $0, timeout: $1) }) -> [String: Observation] {
+        let deadline = ProcessInfo.processInfo.systemUptime + 8
+        var seen = Set<String>()
+        let batch = Batch(directories.filter { seen.insert($0).inserted })
+        let queue = DispatchQueue(label: "shepherd.peer-checkouts", qos: .utility, attributes: .concurrent)
+        let group = DispatchGroup()
+        for _ in 0..<min(width, seen.count) {
+            queue.async(group: group) {
+                while let directory = batch.next() {
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    guard remaining > 0 else { return }
+                    batch.record(directory, check(directory, min(2, remaining)))
+                }
+            }
         }
-        return statuses
+        group.wait()
+        return batch.results
+    }
+
+    static let width = 4
+
+    /// The directories still to check, and what the checks found.
+    private final class Batch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: ArraySlice<String>
+        private var found: [String: Observation] = [:]
+
+        init(_ directories: [String]) { waiting = directories[...] }
+
+        func next() -> String? { lock.withLock { waiting.popFirst() } }
+        func record(_ directory: String, _ observation: Observation) { lock.withLock { found[directory] = observation } }
+        var results: [String: Observation] { lock.withLock { found } }
     }
 
     // `status` can call configured clean filters, even without index writes. Allow only Apple's git
@@ -48,7 +73,7 @@ enum PeerCheckouts {
         return environment
     }
 
-    private static func status(in directory: String, timeout: TimeInterval) -> Observation {
+    static func status(in directory: String, timeout: TimeInterval) -> Observation {
         let cwd = (directory as NSString).expandingTildeInPath
         guard cwd.hasPrefix("/"), !cwd.utf8.contains(0) else { return .unknown }
         let argv = ["/usr/bin/sandbox-exec", "-p", profile, "/usr/bin/git", "--no-optional-locks", "-C", cwd,

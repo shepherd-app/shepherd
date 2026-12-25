@@ -35,6 +35,7 @@ struct MuseHarnessTests {
         #expect(env["MUSE_HOME"] == "/fixture/muse")
         #expect(env["XDG_CONFIG_HOME"] == "/fixture/muse/config")
         #expect(env["MUSE_SHELL_DROP_META_API_KEY"] == "1")
+        #expect(env["TBH_CREDENTIAL_BACKEND"] == "file")
     }
 
     @Test func modelListPreservesDefaultAndOfferedEfforts() {
@@ -53,9 +54,9 @@ struct MuseHarnessTests {
     @Test func modelListNamesModelsByTheirDisplayLabels() {
         let listing = MuseHarness.listing([
             ["modelId": "fixture-large", "displayLabel": "Fixture Large"],
-            ["modelId": "fixture-fast"]
+            ["modelId": "fixture-fast-1.0", "displayLabel": "fixture-fast-1.0"]
         ])
-        #expect(listing.names == ["meta/fixture-large": "Fixture Large"])
+        #expect(listing.names == ["meta/fixture-large": "Fixture Large", "meta/fixture-fast-1.0": "Fixture Fast 1.0"])
     }
 
     @Test func olderUsageMustNotReplaceNewerOrSurviveSignOut() throws {

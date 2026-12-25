@@ -270,6 +270,8 @@ public enum RemoteProtocol {
     /// The host keeps which threads are muted (`Agent.pushMuted`) and takes
     /// `RemoteAgentAction.mutePushes`: a muted thread sends no push to any phone.
     public static let pushMuteCapability = Capability.pushMute.rawValue
+    /// The host names a thread from its conversation on request (`RemoteAgentAction.autoRename`).
+    public static let agentAutoRenameCapability = Capability.agentAutoRename.rawValue
     /// The host starts a thread's side chat (`/btw`, `RemoteAgentAction.startSideChat`): it forks the thread's conversation and runs
     /// the read-only side chat itself, so a phone or another Mac asks for it as this Mac's own app does.
     public static let sideChatCapability = Capability.sideChat.rawValue
@@ -296,6 +298,8 @@ public enum RemoteProtocol {
     /// The host names the local images an agent's reply shows (`NativeThreadBlock.replyImages`) and serves them as it does the
     /// thread's own (`NativeThreadRequest.image`). An older host names none, and a client draws their chips.
     public static let nativeReplyImagesCapability = Capability.nativeReplyImages.rawValue
+    /// The host lists a thread's background tasks (`NativeThreadSnapshot.backgroundTasks`), stops one and reads its output.
+    public static let nativeBackgroundTasksCapability = Capability.nativeBackgroundTasks.rawValue
     public static let nativeGoalCapability = Capability.nativeGoal.rawValue
     /// Listed by a client (in `clientCapabilities`): it reads a goal in the `ready` state (Goal on, no task
     /// yet). A host leaves a Ready goal out of an older client's snapshots, which cannot decode it.
@@ -457,7 +461,7 @@ public enum RemoteProtocol {
         projectSummariesCapability, projectsExperimentCapability,
     ]
 
-    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, spaceIconCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, projectSummariesCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeThreadStalledCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, agentChildrenCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostSettingsPromptSuggestionsCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, nativeReplyImagesCapability, createAgentServiceTierCapability, createAgentIDCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, orchestratorsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, threadGroupsExperimentCapability, harnessesCapability, harnessAccountsCapability, threadGroupsCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, worktreeStorageCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetSyncCompactCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetMoveHarnessCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, fleetDispatchLoopCapability, orchestratorsCapability, usageDashboardCapability]
+    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, spaceIconCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, projectSummariesCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeThreadStalledCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, agentChildrenCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostSettingsPromptSuggestionsCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, nativeReplyImagesCapability, nativeBackgroundTasksCapability, createAgentServiceTierCapability, createAgentIDCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, orchestratorsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, threadGroupsExperimentCapability, harnessesCapability, harnessAccountsCapability, threadGroupsCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, worktreeStorageCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, agentAutoRenameCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetSyncCompactCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetMoveHarnessCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, fleetDispatchLoopCapability, orchestratorsCapability, usageDashboardCapability]
 
     public static func composedInput(text: String, submit: Bool) -> Data {
         var payload = Data("\u{1B}[200~".utf8)
@@ -541,8 +545,8 @@ public struct ModelListing: Codable, Hashable, Sendable {
     /// The enabled harnesses whose models the host couldn't read, though they may be signed in: a picker offers to ask again
     /// (`listModels`' `retryFailed`). nil when none failed, and from a host that does not say.
     public var failedHarnesses: [String]?
-    /// The name each harness gives its models ("Claude Opus 4.6"), keyed like `contexts`, only where it differs from
-    /// the id. Absent from older hosts and harnesses that name none: a picker then shows the id (`name(of:)`).
+    /// The name each harness gives its models ("Claude Opus 4.6"), keyed like `contexts`, or the id spelled
+    /// as a name where it gives none (`names(_:)`). Absent from older hosts: a picker then shows the id (`name(of:)`).
     public var names: [String: String]?
 
     public init(models: [String], defaultModel: String?, withoutThinking: [String]? = nil, thinkingLevels: [String: [String]]? = nil,
@@ -569,16 +573,57 @@ public struct ModelListing: Codable, Hashable, Sendable {
         return model.hasPrefix("pi:") ? names[String(model.dropFirst(3))] : nil
     }
 
-    /// Keeps only the names that say more than the id, so a reply carries none for a harness that names models by id.
+    /// The names a listing carries: what the harness calls each model, else, where it says nothing or only repeats the id,
+    /// the id as a name (`readableName`). A model neither names is left out, and shows its id.
     public static func names(_ pairs: [(id: String, name: String?)]) -> [String: String]? {
         var names: [String: String] = [:]
-        for pair in pairs {
-            guard let name = pair.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name.count <= 120 else { continue }
+        for pair in pairs where names[pair.id] == nil {
+            let given = pair.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let bare = pair.id.split(separator: "/", maxSplits: 1).last.map(String.init) ?? pair.id
-            if name != pair.id && name != bare && names[pair.id] == nil { names[pair.id] = name }
+            let says = !given.isEmpty && given.count <= 120 && given != pair.id && given != bare
+            if let name = says ? given : readableName(pair.id), name != bare { names[pair.id] = name }
         }
         return names.isEmpty ? nil : names
     }
+
+    /// An id's last path part spelled as a name, by its shape alone, never by which model it is: "meta/muse-wonder-1.0" →
+    /// "Muse Wonder 1.0", "openai/gpt-6-mini" → "GPT 6 Mini", "anthropic/claude-opus-4-5-20251101" → "Claude Opus 4.5 20251101".
+    /// nil for one that isn't words and numbers (a file, a dotted route, "opus[1m]"), which reads best as it is.
+    static func readableName(_ id: String) -> String? {
+        let parts = (id.split(separator: "/").last ?? "").split(whereSeparator: { "-_:".contains($0) }).map(String.init)
+        var words: [String] = [], index = 0
+        while index < parts.count {
+            // Numbers in a row are a version ("4-5"), up to one too long to be part of it: a date, whole or in parts.
+            let run = parts[index...].prefix { $0.allSatisfy(isDigit) }
+            if !run.isEmpty {
+                let version = run.prefix { $0.count <= 2 }, rest = run.dropFirst(version.count)
+                if !version.isEmpty { words.append(version.joined(separator: ".")) }
+                if !rest.isEmpty { words.append(rest.joined(separator: "-")) }
+                index += run.count
+                continue
+            }
+            guard let word = readableWord(parts[index]) else { return nil }
+            words.append(word)
+            index += 1
+        }
+        return words.isEmpty ? nil : words.joined(separator: " ")
+    }
+
+    /// A word with a capital keeps its own spelling; a short one with no vowel is initials ("gpt", "glm").
+    private static func readableWord(_ word: String) -> String? {
+        guard word.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." }) else { return nil }
+        let pieces = word.split(separator: ".", omittingEmptySubsequences: false)
+        // A dot belongs only between digits ("qwen2.5").
+        for (left, right) in zip(pieces, pieces.dropFirst()) {
+            guard let before = left.last, let after = right.first, isDigit(before), isDigit(after) else { return nil }
+        }
+        guard !word.contains(where: \.isUppercase) else { return word }
+        let letters = word.prefix(while: \.isLetter)
+        let initials = letters.count <= 3 && !letters.contains(where: { "aeiouy".contains($0) })
+        return (initials ? letters.uppercased() : letters.prefix(1).uppercased() + letters.dropFirst()) + word.dropFirst(letters.count)
+    }
+
+    private static func isDigit(_ character: Character) -> Bool { character.isASCII && character.isNumber }
 
     /// This listing as the New thread picker reads it: `newThreadModels` as its models, and a default among them.
     public var forNewThreads: ModelListing {
@@ -675,6 +720,9 @@ public enum RemoteAgentAction: Codable, Hashable, Sendable {
     case startSideChat(question: String)
     /// Puts the thread in a group (`Agent.group`), or takes it out with nil (`threadGroupsCapability`).
     case setGroup(ThreadGroup?)
+    /// Auto Rename: the host's Short text model names the thread from its conversation, answered once the name is saved or with why it
+    /// wasn't (`agentAutoRenameCapability`). A name typed meanwhile stays.
+    case autoRename
 
     /// The capability a host must advertise before the action is sent to it.
     public var capability: String {
@@ -691,6 +739,7 @@ public enum RemoteAgentAction: Codable, Hashable, Sendable {
         case .moveToMac: RemoteProtocol.fleetMoveViewCapability
         case .startSideChat: RemoteProtocol.sideChatCapability
         case .setGroup: RemoteProtocol.threadGroupsCapability
+        case .autoRename: RemoteProtocol.agentAutoRenameCapability
         }
     }
 

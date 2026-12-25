@@ -640,7 +640,7 @@ struct RemoteListenerTests {
         defer { client.disconnect() }
         let listing = try await client.listModels()
         #expect(listing == ModelListing(models: ["qa/plain", "qa/deep"], defaultModel: "qa/plain", withoutThinking: ["qa/plain"],
-                                       contexts: ["qa/deep": "400K"]))
+                                       contexts: ["qa/deep": "400K"], names: ["qa/plain": "Plain", "qa/deep": "Deep"]))
         #expect(!listing.takesThinking(nil) && listing.takesThinking("qa/deep"))
     }
 }

@@ -85,6 +85,15 @@ struct ThreadRowMenuItems: View {
                 if abilities.rename {
                     Button("Rename…", systemImage: "pencil") { navigator.present(.search(.rename(thread))) }
                 }
+                if abilities.autoRename, let host = hosts.host(thread.host) {
+                    let naming = host.autoRenames.contains(thread.agent)
+                    Button(naming ? "Renaming…" : "Auto Rename", systemImage: "sparkle") {
+                        AgentActions.run("Couldn’t rename the thread", navigator: navigator) {
+                            try await AgentActions.autoRename(thread, hosts: hosts)
+                        }
+                    }
+                    .disabled(naming)
+                }
                 if let muted = abilities.muted {
                     let mute = ThreadRowAction.mute(muted: muted)
                     Button(muted ? "Unmute Notifications" : "Mute Notifications", systemImage: mute.systemImage) {

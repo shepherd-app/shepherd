@@ -10,10 +10,14 @@ struct StubbedHarness: AgentHarness {
     let id: AgentEngine
     let name = "Stubbed"
     let note = "fixture"
+    var environment: [String: String] = [:]
+    /// Run as each engine's line is made.
+    var starting: @Sendable () -> Void = {}
     func runs(_ config: NewAgentConfig) -> Bool { true }
     func models() -> ModelListing { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }
     func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
-        SessionCommand(argv: StubPi.command, env: ["SHEPHERD_AGENT_ID": agent.id.rawValue])
+        starting()
+        return SessionCommand(argv: StubPi.command, env: environment.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue]) { $1 })
     }
 }
 

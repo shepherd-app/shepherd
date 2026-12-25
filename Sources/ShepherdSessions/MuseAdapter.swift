@@ -235,8 +235,14 @@ struct MuseConfiguration {
 
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
         let allowed = ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "META_API_KEY",
-                       "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]
+                       "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TBH_CREDENTIAL_BACKEND"]
         var result = environment.filter { allowed.contains($0.key) }
+        // Only a full-access launch carries the script (`CommandEnvironment`), and with it the agent and proxies.
+        let commands = CommandEnvironment.shellStartup(environment)
+        if !commands.isEmpty {
+            result.merge(environment.filter { HarnessConnections.names(fullAccess: true).contains($0.key) }) { $1 }
+            result.merge(commands) { $1 }
+        }
         // Muse keys subscription login to XDG_CONFIG_HOME. Its documented secondary
         // skill root can point at a private directory without redirecting that login.
         if let skillConfig { result["CODEX_HOME"] = skillConfig.path }
