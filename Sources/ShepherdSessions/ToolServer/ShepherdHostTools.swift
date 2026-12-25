@@ -36,8 +36,11 @@ final class ShepherdHostTools: @unchecked Sendable {
     /// The host adds only what any process it starts (the computer use driver) needs to run, never a setting: whatever
     /// else the host's own environment holds (a host started from another agent's shell holds that agent's `SHEPHERD_*`)
     /// is not the thread's.
-    static func environment(launch: [String: String], host: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        host.filter { processBasics.contains($0.key) }.merging(launch) { $1 }
+    static func environment(launch: [String: String], folder: String? = nil,
+                            host: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var environment = host.filter { processBasics.contains($0.key) }.merging(launch) { $1 }
+        environment[ShepherdTools.folderKey] = folder
+        return environment
     }
 
     /// What a process needs from its parent to run as the person: who and where they are, and their locale.

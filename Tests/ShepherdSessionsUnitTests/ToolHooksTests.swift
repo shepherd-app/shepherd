@@ -242,6 +242,10 @@ struct ToolHooksTests {
     @Test(arguments: [
         "*** Begin Patch\r\n*** Update File: .env\r\n@@\r\n-a\r\n+b\r\n*** End Patch",
         "*** Begin Patch\n*** Add File: ok.txt\n+hi\n  *** Delete File: .env  \n*** End Patch",
+        "<<'EOF'\n*** Begin Patch\n*** Add File: .env\n+x\n*** End Patch\nEOF\n",
+        "<<EOF\n*** Begin Patch\n*** Add File: .env\n+x\n*** End Patch\nEOF",
+        "<<\"EOF\"\n*** Begin Patch\n*** Delete File: .env\n*** End Patch\nEOF",
+        "*** Begin Patch\n*** Environment ID: local\n*** Add File: .env\n+x\n*** End Patch",
     ])
     func aPatchsFilesAreFoundAsCodexReadsIt(_ patch: String) throws {
         let files = try #require(ToolHookHarness.patchFiles(patch))
@@ -253,7 +257,7 @@ struct ToolHooksTests {
         #expect(try #require(ToolHookHarness.patchFiles(patch)).map { $0.arguments["path"] as? String } == ["a.md"])
     }
 
-    @Test(arguments: ["", "echo hi", "*** Begin Patch\n*** End Patch",
+    @Test(arguments: ["", "echo hi", "<<EOF\n*** Begin Patch\n*** End Patch",
                       "*** Begin Patch\n*** Update File: a\n*** Rename File: .env\n*** End Patch",
                       "*** Begin Patch\n*** Delete File: \n*** End Patch"])
     func aPatchWhoseFilesCantBeToldIsBlocked(_ patch: String) throws {
@@ -261,6 +265,15 @@ struct ToolHooksTests {
         try adapter.run("PreToolUse", "apply_patch", ["command": patch])
         #expect(adapter.asked.isEmpty)
         #expect(adapter.answers["hook"]?.exit == 2)
+    }
+
+    /// Codex refuses it in its own words; nothing of it reaches a file.
+    @Test(arguments: ["*** Begin Patch\n*** End Patch\n", "*** Begin Patch\n*** Environment ID: local\n*** End Patch"])
+    func aPatchThatChangesNothingIsLeftToCodex(_ patch: String) throws {
+        let adapter = try Adapter(.codex)
+        try adapter.run("PreToolUse", "apply_patch", ["command": patch])
+        #expect(adapter.asked.isEmpty)
+        #expect(adapter.answers["hook"] == ToolHookAnswer())
     }
 
     @Test func aChangedPatchIsBlockedRatherThanRunAsItWas() throws {

@@ -612,19 +612,19 @@ extension FleetDispatch {
     }
 
     /// Unexpected exit is not idle work: the retained thread needs attention on its receiving Mac.
-    func agentStopped(_ agent: AgentID, problem: NativeStartProblem) {
+    func agentStopped(_ agent: AgentID, problem: NativeStartProblem, title: String) {
         guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agent && $0.value.record.state == .running && $0.value.expectsResult }) else { return }
-        failStoppedRun(id, found, problem: problem)
+        failStoppedRun(id, found, problem: problem, title: title)
     }
 
-    private func failStoppedRun(_ id: UUID, _ entry: Inbound, problem: NativeStartProblem) {
+    private func failStoppedRun(_ id: UUID, _ entry: Inbound, problem: NativeStartProblem, title: String? = nil) {
         let message: String
         if let model = entry.record.model, problem.kind == .notSignedIn {
             message = "The model \(model) is not available on \(hostName())."
         } else if problem.lines.contains(where: { $0.contains("ENOSPC:") || $0.localizedCaseInsensitiveContains("no space left on device") }) {
             message = "No space left on device (ENOSPC)."
         } else {
-            message = problem.title
+            message = title ?? problem.title
         }
         failRun(id, entry, message: message.split(whereSeparator: \.isNewline).joined(separator: " "))
     }

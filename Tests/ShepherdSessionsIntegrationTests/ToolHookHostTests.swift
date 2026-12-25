@@ -44,11 +44,11 @@ struct ToolHookHostTests {
 
         func stop() { queue.sync { session.shutdown() } }
 
-        func gate(_ kind: String, _ command: String) {
+        func gate(_ kind: String, _ command: String, _ extra: [String: JSONValue] = [:]) {
             queue.sync {
                 features.handle(kind: kind, id: "gate", fields: .object([
                     "toolName": .string("bash"), "toolCallId": .string("call"), "arguments": .object(["command": .string(command)]),
-                ]))
+                ].merging(extra) { $1 }))
             }
         }
 
@@ -86,5 +86,15 @@ struct ToolHookHostTests {
         try await eventually("both rows") {
             host.sent.contains("may have run unchecked") && host.sent.contains("the call ended before an answer")
         }
+    }
+
+    @Test func aLostHookWhoseCallTheHarnessBlockedSaysSo() async throws {
+        let host = try Host([Self.ask], harness: "codex")
+        defer { host.stop() }
+        host.gate("tool_gate", "echo forbidden")
+        try await eventually("the hook's question") { !host.dialogs.isEmpty }
+        host.gate("tool_gate_lost", "echo forbidden", ["blocked": .bool(true)])
+        try await eventually("the row") { host.sent.contains("ended early, so the call was blocked") }
+        #expect(!host.sent.contains("may have run unchecked"))
     }
 }

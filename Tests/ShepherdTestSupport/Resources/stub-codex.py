@@ -20,6 +20,10 @@ steer is read at once, unless its message contains "unread": that one is accepte
 As Codex does, it gives its commands alone what `shell_environment_policy.set` names. One ends by itself once
 <state>/finish-commands exists, leaving <state>/finished-<process id>.
 
+"run <command>" runs the thread's configured tool hooks around a command it only pretends to run, and answers
+"ran: <command>" with what they added, or "blocked: <reason>". As Codex does, it runs each hook with `zsh -c`, takes
+output that doesn't look like JSON as nothing to say, and blocks on output that does and can't be read.
+
 As Codex does, it starts the `shepherd` server of `config.mcp_servers` as it opens a thread.
 """
 import json
@@ -181,6 +185,36 @@ def run_command(thread, turn):
                                         "processId": process, "status": "inProgress"})
 
 
+hooks = {}
+others = set()
+
+
+def hook(event, call, command):
+    """The configured hooks of `event`, run as Codex runs them: the reason of one that blocked, and what they said."""
+    said = []
+    for group in hooks.get(event, []):
+        for handler in group["hooks"]:
+            payload = {"hook_event_name": event, "tool_name": "Bash", "tool_input": {"command": command}, "tool_use_id": call}
+            if event == "PostToolUse":
+                payload["tool_response"] = "ran " + command
+            # As Codex does: the person's shell, not a login one, which reads `.zshenv` before the command.
+            done = subprocess.run(["/bin/zsh", "-c", handler["command"]], input=json.dumps(payload), capture_output=True,
+                                  text=True, timeout=60)
+            if done.returncode == 2:
+                return done.stderr.strip(), said, command
+            if done.returncode != 0:
+                # A hook Codex can't run or read blocks the call (`onFailure`).
+                return "PreToolUse hook failed", said, command
+            if done.stdout.lstrip().startswith(("{", "[")):
+                try:
+                    output = json.loads(done.stdout)["hookSpecificOutput"]
+                except (ValueError, KeyError, TypeError):
+                    return "PreToolUse hook failed", said, command
+                command = output.get("updatedInput", {}).get("command", command)
+                said.append(output.get("additionalContext", ""))
+    return None, said, command
+
+
 def reply(thread, turn, text):
     item("item/completed", thread, turn, {"type": "agentMessage", "id": "a-" + turn, "text": text})
     turn_frame(thread, turn, "completed")
@@ -224,9 +258,14 @@ for line in sys.stdin:
         answer({"data": [{"model": "gpt-fixture", "isDefault": True, "defaultReasoningEffort": "medium",
                           "supportedReasoningEfforts": [{"reasoningEffort": "medium"}, {"reasoningEffort": "high"}],
                           "serviceTiers": [{"id": "priority"}]}], "nextCursor": None})
+    elif method == "hooks/list":
+        answer({"data": [{"cwd": params["cwds"][0], "hooks": [
+            {"key": "/elsewhere/hooks.json:pre_tool_use:0:0", "isManaged": False}], "warnings": [], "errors": []}]})
     elif method == "thread/start":
+        hooks = params.get("config", {}).get("hooks", {})
         open_thread(str(uuid.uuid4()), params, answer, refuse)
     elif method == "thread/resume":
+        hooks = params.get("config", {}).get("hooks", {})
         if params["threadId"] in written():
             open_thread(params["threadId"], params, answer, refuse)
         else:
@@ -248,6 +287,17 @@ for line in sys.stdin:
             sys.exit(3)
         item("item/completed", thread, turn, {"type": "userMessage", "id": "u-" + turn,
                                               "clientId": params.get("clientUserMessageId"), "content": []})
+        if text.startswith("run "):
+            blocked, _, command = hook("PreToolUse", "x-" + turn, text[4:])
+            if blocked:
+                reply(thread, turn, "blocked: " + blocked)
+                continue
+            # As Codex does: the command's item comes before the after-hook, which is told nothing of how it ended.
+            item("item/completed", thread, turn, {"type": "commandExecution", "id": "x-" + turn, "command": command,
+                                                  "aggregatedOutput": "ran " + command, "exitCode": 0, "status": "completed"})
+            _, said, _ = hook("PostToolUse", "x-" + turn, command)
+            reply(thread, turn, " ".join(["ran: " + command] + said))
+            continue
         if "crash" in text or "hold" in text:
             run_command(thread, turn)
             running, crashing = (thread, turn), "crash" in text

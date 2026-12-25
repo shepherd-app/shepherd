@@ -17,8 +17,9 @@ struct CodexAdapterTests {
         }
         deinit { try? FileManager.default.removeItem(at: directory) }
 
-        func bridge(_ extra: [String: String] = [:]) throws -> CodexBridge {
-            let config = try CodexConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture")
+        func bridge(_ extra: [String: String] = [:], hookCommand: String? = nil) throws -> CodexBridge {
+            let config = try CodexConfiguration(environment: environment.merging(extra) { _, new in new }, cwd: "/fixture",
+                                                hookCommand: hookCommand)
             return try CodexBridge(configuration: config, now: { [unowned self] in time },
                                    host: { [unowned self] in host.append($0) }, server: { [unowned self] in server.append($0) })
         }
@@ -41,7 +42,10 @@ struct CodexAdapterTests {
             try bridge.receiveServer(["id": id, "error": error])
         }
 
-        static func opened(_ thread: String, sandbox: String = "dangerFullAccess", approval: String = "never") -> CodexFrame {
+        /// What a full-access thread asks for: to be asked, so an MCP server's questions reach the person.
+        static var full: CodexFrame { ["granular": ["sandbox_approval": true, "rules": false, "mcp_elicitations": true]] }
+
+        static func opened(_ thread: String, sandbox: String = "dangerFullAccess", approval: Any = Fixture.full) -> CodexFrame {
             ["thread": ["id": thread], "model": "gpt-fixture", "approvalPolicy": approval, "approvalsReviewer": "user",
              "sandbox": ["type": sandbox, "networkAccess": false] as CodexFrame]
         }
@@ -141,7 +145,7 @@ struct CodexAdapterTests {
         }
     }
 
-    @Test(arguments: [("full", false, "danger-full-access", "never"), ("restricted", false, "workspace-write", "on-request"),
+    @Test(arguments: [("full", false, "danger-full-access", "granular"), ("restricted", false, "workspace-write", "on-request"),
                       ("readOnly", false, "read-only", "never"), ("restricted", true, "workspace-write", "never"),
                       ("full", true, "workspace-write", "never"), ("nonsense", false, "workspace-write", "on-request")])
     func startAndResumeAskForExactlyTheirAccess(_ run: (String, Bool, String, String)) throws {
@@ -155,7 +159,11 @@ struct CodexAdapterTests {
             try fixture.greet(bridge)
             let params = try fixture.params(method)
             #expect(params["sandbox"] as? String == sandbox)
-            #expect(params["approvalPolicy"] as? String == approval)
+            if approval == "granular" {
+                #expect((params["approvalPolicy"] as? NSDictionary)?.isEqual(Fixture.full) == true)
+            } else {
+                #expect(params["approvalPolicy"] as? String == approval)
+            }
             #expect(params["approvalsReviewer"] as? String == "user")
             #expect(params["serviceTier"] as? String == "default")
             #expect(params["cwd"] as? String == "/fixture")
@@ -1104,5 +1112,337 @@ struct CodexAdapterTests {
         #expect(ends(fixture) == [1, 1, 1])
         let notes = fixture.messages.filter { $0["customType"] as? String == "shepherd.hook.timeout" }
         #expect(notes.count == 2)
+    }
+
+    // MARK: - Hooks around tools
+
+    @Test func aThreadsHooksAreRegisteredWithEveryOtherSwitchedOff() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(hookCommand: "shepherd --tool-hook /tmp/s")
+        #expect(!bridge.configuration.launchArguments.contains("features.hooks=false"))
+        // On for the process, over a config.toml that switches it off: `hooks/list` names nothing while it is off.
+        #expect(bridge.configuration.launchArguments.contains("features.hooks=true"))
+        #expect(bridge.configuration.launchArguments.contains("features.plugins=false"))
+        try fixture.greet(bridge)
+        #expect(fixture.requests("thread/start").isEmpty, "the other hooks are listed first")
+        #expect(try fixture.params("hooks/list")["cwds"] as? [String] == ["/fixture"])
+        try fixture.answer(bridge, "hooks/list", ["data": [["cwd": "/fixture", "hooks": [
+            ["key": "/home/hooks.json:pre_tool_use:0:0", "isManaged": false], ["key": "managed", "isManaged": true],
+        ]] as CodexFrame]])
+        let config = try #require(try fixture.params("thread/start")["config"] as? CodexFrame)
+        #expect(config["bypass_hook_trust"] as? Bool == true)
+        #expect((config["features"] as? [String: Bool])?["hooks"] == true)
+        #expect((config["features"] as? [String: Bool])?["plugins"] == false)
+        let hooks = try #require(config["hooks"] as? CodexFrame)
+        #expect(Set(hooks.keys) == ["PreToolUse", "PostToolUse", "state"])
+        #expect(hooks["state"] as? [String: [String: Bool]] == [
+            "/home/hooks.json:pre_tool_use:0:0": ["enabled": false],
+            "/<session-flags>/config.toml:pre_tool_use:0:0": ["enabled": true],
+            "/<session-flags>/config.toml:post_tool_use:0:0": ["enabled": true],
+        ])
+        #expect(((config["projects"] as? CodexFrame)?["/fixture"] as? CodexFrame)?["trust_level"] as? String == "untrusted")
+    }
+
+    @Test func aCodexThatCantListItsHooksRunsNoneAndSaysSo() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(hookCommand: "shepherd --tool-hook /tmp/s")
+        try fixture.greet(bridge)
+        try fixture.refuse(bridge, "hooks/list", "Method not found", code: -32601)
+        let config = try #require(try fixture.params("thread/start")["config"] as? CodexFrame)
+        #expect(config["hooks"] == nil && config["bypass_hook_trust"] == nil)
+        #expect((config["features"] as? [String: Bool])?["hooks"] == false)
+    }
+
+    @Test func aHelperRegistersNoHooks() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(["SHEPHERD_CODEX_CHILD_DIR": fixture.directory.path], hookCommand: "shepherd --tool-hook /tmp/s")
+        #expect(bridge.configuration.hookCommand == nil)
+        #expect(bridge.configuration.launchArguments.contains("features.hooks=false"))
+    }
+
+    @Test func stopBlocksACallThatWaitsOnItsHooks() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "set_tool_gate", "id": "g", "enabled": true, "results": true])
+        var answers: [ToolHookAnswer] = []
+        try bridge.toolHook("k", ["hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "c",
+                                  "tool_input": ["command": "ls"]]) { answers.append($0) }
+        let request = try #require(fixture.host.last { $0["type"] as? String == "tool_gate_request" })
+        try bridge.receiveHost(["type": "tool_gate_response", "id": request["id"] ?? "", "action": "allow"])
+        #expect(answers == [ToolHookAnswer()])
+        answers = []
+        try bridge.toolHook("k2", ["hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "c2",
+                                   "tool_input": ["command": "ls"]]) { answers.append($0) }
+        try bridge.receiveHost(["type": "abort", "id": "stop"])
+        #expect(answers == [.deny("The run was stopped.")])
+    }
+
+    /// Codex hands a failed command's output to the after-hook and nothing else; its item, which comes first, has the code.
+    @Test func aFailedCommandReachesItsAfterHookAsAFailure() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "set_tool_gate", "id": "g", "enabled": true, "results": true])
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.item(bridge, "item/completed", turn: "t", ["type": "commandExecution", "id": "c", "command": "exit 3",
+                                                             "aggregatedOutput": "FAILING\n", "exitCode": 3, "status": "failed"])
+        var answers: [ToolHookAnswer] = []
+        try bridge.toolHook("k", ["hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": "c",
+                                  "tool_input": ["command": "exit 3"], "tool_response": "FAILING\n"]) { answers.append($0) }
+        let request = try #require(fixture.events("tool_result_request").last)
+        #expect(request["isError"] as? Bool == true)
+        #expect(request["content"] as? String == "FAILING\n\nCommand exited with code 3")
+        // Nothing of it goes back to the model, which has the code already.
+        try bridge.receiveHost(["type": "tool_result_response", "id": request["id"] ?? "", "content": request["content"] ?? ""])
+        #expect(answers == [ToolHookAnswer()])
+    }
+
+    /// As on the other harnesses: the row shows what ran, and the thread says a hook changed it.
+    @Test func aRewrittenCallSaysSoOnceItHasRun() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "set_tool_gate", "id": "g", "enabled": true])
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        var answers: [ToolHookAnswer] = []
+        try bridge.toolHook("k", ["hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "c",
+                                  "tool_input": ["command": "old"]]) { answers.append($0) }
+        let request = try #require(fixture.events("tool_gate_request").last)
+        try bridge.receiveHost(["type": "tool_gate_response", "id": request["id"] ?? "", "action": "allow",
+                                "arguments": ["command": "new"]])
+        #expect(!fixture.messages.contains { $0["customType"] as? String == ToolHookRewrite.customType })
+        try fixture.item(bridge, "item/completed", turn: "t", ["type": "commandExecution", "id": "c", "command": "new",
+                                                             "aggregatedOutput": "", "exitCode": 0, "status": "completed"])
+        let notes = fixture.messages.filter { $0["customType"] as? String == ToolHookRewrite.customType }
+        #expect(notes.map { $0["content"] as? String } == ["A hook changed this call to: new"])
+        #expect(fixture.messages.last?["customType"] as? String == ToolHookRewrite.customType)
+    }
+
+    /// Codex 0.174 on blocks such a call, so the thread must not say it may have run.
+    @Test(arguments: [("0.180.0", true), ("0.174.0", true), ("0.154.0", false), ("", false)])
+    func aHookThatLeftSaysWhetherItsCallWasBlocked(_ version: String, _ blocked: Bool) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open(["SHEPHERD_CODEX_VERSION": version])
+        try bridge.receiveHost(["type": "set_tool_gate", "id": "g", "enabled": true])
+        try bridge.toolHook("k", ["hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "c",
+                                  "tool_input": ["command": "ls"]]) { _ in }
+        try bridge.dropToolHook("k")
+        let lost = try #require(fixture.events("tool_gate_lost_request").last)
+        #expect((lost["blocked"] as? Bool == true) == blocked)
+    }
+
+    /// Codex's `hook/completed` for a check, as 0.180.0 sends it: a helper that is missing ends `blocked` with exit 127.
+    private func hookCompleted(_ bridge: CodexBridge, call: String, status: String = "blocked",
+                               source: String = "/<session-flags>/config.toml") throws {
+        let run: CodexFrame = ["id": "pre-tool-use:0:\(source):\(call)", "eventName": "preToolUse", "status": status, "sourcePath": source]
+        try bridge.receiveServer(["method": "hook/completed", "params": ["threadId": "native", "turnId": "t", "run": run] as CodexFrame])
+    }
+
+    @Test func aCheckThatNeverReachedShepherdIsSaidOnceATurn() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        var notices: [String] {
+            fixture.messages.filter { $0["customType"] as? String == "shepherd.codex" }.compactMap { $0["content"] as? String }
+        }
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        // One that reached Shepherd and was denied, one that passed, and another layer's block are not this.
+        try bridge.toolHook("k", ["hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "heard",
+                                  "tool_input": ["command": "ls"]]) { _ in }
+        try hookCompleted(bridge, call: "heard")
+        try hookCompleted(bridge, call: "passed", status: "completed")
+        try hookCompleted(bridge, call: "managed", source: "/etc/codex/hooks.json")
+        #expect(notices.isEmpty)
+        try hookCompleted(bridge, call: "lost")
+        try hookCompleted(bridge, call: "lost-too")
+        #expect(notices.count == 1)
+        #expect(notices.first?.contains("blocked a tool call") == true && notices.first?.contains("Quit and reopen Shepherd") == true)
+        try fixture.complete(bridge, turn: "t")
+        try fixture.send(bridge, "again", id: "q")
+        try fixture.begin(bridge, turn: "t2")
+        try hookCompleted(bridge, call: "later")
+        #expect(notices.count == 2)
+    }
+
+    @Test(arguments: [
+        ("usageLimitExceeded", "You\u{2019}ve hit your usage limit. Upgrade, or try again at 5:42 PM.",
+         "Codex reached your usage limit. Try again at 5:42 PM."),
+        ("rateLimitExceeded", "rate limit exceeded: Rate limit reached. Please try again in 11.054s.",
+         "Codex is being rate limited. Try again in 12 seconds."),
+        ("usageLimitExceeded", "You\u{2019}ve hit your usage limit. Try again later.", CodexProblem.usageLimit.message),
+    ])
+    func aLimitSaysWhenItLiftsWhereCodexDoes(info: String, words: String, said: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "a", id: "1")
+        try fixture.begin(bridge, turn: "t")
+        let turn: CodexFrame = ["id": "t", "status": "failed", "error": ["message": words, "codexErrorInfo": info] as CodexFrame]
+        try bridge.receiveServer(["method": "turn/completed", "params": ["threadId": "native", "turn": turn] as CodexFrame])
+        #expect(fixture.messages.last?["errorMessage"] as? String == said)
+    }
+
+    @Test func aSpentUsageWindowSaysWhenItOpens() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        let reset = fixture.time.addingTimeInterval(3600)
+        let windows: CodexFrame = ["primary": ["usedPercent": 100.0, "resetsAt": reset.timeIntervalSince1970] as CodexFrame,
+                                   "secondary": ["usedPercent": 40.0, "resetsAt": reset.timeIntervalSince1970 + 90_000] as CodexFrame]
+        try bridge.receiveServer(["method": "account/rateLimits/updated", "params": ["rateLimits": windows] as CodexFrame])
+        try fixture.send(bridge, "a", id: "1")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.complete(bridge, turn: "t", status: "failed", info: "usageLimitExceeded")
+        let today = Calendar.current.isDate(reset, inSameDayAs: fixture.time)
+        #expect(fixture.messages.last?["errorMessage"] as? String
+                == "Codex reached your usage limit. Try again at \(reset.formatted(date: today ? .omitted : .abbreviated, time: .shortened)).")
+    }
+
+    /// `request_user_input_async`: the question is a message with options that Codex doesn't wait on.
+    @Test func aQuestionCodexDoesntWaitOnGetsACardThatOutlivesItsTurn() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.item(bridge, "item/completed", turn: "t", [
+            "type": "agentMessage", "id": "q", "text": "Which soil?\n- Loam\n- Sand", "delivery": "async",
+            "questions": [["title": "Which soil?", "options": ["Loam", "Sand"]] as CodexFrame],
+        ])
+        try fixture.complete(bridge, turn: "t")
+        let card = try #require(fixture.events("extension_ui_request").last)
+        #expect(card["title"] as? String == "Which soil?")
+        #expect(card["options"] as? [String] == ["Loam", "Sand"] && card["placeholder"] as? String == KestrelAsk.freeAnswer)
+        #expect(fixture.events("extension_ui_withdraw").isEmpty)
+        try bridge.receiveHost(["type": "extension_ui_response", "id": card["id"] ?? "", "value": "Peat, please"])
+        let input = try #require(try fixture.params("turn/start")["input"] as? [CodexFrame])
+        #expect(input.last?["text"] as? String == "Which soil?\nPeat, please")
+    }
+
+    @Test func aMessageOfThePersonsOwnTakesBackAQuestionCodexDidntWaitOn() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.item(bridge, "item/completed", turn: "t", [
+            "type": "agentMessage", "id": "q", "text": "Which soil?", "delivery": "async",
+            "questions": [["title": "Which soil?"] as CodexFrame],
+        ])
+        try fixture.complete(bridge, turn: "t")
+        try fixture.send(bridge, "never mind", id: "p2")
+        #expect(fixture.events("extension_ui_withdraw").count == 1)
+    }
+
+    /// Codex shows nothing of a patch it doesn't apply: one it can't apply, or one a hook or Shepherd refused.
+    @Test(arguments: [("*** Begin Patch\n*** Update File: missing.txt\n@@\n-a\n+b\n*** End Patch", nil, "missing.txt"),
+                      ("*** Begin Patch\n*** Delete File: a\n*** Rename File: b\n*** End Patch",
+                       "Shepherd's hooks can't tell which files", "a")] as [(String, String?, String)])
+    func aPatchThatChangedNothingHasAFailedRowSayingWhy(_ patch: String, _ refusal: String?, _ path: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try bridge.receiveHost(["type": "set_tool_gate", "id": "g", "enabled": true])
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try bridge.toolHook("k", ["hook_event_name": "PreToolUse", "tool_name": "apply_patch", "tool_use_id": "c",
+                                  "tool_input": ["command": patch]]) { _ in }
+        if let request = fixture.events("tool_gate_request").last {
+            try bridge.receiveHost(["type": "tool_gate_response", "id": request["id"] ?? "", "action": "allow"])
+        }
+        try fixture.complete(bridge, turn: "t")
+        let row = try #require(fixture.messages.last { $0["role"] as? String == "toolResult" })
+        #expect(row["toolName"] as? String == "edit" && row["isError"] as? Bool == true)
+        let said = try #require((row["content"] as? [CodexFrame])?.first?["text"] as? String)
+        #expect(said.hasPrefix(refusal ?? "Codex refused this patch"))
+        let call = fixture.events("tool_execution_start").last
+        #expect((call?["args"] as? CodexFrame)?["path"] as? String == path)
+    }
+
+    @Test func aPatchThatAppliedHasOneRow() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try bridge.toolHook("k", ["hook_event_name": "PreToolUse", "tool_name": "apply_patch", "tool_use_id": "c",
+                                  "tool_input": ["command": "*** Begin Patch\n*** Add File: a\n+x\n*** End Patch"]]) { _ in }
+        try fixture.item(bridge, "item/completed", turn: "t", ["type": "fileChange", "id": "c", "status": "completed",
+                                                             "changes": [["path": "a", "diff": "x\n", "kind": ["type": "add"]] as CodexFrame]])
+        try fixture.complete(bridge, turn: "t")
+        #expect(fixture.events("tool_execution_start").count == 1)
+    }
+
+    @Test(arguments: [("/bin/zsh -lc 'echo hi > a.txt'", "echo hi > a.txt"), ("/bin/bash -lc pwd", "pwd"),
+                      (#"/bin/zsh -lc "echo 'a b' \$HOME \n""#, #"echo 'a b' $HOME \n"#),
+                      (#"/bin/zsh -lc 'say '"'"'no'"'""#, "say 'no'"), ("git status", "git status"),
+                      ("/bin/zsh -lc 'a' b", "/bin/zsh -lc 'a' b"), ("/bin/zsh -lc 'open", "/bin/zsh -lc 'open")])
+    func aCommandReadsAsTheModelWroteIt(_ command: String, _ shown: String) {
+        #expect(CodexBridge.script(of: command) == shown)
+    }
+
+    @Test func aMovedOrDeletedFileIsSaidInTheThread() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        try fixture.item(bridge, "item/completed", turn: "t", ["type": "fileChange", "id": "c", "status": "completed", "changes": [
+            ["path": "/fixture/notes.txt", "diff": "@@ -1 +1 @@\n-a\n+b\n\n\nMoved to: moved.txt", "kind": ["type": "update", "move_path": "/fixture/moved.txt"]] as CodexFrame,
+            ["path": "/fixture/gone.txt", "diff": "old file\n", "kind": ["type": "delete"]] as CodexFrame,
+        ]])
+        let calls = fixture.events("tool_execution_start").compactMap { $0["args"] as? CodexFrame }
+        #expect(calls.map { $0["path"] as? String } == ["/fixture/moved.txt", "/fixture/gone.txt"])
+        #expect((calls.last?["edits"] as? [[String: String]]) == [["oldText": "old file", "newText": ""]])
+        let said = fixture.messages.filter { $0["customType"] as? String == "shepherd.codex" }.compactMap { $0["content"] as? String }
+        #expect(said == ["Codex moved notes.txt to moved.txt.", "Codex deleted gone.txt."])
+    }
+
+    /// As Codex says them: a server error by name, and a dropped stream only while it was still retrying.
+    @Test(arguments: [(nil, "internalServerError", CodexProblem.overloaded), ("responseStreamDisconnected", "other", .network),
+                      (nil, "other", .other)] as [(String?, String, CodexProblem)])
+    func aFailedTurnSaysWhatWentWrong(_ retried: String?, _ last: String, _ problem: CodexProblem) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        if let retried {
+            try bridge.receiveServer(["method": "error", "params": ["threadId": "native", "turnId": "t", "willRetry": true,
+                                                                  "error": ["codexErrorInfo": [retried: CodexFrame()]] as CodexFrame] as CodexFrame])
+        }
+        try fixture.complete(bridge, turn: "t", status: "failed", info: last)
+        #expect(fixture.messages.last?["errorMessage"] as? String == problem.message)
+    }
+
+    @Test func aBackgroundCommandsEndIsSaidAfterItsTurn() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open()
+        try fixture.send(bridge, "go", id: "p")
+        try fixture.begin(bridge, turn: "t")
+        var item: CodexFrame = ["type": "commandExecution", "id": "c", "command": "/bin/zsh -lc 'sleep 15'", "processId": "7",
+                                "status": "inProgress"]
+        try fixture.item(bridge, "item/started", turn: "t", item)
+        try fixture.complete(bridge, turn: "t")
+        item["status"] = "completed"
+        item["exitCode"] = 2
+        try fixture.item(bridge, "item/completed", turn: "t", item)
+        try fixture.item(bridge, "item/completed", turn: "t", item)
+        let said = fixture.messages.filter { $0["customType"] as? String == "shepherd.codex" }.compactMap { $0["content"] as? String }
+        #expect(said == ["The background command finished with exit code 2: sleep 15"])
+    }
+
+    /// A host that restarts ends the adapter with a command running; its row must not be left without an end.
+    @Test func aCallLeftRunningByAnEndedAdapterIsStoppedWhenTheThreadOpensAgain() throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        try fixture.send(first, "go", id: "p")
+        try fixture.begin(first, turn: "t")
+        try fixture.item(first, "item/started", turn: "t", ["type": "commandExecution", "id": "c", "command": "sleep 60",
+                                                           "status": "inProgress"])
+        func reopen() throws {
+            fixture.host.removeAll()
+            let next = try fixture.bridge()
+            try fixture.greet(next)
+            try fixture.answer(next, "thread/resume", Fixture.opened("native"))
+        }
+        try reopen()
+        let results = fixture.messages.filter { $0["role"] as? String == "toolResult" }
+        #expect(results.map { $0["toolCallId"] as? String } == ["c"])
+        #expect(results.first?["stopReason"] as? String == "aborted")
+        try reopen()
+        #expect(!fixture.messages.contains { $0["role"] as? String == "toolResult" })
     }
 }

@@ -84,13 +84,29 @@ enum ToolHookHarness {
         }
     }
 
+    /// The files a patch names, as far as they can be told.
+    static func patchPaths(_ patch: String) -> [String] {
+        let markers = ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+        return patch.split(whereSeparator: \.isNewline).compactMap { line in
+            let line = line.trimmingCharacters(in: .whitespaces)
+            return markers.first { line.hasPrefix($0) }.map { String(line.dropFirst($0.count)) }
+        }
+    }
+
     /// Each file a Codex patch touches: a new one as `write` with its content, the rest as `edit` with its part of the
-    /// patch. nil when it names none, or has a line this can't place: no hook would see that file.
+    /// patch. None for a patch that changes none, which Codex refuses itself; nil when a line can't be placed, so no hook
+    /// would see that file. Read as Codex reads it: it takes a patch wrapped in a heredoc, and an environment's name.
     static func patchFiles(_ patch: String) -> [Call]? {
         var files = [(path: String, added: Bool, lines: [String])]()
         // By scalar, as Codex splits it: "\r\n" is one Character, which "\n" doesn't match.
-        for scalars in patch.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = String(Substring(scalars.last == "\r" ? scalars.dropLast() : scalars))
+        var lines = patch.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { String(Substring($0.last == "\r" ? $0.dropLast() : $0)) }
+        if lines.count >= 4, ["<<EOF", "<<'EOF'", "<<\"EOF\""].contains(lines[0]), lines[lines.count - 1].hasSuffix("EOF") {
+            lines = Array(lines.dropFirst().dropLast())
+        }
+        var began = false, ended = false
+        for line in lines {
             // Codex reads a header through the space around it.
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             let header = [("*** Add File: ", true), ("*** Update File: ", false), ("*** Delete File: ", false), ("*** Move to: ", false)]
@@ -99,14 +115,16 @@ enum ToolHookHarness {
             } else if !files.isEmpty, let first = line.unicodeScalars.first, "+- ".unicodeScalars.contains(first) {
                 files[files.count - 1].lines.append(line)
             } else if trimmed.hasPrefix("***") {
-                guard ["*** Begin Patch", "*** End Patch", "*** End of File"].contains(trimmed) else { return nil }
+                if trimmed == "*** Begin Patch" { began = true }
+                else if trimmed == "*** End Patch" { ended = true }
+                else if trimmed != "*** End of File", !(files.isEmpty && trimmed.hasPrefix("*** Environment ID: ")) { return nil }
             } else if !files.isEmpty {
                 files[files.count - 1].lines.append(line)
             } else if !trimmed.isEmpty {
                 return nil
             }
         }
-        guard !files.isEmpty else { return nil }
+        if files.isEmpty { return began && ended ? [] : nil }
         return files.map { file in
             var arguments: [String: Any] = ["path": file.path]
             if file.added {
@@ -180,10 +198,19 @@ protocol ToolHookAdapter: AnyObject {
     var host: ([String: Any]) throws -> Void { get }
     /// The harness's call `callID` now runs with `input`.
     func rewrote(_ callID: String, _ input: [String: Any])
+    /// How the call `callID` failed, for a harness that hands a failed one to its after-hook as a success.
+    func failure(of callID: String) -> String?
+    /// The harness blocks a call whose hook left without an answer.
+    var blocksFailedHooks: Bool { get }
+    /// `answer`, for a harness that needs to know what a hook's call was told.
+    func answering(_ input: [String: Any], _ answer: @escaping (ToolHookAnswer) throws -> Void) -> (ToolHookAnswer) throws -> Void
 }
 
 extension ToolHookAdapter {
     func rewrote(_ callID: String, _ input: [String: Any]) {}
+    func failure(of callID: String) -> String? { nil }
+    var blocksFailedHooks: Bool { false }
+    func answering(_ input: [String: Any], _ answer: @escaping (ToolHookAnswer) throws -> Void) -> (ToolHookAnswer) throws -> Void { answer }
 
     /// A hook's process handed over `input`; `answer` is what it prints, now or when the host has decided.
     func toolHook(_ key: String, _ input: [String: Any], answer: @escaping (ToolHookAnswer) throws -> Void) throws {
@@ -191,6 +218,7 @@ extension ToolHookAdapter {
         let tool = input["tool_name"] as? String ?? ""
         let callID = input["tool_use_id"] as? String ?? ""
         let arguments = input["tool_input"] as? [String: Any] ?? [:]
+        let answer = answering(input, answer)
         let read = hookHarness.calls(tool, arguments)
         let calls = read ?? []
         switch event {
@@ -202,8 +230,11 @@ extension ToolHookAdapter {
             try askBefore(key, calls[...], tool: tool, callID: callID, original: arguments, changed: nil, answer: answer)
         case "PostToolUse" where gates.results, "PostToolUseFailure" where gates.results:
             let failed = event == "PostToolUseFailure"
-            try askAfter(key, calls[...], callID: callID, event: event, content: Self.text(input[failed ? "error" : "tool_response"]),
-                         failed: failed, said: [], answer: answer)
+            var content = Self.text(input[failed ? "error" : "tool_response"])
+            let failure = failure(of: callID)
+            if let failure { content += "\n" + failure }
+            try askAfter(key, calls[...], callID: callID, event: event, content: content,
+                         failed: failed || failure != nil, said: [], answer: answer)
         default:
             try answer(ToolHookAnswer())
         }
@@ -215,7 +246,9 @@ extension ToolHookAdapter {
         guard let hook = heldHooks.removeValue(forKey: key) else { return }
         _ = gates.take(hook.gate)
         guard hook.before else { return }
-        try host(hook.fields.merging(["type": "tool_gate_lost_request", "id": hook.gate]) { $1 })
+        var lost = hook.fields.merging(["type": "tool_gate_lost_request", "id": hook.gate]) { $1 }
+        if blocksFailedHooks { lost["blocked"] = true }
+        try host(lost)
     }
 
     /// Stop: nothing that waits on a hook runs.

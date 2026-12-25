@@ -22,11 +22,11 @@ final class KestrelHooks {
 
     static let proposeTool = tool(events: HookEvent.allCases)
 
-    private static func tool(events: [HookEvent]) -> RPCHostTool {
+    private static func tool(events: [HookEvent], note: String = "") -> RPCHostTool {
         RPCHostTool(
             name: "hook_propose",
             description: "Propose a hook (a command Shepherd runs at an agent event, e.g. after edits or on stop) for the person to add. "
-                + "It's tested on a sample event, then they choose. If the request leaves the event open, ask one question first with ask_user.",
+                + "It's tested on a sample event, then they choose. If the request leaves the event open, ask one question first with ask_user." + note,
             parameters: .object([
                 "type": .string("object"),
                 "required": .array([.string("name"), .string("event"), .string("command"), .string("scope")]),
@@ -46,7 +46,10 @@ final class KestrelHooks {
 
     /// `hook_propose` as this thread is offered it: only the events its harness runs.
     var proposal: RPCHostTool {
-        Self.tool(events: HookEvent.allCases.filter { HarnessSupport.runs($0, harness: features.harness) })
+        Self.tool(events: HookEvent.allCases.filter { HarnessSupport.runs($0, harness: features.harness) },
+                  note: features.harness == "codex"
+                      ? " In this thread, tool hooks don't see text typed into a running command or your own web and tool search, "
+                          + "and PostToolUse doesn't run after a failed patch, MCP tool or Shepherd tool." : "")
     }
 
     private unowned let features: KestrelFeatures
@@ -266,9 +269,14 @@ final class KestrelHooks {
                                           "cwd": .string(features.cwd), "hook_event_name": .string(event.rawValue)]
         input.merge(extra) { $1 }
         let payload = JSONValue.object(input)
+        // Codex changes files with `apply_patch`, the name its own hooks files match.
+        let alsoNamed = features.harness == "codex" && (name == "write" || name == "edit") ? "apply_patch" : nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let entries = catalog.load(spaceRoots: [root]).entries.filter { entry in
-                entry.runs && entry.hookEvent == event && (name.map { HookMatcher.matches(entry.matcher, agentTool: $0) } ?? true)
+                entry.runs && entry.hookEvent == event && (name.map { tool in
+                    HookMatcher.matches(entry.matcher, agentTool: tool)
+                        || alsoNamed.map { HookMatcher.matches(entry.matcher, name: $0) } == true
+                } ?? true)
             }
             var awaited: [HookEntry] = []
             for entry in entries {
@@ -581,15 +589,27 @@ final class KestrelHooks {
     }
 
     /// The hook's process was ended while the host decided: the harness lets such a call run.
-    func lost(_ tool: String, _ arguments: JSONValue) {
+    func lost(_ tool: String, _ arguments: JSONValue, blocked: Bool = false) {
         let detail = Self.clip(Self.callText(Self.agentName(tool), arguments), 80)
-        add([row("failed", .preToolUse, nil, content: "A hook's check of \(detail) ended early, so the call may have run unchecked.",
-                 detail: detail, lines: ["Its process ended before Shepherd answered, so the call may have run unchecked. A later denial does not stop it."])])
+        let outcome = blocked ? "was blocked" : "may have run unchecked"
+        add([row("failed", .preToolUse, nil, content: "A hook's check of \(detail) ended early, so the call \(outcome).", detail: detail,
+                 lines: ["Its process ended before Shepherd answered, so the call \(outcome)." + (blocked ? "" : " A later denial does not stop it.")])])
     }
 
-    /// An adopted adapter that registered no hook runs none around tools, whatever Settings lists.
-    func toolsNeedRestart() {
-        add([row("systemMessage", .preToolUse, nil, content: "Hooks before and after tools don't run in this thread until it is restarted.")])
+    /// An adopted adapter that registered no hook runs none around tools, whatever Settings lists. With none listed,
+    /// nothing is missing. `looked` runs once the hooks have been read.
+    func toolsNeedRestart(looked: @escaping () -> Void = {}) {
+        let catalog = self.catalog, root = self.root, later = features.later
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let events: Set<HookEvent> = [.preToolUse, .postToolUse]
+            let listed = catalog.load(spaceRoots: [root]).entries.contains { $0.runs && $0.hookEvent.map(events.contains) == true }
+            later {
+                defer { looked() }
+                guard let self, listed else { return }
+                self.add([self.row("systemMessage", .preToolUse, nil,
+                                   content: "Hooks before and after tools don't run in this thread until it is restarted.")])
+            }
+        }
     }
 
     /// A tool hook's rows. Once its run is over they are only shown and kept: none steers the run that followed.

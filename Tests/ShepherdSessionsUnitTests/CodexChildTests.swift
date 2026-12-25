@@ -48,7 +48,7 @@ struct CodexChildTests {
             var configured = env
             configured["SHEPHERD_CODEX_ACCESS"] = name == "worker" ? "full" : env["SHEPHERD_CODEX_ACCESS"]
             let configuration = try CodexConfiguration(environment: configured, cwd: directory.path)
-            #expect(configuration.approvalPolicy == "never")
+            #expect(configuration.approvalPolicy as? String == "never")
             #expect(configuration.sandbox == (name == "worker" ? "workspace-write" : "read-only"))
             #expect(!configuration.hostTools && configuration.mcpServers.isEmpty)
         }

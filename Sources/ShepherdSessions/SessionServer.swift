@@ -8372,9 +8372,9 @@ public final class SessionServer: @unchecked Sendable {
             if let sessionID = leaf.sessionID, let kept = self.keptStarts[sessionID] {
                 guard !silentOnly || kept.problem == nil || kept.retrying else { return nil }
                 self.keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: kept.openingPrompts)
-                self.recordAgentFailure(agentID: agentID, problem.title)
+                self.recordAgentFailure(agentID: agentID, self.failureTitle(problem, agent: agentID))
                 self.sendToLocalApps(.agentStartProblem(agentID: agentID, problem: problem))
-                self.fleet?.dispatch.agentStopped(agentID, problem: problem)
+                self.fleet?.dispatch.agentStopped(agentID, problem: problem, title: self.failureTitle(problem, agent: agentID))
                 self.threadRevised(sessionID: sessionID)
                 return nil
             }
@@ -8387,7 +8387,7 @@ public final class SessionServer: @unchecked Sendable {
         guard let unbound else { return }
         do {
             try await updatePaneSession(tabID: unbound.tab, paneID: unbound.pane, sessionID: unbound.session)
-            await enqueueValue { self.fleet?.dispatch.agentStopped(agentID, problem: problem) }
+            await enqueueValue { self.fleet?.dispatch.agentStopped(agentID, problem: problem, title: self.failureTitle(problem, agent: agentID)) }
         } catch {
             ShepherdLog.warning("couldn't keep why \(agentID) didn't start: \(error)")
             await enqueueValue { self.keptStarts[unbound.session] = nil }
@@ -9104,6 +9104,11 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue: what ended the agent's last run badly (`Agent.lastFailure`), kept in
     /// state.json so a relaunch shows the row as failed rather than idle; nil clears it. Writes
     /// only when it changes, and never fails the run it records.
+    /// A start problem's title, naming the harness the thread runs on.
+    func failureTitle(_ problem: NativeStartProblem, agent: AgentID) -> String {
+        problem.title(for: store.state.agents.first { $0.id == agent }?.engine ?? .pi)
+    }
+
     func recordAgentFailure(agentID: AgentID, _ message: String?) {
         guard let index = recoveryAgentIndex(agentID) else { return }
         if let intent = failureIntents[agentID] {
@@ -9677,7 +9682,7 @@ public final class SessionServer: @unchecked Sendable {
             // Mac's app why (`sessionDidExit`): say so now.
             if let sessionID, let kept = self.keptStarts[sessionID], !kept.retrying, let problem = kept.problem,
                self.sessions[sessionID]?.isAlive != true, let agent = self.agentID(forSession: sessionID) {
-                self.recordAgentFailure(agentID: agent, problem.title)
+                self.recordAgentFailure(agentID: agent, self.failureTitle(problem, agent: agent))
                 self.sendToLocalApps(.agentStartProblem(agentID: agent, problem: problem))
             }
             // Revisions pi reached before its pane was bound had no agent to reach.
@@ -12511,7 +12516,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             sessions[sid] = .rpc(session, thread)
             if let adopting {
-                adopt(adopting, session: session, thread: thread, sessionQueue: sessionQueue)
+                adopt(adopting, folder: params.cwd, session: session, thread: thread, sessionQueue: sessionQueue)
                 ShepherdLog.info("rpc session \(sid) taken over: pid \(adopting.session.pid)")
                 return session.info
             }
@@ -12519,7 +12524,7 @@ public final class SessionServer: @unchecked Sendable {
             if let tools = thread.hostTools {
                 // The list may take the computer use driver's start to read: off the queue, then registered ahead of the
                 // bootstrap, so no prompt reaches the thread before its tools.
-                let environment = ShepherdHostTools.environment(launch: params.env ?? [:])
+                let environment = ShepherdHostTools.environment(launch: params.env ?? [:], folder: params.cwd)
                 let extra = thread.kestrelFeatures?.tools ?? []
                 DispatchQueue.global(qos: .userInitiated).async { [weak thread] in
                     let registration = tools.registration(environment: environment)
@@ -12556,7 +12561,7 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: continues an adopted agent's thread where the build before this one left it. Its events wait in its pipe
     /// until the thread, the host's tools and its features are back.
-    private func adopt(_ agent: HostHandoff.Agent, session: RPCSession, thread: RPCThreadState, sessionQueue: DispatchQueue) {
+    private func adopt(_ agent: HostHandoff.Agent, folder: String, session: RPCSession, thread: RPCThreadState, sessionQueue: DispatchQueue) {
         thread.adopt(agent.thread)
         // Before the helpers publish again, so a live one doesn't start a second time.
         if let hooks = agent.features?.hooks { thread.kestrelFeatures?.hooks?.adopt(hooks) }
@@ -12568,7 +12573,7 @@ public final class SessionServer: @unchecked Sendable {
             sessionQueue.async { thread.bootstrap(adopted: true) }
             return
         }
-        let environment = ShepherdHostTools.environment(launch: agent.environment)
+        let environment = ShepherdHostTools.environment(launch: agent.environment, folder: folder)
         let extra = thread.kestrelFeatures?.tools ?? []
         DispatchQueue.global(qos: .userInitiated).async {
             // Fills the tools this build answers with; its process already has them, so nothing is registered again.
@@ -13005,8 +13010,8 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
             if let problem, let agent {
-                fleet?.dispatch.agentStopped(agent, problem: problem)
-                recordAgentFailure(agentID: agent, problem.title)
+                fleet?.dispatch.agentStopped(agent, problem: problem, title: failureTitle(problem, agent: agent))
+                recordAgentFailure(agentID: agent, failureTitle(problem, agent: agent))
                 sendToLocalApps(.agentStartProblem(agentID: agent, problem: problem))
             }
             // A thread on screen pulls the problem now, not at its next poll.
@@ -13075,7 +13080,7 @@ public final class SessionServer: @unchecked Sendable {
             changed = true
         }
         // A Project task's run follows the task, not the worker's pi.
-        if let problem, !store.state.isProjectWorker(agentID), runLog.agentStopped(agentID, failure: problem.title) { changed = true }
+        if let problem, !store.state.isProjectWorker(agentID), runLog.agentStopped(agentID, failure: failureTitle(problem, agent: agentID)) { changed = true }
         guard changed else { return }
         let committedState = store.state
         scheduleRemoteState()

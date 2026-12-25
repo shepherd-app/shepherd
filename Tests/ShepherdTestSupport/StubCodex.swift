@@ -11,7 +11,8 @@ public struct StubCodex: Sendable {
     public let folder: URL
     public var runtimes: URL { folder.appendingPathComponent("harnesses", isDirectory: true) }
 
-    public static func install(in folder: URL) throws -> StubCodex {
+    /// `userHome` is the `HOME` Codex and its shells run with, for a test of the person's startup files.
+    public static func install(in folder: URL, userHome: URL? = nil) throws -> StubCodex {
         guard let spelled = realpath(folder.path, nil) else { throw CocoaError(.fileNoSuchFile) }
         defer { free(spelled) }
         let folder = URL(fileURLWithPath: String(cString: spelled), isDirectory: true)
@@ -24,6 +25,7 @@ public struct StubCodex: Sendable {
         try Data(#"{"active":"0.154.0"}"#.utf8).write(to: installation.appendingPathComponent("current.json"))
         try Data("""
         #!/bin/sh
+        \(userHome.map { "export HOME='\($0.path)'" } ?? "")
         export STUB_CODEX_STATE='\(folder.path)' STUB_CODEX_HOME='\(home.path)'
         exec python3 '\(script)' "$@"
 

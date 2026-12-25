@@ -2564,7 +2564,7 @@ final class RPCThreadState {
         let origins = origins, operationsByEntry = operationsByEntry
         return { value, message in
             if message.role == "compactionSummary", let summary = message.summary,
-               let note = compactionNotes.last(where: { $0.summary == summary }) {
+               let note = Self.compactionNote(compactionNotes, summary: summary, timestamp: message.timestamp) {
                 value.compaction?.reason = note.reason
                 value.compaction?.tokensAfter = note.after
             }

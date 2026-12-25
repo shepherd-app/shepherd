@@ -246,7 +246,7 @@ extension ShepherdTools {
             ], required: ["prompt"])
         ) { arguments, host in
             // A thread's tools run in its folder, as the extension's do.
-            let cwd = truthy(try optionalString(arguments, "cwd")) ?? FileManager.default.currentDirectoryPath
+            let cwd = truthy(try optionalString(arguments, "cwd")) ?? context.folder
             // Another harness's model is led by its id, as New thread names it ("kestrel:openai-codex/gpt-6"); the host checks it is on.
             let model = truthy(try optionalString(arguments, "model"))
             let harness = context.harnesses.count > 1 ? try optionalWord(arguments, "harness", in: context.harnesses) : nil
