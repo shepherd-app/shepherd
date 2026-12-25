@@ -330,7 +330,9 @@ jobs:
           # directories each release lands in and which asset feeds them: a
           # stable DMG also lands in beta (the superset), and a nightly-*
           # release feeds Shepherd Nightly only through Shepherd-Nightly.dmg.
-          gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags"
+          # GitHub's answers get lost too, and starting the whole job again costs minutes: ask again here instead.
+          ask() { python3 scripts/release.py attempt 20,40,60 "$@"; }
+          ask gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags"
           # Keep four completed nightlies. Freeze this selection under the publication lock;
           # prune only these superseded releases, and only after the feeds no longer name them.
           awk '/^nightly-/ { if (++n > 4) print }' "$RUNNER_TEMP/tags" > "$RUNNER_TEMP/prune-tags"
@@ -342,12 +344,12 @@ jobs:
           python3 scripts/release.py route < "$RUNNER_TEMP/feed-tags" > "$RUNNER_TEMP/routes"
           while read -r tag asset archive feeds; do
             # Metadata/download errors fail closed, including malformed eligibility records.
-            gh release view "$tag" --json assets,isDraft > "$RUNNER_TEMP/release-assets.json" </dev/null
+            ask gh release view "$tag" --json assets,isDraft > "$RUNNER_TEMP/release-assets.json"
             policy=-
             marked=$(python3 -c 'import json,sys; print(any(a["name"] == "shepherd-appcast.json" for a in json.load(open(sys.argv[1]))["assets"]))' "$RUNNER_TEMP/release-assets.json")
             if [[ "$marked" == True ]]; then
               policy="$RUNNER_TEMP/appcast-policy.json"
-              gh release download "$tag" -p shepherd-appcast.json -O "$policy" --clobber </dev/null
+              ask gh release download "$tag" -p shepherd-appcast.json -O "$policy" --clobber
             fi
             disposition=$(python3 scripts/release.py appcast-asset "$tag" "$asset" "$RUNNER_TEMP/release-assets.json" "$policy" "$RUNNER_TEMP/appcast-inputs.jsonl")
             if [[ "$disposition" == skip ]]; then continue; fi

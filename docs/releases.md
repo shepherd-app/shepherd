@@ -129,7 +129,7 @@ job). `build` compiles repository code beside the signing keys and has only `con
 - Only changed feeds are regenerated (tracked in `appcast-inputs.json` on gh-pages). It prunes old
   nightlies only after the feed push succeeds.
 - The release Mac caches verified DMGs in `.build/appcast-archives/`. The private key is never cached.
-- A DMG download or delta upload that stalls is killed and tried again (`release.py attempt`): `gh` has no
+- A release lookup, DMG download or delta upload that fails or stalls is killed and tried again (`release.py attempt`): `gh` has no
   limit of its own and ignores `SIGALRM`, so `perl -e 'alarm …'` does not stop it.
 
 ### TestFlight

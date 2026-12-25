@@ -80,6 +80,11 @@ import hashlib, json, os, sys
 from pathlib import Path
 args=sys.argv[1:]; state=Path(os.environ['FAKE_RELEASES']); releases=json.loads(state.read_text())
 with open(os.environ['FAKE_LOG'],'a') as f: f.write(json.dumps(args)+'\\n')
+if os.environ.get('FAKE_LOSE_ANSWERS'):
+ # Each question's first answer is cut off, as a dropped connection does.
+ lost=Path(os.environ['FAKE_LOG']).with_name('lost-'+hashlib.sha256(json.dumps(args[:4]).encode()).hexdigest()[:12])
+ if args[1] in ('list','view') and not lost.exists():
+  lost.touch(); print('{"isDraft":'); sys.exit('TLS handshake timeout')
 if args[:2]==['release','list']:
  print('\\n'.join(r['tag'] for r in releases if not r.get('draft')))
 elif args[:2]==['release','view']:
@@ -199,7 +204,7 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         step = shell_step("Update appcasts")
         self.assertIn(self.limits[0], step)
         result = subprocess.run(["bash", "-c", step.replace(*self.limits)], cwd=checkout,
-                                env={**self.env, "RUNNER_TEMP": str(temp)}, capture_output=True, text=True, timeout=20)
+                                env={**self.env, "RUNNER_TEMP": str(temp)}, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
@@ -304,11 +309,17 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         night = {"tag": "nightly-202610010001", "asset": "Shepherd-Nightly.dmg", "stalls": True}
         self.limits = ("attempt 90,180,600", "attempt 2,15")  # the workflow's, for this test
         result = self.publish([night])
-        self.assertIn("Attempt 1 of 2 did not finish in 2s", result.stdout)
+        self.assertIn("Attempt 1 of 2 did not finish in 2s", result.stderr)
         self.assertEqual(self.archive_downloads(), [night["tag"]] * 2)
         self.assertIn(night["tag"], self.published_files()["appcast-shepherd-nightly.xml"])
         # What was published and cached is the whole archive, not the part that arrived first.
         self.assertEqual((self.root / "archives" / night["tag"] / "archive").read_text(), night["tag"])
+
+    def test_a_lost_answer_is_asked_for_again_and_its_first_half_never_used(self):
+        self.env["FAKE_LOSE_ANSWERS"] = "1"
+        result = self.publish([{"tag": "v1.1.0", "policy": {"version": 1, "tag": "v1.1.0", "eligible": True}}, {"tag": "v1.0.0"}])
+        self.assertEqual(result.stderr.count("Attempt 1 of 3 failed (exit 1): gh release"), 3)
+        self.assertIn("v1.1.0", self.published_files()["appcast.xml"])
 
     def test_a_download_that_keeps_failing_stops_publication_after_the_last_attempt(self):
         self.publish([{"tag": "v1.0.0"}])

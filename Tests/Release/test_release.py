@@ -1043,7 +1043,7 @@ gh() {
                 (root / "scripts").mkdir()
                 for name in ("release.py", "pi_engine.py"):
                     shutil.copyfile(os.path.join(ROOT, "scripts", name), root / "scripts" / name)
-                fake = 'gh() { if [[ "$2" == view ]]; then printf \'%s\\n\' "$METADATA"; else return "$DOWNLOAD_STATUS"; fi; }\n'
+                fake = 'gh() { if [[ "$2" == view ]]; then printf \'%s\\n\' "$METADATA"; else return "$DOWNLOAD_STATUS"; fi; }\nask() { "$@"; }\n'
                 result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + fake + loop + "printf REACHED_GENERATION\n"],
                                         cwd=root, env={**os.environ, "RUNNER_TEMP": directory, "METADATA": metadata,
                                                        "DOWNLOAD_STATUS": str(download_status)}, text=True, capture_output=True, timeout=5)
@@ -1696,20 +1696,23 @@ class RetireWorkflowTests(unittest.TestCase):
 
 class AttemptTests(unittest.TestCase):
     def attempt(self, limits, text):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            return release.run_attempts(limits, ["bash", "-c", text]), out.getvalue()
+        """Its status, what it printed and what it warned, through the command the workflow runs."""
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "release.py"), "attempt", ",".join(map(str, limits)), "bash", "-c", text],
+                              capture_output=True, text=True, timeout=60)
+        self.said = done.stderr
+        return done.returncode, done.stdout
 
     def test_a_command_that_works_runs_once_and_says_nothing(self):
         with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual(self.attempt([5, 5], f"echo ran >> {directory}/log"), (0, ""))
+            self.assertEqual(self.attempt([5, 5], f"echo ran >> {directory}/log; echo answer"), (0, "answer\n"))
+            self.assertEqual(self.said, "")
             self.assertEqual(Path(directory, "log").read_text(), "ran\n")
 
     def test_a_stalled_command_that_ignores_signals_is_killed_with_its_children(self):
         with tempfile.TemporaryDirectory() as directory:
             started = time.monotonic()
-            status, said = self.attempt([0.5, 0.5], f"trap '' ALRM TERM INT; sleep 30 & echo $! >> {directory}/pids; wait")
-            self.assertEqual((status, said.count("did not finish in 0.5s")), (124, 2))
+            status, printed = self.attempt([0.5, 0.5], f"trap '' ALRM TERM INT; echo half; sleep 30 & echo $! >> {directory}/pids; wait")
+            self.assertEqual((status, printed, self.said.count("did not finish in 0.5s")), (124, "", 2))
             self.assertLess(time.monotonic() - started, 10)
             for pid in Path(directory, "pids").read_text().split():
                 state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
@@ -1717,8 +1720,8 @@ class AttemptTests(unittest.TestCase):
 
     def test_the_last_attempts_status_is_the_answer(self):
         with tempfile.TemporaryDirectory() as directory:
-            self.assertEqual(self.attempt([5, 5], f"[ -f {directory}/seen ] || {{ touch {directory}/seen; exit 7; }}")[0], 0)
-        self.assertEqual(self.attempt([5, 5], "exit 7")[0], 7)
+            self.assertEqual(self.attempt([5, 5], f"[ -f {directory}/seen ] || {{ touch {directory}/seen; echo half; exit 7; }}; echo whole"), (0, "whole\n"))
+        self.assertEqual(self.attempt([5, 5], "echo no; exit 7"), (7, "no\n"))
 
 
 if __name__ == "__main__":
