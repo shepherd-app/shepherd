@@ -12171,8 +12171,10 @@ public final class SessionServer: @unchecked Sendable {
             thread.hiddenCommands = hiddenSlashCommands
             thread.setGoalsEnabled(goalsEnabled, notifyController: false)
             thread.onCommandsListed = { [weak serverWeak] listed in serverWeak?.mergeSlashCommands(listed) }
-            if let id = session.launchAgentID, store.state.agents.first(where: { $0.id == id })?.runsOnPi == false {
+            if !onPi || params.env?["SHEPHERD_HARNESS_ENGINE"] != nil
+                || session.launchAgentID.flatMap({ id in store.state.agents.first(where: { $0.id == id })?.runsOnPi }) == false {
                 thread.enginesKeepServiceTier = true
+                thread.usesHarnessTiming = true
             }
             thread.applyServiceTier = { [weak serverWeak] tier, done in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { done("The agent is gone."); return }

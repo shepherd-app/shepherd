@@ -359,6 +359,9 @@ struct NativeThreadWireTests {
                                             liveRequest: NativeResponseTiming(sentAt: 50_000))
         #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
         #expect(Set(try Wire.object(NativeResponseTiming(sentAt: 1)).keys) == ["sentAt"], "unmeasured moments stay off the wire")
+        let harness = NativeResponseTiming(sentAt: 1_000, firstEventAt: 2_000, endedAt: 5_000, harnessTimed: true)
+        #expect(try Wire.roundTrip(harness) == harness)
+        #expect(try Wire.object(harness)["harnessTimed"] as? Bool == true)
 
         let older = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
         #expect(older.liveRequest == nil)

@@ -327,4 +327,116 @@ struct ResponseTimingTests {
         try await t.feed(#"{"type":"tool_execution_start","toolCallId":"call_big","toolName":"write","args":{"path":"App/Duo.swift","content":"x"}}"#)
         #expect(try await row()?.argumentBytes == nil, "once it runs, its arguments are whole")
     }
+
+    /// Non-Pi harnesses time each step from turn start and from when the last running tool call
+    /// finishes. Split thinking -> text assistant messages (Codex/Muse/Antigravity) stay on one
+    /// continuous step timing and survive history refresh.
+    @Test func harnessTimingTracksStepsAcrossSplitMessagesAndToolBatches() async throws {
+        let dir = try makeScratchDirectory("timing-harness")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("messages.json")
+        let history = #"[{"role":"user","content":[{"type":"text","text":"Check it"}],"timestamp":1790744350000},{"role":"assistant","content":[{"type":"text","text":"Yes."}],"stopReason":"stop","timestamp":1790744354772}]"#
+        try history.write(to: file, atomically: true, encoding: .utf8)
+        let t = try Thread(env: ["STUB_PI_MESSAGES_FILE": file.path])
+        defer { t.stop() }
+        _ = try await t.ready()
+        await withCheckedContinuation { continuation in
+            t.queue.async {
+                t.state.usesHarnessTiming = true
+                continuation.resume()
+            }
+        }
+
+        // Turn starts: waiting clock begins immediately with harnessTimed = true.
+        try await t.feed(Self.start)
+        let wait1 = try #require(try await t.snapshot().liveRequest)
+        let step1Start = try #require(wait1.sentAt)
+        #expect(wait1.harnessTimed == true && wait1.firstEventAt == nil)
+
+        // Split thinking message ends; live request stays open for the following text message.
+        let thoughtStart = #"{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":1790744351000}}"#
+        let thoughtEnd = #"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Checking."}],"stopReason":"stop","timestamp":1790744351000}}"#
+        for record in [thoughtStart] + Self.thinking + [thoughtEnd] { try await t.feed(record) }
+        let between = try #require(try await t.snapshot().liveRequest)
+        #expect(between.sentAt == step1Start && between.firstThinkingAt != nil && between.endedAt == nil)
+
+        // Tool call message ends and two parallel tools run: wait clock clears until BOTH end.
+        let callEnd = #"{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"read","arguments":{}},{"type":"toolCall","id":"c2","name":"grep","arguments":{}}],"stopReason":"toolUse","timestamp":1790744352000}}"#
+        try await t.feed(
+            callEnd,
+            #"{"type":"tool_execution_start","toolCallId":"c1","toolName":"read","args":{}}"#,
+            #"{"type":"tool_execution_start","toolCallId":"c2","toolName":"grep","args":{}}"#
+        )
+        #expect(try await t.snapshot().liveRequest == nil, "no wait clock while tools are running")
+        try await t.feed(#"{"type":"tool_execution_end","toolCallId":"c1","toolName":"read","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}"#)
+        #expect(try await t.snapshot().liveRequest == nil, "still waiting on the second tool")
+        try await t.feed(#"{"type":"tool_execution_end","toolCallId":"c2","toolName":"grep","result":{"content":[{"type":"text","text":"ok"}]},"isError":false}"#)
+        let wait2 = try #require(try await t.snapshot().liveRequest)
+        let step2Start = try #require(wait2.sentAt)
+        #expect(wait2.harnessTimed == true && step2Start >= step1Start)
+
+        // Final split thinking -> text reply inherits step2Start across both messages.
+        let thought2Start = #"{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":1790744353000}}"#
+        let thought2End = #"{"type":"message_end","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Done."}],"stopReason":"stop","timestamp":1790744353000}}"#
+        for record in [thought2Start] + Self.thinking + [thought2End] { try await t.feed(record) }
+        for record in [Self.replyStart, Self.words, Self.replyEnd] { try await t.feed(record) }
+        let liveAfterText = try await t.snapshot()
+        #expect(liveAfterText.liveRequest == nil, "finished text reply stops the live wait clock")
+        let finalTiming = try #require(reply(liveAfterText)?.timing)
+        #expect(finalTiming.sentAt == step2Start && finalTiming.harnessTimed == true)
+        #expect(finalTiming.firstThinkingAt != nil && finalTiming.firstTextAt != nil && finalTiming.endedAt != nil)
+
+        try await t.feed(#"{"type":"agent_end","messages":[]}"#, #"{"type":"agent_settled"}"#)
+        try await t.historySettled()
+        try await eventually("history projected again with harness timing") {
+            let timing = try? await t.snapshot().messages.last?.timing
+            return timing?.sentAt == step2Start && timing?.harnessTimed == true && timing?.firstThinkingAt != nil && timing?.firstTextAt != nil
+        }
+    }
+
+    /// RPC `response_timing` events let adapters stamp an earlier `firstEvent` (e.g. Claude Code's
+    /// SSE `message_start`) or upgrade a step to exact provider marks, while compaction and retries
+    /// pause and resume the harness wait clock.
+    @Test func rpcResponseTimingMarksAndCompactionRetryTransitions() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        await withCheckedContinuation { continuation in
+            t.queue.async {
+                t.state.usesHarnessTiming = true
+                continuation.resume()
+            }
+        }
+
+        try await t.feed(Self.start)
+        let wait = try #require(try await t.snapshot().liveRequest)
+        let started = try #require(wait.sentAt)
+
+        // Unsequenced firstEvent mark (Claude SSE message_start) flips liveRequest to started before deltas.
+        let sseAt = started + 50
+        try await t.feed(#"{"type":"response_timing","mark":"firstEvent","at":\#(sseAt)}"#)
+        #expect(try await t.snapshot().liveRequest?.firstEventAt == sseAt)
+
+        // Retry backoff pauses the wait clock; recovery restarts it.
+        try await t.feed(#"{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":1000}"#)
+        #expect(try await t.snapshot().liveRequest == nil)
+        try await t.feed(#"{"type":"auto_retry_end","success":true}"#)
+        #expect(try await t.snapshot().liveRequest?.harnessTimed == true)
+
+        // A sequenced provider mark upgrades the step to exact provider timing (harnessTimed == nil).
+        let exact = Date().timeIntervalSince1970 * 1000 - 2_000
+        try await t.feed(
+            #"{"type":"response_timing","seq":1,"mark":"sent","at":\#(exact)}"#,
+            #"{"type":"response_timing","seq":1,"mark":"headers","at":\#(exact + 400)}"#
+        )
+        let upgraded = try #require(try await t.snapshot().liveRequest)
+        #expect(upgraded.sentAt == exact && upgraded.headersAt == exact + 400 && upgraded.harnessTimed == nil)
+
+        // Compaction pauses the wait clock, then restarts it once compaction completes.
+        // Run last because compaction_end triggers get_state on the stub, which reports isStreaming: false.
+        try await t.feed(#"{"type":"compaction_start","reason":"auto"}"#)
+        #expect(try await t.snapshot().liveRequest == nil)
+        try await t.feed(#"{"type":"compaction_end","reason":"auto","aborted":false}"#)
+        #expect(try await t.snapshot().liveRequest?.harnessTimed == true)
+    }
 }
