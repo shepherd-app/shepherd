@@ -60,6 +60,7 @@ Legacy feeds (`appcast-rc.xml`, `appcast-nightly.xml`) publish untagged beta ite
 - `build` writes a manifest (`release_runner.py manifest`) binding DMG SHA-256 to run/attempt/SHA/build/tag/version; `release` runs `release_runner.py verify` before creating tags/releases.
 - Packages stage in `.build/release-packages/<run>-<attempt>/` on the release Mac (pruned after 2 days). On `release` failure, re-run the **whole** workflow (re-running only the failed job bumps attempt and misses the package).
 - Releases create as drafts and publish only once the DMG and its appcast record exist.
+- A release lookup, DMG download or delta upload that fails or stalls is killed and tried again (`release.py attempt`): `gh` has no limit of its own and ignores `SIGALRM`, so `perl -e 'alarm …'` does not stop it.
 - `publish-appcasts` serializes on `appcast-publication`, rereads all eligible published non-ad-hoc releases, regenerates only changed feeds (`appcast-inputs.json` on `gh-pages`), caches DMGs in `.build/appcast-archives/` (never the private key), and prunes old nightlies only after feed push succeeds.
 
 ### TestFlight

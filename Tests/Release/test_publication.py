@@ -65,6 +65,7 @@ class PublicationTests(unittest.TestCase):
                     "FAKE_RELEASES": str(self.state), "FAKE_LOG": str(self.log),
                     "SPARKLE_PRIVATE_KEY": "fixture-not-secret", "TAG": "trigger", "GH_TOKEN": "fake"}
         self.pin = {"identity": "sparkle", "state": {"revision": "c" * 40}}
+        self.limits = ("attempt 90,180,1200", "attempt 10,10,10")  # the workflow's, and a shorter pause between attempts
         self.program("curl", '''#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
@@ -79,6 +80,11 @@ import hashlib, json, os, sys
 from pathlib import Path
 args=sys.argv[1:]; state=Path(os.environ['FAKE_RELEASES']); releases=json.loads(state.read_text())
 with open(os.environ['FAKE_LOG'],'a') as f: f.write(json.dumps(args)+'\\n')
+if os.environ.get('FAKE_LOSE_ANSWERS'):
+ # Each question's first answer is cut off, as a dropped connection does.
+ lost=Path(os.environ['FAKE_LOG']).with_name('lost-'+hashlib.sha256(json.dumps(args[:4]).encode()).hexdigest()[:12])
+ if args[1] in ('list','view') and not lost.exists():
+  lost.touch(); print('{"isDraft":'); sys.exit('TLS handshake timeout')
 if args[:2]==['release','list']:
  print('\\n'.join(r['tag'] for r in releases if not r.get('draft')))
 elif args[:2]==['release','view']:
@@ -93,6 +99,11 @@ elif args[:2]==['release','view']:
 elif args[:2]==['release','download']:
  r=next(r for r in releases if r['tag']==args[2]); asset=args[args.index('-p')+1]
  if r.get('downloadFails'): sys.exit(23)
+ if r.get('stalls') and asset!='shepherd-appcast.json':
+  # A transfer that stops partway, once: part of the file, then nothing.
+  first=Path(os.environ['FAKE_LOG']).with_name('stalled')
+  if not first.exists():
+   import time; first.touch(); Path(args[args.index('-O')+1]).write_text('part'); time.sleep(60)
  content=json.dumps(r['policy']) if asset=='shepherd-appcast.json' else r.get('downloads',r['tag'])
  Path(args[args.index('-O')+1]).write_text(content)
 elif args[:2]==['release','delete']:
@@ -191,8 +202,10 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
             temp = checkout / "temp"
             temp.mkdir()
         self.checkout = checkout
-        result = subprocess.run(["bash", "-c", shell_step("Update appcasts")], cwd=checkout,
-                                env={**self.env, "RUNNER_TEMP": str(temp)}, capture_output=True, text=True, timeout=20)
+        step = shell_step("Update appcasts")
+        self.assertIn(self.limits[0], step)
+        result = subprocess.run(["bash", "-c", step.replace(*self.limits)], cwd=checkout,
+                                env={**self.env, "RUNNER_TEMP": str(temp)}, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
 
@@ -290,6 +303,32 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         # Releases that drop out of the snapshot leave the cache.
         self.publish([{**third, "tag": "nightly-202610010005"}, third])
         self.assertEqual(sorted(os.listdir(self.root / "archives")), ["nightly-202610010003", "nightly-202610010005"])
+
+    def test_a_download_that_stalls_partway_is_killed_and_started_again(self):
+        self.env["FAKE_REAL_ASSETS"] = "1"
+        self.env["APPCAST_ARCHIVE_CACHE"] = str(self.root / "archives")
+        night = {"tag": "nightly-202610010001", "asset": "Shepherd-Nightly.dmg", "stalls": True}
+        self.limits = ("attempt 90,180,1200", "attempt 6,30")
+        result = self.publish([night])
+        self.assertIn("Attempt 1 of 2 did not finish in 6s", result.stderr)
+        self.assertEqual(self.archive_downloads(), [night["tag"]] * 2)
+        self.assertIn(night["tag"], self.published_files()["appcast-shepherd-nightly.xml"])
+        # What was published and cached is the whole archive, not the part that arrived first.
+        self.assertEqual((self.root / "archives" / night["tag"] / "archive").read_text(), night["tag"])
+
+    def test_a_lost_answer_is_asked_for_again_and_its_first_half_never_used(self):
+        self.env["FAKE_LOSE_ANSWERS"] = "1"
+        result = self.publish([{"tag": "v1.1.0", "policy": {"version": 1, "tag": "v1.1.0", "eligible": True}}, {"tag": "v1.0.0"}])
+        self.assertEqual(result.stderr.count("Attempt 1 of 3 failed (exit 1): gh release"), 3)
+        self.assertIn("v1.1.0", self.published_files()["appcast.xml"])
+
+    def test_a_download_that_keeps_failing_stops_publication_after_the_last_attempt(self):
+        self.publish([{"tag": "v1.0.0"}])
+        before = self.published_files()
+        self.log.write_text("")
+        self.publish([{"tag": "v1.1.0", "downloadFails": True}, {"tag": "v1.0.0"}], expected=23)
+        self.assertEqual(self.archive_downloads(), ["v1.1.0"] * 3)
+        self.assertEqual(self.published_files(), before)
 
     def test_without_the_cache_the_archives_download_as_before(self):
         releases = [{"tag": "nightly-202610010002", "asset": "Shepherd-Nightly.dmg"},
@@ -389,7 +428,7 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
             self.state.write_text(json.dumps([{'tag': 'v1.1.0'}, {'tag': 'v1.0.0'}]))
         finally:
             (gate / 'released').touch()
-            worker.join(timeout=20)
+            worker.join(timeout=90)
         self.assertFalse(worker.is_alive())
         if failures:
             raise failures[0]

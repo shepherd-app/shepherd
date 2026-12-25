@@ -392,7 +392,9 @@ jobs:
           # directories each release lands in and which asset feeds them: a
           # stable DMG also lands in beta (the superset), and a nightly-*
           # release feeds Shepherd Nightly only through Shepherd-Nightly.dmg.
-          gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags"
+          # GitHub's answers get lost too, and starting the whole job again costs minutes: ask again here instead.
+          ask() { python3 scripts/release.py attempt 20,40,60 "$@"; }
+          ask gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags"
           # Keep four completed nightlies. Freeze this selection under the publication lock;
           # prune only these superseded releases, and only after the feeds no longer name them.
           awk '/^nightly-/ { if (++n > 4) print }' "$RUNNER_TEMP/tags" > "$RUNNER_TEMP/prune-tags"
@@ -404,12 +406,12 @@ jobs:
           python3 scripts/release.py route < "$RUNNER_TEMP/feed-tags" > "$RUNNER_TEMP/routes"
           while read -r tag asset archive feeds; do
             # Metadata/download errors fail closed, including malformed eligibility records.
-            gh release view "$tag" --json assets,isDraft > "$RUNNER_TEMP/release-assets.json" </dev/null
+            ask gh release view "$tag" --json assets,isDraft > "$RUNNER_TEMP/release-assets.json"
             policy=-
             marked=$(python3 -c 'import json,sys; print(any(a["name"] == "shepherd-appcast.json" for a in json.load(open(sys.argv[1]))["assets"]))' "$RUNNER_TEMP/release-assets.json")
             if [[ "$marked" == True ]]; then
               policy="$RUNNER_TEMP/appcast-policy.json"
-              gh release download "$tag" -p shepherd-appcast.json -O "$policy" --clobber </dev/null
+              ask gh release download "$tag" -p shepherd-appcast.json -O "$policy" --clobber
             fi
             disposition=$(python3 scripts/release.py appcast-asset "$tag" "$asset" "$RUNNER_TEMP/release-assets.json" "$policy" "$RUNNER_TEMP/appcast-inputs.jsonl")
             if [[ "$disposition" == skip ]]; then continue; fi
@@ -431,7 +433,9 @@ jobs:
                 return 0
               fi
             fi
-            gh release download "$tag" -p "$asset" -O "$dest" </dev/null
+            # On the release Mac this download has stopped moving and held the runner until the job's 45-minute
+            # limit. It normally takes seconds, so give up early and start again, with more time each time.
+            python3 scripts/release.py attempt 90,180,1200 gh release download "$tag" -p "$asset" -O "$dest" --clobber
             if [[ -n "${APPCAST_ARCHIVE_CACHE:-}" ]]; then
               python3 scripts/release.py cache-archive "$APPCAST_ARCHIVE_CACHE" "$RUNNER_TEMP/appcast-inputs.jsonl" "$tag" "$dest"
             fi
@@ -491,7 +495,7 @@ jobs:
               deltas=()
               while IFS= read -r delta; do deltas+=("$delta"); done < "$RUNNER_TEMP/deltas.txt"
               if [[ ${#deltas[@]} -gt 0 ]]; then
-                gh release upload "$latest" "${deltas[@]}" --clobber </dev/null
+                python3 scripts/release.py attempt 180,600 gh release upload "$latest" "${deltas[@]}" --clobber
               fi
             fi
             echo "Appcast generation/deltas ($dir): $((SECONDS - phase))s"
