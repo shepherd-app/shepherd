@@ -1711,9 +1711,9 @@ class AttemptTests(unittest.TestCase):
     def test_a_stalled_command_that_ignores_signals_is_killed_with_its_children(self):
         with tempfile.TemporaryDirectory() as directory:
             started = time.monotonic()
-            status, printed = self.attempt([0.5, 0.5], f"trap '' ALRM TERM INT; echo half; sleep 30 & echo $! >> {directory}/pids; wait")
-            self.assertEqual((status, printed, self.said.count("did not finish in 0.5s")), (124, "", 2))
-            self.assertLess(time.monotonic() - started, 10)
+            status, printed = self.attempt([3, 3], f"trap '' ALRM TERM INT; echo half; sleep 30 & echo $! >> {directory}/pids; wait")
+            self.assertEqual((status, printed, self.said.count("did not finish in 3s")), (124, "", 2))
+            self.assertLess(time.monotonic() - started, 25)
             for pid in Path(directory, "pids").read_text().split():
                 state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
                 self.assertTrue(not state or state.startswith("Z"), f"{pid} is still running ({state})")

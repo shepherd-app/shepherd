@@ -513,6 +513,7 @@ def run_attempts(limits: list[float], command: list[str]) -> int:
             sys.stdout.buffer.write(output)
             sys.stdout.flush()
             return status
+        time.sleep(min(5, limit / 10))  # a refused connection fails at once: don't spend every attempt on the same second
     return status
 
 

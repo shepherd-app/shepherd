@@ -65,7 +65,7 @@ class PublicationTests(unittest.TestCase):
                     "FAKE_RELEASES": str(self.state), "FAKE_LOG": str(self.log),
                     "SPARKLE_PRIVATE_KEY": "fixture-not-secret", "TAG": "trigger", "GH_TOKEN": "fake"}
         self.pin = {"identity": "sparkle", "state": {"revision": "c" * 40}}
-        self.limits = ("attempt 90,180,600",) * 2
+        self.limits = ("attempt 90,180,600", "attempt 10,10,10")  # the workflow's, and a shorter pause between attempts
         self.program("curl", '''#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
@@ -307,9 +307,9 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         self.env["FAKE_REAL_ASSETS"] = "1"
         self.env["APPCAST_ARCHIVE_CACHE"] = str(self.root / "archives")
         night = {"tag": "nightly-202610010001", "asset": "Shepherd-Nightly.dmg", "stalls": True}
-        self.limits = ("attempt 90,180,600", "attempt 2,15")  # the workflow's, for this test
+        self.limits = ("attempt 90,180,600", "attempt 6,30")
         result = self.publish([night])
-        self.assertIn("Attempt 1 of 2 did not finish in 2s", result.stderr)
+        self.assertIn("Attempt 1 of 2 did not finish in 6s", result.stderr)
         self.assertEqual(self.archive_downloads(), [night["tag"]] * 2)
         self.assertIn(night["tag"], self.published_files()["appcast-shepherd-nightly.xml"])
         # What was published and cached is the whole archive, not the part that arrived first.
@@ -427,7 +427,7 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
             self.state.write_text(json.dumps([{'tag': 'v1.1.0'}, {'tag': 'v1.0.0'}]))
         finally:
             (gate / 'released').touch()
-            worker.join(timeout=20)
+            worker.join(timeout=90)
         self.assertFalse(worker.is_alive())
         if failures:
             raise failures[0]
