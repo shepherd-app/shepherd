@@ -80,6 +80,31 @@ struct KestrelGoalTests {
         #expect(goal.goal?.tokensUsed == 0)
     }
 
+    /// A changed reminder loses the prompt cache from there on.
+    @Test func anAnsweredQuestionLeavesTheReminderAsItWasAndAnEditChangesIt() throws {
+        let directory = try makeScratchDirectory("kestrel-goal")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let features = Self.features("kestrel", directory)
+        let goal = try #require(features.goal)
+        features.observe(.agentStart)
+        #expect(features.intercept(.prompt(message: "/goal ship it"), answer: { _ in }))
+        let revision = try #require(goal.goal?.revision)
+        var seen: Set<String> = [features.handoff.goalReminder]
+        #expect(seen.first?.contains("SHEPHERD_GOAL_CURRENT_DATA:") == true)
+        for id in ["q1", "q2", "q3"] {
+            features.observe(.toolExecutionStart(toolCallId: id, toolName: "ask_user", args: nil))
+            features.observe(.toolExecutionEnd(toolCallId: id, toolName: "ask_user", result: nil, isError: false))
+            #expect(goal.goal?.state == .working)
+            seen.insert(features.handoff.goalReminder)
+        }
+        let moved = try #require(goal.goal?.revision)
+        #expect(moved > revision)
+        #expect(seen.count == 1)
+        #expect(features.intercept(.prompt(message: #"/shepherd-goal {"action":"edit","text":"ship it well"}"#), answer: { _ in }))
+        #expect(!seen.contains(features.handoff.goalReminder))
+        #expect(features.handoff.goalReminder.contains("ship it well"))
+    }
+
     @Test func aThreadThatNeverHadAGoalSaysNothingOfOne() throws {
         let directory = try makeScratchDirectory("kestrel-goal")
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -143,6 +143,21 @@ test("the goal reminder leads the request so the conversation prompt cache survi
   const { messages } = f.emit("context", { messages: history });
   assert.match(messages[0].content[0].text, /SHEPHERD_GOAL_CURRENT_DATA/);
   assert.deepEqual(messages.slice(1), history);
+
+  // An answered question moves the goal's revision, not its reminder; an edit is a new goal to read.
+  const reminder = () => f.emit("context", { messages: history }).messages[0].content[0].text;
+  const seen = new Set([reminder()]), { revision } = f.goal;
+  await f.emit("before_agent_start");
+  for (const toolCallId of ["q1", "q2", "q3"]) {
+    await f.emit("tool_execution_start", { toolName: "ask_user", toolCallId });
+    await f.emit("tool_execution_end", { toolCallId, isError: false });
+    assert.equal(f.goal.state, "working");
+    seen.add(reminder());
+  }
+  assert(f.goal.revision > revision);
+  assert.equal(seen.size, 1);
+  await f.action({ action: "edit", text: "Acceptance and lint pass" });
+  assert(!seen.has(reminder())); assert.match(reminder(), /Acceptance and lint pass/);
 });
 
 test("restore survives a cleared goal and resumes the goal saved after it with its text and counters", async () => {
