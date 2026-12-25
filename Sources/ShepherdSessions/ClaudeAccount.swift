@@ -54,6 +54,7 @@ public struct ClaudeAccount: Sendable {
     package func threadEnvironment() throws -> [String: String] {
         var env = try environment()
         if let person = person() {
+            env["PATH"] = ClaudeCommandShell.path(person)
             env["CLAUDE_CODE_SHELL_PREFIX"] = try ClaudeCommandShell.prefix(root: root, person: person)
         }
         return env

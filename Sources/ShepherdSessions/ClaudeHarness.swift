@@ -236,7 +236,9 @@ public struct ClaudeHarness: AgentHarness {
         if environment[KestrelLaunch.hostToolsKey] == "1" {
             let id = UUID()
             environment[ClaudeToolRelay.idKey] = id.uuidString
+            // Claude Code gives up on a tool that is silent for 30 minutes, and ask_user waits for a person.
             servers["shepherd"] = ["command": app, "args": [proxy, ClaudeToolRelay.directory(for: id) + "/tools"],
+                                   "timeout": KestrelLaunch.hostToolTimeout * 1000,
                                    "env": ["ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": ""]] as [String: Any]
         }
         try PiHome.write(JSONSerialization.data(withJSONObject: ["mcpServers": servers]),

@@ -9404,6 +9404,12 @@ public final class SessionServer: @unchecked Sendable {
         liveRenames[agentID] = pending
         thread.session.request(.setSessionName(pending.name)) { [weak self] result in
             guard let self, self.liveRenames[agentID] === pending, !pending.observed else { return }
+            // Pi and Kestrel report the new name themselves. The other harnesses only answer that they took it.
+            if case .success(let response) = result, response.success, let engine = agent.engine, engine != .pi, engine != .kestrel,
+               let owner = self.rpcThread(forAgent: agentID) {
+                self.sessionNameChanged(pending.name, agentID: agentID, owner: owner)
+                if pending.observed { return }
+            }
             self.liveRenames[agentID] = nil
             if case .success(let response) = result, !response.success, let error = response.error {
                 pending.finish(.failure(ProjectFileError("rename_refused", error)))

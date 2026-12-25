@@ -142,12 +142,35 @@ struct ClaudeCommandShellTests {
         #expect(with.hasSuffix("\nsubstituted\njoined=ls\n"))
     }
 
+    /// As the CLI's shell snapshot does, each command here starts by setting the CLI's own PATH.
+    @Test func commandsFindThePersonsProgramsAfterTheSystems() async throws {
+        let mac = Mac(dir: try scratch.make())
+        let bin = mac.person.appendingPathComponent("bin")
+        try mac.write("", to: mac.person.appendingPathComponent(".gitconfig"))
+        for name in ["lantern", "stat"] {
+            try mac.write("#!/bin/sh\necho theirs\n", to: bin.appendingPathComponent(name))
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent(name).path)
+        }
+        let person = ClaudePerson(home: mac.person, shell: ["PATH": "relative:/usr/bin:\(bin.path)"])
+        let account = ClaudeAccount(executable: mac.dir.appendingPathComponent("cli"), root: mac.root, keys: NoKeys(), person: { person })
+        let path = try #require(try account.threadEnvironment()["PATH"])
+        #expect(path == "/usr/bin:/bin:/usr/sbin:/sbin:\(bin.path)")
+        #expect(try account.environment()["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin", "sign-in runs nothing of theirs")
+        #expect(try await mac.turn("export PATH=\(shellQuoted(path)); lantern; command -v stat") == "theirs\n/usr/bin/stat\n")
+    }
+
+    @Test func aPatternThatMatchesNothingDoesNotEndTheCommand() async throws {
+        let mac = Mac(dir: try scratch.make())
+        try mac.write("", to: mac.person.appendingPathComponent(".gitconfig"))
+        #expect(try await mac.turn("echo --include=*.nothing; echo after") == "--include=*.nothing\nafter\n")
+    }
+
     @Test func theLaunchCarriesWhereTheirShellKeepsGitAndGh() {
         let shell = ["XDG_CONFIG_HOME": "/fixture/config", "GH_CONFIG_DIR": "", "GIT_CONFIG_GLOBAL": "/fixture/gitconfig",
-                     "UNRELATED": "no"]
+                     "PATH": "/fixture/bin", "UNRELATED": "no"]
         LoginShell.$suppliedEnvironment.withValue(shell) {
             #expect(ClaudeCommandShell.hostLocations
-                == ["XDG_CONFIG_HOME": "/fixture/config", "GIT_CONFIG_GLOBAL": "/fixture/gitconfig"])
+                == ["XDG_CONFIG_HOME": "/fixture/config", "GIT_CONFIG_GLOBAL": "/fixture/gitconfig", "PATH": "/fixture/bin"])
         }
     }
 }

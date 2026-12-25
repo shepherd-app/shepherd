@@ -33,7 +33,19 @@ enum ClaudeCommandShell {
     }
 
     /// What the host adds to a Claude launch: as the login shell sets them, else as the host has them. Blocking the first time.
-    static var hostLocations: [String: String] { locations(LoginShell.exported ?? ProcessInfo.processInfo.environment) }
+    static var hostLocations: [String: String] {
+        let shell = LoginShell.exported ?? ProcessInfo.processInfo.environment
+        return locations(shell).merging(shell.filter { $0.key == "PATH" && !$0.value.isEmpty }) { $1 }
+    }
+
+    /// The PATH a turn's Claude Code starts with, which it gives each command in its shell snapshot, after the prefix ran.
+    /// Without the person's folders a thread has no gh, node or pnpm. The system's come first, so `stat` and `sed` stay
+    /// macOS's where the person also has GNU's.
+    static func path(_ person: ClaudePerson) -> String {
+        let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        let own = (person.shell["PATH"] ?? "").split(separator: ":").map(String.init)
+        return (system + own.filter { $0.hasPrefix("/") && !system.contains($0) }).joined(separator: ":")
+    }
 
     /// `CLAUDE_CODE_SHELL_PREFIX` for a thread, or nil to leave its commands in the private home: they have no git or
     /// gh settings. A sign-in made in that home stays in use until they have their own.
@@ -59,7 +71,8 @@ enum ClaudeCommandShell {
         let lines = ["#!/bin/sh"] + exports.sorted { $0.key < $1.key }.map { "export \($0.key)=\(shellQuoted($0.value))" }
             // The shell Claude Code runs commands in without a prefix. `-f`: their `.zshenv` could print into an MCP
             // server's output or undo these. `noequals`: an MCP argument such as `=x` is not a command to look up.
-            + [#"exec /bin/zsh -f -o noequals -c "$1""#]
+            // `nonomatch`: a pattern that matches no file (`--include=*.swift`) is passed on, as in bash, not the end of the command.
+            + [#"exec /bin/zsh -f -o noequals -o nonomatch -c "$1""#]
         try PiHome.write(Data((lines.joined(separator: "\n") + "\n").utf8), to: script, mode: 0o700)
         return script.path
     }
