@@ -426,6 +426,7 @@ final class RPCThreadState {
     /// Called on the session queue when the question the thread asks first changes (nil once
     /// none is open): the sidebar's Needs you says why without reading the thread.
     var onQuestionChanged: ((AgentQuestion?) -> Void)?
+    var onQuestionsRestored: (() -> Void)?
     private var askedQuestion: AgentQuestion?
     /// The short reason of each open dialog an asking tool opened, by dialog id.
     private var dialogReasons: [String: String] = [:]
@@ -1030,6 +1031,8 @@ final class RPCThreadState {
             ShepherdLog.warning("Skill file observation failed for session \(session.id): \(error)")
         case .boundaryHeld:
             onBoundaryHeld?()
+        case .questionsRestored:
+            onQuestionsRestored?()
         case .backgroundWait(let work):
             backgroundSince = work == nil ? nil : backgroundWork == nil ? Date().timeIntervalSince1970 * 1000 : backgroundSince
             backgroundWork = work.map { String($0.prefix(Self.backgroundWorkLimit)) }

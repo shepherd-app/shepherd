@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSpeech
+import ShepherdUI
 
 // New thread track's screens: the form, Where it runs (the iPad's Run on popover), the model
 // picker, Add repo's folder browser, a host on an older Shepherd, images, an error, and every
@@ -70,6 +71,7 @@ extension FixtureCatalog {
                           prepare: { app in
                               await NewThreadFixtures.form { $0.panel = .model }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                              await ModelPickerCheck.run()
                           }),
             // The picker where the host has Kestrel on (PickerPhone, PickerIPad): it opens on Kestrel, the chosen model's harness.
             FixtureScreen(name: "newthread-models-harnesses", hosts: NewThreadFixtures.harnessHosts(),
@@ -80,6 +82,7 @@ extension FixtureCatalog {
                                   form.panel = .model
                               }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                              await ModelPickerCheck.run()
                           }),
             // Codex on beside pi: the picker opens on it, its models led by its id.
             FixtureScreen(name: "newthread-models-codex", hosts: NewThreadFixtures.codexHosts(),
@@ -90,7 +93,17 @@ extension FixtureCatalog {
                                   form.panel = .model
                               }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                              await ModelPickerCheck.run()
                           }),
+            // The picker presented while the prompt's keyboard is still coming up, which used to leave its list a sliver.
+            FixtureScreen(name: "newthread-models-keyboard", hosts: NewThreadFixtures.hosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { _ in
+                              await NewThreadFixtures.form()
+                              await FixtureWindows.wait("the keyboard that opens the picker", seconds: 10) { NewThreadModel.active?.panel == .model }
+                              await ModelPickerCheck.run()
+                          },
+                          setup: { NewThreadFixtures.openModelsOnKeyboard() }),
             FixtureScreen(name: "newthread-picker-changes", hosts: NewThreadFixtures.harnessHosts(),
                           routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
                           prepare: { _ in
@@ -99,6 +112,7 @@ extension FixtureCatalog {
                                   form.setModel("kestrel:openai-codex/gpt-6")
                                   form.panel = .model
                               }
+                              await ModelPickerCheck.run()
                               await NewThreadFixtures.exercisePicker()
                           }),
             FixtureScreen(name: "newthread-models-recent", hosts: {
@@ -302,6 +316,20 @@ enum NewThreadFixtures {
         return reply(request)
     }
 
+    @MainActor private static var keyboardObserver: NSObjectProtocol?
+
+    /// Opens the model picker from the first `keyboardWillShow`, inside the window where the sheet and the keyboard race.
+    @MainActor static func openModelsOnKeyboard() {
+        keyboardObserver = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillShowNotification,
+                                                                  object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                keyboardObserver.map(NotificationCenter.default.removeObserver)
+                keyboardObserver = nil
+                NewThreadModel.active?.panel = .model
+            }
+        }
+    }
+
     /// Waits for the form and its host's defaults, fills the board's prompt and branch, then
     /// runs `change`.
     @MainActor static func form(_ change: (NewThreadModel) -> Void = { _ in }) async {
@@ -373,6 +401,58 @@ enum NewThreadFixtures {
         }
         guard let data = rendered.pngData() else { return nil }
         return NewThreadImages.prepare(data, name: name)
+    }
+}
+
+/// An open model picker, sheet or popover: at rest, a model row is drawn inside a list at least a touch tall.
+@MainActor enum ModelPickerCheck {
+    struct Sample: Equatable {
+        var lists: [CGRect]
+        var rows: Int
+    }
+
+    static func run() async {
+        SidebarAutomationsCheck.enableAccessibility()
+        // Settled: the same lists and rows for 20 polls (about 1 s). The sheet resizes after it appears.
+        var last: Sample?
+        var steady = 0
+        await FixtureWindows.wait("the model picker, presented and settled", seconds: 15) {
+            guard let sample = measure() else { steady = 0; last = nil; return false }
+            steady = sample == last ? steady + 1 : 0
+            last = sample
+            return steady >= 20
+        }
+        guard let sample = last else { FixtureCheck.fail("the model picker closed") }
+        FixtureCheck.check(sample.rows > 0, "the model picker draws a model row (\(sample.rows) drawn, lists \(sample.lists.map { Int($0.height) })pt tall)")
+    }
+
+    /// Nil until the picker is up with models to draw.
+    static func measure() -> Sample? {
+        guard let picker = MobileHarnessPicker.active, !picker.loading, let presented, presented.transitionCoordinator == nil,
+              let window = presented.view.window else { return nil }
+        let names = picker.sections.flatMap(\.rows).map(\.spoken)
+        guard !names.isEmpty else { return nil }
+        func scrollViews(in view: UIView) -> [UIScrollView] {
+            ((view as? UIScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
+        }
+        let screen = UIAccessibility.convertToScreenCoordinates(window.bounds, in: window)
+        let lists = scrollViews(in: presented.view).map { UIAccessibility.convertToScreenCoordinates($0.bounds, in: $0).intersection(screen) }
+        let rows = NewThreadPopoverCheck.elements(in: presented).filter { element in
+            guard let label = element.accessibilityLabel, names.contains(where: label.hasPrefix) else { return false }
+            let middle = CGPoint(x: element.accessibilityFrame.midX, y: element.accessibilityFrame.midY)
+            return lists.contains { $0.height >= SH.Height.touch && $0.contains(middle) }
+        }
+        return Sample(lists: lists, rows: rows.count)
+    }
+
+    /// The topmost presented controller of the primary scene.
+    private static var presented: UIViewController? {
+        for window in FixtureWindows.shared.primary?.windows ?? [] {
+            var top = window.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            if let top, top !== window.rootViewController { return top }
+        }
+        return nil
     }
 }
 

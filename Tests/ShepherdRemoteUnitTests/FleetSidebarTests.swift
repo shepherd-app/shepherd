@@ -56,6 +56,19 @@ struct FleetSidebarTests {
         #expect(seen.supervisionQueues(model).review.isEmpty)
     }
 
+    /// A thread whose harness stopped says so in lists and search, in the Mac list's word.
+    @Test func aStoppedHarnessReadsStoppedInListsAndSearch() throws {
+        var stopped = Self.agent("died", .idle, active: 1)
+        stopped.harnessStopped = true
+        let model = FleetModel(hosts: Self.hosts([stopped, Self.agent("rests", .idle, active: 2)]), digests: [:])
+        let details = Dictionary(uniqueKeysWithValues: model.recents.map { ($0.ref.agent.rawValue, $0.detail) })
+        #expect(details["died"]?.hasPrefix("stopped") == true && details["rests"]?.hasPrefix("idle") == true)
+        let target = SearchTarget(host: F.studio, hostName: "Studio", agent: stopped.id, title: "died", status: .idle,
+                                  space: nil, online: true, searchable: true, stopped: true)
+        let row = try #require(CrossHostSearch.Prepared("died", targets: [target], hosts: []).results(outcomes: [:]).sections.first?.rows.first)
+        #expect(row.detail.map(\.text).joined() == "stopped")
+    }
+
     /// A failed turn stays on the glance surfaces until it was seen: opened here, or on another device.
     @Test func aFailureIsSeenByOpeningItsThreadOrFromAnotherDevice() {
         var failed = Self.agent("failed", .done, active: 1_000)

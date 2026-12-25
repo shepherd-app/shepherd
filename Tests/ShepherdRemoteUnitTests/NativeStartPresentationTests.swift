@@ -347,3 +347,29 @@ struct NativeStartRestartTests {
         #expect(NativeStartProblem(kind: kind).statusLabel == (kind == .stopped ? "Stopped" : "Can't start"))
     }
 }
+
+/// A stopped thread the host starts again on a message (Claude Code's): the composer stays usable.
+@Suite("Send to a stopped thread that resumes", .timeLimit(.minutes(1)))
+@MainActor
+struct NativeResumeOnSendTests {
+    typealias F = Fixture
+
+    @Test(arguments: [true, false])
+    func aMessageGoesOnceAndTheThreadReadsAsStarting(resumes: Bool) async {
+        var snapshot = F.snapshot(generation: "preview", actions: [], messages: [F.assistant("from the file", id: "a")])
+        snapshot.preview = true
+        snapshot.startProblem = NativeStartProblem(kind: .stopped, exitCode: 69, resumesOnSend: resumes ? true : nil)
+        let host = FakeHost(snapshot)
+        let store = manualStore()
+        let task = await start(store, host)
+        defer { task.cancel() }
+        #expect(store.acceptsSend == resumes)
+        guard resumes, store.acceptsSend else { return }
+        host.acceptAll()
+        store.draft = "go on"
+        await store.send()
+        let sends = host.actions.filter { if case .send = $0 { true } else { false } }
+        #expect(sends.count == 1)
+        #expect(store.startProblem == nil && store.starting && store.draft.isEmpty)
+    }
+}

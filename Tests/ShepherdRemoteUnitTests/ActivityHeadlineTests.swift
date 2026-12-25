@@ -80,6 +80,13 @@ struct ActivityHeadlineTests {
         #expect(NativeActivityCall(edit("a.swift", "c")).rowVerb == "Edited")
     }
 
+    /// A helper's start that has no card reads in words, not as "Spawn".
+    @Test(arguments: [("running", false, "Starting a subagent"), ("complete", false, "Started a subagent"),
+                      ("complete", true, "Couldn’t start the subagent")])
+    func aHelperStartReadsInWords(status: String, error: Bool, verb: String) {
+        #expect(NativeActivityCall(F.tool("shepherd_child_start", args: "{}", error: error, status: status)).rowVerb == verb)
+    }
+
     /// A tool with words of its own reads in them when the line is opened, never by its name (Muse Code's to-dos, a goal).
     @Test(arguments: [("write_todos", "complete", false, "Updated the to-do list"), ("write_todos", "running", false, "Updating the to-do list"),
                       ("write_todos", "complete", true, "Couldn’t update the to-do list"), ("read_memory", "complete", false, "Read memory"),

@@ -70,6 +70,7 @@ struct RPCSessionTests {
             case .toolCancel: "tool_cancel"
             case .harnessRequest(let kind, _, _): "\(kind)_request"
             case .boundaryHeld: "boundary_held"
+            case .questionsRestored: "questions_restored"
             case .backgroundWait: "background_wait"
             case .unknown(let type): "unknown:\(type)"
             }

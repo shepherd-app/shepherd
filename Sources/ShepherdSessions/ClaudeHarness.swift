@@ -288,7 +288,11 @@ public struct ClaudeHarness: AgentHarness {
                 try PiHome.write(JSONSerialization.data(withJSONObject: ["mcpServers": servers]), to: config, mode: 0o600)
             }
             args += ["--mcp-config", config.path]
-            try ClaudeAdapter.run(arguments: args, account: account)
+            try ClaudeAdapter.run(arguments: args, account: account, onCLILost: child ? nil : {
+                relay?.stop()
+                FileHandle.standardError.write(Data("Claude Code stopped unexpectedly.\n".utf8))
+                exit(69)
+            })
             relay?.stop()
             exit(0)
         } catch {

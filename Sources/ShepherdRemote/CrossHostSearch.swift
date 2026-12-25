@@ -25,11 +25,13 @@ public struct SearchTarget: Hashable, Sendable, Identifiable {
     public var online: Bool
     /// The host answers `agentQuery(.search)`: connected, and new enough to inspect agents.
     public var searchable: Bool
+    /// The thread's harness stopped (`Agent.harnessStopped`).
+    public var stopped: Bool
 
     public var id: ID { ID(host: host, agent: agent) }
 
     public init(host: UUID, hostName: String, agent: AgentID, title: String, status: AgentStatus, space: String?,
-                online: Bool, searchable: Bool) {
+                online: Bool, searchable: Bool, stopped: Bool = false) {
         self.host = host
         self.hostName = hostName
         self.agent = agent
@@ -38,6 +40,7 @@ public struct SearchTarget: Hashable, Sendable, Identifiable {
         self.space = space
         self.online = online
         self.searchable = searchable
+        self.stopped = stopped
     }
 }
 
@@ -247,7 +250,7 @@ public enum CrossHostSearch {
             self.query = needle
             self.hosts = hosts
             threads = threadMatches(needle, in: targets).map { target in
-                let detail = [statusWord(target.status), target.space].compactMap { $0 }.joined(separator: " · ")
+                let detail = [target.stopped && target.status == .idle ? "stopped" : statusWord(target.status), target.space].compactMap { $0 }.joined(separator: " · ")
                 return SearchResultRow(kind: .thread, target: target.id, title: segments(target.title, highlighting: needle),
                                        detail: segments(detail, highlighting: needle), hostName: target.hostName,
                                        status: target.status, online: target.online)

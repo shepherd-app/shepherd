@@ -191,7 +191,11 @@ struct ComposerDropTarget: ViewModifier {
 
 /// The text view the composer's field is made of, taking a pasted image where it would otherwise
 /// offer no Paste: an image alone on the pasteboard is attached; anything with words in it pastes as text.
+/// A cut or copied skill chip reads as its token elsewhere and pastes back here as a chip, as on the Mac.
 final class ComposerPasteTextView: UITextView {
+    var pasteboard = UIPasteboard.general
+    /// Whether pasted chips are drawn for dark.
+    var dark = false
     /// Set while the thread can take images.
     var pasteImages: (([NSItemProvider]) -> Void)?
     /// A hardware keyboard's keys, for dictation's hold-to-talk key (iPad): true when a press was taken.
@@ -282,7 +286,7 @@ final class ComposerPasteTextView: UITextView {
     }
 
     private var pastesImages: Bool {
-        pasteImages != nil && UIPasteboard.general.hasImages && !UIPasteboard.general.hasStrings
+        pasteImages != nil && pasteboard.hasImages && !pasteboard.hasStrings
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -295,9 +299,48 @@ final class ComposerPasteTextView: UITextView {
 
     override func paste(_ sender: Any?) {
         if pastesImages, let pasteImages {
-            pasteImages(UIPasteboard.general.itemProviders)
-        } else {
+            pasteImages(pasteboard.itemProviders)
+        } else if !pasteChips() {
             super.paste(sender)
         }
+    }
+
+    override func copy(_ sender: Any?) {
+        if !copyChips() { super.copy(sender) }
+    }
+
+    override func cut(_ sender: Any?) {
+        let range = selectedRange
+        guard copyChips() else { return super.cut(sender) }
+        // Asked as a key would be, so the space a neighboring chip needs stays, in the one edit undo takes back.
+        guard delegate?.textView?(self, shouldChangeTextIn: range, replacementText: "") ?? true else { return }
+        put("", at: range)
+        delegate?.textViewDidChange?(self)
+    }
+
+    /// Puts a selection that holds a chip on the pasteboard, each chip as its token; false when it holds none, which
+    /// UIKit copies as it does.
+    private func copyChips() -> Bool {
+        let selected = textStorage.attributedSubstring(from: selectedRange)
+        let words = SHSkillChips.text(of: selected)
+        guard words != selected.string else { return false }
+        pasteboard.items = [[UTType.utf8PlainText.identifier: words, SHSkillChips.pasteboardType: Data()]]
+        return true
+    }
+
+    /// Words copied with a chip in them, their chips made again; false for any other pasteboard.
+    private func pasteChips() -> Bool {
+        guard isEditable, markedTextRange == nil, pasteboard.contains(pasteboardTypes: [SHSkillChips.pasteboardType]),
+              let words = pasteboard.string, let target = selectedTextRange else { return false }
+        var attributes = typingAttributes
+        attributes[.attachment] = nil
+        guard let chips = SHSkillChips.attributed(words, tokens: ComposerSkillToken.ranges(in: words), name: ComposerSkillToken.name,
+                                                  attributes: attributes, dark: dark) else { return false }
+        let placed = SHSkillChips.placing(chips, replacing: selectedRange, in: textStorage, attributes: attributes)
+        replace(target, withAttributedText: placed.words)
+        selectedRange = NSRange(location: placed.caret, length: 0)
+        delegate?.textViewDidChange?(self)
+        delegate?.textViewDidChangeSelection?(self)
+        return true
     }
 }

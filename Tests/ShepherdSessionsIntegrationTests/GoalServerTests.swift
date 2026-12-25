@@ -241,6 +241,25 @@ struct GoalServerTests {
         }
     }
 
+    /// A card that comes and goes before the thread has read its goal leaves a restored wait its words.
+    @Test func aRestoredWaitKeepsItsWordsWhileItsThreadHasNotReportedTheGoal() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        host.server.setGoalsEnabled(true)
+        let pi = try await PiAgent.launch(on: host)
+        _ = try await pi.ready()
+        try await host.server.enqueue {
+            host.server.store.updateLive {
+                $0.agents[0].status = .blocked
+                $0.agents[0].goalState = NativeGoalState.needsYou.rawValue
+                $0.agents[0].goalWaitingOn = "Goal needs you"
+                $0.agents[0].waitingOn = "Goal needs you"
+            }
+            host.server.applyAgentQuestion(agentID: pi.agent.id, question: nil)
+        }
+        #expect(host.server.state.agents.first?.waitingOn == "Goal needs you")
+    }
+
     /// A respawned thread can report its goal before its pane is bound to it, and reports it only once.
     @Test(arguments: [NativeGoalState.paused, .needsYou])
     func aGoalSaidBeforeThePaneIsBoundStillMarksTheThread(state: NativeGoalState) async throws {

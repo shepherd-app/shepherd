@@ -45,15 +45,18 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
     public var signal: Int32?
     /// pi's last lines on stderr, oldest first, without colour codes or blank lines.
     public var lines: [String]
+    /// A message sent to this stopped thread starts it again and goes to it; nil when only Retry starts it.
+    public var resumesOnSend: Bool?
 
-    public init(kind: Kind, exitCode: Int32? = nil, signal: Int32? = nil, lines: [String] = []) {
+    public init(kind: Kind, exitCode: Int32? = nil, signal: Int32? = nil, lines: [String] = [], resumesOnSend: Bool? = nil) {
         self.kind = kind
         self.exitCode = exitCode
         self.signal = signal
         self.lines = lines
+        self.resumesOnSend = resumesOnSend
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, exitCode, signal, lines }
+    private enum CodingKeys: String, CodingKey { case kind, exitCode, signal, lines, resumesOnSend }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -61,5 +64,6 @@ public struct NativeStartProblem: Codable, Hashable, Sendable {
         exitCode = try? c.decodeIfPresent(Int32.self, forKey: .exitCode)
         signal = try? c.decodeIfPresent(Int32.self, forKey: .signal)
         lines = (try? c.decodeIfPresent([String].self, forKey: .lines)) ?? []
+        resumesOnSend = try? c.decodeIfPresent(Bool.self, forKey: .resumesOnSend)
     }
 }

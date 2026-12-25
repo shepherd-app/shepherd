@@ -749,7 +749,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue: agents whose goal waits on the person while no thread of theirs is here, as a restart restores them.
     var dormantGoalAgents: Set<AgentID> {
         let bound = Set(sessions.keys.compactMap { recoveryAgentID(sessionID: $0) })
-        return Set(store.state.agents.filter { $0.goalWaitingOn != nil && !bound.contains($0.id) }.map(\.id))
+        return Set(store.state.agents.filter { ($0.goalWaitingOn != nil || $0.keptQuestion != nil) && !bound.contains($0.id) }.map(\.id))
     }
 
     private func checkpointHostUpdate() -> Bool {
@@ -3051,7 +3051,9 @@ public final class SessionServer: @unchecked Sendable {
         }
         // A goal that waited on the person still does: it reads Needs you before its thread is opened.
         func waits(_ agent: Agent) -> Bool { restored(agent.goalState) == NativeGoalState.needsYou.rawValue && agent.movedTo == nil }
-        let staleGoals = store.state.agents.contains { restored($0.goalState) != $0.goalState || waits($0) }
+        // So does a question its harness still holds (`Agent.keptQuestion`).
+        func asks(_ agent: Agent) -> Bool { agent.keptQuestion != nil && agent.engine == .muse && agent.movedTo == nil }
+        let staleGoals = store.state.agents.contains { restored($0.goalState) != $0.goalState || waits($0) || asks($0) }
         if staleGoals || !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
             || !runAgents.isEmpty || staleDesigns || !store.state.projects.isEmpty || !store.state.projectExecutions.isEmpty
             || store.state.agents.contains(where: { $0.coordinatorFor != nil }) {
@@ -3065,6 +3067,10 @@ public final class SessionServer: @unchecked Sendable {
                     }
                     for i in state.agents.indices {
                         state.agents[i].goalState = restored(state.agents[i].goalState)
+                        if asks(state.agents[i]) {
+                            state.agents[i].status = .blocked
+                            state.agents[i].waitingOn = state.agents[i].keptQuestion
+                        }
                         guard waits(state.agents[i]) else { state.agents[i].goalWaitingOn = nil; continue }
                         state.agents[i].status = .blocked
                         state.agents[i].waitingOn = state.agents[i].goalWaitingOn
@@ -3597,7 +3603,18 @@ public final class SessionServer: @unchecked Sendable {
         // that Retry is starting it again).
         if let sessionID = leaf.sessionID, let kept = keptStarts[sessionID], sessions[sessionID]?.isAlive != true {
             if !kept.retrying, let problem = kept.problem {
-                if case .snapshot = request {
+                // A message to a thread that resumes on one starts it again, and waits for it as one sent to a
+                // thread not yet started does.
+                if problem.resumesOnSend == true, onNativeThreadDemand != nil, agent.movedTo == nil,
+                   fleet?.dispatch.isMoving(agentID) != true, store.state.isOrdinaryThread(agent), transportAuthorization(),
+                   case .send(_, _, let operationID, _, _, _, _, _, _) = request,
+                   let item = RPCThreadState.heldItem(for: request, alone: olderClient) {
+                    keptStarts[sessionID]?.retrying = true
+                    startProblemCleared(kept, sessionID: sessionID)
+                    waitingForPi[agentID, default: []].append(item)
+                    hopToMain { [weak self] in self?.onNativeThreadDemand?(agentID) }
+                    completion(.result(.accepted(operationID: operationID)))
+                } else if case .snapshot = request {
                     if previews {
                         // A viewer that reads session files gets the conversation under the problem, so a
                         // fresh store does not draw an empty thread.
@@ -9147,9 +9164,11 @@ public final class SessionServer: @unchecked Sendable {
             thread?.pushQuestion = nil
         }
         let goal = thread?.goal
-        let question = question ?? (goal?.state == .needsYou ? goal?.metaLabel : nil)
-        let reason = question == nil ? nil : reason
         let agent = store.state.agents[index]
+        // A thread that has not reported its goal or question yet keeps the words a restart restored.
+        let question = question ?? (goal?.state == .needsYou ? goal?.metaLabel : goal == nil ? agent.goalWaitingOn : nil)
+            ?? agent.keptQuestion
+        let reason = question == nil ? nil : reason
         guard agent.waitingOn != question || agent.waitingReason != reason else { return }
         store.updateLive {
             $0.agents[index].waitingOn = question
@@ -9158,6 +9177,28 @@ public final class SessionServer: @unchecked Sendable {
         let committedState = store.state
         scheduleRemoteState()
         hopToMain { [weak self] in self?.onStateChanged?(committedState) }
+    }
+
+    /// Server queue: `Agent.keptQuestion`, written at once: the question is what a restart reads.
+    private func keepQuestion(_ question: String?, agentID: AgentID) {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }) else { return }
+        let question = agent.engine == .muse ? question : nil
+        guard agent.keptQuestion != question else { return }
+        do {
+            try mutateState { state in
+                guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
+                state.agents[index].keptQuestion = question
+            }
+        } catch { ShepherdLog.warning("agent \(agentID): its open question was not saved: \(error)") }
+    }
+
+    /// Server queue: a reopened thread has put back every question its harness held. None: the one a restart showed is gone.
+    func endKeptQuestion(agentID: AgentID) {
+        guard store.state.agents.first(where: { $0.id == agentID })?.keptQuestion != nil,
+              RPCThreadState.question(in: rpcThread(forAgent: agentID)?.dialogs ?? []) == nil else { return }
+        keepQuestion(nil, agentID: agentID)
+        applyAgentQuestion(agentID: agentID, question: nil)
+        if store.state.agents.first(where: { $0.id == agentID })?.status == .blocked { applyAgentStatus(agentID: agentID, status: .idle) }
     }
 
     /// Server queue: a done agent's last child settled. The sidebar showed it working while they
@@ -12242,8 +12283,14 @@ public final class SessionServer: @unchecked Sendable {
                 server.stageAgentRecovery(sessionID: sid, thread: thread, candidate: candidate, cancellation: progress, authorized: authorized, completion: done)
             }
             thread.onRevision = { [weak serverWeak] in serverWeak?.threadRevised(sessionID: sid) }
+            thread.onQuestionsRestored = { [weak serverWeak] in
+                guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                server.endKeptQuestion(agentID: agentID)
+            }
             thread.onQuestionChanged = { [weak serverWeak] question in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                // A host that is stopping takes its cards down; the questions are still open.
+                if server.isStarted { server.keepQuestion(question?.title, agentID: agentID) }
                 server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason, dialogID: question?.id)
                 if let thread = server.rpcThread(forAgent: agentID) { server.applyHarnessStatus(agentID: agentID, thread: thread) }
                 server.projectWorkerQuestion(agentID: agentID, title: question?.title)
@@ -12994,7 +13041,11 @@ public final class SessionServer: @unchecked Sendable {
         // pane is bound to keeps its agent for the exits `keepsUnboundAgent` names.
         if let record = startRecords.removeValue(forKey: sessionID), agent != nil || record.keepsUnboundAgent {
             let thread = sessions[sessionID]?.thread
-            let problem = record.problem(exitCode: code, signal: thread?.session.exitSignal)
+            var problem = record.problem(exitCode: code, signal: thread?.session.exitSignal)
+            // Claude Code's conversation always went on with the next message; a stopped one still does.
+            if problem?.kind == .stopped, store.state.agents.first(where: { $0.id == agent })?.engine == .claude {
+                problem?.resumesOnSend = true
+            }
             keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
             if let problem, problem.kind == .stopped, let agent {
                 ShepherdLog.warning("rpc session \(sessionID) stopped on its own after it served (\(problem.signal.map { "signal \($0)" } ?? "code \(code.map(String.init) ?? "-")")); its agent stays: \(problem.lines.last ?? "")")
@@ -13066,7 +13117,7 @@ public final class SessionServer: @unchecked Sendable {
     /// working for an active goal).
     private func settleAgentAfterExit(_ agentID: AgentID, problem: NativeStartProblem?) {
         applyAgentQuestion(agentID: agentID, question: nil)
-        var changed = false
+        var changed = problem?.kind == .stopped && setHarnessStopped(true, agentID: agentID)
         if let index = store.state.agents.firstIndex(where: { $0.id == agentID }), store.state.agents[index].status != .idle {
             let before = store.state
             let moved = AgentStatus.movesRecents(from: before.agents[index].status, to: .idle)
@@ -13184,7 +13235,20 @@ public final class SessionServer: @unchecked Sendable {
     /// waits on `kept`'s start problem (`RemoteReply.agentStartProblem`).
     private func startProblemCleared(_ kept: KeptStart, sessionID: SessionID) {
         guard kept.problem != nil, !kept.retrying, let agent = agentID(forSession: sessionID) else { return }
+        if setHarnessStopped(false, agentID: agent) {
+            let committedState = store.state
+            scheduleRemoteState()
+            hopToMain { [weak self] in self?.onStateChanged?(committedState) }
+        }
         sendToLocalApps(.agentStartProblem(agentID: agent, problem: nil))
+    }
+
+    /// Server queue: what every client's lists say of a thread whose harness stopped. Live, as a status is.
+    private func setHarnessStopped(_ stopped: Bool, agentID: AgentID) -> Bool {
+        guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }),
+              (store.state.agents[index].harnessStopped == true) != stopped else { return false }
+        store.updateLive { $0.agents[index].harnessStopped = stopped ? true : nil }
+        return true
     }
 
     /// Server queue: every agent's start problem, nil for the agents not waiting on one, for this

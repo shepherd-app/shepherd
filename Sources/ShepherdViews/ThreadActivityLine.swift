@@ -199,7 +199,7 @@ private struct ActivityCallDetails: View {
             truncated: call.truncated, isExpanded: open,
             // An edit's or write's file, or the one a read read: their rows offer Open in (OpenInD).
             filePath: call.path ?? (call.explore == .read && call.isPath ? call.detail : nil),
-            accessibilityLabel: [call.kind == .other ? call.rowVerb : call.label, call.detail, call.stat, call.failed ? "failed" : nil].compactMap { $0 }.joined(separator: ", "))
+            accessibilityLabel: [call.kind == .other || call.kind == .subagents ? call.rowVerb : call.label, call.detail, call.stat, call.failed ? "failed" : nil].compactMap { $0 }.joined(separator: ", "))
     }
 
     private func select(_ id: String) {
