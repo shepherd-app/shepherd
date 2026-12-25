@@ -209,4 +209,17 @@ struct HarnessModelPickerTests {
         #expect(listing.models(of: .pi) == listing)
         #expect(listing.everyHarness.models.count == 5)
     }
+
+    @Test func antigravityGroupsClaudeAndOpenAIModelsUnderTheirOwnProviders() {
+        let picker = Picker(entries: [
+            .init(id: "antigravity:google/gemini-3-pro", name: "Gemini 3 Pro"),
+            .init(id: "antigravity:google/claude-sonnet-4-6", name: "Claude Sonnet 4.6"),
+            .init(id: "antigravity:google/gpt-oss-120b", name: "GPT OSS 120B"),
+        ], on: [.init(.antigravity)])
+        let sections = picker.sections(tab: .harness(.antigravity), current: nil)
+        #expect(sections.map(\.title) == ["Google", "Anthropic", "OpenAI"])
+        #expect(sections[0].rows.map(\.id) == ["antigravity:google/gemini-3-pro"])
+        #expect(sections[1].rows.map(\.id) == ["antigravity:google/claude-sonnet-4-6"])
+        #expect(sections[2].rows.map(\.id) == ["antigravity:google/gpt-oss-120b"])
+    }
 }

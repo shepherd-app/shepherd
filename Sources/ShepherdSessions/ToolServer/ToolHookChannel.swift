@@ -29,7 +29,11 @@ final class ToolHookChannel {
         }
     }
 
-    deinit { unlink(path) }
+    deinit { cleanup() }
+
+    func cleanup() {
+        unlink(path)
+    }
 
     /// The shell command a harness runs as its hook.
     func command(_ executable: URL) -> String {

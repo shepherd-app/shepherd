@@ -8475,28 +8475,55 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Push a peer-thread message to an agent's registered extension
-    /// connection. Returns false when the agent has no live registered
-    /// connection (extension not loaded or not yet connected), or dispatch fails.
-    /// Success means queued on the socket, not accepted or consumed by pi.
+    /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
+    /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
     public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil) async -> Bool {
-        await enqueueValue { [self] in
-            guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
-                  peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64,
-                  let client = clients.values.first(where: { $0.agentID == agentID }) else { return false }
-            nextPeerDeliveryID += 1
-            let id = nextPeerDeliveryID
-            guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else { return false }
-            guard let payload = try? NDJSON.encode(ExtensionReply.message(id: id, text: text, delivery: delivery)),
-                  payload.count - 1 <= NDJSON.maxPayloadBytes else { return false }
-            let runtime = sessions.first { _, value in
-                if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
-                return false
-            }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
-                store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
+                      peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64 else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                if let client = clients.values.first(where: { $0.agentID == agentID }) {
+                    nextPeerDeliveryID += 1
+                    let id = nextPeerDeliveryID
+                    guard peerDeliveries.values.reduce(0, { $0 + $1.text.utf8.count }) + text.utf8.count <= 2 * NDJSON.maxPayloadBytes else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    guard let payload = try? NDJSON.encode(ExtensionReply.message(id: id, text: text, delivery: delivery)),
+                          payload.count - 1 <= NDJSON.maxPayloadBytes else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    let runtime = sessions.first { _, value in
+                        if case .rpc(let rpc, _) = value { return rpc.isAlive && rpc.processIdentifier == client.peerPID }
+                        return false
+                    }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
+                        store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
+                    }
+                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
+                    enqueuePayload(payload, to: client)
+                    continuation.resume(returning: clients[client.fd] === client)
+                    return
+                }
+                // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
+                // deliver tasks directly to their live RPC thread.
+                guard delivery == .task,
+                      let agent = store.state.agents.first(where: { $0.id == agentID }), (agent.engine ?? .pi) != .pi,
+                      let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive,
+                      text.utf8.count <= NDJSON.maxPayloadBytes else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                thread.lastInputFromPerson = false
+                thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true,
+                            fleetResultID: fleetResultID, fromPerson: false) { result in
+                    if case .accepted = result { continuation.resume(returning: true) }
+                    else { continuation.resume(returning: false) }
+                }
             }
-            peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
-            enqueuePayload(payload, to: client)
-            return clients[client.fd] === client
         }
     }
 
@@ -8603,7 +8630,8 @@ public final class SessionServer: @unchecked Sendable {
             return retiredRPCSessions.keys.contains(sessionID) ? .leftToRetry : .notStarted
         }
         guard session.isAlive else { return .leftToRetry }
-        let serves = session.thread?.isServable == true && clients.values.contains { $0.agentID == agentID }
+        let isPi = (agent.engine ?? .pi) == .pi
+        let serves = session.thread?.isServable == true && (!isPi || clients.values.contains { $0.agentID == agentID })
         return serves ? .ready : .starting
     }
 

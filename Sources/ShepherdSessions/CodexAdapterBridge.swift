@@ -1115,6 +1115,10 @@ final class CodexBridge: ToolHookAdapter {
 
     /// Best effort: the child is closed next either way.
     func interruptForShutdown() {
+        defer {
+            channel?.cleanup()
+            channel = nil
+        }
         guard let threadID, let turn else { return }
         nextID += 1
         try? server(["id": nextID, "method": "turn/interrupt", "params": ["threadId": threadID, "turnId": turn]])

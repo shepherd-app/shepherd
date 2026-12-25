@@ -17,6 +17,7 @@ public enum CodexAdapter {
         do {
             // A helper's calls run no hooks, as pi's subagents' don't.
             let hooks = try environment["SHEPHERD_CODEX_CHILD_DIR"] == nil ? ToolHookChannel() : nil
+            defer { hooks?.cleanup() }
             let configuration = try CodexConfiguration(environment: environment, cwd: cwd,
                                                        hookCommand: hookExecutable.flatMap { hooks?.command($0) })
             try configuration.checkBinary(verify)
