@@ -50,10 +50,14 @@ public struct NativeResponseTimingReport: Equatable, Sendable {
     /// "45.0s".
     public var total: String
     public var totalSeconds: Double
+    /// Words beside the total ("request sent to response ended", or "step started to response ended").
+    public var totalSubtitle: String
     /// The axis' end: "45s".
     public var axisEnd: String
     /// Empty when the first model event wasn't measured: the phases can't be told apart.
     public var segments: [Segment]
+    /// Heading above `marks` ("Since the request was sent", or "Since the step started").
+    public var marksTitle: String
     public var marks: [Mark]
     /// "14.2k in · 2.9k out", as the provider reported it at the end; nil when it reported none.
     public var usage: String?
@@ -98,16 +102,22 @@ public struct NativeResponseTimingReport: Equatable, Sendable {
             }
         }
 
+        let harnessTimed = timing.harnessTimed == true
         func mark(_ label: String, _ value: Double?, missing: String = "Not measured") -> Mark {
             Mark(label: label, value: value.map(Self.seconds) ?? missing, measured: value != nil)
         }
-        marks = [
-            Mark(label: "Request sent", value: "0s", measured: true),
-            mark("Headers received", since(timing.headersAt)),
+        var marks = [Mark(label: harnessTimed ? "Step started" : "Request sent", value: "0s", measured: true)]
+        if !harnessTimed || timing.headersAt != nil {
+            marks.append(mark("Headers received", since(timing.headersAt)))
+        }
+        marks.append(contentsOf: [
             mark("First model event", first),
             mark("First visible text", text, missing: hasText ? "Not measured" : "None"),
             mark("Response ended", end),
-        ]
+        ])
+        self.marks = marks
+        totalSubtitle = harnessTimed ? "step started to response ended" : "request sent to response ended"
+        marksTitle = harnessTimed ? "Since the step started" : "Since the request was sent"
 
         let parts = [timing.model, timing.provider.map(NativeTurnError.providerName)].compactMap { $0 }
         source = parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -118,10 +128,15 @@ public struct NativeResponseTimingReport: Equatable, Sendable {
         let usage = [timing.inputTokens.map { nativePreciseTokens($0) + " in" }, timing.outputTokens.map { nativePreciseTokens($0) + " out" }]
             .compactMap { $0 }
         self.usage = usage.isEmpty ? nil : usage.joined(separator: " · ")
+        let originNote = harnessTimed
+            ? "Measured from when the harness began this step, so waiting includes its setup before the model request. Times are what this Mac saw."
+            : "Times are what this Mac saw."
         var note = segments.isEmpty
-            ? "The first model event wasn’t measured, so the phases can’t be told apart. Times are what this Mac saw."
-            : "The phases follow one another, so they add up to the total. Times are what this Mac saw."
-        if timing.mixedPhases == true { note = "The stream mixed thinking, text or tool arguments, so only overall responding time is shown. Times are what this Mac saw." }
+            ? "The first model event wasn’t measured, so the phases can’t be told apart. " + originNote
+            : "The phases follow one another, so they add up to the total. " + originNote
+        if timing.mixedPhases == true {
+            note = "The stream mixed thinking, text or tool arguments, so only overall responding time is shown. " + originNote
+        }
         if requests > 1 { note = "The last of \(requests) model requests in this turn. " + note }
         self.note = note
     }
@@ -160,25 +175,29 @@ public struct NativeLiveWait: Equatable, Sendable {
     public var backgroundWork: String?
     /// How many tasks that is, from a host that lists them: the tray has their names and clocks, so the line only counts.
     public var backgroundTasks: Int
+    /// True when `since` is a harness step start rather than a provider HTTP request hook.
+    public var harnessTimed: Bool
 
     public init(phase: Phase = .waiting, since: Double? = nil, hookStatus: String? = nil, parkedForUpdate: Bool = false,
-                backgroundWork: String? = nil, backgroundTasks: Int = 0) {
+                backgroundWork: String? = nil, backgroundTasks: Int = 0, harnessTimed: Bool = false) {
         self.backgroundTasks = backgroundTasks
         self.backgroundWork = backgroundWork
         self.phase = phase
         self.since = since
         self.hookStatus = hookStatus
         self.parkedForUpdate = parkedForUpdate
+        self.harnessTimed = harnessTimed
     }
 
     /// The live line for the request in flight, as the host reported it.
     public init(_ request: NativeResponseTiming?, hookStatus: String? = nil, parkedForUpdate: Bool = false,
                 backgroundWork: String? = nil, backgroundSince: Double? = nil, backgroundTasks: Int = 0) {
         // A background wait has no request in flight: its clock runs from when the wait began.
-        let since = backgroundWork != nil && hookStatus == nil && !parkedForUpdate
-            ? (backgroundTasks > 0 ? nil : backgroundSince) : request?.sentAt
+        let waitingBackground = backgroundWork != nil && hookStatus == nil && !parkedForUpdate
+        let since = waitingBackground ? (backgroundTasks > 0 ? nil : backgroundSince) : request?.sentAt
         self.init(phase: request?.firstEventAt == nil ? .waiting : .started, since: since, hookStatus: hookStatus,
-                  parkedForUpdate: parkedForUpdate, backgroundWork: backgroundWork, backgroundTasks: backgroundTasks)
+                  parkedForUpdate: parkedForUpdate, backgroundWork: backgroundWork, backgroundTasks: backgroundTasks,
+                  harnessTimed: !waitingBackground && request?.harnessTimed == true)
     }
 
     public var title: String {
@@ -198,7 +217,10 @@ public struct NativeLiveWait: Equatable, Sendable {
         if hookStatus != nil { return "A hook is running. The agent goes on when it finishes." }
         if backgroundWork != nil { return "The reply is over. The agent goes on when this work ends. Stop ends it." }
         switch phase {
-        case .waiting: return since == nil ? "No model event observed yet. The model may already be processing input or thinking." : "Request sent. No model event observed yet. The model may already be processing input or thinking."
+        case .waiting:
+            if since == nil { return "No model event observed yet. The model may already be processing input or thinking." }
+            if harnessTimed { return "Waiting for the harness’s next response. No model event observed yet. The model may already be processing input or thinking." }
+            return "Request sent. No model event observed yet. The model may already be processing input or thinking."
         case .started: return "The model’s response has begun. Nothing to show from it yet."
         }
     }

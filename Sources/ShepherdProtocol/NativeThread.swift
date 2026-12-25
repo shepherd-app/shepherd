@@ -986,10 +986,14 @@ public struct NativeResponseTiming: Codable, Hashable, Sendable {
     /// pi's provider and model ids for the request ("anthropic", "claude-opus-4-5").
     public var provider: String?
     public var model: String?
+    /// True when `sentAt` is when the host saw a non-Pi harness begin waiting for a response
+    /// (turn start or after tools finished) rather than a provider HTTP request hook. Nil for
+    /// provider-hooked timing so Pi's wire payload stays unchanged.
+    public var harnessTimed: Bool?
 
     public init(sentAt: Double? = nil, headersAt: Double? = nil, firstEventAt: Double? = nil, firstThinkingAt: Double? = nil,
                 firstTextAt: Double? = nil, endedAt: Double? = nil, inputTokens: Int? = nil, outputTokens: Int? = nil,
-                provider: String? = nil, model: String? = nil, mixedPhases: Bool? = nil) {
+                provider: String? = nil, model: String? = nil, mixedPhases: Bool? = nil, harnessTimed: Bool? = nil) {
         self.mixedPhases = mixedPhases
         self.sentAt = sentAt
         self.headersAt = headersAt
@@ -1001,6 +1005,7 @@ public struct NativeResponseTiming: Codable, Hashable, Sendable {
         self.outputTokens = outputTokens
         self.provider = provider
         self.model = model
+        self.harnessTimed = harnessTimed
     }
 }
 

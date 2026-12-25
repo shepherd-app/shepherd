@@ -53,9 +53,9 @@ struct MuseHarnessTests {
     @Test func modelListNamesModelsByTheirDisplayLabels() {
         let listing = MuseHarness.listing([
             ["modelId": "fixture-large", "displayLabel": "Fixture Large"],
-            ["modelId": "fixture-fast"]
+            ["modelId": "fixture-fast-1.0", "displayLabel": "fixture-fast-1.0"]
         ])
-        #expect(listing.names == ["meta/fixture-large": "Fixture Large"])
+        #expect(listing.names == ["meta/fixture-large": "Fixture Large", "meta/fixture-fast-1.0": "Fixture Fast 1.0"])
     }
 
     @Test func olderUsageMustNotReplaceNewerOrSurviveSignOut() throws {

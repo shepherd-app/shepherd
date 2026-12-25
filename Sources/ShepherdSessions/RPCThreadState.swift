@@ -267,6 +267,8 @@ final class RPCThreadState {
     /// Claude Code's own breakdown of its context after the latest turn (`get_context_usage`).
     var claudeContext: ClaudeContextBreakdown?
     var usesAntigravityContext = false
+    /// Non-Pi harnesses have no provider HTTP hooks (`shepherd-status.ts`), so timing starts at each step boundary.
+    var usesHarnessTiming = false
     /// The harness keeps and compacts its own context: none of pi's compaction settings or estimates apply.
     var nativeContextPolicy: Bool { usesMuseContext || usesCodexContext || compactsItself }
     /// It compacts on its own and takes no request to.
@@ -1045,6 +1047,12 @@ final class RPCThreadState {
             let ended = tasks.filter { $0.task.state != .running }.suffix(Self.backgroundTaskLimit - running.count)
             let kept = Set((running + ended).map(\.task.id))
             backgroundTasks = tasks.filter { kept.contains($0.task.id) }
+        case .responseTiming(let seq, let mark, let at):
+            if let seq {
+                recordResponseMark(mark, seq: seq, at: at)
+            } else {
+                recordUnsequencedResponseMark(mark, at: at)
+            }
         case .agentStart:
             turnSequence += 1
             dropSuggestion()
@@ -1066,6 +1074,7 @@ final class RPCThreadState {
             runError = nil
             turnDiskFailure = nil
             watchForStall()
+            beginHarnessStep()
             // A buffered start can arrive after Stop. Only newly authorized input clears it.
             settleAwaitingSteers = false
             onRunState?(true)
@@ -1089,6 +1098,7 @@ final class RPCThreadState {
                 captureResult(message, final: true)
             }
             dropStreamingCalls()
+            if usesHarnessTiming, requestKey == nil { request = nil }
             requestFold()
             refreshState()
             refreshStats(verifiesHistory: true)
@@ -1229,7 +1239,7 @@ final class RPCThreadState {
                 if let time = message.timestamp { stoppedReplies.insert(time) }
             }
             upsertAssistant(ended, ended: true)
-            requestDone()
+            requestDone(ended)
             lastTurnAssistant = live.last(where: { $0.value.role == "assistant" })?.value
             captureResult(ended)
             currentAssistant = nil
@@ -1246,6 +1256,10 @@ final class RPCThreadState {
         case .toolExecutionStart(let id, let name, let args, let parent):
             if let parent { rememberParent(parent, of: id) }
             runningTools.insert(id)
+            if usesHarnessTiming, currentAssistant == nil {
+                request = nil
+                requestKey = nil
+            }
             if Self.runsCommands(name) { commandStarted(id) }
             let operation = "tool." + DiagnosticFailureDetails.ToolKind(name: name).rawValue
             beginDiagnostic("tool:" + id, operation: operation)
@@ -1278,6 +1292,7 @@ final class RPCThreadState {
             }
             upsertTool(id: id, name: name, args: nil, content: result?.content ?? [], isError: isError, status: stopped ? "aborted" : "complete", projectAction: result?.projectAction,
                        designBoard: result?.designBoard)
+            if !stopped { beginHarnessStep() }
             onToolFinished?(name)
         case .queueUpdate(let steering, let followUp):
             piQueueChanged(steering: steering, followUp: followUp)
@@ -1297,13 +1312,22 @@ final class RPCThreadState {
             if goalCommand != nil, event == "command", path == "command:shepherd-goal" { goalCommandFailure = error }
         case .compactionStart(let reason):
             beginDiagnostic("context.compact", operation: "context.compact")
+            if usesHarnessTiming {
+                request = nil
+                requestKey = nil
+            }
             compactionStarted(reason: NativeCompactionReason(pi: reason))
         case .compactionEnd(let reason, let result, let aborted, let willRetry, let error):
             endDiagnostic("context.compact")
             if error != nil, !aborted { diagnosticActivity("context.compact_failed", details: failureDetails(error)) }
             compactionEnded(reason: NativeCompactionReason(pi: reason), result: result, aborted: aborted, willRetry: willRetry, error: error)
+            if !aborted, error == nil, request == nil { beginHarnessStep() }
         case .autoRetryStart(let attempt, let maxAttempts, let delayMs, let errorMessage):
             diagnosticActivity("model.retry")
+            if usesHarnessTiming {
+                request = nil
+                requestKey = nil
+            }
             retry = NativeThreadRetry(attempt: attempt, maxAttempts: maxAttempts,
                                       retryAt: (Date().timeIntervalSince1970 * 1000 + max(0, delayMs)).rounded())
             // A reply with nothing in it is the model's answer to this context far more often than a
@@ -1314,10 +1338,12 @@ final class RPCThreadState {
                 ShepherdLog.info("rpc session \(session.id) cancels retry \(attempt)/\(maxAttempts): the provider returned an empty reply again")
                 session.request(.abortRetry) { _ in }
             }
-        case .autoRetryEnd:
+        case .autoRetryEnd(let success):
             retry = nil
+            if success, request == nil { beginHarnessStep() }
         case .turnStart:
             beginDiagnostic("model.response", operation: "model.response")
+            if request == nil { beginHarnessStep() }
         case .entryAppended(let entry):
             entryAppended(entry)
         // A host tool's call is the server's to run (`ShepherdHostTools`); the thread shows it from the tool events.
@@ -3482,6 +3508,40 @@ final class RPCThreadState {
         }
     }
 
+    /// A timing mark from a harness adapter on stdout RPC without a sequence number (e.g., Claude
+    /// Code's raw SSE `message_start` reporting `firstEvent`).
+    private func recordUnsequencedResponseMark(_ mark: ResponseTimingMark, at: Double) {
+        guard at.isFinite, at > 0 else { return }
+        switch mark {
+        case .sent:
+            request = NativeResponseTiming(sentAt: at)
+            requestSeq = nil
+            requestKey = nil
+        case .headers, .firstEvent:
+            if var current = request {
+                Self.apply(mark, at: at, to: &current)
+                request = current
+                applyRequestToLive()
+            } else if let key = currentAssistant, let index = live.firstIndex(where: { $0.kind == .assistant(key) }),
+                      var timing = live[index].value.timing {
+                Self.apply(mark, at: at, to: &timing)
+                live[index].value.timing = timing
+            }
+        case .message:
+            break
+        }
+    }
+
+    /// Non-Pi harnesses have no provider HTTP hooks (`shepherd-status.ts`): start timing the next
+    /// model step when a turn begins or all running tools finish.
+    private func beginHarnessStep() {
+        guard usesHarnessTiming, running, !stopRequested, currentAssistant == nil,
+              runningTools.isEmpty, askingCalls.isEmpty, dialogs.isEmpty else { return }
+        request = NativeResponseTiming(sentAt: Date().timeIntervalSince1970 * 1000, harnessTimed: true)
+        requestSeq = nil
+        requestKey = nil
+    }
+
     /// pi started an assistant message: the request in flight made it. One that started before
     /// its send was reported (or with no hooks at all) is timed from here on without a send.
     private func requestStarted(key: Int, timestamp: Double? = nil) {
@@ -3489,6 +3549,12 @@ final class RPCThreadState {
             // The socket may be ahead by several requests. Never consume a newer send for
             // the older assistant whose stdout is only now being read.
             if linked.key == requestSeq { requestKey = key; request = linked.value.timing }
+            return
+        }
+        if usesHarnessTiming, var current = request, requestKey == nil {
+            current.endedAt = nil
+            request = current
+            requestKey = key
             return
         }
         if request == nil || requestKey != nil {
@@ -3534,12 +3600,27 @@ final class RPCThreadState {
         }
     }
 
-    /// After `upsertAssistant` used it for the ended message: nothing is in flight.
-    private func requestDone() {
-        if requestKey == currentAssistant {
-            request = nil
+    /// After `upsertAssistant` used it for the ended message: nothing is in flight, except on
+    /// non-Pi harnesses that split thinking and text into consecutive assistant messages within one
+    /// step (Codex, Muse, Antigravity).
+    private func requestDone(_ ended: RPCMessage) {
+        guard requestKey == currentAssistant else { return }
+        if usesHarnessTiming, running, !stopRequested, runningTools.isEmpty,
+           ended.stopReason != "error", ended.stopReason != "aborted", ended.stopReason != "toolUse",
+           !ended.content.contains(where: { if case .toolCall = $0 { true } else { false } }) {
+            let hasVisibleText = ended.content.contains { block in
+                if case .text(let text) = block { return text.contains { !$0.isWhitespace } }
+                return false
+            }
+            if !hasVisibleText {
+                // Thinking-only segment before the reply: keep the live wait line in `.started`.
+                request?.endedAt = nil
+            }
             requestKey = nil
+            return
         }
+        request = nil
+        requestKey = nil
     }
 
     /// The live message the request made shows its timing as it changes.

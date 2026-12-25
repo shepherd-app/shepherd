@@ -325,8 +325,8 @@ show it read-only. A file the host can't read is never treated as empty: replies
   Orchestrator work do, and the status says why. Checks time out at 60 s, installs at 10 min; a
   timeout after installer handoff is an unknown outcome, never success.
 
-A `models` reply may carry `names`, what each harness calls its models, only where that differs from the ID. An older host sends none and
-clients show the ID.
+A `models` reply may carry `names`, what each harness calls its models. Where a harness gives no name or repeats the ID, the
+host spells the ID as a name ("muse-wonder-1.0" is "Muse Wonder 1.0"). A model left out, and any from an older host, shows its ID.
 
 ## Designs
 

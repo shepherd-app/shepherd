@@ -772,7 +772,12 @@ final class ClaudeAdapter: @unchecked Sendable {
             }
         case "stream_event":
             endRetry(success: true)
-            guard let update = event["event"] as? Frame, let delta = update["delta"] as? Frame else { return }
+            guard let update = event["event"] as? Frame else { return }
+            if update["type"] as? String == "message_start" {
+                relay.emit(["type": "response_timing", "mark": "firstEvent", "at": now])
+                return
+            }
+            guard let delta = update["delta"] as? Frame else { return }
             // Claude's visible reasoning (its summarized thinking) streams like Pi's thinking.
             let thinking = delta["type"] as? String == "thinking_delta"
             guard let text = (thinking ? delta["thinking"] : delta["text"]) as? String, !text.isEmpty else { return }

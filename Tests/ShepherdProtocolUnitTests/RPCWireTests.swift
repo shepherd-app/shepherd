@@ -349,6 +349,12 @@ struct RPCWireTests {
         (#"{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"529 overloaded"}"#, .autoRetryEnd(success: false)),
         (#"{"type":"auto_retry_end","success":true,"attempt":1}"#, .autoRetryEnd(success: true)),
         (#"{"type":"entry_appended","entry":{}}"#, .entryAppended(entry: RPCSessionEntry(type: ""))),
+        (#"{"type":"response_timing","mark":"firstEvent","at":1790744356172}"#,
+         .responseTiming(seq: nil, mark: .firstEvent, at: 1_790_744_356_172)),
+        (#"{"type":"response_timing","seq":2,"mark":"sent","at":1790744354772}"#,
+         .responseTiming(seq: 2, mark: .sent, at: 1_790_744_354_772)),
+        (#"{"type":"response_timing","mark":"bogus","at":1000}"#, .unknown(type: "response_timing")),
+        (#"{"type":"response_timing","mark":"sent","at":0}"#, .unknown(type: "response_timing")),
         (#"{"reason":"threshold"}"#, .unknown(type: "")),
     ]
 

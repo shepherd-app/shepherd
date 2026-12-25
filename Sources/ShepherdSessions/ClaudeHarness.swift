@@ -54,13 +54,11 @@ public struct ClaudeHarness: AgentHarness {
 
     static func listing(_ models: [ClaudeAccount.Model]) -> ModelListing {
         let ids = models.map { "anthropic/" + $0.id }
-        var names: [String: String] = [:]
-        for model in models { names["anthropic/" + model.id] = model.name }
         return ModelListing(models: ids, defaultModel: ids.first,
                             withoutThinking: models.filter(\.effortLevels.isEmpty).map { "anthropic/" + $0.id },
                             thinkingLevels: Dictionary(models.filter { !$0.effortLevels.isEmpty }.map { ("anthropic/" + $0.id, ["off"] + $0.effortLevels) },
                                                        uniquingKeysWith: { first, _ in first }),
-                            serviceTiers: tiers(models), withoutImages: [], names: names.isEmpty ? nil : names)
+                            serviceTiers: tiers(models), withoutImages: [], names: ModelListing.names(models.map { ("anthropic/" + $0.id, $0.name) }))
     }
 
     /// The Fast switch, on the models Claude Code says support fast mode.

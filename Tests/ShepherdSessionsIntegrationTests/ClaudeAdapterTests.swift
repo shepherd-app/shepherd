@@ -1196,6 +1196,7 @@ struct ClaudeAdapterTests {
         echo '{"type":"system","subtype":"init","session_id":"12345678-1234-4123-8123-123456789101"}'
         echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call1","name":"Read","input":{"file_path":"docs/SKILL.md"}}]}}'
         echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call1","content":"Instructions"}]}}'
+        echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1"}}}'
         echo '{"type":"stream_event","event":{"index":0,"delta":{"type":"text_delta","text":"answer"}}}'
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"answer"}],"usage":{"input_tokens":5,"cache_read_input_tokens":4,"output_tokens":2}}}'
         echo '{"type":"result","is_error":false,"total_cost_usd":'"$total"',"modelUsage":{"sonnet":{"contextWindow":200000}},"usage":{"input_tokens":11,"output_tokens":2,"cache_read_input_tokens":4}}'
@@ -1215,6 +1216,8 @@ struct ClaudeAdapterTests {
             try adapter.receive(["type": "get_session_stats"])
             let results = try frames.withValue { $0 }.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] ?? [:] }
             #expect(results.contains { $0["type"] as? String == "message_update" })
+            let timing = try #require(results.first { $0["type"] as? String == "response_timing" })
+            #expect(timing["mark"] as? String == "firstEvent" && (timing["at"] as? Double ?? 0) > 0)
             let stats = try #require(results.last?["data"] as? [String: Any])
             #expect((stats["tokens"] as? [String: Int])?["total"] == 17 * turn)
             #expect(stats["cost"] as? Double == 0.03 * Double(turn))
