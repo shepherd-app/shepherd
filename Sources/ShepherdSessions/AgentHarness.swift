@@ -114,7 +114,7 @@ public protocol AgentHarness: Sendable {
     var note: String { get }
     /// The models it can run now, as "provider/id" in the names Shepherd's catalog uses, for the pickers. Blocking (it
     /// may start a process or ask a provider): never called on the server queue or main. Empty when it has none; throws
-    /// when it couldn't find out (`HarnessModelsUnlisted` when it still has something to offer).
+    /// when it couldn't find out.
     func models() throws -> ModelListing
     /// `models()`, for a harness that may have a newer list just behind its answer: `revised` is then given it, later and
     /// from another thread.
@@ -150,13 +150,6 @@ public protocol AgentHarness: Sendable {
     func pendingHandover(sessionID: String) -> (bytes: Int, refused: Bool, startsOver: Bool)
     /// Whether its threads can have a goal. A thread whose goal is working never moves to one that can't.
     var keepsGoals: Bool { get }
-}
-
-/// Why a harness couldn't list its models, with what to offer until it first does. The list it gave last comes first.
-struct HarnessModelsUnlisted: Error, CustomStringConvertible {
-    let reason: any Error
-    let offering: ModelListing
-    var description: String { String(describing: reason) }
 }
 
 extension AgentHarness {
@@ -450,7 +443,7 @@ final class HarnessOffer: @unchecked Sendable {
             ShepherdLog.warning("\(harness.name) didn't list its models: \(error)")
             let last = lock.withLock { cache[harness.id] }
             listing = last.flatMap { $0.runtime == runtime ? $0.listing : nil }
-                ?? (error as? HarnessModelsUnlisted)?.offering ?? ModelListing(models: [], defaultModel: nil)
+                ?? ModelListing(models: [], defaultModel: nil)
             // Short, but kept: a thread's start asks too, and must not wait out the same failure again.
             lifetime = 10
             failed = listing.models.isEmpty && harness.listingFailed(error)

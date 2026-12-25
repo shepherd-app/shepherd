@@ -19,21 +19,21 @@ Select the affected suite or test with a filter, or a target for broader coverag
 | Extensions | `Tests/Extensions/*.test.mjs` | The bundled pi extensions. `*.test.mjs` loads them in-process against stand-ins (needs `PI_PACKAGE_DIR`); `*.pi.test.mjs` launches a real pi against a fake provider; `*.canary.test.mjs` is the pin canary. |
 | Release | `Tests/Release` (Python `unittest`) | Release, engine and CI scripts, packaging checks, the doc-link guard. |
 
-Add or extend tests for new behavior or an unprotected regression (a bug fix's test fails without the
-fix); reuse existing coverage, and add none only because code moved. Server mutations, process lifecycles, sockets, remote protocols and git flows
-belong in integration tests. Protocol changes keep consumer and round-trip coverage. Visible changes get
-previews in both appearances. Name a test as a sentence of the behavior
+Add or extend tests where they pay off: tricky logic, a regression test for a bug fix, or wire/persistence
+round-trips. Reuse existing coverage; don't add busywork tests or run simulators, previews, or whole
+integration targets by default. Server mutations, process lifecycles, sockets, remote protocols and git flows
+belong in integration tests when those areas change. Name a test as a sentence of the behavior
 (`deletingASpaceKeepsNestedSpaces`). A test that finds a real bug stays, with the failing part in
 `withKnownIssue`.
 
-## Feature acceptance
+## Heavy and release checks
 
-For large or risky changes that have app behavior ([levels](../AGENTS.md#check-in-proportion-to-the-change)). The builder exercises
-the affected flow first, then hands over. Before launch, establish that the app, host, preferences and data
-are isolated from the user's session ([isolation limits](plans/validation-tools.md#isolation-limits),
-[build instructions](build-and-run.md)); if you can't, use off-screen tests for what they cover, record Mac
-app operation as `not run` and hold landing. Record the clean candidate SHA, fixture, reset and launch
-commands, actions, configuration and the verdicts, with safe evidence.
+Simulators, XCUITest flows, preview PNG sweeps, and live app walkthroughs are **opt-in** — run them when
+explicitly asked, when debugging a visual or simulator-only bug, or when cutting `master`/releases, not on
+routine `nightly` iterations. For high-risk changes (file deletion, auth/permissions, persisted-state
+migrations, release scripts), run targeted tests on scratch data. If you do launch a dev app to test
+interactively, keep it isolated from the user's session ([isolation limits](plans/validation-tools.md#isolation-limits),
+[build instructions](build-and-run.md)).
 
 ## When nightly moves
 
@@ -53,25 +53,25 @@ covers the overlap or the conflicts you resolved.
 ## Verify a change
 
 `scripts/verify.py` turns the diff against `origin/nightly` (uncommitted work included) into checks, and runs them.
-Use it for medium and large changes; a small one needs only its focused tests, its changed screen and a build of
-each client that compiles the code.
+**By default it stays fast**: unit tests, `ios/logic`, compile checks, Python/Node fast tests, and any test suite
+whose file you directly edited — **no simulators, no auto-matched integration suites, and no preview PNG renders**.
 
-| Changed | Checks |
-| --- | --- |
-| docs | the link guard |
-| `Sources/<Module>` | that module's unit tests, and up to six integration and six preview suites that mention the types it declares. For `Type+Part.swift`: suites named for `Part` first, then those, then suites that mention `Type` |
-| `App/iOS/<Area>` | the iOS logic checks, one build, the area's fixture screens in light and dark on iPhone, iPad and Duo (closed and open), and the area's motion flow if it has one |
-| `Packages/ShepherdUI`, `Sources/ShepherdSidebar` | the unit and preview suites, and the core screens on every platform |
-| `ShepherdCore`, `ShepherdProtocol`, `ShepherdRemote`, `ShepherdSpeech`, `DesignSurfaceKit`, `ComposerMentions.swift` | also an iOS app build (the first three add the iOS logic checks) |
-| the launcher and other files directly in `App/`, `App/AppIconNightly.icon` | an unsigned build of the Mac app (`Shepherd (Dev)`) |
-| `Shepherd.xcodeproj`, `App/AppIcon.icon` | the Mac and iOS app builds |
-| `Extensions`, `scripts` | the Node or Python tests |
+| Changed | Default (fast) | Opt-in (`--integration`, `--previews`, `--simulators`, `--full`) |
+| --- | --- | --- |
+| docs | the link guard | — |
+| `Sources/<Module>` | that module's unit tests | `--integration` / `--previews`: up to six matched integration or preview suites (`Type+Part.swift` prefers suites named for `Part`) |
+| `App/iOS/<Area>` | `ios/logic` (`run.sh --fast`) and one iOS compile check | `--simulators` (or `--platforms`/`--screens`/`--flows`): fixture app, light/dark simulator renders, and area motion flow |
+| `Packages/ShepherdUI`, `Sources/ShepherdSidebar`, `Sources/ShepherdViews` | unit tests (plus iOS compile for shared iOS modules) | `--previews` / `--simulators`: preview suites and core screens |
+| `ShepherdCore`, `ShepherdProtocol`, `ShepherdRemote`, `ShepherdSpeech`, `DesignSurfaceKit`, `ComposerMentions.swift` | module unit tests + iOS compile (first three add `ios/logic`) | `--integration` / `--previews` |
+| the launcher and other files directly in `App/`, `App/AppIconNightly.icon` | an unsigned build of the Mac app (`Shepherd (Dev)`) | — |
+| `Shepherd.xcodeproj`, `App/AppIcon.icon` | the Mac and iOS app builds | — |
+| `Extensions`, `scripts` | the Node or Python tests | — |
+| `Tests/<Target>/<Suite>.swift` | runs the edited suite directly | — |
 
 Screens whose checks read the sidebar render only where there is one (iPad, the open and book Duo), and the run names what it left out.
 
-It prints what it left out; `--plan` only prints the plan and `--failed` reruns what did not pass. `--full` adds every Duo pose, iPad landscape and the default motion flows in both appearances; `--platforms`,
-`--screens` and `--flows` choose by hand; `--no-simulator` stays on the Mac. Logs, screenshots and recordings are in `.build/verify/`.
-A pass means the screen rendered and its fixture checks held, so open the screenshots. It does not replace [feature acceptance](#feature-acceptance).
+It prints what it left out; `--plan` only prints the plan and `--failed` reruns what did not pass. `--integration` adds matched integration suites, `--previews` adds matched Mac preview suites, and `--simulators` builds the fixture app and renders iOS screens/flows. `--full` enables integration, previews, every Duo pose, iPad landscape, and default motion flows in both appearances; `--platforms`, `--screens` and `--flows` imply `--simulators`; `--no-simulator` forces simulators off. Logs, screenshots and recordings are in `.build/verify/`.
+A pass means the screen rendered and its fixture checks held, so open the screenshots when you opt into them.
 
 **Kept passes.** A check that passed in this checkout is reported as `reused`, with when it passed, while everything it can read is unchanged.
 That set is what is left after taking out what the check provably cannot read: Swift modules outside its dependency closure (`Package.swift`,
