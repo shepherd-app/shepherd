@@ -40,12 +40,11 @@ struct HarnessMCPNoticeTests {
         let info = try #require(try await h.server.respawnAgent(spawn))
         let thread = PiAgent(host: h, agent: agent, sessionID: info.id, log: h.dir.appendingPathComponent("stdin.log"))
 
-        let snapshot = try await thread.snapshot("the notices") { $0.messages.filter { $0.role == "custom" }.count >= 2 }
+        let snapshot = try await thread.snapshot("the notices") { $0.messages.filter { $0.role == "custom" }.count >= 1 }
         let notes = snapshot.messages.filter { $0.role == "custom" }.compactMap { $0.blocks.first?.text }
         let name = h.server.harnessName(engine)
-        #expect(notes.sorted() == [
+        #expect(notes == [
             "The MCP server tracker is off in this thread: \(name) can’t hold it to the tools chosen for it.",
-            "\(name) can’t use Shepherd’s sign-in for the MCP server docs, so its tools may be missing here.",
-        ].sorted())
+        ])
     }
 }

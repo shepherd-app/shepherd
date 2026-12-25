@@ -25,6 +25,8 @@ public struct AgentHarnessLaunch: Sendable {
     /// Settings ▸ Tools ▸ MCP servers that a pi thread in the same folder would get (`KestrelMCP`). Shepherd's own
     /// tools are not among them.
     public var mcp = KestrelMCP.Servers()
+    /// Shepherd's Pi home directory (holds `mcp-auth.json` for OAuth MCP sign-ins). Nil in unit tests without one.
+    public var piHome: URL? = nil
     /// Trimming, compaction, the model's window and who describes pictures (`KestrelLaunch.Context`).
     public var context = KestrelLaunch.Context()
     /// Another harness's conversation the thread takes before it serves (`HarnessHistory.seed`): a thread that changed

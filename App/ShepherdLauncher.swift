@@ -21,6 +21,7 @@ struct ShepherdLauncher {
         if ShepherdToolServer.requested { ShepherdToolServer.main() }
         if ShepherdToolHook.requested { ShepherdToolHook.main() }
         if ThreadMCP.requested { ThreadMCP.main() }
+        if MCPBridge.requested { MCPBridge.main() }
         #if DEBUG
         if CommandLine.arguments.dropFirst() == ["--validate-scroll-stability"] { ThreadScrollValidation.main() }
         #endif
