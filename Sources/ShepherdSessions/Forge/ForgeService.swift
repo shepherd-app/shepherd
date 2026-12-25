@@ -125,10 +125,31 @@ public final class ForgeService: @unchecked Sendable {
         var running: [ForgeCommand: Task<ForgeOutput, Never>] = [:]
     }
 
+    /// Where `gh` waits for its commands. A command holds its thread until it exits (up to `timeout`),
+    /// so it must not be one of Swift's pool, which has one per core for all the host's async work.
+    /// 8 is more than a list (2 searches and 3 repositories) or a pull request (4 reads and the login)
+    /// asks GitHub at once. Many pins, or many checkouts asking git where they are, take turns.
+    static let commands: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "shepherd.forge.commands"
+        queue.maxConcurrentOperationCount = 8
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
     /// The user's gh (found by `ChangesService.ghPath`) and /usr/bin/git, bounded, never prompting,
     /// run from "/" so no checkout of the user's is touched (a merge's `--delete-branch` then
-    /// deletes only the remote branch).
+    /// deletes only the remote branch). Cancelling the caller doesn't stop a command: a change may
+    /// already have reached GitHub.
     public static let gh: Runner = { command in
+        // The operation runs `runBlocking` once, which always returns, and nothing cancels the queue's operations.
+        await withCheckedContinuation { continuation in
+            commands.addOperation { continuation.resume(returning: runBlocking(command)) }
+        }
+    }
+
+    /// `gh`'s work, on a thread that may wait (finding gh the first time starts a login shell).
+    private static func runBlocking(_ command: ForgeCommand) -> ForgeOutput {
         guard let tool = command.arguments.first else { return ForgeOutput(status: 127) }
         let executable: String? = switch tool {
         case "gh": ChangesService.ghPath()
@@ -142,19 +163,16 @@ public final class ForgeService: @unchecked Sendable {
         environment["NO_COLOR"] = "1"
         environment["GIT_TERMINAL_PROMPT"] = "0"
         let argv = [executable] + command.arguments.dropFirst()
-        let input = command.input
-        return await Task.detached {
-            do {
-                let result = try BoundedCommand.run(argv, directory: URL(fileURLWithPath: "/", isDirectory: true), environment: environment,
-                                                    input: input, timeout: ForgeService.timeout, outputLimit: 32 << 20)
-                return ForgeOutput(output: result.output, errors: GitOutputText.failure(String(decoding: result.errors, as: UTF8.self), byteLimit: 8192),
-                                   status: result.status)
-            } catch BoundedCommand.Failure.timedOut {
-                return ForgeOutput(errors: "timed out", status: -2)
-            } catch {
-                return ForgeOutput(errors: String(describing: error), status: -1)
-            }
-        }.value
+        do {
+            let result = try BoundedCommand.run(argv, directory: URL(fileURLWithPath: "/", isDirectory: true), environment: environment,
+                                                input: command.input, timeout: timeout, outputLimit: 32 << 20)
+            return ForgeOutput(output: result.output, errors: GitOutputText.failure(String(decoding: result.errors, as: UTF8.self), byteLimit: 8192),
+                               status: result.status)
+        } catch BoundedCommand.Failure.timedOut {
+            return ForgeOutput(errors: "timed out", status: -2)
+        } catch {
+            return ForgeOutput(errors: String(describing: error), status: -1)
+        }
     }
 
     /// A read: joins the same one already running, and is reused for `ttl` once it succeeds.
@@ -651,18 +669,32 @@ public final class ForgeService: @unchecked Sendable {
         case (_, .closed): query = "\(kind == .pullRequest ? "is:pr" : "is:issue") is:closed involves:@me sort:updated-desc"
         case (_, .openedByAgents), (_, .fromAutomations):
             // ponytail: one list per repository this host knows (at most 50, cached reads); a host with more needs a search.
-            var section = ForgeSection(id: id)
-            for repo in await repos(context.directories) {
-                let watched = id == .fromAutomations ? await watchedLabels(repo: repo.nameWithOwner, context: context) : [:]
-                if id == .fromAutomations, watched.isEmpty, !links.automationItems.keys.contains(where: { $0.hasPrefix(repo.nameWithOwner.lowercased() + "#") }) {
-                    continue
+            let repos = await repos(context.directories)
+            // Agents' pull requests 3 repositories at a time; automations' issues one after another.
+            let limit = id == .openedByAgents ? 3 : 1
+            let found = await withTaskGroup(of: (Int, ForgeSection?).self) { group in
+                var found = [ForgeSection?](repeating: nil, count: repos.count)
+                var running = 0
+                for (index, repo) in repos.enumerated() {
+                    if running == limit, let (done, section) = await group.next() {
+                        found[done] = section
+                        running -= 1
+                    }
+                    let watched = id == .fromAutomations ? await watchedLabels(repo: repo.nameWithOwner, context: context) : [:]
+                    if id == .fromAutomations, watched.isEmpty, !links.automationItems.keys.contains(where: { $0.hasPrefix(repo.nameWithOwner.lowercased() + "#") }) {
+                        continue
+                    }
+                    if id == .openedByAgents, links.branches[repo.nameWithOwner.lowercased()] == nil { continue }
+                    group.addTask {
+                        (index, try? await self.section(id, kind: kind, repo: repo.nameWithOwner, viewer: viewer, links: links, watched: watched).get())
+                    }
+                    running += 1
                 }
-                if id == .openedByAgents, links.branches[repo.nameWithOwner.lowercased()] == nil { continue }
-                guard case .success(let found) = await self.section(id, kind: kind, repo: repo.nameWithOwner, viewer: viewer, links: links,
-                                                                    watched: watched) else { continue }
-                section.pullRequests += found.pullRequests
-                section.issues += found.issues
+                for await (done, section) in group { found[done] = section }
+                return found.compactMap { $0 }
             }
+            // In repository order, which rows updated at the same time keep.
+            var section = ForgeSection(id: id, pullRequests: found.flatMap(\.pullRequests), issues: found.flatMap(\.issues))
             section.pullRequests.sort { $0.updatedAt > $1.updatedAt }
             section.issues.sort { $0.updatedAt > $1.updatedAt }
             return .success(section)

@@ -295,6 +295,8 @@ struct ForgeServiceTests {
             var asked = 0
             var commands: [ForgeCommand] = []
             var answers: [Int: ForgeOutput] = [:]
+            /// Repositories whose list may finish.
+            var released: Set<String> = []
         }
         private typealias Waiter = (ready: @Sendable (State) -> Bool, continuation: CheckedContinuation<Void, Never>)
         private let state = Locked<(now: State, waiters: [Waiter])>((State(), []))
@@ -439,6 +441,54 @@ struct ForgeServiceTests {
         _ = await service.sidebar(context: ForgeContext(agents: agents, directories: folders))
         #expect(held.commands.filter { $0.arguments[0] == "git" }.count == 10)
         #expect(held.commands.filter { $0.arguments[0] == "gh" }.count == 5)
+    }
+
+    /// "Opened by agents" everywhere: 3 repositories at a time, none without a thread's branch, one
+    /// that fails left out, and rows updated at the same time in repository order, not in the order GitHub answered.
+    @Test(.timeLimit(.minutes(1))) func agentsPullRequestsReadThreeRepositoriesAtATime() async throws {
+        let threads = ["a", "b", "c", "e", "f", "g"]  // no thread works in "d"
+        let days = ["a": 9, "c": 9, "e": 5, "f": 1, "g": 5]  // "b" fails
+        let context = ForgeContext(
+            agents: threads.map {
+                .init(id: AgentID(rawValue: $0), title: $0, running: false, branch: "agent/\($0)", worktreePath: nil, directory: "/r/\($0)")
+            },
+            directories: ["a", "b", "c", "d", "e", "f", "g"].map { "/r/\($0)" })
+        let held = Held(), lists = Locked((running: 0, peak: 0))
+        let pins = try makeScratchDirectory("forge").appendingPathComponent("forge-pins.json")
+        let service = ForgeService(pinsURL: pins, runner: { command in
+            let line = command.arguments
+            if line.contains("rev-parse") { return .json(line[2]) }
+            if line.contains("remote") { return .json("git@github.com:acme/\(line[2].dropFirst(3)).git") }
+            guard line.starts(with: ["gh", "pr", "list"]) else { return .json("baily") }
+            let repo = String(line[3].dropFirst("--repo=acme/".count))
+            lists.withValue { $0.running += 1; $0.peak = max($0.peak, $0.running) }
+            _ = held.record(command)
+            await held.until { $0.released.contains(repo) }
+            lists.withValue { $0.running -= 1 }
+            guard let day = days[repo] else { return ForgeOutput(errors: "HTTP 404", status: 1) }
+            return .json("""
+                [{"number":1,"title":"\(repo)","state":"OPEN","isDraft":false,"headRefName":"agent/\(repo)","baseRefName":"main",
+                  "updatedAt":"2026-01-0\(day)T00:00:00Z","author":{"login":"baily"}}]
+                """)
+        }, now: { Date(timeIntervalSince1970: 1_000) })
+
+        // Fewer at a time never reaches a count below: the time limit then lets everything finish, and the peak says why.
+        let result = await withTaskCancellationHandler {
+            let answer = Task { await service.answer(.list(kind: .pullRequest, repo: ForgeList.allRepos, sections: [.openedByAgents]), context: context) }
+            for (started, finishing) in [(3, "c"), (4, "b"), (5, "a"), (6, "g")] {
+                await held.until { $0.commands.count >= started || $0.released.count == threads.count }
+                held.update { _ = $0.released.insert(finishing) }
+            }
+            held.update { $0.released.formUnion(threads) }
+            return await answer.value
+        } onCancel: {
+            held.update { $0.released.formUnion(threads) }
+        }
+        guard case .list(let list) = try Self.value(result) else { Issue.record("not a list"); return }
+        #expect(lists.current.peak == 3)
+        #expect(held.commands.map { $0.arguments[3] }.sorted() == threads.map { "--repo=acme/\($0)" })
+        #expect(list.section(.openedByAgents)?.pullRequests.map(\.title) == ["a", "c", "e", "g", "f"])
+        #expect(list.section(.openedByAgents)?.error == nil)
     }
 
     // MARK: Changes
