@@ -477,6 +477,14 @@ def merge_pictures(folders, destination):
 
 
 def run_split(target, test_filter, shards, tests, verbose, results=None):
+    try:
+        return run_shards(target, test_filter, shards, tests, verbose, results)
+    except BaseException:  # stopped or failed partway: what the parts recorded is not what ran
+        drop_results(target, results)
+        raise
+
+
+def run_shards(target, test_filter, shards, tests, verbose, results):
     command, env = helper(target)
     drop_results(target, results)
     command += ["--filter", test_filter] if test_filter else []

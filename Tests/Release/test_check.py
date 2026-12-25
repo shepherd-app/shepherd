@@ -419,6 +419,11 @@ class SplitTests(unittest.TestCase):
                     self.assertNotEqual(status, 0, output)
                     self.assertEqual((ran, failed), (set(), set()), output)
 
+    def test_a_run_that_breaks_while_cleaning_up_leaves_ci_no_results(self):
+        with patch.object(check, "record_durations", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.run_for_ci(ATLAS_FAIL="Suite5")
+        self.assertEqual(list((self.root / "results").iterdir()), [])
+
     def test_memory_is_judged_once_the_suite_lane_is_held(self):
         for test_filter in (None, "Suite"):
             with self.subTest(test_filter):
