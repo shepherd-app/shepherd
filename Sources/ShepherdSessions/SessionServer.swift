@@ -1121,6 +1121,8 @@ public final class SessionServer: @unchecked Sendable {
     var projectFolderOperation = false
     private var projectDirectoryRequests = 0
     let modelCatalog: ModelCatalog
+    /// `modelCatalog` for a picker, which is given pi's last list rather than wait for pi (`HarnessOffer.piListing`).
+    private let pickerModelCatalog: ModelCatalog
     private let refreshesModelCatalog: Bool
     /// Which pi this server's agents run, and its home (`PiSetup`).
     public let pi: PiSetup
@@ -1779,10 +1781,10 @@ public final class SessionServer: @unchecked Sendable {
 
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
-    /// `modelListing` is. `refreshing` is a picker's read: once each has answered, it gets the last answer while the harness is
+    /// `modelListing` is. `refreshing` is a picker's read: it gets each one's last answer, saved ones too, while the harness is
     /// asked again (`HarnessOffer.offer`). `retryFailed` asks the harnesses whose last ask failed again (`HarnessOffer.retryFailed`).
     func offeredModels(retryFailed: Bool = false, refreshing: Bool = false) -> ModelListing {
-        var listing = modelCatalog()
+        var listing = refreshing && !retryFailed ? pickerModelCatalog() : modelCatalog()
         defer { harnessOffer.remember(names: listing.names) }
         let others = AgentEngine.byDefault(harnesses.values.sorted { $0.name < $1.name }, engine: { $0.id }).filter { harnessOffer.isOn($0.id) }
         let piOn = harnessOffer.isOn(.pi)
@@ -1859,7 +1861,7 @@ public final class SessionServer: @unchecked Sendable {
                                              home: URL(fileURLWithPath: pi.userHome, isDirectory: true), sessions: pi.sessionsRoot,
                                              systems: stateURL.deletingLastPathComponent().appendingPathComponent("design-systems"),
                                              globalDirectories: { [pi.home] }, pi: pi)
-        let offer = HarnessOffer(pi: pi)
+        let offer = HarnessOffer(pi: pi, saved: stateURL.deletingLastPathComponent().appendingPathComponent("harness-models", isDirectory: true))
         self.harnessOffer = offer
         harnesses[.claude] = ClaudeHarness(support: pi.home.deletingLastPathComponent())
         #if SHEPHERD_MANAGED_ENGINES
@@ -1872,9 +1874,22 @@ public final class SessionServer: @unchecked Sendable {
         harnesses[.codex] = CodexHarness(home: CodexSessionFile.home(beside: pi.home), discovery: offer.codex)
         harnesses[.antigravity] = AntigravityHarness(home: AntigravityHarness.home(beside: pi.home), discovery: offer.antigravity)
         let catalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
-        self.modelCatalog = {
+        let asked: ModelCatalog = {
             if offer.runtimes != nil, !offer.isOn(.pi) { return ModelListing(models: [], defaultModel: nil, withoutImages: []) }
             return catalog()
+        }
+        self.modelCatalog = asked
+        if modelCatalog == nil {
+            let own = pi.catalog
+            let picker: ModelCatalog = {
+                // Off pi lists none, which is no reason to forget what it had.
+                if offer.runtimes != nil, !offer.isOn(.pi) { return asked() }
+                return offer.piListing(current: { own.isKept }, ask: asked)
+            }
+            self.pickerModelCatalog = picker
+        } else {
+            // One passed in answers for itself.
+            self.pickerModelCatalog = asked
         }
         self.refreshesModelCatalog = refreshesModelCatalog
         self.originStore = ThreadOriginStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("thread-origins", isDirectory: true))
