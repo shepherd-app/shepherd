@@ -64,8 +64,9 @@ extension SessionServer {
                 let fetch = fetchFirst ?? defaults.worktreeFetchBeforeCreate
                 let resolution = await Task.detached {
                     guard let space, let cwd else { return GitWorktree.BaseResolution(startPoint: nil, display: "", note: "") }
+                    // Start fetches (`startRequestedAgent`), so the form doesn't wait for a fetch it may never use.
                     return GitWorktree.resolveBase(repo: cwd, mode: defaults.worktreeBaseMode,
-                                                   fetchFirst: fetch, projectBase: space.worktreeBase)
+                                                   fetchFirst: fetch, projectBase: space.worktreeBase, fetchesAtStart: true)
                 }.value
                 var spaceModel: String?
                 if let space { spaceModel = await self?.projects.startupModel(for: space.path) }
@@ -291,7 +292,13 @@ extension SessionServer {
                 try await Task.detached {
                     let start: (point: String?, display: String)
                     if let chosen {
-                        GitWorktree.fetchPicked(repo: repo, base: chosen, fetchFirst: fetchFirst)
+                        if !fetchFirst || GitWorktree.namesBranch(repo: repo, base: chosen) {
+                            GitWorktree.fetchPicked(repo: repo, base: chosen, fetchFirst: fetchFirst)
+                        } else {
+                            // A typed commit, tag or `origin/HEAD` names no branch to fetch: the default base is fetched for it.
+                            _ = GitWorktree.resolveBase(repo: repo, mode: defaults.worktreeBaseMode, fetchFirst: true,
+                                                        projectBase: space.worktreeBase)
+                        }
                         start = (chosen, chosen)
                     } else {
                         let resolution = GitWorktree.resolveBase(repo: repo, mode: defaults.worktreeBaseMode, fetchFirst: fetchFirst,
