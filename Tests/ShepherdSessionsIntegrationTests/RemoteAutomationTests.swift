@@ -166,6 +166,35 @@ struct RemoteAutomationTests {
         #expect(h.remote.server.state.automations == [h.automation])
     }
 
+    /// The disk ignores case, so two such loops would share one folder.
+    @Test func theHostRefusesAnIdThatDiffersOnlyInCase() async throws {
+        let h = try await Host()
+        defer { h.stop() }
+        var saved = h.automation
+        saved.id = AutomationID(rawValue: "nightly")
+        try await h.remote.host.seed(ShepherdState(spaces: [h.runSpace], automations: [saved]))
+        var other = saved
+        other.id = AutomationID(rawValue: "Nightly")
+
+        await #expect(throws: (any Error).self) { try await h.remote.server.addAutomation(other) }
+        #expect(h.remote.server.state.automations == [saved])
+    }
+
+    @Test func aNoteForASavedLoopWithABadIdIsRefused() async throws {
+        let h = try await Host()
+        defer { h.stop() }
+        var bad = h.automation
+        bad.id = AutomationID(rawValue: "../decoy")
+        bad.loop = LoopSpec(goal: "No open bugs")
+        try await h.remote.host.seed(ShepherdState(spaces: [h.runSpace], automations: [bad]))
+        let raw = try await h.remote.raw()
+
+        try raw.send(.automation(id: 5, automationID: bad.id, request: .addNote(text: "n")))
+
+        guard case .error(5, let code, _) = try await raw.next() else { Issue.record("expected a refusal"); return }
+        #expect(code == "invalid_automation")
+    }
+
     /// A state file that already holds such an id still loads, and deleting the loop takes it off the list without removing a folder.
     @Test func deletingASavedLoopWithABadIdRemovesNoFolder() async throws {
         let h = try await Host()

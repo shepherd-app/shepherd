@@ -271,6 +271,7 @@ final class ActionHost: @unchecked Sendable {
                   token == Self.token else { return }
             try write(client, .helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: [
                 RemoteProtocol.agentActionsCapability, RemoteProtocol.moveThreadCapability, RemoteProtocol.worktreeActionsCapability,
+                RemoteProtocol.agentAutoRenameCapability,
             ] + (terminalActivity ? [RemoteProtocol.terminalActivityCapability] : [])
               + (completionSeen ? [RemoteProtocol.completionSeenCapability] : [])))
             while true {
@@ -373,6 +374,13 @@ enum RenameCheck {
         SidebarThreadsCheck.check(shown() == ["Doomed", "Doomed"], "a refused name shows until the host answers")
         try await SidebarThreadsCheck.waitUntil("the refusal restores the host's name") { shown() == ["Latest", "Latest"] && !failures.isEmpty }
         SidebarThreadsCheck.check(failures == ["The host could not save the name."], "the host's reason is reported (\(failures))")
+
+        // Auto Rename: the host writes the name. This device sends one request, shows the thread as naming until it is answered.
+        async let naming: Void = AgentActions.autoRename(ref, hosts: hosts)
+        try await SidebarThreadsCheck.waitUntil("the host is asked for a name") { server.received.contains(.autoRename) }
+        try await naming
+        SidebarThreadsCheck.check(server.received.filter { $0 == .autoRename }.count == 1 && host.autoRenames.isEmpty, "asked once, then offered again")
+        SidebarThreadsCheck.check(shown() == ["Latest", "Latest"], "no name is made up here")
 
         hosts.disconnect(hostID)
         try await SidebarThreadsCheck.waitUntil("rename host offline") { host.phase == .disconnected }

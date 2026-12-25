@@ -280,6 +280,8 @@ export function childLaunch({ run, bridge, inherited = [], parentEnv = process.e
     env.SHEPHERD_OWNED_BASH = run.attempt;
   }
   env.SHEPHERD_CHILD = "1"; env.PI_OFFLINE = "1";
+  // Settings ▸ Pi ▸ Command time limit applies to helpers as to their parent.
+  if (parentEnv.SHEPHERD_COMMAND_LIMIT_SECONDS) env.SHEPHERD_COMMAND_LIMIT_SECONDS = parentEnv.SHEPHERD_COMMAND_LIMIT_SECONDS;
   // A helper that can start jobs (bash) can wait on them without blocking its parent's messages. A Pi subprocess
   // (run.cliCommand) runs inside its parent's own bash call, where no message reaches it anyway.
   const own = ["shepherd_parent_message", ...(run.tools.includes("bash") && !run.cliCommand ? [WAIT_TOOL] : [])];
@@ -336,13 +338,14 @@ function claudeChildLaunch(run, parentEnv) {
   const missing = selected.filter(name => !Object.hasOwn(tools, name));
   if (missing.length) throw Error(`Claude Code helper cannot use: ${missing.join(", ")}.`);
   const native = [...new Set(selected.map(name => tools[name]))].sort().join(",");
-  const env = { HOME: home, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHEPHERD_CHILD: "1", SHEPHERD_HOST_TOOLS: "1" };
+  const env = { HOME: home, PATH: parentEnv.PATH || "/usr/bin:/bin:/usr/sbin:/sbin", SHEPHERD_CHILD: "1", SHEPHERD_HOST_TOOLS: "1" };
   if (parentEnv.SHEPHERD_OWNED_THREAD && run.attempt) {
     env.SHEPHERD_OWNED_THREAD = parentEnv.SHEPHERD_OWNED_THREAD;
     env.SHEPHERD_OWNED_BASH = run.attempt;
   }
-  // Where the person's git and gh settings are, for the helper's commands (ClaudeCommandShell).
+  // Where the person's programs, git and gh settings are, for the helper's commands (ClaudeCommandShell).
   for (const name of ["XDG_CONFIG_HOME", "GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL"]) if (parentEnv[name]) env[name] = parentEnv[name];
+  Object.assign(env, commandAccess(parentEnv));
   if (run.skills?.length) env.SHEPHERD_CLAUDE_SKILLS = JSON.stringify(run.skills.map(file => path.basename(file) === "SKILL.md" ? path.dirname(file) : file));
   let prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");
   if (run.inheritProjectContext !== false) prompt += "\n" + kestrelInstructions(run.cwd, parentEnv.SHEPHERD_INSTRUCTIONS_DIR);
@@ -373,6 +376,14 @@ function museSetup(model, parentEnv) {
   if (!/^muse:meta\/[a-zA-Z0-9_.-]{1,256}$/.test(model)) throw Error("Choose a Muse Code model as muse:meta/id.");
   return setup;
 }
+// An adapter helper's page settings as they are when it starts (`ChildLauncher.writeOptions`), else as its parent launched.
+function adapterOptions(setup, harness) {
+  try {
+    const chosen = JSON.parse(fs.readFileSync(setup.options, "utf8"))?.[harness];
+    if (chosen && typeof chosen === "object") return chosen;
+  } catch { /* not written */ }
+  return setup.env;
+}
 // The two tool sets an adapter's sandbox can enforce (ChildLauncher.adapterReadOnly): true for the read-only one.
 function adapterReadOnly(run, harness) {
   const tools = new Set(run.tools);
@@ -393,6 +404,13 @@ function adapterEnvironment(run, parentEnv) {
   }
   return env;
 }
+// The parent's script of the person's environment (CommandEnvironment.swift), for a helper's own commands.
+function commandAccess(parentEnv) {
+  const script = parentEnv._SHEPHERD_COMMAND_ENV;
+  if (!script) return {};
+  return { _SHEPHERD_COMMAND_ENV: script, _SHEPHERD_COMMAND_PATH: parentEnv._SHEPHERD_COMMAND_PATH ?? "",
+    ZDOTDIR: path.join(path.dirname(script), "zsh"), BASH_ENV: script };
+}
 function adapterInstructions(run, parentEnv, name) {
   const prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");
   const file = path.join(run.dir, name);
@@ -401,9 +419,9 @@ function adapterInstructions(run, parentEnv, name) {
 }
 // Match ChildLauncher.museCommand: only the two tool sets MSP can enforce, and never the parent's MCP or credentials.
 function museChildLaunch(run, parentEnv) {
-  const { command, binary, home } = museSetup(run.model, parentEnv);
+  const setup = museSetup(run.model, parentEnv), { command, binary, home } = setup;
   const readOnly = adapterReadOnly(run, "Muse Code");
-  const env = { ...adapterEnvironment(run, parentEnv), SHEPHERD_MUSE_BINARY: binary, SHEPHERD_MUSE_HOME: home, SHEPHERD_MUSE_CHILD_DIR: run.dir,
+  const env = { ...adapterEnvironment(run, parentEnv), ...adapterOptions(setup, "muse"), SHEPHERD_MUSE_BINARY: binary, SHEPHERD_MUSE_HOME: home, SHEPHERD_MUSE_CHILD_DIR: run.dir,
     SHEPHERD_MUSE_SESSION: "session", SHEPHERD_MUSE_MODEL: run.model.slice("muse:meta/".length), SHEPHERD_MUSE_THINKING: run.thinking,
     MUSE_HOME: home, MUSE_SHELL_DROP_META_API_KEY: "1" };
   for (const kind of ["CONFIG", "STATE", "DATA", "CACHE"]) env[`XDG_${kind}_HOME`] = path.join(home, kind.toLowerCase());
@@ -424,9 +442,9 @@ function codexSetup(model, parentEnv) {
 }
 // Match ChildLauncher.codexCommand: never full access, and never the parent's MCP, keys or SSH agent.
 function codexChildLaunch(run, parentEnv) {
-  const { command, binary, home } = codexSetup(run.model, parentEnv);
+  const setup = codexSetup(run.model, parentEnv), { command, binary, home } = setup;
   const readOnly = adapterReadOnly(run, "Codex");
-  const env = { ...adapterEnvironment(run, parentEnv), SHEPHERD_CODEX_ACCESS: readOnly ? "readOnly" : "restricted",
+  const env = { ...adapterEnvironment(run, parentEnv), ...adapterOptions(setup, "codex"), SHEPHERD_CODEX_ACCESS: readOnly ? "readOnly" : "restricted",
     SHEPHERD_CODEX_BINARY: binary, SHEPHERD_CODEX_HOME: home, SHEPHERD_CODEX_CHILD_DIR: run.dir, SHEPHERD_CODEX_SESSION: "session",
     SHEPHERD_CODEX_MODEL: run.model.slice("codex:openai/".length), SHEPHERD_CODEX_THINKING: run.thinking };
   for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) {
@@ -483,7 +501,7 @@ export function kestrelChildLaunch({ run, parentEnv = process.env, setup = kestr
   const model = kestrelModel(run.model.slice(KESTREL_PREFIX.length), setup);
   const env = { ...parentEnv };
   for (const key of Object.keys(env)) if (key.startsWith("SHEPHERD_") || key.startsWith("PI_")) delete env[key];
-  Object.assign(env, setup.environment ?? {});
+  Object.assign(env, setup.environment ?? {}, commandAccess(parentEnv));
   env.SHEPHERD_CHILD = "1";
   const own = ["shepherd_parent_message", ...(run.tools.includes("bash") ? [WAIT_TOOL] : [])];
   let prompt = fs.readFileSync(path.join(run.dir, "prompt.md"), "utf8");

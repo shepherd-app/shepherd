@@ -44,6 +44,11 @@ struct ThreadHostingTests {
         let agent = try #require(h.server.state.agents.first { $0.id == id })
         #expect(agent.spaceID == space.id)
         try await eventuallyOnMain("the stub pi to launch") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue } }
+        // A thread's commands get the person's environment (`CommandEnvironment`), from a private file.
+        let script = StubPi.launches().first { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue }?.env[CommandEnvironment.key] ?? ""
+        #expect(script.hasSuffix("/command-environment/environment.sh"))
+        let mode = try FileManager.default.attributesOfItem(atPath: script)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
 
         try await client.agentAction(agentID: id, action: .rename(name: "Build check"))
         #expect(h.server.state.agents.first { $0.id == id }?.name == "Build check")
@@ -632,6 +637,33 @@ struct ThreadHostingTests {
         try await serving(in: main)
         #expect(FileManager.default.fileExists(atPath: worktree.appendingPathComponent("README.md").path), "the worktree it left stays")
         #expect(try git(["branch", "--show-current"], in: worktree).trimmingCharacters(in: .whitespacesAndNewlines) == "agent/payout-ui")
+    }
+
+    @Test func aThreadWithNoProjectWhoseFolderIsGoneMovesToTheFolderChosen() async throws {
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("shp-located-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let (old, chosen) = (scratch.appendingPathComponent("gone", isDirectory: true), scratch.appendingPathComponent("chosen", isDirectory: true))
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        let space = Space(name: "No space", path: scratch.path, hidden: true, holdsThreads: true)
+        try await h.server.addSpace(space)
+        let agentID = AgentID()
+        let cwd = PiSessionFolder.realPath(old.path)
+        let pane = LeafPane(cwd: cwd, agentID: agentID)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        try await h.server.addAgent(Agent(id: agentID, name: "Loose thread", spaceID: space.id, tabID: tab.id, paneID: pane.id,
+                                          nameIsFinal: true), withTab: tab)
+        let client = try await connect(path, token)
+        defer { client.disconnect() }
+
+        await #expect(throws: RemoteHostClientError.self, "a thread whose folder is there stays") {
+            _ = try await client.agentQuery(agentID: agentID, query: .moveToCheckout(path: chosen.path, branch: ""))
+        }
+        try FileManager.default.removeItem(at: old)
+        #expect(try await client.agentQuery(agentID: agentID, query: .moveToCheckout(path: chosen.path, branch: "")) == .ok)
+        #expect(h.server.state.tabs.first?.layout.firstLeaf.cwd == PiSessionFolder.realPath(chosen.path))
     }
 
     @Test func theAppMakesADesignAndItsAgentStartsInTheDesignsFolder() async throws {

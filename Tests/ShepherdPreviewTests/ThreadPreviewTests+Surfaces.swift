@@ -63,6 +63,8 @@ extension ThreadPreviewTests {
         case referenceAgentRead
         case responseLiveWaiting
         case responseLiveParkedForUpdate
+        case backgroundTasks
+        case backgroundTaskOutput
         case responseLiveThinking
         case responseLiveGenerating
         case responseLiveRetrying
@@ -200,6 +202,8 @@ extension ThreadPreviewTests {
         case .referenceAgentRead: try await referenceAgentRead()
         case .responseLiveWaiting: try await responseLiveWaiting()
         case .responseLiveParkedForUpdate: try await responseLiveParkedForUpdate()
+        case .backgroundTasks: try await backgroundTasks()
+        case .backgroundTaskOutput: try await backgroundTaskOutput()
         case .responseLiveThinking: try await responseLiveThinking()
         case .responseLiveGenerating: try await responseLiveGenerating()
         case .responseLiveRetrying: try await responseLiveRetrying()

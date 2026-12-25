@@ -120,6 +120,7 @@ struct ClaudeHarnessTests {
                 let raw = try #require(command.env[ClaudeToolRelay.idKey])
                 let id = try #require(UUID(uuidString: raw))
                 #expect(relay["command"] as? String == Bundle.main.executablePath)
+                #expect(relay["timeout"] as? Int == KestrelLaunch.hostToolTimeout * 1000, "a question waits as long as the person takes")
                 #expect(relay["args"] as? [String] == ["--claude-tools", ClaudeToolRelay(id: id).path])
             }
             return servers

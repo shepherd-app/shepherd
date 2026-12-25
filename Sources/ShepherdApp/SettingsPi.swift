@@ -61,8 +61,10 @@ struct PiSettings: View {
             }
             .settingsScrollTarget(Self.instructionsID)
             .task { await instructions.refresh() }
+            HarnessOptionGroups(settings: settings, harness: "pi", groups: [.behavior])
             PiContextSettings(settings: settings)
                 .settingsScrollTarget(Self.contextID)
+            PiLimitsSettings(settings: settings, home: pi.files)
             NativeSubagentSettings(settings: settings)
                 .settingsScrollTarget(Self.subagentsID)
             SettingsGroup(title: "Shepherd’s pi") {
@@ -72,6 +74,25 @@ struct PiSettings: View {
             }
             .settingsScrollTarget(Self.shepherdPiID)
         }
+    }
+}
+
+/// Settings ▸ Pi ▸ Limits: the command time limit Shepherd sets, and what pi's own settings.json says of retries and waiting.
+struct PiLimitsSettings: View {
+    let settings: AppSettings
+    @State private var model: PiLimitsModel
+
+    init(settings: AppSettings, home: PiHome) {
+        self.settings = settings
+        _model = State(initialValue: PiLimitsModel(home: home))
+    }
+
+    var body: some View {
+        Group {
+            HarnessOptionGroups(settings: settings, harness: "pi", groups: [.limits], piLimits: model)
+            if let problem = model.problem { SHInlineProblem(problem) }
+        }
+        .task { await model.load() }
     }
 }
 

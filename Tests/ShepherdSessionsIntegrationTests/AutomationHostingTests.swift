@@ -374,6 +374,49 @@ struct AutomationHostingTests {
         #expect(runs.count == 1 && runs.first?.endedAt == nil && runs.first?.failure == nil)
     }
 
+    /// The same for a thread on another harness, whose engine is that harness's own.
+    @Test(arguments: [AgentEngine.kestrel, .muse, .claude, .codex, .antigravity])
+    func anAutomationStartsAnotherHarnessesThreadBeforeSendingToIt(_ engine: AgentEngine) async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.harnesses = [engine: StubbedHarness(id: engine)]
+        h.server.setHarnesses([engine.rawValue: true])
+        // Kestrel is bundled here; the others start only once installed.
+        if engine != .kestrel { try RefusedStartTests.install(engine, in: h.server.pi.home.deletingLastPathComponent()) }
+        h.server.serveStubThreads()
+        serve(h)
+        let space = Space(name: "acme-web", path: h.dir.path)
+        try await h.server.addSpace(space)
+        let id = AgentID()
+        let pane = LeafPane(cwd: h.dir.path, agentID: id)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        var agent = Agent(id: id, name: "brief", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+        agent.engine = engine
+        try await h.server.addAgent(agent, withTab: tab)
+        let automation = sender(to: id, in: h.dir)
+        try await h.server.addAutomation(automation)
+
+        let server = h.server
+        try await server.startTriggeredRun(automation, events: [])
+        let session = try #require(h.server.state.tabs.first { $0.id == tab.id }?.layout.leaves.first?.sessionID)
+        try await eventually("the harness thread to receive the loop prompt", timeout: .seconds(10)) { @Sendable in
+            await withCheckedContinuation { continuation in
+                server.queue.async {
+                    guard let thread = server.rpcThread(forAgent: id) else { continuation.resume(returning: false); return }
+                    thread.handle(.snapshot()) { result in
+                        guard case .snapshot(let snap) = result else { continuation.resume(returning: false); return }
+                        let hasPrompt = (snap.messages + snap.provisional).contains {
+                            $0.role == "user" && $0.blocks.contains { $0.text.hasPrefix("Brief me.") }
+                        }
+                        continuation.resume(returning: hasPrompt)
+                    }
+                }
+            }
+        }
+        #expect(await server.sessionInfo(sessionID: session)?.isAlive == true)
+    }
+
     @Test func anAutomationLeavesAStoppedThreadToRetry() async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()

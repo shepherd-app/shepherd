@@ -243,7 +243,7 @@ public struct CodexAccounts: Sendable {
             var pending = Data(), asked = 1, finished = false
             var cancelID: Int?, cancelBy: ContinuousClock.Instant?
             let deadline = ContinuousClock.now + .seconds(timeout)
-            _ = try BoundedCommand.run([binary.path] + CodexConfiguration.arguments,
+            _ = try BoundedCommand.run([binary.path] + CodexConfiguration.serviceArguments,
                 directory: home, directoryFD: nil, environment: environment, input: hello,
                 timeout: timeout, outputLimit: 1 << 20,
                 exchange: { chunk in

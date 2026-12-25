@@ -100,7 +100,7 @@ public struct PiHome: Equatable, Sendable {
         "SHEPHERD_EXT_PANES", "SHEPHERD_EXT_BROWSER", "SHEPHERD_COMPUTER_USE", "SHEPHERD_COMPUTER_USE_HOME", "SHEPHERD_NEEDS_NAME", "SHEPHERD_TEXT_GENERATION_MODELS", "SHEPHERD_AUTOMATION",
         "SHEPHERD_MODEL", "SHEPHERD_INSTRUCTIONS_DIR", "SHEPHERD_SUGGEST_FILES",
         "SHEPHERD_EXT_VISION", "SHEPHERD_VISION_MODELS", "SHEPHERD_VISION_COMMAND", "SHEPHERD_PI_VISION_COMMAND",
-        "SHEPHERD_MCP_EXECUTABLE", "SHEPHERD_EXT_MCP_PROJECT", "SHEPHERD_PARENT_PROJECT", "SHEPHERD_PARENT_EXCLUDE", "SHEPHERD_MCP_SECRETS", "SHEPHERD_PI_EXECUTABLE", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_EXT_SERVICE_TIER", "SHEPHERD_EXT_CONTEXT", "SHEPHERD_DEFER_TOOLS", "SHEPHERD_THREADS_START_THREADS", "SHEPHERD_HARNESSES", "SHEPHERD_SUBAGENTS_DIR", "SHEPHERD_HOOKS_DIR",
+        "SHEPHERD_MCP_EXECUTABLE", "SHEPHERD_EXT_MCP_PROJECT", "SHEPHERD_PARENT_PROJECT", "SHEPHERD_PARENT_EXCLUDE", "SHEPHERD_MCP_SECRETS", "SHEPHERD_PI_EXECUTABLE", "SHEPHERD_DESIGN_REFS", "SHEPHERD_DESIGN_TOOLS", "SHEPHERD_EXT_SERVICE_TIER", "SHEPHERD_EXT_ANSWER_STYLE", "SHEPHERD_COMMAND_LIMIT_SECONDS", "SHEPHERD_EXT_CONTEXT", "SHEPHERD_DEFER_TOOLS", "SHEPHERD_THREADS_START_THREADS", "SHEPHERD_HARNESSES", "SHEPHERD_SUBAGENTS_DIR", "SHEPHERD_HOOKS_DIR",
         "SHEPHERD_HOOKS_HOME", "SHEPHERD_OWNED_THREAD", "SHEPHERD_OWNED_BASH", "SHEPHERD_ORCHESTRATOR",
         "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "PI_PACKAGE_DIR", "PI_OFFLINE",
     ]
@@ -235,6 +235,7 @@ public struct PiHome: Equatable, Sendable {
           case $_shepherd_name in (''|*[!A-Za-z0-9_]*) continue ;; esac
           eval "export $_shepherd_name=\\"\\${\(Self.stashPrefix)$_shepherd_name}\\""
         done
+        [ ! -r "${\(CommandEnvironment.key)-}" ] || . "$\(CommandEnvironment.key)"
         for _shepherd_name in $(printf '%s\\n' "${\(Self.mcpSecretNamesKey)-}"); do
           case $_shepherd_name in (''|*[!A-Za-z0-9_]*) continue ;; esac
           unset "$_shepherd_name"
@@ -277,6 +278,7 @@ public struct PiHome: Equatable, Sendable {
             }
         }
         try ServiceTierExtension.install(in: self)
+        try AnswerStyleExtension.install(in: self)
         try GoalExtension.install(in: self)
         try AskExtension.install(in: self)
         try HooksExtension.install(in: self)

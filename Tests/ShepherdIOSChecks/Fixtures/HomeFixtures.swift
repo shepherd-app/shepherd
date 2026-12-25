@@ -693,7 +693,9 @@ enum HomeFixtureData {
         check(Set(rows.compactMap { $0.components(separatedBy: " on ").last?.components(separatedBy: ",").first }) == ["Studio", "build-01"],
               "an automation row for each host (\(rows))")
         if let frame = all.first(where: { $0.accessibilityLabel?.hasPrefix("Merge PR #24 after CI") == true })?.accessibilityFrame {
-            check(frame.height >= 44, "its hit area is at least 44pt (\(Int(frame.height))pt)")
+            // The regular-width sidebar's rows are DESIGN.md's one exception to 44pt.
+            let least: CGFloat = app.navigator.layout == .pad ? 40 : 44
+            check(frame.height >= least, "its hit area is at least \(Int(least))pt (\(Int(frame.height))pt)")
         }
         // Press an automation row the way VoiceOver activates it: it opens Automations.
         let row = all.first { $0.accessibilityLabel?.hasPrefix("Merge PR #24 after CI") == true }

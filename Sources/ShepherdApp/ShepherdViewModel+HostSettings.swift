@@ -54,10 +54,25 @@ enum HostSettingsMapping {
                 answer.listenerPort = port
                 answer.listenerProblem = failure?.sentence
                 answer.listenerProblemDetail = failure?.detail
-                let piHome = server.pi.home
-                Task.detached(priority: .userInitiated) {
-                    // pi's settings.json is read off the main actor.
+                let piHome = server.pi.home, piFiles = server.pi.files
+                var piChange: (option: String, value: String?)?
+                if case .change(.harnessOption(let harness, let option, let value)) = request,
+                   HarnessSettings.setting(harness, option)?.isPiFile == true {
+                    piChange = (option, value)
+                }
+                // pi's settings.json is read, and written, off the main actor.
+                PiLimits.queue.async { [answer, piChange] in
                     var answer = answer
+                    if let piChange {
+                        do {
+                            try PiLimits.set(piChange.option, to: piChange.value, in: piFiles)
+                        } catch {
+                            completion(.failure(RemoteCreateAgentError("Couldn't save that in Pi's settings.")))
+                            return
+                        }
+                    }
+                    let limits = PiLimits.values(in: piFiles)
+                    if !limits.isEmpty { answer.harnessOptions["pi", default: [:]].merge(limits) { _, file in file } }
                     answer.installedExtensions = PiConfig.installedExtensions(in: piHome)
                     completion(.success(answer))
                 }
@@ -124,7 +139,8 @@ enum HostSettingsMapping {
             fleetBatteryCountsHalf: fleet.batteryCountsHalf,
             fleetUncommitted: fleet.uncommitted,
             fleetSnapshotExcludes: fleet.snapshotExcludes,
-            fleetCheckIgnores: fleet.checkIgnores
+            fleetCheckIgnores: fleet.checkIgnores,
+            harnessOptions: agents.harnessOptions
         )
     }
 
@@ -194,6 +210,13 @@ enum HostSettingsMapping {
         case .slashCommand(let name, let on):
             guard !name.isEmpty, name.utf8.count <= NativeCommand.maxNameBytes else { return "Not a slash command." }
             app.setSlashCommand(name, on: on)
+        case .harnessOption(let harness, let option, let value):
+            if HarnessSettings.isRetired(harness, option) { break }
+            guard let setting = HarnessSettings.setting(harness, option), value.map(setting.accepts) ?? true else {
+                return "Shepherd on this Mac doesn't offer that setting. Update Shepherd to change it."
+            }
+            // Pi's own three are written to its settings.json, off main (`serve`).
+            if !setting.isPiFile { app.set(setting, to: value) }
         }
         return nil
     }

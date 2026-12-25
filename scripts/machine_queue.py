@@ -97,6 +97,14 @@ def jobs() -> int:
     return max(2, CORES * 3 // 8 if SLOTS["build"] > 1 else CORES // 2)
 
 
+def capped(command: list[str]) -> list[str]:
+    """The command with a cap on compiler jobs, when it is an xcodebuild that names none: Xcode's own default is a job for
+    every core, whatever else is building."""
+    if Path(command[0]).name != "xcodebuild" or "-jobs" in command:
+        return command
+    return [command[0], "-jobs", str(jobs()), *command[1:]]
+
+
 def overloaded() -> bool:
     return os.getloadavg()[0] > 2 * CORES
 
@@ -388,7 +396,7 @@ def main(argv: list[str]) -> int:
         with lane(argv[1], " ".join(argv[3:])[:120]):
             if argv[1] == "build":
                 shared_packages.share()
-            return subprocess.run(["nice", "-n", "10", *argv[3:]]).returncode
+            return subprocess.run(["nice", "-n", "10", *(capped(argv[3:]) if argv[1] == "build" else argv[3:])]).returncode
     print(__doc__)
     return 64
 

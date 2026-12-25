@@ -21,10 +21,16 @@ public struct AgentHarnessLaunch: Sendable {
     public var promptDirectories: [URL] = []
     /// Settings ▸ Agents ▸ Threads can start threads.
     public var threadsStartThreads = false
+    /// Settings ▸ a harness's page: what a person changed for it.
+    public var options: HarnessSettings.Values = [:]
+    /// Only the thread that started it keeps this one from full access, and that thread asks because of Ask before acting.
+    public var askedByStarter = false
     public var toolEnvironment: [String: String] = [:]
     /// Settings ▸ Tools ▸ MCP servers that a pi thread in the same folder would get (`KestrelMCP`). Shepherd's own
     /// tools are not among them.
     public var mcp = KestrelMCP.Servers()
+    /// Shepherd's Pi home directory (holds `mcp-auth.json` for OAuth MCP sign-ins). Nil in unit tests without one.
+    public var piHome: URL? = nil
     /// Trimming, compaction, the model's window and who describes pictures (`KestrelLaunch.Context`).
     public var context = KestrelLaunch.Context()
     /// Another harness's conversation the thread takes before it serves (`HarnessHistory.seed`): a thread that changed

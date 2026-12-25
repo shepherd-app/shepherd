@@ -259,6 +259,22 @@ struct CodexEndToEndTests {
         try await h.finish()
     }
 
+    /// `agent_rename`. Codex takes the name and, unlike pi, sends no event that says so.
+    @Test func renamingACodexThreadSticks() async throws {
+        let codex = try await CodexHost.launch()
+        defer { codex.stop() }
+        let thread = try await codex.start(codex.config())
+        _ = try await thread.ready()
+        let server = codex.server, id = thread.agent.id
+        let renamed = try await withCheckedThrowingContinuation { (done: CheckedContinuation<String, any Error>) in
+            server.queue.async {
+                server.renameLiveThread(id, to: "Fix the login redirect") { done.resume(with: $0.map(\.newName).mapError { $0 as any Error }) }
+            }
+        }
+        #expect(renamed == "Fix the login redirect")
+        try await eventually("the new name to be saved") { server.state.agents.first { $0.id == id }?.name == renamed }
+    }
+
     @Test func aCodexThreadThatCantStartIsRecordedAsCodexs() async throws {
         let h = try await CodexHost.launch()
         defer { h.stop() }
@@ -560,6 +576,35 @@ struct CodexEndToEndTests {
         let s = try await thread.settled("the spawn") { $0.messages.last?.blocks.last?.text == "Called agent_spawn" }
         let said = s.messages.flatMap(\.blocks).map(\.text).first { $0.hasPrefix("spawned agent ") }
         #expect(said?.hasSuffix(" in \(h.project.path)") == true, "\(said ?? "nothing")")
+        try await h.finish()
+    }
+
+    /// A home with no list of models, as an API key leaves an older Codex: the window is the one the binary ships with.
+    @Test func compactAtReachesAThreadFromTheListTheBinaryShipsWith() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        var settings = AgentLaunchSettings()
+        settings.harnessOptions = ["codex": ["compactAt": "70"]]
+        let thread = try await h.start(h.config(), settings: settings)
+        _ = try await thread.turn("Hello", reply: "Reply to Hello", from: try await thread.ready())
+        let config = try #require(h.opens.first?["config"] as? [String: Any])
+        #expect(config["model_auto_compact_token_limit"] as? Int == 190_400)
+        #expect(h.codex.refused == nil)
+        try await h.finish()
+    }
+
+    @Test func memoryReachesAThreadThatHasShepherdsHooks() async throws {
+        let h = try await CodexHost.launch()
+        defer { h.stop() }
+        var settings = AgentLaunchSettings()
+        settings.harnessOptions = ["codex": ["memory": "on"]]
+        let thread = try await h.start(h.config(), settings: settings)
+        _ = try await thread.turn("Hello", reply: "Reply to Hello", from: try await thread.ready())
+        let config = try #require(h.opens.first?["config"] as? [String: Any])
+        let features = try #require(config["features"] as? [String: Bool])
+        #expect(features["memories"] == true && features["hooks"] == true)
+        #expect(config["hooks"] != nil)
+        #expect(h.codex.refused == nil)
         try await h.finish()
     }
 

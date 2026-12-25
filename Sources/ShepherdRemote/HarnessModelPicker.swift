@@ -95,7 +95,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         self.failed = failed
         models = entries.map { entry in
             let (engine, bare) = AgentEngine.parse(entry.id)
-            let provider = NativeModelChoices.provider(bare)
+            let provider = Self.provider(of: bare, on: engine, name: entry.name)
             return Model(entry: entry, engine: engine, provider: provider, providerTitle: NativeTurnError.providerName(provider),
                          key: (bare + (entry.name.map { " " + $0 } ?? "")).lowercased())
         }
@@ -155,6 +155,18 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// Each word typed appears in the model's id (without its harness) or its name, ignoring case: ids join words with
     /// hyphens, people type spaces.
     private static func words(_ query: String) -> [String] { query.lowercased().split(separator: " ").map(String.init) }
+
+    /// The provider a model belongs to in the picker: Antigravity namespaces every model under `google/`, so Claude
+    /// and OpenAI models are grouped under their own makers rather than Google.
+    private static func provider(of bare: String, on engine: AgentEngine, name: String?) -> String {
+        let raw = NativeModelChoices.provider(bare)
+        guard engine == .antigravity else { return raw }
+        let model = bare.split(separator: "/", maxSplits: 1).dropFirst().first.map(String.init) ?? bare
+        let probe = (model + " " + (name ?? "")).lowercased()
+        if probe.contains("claude") { return "anthropic" }
+        if probe.hasPrefix("gpt-") || probe.contains(" gpt-") || probe.contains("openai") { return "openai" }
+        return raw
+    }
 
     private static func matches(_ model: Model, _ words: [String]) -> Bool { words.allSatisfy { model.key.contains($0) } }
 

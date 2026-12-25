@@ -86,6 +86,35 @@ struct ThreadEventTests {
         }
     }
 
+    /// Antigravity talks on while a command runs, and saves the command when it ends: the thread shows the saved order at once.
+    @Test func whatIsSaidDuringACallSavedAtItsEndShowsAboveIt() async throws {
+        for savesAtEnd in [true, false] {
+            let t = try Thread()
+            defer { t.stop() }
+            _ = try await t.ready()
+            t.queue.sync { t.state.savesCallsAtTheirEnd = savesAtEnd }
+            func rows() async throws -> [String] {
+                try await t.snapshot().provisional.map { $0.toolName ?? $0.blocks.compactMap(\.text).joined() }
+            }
+            var shown = [String]()
+            try await t.feed(#"{"type":"agent_start"}"#,
+                             #"{"type":"tool_execution_start","toolCallId":"a","toolName":"bash","args":{"command":"slow"}}"#,
+                             #"{"type":"tool_execution_start","toolCallId":"b","toolName":"grep","args":{"pattern":"x"}}"#,
+                             #"{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":3}}"#,
+                             #"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Working on it."}}"#)
+            shown = try await rows()
+            #expect(shown == (savesAtEnd ? ["Working on it.", "bash", "grep"] : ["bash", "grep", "Working on it."]), "\(shown)")
+            // The second command ends, and is saved, first.
+            try await t.feed(#"{"type":"tool_execution_end","toolCallId":"b","toolName":"grep","result":{"content":[]},"isError":false}"#)
+            shown = try await rows()
+            #expect(shown == (savesAtEnd ? ["Working on it.", "grep", "bash"] : ["bash", "grep", "Working on it."]), "\(shown)")
+            // A message the person sent is read while the first still runs.
+            try await t.feed(#"{"type":"message_start","message":{"role":"user","content":"And this","timestamp":4}}"#)
+            shown = try await rows()
+            #expect(shown == (savesAtEnd ? ["Working on it.", "grep", "And this", "bash"] : ["bash", "grep", "Working on it.", "And this"]), "\(shown)")
+        }
+    }
+
     /// Whatever the harness left out, a settled thread has nothing running: a call with no end reads stopped.
     @Test func aSettledThreadHasNothingRunning() async throws {
         let t = try Thread()
@@ -116,6 +145,31 @@ struct ThreadEventTests {
         #expect(less.backgroundWork == "Render" && less.backgroundSince == since)
         let after = try await t.feedThenSnapshot(#"{"type":"background_wait"}"#)
         #expect(after.running && after.backgroundWork == nil && after.backgroundSince == nil)
+    }
+
+    /// The thread lists its background tasks while the turn runs, serves the end of what one printed from the file its harness
+    /// named, and nothing for a task it doesn't list or a file that isn't a plain one.
+    @Test func aThreadListsBackgroundTasksAndServesTheirOutput() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        let ready = try await t.ready()
+        #expect(ready.backgroundTasks == nil && !ready.supportedActions.contains("backgroundTasks"))
+        let folder = try makeScratchDirectory("background-output")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("b1.output"), link = folder.appendingPathComponent("b2.output")
+        try Data("old\n\u{1B}[32m10%\r90%\u{1B}[0m\nLinking\n".utf8).write(to: file)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        try await t.feed(#"{"type":"agent_start"}"#)
+        let listed = try await t.feedThenSnapshot(#"{"type":"background_tasks","tasks":[{"id":"b1","title":"Build","startedAt":5,"outputFile":"\#(file.path)"},{"id":"b2","title":"Test","startedAt":6,"outputFile":"\#(link.path)"}]}"#)
+        #expect(listed.backgroundTasks?.map(\.title) == ["Build", "Test"] && listed.supportedActions.contains("backgroundTasks"))
+        func output(_ id: String) async -> NativeThreadResult { await t.request(.backgroundOutput(expectedSessionID: listed.piSessionID, taskID: id)) }
+        #expect(await output("b1") == .backgroundOutput(value: NativeBackgroundOutput(taskID: "b1", text: "old\n90%\nLinking")))
+        for id in ["b2", "b3"] {
+            guard case .failure(let code, _) = await output(id) else { Issue.record("\(id) was read"); continue }
+            #expect(code == "output_unavailable")
+        }
+        let after = try await t.feedThenSnapshot(#"{"type":"agent_settled"}"#)
+        #expect(after.backgroundTasks == nil && !after.supportedActions.contains("backgroundTasks"))
     }
 
     /// Claude Code's adapter records a call it never heard back from before the turn ends.

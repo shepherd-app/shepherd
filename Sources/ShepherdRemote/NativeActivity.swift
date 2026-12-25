@@ -437,6 +437,8 @@ public struct NativeActivityCall: Equatable, Sendable, Identifiable {
     /// The user's Stop interrupted it (the host's `aborted`): done, not failed, and it reads
     /// "stopped".
     public var stopped: Bool
+    /// The command went on in the background: this call only launched it, so it has no counts and no duration to tell.
+    public var inBackground: Bool
     public var startedAt: Double?
     public var endedAt: Double?
     /// The typed Project reference the owner attached to this call's result (never read from its text). nil for every other call.
@@ -529,6 +531,7 @@ extension NativeActivityCall {
         self.app = nil
         self.failure = failed ? (firstLine.isEmpty ? nil : String(firstLine.prefix(60))) : nil
         self.stopped = stopped
+        self.inBackground = false
         self.startedAt = message.startedAt
         self.endedAt = running ? nil : message.timestamp
         self.projectAction = message.projectAction
@@ -619,6 +622,11 @@ extension NativeActivityCall {
             self.command = command.isEmpty ? nil : command
             testTarget = commandClasses.contains(.tests) ? nativeTestTarget(command) : nil
             if !running {
+                inBackground = !failed && BackgroundLaunch.parse(output) != nil
+            }
+            if inBackground {
+                stat = "in the background"
+            } else if !running {
                 let counts: (passed: Int?, failed: Int?) = commandClasses.contains(.tests) ? nativeTestCounts(output) : (nil, nil)
                 testsPassed = counts.passed
                 testsFailed = counts.failed
@@ -1201,8 +1209,11 @@ private func stretchWords(_ calls: [NativeActivityCall], thoughts: Int) -> (Stri
     }
     if retries > 0 { setbacks.append(nativeCount(retries, "retry", "retries")) }
     if failures.count > retries { setbacks.append("\(failures.count - retries) failed, then done") }
+    let launched = finished.count(where: \.inBackground)
+    if launched > 0 { setbacks.append(launched == calls.count ? "in the background" : "\(launched) in the background") }
     if thoughts > 0 { setbacks.append(nativeCount(thoughts, "thought")) }
-    let duration = wallSeconds(calls).map { nativeDurationText($0) }
+    // How long it took to launch the work says nothing about the work.
+    let duration = launched == calls.count ? nil : wallSeconds(calls).map { nativeDurationText($0) }
 
     // Calls of one kind group wherever they fall; other tools group by tool, since their words name it.
     var order: [String] = []
@@ -1450,7 +1461,7 @@ private func runWords(_ calls: [NativeActivityCall], duration: String?, describe
             let passed = calls.compactMap(\.testsPassed)
             if !passed.isEmpty { meta.append("\(passed.reduce(0, +)) passed") }
         case .build:
-            meta.append("build ok")
+            if calls.contains(where: { $0.commandClasses.contains(.build) && !$0.inBackground }) { meta.append("build ok") }
         case .commit:
             if let files = calls.compactMap(\.filesChanged).last { meta.append(nativeCount(files, "file") + " changed") }
         case .push:

@@ -95,7 +95,19 @@ struct MuseHarness: AgentHarness {
         }
         env["MUSE_HOME"] = home.path
         env["MUSE_SHELL_DROP_META_API_KEY"] = "1"
+        // Keep Muse's subscription login in Shepherd's isolated XDG_CONFIG_HOME/muse/auth.json so Fleet can sync it cleanly.
+        env["TBH_CREDENTIAL_BACKEND"] = "file"
         return env
+    }
+
+    /// What a full-access launch adds: the script its commands run, and the login PATH, SSH agent and proxies, which
+    /// Muse Code's commands get from its own process when they start no zsh or bash. No key is among them.
+    static func commandAccess(_ commands: [String: String]) -> [String: String] {
+        guard commands[CommandEnvironment.key]?.isEmpty == false else { return [:] }
+        let names = HarnessConnections.names(fullAccess: true)
+        var env = (LoginShell.exported ?? [:]).filter { names.contains($0.key) }
+        env["PATH"] = LoginShell.path
+        return env.merging(commands) { $1 }
     }
 
     fileprivate func environment() throws -> [String: String] {
@@ -120,7 +132,9 @@ struct MuseHarness: AgentHarness {
         env["SHEPHERD_SOCKET"] = launch.socketPath
         env[SessionServer.harnessSessionKey] = session
         // Only interactive, unscoped threads opt in. Never inherit this grant from a parent.
-        env["SHEPHERD_MUSE_FULL_ACCESS"] = Self.fullAccess(for: agent, environment: env) ? "1" : nil
+        env["SHEPHERD_MUSE_FULL_ACCESS"] = nil
+        env.merge(Self.settingsEnvironment(for: agent, environment: env, launch: launch)) { $1 }
+        env.merge(Self.commandAccess(launch.toolEnvironment)) { $1 }
         env["SHEPHERD_MUSE_BINARY"] = binary.path
         env["SHEPHERD_MUSE_HOME"] = home.path
         env["SHEPHERD_MUSE_SESSION"] = session
@@ -240,7 +254,8 @@ struct MuseHarness: AgentHarness {
             askAgain = nil
             return request(4, "model/list")
         }
-        let ran = try BoundedCommand.run([binary.path, "serve", "--disable-shell", "--disable-write"], directory: home, directoryFD: nil,
+        let ran = try BoundedCommand.run([binary.path, "serve", "--disable-shell", "--disable-write"]
+                                            + MuseConfiguration.contributorArguments(false), directory: home, directoryFD: nil,
                                          environment: environment, input: Data((hello + "\n").utf8), timeout: timeout,
                                          outputLimit: 2 << 20, exchange: exchange, streamInput: timer)
         guard empty else { return }
@@ -277,6 +292,22 @@ struct MuseHarness: AgentHarness {
             && agent.executionFor == nil && agent.automationOrigin == nil && agent.dispatchedFrom == nil
             && (agent.startedBy == nil || agent.startedBy?.asksFirst == false)
             && environment["SHEPHERD_AUTOMATION"] == nil && environment["SHEPHERD_LOOP_STEP"] == nil
+    }
+
+    /// What a thread on `engine` gets: what already asks always does, and Ask before acting can only make more of them ask.
+    static func fullAccess(for agent: Agent, environment: [String: String], engine: AgentEngine,
+                           options: HarnessSettings.Values) -> Bool {
+        fullAccess(for: agent, environment: environment) && !HarnessSettings.asksFirst(engine.rawValue, in: options)
+    }
+
+    /// A thread's access grant and its page's settings, for the adapter.
+    static func settingsEnvironment(for agent: Agent, environment: [String: String], launch: AgentHarnessLaunch) -> [String: String] {
+        // Threads that already ask stay as they are; one a switch made ask, and what it starts, asks the person.
+        let asks = launch.askedByStarter && HarnessSettings.anyAsksFirst(in: launch.options)
+            || HarnessSettings.asksFirst("muse", in: launch.options) && fullAccess(for: agent, environment: environment)
+        var env = MuseConfiguration.optionEnvironment(launch.options, asks: asks)
+        if fullAccess(for: agent, environment: environment, engine: .muse, options: launch.options) { env["SHEPHERD_MUSE_FULL_ACCESS"] = "1" }
+        return env
     }
 
     static func listing(_ rows: [[String: Any]]) -> ModelListing {

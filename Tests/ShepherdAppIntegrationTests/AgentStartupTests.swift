@@ -789,6 +789,7 @@ final class ThreadRecorder {
                 case .accepted: answers.append("accepted")
                 case .transcript: answers.append("transcript")
                 case .imageChunk: answers.append("imageChunk")
+                case .backgroundOutput: answers.append("backgroundOutput")
                 }
                 return result
             } catch {

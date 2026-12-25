@@ -31,6 +31,11 @@ struct SettingsCatalogTests {
         }
     }
 
+    @Test(arguments: [Row.trimToolOutput, Row.deferTools])
+    func aContextSwitchIsCalledWhatItSays(row: SettingsCatalog.Row) {
+        #expect(row.label == row.title)
+    }
+
     @Test func idsAreUniqueAndEveryRowIsDrawnOnce() {
         #expect(Set(Row.allCases.map(\.id)).count == Row.allCases.count)
         #expect(Group.allCases.flatMap { $0.rows() } == Row.allCases, "a page's rows come in one order, in one group each")
@@ -52,6 +57,7 @@ struct SettingsCatalogTests {
         "fleetAutoDispatch", "fleetBatteryCountsHalf",
         "goalCrossProviderEvaluation", "commitRemainingWork", "deleteLocalBranch", "mergePRAutomatically", "mergeMethod", "loopsEnabled",
         "updatePiDaily", "updateExtensionsDaily",
+        "harnessOptions", // each harness page's own cards (`HarnessSettings`)
     ]
 
     @Test func everyFieldOfTheHostsSettingsHasARow() {
@@ -130,6 +136,22 @@ struct SettingsCatalogTests {
         let synced = Set(Row.allCases.filter { $0.reach == .everyMac }.compactMap(\.setting))
         #expect(synced == Set(Row.allCases.compactMap(\.setting)).intersection(FleetHostSetting.allCases.map(\.rawValue)))
         #expect(Row.allCases.filter { $0.reach == .everyMac && $0.setting == nil } == [.profiles])
+    }
+
+    @Test func searchFindsAHarnesssOwnRowsOnAHostThatHasThem() {
+        for platform in [SettingsCatalog.Platform.mac, .mobile] {
+            let titles = SettingsCatalog.entries(on: .codex, for: platform).map(\.title)
+            #expect(titles.contains("Ask before acting") && titles.contains("Answer style"))
+        }
+        let older = SettingsCatalog.Shown(Self.settings(), on: Self.host([]))
+        #expect(!SettingsCatalog.entries(on: .codex, for: .mobile, shown: older).map(\.title).contains("Ask before acting"))
+    }
+
+    @Test func aHarnessPageSaysWhichOfItsRowsChangeEveryMac() {
+        #expect(SettingsCatalog.reachLine([], host: "Studio", sharing: true, options: HarnessSettings.settings(of: "kestrel"))
+            == "The settings below change every Mac in Studio’s fleet.")
+        #expect(SettingsCatalog.reachLine([], host: "Studio", sharing: true, options: HarnessSettings.settings(of: "claude"))
+            == "The settings below change Studio only.")
     }
 
     @Test(arguments: [

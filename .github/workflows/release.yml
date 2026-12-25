@@ -137,7 +137,6 @@ jobs:
       NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
       NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
       NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
-      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
   release:
     name: publish selected package
@@ -199,6 +198,7 @@ jobs:
       - name: Verify package provenance
         run: python3 scripts/release_runner.py verify --directory "$PACKAGE_DIR"
       - name: Publish release
+        id: publish
         env:
           SEED_ARCHIVE: ${{ runner.environment == 'self-hosted' }}
           GH_TOKEN: ${{ github.token }}
@@ -228,12 +228,9 @@ jobs:
             fi
           fi
           gh release create "$TAG" "$PACKAGE_DIR/$DMG" "$PACKAGE_DIR/shepherd-appcast.json" "${ARGS[@]}"
-          if [[ -f "$PACKAGE_DIR/$DSYMS" ]]; then
-            gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" \
-              || echo "::warning::Could not attach dSYMs to $TAG."
-          fi
           # Publish last: nobody may consume a partly uploaded release.
           gh release edit "$TAG" --draft=false
+          echo "published=true" >> "$GITHUB_OUTPUT"
           # Avoid downloading the just-uploaded DMG. The publisher still takes a fresh snapshot
           # and checks eligibility and asset identity; a failed seed costs only a cache miss.
           if [[ "${SEED_ARCHIVE:-}" == true && "$CHANNEL" == nightly ]]; then
@@ -244,10 +241,75 @@ jobs:
               echo "::notice::Could not verify the local DMG against GitHub; appcasts will fetch it as usual."
             fi
           fi
+      # Optional, so it comes after the release is public and has its own limit: a stalled upload can't cost the
+      # release. Twice, because this is the only copy: Sentry's symbols come from it too (the symbols job).
+      - name: Attach the dSYMs
+        if: steps.publish.outputs.published == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f "$PACKAGE_DIR/$DSYMS" ]]; then
+            gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" --clobber \
+              || gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" --clobber \
+              || echo "::warning::Could not attach dSYMs to $TAG."
+          fi
       # Only after the release is public: a failed publish keeps its package for a re-run of the failed job.
       - name: Remove the published package
         if: runner.environment == 'self-hosted'
         run: rm -rf ".build/release-packages/$PARENT_RUN-$PARENT_ATTEMPT"
+
+  # Crash symbols for Sentry, from the dSYMs the release just published. Its own job, on GitHub's runner beside the
+  # appcast publisher: on the release Mac the upload stalled until its time limit in one release out of five, and the
+  # release waited for it. Optional, so nothing needs this job and its failure never fails the run. The next nightly
+  # waits for this whole run, though, so its limits are short: both steps normally take seconds. They don't cover the
+  # time GitHub takes to start a runner.
+  symbols:
+    name: upload Sentry symbols
+    needs: [plan, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ fromJSON(needs.plan.outputs.plan).tag }}
+      DSYMS: ${{ fromJSON(needs.plan.outputs.plan).dsyms }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # A nightly that stood down for a newer one published nothing, and a release can lack its dSYMs.
+      - name: Fetch the published dSYMs
+        id: dsyms
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>"$RUNNER_TEMP/lookup") || {
+            if grep -qi 'release not found' "$RUNNER_TEMP/lookup"; then
+              echo "::notice::$TAG has no release, so there are no symbols to upload." && exit 0
+            fi
+            cat "$RUNNER_TEMP/lookup" >&2 && exit 1
+          }
+          if ! grep -Fxq "$DSYMS" <<<"$assets"; then
+            echo "::notice::$TAG has no $DSYMS, so there are no symbols to upload." && exit 0
+          fi
+          gh release download "$TAG" -p "$DSYMS" -O "$RUNNER_TEMP/dsyms.zip"
+          mkdir "$RUNNER_TEMP/dsyms"
+          unzip -q "$RUNNER_TEMP/dsyms.zip" -d "$RUNNER_TEMP/dsyms"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Upload optional Sentry symbols
+        if: steps.dsyms.outputs.ready == 'true'
+        timeout-minutes: 2
+        env:
+          SHEPHERD_SENTRY_DSN: ${{ vars.SHEPHERD_SENTRY_DSN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+        run: python3 scripts/upload-sentry-symbols.py "$RUNNER_TEMP/dsyms"
 
   publish-appcasts:
     name: publish appcasts
@@ -330,7 +392,9 @@ jobs:
           # directories each release lands in and which asset feeds them: a
           # stable DMG also lands in beta (the superset), and a nightly-*
           # release feeds Shepherd Nightly only through Shepherd-Nightly.dmg.
-          gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags"
+          # GitHub's answers get lost too, and starting the whole job again costs minutes: ask again here instead.
+          ask() { python3 scripts/release.py attempt 20,40,60 "$@"; }
+          ask gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/tags"
           # Keep four completed nightlies. Freeze this selection under the publication lock;
           # prune only these superseded releases, and only after the feeds no longer name them.
           awk '/^nightly-/ { if (++n > 4) print }' "$RUNNER_TEMP/tags" > "$RUNNER_TEMP/prune-tags"
@@ -342,12 +406,12 @@ jobs:
           python3 scripts/release.py route < "$RUNNER_TEMP/feed-tags" > "$RUNNER_TEMP/routes"
           while read -r tag asset archive feeds; do
             # Metadata/download errors fail closed, including malformed eligibility records.
-            gh release view "$tag" --json assets,isDraft > "$RUNNER_TEMP/release-assets.json" </dev/null
+            ask gh release view "$tag" --json assets,isDraft > "$RUNNER_TEMP/release-assets.json"
             policy=-
             marked=$(python3 -c 'import json,sys; print(any(a["name"] == "shepherd-appcast.json" for a in json.load(open(sys.argv[1]))["assets"]))' "$RUNNER_TEMP/release-assets.json")
             if [[ "$marked" == True ]]; then
               policy="$RUNNER_TEMP/appcast-policy.json"
-              gh release download "$tag" -p shepherd-appcast.json -O "$policy" --clobber </dev/null
+              ask gh release download "$tag" -p shepherd-appcast.json -O "$policy" --clobber
             fi
             disposition=$(python3 scripts/release.py appcast-asset "$tag" "$asset" "$RUNNER_TEMP/release-assets.json" "$policy" "$RUNNER_TEMP/appcast-inputs.jsonl")
             if [[ "$disposition" == skip ]]; then continue; fi
@@ -369,7 +433,9 @@ jobs:
                 return 0
               fi
             fi
-            gh release download "$tag" -p "$asset" -O "$dest" </dev/null
+            # On the release Mac this download has stopped moving and held the runner until the job's 45-minute
+            # limit. It normally takes seconds, so give up early and start again, with more time each time.
+            python3 scripts/release.py attempt 90,180,1200 gh release download "$tag" -p "$asset" -O "$dest" --clobber
             if [[ -n "${APPCAST_ARCHIVE_CACHE:-}" ]]; then
               python3 scripts/release.py cache-archive "$APPCAST_ARCHIVE_CACHE" "$RUNNER_TEMP/appcast-inputs.jsonl" "$tag" "$dest"
             fi
@@ -429,7 +495,7 @@ jobs:
               deltas=()
               while IFS= read -r delta; do deltas+=("$delta"); done < "$RUNNER_TEMP/deltas.txt"
               if [[ ${#deltas[@]} -gt 0 ]]; then
-                gh release upload "$latest" "${deltas[@]}" --clobber </dev/null
+                python3 scripts/release.py attempt 180,600 gh release upload "$latest" "${deltas[@]}" --clobber
               fi
             fi
             echo "Appcast generation/deltas ($dir): $((SECONDS - phase))s"

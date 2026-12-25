@@ -5,7 +5,8 @@ import ShepherdRemote
 /// Settings ▸ Tools ▸ MCP servers as Codex's `config.mcp_servers` takes them. The map travels to the adapter in its
 /// environment and to `codex app-server` over stdin, never in argv or a settings file.
 enum CodexTools {
-    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> String {
+    static func servers(agent: Agent, cwd: String, launch: AgentHarnessLaunch,
+                        bridgeExecutable: String? = Bundle.main.executablePath) throws -> String {
         guard agent.sideChatOf == nil, agent.coordinatorFor == nil else { return "{}" }
         var servers = [String: CodexFrame]()
         var values = launch.mcp.environment
@@ -15,19 +16,25 @@ enum CodexTools {
             guard let source = try JSONSerialization.jsonObject(with: Data(argument.utf8)) as? CodexFrame,
                   let name = source["name"] as? String, name.lowercased() != "shepherd" else { continue }
             // Codex takes lists of exact names only. Anything it cannot hold leaves the server out: never widen access.
-            var server: CodexFrame = ["required": false]
-            var enforceable = source["readOnly"] == nil
-            for (given, taken) in [("tools", "enabled_tools"), ("exclude", "disabled_tools")] where source[given] != nil {
-                guard let list = source[given] as? [String], list.allSatisfy(isExact) else { enforceable = false; continue }
-                server[taken] = list
-            }
-            guard enforceable else {
+            guard var server = limits(source) else {
                 ShepherdLog.info("MCP server \(name) is not given to \(agent.id): Codex can't hold its tool limits.")
                 continue
             }
             if let address = source["url"] as? String {
-                server["url"] = expand(address)
-                server["http_headers"] = (source["headers"] as? [String: String] ?? [:]).mapValues(expand)
+                let url = expand(address)
+                let headers = (source["headers"] as? [String: String] ?? [:]).mapValues(expand)
+                if source["auth"] as? String == "host",
+                   let signIn = launch.mcp.signIns[name],
+                   let bridge = try MCPBridge.serverSpec(agentID: agent.id, name: name, url: url, headers: headers,
+                                                         signIn: signIn, piHome: launch.piHome,
+                                                         executable: bridgeExecutable) {
+                    server["command"] = bridge.command
+                    server["args"] = bridge.args
+                    server["env"] = [String: String]()
+                } else {
+                    server["url"] = url
+                    server["http_headers"] = headers
+                }
             } else if let words = source["command"] as? [String], let command = words.first {
                 var environment = (source["env"] as? [String: String] ?? [:])
                     .filter { !$0.key.hasPrefix("SHEPHERD_") }.mapValues(expand)
@@ -48,6 +55,17 @@ enum CodexTools {
         }
         return String(decoding: try JSONSerialization.data(withJSONObject: servers, options: [.sortedKeys, .withoutEscapingSlashes]),
                       as: UTF8.self)
+    }
+
+    /// A server's start as Codex takes it, with its tool limits; nil when Codex can't hold them.
+    static func limits(_ source: CodexFrame) -> CodexFrame? {
+        var server: CodexFrame = ["required": false]
+        guard source["readOnly"] == nil else { return nil }
+        for (given, taken) in [("tools", "enabled_tools"), ("exclude", "disabled_tools")] where source[given] != nil {
+            guard let list = source[given] as? [String], list.allSatisfy(isExact) else { return nil }
+            server[taken] = list
+        }
+        return server
     }
 
     private static func isExact(_ name: String) -> Bool { !name.contains { "*?[]{}".contains($0) } }

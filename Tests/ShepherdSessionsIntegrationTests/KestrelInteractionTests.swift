@@ -455,19 +455,82 @@ struct KestrelInteractionTests {
         #expect(settled.messages.first { $0.role == "user" }?.blocks.contains { $0.kind != .text } == true, "the thread keeps the picture")
     }
 
-    /// Trim old tool output and Compact at reach a running Kestrel thread, which goes on answering.
-    @Test func trimmingAndCompactAtReachKestrel() async throws {
+    /// Kestrel takes its own Compact at and Trim old tool output, never Pi's, and only its own threads take either.
+    @Test @MainActor func kestrelsContextSettingsAreItsOwn() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
+        let server = kestrel.host.server
+        let harness = try #require(server.harnesses[.kestrel])
         var launch = AgentLaunchSettings()
-        launch.trimToolOutput = true
-        let thread = try await kestrel.startThread(launch: launch)
-        var settled = try await thread.ready()
-        _ = try await thread.send("hello", from: settled)
-        settled = try await thread.settled("the first reply") { $0.messages.last?.blocks.last?.text == "ok" }
-        kestrel.host.server.setCompactionThreshold(60)
-        _ = try await thread.send("hello", from: settled)
-        _ = try await thread.settled("the reply after Compact at changed") { $0.messages.filter { $0.blocks.last?.text == "ok" }.count == 2 }
+        launch.trimToolOutput = false
+        let plain = await server.kestrelContext(model: "fixture/fixture", harness: harness, settings: launch)
+        #expect(plain.trimToolOutput, "Kestrel's own default is on")
+        #expect(plain.compactAtPercent == nil)
+        launch.harnessOptions = ["kestrel": ["compactAt": "70", "trimToolOutput": "off"], "pi": ["compactAt": "90"]]
+        let chosen = await server.kestrelContext(model: "fixture/fixture", harness: harness, settings: launch)
+        #expect(!chosen.trimToolOutput && chosen.compactAtPercent == 70)
+
+        // With Ask before acting on, what a thread of that harness starts asks too.
+        var lead = Agent(name: "Lead", spaceID: SpaceID(), tabID: TabID())
+        lead.engine = .codex
+        #expect(!server.startsAskingThreads(lead, in: ShepherdState()))
+        server.setHarnessOptions(["codex": ["askFirst": "on"]])
+        #expect(server.startsAskingThreads(lead, in: ShepherdState()))
+        lead.engine = .pi
+        #expect(!server.startsAskingThreads(lead, in: ShepherdState()))
+    }
+
+    /// Compact at reaches a running Kestrel thread, which goes on answering, and no other harness's thread.
+    @Test func compactAtReachesARunningKestrelThreadAlone() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        var recording = try RecordingKestrel(kestrel)
+        server.harnesses[.kestrel] = recording
+        let thread = try await kestrel.startThread()
+        // A thread the host runs the same features for, as another harness's: here Muse Code's, on the same engine.
+        recording.standsFor = .muse
+        server.harnesses[.kestrel] = recording
+        let other = try await kestrel.startThread()
+        var settled: [NativeThreadSnapshot] = []
+        for each in [thread, other] {
+            _ = try await each.send("hello", from: try await each.ready())
+            settled.append(try await each.settled("the first reply") { $0.messages.last?.blocks.last?.text == "ok" })
+        }
+        server.setHarnessOptions(["kestrel": ["compactAt": "60"]])
+        try await eventually("Kestrel to be sent its share") { recording.sent(.kestrel).contains { $0.contains("set_compaction") && $0.contains(":60") } }
+        for (each, before) in zip([thread, other], settled) {
+            _ = try await each.send("hello", from: before)
+            _ = try await each.settled("the reply after Compact at changed") { $0.messages.filter { $0.blocks.last?.text == "ok" }.count == 2 }
+        }
+        #expect(!recording.sent(.muse).isEmpty)
+        #expect(!recording.sent(.muse).contains { $0.contains("set_compaction") })
+    }
+
+    /// A thread asks what it starts to ask only while its latest launch does: a restart with full access ends that.
+    @Test func aThreadRestartedWithFullAccessNoLongerMakesWhatItStartsAsk() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        let thread = try await kestrel.startThread()
+        _ = try await thread.ready()
+        var agent = try #require(server.state.agents.first { $0.id == thread.agent.id })
+        #expect(!server.startsAskingThreads(agent, in: server.state))
+        func restart(automation: Bool) async throws {
+            let paneID = try #require(agent.paneID)
+            let pane = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: paneID))
+            let session = try #require(pane.sessionID)
+            server.killSession(session)
+            try await eventually("the engine to stop") { await server.sessionInfo(sessionID: session)?.isAlive != true }
+            agent = try #require(server.state.agents.first { $0.id == agent.id })
+            var spawn = AgentSpawn(agent: agent, cwd: kestrel.project.path, settings: AgentLaunchSettings())
+            spawn.isAutomation = automation
+            _ = try #require(try await server.respawnAgent(spawn))
+        }
+        try await restart(automation: true)
+        #expect(server.startsAskingThreads(agent, in: server.state), "launched asking")
+        try await restart(automation: false)
+        #expect(!server.startsAskingThreads(agent, in: server.state))
     }
 
     /// A thread started empty is named from its first message at once, then again once the agent has worked, by the
@@ -482,5 +545,43 @@ struct KestrelInteractionTests {
             let agent = kestrel.host.server.state.agents.first { $0.id == thread.agent.id }
             return agent?.name == "Worked fixture title" && agent?.nameIsFinal == true
         }
+    }
+}
+
+/// Kestrel with every line the host sends its engine kept, by the harness each thread's launch says it is.
+private struct RecordingKestrel: AgentHarness {
+    let engine: KestrelEngine
+    let logs: URL
+    var standsFor = AgentEngine.kestrel
+
+    init(_ kestrel: KestrelHost) throws {
+        logs = kestrel.host.dir.appendingPathComponent("sent", isDirectory: true)
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        let script = kestrel.host.dir.appendingPathComponent("recording-engine")
+        try """
+            #!/bin/sh
+            tee -a '\(logs.path)'/"${SHEPHERD_HARNESS_ENGINE:-kestrel}" | '\(kestrel.engine.command[0])' "$@"
+
+            """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var engine = kestrel.engine
+        engine.command = [script.path]
+        self.engine = engine
+    }
+
+    func sent(_ harness: AgentEngine) -> [String] {
+        let log = try? String(contentsOf: logs.appendingPathComponent(harness.rawValue), encoding: .utf8)
+        return (log ?? "").split(separator: "\n").map(String.init)
+    }
+
+    var id: AgentEngine { .kestrel }
+    var name: String { "Kestrel" }
+    var note: String { "" }
+    func runs(_ config: NewAgentConfig) -> Bool { true }
+    func models() -> ModelListing { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }
+    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+        var command = try KestrelHarness(engine).command(for: agent, cwd: cwd, launch: launch)
+        if standsFor != .kestrel { command.env["SHEPHERD_HARNESS_ENGINE"] = standsFor.rawValue }
+        return command
     }
 }

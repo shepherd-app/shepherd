@@ -116,7 +116,7 @@ public struct MuseAccounts: Sendable {
         var expected = 1
         do {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            _ = try BoundedCommand.run([executable.path, "serve"], directory: home, directoryFD: nil, environment: environment,
+            _ = try BoundedCommand.run([executable.path, "serve"] + MuseConfiguration.contributorArguments(false), directory: home, directoryFD: nil, environment: environment,
                                        input: Data((initialize + "\n").utf8), timeout: operation == .login ? 300 : 12,
                                        outputLimit: 1 << 20) { chunk in
                 buffer.append(chunk)
@@ -181,7 +181,7 @@ public struct MuseAccounts: Sendable {
 }
 
 /// A failed Keychain read must not silently switch a paid API-key thread to a subscription.
-private struct MuseKey: Sendable {
+struct MuseKey: Sendable {
     static let unavailable = RemoteCreateAgentError("Couldn’t access the Meta API key in the host’s Keychain. Unlock it and try again.")
     let enabled: Bool
     private let service: String

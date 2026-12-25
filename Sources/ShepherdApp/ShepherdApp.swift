@@ -278,6 +278,8 @@ extension ShepherdHost {
         ) { [weak server] _ in
             server?.harnessInstallationChanged()
         }
+        server.setHarnessOptions(settings.harnessOptions)
+        settings.onHarnessOptionsChange = { [weak server] in server?.setHarnessOptions($0) }
         server.setHarnesses(settings.harnesses)
         settings.onHarnessesChange = { [weak server] in server?.setHarnesses($0) }
         server.setDefaultQueueMode(settings.queueDelivery)
@@ -297,7 +299,6 @@ extension ShepherdHost {
         let pi = server.pi
         let compact = { [weak server] (percent: Int?) in
             Task.detached(priority: .utility) { try? pi.applyCompactionThreshold(percent: percent) }
-            server?.setCompactionThreshold(percent)
         }
         compact(settings.compactAtPercent)
         settings.onCompactAtChange = { compact($0) }

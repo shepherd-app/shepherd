@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import ShepherdCore
+import ShepherdProtocol
 
 /// Stdio boundary for `Shepherd --codex-rpc`. Only this process speaks both protocols: the host's RPC on its own
 /// pipes, and `codex app-server`'s (one JSON object a line) on a child's.
@@ -17,6 +18,7 @@ public enum CodexAdapter {
         do {
             // A helper's calls run no hooks, as pi's subagents' don't.
             let hooks = try environment["SHEPHERD_CODEX_CHILD_DIR"] == nil ? ToolHookChannel() : nil
+            defer { hooks?.cleanup() }
             let configuration = try CodexConfiguration(environment: environment, cwd: cwd,
                                                        hookCommand: hookExecutable.flatMap { hooks?.command($0) })
             try configuration.checkBinary(verify)
@@ -260,10 +262,28 @@ struct CodexConfiguration {
         return ["app-server"] + settings.flatMap { ["-c", $0] }
     }()
 
+    /// The app-servers that only list models or keep the sign-in run no thread, so they send no usage data whatever
+    /// Send usage data says.
+    static let serviceArguments = arguments + ["-c", "analytics.enabled=false"]
+
+    static let optionsKey = "SHEPHERD_CODEX_OPTIONS"
+
+    /// What a person changed on Settings ▸ Codex, as the adapter is handed it; nil when nothing is.
+    static func optionsValue(_ values: HarnessSettings.Values) -> String? {
+        let changed = Dictionary(uniqueKeysWithValues: HarnessSettings.settings(of: "codex")
+            .filter { $0.value(in: values) != $0.defaultValue }.map { ($0.option, $0.value(in: values)) })
+        guard !changed.isEmpty, let data = try? JSONSerialization.data(withJSONObject: changed, options: .sortedKeys) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Settings ▸ Codex, only what differs from its default.
+    let options: HarnessSettings.Values
     /// `arguments`, and this thread's marks for the commands Codex runs.
     let launchArguments: [String]
     /// What Codex runs before and after each tool (`ToolHookChannel`); nil for a helper.
     let hookCommand: String?
+    /// `CommandEnvironment.shellStartup` for a full-access thread; empty for any other.
+    private let commandStartup: [String: String]
     /// Codex 0.174 on blocks a call whose hook leaves without an answer (`onFailure`); an older one runs it.
     let blocksFailedHooks: Bool
     let binary: String
@@ -286,6 +306,8 @@ struct CodexConfiguration {
     /// The person's MCP servers (`CodexTools.servers`), by name: none for a side chat or a helper.
     let mcpServers: [String: CodexFrame]
     let skillRoots: [URL]
+    /// The list of models the binary ships with (`codex debug models --bundled`: no account, no network). Blocks.
+    var bundledModels: () -> Data?
 
     init(environment: [String: String], cwd: String, hookCommand: String? = nil) throws {
         guard let binary = environment["SHEPHERD_CODEX_BINARY"], binary.hasPrefix("/"),
@@ -293,12 +315,20 @@ struct CodexConfiguration {
               let session = environment["SHEPHERD_CODEX_SESSION"], MuseHarness.validID(session) else {
             throw CodexFailure("Incomplete Codex launch configuration.")
         }
+        commandStartup = CodexAccess(value: environment["SHEPHERD_CODEX_ACCESS"]) == .full
+            ? CommandEnvironment.shellStartup(environment) : [:]
         self.hookCommand = environment["SHEPHERD_CODEX_CHILD_DIR"] == nil ? hookCommand : nil
         var launch = Self.arguments
         // A thread with Shepherd's hooks has the feature on for the whole process, over a config.toml in its home that switches
         // it off: with it off `hooks/list` names nothing, so the others there couldn't be switched off (`threadParams`).
         if self.hookCommand != nil, let off = launch.firstIndex(of: "features.hooks=false") { launch[off] = "features.hooks=true" }
-        launchArguments = launch + Self.commandMarks(environment)
+        let chosen = environment[Self.optionsKey].flatMap {
+            try? JSONDecoder().decode([String: String].self, from: Data($0.utf8))
+        } ?? [:]
+        options = ["codex": chosen]
+        // Codex reads analytics as it starts, not with a thread.
+        let quiet = HarnessSettings.value("codex", HarnessSettings.Option.usageData, in: options) == HarnessSetting.off
+        launchArguments = launch + (quiet ? ["-c", "analytics.enabled=false"] : []) + Self.commandMarks(environment)
         let version = environment["SHEPHERD_CODEX_VERSION"].flatMap(HarnessRelease.versionNumbers) ?? []
         blocksFailedHooks = !version.lexicographicallyPrecedes([0, 174, 0])
         self.binary = binary
@@ -337,6 +367,12 @@ struct CodexConfiguration {
                 .filter { !$0.isEmpty }.joined(separator: "\n\n")
         }
         self.instructions = instructions
+        let plain = CodexHarness.processEnvironment(inherited: environment, loginPath: nil, home: self.home, fullAccess: false)
+        bundledModels = { [binary = self.binary, home = self.home] in
+            let listed = try? BoundedCommand.run([binary, "debug", "models", "--bundled"], directory: home, environment: plain,
+                                                 timeout: 10, outputLimit: 8 << 20)
+            return listed.flatMap { $0.status == 0 ? $0.output : nil }
+        }
     }
 
     /// What `ThreadProcessSweep` knows a thread's commands by, set for Codex's commands alone: codex and the MCP servers it
@@ -376,6 +412,43 @@ struct CodexConfiguration {
         return asked.allSatisfy { granular[$0.key] as? Bool == $0.value }
     }
 
+    /// The thread config's keys for what a person changed (Codex's `config.toml` names).
+    var chosenConfig: CodexFrame {
+        var config = CodexFrame()
+        func chosen(_ option: String) -> String? {
+            let value = HarnessSettings.value("codex", option, in: options)
+            return value == HarnessSetting.unset ? nil : value
+        }
+        config["model_verbosity"] = chosen(HarnessSettings.Option.answerStyle)
+        config["model_reasoning_summary"] = chosen(HarnessSettings.Option.thinkingSummaries)
+        config["web_search"] = chosen(HarnessSettings.Option.webAccess)
+        if let share = chosen(HarnessSettings.Option.compactAt).flatMap(Int.init), let window = modelWindow() {
+            config["model_auto_compact_token_limit"] = window * share / 100
+        }
+        return config
+    }
+
+    /// Codex's memories: the person's choice, never in a side chat or a helper.
+    var memory: Bool {
+        !helper && access != .readOnly && HarnessSettings.value("codex", HarnessSettings.Option.memory, in: options) == HarnessSetting.on
+    }
+
+    /// The thread's model's window from the list Codex keeps in Shepherd's home, else from the one its binary ships with:
+    /// an older Codex keeps none for an API key sign-in. Nil leaves Codex's own limit.
+    private func modelWindow() -> Int? {
+        guard let model else { return nil }
+        return Self.window(of: model, in: try? Data(contentsOf: home.appendingPathComponent("models_cache.json")))
+            ?? Self.window(of: model, in: bundledModels())
+    }
+
+    private static func window(of model: String, in catalog: Data?) -> Int? {
+        guard let data = catalog,
+              let list = (try? JSONSerialization.jsonObject(with: data) as? CodexFrame)?["models"] as? [CodexFrame],
+              let entry = list.first(where: { $0["slug"] as? String == model }) else { return nil }
+        let window = entry["context_window"] as? Int ?? entry["max_context_window"] as? Int
+        return window.flatMap { $0 > 0 ? $0 : nil }
+    }
+
     /// The binary the host checked, still there and still OpenAI's.
     func checkBinary(_ verify: (URL) throws -> Void) throws {
         guard FileManager.default.isExecutableFile(atPath: binary) else { throw CodexFailure("The installed Codex has changed. Retry the thread.") }
@@ -386,27 +459,24 @@ struct CodexConfiguration {
     /// Codex's own environment, which its commands inherit: the allowlist and its home, nothing of Shepherd's.
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
         var environment = CodexHarness.processEnvironment(inherited: environment, loginPath: nil, home: home, fullAccess: access == .full)
+        environment.merge(commandStartup) { $1 }
         environment["ZDOTDIR"] = shellStartup?.path
         return environment
     }
 
-    /// Codex runs a hook as `zsh -c`, which reads the person's `.zshenv` first: one that prints, reads stdin or exits
-    /// would block every call, or skip a hook's answer. So zsh reads Shepherd's `.zshenv` here, which runs nothing around
-    /// a hook and hands every other shell to the person's own. (`bash -c`, the other shell Codex picks, reads none.)
-    var shellStartup: URL? { hookCommand == nil ? nil : home.appendingPathComponent("zsh", isDirectory: true) }
+    /// With tool hooks, a folder of Codex's own whose `.zshenv` keeps the person's startup files away from a hook; else
+    /// a full-access thread's `CommandEnvironment` one, which holds the same file. (`bash -c`, the other shell Codex picks,
+    /// reads none.)
+    var shellStartup: URL? {
+        if hookCommand != nil { return home.appendingPathComponent("zsh", isDirectory: true) }
+        return commandStartup["ZDOTDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
 
-    static let shellStartupFile = #"""
-    # Written by Shepherd for the shells Codex starts.
-    # Around a tool hook nothing else runs: it would swallow or add to what the hook reads and says.
-    [[ $ZSH_EXECUTION_STRING == \'*\'\ --tool-hook\ \'*\' ]] && return
-    # Every other shell starts as it would without this file.
-    unset ZDOTDIR
-    [[ -r $HOME/.zshenv ]] && source $HOME/.zshenv
-
-    """#
+    static var shellStartupFile: String { CommandEnvironment.zshenv }
 
     func writeShellStartup() throws {
-        guard let folder = shellStartup else { return }
+        // The host wrote the folder of a thread with no hooks.
+        guard hookCommand != nil, let folder = shellStartup else { return }
         let file = folder.appendingPathComponent(".zshenv")
         if (try? String(contentsOf: file, encoding: .utf8)) == Self.shellStartupFile { return }
         do {

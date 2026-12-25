@@ -774,6 +774,8 @@ final class ShepherdViewModel {
     @ObservationIgnored var heldRemoteSelections: Set<AgentID> = []
     /// Presentation only: renames the person submitted that the host has not shown yet (`renameThread`).
     var pendingRenames = PendingAgentRenames<SidebarRowID>()
+    /// Threads whose host is writing them a name (`autoRenameThread`).
+    var autoRenames: Set<SidebarRowID> = []
     /// Workspace mutations are optimistic so the UI stays responsive, but the
     /// server remains authoritative. This tail makes their persistence order
     /// explicit and gives failures one reconciliation path.

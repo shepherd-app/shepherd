@@ -39,6 +39,23 @@ configuration from a space's `.pi/`. The home folder is never treated as a space
 The boundaries below are deliberate. A report about one should show behavior outside what is
 described here, or a way around the protection it states.
 
+### Commands get your terminal's environment
+
+- In an ordinary thread, on every harness, commands run with your real `HOME`, settings folders, login
+  `PATH`, SSH agent and exported variables, any keys and tokens among them. Shepherd reads these once
+  from your interactive login shell (`$SHELL -ilc`, else `zsh -l`).
+- It keeps them in `<support>/command-environment/environment.sh` (mode `0600`, rewritten at each
+  launch), which the command's shell sources. Values that your startup files compute, such as a token
+  fetched from a password manager, are therefore on disk there. Anything running as you can read it,
+  restricted threads included, as it can your startup files.
+- Claude's stored sign-in and Muse Code's stored key are removed from what commands get; a key you
+  export yourself is given. Each harness keeps its own account folder.
+- Muse Code and Antigravity document no way to give commands another environment. Their commands get the
+  script only when they start zsh or bash and pass the environment on. Their own process is given your
+  login `PATH`, SSH agent and proxies either way. A shell other than zsh or bash (fish, for one) is not
+  restored on any harness but Pi and Claude Code.
+- Restricted threads get none of this, and nor does a thread that asks before acting (below).
+
 ### Codex threads
 
 - Shepherd downloads `codex` itself, from OpenAI's package on npm's registry and only when you ask. It
@@ -47,15 +64,16 @@ described here, or a way around the protection it states.
 - Its `CODEX_HOME` is `<support>/codex` (mode `0700`), with its own sign-in and its MCP servers'
   sign-ins kept in files there, never in the Keychain. Codex threads don't use the sign-in, settings or history in `~/.codex`, except the hooks Shepherd
   reads while the `.codex` reader in Settings ▸ Hooks is on. Keys, `CODEX_HOME` and `SHEPHERD_*`
-  values from your environment are not passed to it.
-- **Ordinary threads run with full access and ask you for no approval**, on start and on resume: Codex
+  values from your environment are not passed to it (an ordinary thread's commands get your keys, as above).
+- **Ordinary threads run with full access and ask you for no approval** unless Settings ▸ Codex ▸ Ask before
+  acting is on, on start and on resume: Codex
   may read, change and run anything you can, with network access and your SSH agent (`SSH_AUTH_SOCK`).
   Codex is told to ask before what it would otherwise hold back, which Shepherd allows, so that an MCP
   server's questions reach you.
   On a managed Mac, Codex may give such a thread less access than Shepherd asked for. Shepherd then shows
   a notice in the thread, and still allows whatever Codex asks for without asking you.
-- Restricted threads (automations, loop steps, threads sent from another Mac, Project threads, and any
-  thread one of these starts) use Codex's workspace sandbox with network off, and ask you before going past it.
+- Restricted threads (automations, loop steps, threads sent from another Mac, Project threads, every thread
+  while Ask before acting is on, and any thread one of these starts) use Codex's workspace sandbox with network off, and ask you before going past it.
   Side chats are read-only. Helpers are read-only or limited to the workspace, are never given full
   access, and never ask: what would need approval is refused. None of these is given your SSH agent.
 - The project's own `.codex` configuration, hooks and rules are not loaded by Codex
@@ -70,8 +88,13 @@ described here, or a way around the protection it states.
 
 ### Muse Code threads
 
-- Ordinary threads run with full access, and restricted ones ask you first, as for Codex above. A helper
-  that can edit has the full access of the Muse Code thread that started it.
+- Ordinary threads run with full access, and restricted ones ask first, as for Codex above: a model of
+  Muse Code's reviews what a restricted thread asks for, except that Settings ▸ Muse Code ▸ Ask before acting
+  makes the threads it restricts ask you. A helper that can edit has the full access of the Muse Code thread
+  that started it, and none while the switch is on; a helper never asks you, so Muse Code's model reviews what a
+  restricted one asks for, and a helper that reaches a question is stopped.
+- Muse Code asks about neither profile for a file edit inside the thread's folder.
+- Every `muse serve` Shepherd starts is told whether to share the session for training: off unless you turn it on.
 - Muse Code starts no MCP server, Shepherd's own tools included, in a folder it isn't told to trust. The one
   Shepherd tells it to trust is a folder of Shepherd's, `<support>/muse/workspaces/<id>`, one for each folder
   threads work in, never your repo, so Muse Code loads none of a repo's MCP servers, hooks or skills itself.
@@ -110,6 +133,18 @@ On Codex, tool hooks see less:
   (they still run for the thread's commands), but `/etc/zshenv` still runs first, and one that prints,
   reads input, exits or sets `ZDOTDIR` can block calls or keep a hook's answer from counting.
 Helpers run no hooks.
+
+### Antigravity threads
+
+- Ordinary threads start `agy` with its full-access flag unless Settings ▸ Antigravity ▸ Ask before acting is
+  on. Restricted threads, as for Codex above, never do, and ask before acting.
+
+### Ask before acting
+
+The switch is on the Codex, Muse Code and Antigravity pages only, is off by default, is read at every
+launch, and can only make a thread ask more. A thread that one of those threads starts asks too where its
+harness can; a Muse Code one asks you while any of the three switches is on. **Pi, Kestrel and Claude Code have no such setting**: a thread or helper on one of them runs
+with its ordinary access whatever started it, so the switch is not a boundary around other harnesses.
 
 ### The local extension socket
 

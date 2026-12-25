@@ -3,7 +3,11 @@ import ShepherdProtocol
 
 /// Settings ▸ Codex's words, the same on the Mac, the iPhone and the iPad. The host keeps the one sign-in.
 public struct CodexAccount: Sendable {
-    public static let access = "Codex threads run with full access: they change files and run commands without asking."
+    /// What a Codex thread may do, which Ask before acting decides.
+    public static func access(asks: Bool) -> String {
+        asks ? "Codex threads work in a sandbox and ask before going outside it."
+            : "Codex threads run with full access: they change files and run commands without asking."
+    }
     public static let home = "Codex keeps its own sign-in here. Threads don't use the sign-in, settings or history in ~/.codex, "
         + "except its hooks while the .codex reader in Settings ▸ Hooks is on."
     /// The host's note when it has no Codex.

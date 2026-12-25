@@ -124,6 +124,19 @@ import Testing
         #expect(phone.path == [.forge(.list), Self.pullRoute, file])
     }
 
+    /// Folding with a run open in the side pane lands on the run, its thread under it.
+    @Test func theRunOpenInThePaneIsPushedOverItsThread() {
+        let run = MobileRoute.subagents(.run(Self.ref, runID: "run"))
+        #expect(NavigationCarry.narrow(selection: Self.ref, path: [], presented: nil, beside: run).path == [Self.thread, run])
+        // Unfolding again takes it back into the pane.
+        #expect(NavigationCarry.takePaneScreens(selection: Self.ref, path: [run])?.tab == .subagents)
+        // Not over another thread, nor over a screen that covers the pane.
+        #expect(NavigationCarry.narrow(selection: Self.other, path: [], presented: nil, beside: run).path == [.thread(Self.other)])
+        let commit = MobileRoute.review(.commit(Self.ref))
+        #expect(NavigationCarry.narrow(selection: Self.ref, path: [commit], presented: nil, beside: run).path == [Self.thread, commit])
+        #expect(NavigationCarry.narrow(selection: Self.ref, path: [run], presented: nil, beside: run).path == [Self.thread, run])
+    }
+
     @Test func aThreadAloneBecomesThePadSelectionAndBack() {
         let pad = NavigationCarry.widen(tab: .home, path: [Self.thread])
         #expect(pad.selection == Self.ref)

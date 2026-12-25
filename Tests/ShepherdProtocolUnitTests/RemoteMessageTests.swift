@@ -928,6 +928,7 @@ struct RemoteRequestTests {
         .moveToMac(FleetMoveRequest(moveID: S.op, agentID: AgentID(rawValue: "a"), host: "Mac mini", when: .whenDone)),
         .startSideChat(question: "why retry there?"),
         .setGroup(ThreadGroup(id: "launch", name: "Checkout launch")), .setGroup(nil),
+        .autoRename,
     ]
 
     // Add nested round-trip cases here so the same messages are pinned by WireCodecTests.
@@ -1745,13 +1746,13 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.skillsCapability, RemoteProtocol.projectsV2Capability, RemoteProtocol.projectDetailsCapability,
             RemoteProtocol.projectMCPCapability, RemoteProtocol.projectResourcesCapability, RemoteProtocol.projectInheritanceCapability, RemoteProtocol.projectInheritedResourcesCapability, RemoteProtocol.projectParentCapability, RemoteProtocol.spaceLifecycleCapability, RemoteProtocol.spaceIconCapability, RemoteProtocol.piSkillsCapability,
             RemoteProtocol.terminalControlCapability, RemoteProtocol.terminalStartCapability, RemoteProtocol.checkoutReadCapability, RemoteProtocol.pullRequestLinkCapability,
-            RemoteProtocol.branchStatusCapability, RemoteProtocol.hostSettingsSubThreadsCapability,
+            RemoteProtocol.branchStatusCapability, RemoteProtocol.hostSettingsSubThreadsCapability, RemoteProtocol.hostSettingsHarnessOptionsCapability,
             RemoteProtocol.designContextCapability,
             RemoteProtocol.nativeRetryCapability, RemoteProtocol.nativeThreadPreviewCapability, RemoteProtocol.nativeThreadTranscriptCapability,
             RemoteProtocol.checkpointRecoveryCapability,
             RemoteProtocol.nativeQueueSubagentCapability, RemoteProtocol.nativeInterruptCapability, RemoteProtocol.browserTunnelCapability, RemoteProtocol.browserDriveCapability,
             RemoteProtocol.browserTabsCapability,
-            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability, RemoteProtocol.nativeReplyImagesCapability,
+            RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability, RemoteProtocol.nativeReplyImagesCapability, RemoteProtocol.nativeBackgroundTasksCapability,
             RemoteProtocol.createAgentServiceTierCapability, RemoteProtocol.createAgentIDCapability,
             RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
@@ -1762,7 +1763,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.loopsCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.worktreeStorageCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
-            RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability,
+            RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability, RemoteProtocol.agentAutoRenameCapability,
             RemoteProtocol.automationTriggersCapability, RemoteProtocol.forgeCapability, RemoteProtocol.forgeBrowseCapability,
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
@@ -1839,6 +1840,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.threadGroupsExperimentCapability == "experiments.threadGroups.v1")
         #expect(RemoteProtocol.harnessesCapability == "harnesses.v1")
         #expect(RemoteProtocol.threadGroupsCapability == "threadGroups.v1")
+        #expect(RemoteProtocol.agentAutoRenameCapability == "agent.autoRename.v1")
         #expect(RemoteProtocol.loopsCapability == "loops.v1")
         #expect(RemoteProtocol.loopsExperimentCapability == "experiments.loops.v1")
         #expect(HostSettingChange.loopsEnabled(true).capability == RemoteProtocol.loopsExperimentCapability)
@@ -1875,6 +1877,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.nativeServiceTierCapability == "native.serviceTier.v1")
         #expect(RemoteProtocol.nativeImagesCapability == "native.images.v1")
         #expect(RemoteProtocol.nativeReplyImagesCapability == "native.replyImages.v1")
+        #expect(RemoteProtocol.nativeBackgroundTasksCapability == "native.backgroundTasks.v1")
         #expect(RemoteProtocol.designsCapability == "designs.v1")
         #expect(RemoteProtocol.designMarkupCapability == "design.markup.v1")
         #expect(RemoteProtocol.designDeleteCapability == "design.delete.v1")

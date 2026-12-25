@@ -318,12 +318,14 @@ final class CodexBridge: ToolHookAdapter {
 
     /// `hooks` are the other hooks Codex would run for this folder, by key, switched off; nil registers none of Shepherd's.
     private func threadParams(servers: CodexFrame, hooks: [String]?) -> CodexFrame {
+        var features = Dictionary(uniqueKeysWithValues: CodexConfiguration.featuresOff.map { ($0, false) }
+                                  + (configuration.memory ? [("memories", true)] : []))
         var config: CodexFrame = [
             // Untrusted, so the project's own Codex configuration, hooks, rules and AGENTS.md stay out.
             "projects": [configuration.cwd: ["trust_level": "untrusted"]],
             // `features.multi_agent` alone leaves subagents on for a model that declares its own version of them.
             "agents": ["enabled": false],
-            "features": Dictionary(uniqueKeysWithValues: CodexConfiguration.featuresOff.map { ($0, false) }),
+            "features": features,
             // Shepherd lists its own skills.
             "skills": ["include_instructions": false, "bundled": ["enabled": false]] as CodexFrame,
         ]
@@ -335,10 +337,13 @@ final class CodexBridge: ToolHookAdapter {
             for key in ToolHookHarness.codex.codexKeys { state[key] = ["enabled": true] }
             settings["state"] = state
             config["hooks"] = settings
-            config["features"] = Dictionary(uniqueKeysWithValues: CodexConfiguration.featuresOff.map { ($0, $0 == "hooks") })
+            // Set in place: `features` also carries what Settings ▸ Codex switched on.
+            features["hooks"] = true
+            config["features"] = features
             // An unreviewed hook is skipped, and these are Shepherd's alone: every other one is off above.
             config["bypass_hook_trust"] = true
         }
+        config.merge(configuration.chosenConfig) { $1 }
         var params: CodexFrame = ["cwd": configuration.cwd, "sandbox": configuration.sandbox,
                                   "approvalPolicy": configuration.approvalPolicy, "approvalsReviewer": "user",
                                   "serviceTier": tier, "config": config]
@@ -1115,6 +1120,10 @@ final class CodexBridge: ToolHookAdapter {
 
     /// Best effort: the child is closed next either way.
     func interruptForShutdown() {
+        defer {
+            channel?.cleanup()
+            channel = nil
+        }
         guard let threadID, let turn else { return }
         nextID += 1
         try? server(["id": nextID, "method": "turn/interrupt", "params": ["threadId": threadID, "turnId": turn]])

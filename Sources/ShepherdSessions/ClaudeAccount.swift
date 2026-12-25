@@ -6,8 +6,11 @@ import ShepherdProtocol
 /// The host never imports or exports Claude's OAuth credentials. Both `auth` and threads
 /// use this exact config directory: Claude also scopes its macOS Keychain item to it.
 public struct ClaudeAccount: Sendable {
-    private let executable: URL
-    private let root: URL
+    private var executable: URL
+    /// Where the active runtime is read, and how its signer is checked; nil for a test's loose stub.
+    private let runtimes: HarnessRuntimeStore?
+    private let verify: @Sendable (URL) throws -> Void
+    let root: URL
     private let keys: any ClaudeAPIKeyStore
     private let managed: Bool
     private let person: @Sendable () -> ClaudePerson?
@@ -16,6 +19,8 @@ public struct ClaudeAccount: Sendable {
     public init(executable: URL, root: URL) {
         self.executable = executable
         self.root = root
+        runtimes = HarnessRuntimeStore(root: root.deletingLastPathComponent().appendingPathComponent("harnesses"))
+        verify = ClaudeRelease.verifySigner
         keys = ClaudeKeychain(root: root)
         managed = true
         person = { ClaudePerson.current }
@@ -23,7 +28,11 @@ public struct ClaudeAccount: Sendable {
     }
 
     package init(executable: URL, root: URL, keys: any ClaudeAPIKeyStore,
-                 person: @escaping @Sendable () -> ClaudePerson? = { nil }, temporary: URL? = nil) {
+                 person: @escaping @Sendable () -> ClaudePerson? = { nil }, temporary: URL? = nil,
+                 runtimes: HarnessRuntimeStore? = nil,
+                 verify: @escaping @Sendable (URL) throws -> Void = ClaudeRelease.verifySigner) {
+        self.runtimes = runtimes
+        self.verify = verify
         self.executable = executable
         self.root = root
         self.keys = keys
@@ -34,12 +43,24 @@ public struct ClaudeAccount: Sendable {
 
     // Recheck the code identity before providing credentials, including after a rollback.
     private func checkRuntime() throws {
-        guard managed else { return }
-        let store = HarnessRuntimeStore(root: root.deletingLastPathComponent().appendingPathComponent("harnesses"))
-        guard let active = store.active("claude"),
+        guard let runtimes else { return }
+        guard let active = runtimes.active("claude"),
               active.appendingPathComponent("claude").standardizedFileURL.path == executable.standardizedFileURL.path
         else { throw Failure.unavailable }
-        try ClaudeRelease.verifySigner(executable)
+        try verify(executable)
+    }
+
+    /// The program this account runs.
+    package var program: URL { executable }
+
+    /// This account on the runtime that is active now: an update or a rollback moves it under a thread
+    /// that is already open. Every launch still checks that runtime's signer.
+    package func onActiveRuntime() throws -> ClaudeAccount {
+        guard let runtimes else { return self }
+        guard let active = runtimes.active("claude") else { throw Failure.unavailable }
+        var account = self
+        account.executable = active.appendingPathComponent("claude")
+        return account
     }
 
     /// Only the signed CLI gets the explicit key. Never merge in the host's credentials or startup hooks.
@@ -54,6 +75,8 @@ public struct ClaudeAccount: Sendable {
     package func threadEnvironment() throws -> [String: String] {
         var env = try environment()
         if let person = person() {
+            // Claude Code writes its own PATH over its commands', and starts MCP servers on it.
+            if let path = person.shell[CommandEnvironment.pathKey], !path.isEmpty { env["PATH"] = path }
             env["CLAUDE_CODE_SHELL_PREFIX"] = try ClaudeCommandShell.prefix(root: root, person: person)
         }
         return env
@@ -99,12 +122,12 @@ public struct ClaudeAccount: Sendable {
                   info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else { throw Failure.unavailable }
         }
         if managed { try linkKeychains() }
-        return ["HOME": root.path, "CLAUDE_CONFIG_DIR": config.path, "TMPDIR": temporary.path,
+        return ClaudeOptions.read(root: root).privacyEnvironment.merging(["HOME": root.path, "CLAUDE_CONFIG_DIR": config.path, "TMPDIR": temporary.path,
                 "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "DISABLE_UPDATES": "1",
                 // No CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: with it set, Claude Code 2.1.354 quietly runs
                 // in default mode and asks before writes outside the project, though bypassPermissions was passed.
                 "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
-                "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"]
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1"]) { $1 }
     }
 
     /// macOS finds the login keychain under $HOME/Library/Keychains. The isolated HOME has
@@ -528,7 +551,7 @@ package protocol ClaudeAPIKeyStore: Sendable {
 
 /// Distinct from both Claude's native Keychain entry and the other harnesses. Keychain
 /// errors must not silently switch a paid API request to the subscription or vice versa.
-private struct ClaudeKeychain: ClaudeAPIKeyStore {
+struct ClaudeKeychain: ClaudeAPIKeyStore {
     let root: URL
 
     private func query() throws -> [String: Any] {

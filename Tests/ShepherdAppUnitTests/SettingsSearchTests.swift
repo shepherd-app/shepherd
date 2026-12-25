@@ -48,7 +48,7 @@ struct SettingsSearchTests {
         ("claude code", .hooks, [".claude/settings.json"]),
         ("sign in", .claude, ["Subscriptions"]),
         ("config.toml", .hooks, [".codex/hooks.json"]),
-        ("full access", .codex, ["Codex"]),
+        ("full access", .codex, ["Codex", "Ask before acting"]),
         ("where they live", .subagents, ["Folder"]),
         ("agy", .antigravity, ["Antigravity"]),
     ] as [(String, SettingsSection, [String])])

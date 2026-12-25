@@ -54,6 +54,14 @@ enum AgentActions {
         }
     }
 
+    /// Auto Rename: the thread's host names it with its Short text model. The old name shows until the new one arrives.
+    static func autoRename(_ ref: AgentRef, hosts: MobileHosts) async throws {
+        guard let host = hosts.host(ref.host) else { throw Failure("This host was forgotten.") }
+        guard host.autoRenames.insert(ref.agent).inserted else { return }
+        defer { host.autoRenames.remove(ref.agent) }
+        try await perform(ref, .autoRename, hosts: hosts)
+    }
+
     /// One place up or down within the agent's group; a move past the last agent is two
     /// requests, as on the Mac.
     static func move(_ ref: AgentRef, _ direction: AgentReorder.Direction, hosts: MobileHosts) async throws {

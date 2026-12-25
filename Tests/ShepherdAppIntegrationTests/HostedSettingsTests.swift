@@ -48,6 +48,21 @@ struct HostedSettingsTests {
         let threadGroups = try await client.hostSettings(.change(.threadGroupsEnabled(true)))
         #expect(threadGroups.threadGroupsEnabled && settings.threadGroupsEnabled)
 
+        // A harness's own setting: kept by the app, Pi's limits in its settings.json, an unknown one refused.
+        #expect(client.capabilities.contains(RemoteProtocol.hostSettingsHarnessOptionsCapability))
+        let memory = try await client.hostSettings(.change(.harnessOption(harness: "claude", option: "memory", value: "on")))
+        #expect(memory.harnessOptions["claude"] == ["memory": "on"] && settings.harnessOptions["claude"] == ["memory": "on"])
+        let retries = try await client.hostSettings(.change(.harnessOption(harness: "pi", option: "retries", value: "5")))
+        #expect(retries.harnessOptions["pi"] == ["retries": "5"] && settings.harnessOptions["pi"] == nil)
+        #expect(PiLimits.values(in: host.server.pi.files) == ["retries": "5"])
+        await #expect(throws: RemoteHostClientError.self) {
+            _ = try await client.hostSettings(.change(.harnessOption(harness: "claude", option: "memory", value: "maybe")))
+        }
+        #expect(settings.harnessOptions["claude"] == ["memory": "on"])
+        // An earlier build's app still sends Claude Code's Command time limit: taken, and nothing changes.
+        let retired = try await client.hostSettings(.change(.harnessOption(harness: "claude", option: "commandTimeLimit", value: "600")))
+        #expect(retired.harnessOptions["claude"] == ["memory": "on"] && settings.harnessOptions["claude"] == ["memory": "on"])
+
         // An iPhone reaches the same host over TCP, with a device token of its own: the local socket takes none.
         let phone = RemoteHostClient()
         _ = try await phone.connect(host: "127.0.0.1", port: port, token: host.server.clientTokenForTests(), clientName: "iPhone")

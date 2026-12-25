@@ -38,8 +38,8 @@ struct AgentSettingsContextTests {
 
     // MARK: Scenarios
 
-    private static let trim = "Trim old tool output from the model's context"
-    private static let defers = "Defer rarely used tools"
+    private static let trim = "Trim old tool output"
+    private static let defers = "Load rarely used tools on demand"
 
     @MainActor
     private static func page(_ settings: AppSettings) -> OffscreenWindow {
