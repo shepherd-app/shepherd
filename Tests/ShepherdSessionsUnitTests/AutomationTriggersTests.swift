@@ -1037,6 +1037,32 @@ struct AutomationTriggersTests {
         #expect(await restarted.status(of: automation).nextRunAt == Self.date("2026-12-08T09:00:00Z").timeIntervalSince1970)
     }
 
+    /// The file is only written on a change, so losing it between runs would lose every pause and next run at a restart.
+    @Test(arguments: [false, true]) func aStateFileDeletedOrReplacedBetweenRunsIsPutRightOnTheNextTick(replaced: Bool) async throws {
+        let (root, url) = try Self.scratchTriggerFile()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let world = World()
+        world.now = Self.date("2026-12-07T08:59:00Z")
+        world.automations = [Self.daily()]
+        let engine = await Self.engine(world, url: url)
+        await engine.tick()
+        let beforeRun = try Data(contentsOf: url)
+        world.advance(60)
+        await engine.tick()
+        world.live = [:]
+        world.advance(15)
+        await engine.tick()
+        let settled = try Data(contentsOf: url), pushes = world.with { $0.changed }
+        #expect(settled != beforeRun)
+
+        if replaced { try beforeRun.write(to: url) } else { try FileManager.default.removeItem(at: url) }
+        world.advance(15)
+        await engine.tick()
+        #expect(try Data(contentsOf: url) == settled)
+        #expect(world.with { $0.changed } == pushes)
+        #expect(world.with { $0.started.count } == 1)
+    }
+
     @Test func localMidnightPushesOnceWithoutSaving() async throws {
         let (root, url) = try Self.scratchTriggerFile()
         defer { try? FileManager.default.removeItem(at: root) }

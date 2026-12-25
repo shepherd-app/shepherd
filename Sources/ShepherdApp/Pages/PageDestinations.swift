@@ -22,7 +22,10 @@ struct AutomationsDestination: View {
                     .id(key)
                     .task(id: key) { await vm.loadLoop(key) }
             } else {
-                AutomationsPage(model: vm.automationsPage, actions: actions, chrome: chrome)
+                // Its times ("6h ago", "tomorrow 09:00") move on by themselves: nothing else redraws an idle page.
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    AutomationsPage(model: vm.automationsPage, actions: actions, chrome: chrome)
+                }
             }
         }
             .task(id: vm.automationRunsSignature) { await vm.loadAutomationPageRuns() }

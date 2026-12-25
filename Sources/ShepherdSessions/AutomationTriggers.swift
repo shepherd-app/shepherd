@@ -261,8 +261,6 @@ public actor AutomationTriggers {
     private var outbox: [Note] = []
     private var loop: Task<Void, Never>?
     private var tickDay: String?
-    /// The last save failed, so the file is behind `file`: the next tick saves again.
-    private var unsaved = false
     private var origins: [String: String?] = [:]
     /// Each repository's last read this tick round and how far back it went, shared by automations watching it.
     private var reads: [String: (at: Date, since: Date, result: Result<[GitHubItem], SourceError>)] = [:]
@@ -582,17 +580,14 @@ public actor AutomationTriggers {
             if automation.projectID != nil && !projectExecution { continue }
             await advance(automation, now: now, host: host)
         }
-        guard (try? checkStorage()) != nil else { return }
+        guard let stored = try? checkStorage() else { return }
         let day = Self.dayKey(now, calendar: calendar)
         let isNewDay = tickDay != nil && tickDay != day
         tickDay = day
-        if unsaved || !sameFile(before, file) {
-            save()
-            host.changed()
-        } else if isNewDay {
-            // "N today" starts over at local midnight, though nothing in the file changed.
-            host.changed()
-        }
+        // Against the disk, not `before`: a save that failed, or a file deleted or replaced since, is put right too.
+        if !sameFile(stored, file) { save() }
+        // "N today" starts over at local midnight, though nothing in the file changed.
+        if isNewDay || !sameFile(before, file) { host.changed() }
         let notes = outbox
         outbox = []
         await post(notes, host: host)
@@ -1233,9 +1228,14 @@ public actor AutomationTriggers {
 
     /// The actor owns the in-memory records. Check the disk before writing or firing in case
     /// the file became unreadable while the host was running or a tick was suspended.
-    private func checkStorage() throws {
+    /// What the file holds now, empty when there is none. Throws when it can't be read.
+    @discardableResult
+    private func checkStorage() throws -> File {
         if let damage { throw damage }
-        if case .damaged(let original, let error) = PersistedFile<File>.load(from: url) {
+        switch PersistedFile<File>.load(from: url) {
+        case .loaded(let stored): return stored
+        case .missing: return File()
+        case .damaged(let original, let error):
             let problem = Self.readDamage(at: url, original: original, error: error)
             damage = problem
             outbox = []
@@ -1252,9 +1252,7 @@ public actor AutomationTriggers {
         lastGoodFile = file
         do {
             try write(file)
-            unsaved = false
         } catch {
-            unsaved = true
             ShepherdLog.warning("automation triggers not saved: \(error)")
         }
     }
