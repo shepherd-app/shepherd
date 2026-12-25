@@ -187,6 +187,29 @@ struct PiSessionPreviewTests {
         #expect(preview.messages.count == RPCThreadState.pageSize)
     }
 
+    /// Each page of Copy Transcript reads the whole file, so only the byte budget ends one, never a row count.
+    @Test(arguments: [(count: 120, padding: 0, pages: 1), (count: 1_000, padding: 260, pages: 2)], ["pi", "harness"])
+    func aTranscriptIsCopiedInOrderInAsFewPagesAsFit(size: (count: Int, padding: Int, pages: Int), engine: String) throws {
+        let texts = (0..<size.count).map { "message \($0)" + String(repeating: "x", count: size.padding) }
+        let messages = texts.enumerated().map { user($1, at: Double($0)) }
+        let (url, remove) = try sessionFile(engine == "pi" ? chain(messages) : messages)
+        defer { remove() }
+
+        var pages: [[NativeThreadMessage]] = []
+        var cursor: String?
+        repeat {
+            let result = engine == "pi" ? PiSessionFile.transcriptSnapshot(file: url, sessionID: "s", beforeEntryID: cursor)
+                : KestrelSessionFile.transcriptSnapshot(transcript: url, sessionID: "s", beforeEntryID: cursor)
+            guard case .snapshot(let page) = result else { Issue.record("no page: \(result)"); return }
+            #expect(RPCThreadState.bytes(page) <= RPCThreadState.snapshotLimit)
+            pages.insert(page.messages, at: 0)
+            cursor = page.olderCursor
+        } while cursor != nil && pages.count < size.count
+
+        #expect(pages.count == size.pages)
+        #expect(pages.joined().map { $0.blocks.map(\.text).joined() } == texts)
+    }
+
     /// A fleet digest draws no level, so its preview neither searches back for one nor passes on the head's.
     @Test func aPreviewThatFindsNoLevelHasTheSamePageWithoutIt() throws {
         let (url, remove) = try sessionFile(sessionChangingThinking(["high"], turnsBetween: 40, filler: 30_000))

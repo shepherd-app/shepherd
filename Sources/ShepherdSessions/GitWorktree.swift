@@ -358,14 +358,12 @@ public enum GitWorktree {
     /// uncommitted changes and 1 commit only on this branch"), nil when the
     /// worktree is clean and fully reconciled (or unreadable: a missing
     /// directory has nothing to lose).
-    public static func unreconciledWork(worktree: String, branch: String) -> String? {
+    public static func unreconciledWork(worktree: String, branch: String, mergedHead: String? = nil) -> String? {
         guard let status = try? run(["-C", worktree, "status", "--porcelain"]) else { return nil }
         let dirty = status.split(separator: "\n").count
-        // Commits on HEAD that no other local branch or remote ref reaches.
-        let unpushed = (try? run([
-            "-C", worktree, "rev-list", "--count", "HEAD",
-            "--not", "--exclude=\(branch)", "--branches", "--remotes",
-        ])).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0
+        let unpushed = (try? unreconciledCommitCount(
+            worktree: worktree, branch: branch, otherBranchesKeep: true, mergedHead: mergedHead
+        )) ?? 0
         var parts: [String] = []
         if dirty > 0 { parts.append("\(dirty) uncommitted change\(dirty == 1 ? "" : "s")") }
         if unpushed > 0 { parts.append("\(unpushed) commit\(unpushed == 1 ? "" : "s") only on this branch") }
@@ -375,14 +373,15 @@ public enum GitWorktree {
     /// Destructive remote operations must not treat a failed probe as a clean checkout. A paired
     /// Mac counts every commit no remote has; `otherBranchesKeep` (this Mac's own app) spares
     /// commits another local branch reaches too (`unreconciledWork`), in its words. `branch` is ""
-    /// for a detached HEAD.
-    public static func checkedUnreconciledWork(worktree: String, branch: String, otherBranchesKeep: Bool = false) throws -> String? {
+    /// for a detached HEAD. `mergedHead` is a merged pull request's head commit SHA, which spares
+    /// commits already merged via squash even after the remote branch is deleted.
+    public static func checkedUnreconciledWork(
+        worktree: String, branch: String, otherBranchesKeep: Bool = false, mergedHead: String? = nil
+    ) throws -> String? {
         let status = try run(["-C", worktree, "status", "--porcelain"])
-        let kept = otherBranchesKeep ? ["--exclude=\(branch)", "--branches", "--remotes"] : ["--remotes"]
-        let count = try run(["-C", worktree, "rev-list", "--count", "HEAD", "--not"] + kept)
-        guard let unpushed = Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw Failure(message: "Could not verify commits on the remote")
-        }
+        let unpushed = try unreconciledCommitCount(
+            worktree: worktree, branch: branch, otherBranchesKeep: otherBranchesKeep, mergedHead: mergedHead
+        )
         var parts: [String] = []
         let dirty = status.split(separator: "\n").count
         if dirty > 0 { parts.append("\(dirty) uncommitted change\(dirty == 1 ? "" : "s")") }
@@ -396,6 +395,63 @@ public enum GitWorktree {
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " and ")
+    }
+
+    /// Commits on HEAD not reachable from `kept` refs, sparing commits already merged in
+    /// `mergedHead` or patch-equivalent (`git cherry`) to commits on the repo's default branch.
+    private static func unreconciledCommitCount(
+        worktree: String, branch: String, otherBranchesKeep: Bool, mergedHead: String?
+    ) throws -> Int {
+        var kept = otherBranchesKeep ? ["--exclude=\(branch)", "--branches", "--remotes"] : ["--remotes"]
+        if let mergedHead, !mergedHead.isEmpty, mergedHead.allSatisfy(\.isHexDigit),
+           (try? run(["-C", worktree, "rev-parse", "--verify", "--quiet", "\(mergedHead)^{commit}"])) != nil {
+            kept.append(mergedHead)
+        }
+        let countText = try run(["-C", worktree, "rev-list", "--count", "HEAD", "--not"] + kept)
+        guard let count = Int(countText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw Failure(message: "Could not verify commits on the remote")
+        }
+        guard count > 0 else { return 0 }
+        return countAfterCherryCheck(
+            worktree: worktree, branch: branch, kept: kept,
+            otherBranchesKeep: otherBranchesKeep, fallbackCount: count
+        )
+    }
+
+    /// Drops commits from the unpushed set whose patch already landed on the default branch
+    /// (e.g. cherry-picked, rebased, or single-commit squashed). Never inspects local branches
+    /// when `otherBranchesKeep` is false.
+    private static func countAfterCherryCheck(
+        worktree: String, branch: String, kept: [String], otherBranchesKeep: Bool, fallbackCount: Int
+    ) -> Int {
+        var targets: [String] = []
+        if let def = defaultBranch(repo: worktree, network: false) {
+            targets.append("refs/remotes/origin/\(def)")
+            if otherBranchesKeep, def != branch { targets.append("refs/heads/\(def)") }
+        } else if otherBranchesKeep {
+            for name in ["main", "master"] where name != branch {
+                targets.append("refs/heads/\(name)")
+            }
+        }
+        guard !targets.isEmpty,
+              let list = try? run(["-C", worktree, "rev-list", "HEAD", "--not"] + kept) else {
+            return fallbackCount
+        }
+        var remaining = Set(list.split(separator: "\n").map(String.init))
+        for target in targets where !remaining.isEmpty {
+            guard (try? run(["-C", worktree, "rev-parse", "--verify", "--quiet", "\(target)^{commit}"])) != nil,
+                  let base = try? run(["-C", worktree, "merge-base", target, "HEAD"])
+                      .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !base.isEmpty,
+                  let ahead = (try? run(["-C", worktree, "rev-list", "--count", "\(base)..\(target)"]))
+                      .flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }),
+                  ahead <= 500,
+                  let cherry = try? run(["-C", worktree, "cherry", target, "HEAD"]) else { continue }
+            for line in cherry.split(separator: "\n") where line.hasPrefix("- ") {
+                remaining.remove(String(line.dropFirst(2)))
+            }
+        }
+        return remaining.count
     }
 
     /// Why closing a merged pull request's worktree would lose work: uncommitted changes, or

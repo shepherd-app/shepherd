@@ -145,6 +145,61 @@ struct GitWorktreeTests {
         }
     }
 
+    @Test func mergedPullRequestHeadSparesSquashMergedCommits() throws {
+        let sandbox = try WorktreeSandbox()
+        defer { sandbox.remove() }
+        let path = try GitWorktree.add(repo: sandbox.repo.path, branch: "agent/squashed")
+        let worktree = URL(fileURLWithPath: path)
+        for index in 1...3 {
+            try "step \(index)\n".write(toFile: path + "/f\(index).txt", atomically: true, encoding: .utf8)
+            try git(["add", "f\(index).txt"], in: worktree)
+            try git(["commit", "-qm", "step \(index)"], in: worktree)
+        }
+        let mergedHead = try git(["rev-parse", "HEAD"], in: worktree).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Without the merged PR head, all 3 commits look local-only.
+        #expect(try GitWorktree.checkedUnreconciledWork(worktree: path, branch: "agent/squashed", otherBranchesKeep: true) == "3 commits only on this branch")
+        // With the merged PR head, the squash-merged branch is clean.
+        #expect(try GitWorktree.checkedUnreconciledWork(worktree: path, branch: "agent/squashed", otherBranchesKeep: true, mergedHead: mergedHead) == nil)
+        #expect(try GitWorktree.checkedUnreconciledWork(worktree: path, branch: "agent/squashed", otherBranchesKeep: false, mergedHead: mergedHead) == nil)
+        // A bogus or option-like mergedHead is ignored, never trusted or passed as a flag.
+        #expect(try GitWorktree.checkedUnreconciledWork(worktree: path, branch: "agent/squashed", otherBranchesKeep: true, mergedHead: "--all") == "3 commits only on this branch")
+
+        // A new commit added after the PR merged is still flagged.
+        try "after\n".write(toFile: path + "/after.txt", atomically: true, encoding: .utf8)
+        try git(["add", "after.txt"], in: worktree)
+        try git(["commit", "-qm", "after merge"], in: worktree)
+        #expect(try GitWorktree.checkedUnreconciledWork(worktree: path, branch: "agent/squashed", otherBranchesKeep: true, mergedHead: mergedHead) == "1 commit only on this branch")
+
+        // Uncommitted changes are still flagged even when commits are reconciled.
+        try git(["reset", "--hard", mergedHead], in: worktree)
+        try "dirty\n".write(toFile: path + "/dirty.txt", atomically: true, encoding: .utf8)
+        #expect(try GitWorktree.checkedUnreconciledWork(worktree: path, branch: "agent/squashed", otherBranchesKeep: true, mergedHead: mergedHead) == "1 uncommitted change")
+    }
+
+    @Test func cherryPickedCommitsAreSparedOnDefaultBranch() throws {
+        let sandbox = try WorktreeSandbox()
+        defer { sandbox.remove() }
+        let path = try GitWorktree.add(repo: sandbox.repo.path, branch: "agent/cherry")
+        let worktree = URL(fileURLWithPath: path)
+        try "picked\n".write(toFile: path + "/picked.txt", atomically: true, encoding: .utf8)
+        try git(["add", "picked.txt"], in: worktree)
+        try git(["commit", "-qm", "picked change"], in: worktree)
+        let sha = try git(["rev-parse", "HEAD"], in: worktree).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Cherry-pick onto local main (no remote): local cleanup spares it, remote cleanup still warns.
+        try git(["cherry-pick", sha], in: sandbox.repo)
+        #expect(try GitWorktree.checkedUnreconciledWork(worktree: path, branch: "agent/cherry", otherBranchesKeep: true) == nil)
+        #expect(try GitWorktree.checkedUnreconciledWork(worktree: path, branch: "agent/cherry", otherBranchesKeep: false) == "2 commits not on a remote")
+
+        // Push main to origin: now both local and remote cleanup spare it.
+        let origin = sandbox.root.appendingPathComponent("origin.git")
+        try git(["init", "--bare", "-q", origin.path], in: sandbox.root)
+        try git(["remote", "add", "origin", origin.path], in: sandbox.repo)
+        try git(["push", "-q", "origin", "main"], in: sandbox.repo)
+        #expect(try GitWorktree.checkedUnreconciledWork(worktree: path, branch: "agent/cherry", otherBranchesKeep: false) == nil)
+    }
+
     @Test func removingAWorktreeDeletesTheCheckoutAndItsBranch() throws {
         let sandbox = try WorktreeSandbox()
         defer { sandbox.remove() }

@@ -272,7 +272,7 @@ struct RemoteListenerTests {
             return result
         }, to: { copies.append($0) })
         #expect(copied)
-        #expect(pages.map(\.count) == [50, 50, 20])
+        #expect(pages.map(\.count) == [120])
         #expect(Set(pages.joined()).count == 120, "Pages must not repeat any entries")
         #expect(copies == [(0..<120).map { "user: message \($0)" }.joined(separator: "\n\n")])
         #expect(demanded.current.isEmpty, "Copying must not start pi")

@@ -120,8 +120,18 @@ public final class WorktreeQueries {
         guard !busy.contains(identity.path) else {
             throw RemoteCreateAgentError("Another worktree operation is running for this checkout")
         }
+        let mergedHead: String? = {
+            guard let link = server.pullRequestLinks?.links[agentID],
+                  link.state == .merged,
+                  link.headRefName == identity.branch,
+                  !link.headRefOid.isEmpty else { return nil }
+            return link.headRefOid
+        }()
         let warning = try await Task.detached {
-            try GitWorktree.checkedUnreconciledWork(worktree: identity.path, branch: identity.branch, otherBranchesKeep: local)
+            try GitWorktree.checkedUnreconciledWork(
+                worktree: identity.path, branch: identity.branch,
+                otherBranchesKeep: local, mergedHead: mergedHead
+            )
         }.value
         // Probes suspend the main actor. Recheck both operation identity and agent identity before accepting.
         if let id = operationID, let existing = operations[id] {
@@ -154,7 +164,10 @@ public final class WorktreeQueries {
                     try await retireWorktreeAgent(agentID)
                     // The confirmation covers the same loss warning after the writer has stopped.
                     let current = try await Task.detached {
-                        try GitWorktree.checkedUnreconciledWork(worktree: identity.path, branch: identity.branch, otherBranchesKeep: local)
+                        try GitWorktree.checkedUnreconciledWork(
+                            worktree: identity.path, branch: identity.branch,
+                            otherBranchesKeep: local, mergedHead: mergedHead
+                        )
                     }.value
                     guard current == confirmedWarning else {
                         throw RemoteCreateAgentError("Work changed while the agent stopped. Checkout was kept.")
