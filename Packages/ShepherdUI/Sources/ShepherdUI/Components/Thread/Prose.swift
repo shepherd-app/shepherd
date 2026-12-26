@@ -144,6 +144,10 @@ public struct SHProseChunk<Code: SHProseCode>: View, Equatable {
     /// The fence the reply is still writing: the part that holds it, and its path inside that part, one index per level
     /// down (a quote's or a disclosure's block, a list's item and then its block); `[]` when the part is the fence.
     let writing: (part: SHProsePart.ID, path: [Int])?
+    #if os(macOS)
+    @Environment(\.shProseTaskLinks) private var taskLinks
+    @Environment(\.shThreadLinks) private var threadLinks
+    #endif
 
     public init(_ parts: [SHProsePart], writing: (part: SHProsePart.ID, path: [Int])? = nil) {
         self.parts = parts
@@ -170,10 +174,24 @@ public struct SHProseChunk<Code: SHProseCode>: View, Equatable {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.l) {
+            #if os(macOS)
+            let segments = SHProseCoalescing.segments(of: parts, hasTaskLinks: taskLinks != nil, hasThreadLinks: threadLinks != nil)
+            ForEach(segments) { segment in
+                switch segment {
+                case .single(let part):
+                    SHProseBlockView<Code>(block: part.block, writing: writing(in: part)).equatable()
+                        .shRaisedWhilePreviewing()
+                case .coalesced(_, let blocks):
+                    SHCoalescedProseView(blocks: blocks).equatable()
+                        .shRaisedWhilePreviewing()
+                }
+            }
+            #else
             ForEach(parts) { part in
                 SHProseBlockView<Code>(block: part.block, writing: writing(in: part)).equatable()
                     .shRaisedWhilePreviewing()
             }
+            #endif
         }
         .shProseLinks()
     }
