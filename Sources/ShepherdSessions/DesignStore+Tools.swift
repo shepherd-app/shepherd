@@ -438,6 +438,15 @@ extension DesignStore {
         let systems = try checkpointSystemFiles(id, index: design.index)
         total += systems.values.reduce(0) { $0 + $1.count }
         guard total <= checkpointCaps.bytes else { throw DesignStoreError.checkpointTooLarge(total) }
+        var survivors = existing
+        var victims: [(folder: URL, name: String)] = []
+        while survivors.count >= checkpointCaps.count || survivors.reduce(0, { $0 + $1.manifest.bytes }) + total > checkpointCaps.bytes {
+            guard let victim = survivors.first(where: { $0.token != protecting }) else {
+                throw DesignStoreError.checkpointTooLarge(total)
+            }
+            victims.append((victim.folder, victim.manifest.name))
+            survivors.removeAll { $0.token == victim.token }
+        }
 
         let root = try checkpointsFolder(id)
         let staging = root.appendingPathComponent(".new-\(UUID().uuidString)", isDirectory: true)
@@ -463,14 +472,9 @@ extension DesignStore {
             throw DesignStoreError.io("could not save the checkpoint: \(error.localizedDescription)")
         }
         var pruned: [String] = []
-        while existing.count >= checkpointCaps.count || existing.reduce(0, { $0 + $1.manifest.bytes }) + total > checkpointCaps.bytes {
-            guard let victim = existing.first(where: { $0.token != protecting }) else {
-                try? FileManager.default.removeItem(at: staging)
-                throw DesignStoreError.checkpointTooLarge(total)
-            }
+        for victim in victims {
             try? FileManager.default.removeItem(at: victim.folder)
-            pruned.append(victim.manifest.name)
-            existing.removeAll { $0.token == victim.token }
+            pruned.append(victim.name)
         }
         do { try FileManager.default.moveItem(at: staging, to: root.appendingPathComponent(token, isDirectory: true)) } catch {
             try? FileManager.default.removeItem(at: staging)
