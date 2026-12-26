@@ -36,6 +36,23 @@ struct OrchestratorPlacementTests {
         #expect(lead.updates.isEmpty)
     }
 
+    @Test func explicitFinishPersistsStopIntentButHeldRestartDoesNot() throws {
+        var lead = try claimed()
+        var held = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .heldRestart, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, createdAt: 0)
+        held.orchestratorWork = 1
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: held, at: now)
+        #expect(lead[1]?.state == .needsYou && lead[1]?.placement?.remote?.stopRequested == nil)
+        try lead.settle(1, .stopped, note: "Stop", at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(lead[1]?.placement?.remote?.stopRequested == true && lead.startable.isEmpty)
+
+        lead = try claimed()
+        try lead.settle(1, .done, note: "Enough", at: now)
+        #expect(lead[1]?.placement?.remote?.stopRequested == true)
+    }
+
     @Test func stopThenResumeDoesNotRedispatch() throws {
         var lead = try claimed()
         _ = lead.stop(at: now)

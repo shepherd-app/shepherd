@@ -48,6 +48,33 @@ extension OrchestratorDesk {
         return true
     }
 
+    /// Link health is ephemeral, not a W transition. Annotate only the status copy;
+    /// never erase the person's Stop reason or generate lead news on a network change.
+    func workerStatus(_ saved: OrchestratorLead, parent: AgentID) async -> OrchestratorLead {
+        guard saved.work.contains(where: { $0.placement?.remote != nil }) else { return saved }
+        return await server.queue.run { [server] in
+            var view = saved
+            let engine = server.fleet?.dispatch
+            let peers = engine?.peers() ?? []
+            for index in view.work.indices {
+                let item = view.work[index]
+                guard let remote = item.placement?.remote else { continue }
+                let record = engine?.record(remote.dispatchID)
+                if let record, record.parentAgentID != parent || record.orchestratorWork != item.id || record.targetHostID != remote.hostID { continue }
+                let pending = record?.cancelPending == true || ((item.state == .stopped || remote.stopRequested == true) && record?.state.isLive != false)
+                guard item.state == .working || pending else { continue }
+                var notes: [String] = []
+                if pending { notes.append("Cancellation pending confirmation") }
+                if engine == nil { notes.append("Fleet unavailable") }
+                else if let peer = peers.first(where: { $0.hostID == remote.hostID }) {
+                    if !peer.connected { notes.append("Mac offline; waiting for reconnect") }
+                } else { notes.append("Fleet link removed; verify on the receiver") }
+                if !notes.isEmpty { view.work[index].detail = ([item.detail] + notes).joined(separator: "; ") }
+            }
+            return view
+        }
+    }
+
     func cancelWorker(_ dispatch: UUID, parent: AgentID) async {
         await server.queue.run { [server] in
             guard let engine = server.fleet?.dispatch, let record = engine.record(dispatch),
@@ -60,7 +87,7 @@ extension OrchestratorDesk {
     /// ambiguous: never turn it into a new start. Only acknowledge after the lead save succeeds.
     func workerChanged(_ parent: AgentID, _ dispatch: UUID) async {
         guard let item = lead(parent)?.work.first(where: { $0.placement?.remote?.dispatchID == dispatch }) else { return }
-        if item.state == .stopped { return await cancelWorker(dispatch, parent: parent) }
+        if item.state == .stopped || item.placement?.remote?.stopRequested == true { return await cancelWorker(dispatch, parent: parent) }
         let record = await server.queue.run { [server] in server.fleet?.dispatch.record(dispatch) }
         if let record, record.parentAgentID != parent || record.orchestratorWork != item.id { return }
         if item.state == .working {

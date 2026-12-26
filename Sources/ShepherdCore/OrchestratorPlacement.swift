@@ -21,6 +21,8 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public var agentID: AgentID?
     public var branch: String?
     public var result: String?
+    /// Committed with an explicit finish, before the Fleet ledger can record the cancel.
+    public var stopRequested: Bool?
 
     public init(dispatchID: UUID, hostID: UUID, name: String, repoKey: String, commit: String) {
         self.dispatchID = dispatchID
@@ -64,7 +66,8 @@ extension OrchestratorLead {
             work[i].set(work[i].kind == .change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
             tell(id, .finished, text, at: now)
         case .failed, .cancelled:
-            let reason = [record.failure ?? record.state.rawValue, record.failureDetail].compactMap { $0 }.joined(separator: ": ")
+            let failure = record.failure == FleetDispatchCode.hostNotReady ? "Receiver unable to launch" : record.failure
+            let reason = [failure ?? record.state.rawValue, record.failureDetail].compactMap { $0 }.joined(separator: ": ")
             work[i].set(.failed, OrchestratorWork.firstLine(reason), at: now)
             tell(id, .failed, reason, at: now)
         case .heldRestart:

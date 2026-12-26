@@ -58,6 +58,13 @@ struct OrchestratorFleetTests {
         let message = try #require(await parent.nextMessage())
         #expect(message.text.contains("W1") && message.text.contains("finished a turn"))
         try await Fleet.wait("acknowledgement") { work()?.state == .done && a.sent().first?.state == .done }
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            // Replayed result and a create answer arriving after completion must both be inert.
+            #expect(engine.result(record.id, text: "second", facts: nil, from: target))
+            engine.created(record.id, .failure(RemoteHostClientError.disconnected), completion: nil)
+            #expect(engine.record(record.id)?.state == .done && engine.record(record.id)?.resultText != "second")
+        }
         await desk.workerChanged(id, receipt.dispatchID)
         let repeated = await parent.nextMessage(timeout: .milliseconds(200))
         #expect(repeated == nil)
@@ -131,6 +138,61 @@ struct OrchestratorFleetTests {
         #expect(FleetDispatch.launchProvider("kestrel:anthropic/claude") == "anthropic")
         #expect(FleetDispatch.launchProvider("openrouter/vendor/model:free") == "openrouter")
         #expect(FleetDispatch.launchProvider(nil) == nil)
+    }
+
+    @Test func offlineStopSurvivesMembershipLossAndLedgerReloadUntilReceiverConfirms() async throws {
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop() }
+        var sleeping = false
+        defer { if !sleeping { b.stop() } }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let id = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Sleep", brief: "stall", host: b.name)]), from: id)
+        let thread = try await b.runningThread()
+        try await Fleet.wait("sender sees the worker") { a.sent().first?.state == .running }
+        let sent = try #require(a.sent().first)
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        sleeping = true
+        try await Fleet.wait("receiver asleep") { try await a.local.fleetRead().snapshot.peers.first?.link != .connected }
+        // The receiver accepted the original dispatch but the sender lost its answer.
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            engine.outbound[sent.id]?.state = .preparing
+            engine.outbound[sent.id]?.remoteAgentID = nil
+            engine.created(sent.id, .failure(RemoteHostClientError.disconnected), completion: nil)
+            engine.load()
+            engine.linkChanged()
+            #expect(engine.record(sent.id)?.checkingDelivery == true)
+        }
+        let offline = try await desk.perform(.status(work: 1), from: id)
+        #expect(offline.contains("offline") && offline.contains("Checking"))
+        try await desk.stop(id)
+        try #require(a.sent().first?.cancelPending == true)
+        let removedLink = Locked(true)
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            let saved = engine.peers
+            engine.peers = { removedLink.current ? [] : saved() }
+            engine.evaluate()
+            engine.outbound.removeAll()
+            engine.load()
+            engine.evaluate()
+        }
+        let removed = try await desk.perform(.status(work: 1), from: id)
+        #expect(removed.contains("link removed") && removed.contains("Cancellation pending"))
+        #expect(a.sent().first?.cancelPending == true)
+        removedLink.withValue { $0 = false }
+        let receiver = try await Fleet.Mac(b.name, origin: origin, dir: dir, port: port,
+                                           isolatedPi: true, loopbackOnly: true, models: [Self.model])
+        defer { receiver.stop() }
+        try await Fleet.wait("confirmed cancellation", timeout: .seconds(30)) {
+            receiver.taken().first?.state == .cancelled && a.sent().first?.cancelPending == nil
+        }
+        #expect(receiver.dispatched.map(\.id) == [thread.id])
+        #expect(a.sent().map(\.id) == [sent.id])
+        #expect(desk.lead(id)?[1]?.state == .stopped && desk.lead(id)?.updates.isEmpty == true)
     }
 
     @Test func stopFencesAReplayedNamedDispatch() async throws {

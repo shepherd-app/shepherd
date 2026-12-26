@@ -349,7 +349,7 @@ extension FleetDispatch {
             entry.acceptedAt = now
         case .failure(let error):
             entry.record.state = .failed
-            entry.record.failure = FleetDispatchCode.snapshotFailed
+            entry.record.failure = entry.record.orchestratorWork == nil ? FleetDispatchCode.snapshotFailed : FleetDispatchCode.hostNotReady
             entry.record.failureDetail = String(error.message.prefix(300))
         }
         entry.record.updatedAt = now
@@ -679,6 +679,7 @@ extension FleetDispatch {
         guard let (id, found) = inbound.first(where: { $0.value.record.remoteAgentID == agentID && $0.value.record.state.isLive }) else { return }
         var entry = found
         entry.record.state = .cancelled
+        if entry.record.orchestratorWork != nil { entry.record.failureDetail = "The remote thread was deleted." }
         entry.record.updatedAt = now
         entry.expectsResult = false
         entry.unsent = true

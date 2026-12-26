@@ -236,6 +236,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func settle(_ id: Int, _ state: OrchestratorWork.State, note: String, at now: Date) throws(OrchestratorRefusal) {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
+        if var remote = work[index].placement?.remote, work[index].state == .working || state == .stopped {
+            remote.stopRequested = true
+            work[index].placement = .fleet(remote)
+        }
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
         updates.removeAll { $0.work == id }
         trim()

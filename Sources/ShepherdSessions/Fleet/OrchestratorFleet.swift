@@ -11,6 +11,30 @@ struct OrchestratorFlight: Sendable {
     var remote: OrchestratorRemote
 }
 
+/// Only the intent lives on disk. A new process can check immediately; retries within
+/// a process share the same delay across pressure samples, link changes and timer ticks.
+struct WorkerBackoff {
+    private(set) var delay: Double = 0
+    private var deadline: Double = 0
+
+    mutating func failed(at milliseconds: Double) {
+        delay = min(60, max(FleetDispatch.evaluateInterval, delay * 2))
+        deadline = milliseconds + delay * 1000
+    }
+
+    func ready(at milliseconds: Double) -> Bool {
+        milliseconds >= deadline || deadline - milliseconds > 60_000 // clock stepped back
+    }
+}
+
+extension FleetDispatchRecord {
+    func matchesWorker(_ other: FleetDispatchRecord) -> Bool {
+        id == other.id && parentHostID == other.parentHostID && parentAgentID == other.parentAgentID
+            && targetHostID == other.targetHostID && orchestratorWork == other.orchestratorWork
+            && repoKey == other.repoKey && commitSHA == other.commitSHA
+    }
+}
+
 extension FleetDispatch {
     func checkOrchestrator(_ id: AgentID) throws {
         guard !stopped, host.settings()?.fleetThreadsCanSend == true else {

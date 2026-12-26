@@ -235,6 +235,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// Of those, the ones whose create is on another Mac's link: a cancel waits for its answer, or it could get there first.
     var creating: Set<UUID> = []
     var deliveryProbes: Set<UUID> = []
+    var workerRetries: [UUID: WorkerBackoff] = [:]
     var delivering: Set<UUID> = []
     /// Results the sending thread's model has already read whole from `fleet_wait` or `fleet_read`: they are not sent to it
     /// again as a message. In memory only: when it is lost, a result still waiting goes as a message, as it would unread.
@@ -420,6 +421,16 @@ final class FleetDispatch: @unchecked Sendable {
         loopStepsTold = Dictionary(outbound.values.filter { $0.kind == .loopStep }.map { ($0.id, Self.loopStepSignature($0)) }) { a, _ in a }
         var changed = false
         for (id, record) in outbound {
+            // The desk's durable Stop can precede the ledger write by one queue hop.
+            // Restore that intent before any status answer can resume a transfer.
+            if let number = record.orchestratorWork, record.state.isLive, let parent = record.parentAgentID,
+               let item = host.state().agents.first(where: { $0.id == parent })?.orchestrator?[number],
+               let remote = item.placement?.remote, remote.dispatchID == id, remote.hostID == record.targetHostID,
+               item.state == .stopped || remote.stopRequested == true {
+                cancel(id, save: false)
+                changed = true
+                continue
+            }
             let held = switch record.state {
             // Whoever asked for this placement went with the old process.
             case .placing: true
@@ -438,6 +449,18 @@ final class FleetDispatch: @unchecked Sendable {
         for (id, entry) in inbound where entry.record.kind == .move && entry.record.state == .preparing && entry.record.move?.stage == .starting {
             // The thread's start was cut short: the sender's repeated hand over starts it (it is made once, by its id).
             inbound[id]?.record.move?.stage = .staged
+            changed = true
+        }
+        // A deletion can commit to the workspace before its dispatch callback is saved.
+        // A sleeping harness still has a thread; never infer deletion from process liveness.
+        for (id, entry) in inbound where entry.record.orchestratorWork != nil && entry.record.state == .running {
+            guard let agent = entry.record.remoteAgentID, host.threadFacts(agent) == nil else { continue }
+            inbound[id]?.record.state = .failed
+            inbound[id]?.record.failure = FleetDispatchCode.peerGone
+            inbound[id]?.record.failureDetail = "The remote thread is missing."
+            inbound[id]?.record.updatedAt = now
+            inbound[id]?.expectsResult = false
+            inbound[id]?.unsent = true
             changed = true
         }
         // A create that was still being made when the host went down has no thread to follow.
@@ -501,6 +524,12 @@ final class FleetDispatch: @unchecked Sendable {
         func trim<T>(_ items: inout [UUID: T], finished: (T) -> Bool, order: (T) -> Double) {
             let done = items.filter { finished($0.value) }.sorted { order($0.value) > order($1.value) }
             for (id, _) in done.dropFirst(Self.keptFinished) { items[id] = nil }
+        }
+        for id in workerRetries.keys {
+            guard let record = outbound[id], record.cancelPending == true || [.preparing, .running].contains(record.state) else {
+                workerRetries[id] = nil
+                continue
+            }
         }
         trim(&outbound, finished: { !$0.state.isLive && $0.cancelPending != true }, order: \.updatedAt)
         trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt })
@@ -642,7 +671,8 @@ final class FleetDispatch: @unchecked Sendable {
         let waiting = outbound.values.sorted { $0.createdAt < $1.createdAt }
         for record in waiting {
             switch record.state {
-            case .preparing where record.checkingDelivery == true:
+            case .running where workerRetries[record.id] != nil,
+                 .preparing where record.checkingDelivery == true || workerRetries[record.id] != nil:
                 probeDelivery(record)
             case .waitingRoom:
                 if !placing.contains(record.id) { place(record.id, completion: nil) }
@@ -1235,7 +1265,7 @@ final class FleetDispatch: @unchecked Sendable {
             record.checkingDelivery = nil
         }
         guard record.state.isLive else { return }
-        if record.orchestratorWork != nil, record.state == .delivering { return }
+        if record.orchestratorWork != nil, [.heldRestart, .delivering].contains(record.state) { return }
         if record.kind == .move { return mergeMove(theirs, into: &record) }
         // A failed clone told a second time (the push and the answer to a status question both bring it) is the same attempt, already
         // answered: the repository is on its way, and a clone from it never says this.
@@ -1284,6 +1314,7 @@ final class FleetDispatch: @unchecked Sendable {
             record.failureDetail = theirs.failureDetail
         case .cancelled:
             record.state = .cancelled
+            if record.orchestratorWork != nil { record.failureDetail = theirs.failureDetail }
             record.activity = nil
         default: break
         }
@@ -1301,6 +1332,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// The Mac running a dispatch told us where it stands (`fleetDispatchChanged`).
     func changed(_ theirs: FleetDispatchRecord, from peer: UUID) -> Bool {
         guard var record = outbound[theirs.id], speaks(peer, for: record) else { return false }
+        if record.orchestratorWork != nil, !record.matchesWorker(theirs) { return false }
         // The thread this sent work to moved on to another Mac: the work is that Mac's now, and so is its result.
         if let moved = theirs.movedOn, record.kind != .move, record.orchestratorWork == nil, record.checkingDelivery != true {
             mergeTitle(theirs, into: &record)
@@ -1325,7 +1357,7 @@ final class FleetDispatch: @unchecked Sendable {
         guard var record = outbound[id], speaks(peer, for: record) else { return false }
         // A dispatch that was stopped, or already failed, takes no result; the target is told it arrived.
         guard record.state.isLive else { return true }
-        if record.orchestratorWork != nil, record.state == .delivering { return true }
+        if record.orchestratorWork != nil, [.heldRestart, .delivering].contains(record.state) { return true }
         record.checkingDelivery = nil
         record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
         record.resultBranchFacts = facts
@@ -1445,6 +1477,7 @@ final class FleetDispatch: @unchecked Sendable {
         let sent = record.targetHostID != nil && [.preparing, .running, .delivering, .waitingWake, .heldRestart].contains(record.state)
         record.checkingDelivery = nil
         record.state = .cancelled
+        workerRetries[id] = nil // Stop never waits for a failed status probe.
         record.cancelPending = sent && record.targetHostID != hostID ? true : nil
         record.updatedAt = now
         outbound[id] = record
@@ -1473,26 +1506,41 @@ final class FleetDispatch: @unchecked Sendable {
         // it has answered (`created`), so the two can't cross.
         if let record = outbound[id], record.targetHostID == target, record.state.isLive || creating.contains(id) { return }
         // A Mac that left the fleet can't be told.
-        guard peers().contains(where: { $0.hostID == target }) else { return cancelSettled(id, on: target) }
+        let worker = outbound[id].flatMap { $0.orchestratorWork == nil ? nil : $0 }
+        guard peers().contains(where: { $0.hostID == target }) else {
+            // Losing membership is not evidence that a worker stopped.
+            if worker == nil { cancelSettled(id, on: target) }
+            return
+        }
+        guard workerRetries[id]?.ready(at: now) != false else { return }
         let cancel = FleetCancel(id: id, host: target)
         guard !cancelling.contains(cancel), let link = client(target) else { return }
         cancelling.insert(cancel)
         Task { [weak self] in
             let settled: Bool
-            do { try await Self.tellCancel(id, over: link); settled = true }
-            catch { settled = false }
+            do {
+                try await Self.tellCancel(id, over: link, worker: worker)
+                settled = true
+            } catch { settled = false }
             self?.queue.async {
                 guard let self else { return }
                 self.cancelling.remove(cancel)
                 if settled { self.cancelSettled(id, on: target) }
+                else if worker != nil, self.pendingCancel(id) == target {
+                    self.workerRetries[id, default: WorkerBackoff()].failed(at: self.now)
+                }
             }
         }
     }
 
-    /// Returns once the Mac over `link` has answered the cancel, a refusal included; throws when it didn't answer.
-    private static func tellCancel(_ id: UUID, over link: RemoteHostClient) async throws {
-        do { _ = try await link.fleetDispatchControl(id, .cancel) }
-        catch RemoteHostClientError.rejected(let code, _) where !transportCodes.contains(code) {}
+    /// Ordinary dispatches accept a refusal. For a W, only a matching terminal receipt
+    /// or explicit absence from the original receiver discharges the debt.
+    private static func tellCancel(_ id: UUID, over link: RemoteHostClient, worker: FleetDispatchRecord? = nil) async throws {
+        do {
+            let answer = try await link.fleetDispatchControl(id, .cancel)
+            if let worker, !worker.matchesWorker(answer) || answer.state.isLive { throw RemoteHostClientError.disconnected }
+        } catch RemoteHostClientError.rejected(let code, _) where code == FleetDispatchProtocol.Code.unknownDispatch
+            || (worker == nil && !transportCodes.contains(code)) {}
     }
 
     /// The Mac still to be told that the record `id` itself stopped.
@@ -1718,7 +1766,7 @@ final class FleetDispatch: @unchecked Sendable {
         evaluateMoves()
         for record in outbound.values where record.state == .preparing || record.state == .running {
             guard let target = record.targetHostID, isConnected(target), !sending.contains(record.id) else { continue }
-            if record.checkingDelivery == true { probeDelivery(record); continue }
+            if record.checkingDelivery == true || record.orchestratorWork != nil { probeDelivery(record); continue }
             // A move is followed by its own hand over (`evaluateMoves`); what it holds of the other Mac's progress is read when its link is back.
             if record.kind == .move {
                 if record.state == .preparing, record.move?.committed != true, [.conversation, .worktree, .staged].contains(record.move?.stage) { askTarget(record.id, target) }
@@ -1737,12 +1785,20 @@ final class FleetDispatch: @unchecked Sendable {
     private func probeDelivery(_ record: FleetDispatchRecord) {
         let id = record.id
         guard let target = record.targetHostID, isConnected(target), !sending.contains(id),
-              deliveryProbes.insert(id).inserted else { return }
+              workerRetries[id]?.ready(at: now) != false, deliveryProbes.insert(id).inserted else { return }
         let sent = askThread(on: target, id, .status) { [weak self] result in
             self?.queue.async {
                 guard let self else { return }
                 self.deliveryProbes.remove(id)
-                guard !self.stopped, self.outbound[id]?.checkingDelivery == true else { return }
+                guard !self.stopped, let current = self.outbound[id],
+                      current.state == record.state, current.checkingDelivery == record.checkingDelivery else { return }
+                if record.orchestratorWork != nil {
+                    if case .failure = result {
+                        self.workerRetries[id, default: WorkerBackoff()].failed(at: self.now)
+                    } else {
+                        self.workerRetries[id] = nil
+                    }
+                } else if current.checkingDelivery != true { return }
                 self.reconciled(id, result, from: target)
             }
         }
@@ -1753,6 +1809,7 @@ final class FleetDispatch: @unchecked Sendable {
         guard var record = outbound[id], record.state == .preparing || record.state == .running, speaks(target, for: record) else { return }
         switch result {
         case .success(let theirs):
+            if record.orchestratorWork != nil, !record.matchesWorker(theirs) { return }
             let checking = record.checkingDelivery == true
             if checking {
                 guard theirs.id == id, theirs.parentHostID == hostID, theirs.parentAgentID == record.parentAgentID,
@@ -1776,6 +1833,7 @@ final class FleetDispatch: @unchecked Sendable {
             if record.state == .running {
                 record.state = .failed
                 record.failure = FleetDispatchCode.peerGone
+                if record.orchestratorWork != nil { record.failureDetail = "The receiver no longer has this worker." }
             } else {
                 record.state = .heldRestart
             }
