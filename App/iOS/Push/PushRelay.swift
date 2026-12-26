@@ -173,7 +173,6 @@ enum PushError: LocalizedError {
     case relay(Int)
     case noDeviceToken
     case permissionDenied
-    case keychainFailure(String)
 
     var errorDescription: String? {
         switch self {
@@ -181,7 +180,6 @@ enum PushError: LocalizedError {
         case .relay(let code): "The relay returned an error (\(code)). Try again."
         case .noDeviceToken: "No device token available. Check notification permissions in Settings."
         case .permissionDenied: "Notification permission was denied. Enable it in the Settings app."
-        case .keychainFailure(let detail): "Could not save push credentials: \(detail)"
         }
     }
 }

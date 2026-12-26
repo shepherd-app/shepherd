@@ -170,10 +170,6 @@ final class ThreadInput {
         focus()
     }
 
-    func add(urls: [URL], store: NativeThreadStore, localFiles: Bool, imagesSupported: Bool? = nil) {
-        add(files: urls.map { ($0, ImageFile(url: $0)) }, store: store, localFiles: localFiles, imagesSupported: imagesSupported)
-    }
-
     /// Each URL with what it read as an image (nil where it is not one).
     func add(files: [(URL, ImageFile?)], store: NativeThreadStore, localFiles: Bool, imagesSupported: Bool? = nil) {
         var rejection: String?
@@ -307,12 +303,6 @@ struct ImageAttachment: Identifiable, Equatable {
     var sizeLabel: String {
         let size = ByteCountFormatter.string(fromByteCount: Int64(image.data.count), countStyle: .file)
         return isOversize ? "\(size), over \(NativeImage.maxBytes / 1024 / 1024) MB" : size
-    }
-
-    /// nil when the file is not a raster image.
-    init?(url: URL) {
-        guard let file = ImageFile(url: url) else { return nil }
-        self.init(file)
     }
 
     init(_ file: ImageFile) {

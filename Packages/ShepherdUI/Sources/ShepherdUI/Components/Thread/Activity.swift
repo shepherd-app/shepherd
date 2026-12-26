@@ -403,7 +403,6 @@ public struct SHLookedAtDetails: View {
     }
 }
 
-/// One call behind an activity line.
 /// The lines an edit added and removed.
 public struct SHCallDiff: Equatable, Sendable {
     public var added: Int

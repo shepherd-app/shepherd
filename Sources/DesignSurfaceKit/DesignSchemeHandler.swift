@@ -60,7 +60,7 @@ final class DesignSchemeHandler: NSObject, WKURLSchemeHandler {
             }
             let status = body == nil ? 404 : 200
             let data = body?.data ?? Data()
-            var headers = [
+            let headers = [
                 "Content-Type": body?.type ?? "text/plain; charset=utf-8",
                 "Content-Length": String(data.count),
                 "Content-Security-Policy": DesignSandbox.contentSecurityPolicy(network: self.network),
@@ -68,7 +68,6 @@ final class DesignSchemeHandler: NSObject, WKURLSchemeHandler {
                 "Referrer-Policy": "no-referrer",
                 "Cache-Control": "no-store",
             ]
-            if status == 404 { headers["Content-Length"] = "0" }
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
             task.didReceive(response)
             if !data.isEmpty { task.didReceive(data) }

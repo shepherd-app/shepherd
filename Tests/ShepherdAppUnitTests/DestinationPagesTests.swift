@@ -208,7 +208,6 @@ struct AutomationsPageTests {
         #expect(detail.summary.contains("build-01"), "it says where it starts")
         #expect(detail.prompt == "Run every pending migration.")
         #expect(Array(detail.facts.map(\.value).dropFirst()) == ["build-01", "/srv/orders", "claude-sonnet"], "host, folder and model, after when")
-        // The newest run is first: it is the one that has a thread.
         #expect(detail.runs.map(\.thread) == [FleetRef(host: remoteID, agent: agent.id), nil], "newest first, and only a run whose thread exists opens")
         #expect(detail.runsNote == nil && !detail.live && detail.canRun && detail.canEdit)
 

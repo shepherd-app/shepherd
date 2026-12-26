@@ -20,7 +20,7 @@ struct MuseSignIn: View {
                 case .starting:
                     SHBusyLabel("Starting…")
                 case .waiting:
-                    if let url = MuseAccount.verificationURL(progress.authorizationURL) {
+                    if let url = HostSignInProgress.museVerificationURL(progress.authorizationURL) {
                         if let code = progress.deviceCode ?? progress.message {
                             Text(code).font(.sh(.mono, weight: .semibold)).textSelection(.enabled).privacySensitive()
                             SettingsFootnote("Enter this code on the Meta sign-in page.")

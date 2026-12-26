@@ -176,15 +176,11 @@ final class RPCSession: @unchecked Sendable {
         SessionInfo(id: id, cwd: cwd, command: command, cols: 0, rows: 0, isAlive: isAlive)
     }
 
-    convenience init(id: SessionID = SessionID(), params: CreateSessionParams, queue: DispatchQueue, processMarker: String? = nil) throws {
-        try self.init(id: id, params: params, queue: queue, workBudget: .shared, processMarker: processMarker)
-    }
-
     init(
         id: SessionID = SessionID(),
         params: CreateSessionParams,
         queue: DispatchQueue,
-        workBudget: ThreadReadCache,
+        workBudget: ThreadReadCache = .shared,
         processMarker: String? = nil,
         directoryFD: Int32? = nil
     ) throws {

@@ -185,7 +185,7 @@ struct StateMutationTests {
         let onDisk = try Data(contentsOf: h.stateURL)
         let checkout = AgentCheckout(branch: "pi/swiftui-previews", changedFiles: 3)
 
-        await h.server.setAgentCheckout(worker.agent.id, checkout)
+        await h.server.setAgentCheckouts([worker.agent.id], checkout)
         await drainMainQueue()
 
         #expect(h.server.state.agents.first?.checkout == checkout)
@@ -193,10 +193,10 @@ struct StateMutationTests {
         #expect(try Data(contentsOf: h.stateURL) == onDisk, "not written on its own")
         h.broadcasts.withValue { $0.removeAll() }
 
-        try await expectNoChange(on: h) { await h.server.setAgentCheckout(worker.agent.id, checkout) }
-        try await expectNoChange(on: h) { await h.server.setAgentCheckout(AgentID(), checkout) }
+        try await expectNoChange(on: h) { await h.server.setAgentCheckouts([worker.agent.id], checkout) }
+        try await expectNoChange(on: h) { await h.server.setAgentCheckouts([AgentID()], checkout) }
         try await expectNoChange(on: h) {
-            await h.server.setAgentCheckout(worker.agent.id, nil, directory: "/old-checkout")
+            await h.server.setAgentCheckouts([worker.agent.id], nil, directory: "/old-checkout")
         }
 
         try await h.server.addSpace(Fixture.space("added"))
@@ -205,7 +205,7 @@ struct StateMutationTests {
         h.broadcasts.withValue { $0.removeAll() }
 
         let cwd = URL(fileURLWithPath: worker.tab.layout.firstLeaf.cwd).standardized.path
-        await h.server.setAgentCheckout(worker.agent.id, nil, directory: cwd)
+        await h.server.setAgentCheckouts([worker.agent.id], nil, directory: cwd)
         await drainMainQueue()
         #expect(h.server.state.agents.first?.checkout == nil, "a directory that stopped being a repository clears it")
         #expect(h.broadcasts.current.count == 1)

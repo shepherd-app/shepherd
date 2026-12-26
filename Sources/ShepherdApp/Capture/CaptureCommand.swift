@@ -253,7 +253,7 @@ enum CaptureCommand {
     static func zoomText(sheet: String, times: [TimeInterval], around: TimeInterval, events: [CaptureEvent], cropped: Bool) -> String {
         guard let first = times.first, let last = times.last else { return "" }
         let step = times.count > 1 ? (last - first) / Double(times.count - 1) : 1
-        let columns = CaptureSheetLayout.columns(times.count)
+        let columns = CaptureSheetGeometry.columns(times.count)
         var lines = ["Sheet: \(sheet)",
                      "\(times.count) frames around \(CaptureSummary.preciseClock(around)), from \(CaptureSummary.preciseClock(first)) to "
                         + "\(CaptureSummary.preciseClock(last)), \(columns) to a row, numbered left to right"
@@ -346,7 +346,7 @@ enum CaptureCommand {
                 let times = zoomTimes(at: min(at, duration), span: span, count: count, duration: duration)
                 let dir = try CapturePaths.directory(zoomFolder, in: folder)
                 // Only the sheet's cells are kept, each shrunk to its cell as it is read.
-                let cell = Int(CaptureVideo.sheetWidth) / CaptureSheetLayout.columns(times.count)
+                let cell = Int(CaptureVideo.sheetWidth) / CaptureSheetGeometry.columns(times.count)
                 var cells: [CGImage] = []
                 let cropped = try await forEachFrame(times, manifest: manifest, asset: asset, ink: ink, full: full) { _, image in
                     cells.append(CapturePoster.scaled(image, longest: cell))

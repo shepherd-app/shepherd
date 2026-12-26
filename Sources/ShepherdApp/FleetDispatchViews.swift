@@ -78,18 +78,6 @@ struct FleetHostTag: View {
     }
 }
 
-/// A card's button.
-private struct FleetCardButton: View {
-    let action: FleetCardAction
-    let run: () -> Void
-
-    var body: some View {
-        Button(action.title, action: run)
-            .buttonStyle(.shTextAction(quiet: action == .cancel))
-            .accessibilityLabel(action.title)
-    }
-}
-
 // MARK: - The dispatch cards
 
 /// One dispatch: a row of "Sent to other Macs" while it is on a Mac (FleetDispatch), or a card saying what it waits for or why it
@@ -120,7 +108,9 @@ struct FleetDispatchCardView: View, Equatable {
     private func buttons(_ list: [FleetCardAction]) -> some View {
         HStack(spacing: SH.Space.s) {
             ForEach(list, id: \.self) { action in
-                FleetCardButton(action: action) { actions?.card(action, card) }
+                Button(action.title) { actions?.card(action, card) }
+                    .buttonStyle(.shTextAction(quiet: action == .cancel))
+                    .accessibilityLabel(action.title)
             }
         }
         .padding(.horizontal, -SH.Space.s)

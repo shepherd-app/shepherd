@@ -767,11 +767,8 @@ struct QueueTests {
         _ = try await pi.send("tools:0 after", operationID: follow, from: running)
         _ = try await pi.send("tools:0 instead", delivery: .steer, operationID: steer, from: running)
         _ = try await pi.snapshot { $0.queue?.items.count == 2 }
-        let releaseCapture = DispatchSemaphore(value: 0)
+        let releaseCapture = await h.holdCapture(pi.agent.id)
         defer { releaseCapture.signal() }
-        await withCheckedContinuation { continuation in
-            h.server.changes.captureQueue(pi.agent.id).async { continuation.resume(); releaseCapture.wait() }
-        }
 
         #expect(try await pi.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID())).failureCode == nil)
         let types = pi.stdin().compactMap { $0["type"] as? String }
@@ -807,11 +804,8 @@ struct QueueTests {
         let first = UUID(), second = UUID()
         _ = try await pi.send("tools:0 first", operationID: first, from: running)
         _ = try await pi.send("tools:0 second", operationID: second, from: running)
-        let release = DispatchSemaphore(value: 0)
+        let release = await h.holdCapture(pi.agent.id)
         defer { release.signal() }
-        await withCheckedContinuation { continuation in
-            h.server.changes.captureQueue(pi.agent.id).async { continuation.resume(); release.wait() }
-        }
         pi.finishTool(1)
         let settled = try await pi.snapshot("settled with capture held") { !$0.running }
         #expect(try await pi.queue(.sendNow(ids: [first]), from: settled).failureCode == nil)

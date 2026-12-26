@@ -71,57 +71,53 @@ enum DesignPagesFixtures {
         return hosts
     }
 
-    @MainActor static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-    }
-
     /// The canvas opens on Desktop; Phone shows its one board, fitted again, and the phone's
     /// screens of the design read Phone too.
     @MainActor static func padPages(_ app: MobileApp) async {
         let canvas = PadDesigns.of(app.hosts).canvas(DesignPadFixtures.ref)
         await FixtureWindows.wait("design canvas drawn", seconds: 30) { canvas.snapshot != nil && canvas.isDrawn }
-        check(canvas.page == desktop && canvas.boards.count == 3, "the canvas opens on Desktop's three boards")
-        check(canvas.pageList.count == 3, "the popup lists three pages")
+        FixtureCheck.check(canvas.page == desktop && canvas.boards.count == 3, "the canvas opens on Desktop's three boards")
+        FixtureCheck.check(canvas.pageList.count == 3, "the popup lists three pages")
         let before = canvas.viewport
         // A queued hit test must not restore the old page's selection after switching pages.
         canvas.pick(SHCanvasPick(board: "A.dc.html", point: CGPoint(x: 400, y: 440)))
         canvas.showPage(phone)
         await FixtureWindows.wait("Phone drawn", seconds: 30) { canvas.visibleBoards == [phoneBoard] && canvas.isDrawn }
-        check(canvas.picks.isEmpty && canvas.draftElement == nil, "switching pages discards pending picks from the old page")
-        check(canvas.boards.map(\.id) == [phoneBoard.rawValue] && canvas.pageName == "Phone", "Phone shows only its board")
-        check(canvas.viewport.zoom > before.zoom * 2, "Phone is fitted again (zoom \(before.zoom) → \(canvas.viewport.zoom))")
+        FixtureCheck.check(canvas.picks.isEmpty && canvas.draftElement == nil, "switching pages discards pending picks from the old page")
+        FixtureCheck.check(canvas.boards.map(\.id) == [phoneBoard.rawValue] && canvas.pageName == "Phone", "Phone shows only its board")
+        FixtureCheck.check(canvas.viewport.zoom > before.zoom * 2, "Phone is fitted again (zoom \(before.zoom) → \(canvas.viewport.zoom))")
         let designs = MobileDesigns.of(app.hosts)
         _ = await designs.sync(ref)
-        check(designs.page(ref) == phone, "the phone's screens of the design read Phone")
+        FixtureCheck.check(designs.page(ref) == phone, "the phone's screens of the design read Phone")
     }
 
     @MainActor static func grid(_ app: MobileApp) async {
         let designs = MobileDesigns.of(app.hosts)
         await DesignsFixtures.synced(app, ref)
-        check(designs.page(ref) == desktop, "the design opens on Desktop")
+        FixtureCheck.check(designs.page(ref) == desktop, "the design opens on Desktop")
         designs.showPage(ref, phone)
         guard let index = designs.indexes[ref]?.snapshot.index else { FixtureCheck.fail("No index") }
-        check(RemoteDesignPresentation.boards(index, page: designs.page(ref)) == [phoneBoard], "Phone lists only its board")
+        FixtureCheck.check(RemoteDesignPresentation.boards(index, page: designs.page(ref)) == [phoneBoard], "Phone lists only its board")
         await DesignsFixtures.drawn(images: 1)
-        check(PadDesigns.of(app.hosts).canvas(DesignPadFixtures.ref).chosenPage == phone, "the iPad's canvas reads Phone")
+        FixtureCheck.check(PadDesigns.of(app.hosts).canvas(DesignPadFixtures.ref).chosenPage == phone, "the iPad's canvas reads Phone")
     }
 
     @MainActor static func board(_ app: MobileApp) async {
         guard let model = await DesignsFixtures.board() else { return }
         let designs = MobileDesigns.of(app.hosts)
-        check(model.boards == [phoneBoard] && designs.page(ref) == phone,
+        FixtureCheck.check(model.boards == [phoneBoard] && designs.page(ref) == phone,
               "the phone board opens its page, Phone (\(model.boards.map(\.rawValue)), \(designs.page(ref) ?? "none"))")
         // Another screen (the Boards sheet's menu, the iPad's canvas) chooses Desktop.
         designs.showPage(ref, desktop)
         await FixtureWindows.wait("Desktop's first board", seconds: 10) { model.current == DesignPath("A.dc.html") && model.live != nil }
-        check(model.boards.count == 3, "the board screen steps through Desktop's three boards")
+        FixtureCheck.check(model.boards.count == 3, "the board screen steps through Desktop's three boards")
         // An empty page: no board and no dots under the page's name, then back to a page with one.
         designs.showPage(ref, archive)
         await FixtureWindows.wait("Archive shows no board", seconds: 10) { model.current == nil }
-        check(model.live == nil && model.boards.isEmpty && model.pageName == "Archive", "Archive shows no board and no dots")
+        FixtureCheck.check(model.live == nil && model.boards.isEmpty && model.pageName == "Archive", "Archive shows no board and no dots")
         designs.showPage(ref, phone)
         await FixtureWindows.wait("Phone's board again", seconds: 10) { model.current == phoneBoard && model.live != nil }
-        check(model.boards == [phoneBoard], "Phone after Archive shows its board")
+        FixtureCheck.check(model.boards == [phoneBoard], "Phone after Archive shows its board")
         // The phone board boots in this fixture (the wide boards don't in the phone's live view).
         _ = await DesignsFixtures.board()
     }
@@ -130,7 +126,7 @@ enum DesignPagesFixtures {
         guard let model = await DesignsFixtures.board() else { return }
         MobileDesigns.of(app.hosts).showPage(ref, archive)
         await FixtureWindows.wait("Archive shows no board", seconds: 10) { model.current == nil && model.live == nil }
-        check(model.boards.isEmpty, "the board screen on Archive shows no board")
+        FixtureCheck.check(model.boards.isEmpty, "the board screen on Archive shows no board")
     }
 
     /// Closed: Phone on the boards grid. Opened: the canvas shows Phone; Desktop chosen there.
@@ -139,20 +135,20 @@ enum DesignPagesFixtures {
         let navigator = app.navigator
         let designs = MobileDesigns.of(app.hosts)
         await DesignsFixtures.synced(app, ref)
-        check(navigator.layout == .phone, "closed, the phone's layout")
+        FixtureCheck.check(navigator.layout == .phone, "closed, the phone's layout")
         designs.showPage(ref, phone)
         pose("open")
         await FixtureCheck.wait("the inner display's layout", seconds: 20) { navigator.layout == .pad }
-        check(designs.page(ref) == phone, "opened, the design still shows Phone")
+        FixtureCheck.check(designs.page(ref) == phone, "opened, the design still shows Phone")
         PadDesignHooks.open(DesignPadFixtures.ref, navigator: navigator)
         let canvas = PadDesigns.of(app.hosts).canvas(DesignPadFixtures.ref)
         await FixtureWindows.wait("the canvas drawn", seconds: 30) { canvas.snapshot != nil && canvas.isDrawn }
-        check(canvas.page == phone && canvas.boards.map(\.id) == [phoneBoard.rawValue], "opened, the canvas shows Phone")
+        FixtureCheck.check(canvas.page == phone && canvas.boards.map(\.id) == [phoneBoard.rawValue], "opened, the canvas shows Phone")
         canvas.showPage(desktop)
         pose("closed")
         await FixtureCheck.wait("the outer display's layout", seconds: 20) { navigator.layout == .phone }
         await FixtureWindows.wait("the narrow canvas", seconds: 20) { canvas.column && canvas.isDrawn }
-        check(canvas.page == desktop && designs.page(ref) == desktop && canvas.boards.count == 3,
+        FixtureCheck.check(canvas.page == desktop && designs.page(ref) == desktop && canvas.boards.count == 3,
               "closed again, the narrow canvas keeps Desktop")
     }
 

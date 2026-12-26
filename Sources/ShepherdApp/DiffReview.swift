@@ -377,7 +377,9 @@ final class ReviewPaneModel {
     var reverting: DiffFile?
     /// The Commit… sheet while it is open.
     var commitStore: ReviewCommitStore?
-    var currentFile: String?
+    var currentFile: String? {
+        didSet { if currentFile != oldValue { focusedForColors = currentFile } }
+    }
     /// The change j/k… n/p last moved to: its first row's id.
     var currentChange: String?
     var menu: ChangesMenu?
@@ -396,12 +398,20 @@ final class ReviewPaneModel {
     private(set) var width: CGFloat = 0
     @ObservationIgnored private var splitScrolls: [String: SHSplitDiffScroll] = [:]
     @ObservationIgnored private var splitWidths: [String: (file: DiffFile, scale: CGFloat, old: CGFloat, new: CGFloat)] = [:]
+    /// The files on screen, by how many sections draw each (two while one list fades into another)
+    /// and when the newest of them appeared: `highlightFiles` colors these first.
+    @ObservationIgnored private var onScreen: [String: (sections: Int, appeared: Int)] = [:]
+    @ObservationIgnored private var appearances = 0
+    /// The file last gone to, until a coloring pass has considered it: it goes first, once.
+    @ObservationIgnored private var focusedForColors: String?
     @ObservationIgnored private var payloadVersion: Int?
     @ObservationIgnored private var payloadFileIDs: Set<String> = []
     #if DEBUG
     // Model-local diagnostics let concurrent tests observe layout without resetting a global probe.
     @ObservationIgnored var widthRequests = 0
     @ObservationIgnored private(set) var widthMeasurements = 0
+    /// The files whose coloring started, in order.
+    @ObservationIgnored private(set) var coloringStarts: [String] = []
     #endif
 
     func splitScroll(for fileID: String) -> SHSplitDiffScroll {
@@ -557,9 +567,33 @@ final class ReviewPaneModel {
         return (old, new)
     }
 
+    /// A file came on screen: its colors go before those of files that did earlier. Bookkeeping
+    /// only, so a view may call it without updating anything.
+    func fileAppeared(_ fileID: String) {
+        appearances += 1
+        onScreen[fileID] = ((onScreen[fileID]?.sections ?? 0) + 1, appearances)
+    }
+
+    /// A file left the screen: its colors wait their turn in the list again.
+    func fileDisappeared(_ fileID: String) {
+        guard let entry = onScreen[fileID] else { return }
+        onScreen[fileID] = entry.sections > 1 ? (entry.sections - 1, entry.appeared) : nil
+    }
+
+    /// The uncolored file a reader is waiting for: the one just gone to, else the newest on
+    /// screen. Folded files come after open ones there (the docked pane shows even a viewed file).
+    private func nextFileAsked(in waiting: [String: Int]) -> Int? {
+        let focused = focusedForColors
+        focusedForColors = nil
+        if let focused, let index = waiting[focused], !isFolded(focused) { return index }
+        return onScreen.filter { waiting[$0.key] != nil }
+            .map { (index: waiting[$0.key], open: isFolded($0.key) ? 0 : 1, appeared: $0.value.appeared) }
+            .max { ($0.open, $0.appeared) < ($1.open, $1.appeared) }?.index
+    }
+
     /// Colors and word diffs for every file without them for its current content, one file at a
-    /// time off the main thread; each file's land in one assignment. Unchanged files from a
-    /// reload keep theirs.
+    /// time off the main thread: those a reader is waiting for first, then the rest in list order.
+    /// Each file's land in one assignment. Unchanged files from a reload keep theirs.
     func highlightFiles(style: CodeHighlight.Style) async {
         prunePayload()
         let version = session.filesVersion
@@ -571,8 +605,21 @@ final class ReviewPaneModel {
                 highlights[file.id] = ReviewHighlight(file: file, version: version, lines: existing.lines, words: existing.words)
             }
         }
-        for file in missing {
-            guard !Task.isCancelled, session.filesVersion == version else { return }
+        var waiting = Dictionary(missing.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var taken = IndexSet()
+        var listed = missing.indices.makeIterator()
+        while !Task.isCancelled, session.filesVersion == version {
+            var next = nextFileAsked(in: waiting)
+            while next == nil, let index = listed.next() {
+                if !taken.contains(index) { next = index }
+            }
+            guard let next else { return }
+            taken.insert(next)
+            let file = missing[next]
+            if waiting[file.id] == next { waiting[file.id] = nil }
+            #if DEBUG
+            coloringStarts.append(file.id)
+            #endif
             let work = Task.detached(priority: .utility) {
                 (reviewHighlight(file, style: style, isCancelled: { Task.isCancelled }),
                  DiffWords.changes(in: file, isCancelled: { Task.isCancelled }))

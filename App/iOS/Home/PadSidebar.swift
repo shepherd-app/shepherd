@@ -204,7 +204,7 @@ struct SidebarItem: View, Equatable {
         // A loop's waiting Pick in Needs you opens the pick.
         return Button { automation.pick ? AutomationsHooks.openPick(key, navigator: navigator) : AutomationsHooks.open(key, navigator: navigator) } label: {
             SHSidebarAutomationRow(automation.name, word: automation.word, tone: automation.tone, unread: automation.unread,
-                                   attention: automation.attention, selected: automation.selected && !automation.pick, expanded: expanded, toggle: toggle)
+                                   selected: automation.selected && !automation.pick, expanded: expanded, toggle: toggle)
                 .equatable()
         }
         .buttonStyle(.plain)
@@ -220,7 +220,7 @@ struct SidebarItem: View, Equatable {
         let toggle = { SidebarThreads.of(hosts).toggleFold(group.foldKey) }
         let threads = group.rows.compactMap(\.threadRef)
         return Button(action: toggle) {
-            SHSidebarAutomationRow(group.name, word: group.word, tone: group.asking > 0 ? .attention : nil, attention: group.asking > 0,
+            SHSidebarAutomationRow(group.name, word: group.word, tone: group.asking > 0 ? .attention : nil,
                                    expanded: open, symbol: SHGlyph.threadGroup.symbolName, folds: "threads", toggle: toggle)
                 .equatable()
         }

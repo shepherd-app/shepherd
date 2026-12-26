@@ -72,12 +72,7 @@ struct HostedConfigurationTests {
         var keyChanges: [String] = []
         let restartThreads = account.keyChanged
         account.keyChanged = { keyChanges.append($0); restartThreads($0) }
-        let socket = host.dir.appendingPathComponent("h.sock").path
-        let tokenURL = host.dir.appendingPathComponent("remote-token")
-        try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient(localSocket: socket)
-        _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+        let client = try await connectedClient(of: host)
         defer { client.disconnect() }
         let saved = try await client.hostConfig(.harnessAccount(harness: "kestrel", provider: "openai-api", action: .saveKey("fixture-good")))
         #expect(!String(decoding: try JSONEncoder().encode(saved), as: UTF8.self).contains("fixture-good"))
@@ -115,12 +110,7 @@ struct HostedConfigurationTests {
         HostStores(mcp: mcp, subagents: { subagents }, piAuth: PiAuthStore(pi: host.server.pi), yourPi: YourPiModel(pi: host.server.pi),
                    remoteSignIns: RemoteSignIns()).serve(on: host.server)
 
-        let socket = host.dir.appendingPathComponent("h.sock").path
-        let tokenURL = host.dir.appendingPathComponent("remote-token")
-        try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient(localSocket: socket)
-        _ = try await client.connect(host: "", port: 0, token: token, clientName: "Shepherd")
+        let client = try await connectedClient(of: host)
         defer { client.disconnect() }
 
         let secret = "lin_live_0123456789"

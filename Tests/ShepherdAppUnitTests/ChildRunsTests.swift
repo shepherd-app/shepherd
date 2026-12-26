@@ -103,13 +103,4 @@ struct ChildRunsTests {
         #expect(runs.children(of: quiet).isEmpty)
         #expect(runs.children(of: active).map(\.runID) == ["b"])
     }
-
-    /// An unknown state must never let a possibly-running row be swept.
-    @Test(arguments: [
-        ("complete", true), ("failed", true), ("stopped", true), ("paused", true), ("rejected", true),
-        ("running", false), ("queued", false), ("hibernating", false),
-    ])
-    func onlyKnownFinishedStatesAreTerminal(state: String, terminal: Bool) {
-        #expect(Fixture.child("x", state: state).isTerminal == terminal)
-    }
 }

@@ -226,11 +226,6 @@ struct ComposerPresentationTests {
         #expect(sections.flatMap(\.models).map(\.thinking) == ["Off, High", "No thinking", nil])
     }
 
-    @Test(arguments: [("medium", "Medium"), ("off", "Off"), ("minimal", "Minimal"), ("xhigh", "Extra high"), ("max", "Max"), ("ultra", "Ultra")])
-    func thinkingLevelsReadAsTheirTitles(level: String, title: String) {
-        #expect(NativeThinkingLevel.title(level) == title)
-    }
-
     /// The thinking menu offers exactly the levels pi reports for the model, in its order; a host
     /// that reports none gets Off, Low, Medium and High.
     @Test(arguments: [

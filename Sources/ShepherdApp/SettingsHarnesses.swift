@@ -286,7 +286,7 @@ struct HarnessLoginSheet: View {
     private var progress: HostSignInProgress? { key ? nil : config.progress(on: host, page: page) }
     private var url: URL? {
         // A paired host can send an address to open automatically. Never dispatch app or file URLs.
-        if engine == .muse { return MuseAccount.verificationURL(progress?.authorizationURL) }
+        if engine == .muse { return HostSignInProgress.museVerificationURL(progress?.authorizationURL) }
         if engine == .codex { return CodexAccount.verificationURL(progress?.authorizationURL) }
         if engine == .antigravity { return HostSignInProgress.antigravityAuthorizationURL(progress?.authorizationURL) }
         if engine == .claude, remoteName == nil, let address = progress?.localAuthorizationURL,

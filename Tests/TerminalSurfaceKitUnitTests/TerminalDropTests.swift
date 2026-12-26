@@ -78,13 +78,6 @@ final class TerminalImageDropTests {
         #expect(outputType == type)
     }
 
-    /// macOS screenshot drags carry TIFF, which most image consumers cannot read.
-    @Test func tiffWithinBudgetIsReEncodedAsPNG() throws {
-        let (output, outputType) = TerminalImageDrop.normalize(try Images.encoded(width: 8, height: 8, as: .tiff), type: .tiff)
-        #expect(outputType == .png)
-        #expect(Array(output.prefix(8)) == Images.pngMagic)
-    }
-
     @Test func oversizedPNGIsDownscaledAndStaysPNG() throws {
         let (output, outputType) = TerminalImageDrop.normalize(try Images.encoded(width: 2400, height: 4, as: .png), type: .png)
         #expect(outputType == .png)

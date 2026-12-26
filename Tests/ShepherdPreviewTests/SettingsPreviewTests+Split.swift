@@ -84,7 +84,7 @@ extension SettingsPreviewTests {
                                                     "usage": [chatgpt, noKey], "key": [signedOut, key]]
         try await Preview.render("settings-codex-" + state, size: CGSize(width: 740, height: AppLayout.settingsModalHeight)) {
             HarnessAccountSettings(vm: workspace.vm, engine: .codex, preview: rows[state])
-                .padding(AppLayout.settingsWideSides)
+                .padding(40)
                 .frame(width: 740, height: AppLayout.settingsModalHeight, alignment: .topLeading)
                 .background(Color.sh.bgWindow)
         }
@@ -139,7 +139,7 @@ extension SettingsPreviewTests {
             Group {
                 if codex { HarnessAccountSettings(vm: vm, engine: .codex) } else { AntigravitySettings(vm: vm) }
             }
-            .padding(AppLayout.settingsWideSides)
+            .padding(40)
             .frame(width: 740, height: 620, alignment: .topLeading)
             .background(Color.sh.bgWindow)
         }
@@ -183,7 +183,7 @@ extension SettingsPreviewTests {
                 AntigravityCard(state: AntigravityPresentation(account: account, harness: another ? nil : harness, host: another ? "Studio" : AntigravityPresentation.thisMac),
                                 installation: another ? nil : state != "not-installed")
             }
-            .padding(AppLayout.settingsWideSides)
+            .padding(40)
             .frame(width: 740, height: 560, alignment: .topLeading)
             .background(Color.sh.bgWindow)
         }
@@ -232,7 +232,7 @@ extension SettingsPreviewTests {
         #expect(manager.state("codex").busy == ["installing", "updating", "removing"].contains(state))
         try await Preview.render("harness-install-\(state)", size: CGSize(width: 740, height: 260)) {
             SettingsPage(title: "Codex") { HarnessInstallationCard(manager: manager, settings: settings, id: "codex") }
-                .padding(AppLayout.settingsWideSides)
+                .padding(40)
                 .frame(width: 740, height: 260, alignment: .topLeading)
                 .background(Color.sh.bgWindow)
         }

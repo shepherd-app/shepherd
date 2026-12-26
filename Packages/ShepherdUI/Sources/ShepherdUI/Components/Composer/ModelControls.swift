@@ -83,7 +83,6 @@ struct SHThinkingMeter: View {
     let current: String?
     let enabled: Bool
     var focused = false
-    var highlighted: Int?
     @Binding var scrub: SHMeterScrub
     let choose: (String) -> Void
     @State private var hover: String?
@@ -93,7 +92,7 @@ struct SHThinkingMeter: View {
         let label = SHSettingName(title: "Thinking")
         let target = scrub.preview ?? (scrub.cancelled ? nil : hover)
         let selected = options.firstIndex { $0.id == current }
-        let preview = options.firstIndex { $0.id == target } ?? highlighted
+        let preview = options.firstIndex { $0.id == target }
         let shown = (preview ?? selected).map { options[$0].id }
         let name = ZStack(alignment: .trailing) {
             // Reserve the longest name so a changing preview cannot move the hit targets.
@@ -183,7 +182,7 @@ struct SHThinkingMeter: View {
                     if let result = scrub.finish(at: id) { choose(result) }
                 })
             .overlay {
-                if focused || highlighted != nil {
+                if focused {
                     RoundedRectangle(cornerRadius: SH.Radius.s).strokeBorder(Color.sh.focusRing, lineWidth: SH.Space.xxs).allowsHitTesting(false)
                 }
             }
@@ -203,7 +202,6 @@ struct SHSpeedControl: View {
     let current: String
     let enabled: Bool
     var focused = false
-    var highlighted: Int?
     let choose: (String) -> Void
 
     var body: some View {
@@ -218,9 +216,6 @@ struct SHSpeedControl: View {
                             .frame(width: SH.Space.m)
                         Text(fast.title).fixedSize()
                         Spacer(minLength: 0)
-                        if let highlighted, options.indices.contains(highlighted) {
-                            Text(options[highlighted].title).foregroundStyle(Color.sh.textSecondary)
-                        }
                     }
                     .frame(minHeight: Metrics.settingHeight).contentShape(Rectangle())
                     .onTapGesture(perform: change)
@@ -260,7 +255,7 @@ struct SHSpeedControl: View {
         .font(.shSans(Metrics.segmentSize)).foregroundStyle(Color.sh.textPrimary)
         .frame(minHeight: Metrics.settingHeight)
         .overlay {
-            if focused || highlighted != nil { RoundedRectangle(cornerRadius: SH.Radius.s).strokeBorder(Color.sh.focusRing, lineWidth: SH.Space.xxs).allowsHitTesting(false) }
+            if focused { RoundedRectangle(cornerRadius: SH.Radius.s).strokeBorder(Color.sh.focusRing, lineWidth: SH.Space.xxs).allowsHitTesting(false) }
         }
         .disabled(!enabled).shEnabledOpacity(enabled)
         .accessibilityElement(children: .contain).accessibilityLabel("Speed")

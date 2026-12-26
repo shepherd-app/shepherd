@@ -86,8 +86,6 @@ extension AppLayout {
     /// button (Open in your browser and the toolbar's padding to its right).
     static let browserMenuDrop: CGFloat = 4
     static let browserMenuTrailing: CGFloat = 38
-    /// The Changes tab's bar under the pane's tabs: scope and totals, Local | PR (Review board).
-    static let changesBarHeight: CGFloat = 40
     /// The Changes tab's file rows sit 12pt in from the pane's sides (the boards' `.pbody`).
     static let changesFileRowsInset: CGFloat = SH.Space.l
     /// The thread keeps at least this beside a docked pane; narrower, the pane overlays it.

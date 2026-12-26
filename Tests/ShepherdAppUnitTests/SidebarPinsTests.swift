@@ -18,14 +18,6 @@ struct SidebarPinsTests {
         .remote(RemoteAgentRef(hostID: host ?? self.host, agentID: AgentID(rawValue: agent)))
     }
 
-    @Test func threadsAreListedInTheOrderTheyWerePinned() {
-        var pins = SidebarPins()
-        pins.pin(b)
-        pins.pin(a)
-        pins.pin(c)
-        #expect(pins.threads == [b, a, c])
-    }
-
     @Test func pinningAPinnedThreadAgainChangesNothing() {
         var pins = SidebarPins([a, b])
         let changed = pins.pin(a)

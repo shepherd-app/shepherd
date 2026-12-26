@@ -114,7 +114,7 @@ public struct SHChangesMenuRow: View {
     /// Uncommitted); `highlighted` keeps the fill (the row whose submenu is open).
     public init(_ title: String, subtitle: String? = nil, systemImage: String?,
                 trailing: SHChangesMenuTrailing = .none, checked: Bool = false, hasSubmenu: Bool = false,
-                highlighted: Bool = false, enabled: Bool = true, tallHeight: CGFloat = 36,
+                highlighted: Bool = false, enabled: Bool = true,
                 action: @escaping () -> Void) {
         self.title = title
         self.subtitle = subtitle
@@ -217,4 +217,3 @@ public struct SHChangesMenuToggle: View {
             .accessibilityAction { isOn.toggle() }
     }
 }
-

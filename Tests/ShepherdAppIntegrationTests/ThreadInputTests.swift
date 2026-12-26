@@ -91,7 +91,7 @@ struct ThreadInputTests {
         let attachment = try #require(thread.input.attachments.items.first)
         #expect(attachment.pixels == CGSize(width: 2000, height: 1000))
         #expect(attachment.image.mimeType == "image/png")
-        #expect(attachment.source?.path.hasPrefix(AppImageDrop.directory.path) == true)
+        #expect(attachment.source?.path.hasPrefix(AppImageDrop.dropDirectory.path) == true)
         try await eventuallyOnMain("the image chip to draw") { thread.window.element("Remove \(attachment.name)") != nil }
         let remove = try thread.window.press("Remove \(attachment.name)")
         #expect(ControlPress.undersized([remove], minimum: .desktop).isEmpty)
@@ -343,16 +343,16 @@ struct ThreadInputTests {
         try Data("notes".utf8).write(to: file)
         let local = NativeThreadStore(), remote = NativeThreadStore()
         let input = ThreadInput()
-        input.add(urls: [file], store: local, localFiles: true)
+        input.add(files: [(file, ImageFile(url: file))], store: local, localFiles: true)
         #expect(local.attachedFiles.map(\.path) == [file.path])
         #expect(input.attachments.error == nil)
         // A bundle (an .xccrashpoint) is a folder; it attaches by path like a file.
         let bundle = directory.appendingPathComponent("crash.xccrashpoint")
         try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
-        input.add(urls: [bundle], store: local, localFiles: true)
+        input.add(files: [(bundle, ImageFile(url: bundle))], store: local, localFiles: true)
         #expect(local.attachedFiles.map(\.path) == [file.path, bundle.path])
         #expect(input.attachments.error == nil)
-        input.add(urls: [file], store: remote, localFiles: false)
+        input.add(files: [(file, ImageFile(url: file))], store: remote, localFiles: false)
         #expect(remote.attachedFiles.isEmpty)
         #expect(input.attachments.error?.contains("remote thread") == true)
     }

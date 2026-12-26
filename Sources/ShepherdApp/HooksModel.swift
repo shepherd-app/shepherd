@@ -195,7 +195,7 @@ final class HooksModel {
     }
 
     /// Runs `command` once against a sample event, off the main thread.
-    func test(command: String, event: HookEvent, matcher: String, timeout: Double?, root: String?) async throws -> HookTestResult {
+    func test(command: String, event: HookEvent, matcher: String, timeout: Double?, root: String?) async -> HookTestResult {
         let root = root ?? catalog.home
         return await Task.detached(priority: .userInitiated) {
             HookTester.run(command: command, event: event, matcher: matcher, timeout: timeout, root: root)
@@ -210,12 +210,6 @@ final class HooksModel {
         else { NSWorkspace.shared.activateFileViewerSelecting([url.deletingLastPathComponent()]) }
     }
 
-    func act(_ action: HookFileRow.Action, on row: HookFileRow, root: String?) {
-        switch action {
-        case .openFile: open(row.path)
-        }
-    }
-
     // MARK: Editing
 
     /// Where Add and Edit can save: This Mac's Shepherd file, then each loaded space's.
@@ -228,14 +222,14 @@ final class HooksModel {
         let targets = saveTargets
         let target = path.flatMap { p in targets.first { $0.path == p } }
             ?? spaceRoot.flatMap { root in targets.first { $0.root == self.root(root) } } ?? targets[0]
-        editor = HookEditorModel(adding: draft, target: target, targets: targets, home: home)
+        editor = HookEditorModel(adding: draft, target: target, targets: targets)
         editor?.saved = saved
     }
 
     func edit(_ entry: HookEntry) {
         let targets = HooksPresentation.saveTargets(snapshot ?? HookCatalogSnapshot(sources: [], entries: [], settings: HookSettings()), home: home,
                                                     editing: entry)
-        editor = HookEditorModel(editing: entry, targets: targets, label: sourceLabel(entry), home: home)
+        editor = HookEditorModel(editing: entry, targets: targets, label: sourceLabel(entry))
     }
 
     func edit(hash: String) {

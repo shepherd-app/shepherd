@@ -29,7 +29,7 @@ struct ProjectsExperimentFlowTests {
                 defer { app.stop() }
                 let (vm, _, _, _) = try await Self.rig(app)
                 let window = OffscreenWindow(size: CGSize(width: 1100, height: 900), dark: false,
-                    ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: app.settings,
+                    ExperimentsSettings(model: vm.suggestions, settings: app.settings,
                                         showsProjects: false, openInstructions: {}))
                 defer { window.close() }
                 try await eventuallyOnMain("the Goals switch to attach") {
@@ -119,7 +119,7 @@ struct ProjectsExperimentFlowTests {
         #expect(!app.settings.projectsEnabled, "Projects starts off")
         let (vm, space, ref, agent) = try await rig(app)
         let experiments = OffscreenWindow(size: CGSize(width: 1100, height: 900), dark: true,
-            ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: app.settings, openInstructions: {}))
+            ExperimentsSettings(model: vm.suggestions, settings: app.settings, openInstructions: {}))
         defer { experiments.close() }
         let window = OffscreenWindow(size: CGSize(width: 1100, height: 850), dark: true, RootView(vm: vm))
         defer { window.close() }
@@ -244,7 +244,7 @@ struct ProjectsExperimentFlowTests {
         let window = OffscreenWindow(size: CGSize(width: 1100, height: 850), dark: true, RootView(vm: vm))
         defer { window.close() }
         let experiments = OffscreenWindow(size: CGSize(width: 1100, height: 900), dark: true,
-            ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: app.settings, openInstructions: {}))
+            ExperimentsSettings(model: vm.suggestions, settings: app.settings, openInstructions: {}))
         defer { experiments.close() }
         try await eventuallyOnMain("the Projects switch to attach") { switchNode(experiments) != nil }
         try experiments.press("Projects", role: #require(switchNode(experiments)?.role))
@@ -269,7 +269,7 @@ struct ProjectsExperimentFlowTests {
         let window = OffscreenWindow(size: CGSize(width: 1100, height: 850), dark: true, RootView(vm: vm))
         defer { window.close() }
         let experiments = OffscreenWindow(size: CGSize(width: 1100, height: 900), dark: true,
-            ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: app.settings, openInstructions: {}))
+            ExperimentsSettings(model: vm.suggestions, settings: app.settings, openInstructions: {}))
         defer { experiments.close() }
         try await eventuallyOnMain("the Projects switch to attach") { switchNode(experiments) != nil }
         try experiments.press("Projects", role: #require(switchNode(experiments)?.role))

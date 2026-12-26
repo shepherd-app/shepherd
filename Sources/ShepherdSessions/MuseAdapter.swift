@@ -20,8 +20,8 @@ public enum MuseAdapter {
             process.standardError = FileHandle.nullDevice
             process.environment = configuration.childEnvironment(environment)
             let bridge = try MuseBridge(configuration: configuration,
-                                        host: { try write($0, to: .standardOutput) },
-                                        server: { try write($0, to: input.fileHandleForWriting) })
+                                        host: { try AdapterLines.write($0, to: .standardOutput) },
+                                        server: { try AdapterLines.write($0, to: input.fileHandleForWriting) })
             process.arguments = bridge.configuration.arguments
             try process.run()
             defer {
@@ -36,10 +36,6 @@ public enum MuseAdapter {
             let message = (error as? MuseFailure)?.message ?? "Could not communicate with Muse Code."
             throw MuseFailure(message)
         }
-    }
-
-    static func write(_ frame: MuseFrame, to file: FileHandle) throws {
-        try AdapterLines.write(frame, to: file)
     }
 
     /// Own the translator on one thread, including while a prompt waits for human input.
@@ -266,7 +262,7 @@ struct MuseConfiguration {
 
     func childEnvironment(_ environment: [String: String]) -> [String: String] {
         let allowed = ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "META_API_KEY",
-                       "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]
+                       "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TBH_CREDENTIAL_BACKEND"]
         var result = environment.filter { allowed.contains($0.key) }
         // Only a full-access launch carries the script (`CommandEnvironment`), and with it the agent and proxies.
         let commands = fullAccess ? CommandEnvironment.shellStartup(environment) : [:]

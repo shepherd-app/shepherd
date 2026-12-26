@@ -17,7 +17,6 @@ struct LoopPickSheet: View {
     @State private var words = ""
     @State private var sending = false
     @State private var errorText: String?
-    @State private var started = false
 
     private var model: LoopPickModel? {
         LoopPickModel.make(loop: vm.savedAutomation(key)?.name ?? "Loop", cycle: vm.loopRecords[key]?.latest)

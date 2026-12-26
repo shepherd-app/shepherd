@@ -78,7 +78,7 @@ final class MuseToolChannel {
         authenticated = true
         relay.reply = { [weak self] in
             guard let self, authenticated, let peer else { return }
-            try MuseAdapter.write($0, to: peer)
+            try AdapterLines.write($0, to: peer)
         }
     }
 
@@ -97,7 +97,7 @@ final class MuseToolChannel {
         }
         guard status == 0, LocalPeer.isTrusted(fd) else { exit(1) }
         let socket = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        do { try MuseAdapter.write(["nonce": nonce], to: socket) } catch { exit(1) }
+        do { try AdapterLines.write(["nonce": nonce], to: socket) } catch { exit(1) }
         @Sendable func copy(_ source: FileHandle, _ destination: FileHandle) -> Never {
             do {
                 while true {

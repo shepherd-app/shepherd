@@ -81,14 +81,7 @@ struct ThreadStreamingTests {
         let agent = try await app.liveAgent(in: space)
         let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
         let id = agent.agent.id, server = app.server
-        let store = NativeThreadStore { duration in
-            // Only the spacing between pushed pulls ever ends: the poll interval never does.
-            guard duration > NativeThreadStore.pushedPullSpacing else { return }
-            let (cancelled, continuation) = AsyncStream<Void>.makeStream()
-            for await _ in cancelled {}
-            continuation.finish()
-            throw CancellationError()
-        }
+        let store = Self.pushOnlyStore()
         vm.threadStores.install(store, for: id)
         #expect(vm.threadStores.live.isEmpty)
         let polling = Task { await store.run { try await server.nativeThread(agentID: id, request: $0) } }
@@ -109,6 +102,7 @@ struct ThreadStreamingTests {
     /// A store whose poll interval never ends: only a pushed revision pulls it, so a pull while nothing is pushed is a rest that failed.
     private static func pushOnlyStore() -> NativeThreadStore {
         NativeThreadStore { duration in
+            // Only the spacing between pushed pulls ever ends: the poll interval never does.
             guard duration > NativeThreadStore.pushedPullSpacing else { return }
             let (cancelled, continuation) = AsyncStream<Void>.makeStream()
             for await _ in cancelled {}

@@ -45,15 +45,6 @@ struct NativeStartPresentationTests {
         #expect(problem.advice() == "Retry to start it again.")
     }
 
-    @Test func aClaudeLaunchFailureNamesItsOwnHarnessOnThePairedClient() throws {
-        let failure = NativeStartProblem(kind: .exited, exitCode: 64)
-        let banner = try #require(NativeStartBanner(problem: failure, restart: nil, offered: true, live: true,
-                                                   host: "Studio", engine: .claude))
-        #expect(banner.title == "Claude Code exited while starting (code 64).")
-        #expect(banner.actions == [.retry])
-        #expect(failure.title(for: nil) == "The agent exited while starting (code 64).")
-    }
-
     @Test func everyKindHasATitleAndAdvice() {
         // A start the host refused says the host's own sentence, with no advice of this client's (below).
         for kind in NativeStartProblem.Kind.allCases where kind != .harnessMissing && kind != .refused {

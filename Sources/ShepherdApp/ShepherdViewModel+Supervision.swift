@@ -56,8 +56,6 @@ extension ShepherdViewModel {
         waiting.input.landsInQuestion = true
     }
 
-    var reviewQueueCount: Int { supervisionQueues.review.count }
-
     func openReviewNext(excluding finished: SidebarRowID? = nil) {
         let queues = supervisionQueues
         // An explicit shortcut may reopen the current review when it's the only item left.

@@ -158,16 +158,7 @@ struct CodexDiscoveryTests {
         try await server.addSpace(Space(name: "acme-web", path: host.dir.path))
         let started = Locked([Agent]())
         // As above, it fails before anything is launched.
-        server.automationHosting = AutomationHosting(
-            defaults: { .init(model: "stub/model-a", thinking: .off, serviceTier: .standard, worktreeFetchBeforeCreate: false, projectsEnabled: false) },
-            startAgent: { config in
-                try await server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard, prepare: { id in
-                    let agent = try #require(server.state.agents.first { $0.id == id })
-                    started.withValue { $0.append(agent) }
-                    throw Reached()
-                })
-            },
-            deleteAgent: { _ in }, stopRun: { _ in })
+        server.automationHosting = .failingBeforeLaunch(on: server, started: started, Reached())
         func justUp(switchedOn: Bool = true) throws {
             let fresh = discovery(folder)
             _ = server.harnessOffer.set(["codex": switchedOn])
@@ -283,10 +274,13 @@ struct CodexDiscoveryTests {
         let again = try await client.listModels(retryFailed: true)
         #expect(again.failedHarnesses == nil && again.newThreadModels?.contains(model) == true)
 
+        // The first picker read returns the kept list and refreshes behind it; signed out is not a failure to load.
         try write(script(self.server(account: "null")), in: folder)
         server.harnessOffer.invalidate(.codex)
-        let out = try await client.listModels()
-        #expect(out.failedHarnesses == nil && out.newThreadModels?.contains(model) == false, "signed out is not a failure to load")
+        try await eventually("the signed-out list without the kept model") {
+            let out = try await client.listModels()
+            return out.failedHarnesses == nil && out.newThreadModels?.contains(model) == false
+        }
     }
 
     /// codex is updated or removed by another process, and a thread's start or a model listing can be the first to look after.

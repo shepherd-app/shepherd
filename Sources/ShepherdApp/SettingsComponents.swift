@@ -49,20 +49,16 @@ extension SettingsPage where Accessory == EmptyView {
     }
 }
 
-/// A page's title (18/600 on a 24pt line, 4pt in), the caption after it, and the line under it that says what it is for
-/// where a page still has one (a space's resources).
+/// A page's title (18/600 on a 24pt line, 4pt in) and the caption after it.
 struct SettingsHeader: View {
     let title: String
     var subtitle: String?
-    var explanation: String?
-    var titleSize = AppLayout.settingsTitleSize
-    var explanationSize = SHTextStyle.body.size
 
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
                 Text(title)
-                    .font(.shSans(titleSize, .semibold))
+                    .font(.shSans(AppLayout.settingsTitleSize, .semibold))
                     .foregroundStyle(Color.sh.textPrimary)
                     .padding(.horizontal, SH.Space.xs)
                     // The board's title block: 27pt tall (a 24pt line and 3pt under it), the words centered in it.
@@ -71,12 +67,6 @@ struct SettingsHeader: View {
                 if let subtitle {
                     Text(subtitle).font(.shSans(SHSettingsControlMetrics.segmentTextSize)).foregroundStyle(Color.sh.textTertiary).lineLimit(1)
                 }
-            }
-            if let explanation {
-                SHMarkupText(explanation, size: explanationSize, codeSize: SHTextStyle.code.size,
-                               lineHeight: AppLayout.settingsExplanationLineHeight)
-                    .foregroundStyle(Color.sh.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -225,16 +215,13 @@ struct SettingsRow<Control: View>: View {
     var problemHelp: String?
     /// A status dot before the title.
     var dot: SHRowDot?
-    /// The title in mono (a server, a provider id).
-    var mono = false
-    var indented = false
     /// The subtitle wraps rather than cut off: a warning, or what a choice costs.
     var wrapsSubtitle = false
     @ViewBuilder var control: Control
 
     var body: some View {
         SHCardRow(title, description: subtitle, descriptionTone: subtitleTone, problem: problem, problemHelp: problemHelp, style: .settings,
-                  dot: dot, monoTitle: mono, indented: indented, wrapsDescription: wrapsSubtitle) { control }
+                  dot: dot, wrapsDescription: wrapsSubtitle) { control }
             .accessibilityElement(children: .contain)
     }
 }
@@ -290,24 +277,12 @@ struct SettingsTextField: View {
     let label: String
     let prompt: String
     @Binding var text: String
-    var mono = false
-    var secure = false
-    var width: CGFloat = AppLayout.settingsFieldWidth
-    /// The field's own value refused: its line turns `failed` and this says why under it.
-    var error: String? = nil
 
     var body: some View {
-        Group {
-            if secure {
-                SecureField(label, text: $text, prompt: Text(prompt).foregroundStyle(Color.sh.textTertiary))
-            } else {
-                TextField(label, text: $text, prompt: Text(prompt).foregroundStyle(Color.sh.textTertiary))
-            }
-        }
-        .textFieldStyle(.sh(mono: mono, error: error != nil))
-        .accessibilityLabel(label)
-        .frame(width: width)
-        .shFieldMessage(error, alignment: .trailing)
+        TextField(label, text: $text, prompt: Text(prompt).foregroundStyle(Color.sh.textTertiary))
+            .textFieldStyle(.sh())
+            .accessibilityLabel(label)
+            .frame(width: AppLayout.settingsFieldWidth)
     }
 }
 
@@ -334,7 +309,7 @@ struct PathRow: View {
 
 /// A read-only value in a row's control spot: `caption` in `textSecondary`, tinted by `tone`.
 struct SettingsValue: View {
-    enum Tone { case plain, good, bad, note }
+    enum Tone { case plain, note }
     let text: String
     var tone: Tone = .plain
     var mono = false
@@ -349,8 +324,6 @@ struct SettingsValue: View {
     private var color: Color {
         switch tone {
         case .plain: Color.sh.textSecondary
-        case .good: Color.sh.done
-        case .bad: Color.sh.failed
         case .note: Color.sh.lanternText
         }
     }
@@ -390,9 +363,6 @@ struct SettingsDrillRow<Extra: View>: View {
     var valueTone: SettingsValue.Tone = .plain
     /// The value in mono (a model id).
     var valueMono = false
-    var dot: SHRowDot?
-    var mono = false
-    var indented = false
     /// What VoiceOver calls the row when the title alone is not enough ("Open payments-api").
     var accessibilityName: String?
     let action: () -> Void
@@ -402,7 +372,7 @@ struct SettingsDrillRow<Extra: View>: View {
     var body: some View {
         // The row opens its page on a click anywhere but its own controls (a switch), so it is a
         // tap target with a button's accessibility, not a Button around a Button.
-        SHCardRow(title, description: subtitle, descriptionTone: subtitleTone, style: .settings, dot: dot, monoTitle: mono, indented: indented) {
+        SHCardRow(title, description: subtitle, descriptionTone: subtitleTone, style: .settings) {
             HStack(spacing: SH.Space.m) {
                 if let value { SettingsValue(text: value, tone: valueTone, mono: valueMono) }
                 extra
@@ -422,9 +392,9 @@ struct SettingsDrillRow<Extra: View>: View {
 }
 
 extension SettingsDrillRow where Extra == EmptyView {
-    init(title: String, subtitle: String? = nil, subtitleTone: SHRowTone = .normal, value: String? = nil, valueMono: Bool = false, dot: SHRowDot? = nil, mono: Bool = false,
-         indented: Bool = false, accessibilityName: String? = nil, action: @escaping () -> Void) {
-        self.init(title: title, subtitle: subtitle, subtitleTone: subtitleTone, value: value, valueMono: valueMono, dot: dot, mono: mono, indented: indented,
+    init(title: String, subtitle: String? = nil, subtitleTone: SHRowTone = .normal, value: String? = nil, valueMono: Bool = false,
+         accessibilityName: String? = nil, action: @escaping () -> Void) {
+        self.init(title: title, subtitle: subtitle, subtitleTone: subtitleTone, value: value, valueMono: valueMono,
                   accessibilityName: accessibilityName, action: action, extra: { EmptyView() })
     }
 }
@@ -499,11 +469,7 @@ struct SettingsEditorCard<Actions: View, Content: View>: View {
     @ViewBuilder var actions: Actions
     @ViewBuilder var content: Content
 
-    var body: some View {
-        card
-    }
-
-    @ViewBuilder private var card: some View {
+    @ViewBuilder var body: some View {
         if let fixedHeight {
             base.frame(height: fixedHeight)
         } else {

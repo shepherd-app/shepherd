@@ -81,8 +81,6 @@ struct DesignSystemPageModel: Equatable {
         let name: String
         /// "partials/button.html".
         let template: String?
-        /// The system's file holding its specimen.
-        let specimen: String?
     }
 
     struct BoardsRow: Equatable, Identifiable {
@@ -166,8 +164,7 @@ struct DesignSystemPageModel: Equatable {
             }
             model.steps = (tokens.spacing + tokens.radii).map { Step(name: $0.name, detail: DesignSystemPresentation.detail($0)) }
             model.components = tokens.components.enumerated().map { index, component in
-                Component(id: index, name: component.name, template: component.source.map { templateLabel($0.file) },
-                          specimen: component.specimen)
+                Component(id: index, name: component.name, template: component.source.map { templateLabel($0.file) })
             }
         }
         let using = designs.filter { !$0.buildsSystem && $0.systemNamespace == info.namespace }

@@ -167,7 +167,6 @@ private struct HostExperiments: View {
     let host: SettingsHost
     let settings: HostSettings
     let hostSettings: ClientHostSettings
-    @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
         let post: (HostSettingChange) -> Void = { hostSettings.post($0, on: host) }
@@ -232,7 +231,6 @@ struct ExperimentRow: View {
     let label: String
     var enabled = true
     let text: String
-    var lockedNote: String?
     let toggle: (Bool) -> Void
 
     var body: some View {
@@ -246,18 +244,12 @@ struct ExperimentRow: View {
                     .shText(size: MobileLayout.settingsNoteSize, lineHeight: MobileLayout.settingsNoteLineHeight)
                     .foregroundStyle(sh.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let lockedNote {
-                    Text(lockedNote)
-                        .shText(size: MobileLayout.settingsNoteSize, lineHeight: MobileLayout.settingsNoteLineHeight)
-                        .foregroundStyle(AgentState.attention.textColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Toggle(label, isOn: Binding(get: { isOn }, set: toggle))
                 .toggleStyle(.shTouchSwitch)
                 .labelsHidden()
-                .disabled(!enabled || lockedNote != nil)
+                .disabled(!enabled)
         }
         .padding(.horizontal, MobileLayout.settingsRowInset)
         .padding(.vertical, MobileLayout.settingsRowPadding)

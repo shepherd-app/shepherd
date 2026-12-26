@@ -14,15 +14,6 @@ extension ShepherdViewModel {
     /// How often the Automations page reads a host's trigger status while it is on screen.
     static let remoteTriggerRefresh: Duration = .seconds(30)
 
-    /// A connected host's automations as the shared presentation reads them.
-    func remoteAutomationsModel(_ connection: RemoteHostStore.Connection) -> AutomationsModel {
-        let host = AutomationHost(id: connection.id, name: connection.config.name, connected: connection.phase == .connected,
-                                  manageable: connection.supportsAutomations, state: connection.state,
-                                  triggers: connection.supportsAutomationTriggers)
-        let runs = remoteAutomationRuns.filter { $0.key.host == connection.id }
-        return AutomationsModel(hosts: [host], runs: runs)
-    }
-
     /// Reads the runs the host kept. A host that cannot say keeps what was read before.
     func loadRemoteAutomationRuns(_ key: AutomationKey) async {
         guard remoteHosts.allConnections.first(where: { $0.id == key.host })?.supportsAutomations == true else { return }

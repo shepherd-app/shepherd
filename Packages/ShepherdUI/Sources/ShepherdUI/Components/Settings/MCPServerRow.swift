@@ -58,31 +58,6 @@ public struct MCPServerRowModel: Equatable, Identifiable, Sendable {
     }
 }
 
-/// The list's column labels: Server, Sign-in, Tools.
-public struct MCPServerListHeader: View {
-    public init() {}
-
-    public var body: some View {
-        let M = SHMCPMetrics.self
-        HStack(spacing: M.columnGap) {
-            Color.clear.frame(width: M.switchColumn)
-            label("Server").frame(maxWidth: .infinity, alignment: .leading)
-            label("Sign-in").frame(width: M.signInColumn, alignment: .leading)
-            label("Tools").frame(width: M.toolsColumn, alignment: .trailing)
-            Color.clear.frame(width: M.chevronColumn)
-        }
-        .padding(.horizontal, M.rowSides)
-        .frame(height: M.headerHeight)
-        .background(Color.sh.bgSunken)
-        .overlay(alignment: .bottom) { SHHairline() }
-        .accessibilityHidden(true)
-    }
-
-    private func label(_ text: String) -> some View {
-        Text(text).shSettingsLabel(table: true).lineLimit(1)
-    }
-}
-
 /// One server: its switch, dot, name, Remote or Local, endpoint (or what it's doing), how it
 /// signs in, and how many tools it has. Clicking it opens its detail in place.
 public struct MCPServerRow: View, Equatable {

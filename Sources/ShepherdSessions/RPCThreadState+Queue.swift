@@ -643,6 +643,20 @@ extension RPCThreadState {
         completion(.accepted(operationID: operationID))
     }
 
+    /// Takes back the queued results of dispatches the model has read from a tool since (`fleetResultRead`). One the person is
+    /// editing, or has edited, stays, and so does everything while a send or an edit is being saved: the next drain looks again.
+    func withdrawReadResults() {
+        guard let fleetResultRead, startingQueueChild == nil, !recoveryPreparations.values.contains(where: { $0.operation != nil }) else { return }
+        let read = Set(items.filter { $0.entry.state == .queued && !$0.entry.held && $0.fleetResultID.map(fleetResultRead) == true }.map(\.entry.id))
+        guard !read.isEmpty else { return }
+        items.removeAll { read.contains($0.entry.id) }
+        parentInputWithdrawn()
+        unyieldGoalIfQueueEmpty()
+        commit()
+        // A turn that ended with only these left to send is done.
+        if items.isEmpty { idleAfterQueue() }
+    }
+
     /// The queue goes when pi is idle, not paused, holds no question, and no editor holds it.
     func drainIfReady() {
         guard workAdmission(), !heldForHandOff else { return }
@@ -650,6 +664,7 @@ extension RPCThreadState {
         releaseLapsedHolds()
         // A thread waiting on background work runs, and still takes what is queued.
         guard !piBusy else { return takeQueuedWhileWaiting() }
+        withdrawReadResults()
         guard session.isAlive, isServable, dialogs.isEmpty else { return }
         while !aloneAfterCapture.isEmpty {
             let id = aloneAfterCapture.removeFirst()
@@ -696,6 +711,7 @@ extension RPCThreadState {
               expiresAt.isFinite, expiresAt > Date().timeIntervalSince1970 * 1000 else { completion(); return }
         releaseLapsedHolds()
         guard !items.contains(where: { $0.entry.held }) else { completion(); return }
+        withdrawReadResults()
         let queued = items.filter { $0.entry.state == .queued }
         // Commands and templates retain their existing settled-run semantics.
         guard let first = queued.first, commands || !first.promptText.hasPrefix("/") else { completion(); return }

@@ -53,6 +53,7 @@ struct MuseSkills {
 
     /// The skills a message picks, written out. Nothing is written to disk.
     struct Expansion {
+        var entries = [Entry]()
         var names = [String](), instructions = [String]()
         /// The message without its picks.
         var words = ""
@@ -61,7 +62,7 @@ struct MuseSkills {
     }
 
     func expand(_ message: String) throws -> Expansion? {
-        var seen = Set<String>(), names = [String](), blocks = [String](), instructions = [String]()
+        var seen = Set<String>(), picked = [Entry](), names = [String](), blocks = [String](), instructions = [String]()
         var words = "", start = message.startIndex
         for match in message.matches(of: #/```[\s\S]*?```|`[^`\n]*`|(^|\s)(\$|/skill:)(\S+)/#) {
             guard let name = match.3.map(String.init) else { continue }
@@ -81,6 +82,7 @@ struct MuseSkills {
             let location = entry.url.path.replacingOccurrences(of: "\"", with: "&quot;")
             let content = "References are relative to \(entry.url.deletingLastPathComponent().path).\n\n\(body)"
             blocks.append("<skill name=\"\(name)\" location=\"\(location)\">\n\(content)\n</skill>")
+            picked.append(entry)
             names.append(name)
             instructions.append("## \(name)\n\(content)")
         }
@@ -88,7 +90,7 @@ struct MuseSkills {
         words += message[start...]
         words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         if !words.isEmpty { blocks.append(words) }
-        return Expansion(names: names, instructions: instructions, words: words, transcript: blocks.joined(separator: "\n\n"))
+        return Expansion(entries: picked, names: names, instructions: instructions, words: words, transcript: blocks.joined(separator: "\n\n"))
     }
 
     /// Muse also discovers user skills under CODEX_HOME/skills. Publish only the

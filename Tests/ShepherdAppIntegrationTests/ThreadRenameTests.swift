@@ -131,10 +131,8 @@ struct ThreadRenameTests {
     }
 
     private func header(_ vm: ShepherdViewModel, _ row: SidebarRowID) -> String? {
-        hostName(vm, row).map { vm.presentedThreadName(row, hostName: $0) }
+        vm.hostThreadName(row).map { vm.presentedThreadName(row, hostName: $0) }
     }
-
-    private func hostName(_ vm: ShepherdViewModel, _ row: SidebarRowID) -> String? { vm.hostThreadName(row) }
 
     @Test func thisMacsRenameShowsAtOnceKeepsTheSnapshotAndSettlesOnTheHost() async throws {
         let app = try AppHarness()

@@ -33,7 +33,7 @@ struct LogicalProjectDestination: View {
                     LogicalProjectPane(vm: vm, ref: ref, project: project, presentation: presentation)
                 }
             } else {
-                PlainHeader(title: "Project", leadingInset: chrome.leadingInset, showSidebar: chrome.showSidebar)
+                SHThreadToolbar("Project", leadingInset: chrome.leadingInset, sidebar: chrome.showSidebar)
                 SHEmptyState(Text("This project is gone"), message: "It was deleted on its host.") {}
             }
         }

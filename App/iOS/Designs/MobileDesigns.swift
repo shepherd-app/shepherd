@@ -703,15 +703,6 @@ final class MobileDesigns {
         let agent = host.state.agents.first { $0.id == design?.agentID } ?? host.state.agents.first { $0.designID == ref.design }
         return agent.map { AgentRef(host: ref.host, agent: $0.id) }
     }
-
-    func agentWorking(_ ref: HostDesignRef) -> Bool {
-        guard let agent = agent(ref) else { return false }
-        return hosts.agent(agent)?.status == .working
-    }
-
-    func summary(_ ref: HostDesignRef) -> RemoteDesignSummary? {
-        library(ref.host)?.listing?.designs.first { $0.id == ref.design }
-    }
 }
 
 enum MobileDesignsError: Error, CustomStringConvertible {

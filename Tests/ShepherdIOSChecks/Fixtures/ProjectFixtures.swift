@@ -134,7 +134,8 @@ enum ProjectFixtures {
         let questions = feed.model.needsYou.filter { $0.origin == .project && $0.dialogID != nil }
         check(questions.count == 2, "projects: removed workers do not prevent owner and worker questions reaching Needs you")
         for item in questions {
-            check(projects.route(item).isProjects, "projects: attention opens a project destination")
+            let opensProject = if case .projects = projects.route(item) { true } else { false }
+            check(opensProject, "projects: attention opens a project destination")
             await feed.choose(item, "Beside the thread")
             check(feed.failures[item.id] == nil, "projects: inline answers use the owner's project transport")
         }

@@ -40,17 +40,21 @@ struct ThreadBannersTests {
             try await eventually("the \(status) report") { self.pi.server.state.agents.first { $0.id == self.pi.agent.id }?.status == status }
         }
 
+        func finishTurn() async throws {
+            let ready = try await pi.ready()
+            _ = try await pi.send("hello", from: ready)
+            _ = try await pi.snapshot("the turn to settle") { !$0.running && $0.messages.count > ready.messages.count }
+            try await report(.working)
+            try await report(.done)
+        }
+
         func stop() { pi.host.stop() }
     }
 
     @Test func aFinishedTurnPostsWithNoAppRunning() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        let ready = try await s.pi.ready()
-        _ = try await s.pi.send("hello", from: ready)
-        _ = try await s.pi.snapshot("the turn to settle") { !$0.running && $0.messages.count > ready.messages.count }
-        try await s.report(.working)
-        try await s.report(.done)
+        try await s.finishTurn()
         try await eventually("the turn finished banner") { !s.posted.current.isEmpty }
         let banner = try #require(s.posted.current.first)
         #expect(banner.subtitle == "Turn finished")
@@ -127,11 +131,7 @@ struct ThreadBannersTests {
         defer { s.stop() }
         let status = AgentBanners.identifier("status", .agent(s.pi.agent.id))
         func takenDown() -> Int { s.removed.current.filter { $0 == status }.count }
-        let ready = try await s.pi.ready()
-        _ = try await s.pi.send("hello", from: ready)
-        _ = try await s.pi.snapshot("the turn to settle") { !$0.running && $0.messages.count > ready.messages.count }
-        try await s.report(.working)
-        try await s.report(.done)
+        try await s.finishTurn()
         try await eventually("the turn finished banner") { s.posted.current.contains { $0.identifier == status } }
 
         var before = takenDown()
@@ -199,11 +199,7 @@ struct ThreadBannersTests {
     @Test func aCardOutsideARunLeavesAFinishedThreadAsItWas() async throws {
         let s = try await Setup()
         defer { s.stop() }
-        let ready = try await s.pi.ready()
-        _ = try await s.pi.send("hello", from: ready)
-        _ = try await s.pi.snapshot("the turn to settle") { !$0.running && $0.messages.count > ready.messages.count }
-        try await s.report(.working)
-        try await s.report(.done)
+        try await s.finishTurn()
         let before = try #require(s.pi.server.state.agents.first)
         try await s.pi.thread { thread in
             thread.handle(.extensionUIRequest(RPCExtensionUIRequest(id: "outside", method: "select", title: "Pick", options: ["Allow"])))

@@ -82,10 +82,11 @@ struct PullRequestLinksTests {
         }
     }
 
-    /// Serves the links with gh stood in for by `setup`'s pull request state.
-    private func serve(_ setup: Setup) -> PullRequestLinks {
+    /// Serves the links with gh stood in for by `setup`'s pull request state, each lookup counted.
+    private func serve(_ setup: Setup, counting count: Locked<Int> = Locked(0)) -> PullRequestLinks {
         var hosting = setup.h.server.headlessPullRequestHosting(closeOnMerge: { [unowned setup] in setup.closeOnMerge })
         hosting.lookup = { [unowned setup] _ in
+            count.withValue { $0 += 1 }
             if setup.offline { throw URLError(.notConnectedToInternet) }
             return ThreadPullRequest(ref: Self.ref, state: setup.pullState, headRefName: Self.branch, headRefOid: setup.headRefOid)
         }
@@ -132,12 +133,7 @@ struct PullRequestLinksTests {
         case .running: break
         case .shared:
             // A fork works in the same folder.
-            let space = try #require(setup.h.server.state.spaces.first)
-            let id = AgentID()
-            let pane = LeafPane(cwd: setup.path, agentID: id)
-            let tab = Tab(spaceID: space.id, order: 1, layout: .leaf(pane))
-            let fork = Agent(id: id, name: "Fork", spaceID: space.id, tabID: tab.id, paneID: pane.id)
-            try await setup.h.server.addAgent(fork, withTab: tab)
+            _ = try await addSharing(setup)
         }
 
         await merge(setup, links)
@@ -172,17 +168,6 @@ struct PullRequestLinksTests {
         #expect(!setup.h.server.state.agents.contains { $0.id == setup.agentID })
     }
 
-    /// Serves the links with every lookup counted and answered from `setup`'s pull request state.
-    private func serveCounting(_ setup: Setup, _ count: Locked<Int>) -> PullRequestLinks {
-        var hosting = setup.h.server.headlessPullRequestHosting(closeOnMerge: { [unowned setup] in setup.closeOnMerge })
-        hosting.lookup = { [unowned setup] _ in
-            count.withValue { $0 += 1 }
-            if setup.offline { throw URLError(.notConnectedToInternet) }
-            return ThreadPullRequest(ref: Self.ref, state: setup.pullState, headRefName: Self.branch, headRefOid: setup.headRefOid)
-        }
-        return setup.h.server.servePullRequestLinks(hosting)
-    }
-
     /// A merged thread kept for a file that isn't committed, its merge already seen by the poll.
     private func keptDirty(_ setup: Setup, _ links: PullRequestLinks) async throws -> URL {
         let file = URL(fileURLWithPath: setup.path).appendingPathComponent("draft.txt")
@@ -199,7 +184,7 @@ struct PullRequestLinksTests {
         let setup = try await Setup()
         defer { setup.stop() }
         let asked = Locked(0)
-        let links = serveCounting(setup, asked)
+        let links = serve(setup, counting: asked)
         let file = try await keptDirty(setup, links)
 
         for _ in 0..<3 { await links.poll() }
@@ -217,7 +202,7 @@ struct PullRequestLinksTests {
         let setup = try await Setup()
         defer { setup.stop() }
         let asked = Locked(0)
-        let links = serveCounting(setup, asked)
+        let links = serve(setup, counting: asked)
         let file = try await keptDirty(setup, links)
         setup.closeOnMerge = false
         try FileManager.default.removeItem(at: file)
@@ -244,7 +229,7 @@ struct PullRequestLinksTests {
         defer { setup.stop() }
         let other = try await addSharing(setup)
         let asked = Locked(0)
-        let links = serveCounting(setup, asked)
+        let links = serve(setup, counting: asked)
         setup.offline = failing
 
         await links.poll()

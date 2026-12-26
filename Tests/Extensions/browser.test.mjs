@@ -376,16 +376,6 @@ test("an error reply fails the call with Shepherd's message and code, and the ne
   });
 });
 
-test("every code Shepherd defines reaches the agent in parentheses", async () => {
-  const codes = ["invalid", "taken_over", "no_page", "no_such_ref", "stale_ref", "disabled", "hidden", "covered",
-    "refused_url", "timeout", "navigation_failed", "script_error", "unavailable", "not_registered", "no_such_agent", "not_a_thread"];
-  await withBrowser((frame) => ({ type: "error", code: frame.request.text, message: `Refused: ${frame.request.text}.` }), async ({ run }) => {
-    for (const code of codes) {
-      await assert.rejects(run("browser_type", { ref: "e1", text: code }), (error) => error.message === `Refused: ${code}. (${code})`);
-    }
-  });
-});
-
 test("undecodable lines from Shepherd are ignored", async () => {
   await withBrowser((frame, socket) => {
     socket.write("this is not json\n\n{\"id\":99,\"type\":\"browserResult\",\"text\":\"nobody asked\"}\n");

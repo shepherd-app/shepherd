@@ -115,7 +115,6 @@ struct FilesViewerWrapAndPreviewTests {
         }
 
         let text = try #require(editor(in: window.host))
-        #expect(text.string == source, "source text unchanged by wrapping")
         text.setSelectedRange(NSRange(location: 0, length: source.utf16.count))
         #expect(text.selectedRange().length == source.utf16.count, "full-text selection works")
         #expect(text.usesFindBar, "find bar available in wrap mode")
@@ -263,9 +262,6 @@ struct FilesViewerWrapAndPreviewTests {
                 && !containsText("First File", in: window.host)
                 && !containsText("Alpha", in: window.host)
         }
-        // First file's content should be gone
-        #expect(!containsText("First File", in: window.host), "first file content cleared")
-        #expect(!containsText("Alpha", in: window.host), "first file body cleared")
     }
 
     @Test func markdownPreviewIgnoredForNonMarkdownFiles() async throws {

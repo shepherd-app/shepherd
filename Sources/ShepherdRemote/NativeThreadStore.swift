@@ -384,12 +384,12 @@ public final class NativeThreadStore {
     public private(set) var originsProblem: String? { didSet { threadVersion &+= 1 } }
     /// The line above the composer while a harness switch waits for the turn to end (`nativeHeldSwitchNote`).
     public private(set) var heldSwitchNote: String? { didSet { chromeVersion &+= 1 } }
-    /// Extension widgets of the kinds this client draws.
     /// The next prompt the host suggests (`NativeThreadSnapshot.suggestedPrompt`), until a message goes. Views read
     /// `composerSuggestion`, which also holds it back while the composer isn't empty.
     public private(set) var suggestedPrompt: String? { didSet { chromeVersion &+= 1 } }
     /// The suggestion that showed when a message left: the emptied composer never offers it again while the host catches up.
     @ObservationIgnored private var retiredSuggestion: String?
+    /// Extension widgets of the kinds this client draws.
     public private(set) var widgets: [NativeThreadWidget] = [] { didSet { chromeVersion &+= 1 } }
     public private(set) var goal: NativeGoal? {
         didSet {
@@ -609,8 +609,6 @@ public final class NativeThreadStore {
     @ObservationIgnored private var historyEpoch = UUID()
     /// Saved user entries → the echo they replaced, so the turn keeps its identity.
     @ObservationIgnored private var aliases: [String: String] = [:]
-    /// Snapshot requests started so far. A change of this client's (a queue edit, an echo)
-    /// stands until a snapshot requested after the host accepted it arrives.
     // A newer poll can supersede an action's refresh. Keep each setting visible
     // independently until a pull started after its acknowledgement actually lands.
     private enum Setting { case model, thinking, speed }
@@ -622,6 +620,8 @@ public final class NativeThreadStore {
     @ObservationIgnored private var picks: [Setting: Pick] = [:]
     @ObservationIgnored private var pickerWrite: UUID?
     @ObservationIgnored private var pickerTargets: [(setting: Setting, value: String)] = []
+    /// Snapshot requests started so far. A change of this client's (a queue edit, an echo)
+    /// stands until a snapshot requested after the host accepted it arrives.
     @ObservationIgnored private var pulls = 0
     @ObservationIgnored private var overlays: [QueueOverlay] = []
     /// Queued messages this client holds (an editor open on them). A thread off screen cannot

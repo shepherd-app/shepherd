@@ -204,6 +204,10 @@ final class RPCThreadState {
     var recoveryWaiting: Bool { !dialogs.isEmpty || !askingCalls.isEmpty }
     /// Called on the session queue when pi finishes a tool call, with the tool's name.
     var onToolFinished: ((String) -> Void)?
+    /// Called on the session queue with what `fleet_wait` or `fleet_read` gave the model.
+    var onFleetToolAnswer: ((String) -> Void)?
+    /// Whether the model has read this dispatch's result (`FleetDispatch.readResults`), so its message needn't go.
+    var fleetResultRead: ((UUID) -> Bool)?
     /// Called on the session queue when the thread starts running a shell command (`true`) and when its last one ends (`false`): what
     /// the fleet weighs a thread by (`FleetRoom.commandWeight`). A pi that ends the run without ending its calls ends them here too.
     var onCommandActivity: ((Bool) -> Void)?
@@ -1289,7 +1293,7 @@ final class RPCThreadState {
             upsertTool(id: id, name: name, args: args, content: [], isError: nil, status: "running")
         case .toolExecutionUpdate(let id, let name, let args, let partial, _):
             upsertTool(id: id, name: name, args: args, content: partial?.content ?? [], isError: nil, status: "running")
-        case .toolExecutionEnd(let id, let name, let result, let isError, _):
+        case .toolExecutionEnd(let id, let name, let result, let isError, let parent):
             runningTools.remove(id)
             commandEnded(id)
             endDiagnostic("tool:" + id)
@@ -1307,6 +1311,11 @@ final class RPCThreadState {
                        designBoard: result?.designBoard)
             if !stopped { beginHarnessStep() }
             onToolFinished?(name)
+            // A call a script made answers the script, not the model.
+            if !isError, parent == nil, toolParents[id] == nil, name == "fleet_wait" || name == "fleet_read", let onFleetToolAnswer {
+                onFleetToolAnswer((result?.content ?? []).compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n"))
+                withdrawReadResults()
+            }
         case .queueUpdate(let steering, let followUp):
             piQueueChanged(steering: steering, followUp: followUp)
             takeQueuedWhileWaiting()

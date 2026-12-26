@@ -240,7 +240,8 @@ public struct KestrelHarness: AgentHarness {
                             serviceTiers: tiers.isEmpty ? nil : tiers, contexts: contexts.isEmpty ? nil : contexts, withoutImages: blind,
                             names: ModelListing.names(named))
     }
-    public func runs(_ config: NewAgentConfig) -> Bool { KestrelLaunch.runs(config) }
+    /// A fork, a side chat or a thread another Mac moved here continues a Kestrel conversation its caller copied (`KestrelSessionFile`).
+    public func runs(_ config: NewAgentConfig) -> Bool { true }
 
     public func check(model: String) throws { _ = try KestrelLaunch.model(model, endpointProviders: engine.endpointProviders) }
 

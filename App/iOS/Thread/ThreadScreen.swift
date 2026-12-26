@@ -990,7 +990,6 @@ struct ThreadTitle: View {
     var parent: Parent?
     /// iPad: the title leads its column rather than centering.
     var wide = false
-    var goalTime: String? = nil
     var goalStore: NativeThreadStore? = nil
 
     var body: some View {
@@ -1034,7 +1033,7 @@ struct ThreadTitle: View {
                 Text("· ↳").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
                 parentName(parent).layoutPriority(-1)
             }
-            if wide { ThreadGoalHeader(store: goalStore, time: goalTime) }
+            if wide { ThreadGoalHeader(store: goalStore) }
             if let branch {
                 Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
                 Text(branch.branch).font(.shBar(.mono)).foregroundStyle(Color.sh.textTertiary)
@@ -1052,7 +1051,6 @@ struct ThreadTitle: View {
 /// Goal updates invalidate this child, not the screen or the header's other controls.
 private struct ThreadGoalHeader: View {
     let store: NativeThreadStore?
-    let time: String?
 
     var body: some View {
         if let store {
@@ -1060,9 +1058,6 @@ private struct ThreadGoalHeader: View {
                 Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
                 SHGoalStatusText(time: goal.timeLabel, clockStart: goal.clockStart)
             }
-        } else if let time {
-            Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
-            SHGoalStatusText(time: time)
         }
     }
 }

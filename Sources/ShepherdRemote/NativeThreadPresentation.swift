@@ -576,7 +576,6 @@ public func nativeTurnTarget(forward: Bool, turns: [String], rows: [String], jum
 /// bb's sticky-bottom rule as a value: follow the tail until the user scrolls away, re-stick
 /// once they return to within `threshold` of the bottom. Programmatic growth never detaches.
 public struct NativeScrollFollower: Equatable, Sendable {
-    ///
     public static let threshold: Double = 80
     public var sticky = true
     /// Set for the duration of a wheel/drag gesture (or shortly after a wheel tick).

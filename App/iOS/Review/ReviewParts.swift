@@ -49,7 +49,6 @@ struct ReviewSummaryCard: View {
 /// The reviewer as a comment's author: the phone has no account name, so "You".
 enum ReviewAuthor {
     static let name = "You"
-    static let initial = "Y"
 }
 
 /// A line comment as a card: in the changes list with its file (MobileChanges, Edit and Delete
@@ -279,7 +278,7 @@ struct ReviewUnifiedRowView: View {
                 annotation(line, comment: comment, selected: selected, leading: leading)
             case .fold(_, let span):
                 if span.loaded {
-                    SHTouchFoldRow(count: span.lines.count, kind: .context, range: "", leading: leading) {
+                    SHTouchFoldRow(count: span.lines.count, kind: .context, range: "") {
                         withSHAnimation(.disclosure) { store.reveal(span, in: fileID) }
                     }
                 } else {

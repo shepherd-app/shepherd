@@ -46,7 +46,7 @@ private final class RunningAdapter: @unchecked Sendable {
     deinit { output.fileHandleForReading.readabilityHandler = nil }
 
     func send(_ frame: [String: Any]) throws {
-        try MuseAdapter.write(frame, to: input.fileHandleForWriting)
+        try AdapterLines.write(frame, to: input.fileHandleForWriting)
     }
 
     func prompt(_ words: String) throws {

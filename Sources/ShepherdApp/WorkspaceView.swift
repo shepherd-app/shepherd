@@ -632,7 +632,6 @@ struct PaneLeafView: View, Equatable {
                 .environment(\.stoppedOrchestrator, model.workStopped ? OrchestratorPage(vm: vm, row: .local(agentID)) : nil)
                 // A login that no longer works: the error card's Sign in again opens the provider's sign-in.
                 .environment(\.turnErrorSignIn, { [vm] in vm.openSignIn(vm.provider(of: agentID), origin: .agentCard, agentID: agentID) })
-                // The branch card's column at the thread's right; the transcript keeps its identity.
                 // The thread details card at the thread's right: where it runs, its branch, its subagents.
                 .modifier(BranchCardDock(store: model.branch.map { _ in vm.branchCardStore(for: agentID) }, branch: model.branch,
                                          active: model.isVisible,

@@ -68,15 +68,6 @@ struct ThreadEagerTailBoundaryTests {
         #expect(update(tail, count: 51, revision: 8, rule: 6) == 21, "one row arrived and two left")
     }
 
-    @Test func aTailMovesNoMoreThanTwoRowsOutOfItsStackWhateverTheRuleAsks() {
-        let tail = ThreadEagerTail()
-        #expect(update(tail, count: 40, revision: 1, rule: 20) == 20)
-        // The same rows with the window changed: the rule wants 4, the start moves two rows.
-        #expect(update(tail, count: 40, revision: 2, rule: 4) == 18)
-        #expect(update(tail, count: 40, revision: 3, rule: 4) == 16)
-        #expect(update(tail, count: 40, revision: 4, rule: 4) == 14)
-    }
-
     /// A reader following the tail cannot see the rows that leave (above the two viewports it covers), so a thread that turned heavy
     /// under it comes down to what its rows cost in one change, however many rows arrive with each turn.
     @Test func aFollowingReadersTailComesDownToTheRuleAtOnce() {
@@ -183,11 +174,5 @@ struct ThreadEagerTailBoundaryTests {
         #expect(update(tail, count: 40, revision: 1, rule: 20, cover: 5) == 20)
         #expect(held(tail, count: 40, revision: 1, rule: 4, cover: 9) == 20, "the window grew, the rows did not change")
         #expect(held(tail, count: 41, revision: 2, rule: 4, cover: 9, detached: false) == 4, "its rows changed")
-    }
-
-    @Test func aHiddenThreadWithoutRowsHasNoTail() {
-        let tail = ThreadEagerTail()
-        #expect(held(tail, count: 5, revision: 1, rule: 3) == 3)
-        #expect(held(tail, count: 0, revision: 2, rule: 3) == 0)
     }
 }

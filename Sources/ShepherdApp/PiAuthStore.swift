@@ -775,11 +775,6 @@ final class PiSignInSession: Identifiable {
         }
     }
 
-    func setKeyMode(_ mode: KeyMode) {
-        guard mode != keyMode else { return }
-        keyMode = mode
-    }
-
     private func scheduleCheck() {
         checking?.cancel()
         checkCount += 1

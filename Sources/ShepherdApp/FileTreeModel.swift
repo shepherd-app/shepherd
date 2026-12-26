@@ -19,8 +19,6 @@ struct FileNode: Identifiable, Equatable {
     var error: String?
     /// File size in bytes; populated for regular files only.
     var fileSize: Int64?
-    /// Line count, populated after the file content is read.
-    var lineCount: Int?
 
     var isExpanded: Bool { children != nil }
 }
@@ -86,7 +84,6 @@ struct FileTreeSource: Sendable {
 ///
 /// Concurrency: all filesystem work dispatches to a detached task so the
 /// caller (MainActor) never blocks. Results are applied on MainActor.
-/// The model is `@Observable` per project rules (never ObservableObject).
 @MainActor @Observable
 final class FileTreeModel {
     // MARK: Public state
@@ -197,7 +194,6 @@ final class FileTreeModel {
         guard findNode(path: path, in: root) != nil else { return }
 
         let revision = treeRevision
-        // Bump generation for this path
         let gen = (expandGeneration[path] ?? 0) &+ 1
         expandGeneration[path] = gen
 
@@ -267,7 +263,6 @@ final class FileTreeModel {
         // Re-expand previously expanded paths, sorted parent-first so
         // nested descendants find their parents already loaded.
         let sorted = expandedPaths.union([rootPath]).sorted()
-        // Reset root and all generations
         root = FileNode(id: rootPath, name: root.name, isDirectory: true, isSymlink: false)
         expandedPaths.removeAll()
         expandGeneration.removeAll()
@@ -277,7 +272,6 @@ final class FileTreeModel {
             await expand(path: path)
         }
         guard treeRevision == revision, !Task.isCancelled else { return }
-        // Re-read selected file
         if let sel = selectedPath {
             await loadFile(at: sel)
         }
@@ -329,7 +323,6 @@ final class FileTreeModel {
         case .success(let content):
             selectedContent = content
             if case .text(let lines, _) = content {
-                updateNode(path: path) { $0.lineCount = lines.count }
                 take(disk: lines.joined(separator: "\n"), for: path)
             }
         case .failure(let error):

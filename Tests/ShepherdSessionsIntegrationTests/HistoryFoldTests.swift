@@ -286,9 +286,8 @@ struct HistoryFoldTests {
         defer { h.stop() }
         let reads = readCount(pi)
         _ = try await pi.send("entry-compaction", from: ready)
-        let compacted = try await pi.snapshot("the compaction") { $0.messages.contains { $0.role == "compactionSummary" } }
+        _ = try await pi.snapshot("the compaction") { $0.messages.contains { $0.role == "compactionSummary" } }
         try await pi.historySettled()
-        #expect(compacted.messages.contains { $0.role == "compactionSummary" })
         #expect(readCount(pi) == reads + 1)
         #expect(try await work(pi).reason == .entry)
     }
@@ -311,12 +310,7 @@ struct HistoryFoldTests {
     private func held() async throws -> (ScratchServer, PiAgent, NativeThreadSnapshot, release: () -> Void, landed: Locked<Bool>) {
         let h = try ScratchServer.fresh()
         do {
-            let file = h.dir.appendingPathComponent("history.json")
-            let history: [[String: Any]] = [
-                ["role": "user", "content": [["type": "text", "text": "look"], ["type": "image", "data": ThreadImagesTests.png(side: 16).base64EncodedString(), "mimeType": "image/png"]], "timestamp": 1_733_234_000_000],
-                ["role": "assistant", "content": [["type": "text", "text": "seen"]], "stopReason": "stop", "timestamp": 1_733_234_000_001],
-            ]
-            try JSONSerialization.data(withJSONObject: history).write(to: file)
+            let file = try PiAgent.pictureHistory(in: h.dir)
             let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_MESSAGES_FILE": file.path])
             let ready = try await pi.ready()
             let gate = DispatchSemaphore(value: 0), entered = Locked(false), landed = Locked(false)

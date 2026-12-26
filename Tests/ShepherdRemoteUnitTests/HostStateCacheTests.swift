@@ -130,13 +130,6 @@ struct ComposerAttachPlanTests {
         }
     }
 
-    @Test func aStartingAgentsFirstFramesDoNotChangeThePlan() {
-        // The same inputs a launch with the host remembered gives before and after the agent has started: one answer.
-        let before = ComposerAttachPlan.decide(settled: false, agentTakesImages: false, hostTakesImages: true, offersCommands: false)
-        let after = ComposerAttachPlan.decide(settled: true, agentTakesImages: true, hostTakesImages: true, offersCommands: false)
-        #expect(before == after)
-    }
-
     @Test func aDesignChatIsDecidedByItsOwnThread() {
         #expect(ComposerAttachPlan.decide(settled: false, agentTakesImages: false, hostTakesImages: true, offersCommands: false, decidedByThread: true)
                 == ComposerAttachPlan(offersImages: false, drawn: false))

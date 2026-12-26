@@ -5,23 +5,8 @@ import SwiftUI
 // Each sheet composes them with its own chrome: a phone sheet, an iPad popover, a Mac dialog.
 
 public enum SHCommitFormMetrics {
-    /// A file row: a touch target on iOS, a list row on the Mac.
-    @MainActor public static var fileRowHeight: CGFloat {
-        #if os(iOS)
-        SH.Height.touch
-        #else
-        SH.Height.row
-        #endif
-    }
-
-    /// An option row: the boards' 52pt on iOS, a dialog row on the Mac.
-    @MainActor public static var optionRowHeight: CGFloat {
-        #if os(iOS)
-        SH.Height.scaled(52)
-        #else
-        SHDialogMetrics.rowMinHeight
-        #endif
-    }
+    @MainActor public static var fileRowHeight: CGFloat { SH.Height.row }
+    @MainActor public static var optionRowHeight: CGFloat { SHDialogMetrics.rowMinHeight }
 }
 
 /// The commit's message as a card: the summary line in semibold over the description, and a note
@@ -249,9 +234,6 @@ public struct SHCommitOptionRow: View {
         .padding(.vertical, SH.Space.m)
         .frame(minHeight: SHCommitFormMetrics.optionRowHeight)
         .contentShape(Rectangle())
-        #if os(iOS)
-        .onTapGesture { if enabled { isOn.toggle() } }
-        #endif
         .shEnabledOpacity(enabled)
         .accessibilityRepresentation {
             Toggle(isOn: $isOn) {

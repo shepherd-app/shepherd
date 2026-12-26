@@ -139,15 +139,6 @@ struct BrowserPortForwarderTests {
         #expect(forwarder.claim(port: port, owner: other, slot: BrowserTunnelHubSlot(), agent: AgentID()) == nil)
     }
 
-    @Test func aReleasedPortNoLongerListens() async throws {
-        let forwarder = BrowserPortForwarder()
-        let port = Int(try unusedLoopbackPort())
-        #expect(forwarder.claim(port: port, owner: owner, slot: BrowserTunnelHubSlot(), agent: AgentID()) == nil)
-        forwarder.release(owner)
-        await forwarder.waitForClose(of: port)
-        try await eventually("the listener to close") { await get("/", host: "127.0.0.1", port: UInt16(port)) == nil }
-    }
-
     /// A page that loaded, a claim released, and the same port claimed again straight away: the
     /// connections the first left in TIME_WAIT must not read as a program using the port.
     @Test func aPortCanBeClaimedAgainRightAfterItWasUsed() async throws {

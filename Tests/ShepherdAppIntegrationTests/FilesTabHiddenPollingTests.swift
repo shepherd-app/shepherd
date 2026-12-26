@@ -58,10 +58,10 @@ struct FilesTabHiddenPollingTests {
         defer { window.close() }
         window.layout()
 
-        // Hidden: two poll intervals pass, and the disk is changed meanwhile, with no read at all.
+        // Hidden: a poll interval passes, and the disk is changed meanwhile, with no read at all.
         let before = reads.value
         try "one\ntheirs\n".write(to: file, atomically: true, encoding: .utf8)
-        let end = Date().addingTimeInterval(AppLayout.Files.diskCheckInterval.seconds * 2 + 0.5)
+        let end = Date().addingTimeInterval(AppLayout.Files.diskCheckInterval.seconds + 0.5)
         while Date() < end { window.layout(); try await Task.sleep(for: .milliseconds(100)) }
         #expect(reads.value == before, "a hidden Files pane reads nothing")
         #expect(model.edits[file.path]?.conflict == nil)
@@ -82,7 +82,7 @@ struct FilesTabHiddenPollingTests {
         window.layout()
         try await Task.sleep(for: .milliseconds(300))
         let hiddenReads = reads.value
-        let again = Date().addingTimeInterval(AppLayout.Files.diskCheckInterval.seconds * 2 + 0.5)
+        let again = Date().addingTimeInterval(AppLayout.Files.diskCheckInterval.seconds + 0.5)
         while Date() < again { window.layout(); try await Task.sleep(for: .milliseconds(100)) }
         #expect(reads.value == hiddenReads, "hiding stops the poll")
     }

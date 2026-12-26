@@ -37,12 +37,6 @@ enum SubagentPresentation {
         return options.isEmpty ? question : question + "\n\nIt offered: " + options.joined(separator: " · ")
     }
 
-    /// The pill's word where the state's own word would mislead ("Paused" is not "Queued").
-    static func stateLabel(_ run: ChildRun) -> String? {
-        if nativeSubagentState(run) == .asked { return "Waiting on parent" }
-        return nativeSubagentState(run) == .running && run.paused == true ? "Paused" : nil
-    }
-
     // MARK: Tray
 
     /// A phase on Shepherd Design's one status enum: queued runs, paused runs and runs waiting on
@@ -54,12 +48,6 @@ enum SubagentPresentation {
         case .done: .done
         case .failed: .failed
         }
-    }
-
-    /// The store's tray as the tray's rows and header draw it. Presents every row: the dock builds
-    /// only the rows in view (`row`), and its header alone is `summary`.
-    static func tray(_ tray: NativeSubagentTray) -> (summary: SHSubagentTraySummary, rows: [SHSubagentTrayRun]) {
-        (summary(tray), tray.rows.map(row))
     }
 
     /// The tray's header: its title, its first `NativeSubagentTray.maxCells` cells and its tally. Reads no row.
@@ -86,23 +74,13 @@ enum SubagentPresentation {
         Date(timeIntervalSince1970: milliseconds / 1000)
     }
 
-    /// Shared task names and secondary roles, with explicit workflow lane names kept.
-    static func names(_ run: ChildRun) -> (name: String, role: String?) {
-        nativeRunNames(run)
-    }
-
     // MARK: Inspector
-
-    /// The shared secondary role and metadata, ending with a finished run's state-colored time.
-    static func inspectorMeta(_ run: ChildRun, timeZone: TimeZone = .current, names: ModelNameLookup = .none) -> (meta: String, accent: String?) {
-        nativeRunInspectorMeta(run, timeZone: timeZone, names: names)
-    }
 
     /// The card's subtitle (GXSubagents' `.gsv-st`): "Worker, running for " and then the run's time, live from `since` or
     /// `until − since` once it ended. `hot` for a run waiting on its parent's answer. The time follows only a run that is
     /// running or has ended; a queued, paused or asking one has none to show.
     static func inspectorSubtitle(_ run: ChildRun) -> (lead: String, since: Date?, until: Date?, hot: Bool) {
-        let role = names(run).role ?? "Subagent"
+        let role = nativeRunNames(run).role ?? "Subagent"
         let who = role.prefix(1).uppercased() + role.dropFirst()
         let start = run.startedAt.map(date)
         // A finished run's time is its duration; with no end to measure to it has none, rather than one counting up.

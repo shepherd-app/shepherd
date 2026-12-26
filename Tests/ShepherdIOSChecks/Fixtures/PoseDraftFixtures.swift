@@ -42,10 +42,6 @@ enum PoseDraftFixtures {
     static let draft = "Also cover the empty state"
     static let caret = NSRange(location: 4, length: 0)
 
-    static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-    }
-
     /// Moves the hinge and waits for what it makes; false where there is no hinge to move.
     static func pose(_ name: String, until done: () -> Bool) async -> Bool {
         print("FIXTURE POSE \(name)")
@@ -53,7 +49,7 @@ enum PoseDraftFixtures {
         let deadline = Date().addingTimeInterval(20)
         while !done(), Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
         guard done() else {
-            check(true, "not run, the pose never became \(name) (needs -f on iPhone Duo)")
+            FixtureCheck.check(true, "not run, the pose never became \(name) (needs -f on iPhone Duo)")
             return false
         }
         try? await Task.sleep(for: .seconds(2))
@@ -98,20 +94,20 @@ enum PoseDraftFixtures {
         (field as? UIKeyInput)?.insertText(text)
         try? await Task.sleep(for: .seconds(1))
         field?.resignFirstResponder()
-        check(holds(text), "\(name) takes the typed words")
+        FixtureCheck.check(holds(text), "\(name) takes the typed words")
     }
 
     static func question(_ app: MobileApp, thread: AgentRef) async {
         await enter("v2.0", into: "the answer field")
         let store = app.threads.store(for: thread)
-        guard let session = store.session, let dialog = store.dialogs.first else { return check(false, "the question is waiting") }
+        guard let session = store.session, let dialog = store.dialogs.first else { return FixtureCheck.check(false, "the question is waiting") }
         let state = ComposerStates.shared.state(for: thread)
         state.questionHiding.hide(session.key + ":" + dialog.id)
         try? await Task.sleep(for: .seconds(1))
         state.questionHiding.show()
         try? await Task.sleep(for: .seconds(1))
-        check(holds("v2.0"), "hidden and shown, the typed answer stays")
-        await shutAndOpen(app) { check(holds("v2.0"), "\($0), the typed answer stays") }
+        FixtureCheck.check(holds("v2.0"), "hidden and shown, the typed answer stays")
+        await shutAndOpen(app) { FixtureCheck.check(holds("v2.0"), "\($0), the typed answer stays") }
     }
 
     static func reply(_ app: MobileApp, run: SubagentsRoute) async {
@@ -120,7 +116,7 @@ enum PoseDraftFixtures {
         func again(_ when: String) async {
             navigator.open(.subagents(run))
             try? await Task.sleep(for: .seconds(2))
-            check(holds("Keep the header"), "\(when), the reply stays")
+            FixtureCheck.check(holds("Keep the header"), "\(when), the reply stays")
         }
         // Another tab of the side pane and back, on any regular width.
         if navigator.layout == .pad {
@@ -139,7 +135,7 @@ enum PoseDraftFixtures {
         store.reviewDrafts[key]?.verdict = .approve
         await shutAndOpen(app) { when in
             try? await Task.sleep(for: .seconds(2))
-            check(holds("Looks right") && store.reviewDrafts[key]?.verdict == .approve, "\(when), the review and its verdict stay")
+            FixtureCheck.check(holds("Looks right") && store.reviewDrafts[key]?.verdict == .approve, "\(when), the review and its verdict stay")
         }
     }
 
@@ -178,21 +174,21 @@ enum PoseDraftFixtures {
         try? await Task.sleep(for: .seconds(1))
         window.sheet = ForgeSheet(key: key, kind: .merge)
         try? await Task.sleep(for: .seconds(1))
-        check(window.mergeDraft == ForgeMergeDraft(), "a dismissed merge sheet opens with the defaults")
+        FixtureCheck.check(window.mergeDraft == ForgeMergeDraft(), "a dismissed merge sheet opens with the defaults")
         window.mergeDraft = chosen
         await shutAndOpen(app) { when in
             try? await Task.sleep(for: .seconds(2))
-            check(window.mergeDraft == chosen, "\(when), the merge choices stay")
-            check(drawn(selected: true) != nil, "\(when), the sheet draws the chosen method")
+            FixtureCheck.check(window.mergeDraft == chosen, "\(when), the merge choices stay")
+            FixtureCheck.check(drawn(selected: true) != nil, "\(when), the sheet draws the chosen method")
         }
         await FixtureCheck.wait("the merge button", seconds: 10) { drawn(selected: false) != nil }
-        check(drawn(selected: false)?.accessibilityActivate() == true, "the merge is sent")
+        FixtureCheck.check(drawn(selected: false)?.accessibilityActivate() == true, "the merge is sent")
         await FixtureCheck.wait("the merge to be taken", seconds: 15) { window.sheet == nil }
         let sent = FixtureHost.running(FixtureData.studio)?.accepted.compactMap { request -> RemoteForgeRequest? in
             if case .forge(_, let change) = request { return change }
             return nil
         }
-        check(sent == [.merge(ref: key.ref, method: .rebase, whenReady: false, deleteBranch: false)],
+        FixtureCheck.check(sent == [.merge(ref: key.ref, method: .rebase, whenReady: false, deleteBranch: false)],
               "the merge sent carries the chosen method and keeps the branch")
     }
 
@@ -221,16 +217,16 @@ enum PoseDraftFixtures {
         let presentation = navigator.composerPresentation.state(for: ref)
         guard let message = store.queue.first(where: { $0.id == ThreadFixtures.second }),
               ComposerStates.shared.state(for: ref).beginQueueEdit(message, presentation: presentation)
-        else { return check(false, "the editor opens") }
+        else { return FixtureCheck.check(false, "the editor opens") }
         await store.holdQueued(message.id, true)
         presentation.editText = "Typed, not saved"
         try? await Task.sleep(for: .seconds(1))
         func kept(_ when: String) {
-            check(presentation.editing?.id == message.id && presentation.editText == "Typed, not saved", "\(when), the queued message's edit stays")
-            check(releases() == 0, "\(when), the message stays held")
+            FixtureCheck.check(presentation.editing?.id == message.id && presentation.editText == "Typed, not saved", "\(when), the queued message's edit stays")
+            FixtureCheck.check(releases() == 0, "\(when), the message stays held")
         }
         if laptop {
-            guard navigator.layout == .pad else { return check(true, "not run, this needs the open Duo (-f open -r landscape)") }
+            guard navigator.layout == .pad else { return FixtureCheck.check(true, "not run, this needs the open Duo (-f open -r landscape)") }
             guard await pose("book", until: { navigator.sidePane.arranged == ref }) else { return }
             kept("in the laptop pose")
             navigator.sidePane.arranged = nil
@@ -239,12 +235,12 @@ enum PoseDraftFixtures {
             return
         }
         await shutAndOpen(app) { kept($0) }
-        guard navigator.layout == .phone else { return check(true, "not run, leaving the thread is checked where the window ends compact") }
+        guard navigator.layout == .phone else { return FixtureCheck.check(true, "not run, leaving the thread is checked where the window ends compact") }
         navigator.popToRoot()
         await FixtureCheck.wait("the editor to close", seconds: 10) { presentation.editing == nil }
         await FixtureCheck.wait("the release", seconds: 10) { releases() > 0 }
         try? await Task.sleep(for: .seconds(1))
-        check(releases() == 1, "leaving the thread lets the message go, once")
+        FixtureCheck.check(releases() == 1, "leaving the thread lets the message go, once")
     }
 
     private static func twoRepositories() -> [FixtureHostData] {
@@ -261,7 +257,7 @@ enum PoseDraftFixtures {
         let store = ForgeStore.of(app.hosts)
         await IssuesPRsFixture.showList(app, kind: .issue)
         guard let first = store.repos.first, let other = store.repos.last, first.id != other.id else {
-            return check(false, "the host serves two repositories")
+            return FixtureCheck.check(false, "the host serves two repositories")
         }
         func reopen(listing repo: ForgeRepoChoice) async {
             app.navigator.forgeWindow.composingIssue = false
@@ -273,11 +269,11 @@ enum PoseDraftFixtures {
         await reopen(listing: first)
         await enter("Totals drift by a cent", into: "the issue")
         await reopen(listing: other)
-        check(holds("Totals drift by a cent") && store.issueDraft.repoID == first.id,
+        FixtureCheck.check(holds("Totals drift by a cent") && store.issueDraft.repoID == first.id,
               "swiped away and reopened, the issue keeps its repository")
         store.issueDraft.text = ""
         await reopen(listing: other)
-        check(store.issueDraft.repoID == other.id, "an issue with nothing written takes the list's repository")
+        FixtureCheck.check(store.issueDraft.repoID == other.id, "an issue with nothing written takes the list's repository")
     }
 
     private static func focusMidDraft(_ app: MobileApp, thread: AgentRef) async {
@@ -291,8 +287,8 @@ enum PoseDraftFixtures {
 
     private static func checkKeyboard(_ when: String) {
         let field = FollowFixture.composerField()
-        check(field?.isFirstResponder == true, "\(when), the composer keeps the keyboard")
-        check(field?.selectedRange == caret, "\(when), the caret stays mid-draft")
+        FixtureCheck.check(field?.isFirstResponder == true, "\(when), the composer keeps the keyboard")
+        FixtureCheck.check(field?.selectedRange == caret, "\(when), the caret stays mid-draft")
     }
 
     static func keyboard(_ app: MobileApp, thread: AgentRef) async {
@@ -301,12 +297,12 @@ enum PoseDraftFixtures {
         // Put away, it stays away.
         FollowFixture.composerField()?.resignFirstResponder()
         try? await Task.sleep(for: .seconds(1))
-        await shutAndOpen(app) { check(FollowFixture.composerField()?.isFirstResponder != true, "\($0), no keyboard uninvited") }
+        await shutAndOpen(app) { FixtureCheck.check(FollowFixture.composerField()?.isFirstResponder != true, "\($0), no keyboard uninvited") }
     }
 
     static func laptop(_ app: MobileApp, thread: AgentRef) async {
         let navigator = app.navigator
-        guard navigator.layout == .pad else { return check(true, "not run, this needs the open Duo (-f open -r landscape)") }
+        guard navigator.layout == .pad else { return FixtureCheck.check(true, "not run, this needs the open Duo (-f open -r landscape)") }
         await focusMidDraft(app, thread: thread)
         let flat = FollowFixture.composerField()
         guard await pose("book", until: { navigator.sidePane.arranged == thread }) else { return }
@@ -330,7 +326,7 @@ enum PoseDraftFixtures {
             try? await Task.sleep(for: .milliseconds(100))
         }
         try? await Task.sleep(for: MobileNavigator.focusReleaseDelay * 2)
-        check(FollowFixture.composerField() !== old, "\(when), the composer is built again")
+        FixtureCheck.check(FollowFixture.composerField() !== old, "\(when), the composer is built again")
         checkKeyboard(when)
     }
 }

@@ -52,29 +52,4 @@ struct NotificationExtrasPreviewTests {
             .background(Color.sh.bgBase)
         }
     }
-
-    /// A question push opened with a long press (NotifPhoneRich): the preview from real `PushDetail`, then
-    /// the buttons `PushButtons.actions` gives it (each option, Reply…, Open).
-    @Test func questionOptions() async throws {
-        let detail = try PushPreviewTests.wire(PushDetail.question(options: ["checkout_id", "order_id"]))
-        try await Preview.render("push-question", size: CGSize(width: 500, height: 520)) {
-            VStack(alignment: .leading, spacing: SH.Space.l) {
-                SHPushPreview(title: "Refunds in the ledger", subtitle: "Question",
-                              body: "Which key joins a refund to the funnel?", date: Date(), detail: detail)
-                    .frame(width: 370)
-                    .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                menu {
-                    item("checkout_id")
-                    item("order_id")
-                    Divider()
-                    item("Reply…")
-                    item("Open", "chevron.right")
-                }
-            }
-            .padding(SH.Space.xxl)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color.sh.bgBase)
-        }
-        #expect(detail?.options == ["checkout_id", "order_id"])
-    }
 }

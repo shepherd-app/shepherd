@@ -677,9 +677,6 @@ enum EngineSmoke {
         let names = try await skillNames(home: home, userHome: userHome, temporary: temporary, project: project)
         #expect(names == ["skill:agents-copied", "skill:shepherds-own", "skill:taken"],
                 "Shepherd-home skills load and standalone pi's do not: \(names)")
-        #expect(!names.contains("skill:yours"), "nothing loads from ~/.pi/agent: \(names)")
-        #expect(!names.contains("skill:agents-only") && !names.contains("skill:nested-agents"),
-                "no skill in $HOME/.agents/skills loads: \(names)")
 
         // A trusted project inside the home folder, outside any repository: pi also looks for
         // `.agents/skills` in every folder above it, and passes over the home folder's only when

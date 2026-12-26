@@ -6,8 +6,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
-// The iPad's board rendering, and the only iOS file that imports DesignSurfaceKit (as
-// DesignHost.swift is on the Mac), so the renderer's API drift breaks exactly one file.
+// The iPad's board rendering.
 //
 // Boards render on this device from the files the host serves, never
 // on the host. A design on screen keeps at most `DesignTouchLivePlan.liveCap` live web view (the

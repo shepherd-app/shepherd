@@ -372,24 +372,23 @@ public enum DesignExtraction {
         let target = normalized(markup)
         for (path, text) in sources.sorted(by: { $0.key < $1.key }) {
             var edits: [(range: Range<Int>, tag: String)] = []
-            var copyTree: DesignBoardTree?
+            let other: DesignBoardTree
             if path == board {
                 edits.append((range, importTag))
-                copyTree = tree
+                other = tree
             } else {
-                copyTree = DesignBoardTree(source: text)
-                if copyTree == nil { skipped.append(.init(path: path.rawValue, why: "it has no <x-dc> template")); continue }
-                if let imbalance = copyTree?.imbalance {
+                guard let copy = DesignBoardTree(source: text) else {
+                    skipped.append(.init(path: path.rawValue, why: "it has no <x-dc> template"))
+                    continue
+                }
+                if let imbalance = copy.imbalance {
                     skipped.append(.init(path: path.rawValue, why: "its tags don't balance (\(imbalance)), so its elements' extent can't be told"))
                     continue
                 }
+                other = copy
             }
-            guard let other = copyTree else { continue }
             guard let relative = importName(of: piece, in: path) else {
-                if path != board {
-                    skipped.append(.init(path: path.rawValue, why: "it is in a folder the piece is not in or below: an import never climbs out of its folder"))
-                    continue
-                }
+                skipped.append(.init(path: path.rawValue, why: "it is in a folder the piece is not in or below: an import never climbs out of its folder"))
                 continue
             }
             let tag = path == board ? importTag : tagFor(name: relative, original: importTag, board: board, piece: piece)

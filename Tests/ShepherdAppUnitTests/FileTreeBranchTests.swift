@@ -15,10 +15,10 @@ struct FileTreeBranchTests {
         let root = node("/root", children: siblings)
         var visited: [String] = []
         let updated = FileTreeModel.applyUpdate(to: root, path: "/root/branch99/child99", visited: { visited.append($0) }) {
-            $0.lineCount = 42
+            $0.fileSize = 42
         }
         #expect(visited == ["/root", "/root/branch99", "/root/branch99/child99"])
-        #expect(updated.children?.last?.children?.last?.lineCount == 42)
+        #expect(updated.children?.last?.children?.last?.fileSize == 42)
         #expect(updated.children?.first == root.children?.first)
         #expect(!ThreadFileSystem.isContained("/root/branch99", in: "/root/branch9"))
         #expect(ThreadFileSystem.isContained("/root", in: "/"))

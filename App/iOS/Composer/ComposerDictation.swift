@@ -24,29 +24,11 @@ final class MobileDictation {
     let driver = DictationDriver()
     private var heldModifiers: Set<UIKeyboardHIDUsage> = []
 
-    var enabled: Bool { driver.enabled }
-    var openSettings: () -> Void {
-        get { driver.openSettings }
-        set { driver.openSettings = newValue }
-    }
-    var problems: [String: String] { driver.problems }
-    var listening: String? { driver.listening }
-
     /// A thread's composer in one window, and New thread's.
     static func key(_ thread: AgentRef, window: UUID) -> String {
         DictationWindowKey.composer("\(thread.host.uuidString)/\(thread.agent.rawValue)", window: window)
     }
     static func newThreadKey(window: UUID) -> String { DictationWindowKey.composer("newThread", window: window) }
-
-    func live(for key: String) -> DictationLive? { driver.live(for: key) }
-    func toggle(_ composer: DictationComposer) { driver.toggle(composer) }
-    func stop() { driver.stop() }
-    func cancel() { driver.cancel() }
-    func interrupt() { driver.interrupt() }
-    /// `key`'s composer left the screen (another thread shown, the view gone): it stops, keeping its words.
-    func leave(_ key: String) { driver.leave(key) }
-    /// `key`'s composer is gone for good: it leaves, and its problem is forgotten.
-    func forget(_ key: String) { driver.forget(key) }
 
     /// Draws `key` listening as `live` says, without a microphone (the simulator fixtures' renders).
     func showListening(_ key: String, live: DictationLive) { driver.showListening(key, live: live) }
@@ -71,7 +53,7 @@ final class MobileDictation {
 
     /// A key went down or up in `composer`'s field; true when dictation took it (Esc or Return while listening).
     func press(_ key: UIKeyboardHIDUsage, down: Bool, in composer: DictationComposer) -> Bool {
-        guard enabled else { return false }
+        guard driver.enabled else { return false }
         driver.keyTarget = { composer }
         let hold = UIKeyboardHIDUsage.keyboardRightGUI
         let modifiers: [UIKeyboardHIDUsage] = [.keyboardLeftGUI, .keyboardRightGUI, .keyboardLeftAlt, .keyboardRightAlt,

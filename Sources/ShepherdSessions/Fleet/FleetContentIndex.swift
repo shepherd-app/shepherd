@@ -543,7 +543,6 @@ final class FleetContentIndex: @unchecked Sendable {
             if event.idsWrapped || event.dropped || event.rootChanged || event.isMount { rescanAll = true; lostEvents += 1; continue }
             guard let path = relative(event.path) else { continue }
             if event.mustScan { deep.insert(path); continue }
-            if path == ".git" || path.hasPrefix(".git/") { continue }
             let (parent, name) = FleetMerkleTree.split(path)
             if path.isEmpty { continue }
             if path.split(separator: "/").contains(".git") { continue }
