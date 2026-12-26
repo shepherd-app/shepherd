@@ -1929,6 +1929,9 @@ for raw in sys.stdin.buffer:
                 respond(cmd, t, data=STATE["model"])
     elif t == "get_available_models":
         respond(cmd, t, data={"models": [
+            # ScratchServer.standInModels: the host now checks the live RPC catalog before launch.
+            {"provider": "stub", "id": "model-a", "contextWindow": 200000, "reasoning": True},
+            {"provider": "stub", "id": "model-b", "contextWindow": 200000, "reasoning": True},
             {"provider": "anthropic", "id": "claude-opus-4-5", "api": "anthropic-messages", "contextWindow": 200000, "reasoning": True},
             # "Your pi" fixture's default model: the first launch resolves it against this catalog.
             {"provider": "anthropic", "id": "claude-fixture-4", "api": "anthropic-messages", "contextWindow": 200000, "reasoning": True},
