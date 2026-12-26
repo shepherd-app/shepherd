@@ -56,14 +56,9 @@ extension View {
         let shape = RoundedRectangle(cornerRadius: radius)
         return clipShape(shape)
             .background {
-                #if os(macOS)
                 // From a path set at layout, so dragging the sidebar's edge draws no shadow offscreen.
                 SHShadowFill(shape: shape, fill: .sh.bgGlass,
                              shadows: [SHShadowSpec(color: .sh.liftFar, radius: SHSidebarMetrics.panelShadowRadius, y: SHSidebarMetrics.panelShadowOffset)])
-                #else
-                shape.fill(Color.sh.bgGlass)
-                    .shadow(color: .sh.liftFar, radius: SHSidebarMetrics.panelShadowRadius, y: SHSidebarMetrics.panelShadowOffset)
-                #endif
             }
             .overlay {
                 shape.strokeBorder(Color.sh.glassShine, lineWidth: 1)
@@ -103,17 +98,10 @@ public enum SHSidebarMetrics {
     public static let topBarTrailing: CGFloat = 10
     /// The destinations and lists sit 8pt in from the column's sides, rows 1pt apart.
     public static let listInset: CGFloat = 8
-    #if os(iOS)
-    /// The touch boards' rows follow one another (DuoOpenOverview, iPadSidebar).
+    /// Rows follow one another, on touch and on the Mac (DuoOpenOverview, iPadSidebar).
     public static let rowSpacing: CGFloat = 0
-    #else
-    /// The Mac's follow one another too: the boards' nav rows are 28pt apart.
-    public static let rowSpacing: CGFloat = 0
-    #endif
     /// The destinations' stack is padded 2pt above and below.
     public static let destinationsPadding: CGFloat = 2
-    /// A destination is as tall as a list row.
-    public static let destinationExtra: CGFloat = 0
     /// A destination's 16pt icon slot.
     public static let destinationIconSlot: CGFloat = 16
     /// More's rows (Hosts, Extensions) lead 22pt in instead of 8.
@@ -246,13 +234,12 @@ extension SHDensity {
         #endif
     }
     /// A destination's title and icon.
-    @MainActor public var destinationFont: Font { self == .compact ? .shSans(12) : .sh(.ui) }
     @MainActor public func destinationFont(weight: Font.Weight) -> Font {
         self == .compact ? .shSans(12, weight) : .sh(.ui, weight: weight)
     }
     public var destinationIcon: CGFloat { self == .compact ? 13 : 15 }
     /// A destination's height at the current density scale.
-    @MainActor public var destinationHeight: CGFloat { SHSidebarMetrics.rowHeight(self) + SHSidebarMetrics.destinationExtra }
+    @MainActor public var destinationHeight: CGFloat { SHSidebarMetrics.rowHeight(self) }
 }
 
 // MARK: Top bar
@@ -1044,11 +1031,6 @@ public struct SHSidebarFooter: View, Equatable {
 
     public nonisolated static func == (a: SHSidebarFooter, b: SHSidebarFooter) -> Bool {
         a.name == b.name && a.detail == b.detail && a.settingsShortcut == b.settingsShortcut && a.updateVersion == b.updateVersion
-    }
-
-    /// The avatar's letter: the name's first, capitalized.
-    public static func initial(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? ""
     }
 
     public var body: some View {

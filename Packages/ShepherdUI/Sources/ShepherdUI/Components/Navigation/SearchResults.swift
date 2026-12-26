@@ -16,8 +16,6 @@ public enum SHSearchMetrics {
     public static let largeFieldHeight: CGFloat = 56
     /// The trailing chevron of a row that opens something.
     public static let chevronSize: CGFloat = 14
-    /// The status dot in the icon column.
-    public static let statusDot: CGFloat = 8
     /// How far the clear button's touch target reaches past its glyph on each side.
     #if os(iOS)
     public static let clearTargetOverhang: CGFloat = max(0, (SH.Height.touch - iconSize) / 2)

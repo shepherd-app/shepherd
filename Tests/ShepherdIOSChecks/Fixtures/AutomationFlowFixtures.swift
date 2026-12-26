@@ -17,7 +17,8 @@ extension FixtureCatalog {
         let openGroup: @MainActor (MobileApp) async -> Void = { app in
             await settle(app)
             await HomeFeed.of(app.hosts).refresh()
-            SidebarThreads.of(app.hosts).toggleRunGroup(loop)
+            let sidebar = SidebarThreads.of(app.hosts), key = SidebarLists.runGroupKey(loop)
+            if !sidebar.openFolds.contains(key) { sidebar.toggleFold(key) }
         }
         return [
             FixtureScreen(name: "automation-trigger-flow", hosts: TriggerFlowHost.fleet(),

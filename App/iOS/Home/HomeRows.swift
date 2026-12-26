@@ -28,13 +28,6 @@ extension FleetAttention {
     /// Where Open goes: the thread.
     var route: MobileRoute { .thread(ref.agentRef) }
 
-    var leading: SHListRow.Leading {
-        switch origin {
-        case .thread, .project: .state(.attention)
-        case .automation: .symbol("bolt", .attention)
-        }
-    }
-
     /// What kind of thing asks, for "Where it came from".
     var kind: String {
         switch origin {
@@ -50,13 +43,6 @@ extension FleetAttention {
         case .thread, .project: thread
         case .automation: "\(thread) · loop"
         }
-    }
-}
-
-extension FleetHostCard {
-    /// The connection as a status: done while connected, running while connecting.
-    var state: AgentState {
-        phase.isConnected ? .done : phase == .connecting ? .running : .failed
     }
 }
 
@@ -78,7 +64,6 @@ struct AttentionCard: View {
     var answers = true
     /// The iPad overview's card (iPadOverview); the phone's, also shown on the Duo, is MobileInbox's.
     var overview = false
-    @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
 

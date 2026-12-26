@@ -51,7 +51,6 @@ struct SidebarContent: View {
             showsProjects: projects.isShown,
             showsOrchestrators: hosts.hosts.contains { $0.supports(RemoteProtocol.orchestratorsCapability) },
             archivedProjectsShown: sidebar.showsArchivedProjects,
-            selectedAutomation: nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
             triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles, threadsFirst: phone))

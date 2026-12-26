@@ -52,8 +52,6 @@ final class AutomationsStore {
     }
 
     private(set) var model = AutomationsModel()
-    /// One ordered list for iPad, so a row keeps its identity as its run starts or stops.
-    private(set) var liveFirst: [AutomationListRow] = []
     /// Each automation's detail, reused until its own inputs or displayed calendar day change.
     private(set) var details: [AutomationKey: AutomationDetail] = [:]
     /// One line per connected host whose automations are read-only here, saying why.
@@ -303,8 +301,6 @@ final class AutomationsStore {
         }
         if next != model {
             model = next
-            let ordered = next.live + next.quiet
-            if ordered != liveFirst { liveFirst = ordered }
         }
         if nextDetails != details { details = nextDetails }
         if notes != readOnlyNotes { readOnlyNotes = notes }

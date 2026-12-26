@@ -128,7 +128,7 @@ extension PreviewTests {
             vm.openAutomationRuns.count == 3 && vm.localAutomationRuns.values.joined().count == 3
         }
         #expect(vm.automationHosts.map(\.id) == [PageHost.localID])
-        #expect(vm.blockedCount == 1, "the watcher asking counts in Needs you")
+        #expect(vm.state.agents.count { $0.status == .blocked } == 1, "the watcher asking counts in Needs you")
         try await Preview.render("this-mac-automations-sidebar", size: CGSize(width: 260, height: 520)) {
             SidebarView(vm: vm).frame(width: 260).background(Color.sh.bgBase)
         }
@@ -206,7 +206,7 @@ extension PreviewTests {
         }
         #expect(vm.threadStores.existing(for: signIn.0.id) == nil)
         #expect(Set(vm.sidebarLists.needsYou.map(\.id)) == [.local(asks.0.id), .local(signIn.0.id), .local(watcher.0.id)])
-        #expect(vm.blockedCount == 2, "the badge counts the question and the watcher")
+        #expect(vm.state.agents.count { $0.status == .blocked } == 2, "the badge counts the question and the watcher")
         try await Preview.render("this-mac-sidebar", size: CGSize(width: 260, height: 620)) {
             SidebarView(vm: vm).frame(width: 260).background(Color.sh.bgBase)
         }

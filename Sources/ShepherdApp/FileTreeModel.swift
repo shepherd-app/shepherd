@@ -19,8 +19,6 @@ struct FileNode: Identifiable, Equatable {
     var error: String?
     /// File size in bytes; populated for regular files only.
     var fileSize: Int64?
-    /// Line count, populated after the file content is read.
-    var lineCount: Int?
 
     var isExpanded: Bool { children != nil }
 }
@@ -329,7 +327,6 @@ final class FileTreeModel {
         case .success(let content):
             selectedContent = content
             if case .text(let lines, _) = content {
-                updateNode(path: path) { $0.lineCount = lines.count }
                 take(disk: lines.joined(separator: "\n"), for: path)
             }
         case .failure(let error):

@@ -13,8 +13,6 @@ extension MobileHosts {
         let split = StopAllWorking.runnable(all) { host($0)?.supports(RemoteProtocol.nativeThreadCapability) == true }
         return (split.targets, split.refusedHosts.map { host($0)?.name ?? "Another Mac" })
     }
-
-    var workingThreads: [StopAllWorking.Target] { stopAllTargets(includeProjects: false).targets }
 }
 
 /// What a window's Stop all working threads is asking or has just done.

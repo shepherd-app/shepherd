@@ -209,12 +209,6 @@ enum ModelCatalog {
         guard let host else { return nil }
         return await ComposerStates.shared.retryListing(for: host)
     }
-
-    /// The catalog, with the current model kept even when the catalog lacks it.
-    static func options(_ models: [String], current: String?) -> [String] {
-        guard let current, !current.isEmpty, !models.contains(current) else { return models }
-        return [current] + models
-    }
 }
 
 /// Settings ▸ Git ▸ Worktree storage: the settings host's own folders.

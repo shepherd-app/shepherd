@@ -2,16 +2,13 @@ import SwiftUI
 
 extension SHSidebarMetrics {
     public static let sectionChevron: CGFloat = 9
-    public static let sectionTop: CGFloat = 6
     /// A header's trailing plus: the boards' 20pt `.grp .r .ib`.
     public static let sectionAction: CGFloat = 20
     /// The touch boards set a header's text 1.5pt higher in its 22pt box than the font's line puts it (DuoOpenOverview's `.gduo-sh`, measured on
     /// the board and on the Duo and iPad), so the app's text lifts by it and the header keeps its height.
     public static let touchHeaderLift: CGFloat = 1.5
     public static let sectionPulse: CGFloat = 5
-    public static let markSeenHeight: CGFloat = 20
     public static let sectionCountFont: CGFloat = 10.5
-    public static let sectionActionFont: CGFloat = 10.5
 }
 
 /// A list's header (the boards' `.grp`): the title in `caption` medium and its count in `caption`,

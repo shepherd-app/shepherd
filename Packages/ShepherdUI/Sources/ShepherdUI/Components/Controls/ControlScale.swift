@@ -66,7 +66,7 @@ public enum SHSettingsControlMetrics {
     /// A popup: the value, 5pt, then a small up-and-down chevron.
     public static let popupGap: CGFloat = SH.Space.s - 1
     public static let popupChevronSize: CGFloat = 8
-    /// Text fields: 26pt, 8pt side padding, a 1pt line, at least 200pt wide (a port 100).
+    /// Text fields: 26pt, 8pt side padding, a 1pt line, at least 200pt wide.
     public static let fieldHeight: CGFloat = 26
     public static let fieldPadding: CGFloat = SH.Space.m
     public static let fieldTextSize: CGFloat = SHTextStyle.ui.size
@@ -78,7 +78,6 @@ public enum SHSettingsControlMetrics {
     public static let sheetFieldRadius: CGFloat = SH.Radius.m
     public static let sheetFieldPadding: CGFloat = 10
     public static let sheetMonoSize: CGFloat = 12
-    public static let portFieldWidth: CGFloat = 100
     /// The segmented control: 22pt segments 10pt in, on a `bgSelected` track 2pt in at radius 8; the chosen
     /// segment is a card lifted at radius 6.
     public static let segmentHeight: CGFloat = 22
@@ -98,14 +97,6 @@ public enum SHSettingsControlMetrics {
     public static let stepperValueWidth: CGFloat = 12
     public static let stepperGlyphSize: CGFloat = 11
     public static let stepperGap: CGFloat = SH.Space.xs
-    /// The switch: 26 × 16, a 12pt knob 2pt in.
-    public static let switchWidth: CGFloat = 26
-    public static let switchHeight: CGFloat = 16
-    public static let switchKnob: CGFloat = 12
-    public static let switchInset: CGFloat = SH.Space.xxs
-    /// Keycaps: mono `caption`, 6pt in, 1pt `lineStrong` border at radius `xs`.
-    public static let keycapPadding: CGFloat = SH.Space.s
-    public static let keycapRadius: CGFloat = SH.Radius.xs
     /// A keycap's mono (outside Settings): 10.5.
     public static let keycapTextSize: CGFloat = 10.5
     /// A written shortcut's letter spacing (.04em at 13).

@@ -263,26 +263,13 @@ extension SHDesignSystemCard where MenuItems == EmptyView {
 public struct SHDesignSystemChip: View {
     let name: String
     let colors: [Color]
-    let action: (() -> Void)?
 
-    public init(_ name: String, colors: [Color] = [], action: (() -> Void)? = nil) {
+    public init(_ name: String, colors: [Color] = []) {
         self.name = name
         self.colors = colors
-        self.action = action
     }
 
     public var body: some View {
-        if let action {
-            Button(action: action) { chip }
-                .buttonStyle(.plain)
-                .help("Open \(name)")
-                .accessibilityAddTraits(.isButton)
-        } else {
-            chip
-        }
-    }
-
-    private var chip: some View {
         HStack(spacing: SH.Space.s) {
             if !colors.isEmpty {
                 HStack(spacing: SHDesignMetrics.chipSwatchSpacing) {
