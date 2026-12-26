@@ -72,7 +72,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         for id in draft.after where self[id] == nil { throw OrchestratorRefusal("There is no W\(id) to wait for.") }
         if let target = draft.reviews {
             guard let index = work.firstIndex(where: { $0.id == target }) else { throw OrchestratorRefusal("There is no W\(target) to review.") }
-            guard work[index].state.isOpen else { throw OrchestratorRefusal("W\(target) is already settled, so there is nothing to review. A review can only follow work that finished a turn.") }
+            guard work[index].state == .inReview else { throw OrchestratorRefusal("W\(target) is already settled, so there is nothing to review. A review can only follow work that finished a turn.") }
             guard work[index].branch != nil else { throw OrchestratorRefusal("W\(target) has no branch to review yet.") }
             guard !work.contains(where: { $0.reviews == target && $0.state.isOpen }) else {
                 throw OrchestratorRefusal("W\(target) is already being reviewed. Wait for that result.")
@@ -80,6 +80,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             guard work[index].reviewRounds < Self.reviewLimit else {
                 throw OrchestratorRefusal("W\(target) has had \(Self.reviewLimit) reviews. Merge it with its known gaps written in the pull request, or finish it as needs_you and say what the person must decide.")
             }
+            work[index].reviewMark = nil
+            work[index].reminded = false
             work[index].reviewRounds += 1
             work[index].updatedAt = now
         }
@@ -125,6 +127,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// exists, so nothing it does can come first; the brief stays until it does.
     public mutating func claim(_ id: Int, thread: AgentID, branch: String?, at now: Date) -> Bool {
         guard !stopped, let index = index(id), work[index].state == .waiting, blocker(of: work[index]) == nil else { return false }
+        if let target = work[index].reviews {
+            work[index].reviewingHead = self[target]?.pullRequest?.head
+        }
         work[index].threadID = thread
         work[index].branch = branch
         work[index].set(.working, "", at: now)
@@ -151,6 +156,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func resumed(_ id: Int, at now: Date) throws(OrchestratorRefusal) {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].threadID != nil else { throw OrchestratorRefusal("W\(id) has no thread to write to\(work[index].state == .waiting ? " yet." : ": it was closed. Start new work instead.")") }
+        invalidateReview(of: id)
         work[index].set(.working, "", at: now)
         updates.removeAll { $0.work == id }
     }
@@ -159,8 +165,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// The thread's turn ended with `text`, its last message.
     public mutating func turnEnded(_ thread: AgentID, text: String, pullRequest: OrchestratorPullRequest?, at now: Date) {
+        if let pullRequest { pullRequestSeen(thread, pullRequest, at: now) }
         guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return }
-        if let pullRequest { work[index].pullRequest = pullRequest }
         // A person writing in the thread of work that is already settled changes nothing here.
         guard work[index].state == .working || work[index].state == .needsYou else { return }
         let change = work[index].kind == .change
@@ -185,6 +191,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func workingAgain(_ thread: AgentID, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }),
               [.needsYou, .failed, .inReview].contains(work[index].state) else { return }
+        invalidateReview(of: work[index].id)
         work[index].set(.working, "", at: now)
     }
 
@@ -203,6 +210,15 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return false }
         let before = work[index].pullRequest
         guard before != seen || (seen.merged && work[index].state != .merged) else { return false }
+        guard work[index].state != .merged else { return false }
+        if before?.head != seen.head || before?.url != seen.url {
+            invalidateReview(of: work[index].id)
+        } else if seen.checks != before?.checks || seen.availability != before?.availability {
+            work[index].reminded = false
+            if !seen.allowsReadiness, work[index].reviewMark?.action == .readyToMerge {
+                work[index].reviewMark = nil
+            }
+        }
         work[index].pullRequest = seen
         guard seen.merged, work[index].state != .merged else { return false }
         work[index].set(.merged, "", at: now)
@@ -215,6 +231,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func settle(_ id: Int, _ state: OrchestratorWork.State, note: String, at now: Date) throws(OrchestratorRefusal) {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
+        guard [.done, .needsYou, .stopped].contains(state) else { throw OrchestratorRefusal("Invalid outcome.") }
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
         updates.removeAll { $0.work == id }
         trim()
@@ -254,8 +271,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Finished turns the lead was told of and has done nothing about, each named once.
     public mutating func unattended() -> [OrchestratorWork] {
-        guard updates.isEmpty, !work.contains(where: { $0.state == .working }) else { return [] }
-        let left = work.indices.filter { [.inReview, .failed].contains(work[$0].state) && !work[$0].reminded }
+        let left = unattendedIndices
         for index in left { work[index].reminded = true }
         return left.map { work[$0] }
     }
@@ -295,7 +311,14 @@ public struct OrchestratorPullRequest: Codable, Hashable, Sendable {
     public var url: String
     public var merged: Bool
 
-    public init(number: Int, url: String, merged: Bool) {
+    public var head: String?
+    public var checks: Checks?
+    public var availability: Availability?
+
+    public init(number: Int, url: String, merged: Bool, head: String? = nil, checks: Checks? = nil, availability: Availability? = nil) {
+        self.head = head
+        self.checks = checks
+        self.availability = availability
         self.number = number
         self.url = url
         self.merged = merged
@@ -378,6 +401,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var after: [Int] = []
     public var reviews: Int?
     public var reviewRounds = 0
+    public internal(set) var reviewMark: OrchestratorReviewMark?
+    public internal(set) var reviewingHead: String?
     public var pullRequest: OrchestratorPullRequest?
     /// Kept only until its thread has it.
     public var brief: String?
@@ -396,6 +421,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     }
 
     mutating func set(_ state: State, _ detail: String, at now: Date) {
+        reviewMark = nil
         self.state = state
         self.detail = detail
         reminded = false
@@ -416,6 +442,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
+        case reviewMark, reviewingHead
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
 
@@ -434,6 +461,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
         after = try c.decodeIfPresent([Int].self, forKey: .after) ?? []
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
+        reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)
+        reviewingHead = try? c.decodeIfPresent(String.self, forKey: .reviewingHead)
         reviewRounds = try c.decodeIfPresent(Int.self, forKey: .reviewRounds) ?? 0
         pullRequest = try? c.decodeIfPresent(OrchestratorPullRequest.self, forKey: .pullRequest)
         brief = try c.decodeIfPresent(String.self, forKey: .brief)

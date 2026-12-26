@@ -8535,9 +8535,15 @@ public final class SessionServer: @unchecked Sendable {
     /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
     /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
     public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil) async -> Bool {
+        await pushMessage(toAgent: agentID, text: text, delivery: delivery, fleetResultID: fleetResultID, wake: nil)
+    }
+
+    func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task,
+                     fleetResultID: UUID? = nil, wake: OrchestratorWake?) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
-                guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
+                guard wake?.allowed(on: self, for: agentID) != false,
+                      !movingThreads.contains(agentID), peerDeliveries.count < 4096,
                       peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64 else {
                     continuation.resume(returning: false)
                     return

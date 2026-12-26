@@ -91,6 +91,11 @@ struct OrchestratorDeskTests {
             try reporters[work]?.send(.setAgentStatus(agentID: id, status: .done))
         }
 
+        func mailStatus(_ status: AgentStatus) async throws {
+            try mail.send(.setAgentStatus(agentID: lead, status: status))
+            try await eventuallyOnMain("lead status") { self.h.server.state.agents.first { $0.id == self.lead }?.status == status }
+        }
+
         func stop() {
             reporters.values.forEach { $0.closeConnection() }
             mail.closeConnection()
@@ -285,6 +290,58 @@ struct OrchestratorDeskTests {
         try await server.stopOrchestrator(lead)
         try await eventuallyOnMain("its turn to end", timeout: .seconds(30)) { running() == false }
         #expect(s.record.stopped)
+    }
+
+    @Test func reconcileOnlyUncoveredWorkAcrossTicksAndHandoff() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "A", brief: "Say hello"), .init(title: "B", brief: "Say hello"),
+                             .init(title: "Unrelated", brief: "stall"))
+        try await s.runs(3)
+        for work in 1...2 {
+            try await s.finishes(work)
+            try await s.settled(work, .inReview)
+            _ = try await s.news("W\(work)")
+            try await eventuallyOnMain("news delivered") { s.record.updates.isEmpty }
+            let thread = try #require(s.thread(work))
+            let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: work)
+            s.desk.pullRequestSeen(thread.id, ThreadPullRequest(ref: ref, state: .open, headRefOid: "head\(work)"))
+            try await eventuallyOnMain("PR linked") { s.record[work]?.pullRequest?.number == work }
+        }
+        try await s.dispatch(.init(title: "Review A", brief: "stall", reviews: 1))
+        try await s.runs(4)
+        try await eventuallyOnMain("review started") { s.record[4]?.brief == nil }
+        let board = try await s.desk.perform(.status(work: nil), from: s.lead)
+        #expect(board.contains("W1 A | reviewing"))
+        #expect(board.contains("W2 B | awaitingReview"))
+        try await s.mailStatus(.working)
+        await s.desk.tick()
+        #expect(s.record[2]?.reminded == false)
+        try await s.mailStatus(.done)
+        await s.desk.tick()
+        await s.desk.tick()
+        let message = try await s.news("Unattended work")
+        #expect(message.contains("W2 B") && !message.contains("W1 A"))
+        try await eventuallyOnMain("reminder saved") { s.record[2]?.reminded == true }
+        try await s.updateHost {}
+        await s.desk.tick()
+        #expect(s.record.awaitingAttention.isEmpty)
+        let box = Unchecked(value: s.mail)
+        #expect((try? await blocking({ try box.value.readReply(timeout: .milliseconds(300)) })) == nil)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 2)
+        var head = "head2"
+        s.h.server.servePullRequestLinks(.init(closeOnMerge: { false }, lookup: { _ in
+            ThreadPullRequest(ref: ref, state: .open, headRefOid: head)
+        }, removeWorktreeAgent: { _ in nil }))
+        _ = try await s.desk.perform(.review(work: 2, head: "head2", action: .verifying, evidence: "Running suite"), from: s.lead)
+        #expect(s.record[2]?.reviewMark?.action == .verifying)
+        let thread = try #require(s.thread(2))
+        head = "next"
+        await s.h.server.pullRequestLinks?.refresh(thread.id)
+        try await eventuallyOnMain("mark revoked") { s.record[2]?.reviewMark == nil }
+        await #expect(throws: OrchestratorRefusal.self) {
+            try await s.desk.perform(.review(work: 2, head: "head2", action: .readyToMerge, evidence: "Old suite"), from: s.lead)
+        }
     }
 
     @Test func anOrdinaryThreadCannotDispatch() async throws {

@@ -65,6 +65,13 @@ test('a call reaches the host in the shape it decodes', async t => {
   assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work } }], ['lead', { status: {} }]]);
 });
 
+test('review decisions carry the observed head and evidence', async t => {
+  const { calls, tools } = await launch(t, '1');
+  const review = { work: 2, head: 'abc', action: 'verifying', evidence: 'Running unit suite' };
+  await tools.get('orchestrator_review').execute('c3', review);
+  assert.deepEqual(calls[0].request, { review });
+});
+
 test("the host's refusal is the model's error; a lost answer says to look first", async t => {
   const refused = await launch(t, '1', ({ id }) => ({ type: 'error', id, code: 'x', message: 'There is no W9.' }));
   await assert.rejects(refused.tools.get('orchestrator_send').execute('c', { work: 9, text: 'hi' }), /^Error: There is no W9\.$/);

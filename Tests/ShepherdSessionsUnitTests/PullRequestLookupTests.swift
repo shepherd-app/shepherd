@@ -12,6 +12,18 @@ struct PullRequestLookupTests {
         #expect(link?.ref.number == 31 && link?.state == .open)
     }
 
+    @Test func checksAreEvidenceNotApproval() throws {
+        for (rows, expected) in [(#"[]"#, "absent"), (#"[{"conclusion":"SKIPPED"}]"#, "skipped"),
+                                 (#"[{"state":"PENDING"}]"#, "pending"), (#"[{"conclusion":"SUCCESS"}]"#, "passed"),
+                                 (#"[{"state":"SUCCESS"},{"conclusion":"FAILURE"}]"#, "failed")] {
+            let json = #"{"url":"https://github.com/acme/shop/pull/9","state":"OPEN","headRefOid":"abc","statusCheckRollup":\#(rows)}"#
+            let link = try #require(ThreadPullRequest(json: json))
+            #expect(link.orchestratorPull.checks?.rawValue == expected)
+            #expect(link.orchestratorPull.head == "abc")
+            #expect(try JSONDecoder().decode(ThreadPullRequest.self, from: JSONEncoder().encode(link)) == link)
+        }
+    }
+
     @Test func onlyGhSayingSoMeansThereIsNone() throws {
         let errors = Data(#"no pull requests found for branch "agent/refund-events""#.utf8)
         #expect(try ThreadPullRequest.answer(status: 1, output: Data(), errors: errors) == nil)
