@@ -62,6 +62,7 @@ struct MuseSkills {
     }
 
     func expand(_ message: String) throws -> Expansion? {
+        if message.hasPrefix(OrchestratorText.reportOpening) { return nil }
         var seen = Set<String>(), picked = [Entry](), names = [String](), blocks = [String](), instructions = [String]()
         var words = "", start = message.startIndex
         for match in message.matches(of: #/```[\s\S]*?```|`[^`\n]*`|(^|\s)(\$|/skill:)(\S+)/#) {

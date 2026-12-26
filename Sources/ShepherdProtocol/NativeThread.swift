@@ -865,6 +865,8 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
     public var typedCommand: String?
     /// The sender's Fleet dispatch for this result message. Not part of pi's prompt text.
     public var fleetResultID: UUID?
+    /// Set only on a delivery of dispatched work. Read the ordered bodies with `workReports`.
+    public var workReportBatch: NativeWorkReportBatch?
     /// User messages a Project's owner delivered to its coordinator (`NativeProjectInput`), as pi's session marks them. Absent from
     /// older hosts and sessions, where the delivery IDs still recognize a wake-up (`ProjectWakeups`).
     public var projectInput: NativeProjectInput?
@@ -924,7 +926,7 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
         case entryID, role, customType, blocks, toolName, toolCallID, argumentsText, status, isError, truncated
         case timestamp, startedAt, thinkingSeconds, origin, operationID, compaction, question, provider, model
         case designReferences, browserElements, projectAction, timing, argumentBytes, typedCommand, hook, designBoard, fleetResultID
-        case projectInput
+        case projectInput, workReportBatch
     }
 
     public init(from decoder: Decoder) throws {
@@ -956,6 +958,7 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
         argumentBytes = try? c.decodeIfPresent(Int.self, forKey: .argumentBytes)
         typedCommand = try? c.decodeIfPresent(String.self, forKey: .typedCommand)
         fleetResultID = try? c.decodeIfPresent(UUID.self, forKey: .fleetResultID)
+        workReportBatch = try? c.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
         hook = try? c.decodeIfPresent(NativeHookRecord.self, forKey: .hook)
         designBoard = try? c.decodeIfPresent(UUID.self, forKey: .designBoard)
         projectInput = try? c.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)

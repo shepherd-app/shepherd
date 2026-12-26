@@ -48,6 +48,7 @@ struct ClaudeSkills {
     /// Shepherd's native transcript parser expects the named block first. The CLI gets
     /// the same resolved instructions as user content, not an unknown slash command.
     func expanded(_ message: String) throws -> String {
+        if message.hasPrefix(OrchestratorText.reportOpening) { return message }
         var seen = Set<String>(), blocks = [String](), words = "", start = message.startIndex
         for token in message.matches(of: #/```[\s\S]*?```|`[^`\n]*`|(^|\s)(\$|/skill:)(\S+)/#) {
             guard let name = token.3.map(String.init) else { continue }

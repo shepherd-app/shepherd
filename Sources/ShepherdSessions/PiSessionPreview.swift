@@ -108,6 +108,7 @@ public enum PiSessionPreview {
             if message.role == "user" {
                 row.typedCommand = metadata[row.entryID]?.command
                 row.fleetResultID = metadata[row.entryID]?.fleetResultID
+                row.workReportBatch = metadata[row.entryID]?.workReportBatch
                 row.operationID = metadata[row.entryID]?.operationID
                 row.projectInput = row.projectInput ?? metadata[row.entryID]?.projectInput
             }

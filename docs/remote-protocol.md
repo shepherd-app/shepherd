@@ -53,6 +53,7 @@ Local-only capabilities: `local.v1`, `changes.writes.v1`, `terminal.flow.v1` (if
 - **Sidebar icons:** no capability needed. `ShepherdState.sidebarIcons` carries 48 px PNGs (not persisted in `state.json`) + `sidebarIconRevision`; omitted if state exceeds frame limit.
 - **Usage (`usage.dashboard.v1`):** `RemoteRequest.usage` aggregates `.dashboard(UsageDashboardQuery)` across harnesses off-queue (pi sessions, Kestrel `.harness-transcript`, Muse `sessions/**/session.jsonl`). Costs are `reported`, `estimated` (user/catalog price), or `unpricedTokens` (never `$0`). `.setPrice` writes `usage-prices.json` and syncs via fleet (`usagePrice:`). Client queries all Macs in parallel; unavailable Macs show as coverage lines.
 - **Orchestrators:** stored on `Agent.orchestrator`; chat uses `nativeThread`. `orchestrators.v2` offered while enabled (`update_required` otherwise); `experiments.orchestrators.v1` exposes toggle (`orchestratorsEnabled`, default false). Agent tools use `ExtensionMessage.orchestrator` scoped to calling thread's own dispatches. `orchestrators.v1` is retired.
+- **Worker returns:** only host-dispatched update batches carry optional `NativeThreadMessage.workReportBatch`. The original user-role prompt (including the trust warning) stays intact for the agent and older clients. Use `NativeUserBubble.workReports` in place of the bubble text when nonempty, in order, keyed by report ID. Never infer attribution from text. Missing/expired thread origins, old history and altered prompts fall back to ordinary text.
 
 ## Native threads
 
