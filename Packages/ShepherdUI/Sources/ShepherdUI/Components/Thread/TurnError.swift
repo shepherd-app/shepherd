@@ -156,8 +156,11 @@ public struct SHTurnError: View {
                     .foregroundStyle(Color.sh.textSecondary)
                     .frame(width: SHThreadMetrics.chevron)
             }
-            .contentShape(Rectangle())
+            #if os(iOS)
             .touchRow()
+            #else
+            .contentShape(Rectangle())
+            #endif
         }
         .buttonStyle(.plain)
         .shHelp("Everything the provider sent back")
