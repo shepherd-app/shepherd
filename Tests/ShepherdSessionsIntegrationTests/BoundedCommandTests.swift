@@ -222,6 +222,75 @@ struct BoundedCommandTests {
         #expect(failed.status == 7 && String(decoding: failed.errors, as: UTF8.self) == "failure detail\n")
     }
 
+    /// With a minute between looks, only the exit itself can end these runs in time.
+    @Test(arguments: [
+        "printf done; exec >/dev/null 2>&1; sleep 0.2; exit 3", // both outputs close long before the exit
+        "printf done; exec /bin/sh -c 'exec >/dev/null 2>&1; sleep 0.2; exit 3'", // the watch survives an exec
+        "sleep 100 & printf done; exit 3", // a helper keeps the outputs open
+    ])
+    func theLeadersExitWakesTheWaiter(script: String) throws {
+        let start = ContinuousClock.now
+        let result = try BoundedCommand.run(["/bin/sh", "-c", script], directoryFD: nil, environment: [:],
+                                            timeout: 90, outputLimit: 1024, idle: 60_000)
+        #expect(ContinuousClock.now - start < .seconds(30))
+        #expect(result.status == 3 && result.output == Data("done".utf8))
+    }
+
+    @Test func aLeaderThatExitedBeforeItIsWatchedIsNoticedAtOnce() throws {
+        let start = ContinuousClock.now
+        let result = try BoundedCommand.run(["/bin/sh", "-c", "printf done; exit 3"], directoryFD: nil, environment: [:],
+                                            timeout: 90, outputLimit: 1024, idle: 60_000, didSpawn: { pid in
+            var info = siginfo_t()
+            while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) != 0, errno == EINTR {}
+        })
+        #expect(ContinuousClock.now - start < .seconds(30))
+        #expect(result.status == 3 && result.output == Data("done".utf8))
+    }
+
+    /// Its own process: descriptors and their limit belong to the whole process.
+    @Test func everyWayARunEndsClosesItsDescriptorsAndNoSpareOneIsNeeded() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            await completingScenario {
+                func open() -> [Int32] { (0..<4096).filter { fcntl($0, F_GETFD) >= 0 } }
+                @Sendable func ends() async throws {
+                    #expect(try BoundedCommand.run(["/bin/echo", "ok"], timeout: 30).output == Data("ok\n".utf8))
+                    #expect(throws: BoundedCommand.Failure.outputTooLarge) {
+                        try BoundedCommand.run(["/usr/bin/yes"], timeout: 30, outputLimit: 1024)
+                    }
+                    #expect(throws: BoundedCommand.Failure.timedOut) { try BoundedCommand.run(["/bin/sleep", "60"], timeout: 0.05) }
+                    #expect(throws: BoundedCommand.Failure.spawn(ENOENT)) { try BoundedCommand.run(["/nonexistent"], timeout: 30) }
+                    let cancelled = Task.detached { try BoundedCommand.run(["/bin/sleep", "60"], timeout: 60) }
+                    cancelled.cancel()
+                    await #expect(throws: CancellationError.self) { try await cancelled.value }
+                }
+                try await ends() // whatever the process opens once, it opens here
+                let before = open()
+                for _ in 0..<10 { try await ends() }
+                #expect(open() == before)
+
+                // Every descriptor below the lowered limit is taken, so the exit cannot be watched.
+                let full: Int32 = 16
+                var taken: [Int32] = []
+                while taken.last ?? 0 < full { taken.append(dup(STDIN_FILENO)); try #require(taken.last != -1) }
+                var limit = rlimit()
+                #expect(getrlimit(RLIMIT_NOFILE, &limit) == 0)
+                let usual = limit
+                let unwatched = try BoundedCommand.run(["/bin/sh", "-c", "exec >/dev/null 2>&1; sleep 0.1; exit 3"], directoryFD: nil,
+                                                       environment: [:], timeout: 30, outputLimit: 1024, didSpawn: { _ in
+                    var none = usual
+                    none.rlim_cur = rlim_t(full)
+                    #expect(setrlimit(RLIMIT_NOFILE, &none) == 0)
+                    #expect(kqueue() == -1 && errno == EMFILE)
+                })
+                #expect(setrlimit(RLIMIT_NOFILE, &limit) == 0)
+                for fd in taken { close(fd) }
+                #expect(unwatched.status == 3)
+                #expect(open() == before)
+            }
+        }
+        expectScenarioCompleted(result)
+    }
+
     @Test func blockedInputAndOutputOverflowAlsoStopTheirOwnedProcess() async throws {
         let dir = try makeScratchDirectory()
         defer { cleanup(dir) }
