@@ -11,6 +11,24 @@ import ShepherdSessions
 /// committed or not.
 @Suite("Branch card git")
 struct BranchCardGitTests {
+    @Test func untrackedOnlyAndTagCollisionsUseTheWorkingTreeAndRealBase() throws {
+        let repo = try BranchGitTests.Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try repo.commit("feature", "committed\n", in: repo.clone)
+        try git(["tag", "origin/main", "HEAD"], in: repo.clone)
+        try git(["tag", "main", "HEAD"], in: repo.clone)
+        let index = repo.clone.appendingPathComponent(".git/index")
+        let before = try Data(contentsOf: index)
+        try "two\nlines\n".write(to: repo.clone.appendingPathComponent("scratch"), atomically: true, encoding: .utf8)
+        let card = BranchCardGitReader.read(cwd: cwd, base: nil)
+        #expect(card.base == "main" && card.baseRef == "refs/remotes/origin/main")
+        #expect(card.additions == 3 && card.deletions == 0)
+        let missing = BranchCardGitReader.read(cwd: cwd, base: "origin/deleted")
+        #expect(missing.base == nil && missing.additions == 2)
+        #expect(try Data(contentsOf: index) == before)
+    }
+
     @Test func aBranchBehindOriginReadsItsLagAndItsOwnLines() throws {
         let repo = try BranchGitTests.Clone()
         defer { repo.remove() }

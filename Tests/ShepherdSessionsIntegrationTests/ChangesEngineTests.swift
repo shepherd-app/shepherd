@@ -130,6 +130,27 @@ extension ChangesList {
 
 @Suite("Changes engine", .integrationTimeLimit)
 struct ChangesEngineTests {
+    @Test func tagCannotReplaceConfiguredBaseOrManualBranch() async throws {
+        let repo = try ChangesRepo()
+        let h = try ChangesHarness(repo: repo, worktreeBase: "nightly")
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        try repo.git("branch", "nightly")
+        try repo.git("switch", "-qc", "topic")
+        try repo.write("feature", "committed\n")
+        try repo.git("add", ".")
+        try repo.git("commit", "-qm", "topic")
+        try repo.git("tag", "nightly")
+        try repo.git("tag", "topic")
+        let overview = try await h.service.overview(agentID: h.agent)
+        #expect(overview.defaultBase == "nightly" && overview.branch == "topic")
+        #expect(overview.commits.map(\.subject) == ["topic"])
+        #expect(try await h.list(.branch(base: "nightly")).summary == ["A feature"])
+        #expect(try await h.list(.branch(base: nil)).summary == ["A feature"])
+        try repo.git("branch", "-D", "nightly")
+        let missing = try await h.service.overview(agentID: h.agent)
+        #expect(missing.defaultBase == nil && missing.defaultScope == .uncommitted && missing.pullRequest == nil)
+    }
+
     @Test func projectBaseUsesWorkingTreeEvenWithReleaseHistoryAndManualCompareIsTransient() async throws {
         let repo = try ChangesRepo()
         let h = try ChangesHarness(repo: repo, worktreeBase: "origin/nightly", isWorktree: true)

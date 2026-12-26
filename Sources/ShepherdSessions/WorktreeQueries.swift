@@ -419,8 +419,10 @@ extension SessionServer {
                 guard let branch, current.sync?.branch == branch, current.base == base else {
                     throw BranchGit.Failure(message: "Branch or base changed. Refresh before updating.")
                 }
-                return try BranchGit.update(cwd: cwd, base: base, rebase: rebase, timeout: limit, requiresFetch: true,
-                                            expectedBranch: branch, expectedHead: current.sync?.head)
+                let hasOrigin = try BranchGit.git(["remote"], cwd: cwd).split(separator: "\n").contains("origin")
+                let needsFetch = hasOrigin || current.baseRef?.hasPrefix("refs/remotes/") == true
+                return try BranchGit.update(cwd: cwd, base: base, rebase: rebase, timeout: limit, requiresFetch: needsFetch,
+                                            expectedBranch: branch, expectedHead: current.sync?.head, confirmation: current)
             }.value
             if case .conflict(let stopped) = outcome { return .branchUpdate(conflict(stopped)) }
             return .branchUpdate(nil)

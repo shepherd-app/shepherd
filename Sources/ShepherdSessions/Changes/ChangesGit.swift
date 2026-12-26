@@ -197,8 +197,11 @@ enum ChangesParse {
         text.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
             guard parts.count >= 3 else { return nil }
-            let ref = parts[0], name = parts[1]
+            let ref = parts[0]
             let isRemote = ref.hasPrefix("refs/remotes/")
+            // refname:short can gain heads/ or remotes/ when a tag collides.
+            let prefix = isRemote ? "refs/remotes/" : "refs/heads/"
+            let name = ref.hasPrefix(prefix) ? String(ref.dropFirst(prefix.count)) : parts[1]
             // A remote's HEAD is a pointer to one of its branches, not a branch.
             if isRemote, ref.hasSuffix("/HEAD") { return nil }
             let worktree = parts.count > 3 && !parts[3].isEmpty ? parts[3] : nil

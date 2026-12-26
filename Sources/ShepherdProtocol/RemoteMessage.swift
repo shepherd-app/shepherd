@@ -1060,8 +1060,18 @@ public struct BranchSyncStatus: Codable, Hashable, Sendable {
     public let ahead: Int?
     public let behind: Int?
     public let readOnlyReason: String?
+    /// Opaque host-run fingerprint. Never send URLs, paths or config values.
+    public let writeIdentity: String?
+    /// Absent on older hosts. Only an explicitly eligible new branch may publish.
+    public let publishable: Bool?
 
-    public init(branch: String, head: String, upstream: String?, tip: String?, ahead: Int?, behind: Int?, readOnlyReason: String?) {
+    public var canPublish: Bool { writeIdentity != nil && upstream == nil && publishable == true }
+    public var canPush: Bool {
+        canPublish || (writeIdentity != nil && readOnlyReason == nil && upstream != nil && behind == 0 && (ahead ?? 0) > 0)
+    }
+
+    public init(branch: String, head: String, upstream: String?, tip: String?, ahead: Int?, behind: Int?, readOnlyReason: String?,
+                writeIdentity: String? = nil, publishable: Bool? = nil) {
         self.branch = branch
         self.head = head
         self.upstream = upstream
@@ -1069,6 +1079,8 @@ public struct BranchSyncStatus: Codable, Hashable, Sendable {
         self.ahead = ahead
         self.behind = behind
         self.readOnlyReason = readOnlyReason
+        self.writeIdentity = writeIdentity
+        self.publishable = publishable
     }
 }
 

@@ -11,6 +11,80 @@ import Testing
 /// update exactly.
 @Suite("Branch git")
 struct BranchGitTests {
+    @Test func requiredFetchCannotIntegrateAChangedLocalNamesake() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        try git(["switch", "-qc", "local-base"], in: repo.clone)
+        try repo.commit("only-local", "unexpected", in: repo.clone)
+        try git(["switch", "-q", "agent/refund-events"], in: repo.clone)
+        let before = try repo.head()
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.update(cwd: repo.clone.path, base: "local-base", rebase: false, requiresFetch: true)
+        }
+        #expect(try repo.head() == before)
+    }
+
+    @Test func firstPublishRequiresAnUnconfiguredAndAbsentDestination() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        func read() -> BranchCardGit { BranchCardGitReader.read(cwd: cwd, base: nil) }
+        let first = read()
+        #expect(first.canPublish && first.canPush && first.sync?.ahead == nil)
+        try git(["branch", branch], in: repo.origin)
+        try repo.commit("new", "ours", in: repo.clone)
+        let before = try git(["rev-parse", branch], in: repo.origin)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch, expected: read().sync) }
+        #expect(try git(["rev-parse", branch], in: repo.origin) == before)
+        try git(["fetch", "-q"], in: repo.clone)
+        #expect(!read().canPublish && !read().canPush)
+        try git(["branch", "--set-upstream-to=origin/\(branch)"], in: repo.clone)
+        #expect(!read().canPublish && read().canPush)
+        try git(["update-ref", "-d", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        #expect(!read().canPublish && !read().canPush)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch) }
+    }
+
+    @Test func commitAndPushRejectsChangedDestinationEvenAfterSuccessfulCommit() throws {
+        let repo = try Clone(), replacement = try Clone()
+        defer { repo.remove(); replacement.remove() }
+        let cwd = repo.clone.path
+        let before = try #require(BranchGit.tracking(cwd))
+        try repo.commit("file", "committed", in: repo.clone)
+        let commit = try repo.head()
+        try git(["remote", "set-url", "--push", "origin", replacement.origin.path], in: repo.clone)
+        #expect(BranchGit.tracking(cwd)?.canPublish == false)
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.pushCommitted(cwd: cwd, commit: commit, expected: before)
+        }
+        #expect(try git(["branch", "--list", before.branch], in: replacement.origin).isEmpty)
+        #expect(try repo.head() == commit)
+    }
+
+    @Test func changedTrackingOrOriginInvalidatesConfirmation() throws {
+        let repo = try Clone(), other = try Clone()
+        defer { repo.remove(); other.remove() }
+        let cwd = repo.clone.path, branch = try repo.branch()
+        try git(["branch", branch], in: repo.origin)
+        try git(["fetch", "-q"], in: repo.clone)
+        try git(["branch", "--set-upstream-to=origin/\(branch)"], in: repo.clone)
+        let card = BranchCardGitReader.read(cwd: cwd, base: "main")
+        let expected = try #require(card.sync)
+        #expect(expected.behind == 0 && expected.ahead == 0 && !card.canPush)
+        try git(["remote", "set-url", "origin", other.origin.path], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch, expected: expected) }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.sync(cwd: cwd, expected: expected, method: .pull) }
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.update(cwd: cwd, base: "main", rebase: true, confirmation: card)
+        }
+        #expect(try git(["branch", "--list", branch], in: other.origin).isEmpty)
+        try git(["remote", "set-url", "origin", repo.origin.path], in: repo.clone)
+        try git(["branch", "--set-upstream-to=origin/main"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.sync(cwd: cwd, expected: expected, method: .pull) }
+        try git(["switch", "-q", "main"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch, expected: expected) }
+    }
+
     @Test(arguments: [BranchGit.SyncMethod.merge, .rebase])
     func pullOnlyFastForwardsAndDivergenceNeedsExplicitIntegration(method: BranchGit.SyncMethod) throws {
         let repo = try Clone()
@@ -147,7 +221,10 @@ struct BranchGitTests {
         try repo.commit("ledger.go", "a\nB\n", in: repo.clone)
         try repo.commit("ledger.go", "a\nB\nc\n", in: repo.clone)
         #expect(throws: (any Error).self, "no upstream before the first push") { try git(["rev-parse", "@{upstream}"], in: repo.clone) }
-        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events")
+        let publish = try #require(BranchGit.tracking(repo.clone.path))
+        #expect(publish.canPublish)
+        try BranchGit.push(cwd: repo.clone.path, branch: "agent/refund-events", expected: publish)
+        #expect(BranchGit.tracking(repo.clone.path)?.canPush == false)
         #expect(try git(["rev-parse", "agent/refund-events"], in: repo.origin) == git(["rev-parse", "HEAD"], in: repo.clone))
         #expect(try git(["rev-list", "--count", "@{upstream}..HEAD"], in: repo.clone).trimmingCharacters(in: .whitespacesAndNewlines) == "0")
         #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: repo.clone.path, branch: "--force") }
@@ -269,9 +346,12 @@ struct BranchGitTests {
         #expect(try BranchGit.update(cwd: repo.clone.path, base: "main", rebase: true) == .done)
         #expect(try repo.head("HEAD~1") == repo.head("origin/main"))
 
-        // A base only this checkout has was never going to be fetched.
+        // Local-only is an explicit choice, never a fallback from a required fetch.
         try git(["branch", "local-base", "origin/main"], in: repo.clone)
-        #expect(try BranchGit.update(cwd: repo.clone.path, base: "local-base", rebase: true, requiresFetch: true) == .done)
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.update(cwd: repo.clone.path, base: "local-base", rebase: true, requiresFetch: true)
+        }
+        #expect(try BranchGit.update(cwd: repo.clone.path, base: "local-base", rebase: true, requiresFetch: false) == .done)
     }
 
     @Test(arguments: [

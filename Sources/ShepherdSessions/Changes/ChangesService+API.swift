@@ -140,7 +140,7 @@ extension ChangesService {
                          removed: files.reduce(0) { $0 + $1.removed })
         }
         func mergeBase(_ ref: String?, _ tip: String?) -> String? {
-            guard let ref, let tip, let id = commit(ref, in: repository) else { return nil }
+            guard let ref, let tip, let id = comparisonCommit(ref, in: repository) else { return nil }
             let result = try? ChangesGit.run(["merge-base", id, tip], in: repository.root)
             return result?.status == 0 ? result?.trimmed : nil
         }
