@@ -35,6 +35,13 @@ public struct ClaudeHarness: AgentHarness {
     public func listingFailed(_ error: any Error) -> Bool { true }
     public var retriesFailedListing: Bool { true }
 
+    func launchModels() throws -> ModelListing {
+        guard let executable else { throw LaunchInventory.Problem.notInstalled }
+        let account = ClaudeAccount(executable: executable, root: home)
+        guard try account.signedIn() else { throw LaunchInventory.Problem.noModels }
+        return Self.listing(try account.reportedModels())
+    }
+
     public func models() throws -> ModelListing { try models { _ in } }
 
     /// Never waits for Claude Code to download the account's catalog: `revised` is given it, and later ones.

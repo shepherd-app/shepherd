@@ -184,9 +184,15 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     /// The harness a listed model names and the model as that harness knows it. A bare id is pi's. Only a lead before
     /// the provider counts: a model id keeps its own colons ("openrouter/vendor/model:free").
     public static func parse(_ listed: String) -> (engine: AgentEngine, model: String) {
+        let parsed = parseLaunch(listed)
+        return (parsed.engine ?? .pi, parsed.model)
+    }
+
+    /// New launch intent, not a persisted or picker ID. Only an actual prefix selects a harness.
+    public static func parseLaunch(_ listed: String) -> (engine: AgentEngine?, model: String) {
         guard let colon = listed.firstIndex(of: ":"), colon != listed.startIndex,
               !listed[..<colon].contains("/"),
-              listed[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return (.pi, listed) }
+              listed[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return (nil, listed) }
         return (AgentEngine(rawValue: String(listed[..<colon])), String(listed[listed.index(after: colon)...]))
     }
 }

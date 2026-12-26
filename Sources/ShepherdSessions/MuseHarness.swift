@@ -175,6 +175,15 @@ struct MuseHarness: AgentHarness {
     func listingFailed(_ error: any Error) -> Bool { true }
     var retriesFailedListing: Bool { true }
 
+    /// An unrecognized reply cannot authorize a saved model list.
+    static func accountReady(_ state: String?) throws -> Bool {
+        switch state {
+        case "accountLogin", "apiKey", "envKey": true
+        case "loggedOut": false
+        default: throw Problem(description: "Muse Code didn’t report its sign-in status.")
+        }
+    }
+
     /// Asks `muse serve` whether it is signed in, then for its models: it lists what it saved even when signed out, and none
     /// where it couldn't fetch any. A login or key Meta refuses still reads as signed in; with no saved list, only Muse's log
     /// tells that from the other failures, and it lists none as signed out does. Muse answers with a saved list at once and
@@ -221,7 +230,7 @@ struct MuseHarness: AgentHarness {
                     reply.append(Data((#"{"jsonrpc":"2.0","method":"initialized"}"# + "\n").utf8))
                     reply.append(request(2, "account/read"))
                 case 2:
-                    if result?["state"] as? String == "loggedOut" {
+                    if try !accountReady(result?["state"] as? String) {
                         answered(ModelListing(models: [], defaultModel: nil))
                         return nil
                     }

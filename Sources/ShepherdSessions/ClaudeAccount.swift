@@ -242,6 +242,16 @@ public struct ClaudeAccount: Sendable {
         }
     }
 
+    /// Launch validation must not add the picker's shipped suggestions to the CLI's response.
+    func reportedModels() throws -> [Model] {
+        let rows = try reportedRows()
+        if Self.isBuiltIn(rows), try !hasKey() {
+            guard let downloaded = try downloadedModels() else { throw Failure.unavailable }
+            return downloaded
+        }
+        return Self.models(from: rows)
+    }
+
     private func reportedRows() throws -> [[String: Any]] { try control(["subtype": "initialize"]) { try Self.rows($0) } }
 
     /// Claude Code's catalog as of 2.1.358, for the moment before an account's own has downloaded.

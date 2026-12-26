@@ -171,6 +171,14 @@ struct CodexHarness: AgentHarness {
     func listingFailed(_ error: any Error) -> Bool { true }
     var retriesFailedListing: Bool { true }
 
+    /// A local backend can explicitly waive OpenAI auth. A missing reply cannot.
+    static func accountReady(_ result: [String: Any]) throws -> Bool {
+        if result["requiresOpenaiAuth"] as? Bool == false { return true }
+        if let account = result["account"] as? [String: Any], let type = account["type"] as? String, !type.isEmpty { return true }
+        if result["requiresOpenaiAuth"] as? Bool == true, result["account"] is NSNull { return false }
+        throw Problem(description: "Codex didn’t report its sign-in status.")
+    }
+
     /// Asks a short-lived `codex app-server` whether it is signed in, then for every page of its models.
     static func catalog(binary: URL, home: URL, environment: [String: String], timeout: TimeInterval = 30) throws -> ModelListing {
         func line(_ frame: [String: Any]) throws -> Data {
@@ -201,7 +209,7 @@ struct CodexHarness: AgentHarness {
                         reply.append(try line(["method": "initialized"]))
                         reply.append(try line(["id": asked, "method": "account/read", "params": ["refreshToken": false]]))
                     case 3:
-                        if !(result["account"] is [String: Any]), result["requiresOpenaiAuth"] as? Bool == true {
+                        if try !accountReady(result) {
                             listing = ModelListing(models: [], defaultModel: nil)
                             return nil
                         }

@@ -378,7 +378,13 @@ final class HarnessOffer: @unchecked Sendable {
         if engine == .antigravity {
             guard case .ready? = antigravity.snapshot else { return false }
         }
-        return lock.withLock { switched[engine.rawValue] ?? (store != nil || engine == .pi) }
+        return enabled(engine)
+    }
+
+    /// Setting only. Launch discovery distinguishes switched off from missing or still checking.
+    func enabled(_ engine: AgentEngine) -> Bool {
+        let managed = runtimeStore(for: engine) != nil
+        return lock.withLock { switched[engine.rawValue] ?? (managed || engine == .pi) }
     }
 
     func set(_ switched: [String: Bool]) -> Bool {
@@ -391,6 +397,8 @@ final class HarnessOffer: @unchecked Sendable {
 
     /// Rises when a harness's models may have changed (`invalidate`).
     var invalidations: Int { lock.withLock { generation } }
+
+    func revision(of id: AgentEngine) -> Int { lock.withLock { versions[id] ?? 0 } }
 
     func invalidate(_ id: AgentEngine) {
         lock.withLock {
