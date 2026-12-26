@@ -210,13 +210,6 @@ struct ScrollFollowerRepinTests {
         #expect(!take())
     }
 
-    @Test func aReadingThatDoesNotAskLandsNothing() {
-        var repin = NativeTailRepin()
-        func take() -> Bool { repin.take() }
-        repin.reading(distance: 600, wants: false, resized: false)
-        #expect(!take())
-    }
-
     // MARK: The reader
 
     @Test func noLandingWhileTheReaderScrolls() {

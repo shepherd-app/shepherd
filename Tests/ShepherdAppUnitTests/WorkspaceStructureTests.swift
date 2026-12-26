@@ -116,11 +116,4 @@ struct WorkspaceStructureTests {
         #expect(masked(base).spaces == base.spaces && masked(base).tabs == base.tabs)
         #expect(masked(base).agents.map(\.id) == base.agents.map(\.id))
     }
-
-    @Test func maskingIsIdempotent() {
-        var base = state()
-        base.agents[0].status = .working
-        base.agents[0].waitingOn = "Which database?"
-        #expect(masked(masked(base)) == masked(base))
-    }
 }

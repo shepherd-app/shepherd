@@ -258,7 +258,7 @@ struct ThreadTailFlowTests {
         var timeline: [(t: Double, state: State)] = []
         private let started = ContinuousClock.now
 
-        init(host: FlowHost, size: CGSize, native: Bool, preview: NativeThreadStore.Preview? = nil) {
+        init(host: FlowHost, size: CGSize, native: Bool = ThreadTailAnchor.isNative, preview: NativeThreadStore.Preview? = nil) {
             self.host = host
             window = OffscreenWindow(size: size, dark: true)
             let request: NativeThreadStore.Request = { [host] in await host.answer($0) }
@@ -477,23 +477,15 @@ struct ThreadTailFlowTests {
         }
     }
 
-    /// Before macOS 27 the thread anchors itself to its tail (`ThreadTailAnchor.isNative`).
+    /// The macOS 26 runner's lazy stack strands an anchored thread at its opening.
     static var beforeMacOS27: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 }
 
     /// A deck over a long history, open on its tail, for `body`, and then `expectSettled`. It
-    /// follows its tail by scrolling alone unless `native` anchors it. `history` replaces the
+    /// keeps its tail as the app does (`ThreadTailAnchor.isNative`); `native: false` drives the unanchored mode, which no
+    /// build ships, so a test needs a reason to pass it. `history` replaces the
     /// host's generated one, `configure` sets the host up, `previewing` gives the thread what it previewed from pi's session file, and
     /// `repairs` is how many times the guard may put the thread back over the whole sequence.
-    ///
-    /// An anchored thread in a short window stays blank for seconds at its opening on the macOS 26
-    /// runner (the known issue in `ThreadBlankScreenTests`, 900x600 and 1100x700, the same 8 cases
-    /// before and after the guard): the anchored short cases are known issues before macOS 27. So is
-    /// following by scrolling there, a mode the thread only uses from macOS 27 and that the slow
-    /// runner's stack can leave short of its tail for longer than a test waits. And so are the tall
-    /// anchored cases: the runner's stack strands a 9,000 pt-row thread at its opening in them too
-    /// (1400x1100 timed out on #190), and the guard exists for macOS 27's stack, so before 27 the whole
-    /// sequence is an intermittent known issue.
-    static func withDeck(size: CGSize, mix: Mix = .moderate, native: Bool = false, turns: Int = 120,
+    static func withDeck(size: CGSize, mix: Mix = .moderate, native: Bool = ThreadTailAnchor.isNative, turns: Int = 120,
                          history: [NativeThreadMessage]? = nil, previewing: Bool = false,
                          repairs: Int = ThreadTailGuard.maxAttempts * 3, configure: (FlowHost) -> Void = { _ in },
                          _ body: (Deck) async throws -> Void) async throws {
@@ -508,10 +500,8 @@ struct ThreadTailFlowTests {
             SHRenderProbe.stop()
             deck.close()
         }
-        try await withKnownIssue("an anchored thread stays blank at its opening in a short window before macOS 27", isIntermittent: true) {
-            try await body(deck)
-            try await deck.expectSettled(repairs: repairs)
-        } when: { beforeMacOS27 }
+        try await body(deck)
+        try await deck.expectSettled(repairs: repairs)
     }
 
     // MARK: Opening
@@ -520,20 +510,17 @@ struct ThreadTailFlowTests {
     struct OpeningCase: Sendable, CustomTestStringConvertible {
         var size: CGSize
         var mix: Mix
-        var native: Bool
-        var testDescription: String {
-            "\(Int(size.width))x\(Int(size.height)), \(mix.testDescription), \(native ? "anchored" : "following by scrolling")"
-        }
+        var testDescription: String { "\(Int(size.width))x\(Int(size.height)), \(mix.testDescription)" }
     }
 
     nonisolated static let openings = sizes.flatMap { size in
-        [Mix.moderate, .giant].flatMap { mix in [false, true].map { OpeningCase(size: size, mix: mix, native: $0) } }
+        [Mix.moderate, .giant].map { OpeningCase(size: size, mix: $0) }
     }
 
-    /// A long thread opens on its tail, whether or not the scroll view anchors itself there.
+    /// A long thread opens on its tail.
     @Test(arguments: openings)
     func aLongThreadOpensOnItsTail(_ c: OpeningCase) async throws {
-        try await Self.withDeck(size: c.size, mix: c.mix, native: c.native) { deck in
+        try await Self.withDeck(size: c.size, mix: c.mix) { deck in
             try await deck.open()
         }
     }
@@ -553,7 +540,7 @@ struct ThreadTailFlowTests {
         let host = FlowHost(turns: 0, mix: .moderate)
         host.all = [Fx.user("prompt", "Check the project.", at: Fx.base),
                     Fx.reply("reply", "The check is complete.", at: Fx.base + 1)]
-        let deck = Deck(host: host, size: CGSize(width: 1400, height: 1100), native: false)
+        let deck = Deck(host: host, size: CGSize(width: 1400, height: 1100))
         defer { deck.close() }
         try await deck.open()
         deck.store.draft = "Keep this unsent draft."
@@ -587,22 +574,19 @@ struct ThreadTailFlowTests {
         var panel: CGFloat
         /// Paragraphs in the turn's final reply.
         var paragraphs = 3
-        var native: Bool
         var testDescription: String {
-            "\(Int(size.width))x\(Int(size.height)) with a \(Int(panel)) pt panel, a \(paragraphs)-paragraph reply, \(native ? "anchored" : "following by scrolling")"
+            "\(Int(size.width))x\(Int(size.height)) with a \(Int(panel)) pt panel, a \(paragraphs)-paragraph reply"
         }
     }
 
-    nonisolated static let panels = [false, true].flatMap { native in
-        [PanelCase(size: short, panel: 260, native: native), PanelCase(size: tall, panel: 140, native: native),
-         PanelCase(size: tall, panel: 500, native: native), PanelCase(size: tall, panel: 140, paragraphs: 12, native: native)]
-    }
+    nonisolated static let panels = [PanelCase(size: short, panel: 260), PanelCase(size: tall, panel: 140),
+                                     PanelCase(size: tall, panel: 500), PanelCase(size: tall, panel: 140, paragraphs: 12)]
 
     /// An agent opens a terminal in the middle of a turn: the panel slides in under the thread,
     /// goes again, comes back, and the turn finishes into its footer and its card with the panel
     /// open. In the 900x600 window with the 260 pt panel the thread has 194 pt of room.
     static func aTurnWithATerminalPanelOpeningAndClosing(_ c: PanelCase) async throws {
-        try await withDeck(size: c.size, native: c.native) { deck in
+        try await withDeck(size: c.size) { deck in
             deck.model.panelHeight = c.panel
             try await deck.open()
             let promptAt = Fx.base + 20_000 * 60_000
@@ -777,9 +761,8 @@ struct ThreadTailFlowTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func workersFinishingDuringLongTurnsKeepTheTranscriptVisible(native: Bool) async throws {
-        try await Self.withDeck(size: CGSize(width: 2000, height: 870), native: native) { deck in
+    @Test func workersFinishingDuringLongTurnsKeepTheTranscriptVisible() async throws {
+        try await Self.withDeck(size: CGSize(width: 2000, height: 870)) { deck in
             deck.model.tray = true
             try await deck.open()
             for turn in 0..<2 {
@@ -842,7 +825,7 @@ struct ThreadTailFlowTests {
         func builtRows(in view: NSView) -> Int {
             (view is ThreadTailGuard.RowMarker ? 1 : 0) + view.subviews.reduce(0) { $0 + builtRows(in: $1) }
         }
-        try await Self.withDeck(size: Self.tall, native: true) { deck in
+        try await Self.withDeck(size: Self.tall) { deck in
             try await deck.open()
             let full = builtRows(in: deck.page)
             deck.model.liveResizing = true

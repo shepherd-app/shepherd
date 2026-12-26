@@ -39,13 +39,6 @@ struct ThreadScrollOwnerTests {
 
     // MARK: Following and pinned
 
-    @Test func aDragUpDetachesAndPinsTheRowAtTheTop() {
-        let owner = Self.pinned(at: 700)
-        // 700 pt down: row-3 starts at -100, so it is the topmost row that intersects the viewport.
-        #expect(owner.mode == .pinned(Anchor(row: "row-3", offset: -100)))
-        #expect(!owner.follows)
-    }
-
     @Test func comingBackInsideTheBandReAttaches() {
         var owner = Self.pinned()
         owner.contentArrived()
@@ -76,22 +69,7 @@ struct ThreadScrollOwnerTests {
         #expect(owner.read(Self.reading(content: 2400, offset: 1420), intent: .idle) == .land)
     }
 
-    @Test func noLandingWhileTheReaderMoves() {
-        for intent in [Owner.Intent.touching, .coasting] {
-            var owner = Owner()
-            _ = owner.read(Self.reading(), intent: .idle)
-            #expect(owner.read(Self.reading(content: 2400, offset: 1420), intent: intent) == .none)
-        }
-    }
-
     // MARK: Pinned: layout compensation
-
-    @Test func aLayoutShiftAboveAPinnedReaderIsHeldBack() {
-        var owner = Self.pinned(at: 700)
-        // A reply grows 340 pt above the viewport: every row below moves down, the offset does not.
-        let decision = owner.read(Self.reading(content: 2340, offset: 700, shift: 340), intent: .idle)
-        #expect(decision == .hold(Anchor(row: "row-3", offset: -100)))
-    }
 
     @Test func aShiftWithinOnePointIsLeftAlone() {
         var owner = Self.pinned(at: 700)

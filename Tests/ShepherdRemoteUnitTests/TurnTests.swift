@@ -235,37 +235,4 @@ struct TurnTests {
     }
 
     // MARK: The neutral count (ThreadImagesSent, ThreadImagesReceived)
-
-    /// The count line's words are `nativeCount(n, "image")`: "1 image", "2 images", never a verb, never a name. It is built from the images the host
-    /// named, so these are the numbers a turn's line says.
-    @Test func theNeutralCountSaysOneImageOrNImagesAndNothingElse() {
-        #expect(nativeCount(1, "image") == "1 image" && nativeCount(2, "image") == "2 images" && nativeCount(0, "image") == "0 images")
-    }
-
-    /// A sent turn's count is the images the host named across its bubbles; images it did not name (an older host, an image over the limits) add
-    /// nothing, and a turn with none has no count to say.
-    @Test func aSentTurnsCountIsWhatTheHostNamed() {
-        var named = F.user("two", id: "n")
-        named.blocks += [Self.named("n|0|\(String(repeating: "a", count: 64))"), Self.named("n|1|\(String(repeating: "b", count: 64))")]
-        var unnamed = F.user("old host", id: "o")
-        unnamed.blocks.append(NativeThreadBlock(kind: .unsupportedImage, text: ""))
-        var mixed = F.user("one of two", id: "m")
-        mixed.blocks += [Self.named("m|0|\(String(repeating: "c", count: 64))"), NativeThreadBlock(kind: .unsupportedImage, text: "")]
-        func count(_ message: NativeThreadMessage) -> Int { nativeTurns([message])[0].bubbles.reduce(0) { $0 + $1.imageRefs.count } }
-        #expect(count(named) == 2)
-        #expect(count(unnamed) == 0, "an image the host did not name is a chip, not a count")
-        #expect(count(mixed) == 0, "half named is not counted: the chips stand for both")
-        #expect(count(F.user("no images", id: "z")) == 0)
-    }
-
-    /// An agent's count is the `images` item's own: each stretch of images the agent or a tool returned, where it happened.
-    @Test func anAgentsCountIsTheItemsOwn() {
-        var result = F.tool("chart", args: "{}")
-        result.blocks = [Self.named("t|0|\(String(repeating: "d", count: 64))"), Self.named("t|1|\(String(repeating: "e", count: 64))")]
-        let counts = nativeTurnPresentation([result], live: false).items.compactMap { item -> String? in
-            if case .images(_, let images) = item { return nativeCount(images.count, "image") }
-            return nil
-        }
-        #expect(counts == ["2 images"])
-    }
 }

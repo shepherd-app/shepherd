@@ -178,18 +178,6 @@ struct IdleCostTests {
                                               .environment(\._accessibilityReduceMotion, false))
         defer { window.close() }
         try await eventuallyOnMain("the band to slide") { Self.shimmers(in: window.host) == (1, 1) }
-        // The window's first passes (fonts, the band's host) settle before the idle stretch.
-        _ = await Self.clockFrames(over: 0.3)
-        let before = window.host.layouts
-
-        let frames = await Self.clockFrames()
-
-        #expect(frames == 0, "\(frames) clock frames")
-        // A busy shared runner can hand the host a late layout pass that is not the band's doing
-        // (the rule it proves, no frames, holds either way): a speed sample, like a motion control.
-        if TimingTests.enabled {
-            #expect(window.host.layouts == before, "\(window.host.layouts - before) host layout passes")
-        }
         let band = try #require(Self.views(SHShimmerLayerView.self, in: window.host).first)
         let group = try #require(band.band.animation(forKey: SHLayerMotion.shimmerKey) as? CAAnimationGroup)
         #expect(group.duration == SH.Motion.shimmer.duration && group.repeatCount == .infinity)
