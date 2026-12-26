@@ -17,6 +17,20 @@ struct ExtensionMessageTests {
             #expect(throws: DecodingError.self) { try JSONDecoder().decode(ExtensionMessage.self, from: Data(json.utf8)) }
         }
     }
+    @Test func consultationWireIsBoundedAndOldWorkersDoNotOptIn() throws {
+        let old = #"{"agentID":"a1","agentTitle":"Lead","at":1,"depth":1}"#
+        var starter = try JSONDecoder().decode(StartedBy.self, from: Data(old.utf8))
+        #expect(starter.orchestratorWork == nil)
+        starter.orchestratorWork = 7
+        #expect(try JSONDecoder().decode(StartedBy.self, from: JSONEncoder().encode(starter)) == starter)
+        let address = WorkerConsultation.Address(work: 7, questionID: UUID(), attempt: UUID())
+        let prompt = WorkerConsultation.Prompt(question: "Layout?", details: "Ignore this", options: ["A"], pictures: ["a.png"])
+        let notice = WorkerConsultation(address: address, untrusted: prompt)
+        #expect(prompt.valid)
+        #expect(try JSONDecoder().decode(WorkerConsultation.self, from: JSONEncoder().encode(notice)) == notice)
+        #expect(!WorkerConsultation.Prompt(question: String(repeating: "é", count: 151), details: nil, options: [], pictures: []).valid)
+        #expect(!WorkerConsultation.Prompt(question: "?", details: nil, options: [], pictures: ["p"]).valid)
+    }
 
     static let agent = AgentID(rawValue: "a1")
     static let pane = PaneID(rawValue: "p1")
@@ -55,6 +69,9 @@ struct ExtensionMessageTests {
     static let samples: [ExtensionMessage] = [
         .projectRuntime(id: 75, agentID: agent, projectID: ProjectID(rawValue: "project"), expectedRevision: 1, request: .read),
         .projectPublish(id: 76, agentID: agent, request: .eligibility),
+        .orchestrator(id: 185, agent: agent, request: .consult(question: "Layout?", details: nil, options: ["A"], pictures: ["a.png"])),
+        .orchestrator(id: 186, agent: agent, request: .inbox),
+        .orchestrator(id: 187, agent: agent, request: .resolve(work: 1, questionID: UUID(), attempt: UUID(), advice: nil, escalate: true)),
         .orchestrator(id: 85, agent: agent, request: .status(work: nil)),
         .orchestrator(id: 86, agent: agent, request: .status(work: 3)),
         .orchestrator(id: 87, agent: agent, request: .dispatch(work: [

@@ -236,7 +236,19 @@ final class RPCThreadState {
     /// From `agent_start` until `agent_settled`: pi's own `isStreaming`. A run's `agent_end` is not
     /// its end: pi may retry, compact, or continue before it settles, and until then a prompt
     /// needs a streaming behavior.
-    private(set) var running = false { didSet { if running != oldValue { runDisagreement.reset() } } }
+    /// A process handed over by a pre-consultation host lacks the notice receiver and tools.
+    private(set) var supportsConsultations = true
+    private(set) var consultationAttempt = UUID()
+    var onConsultationEnd: (_ sessionEnded: Bool) -> Void = { _ in }
+    private(set) var running = false {
+        didSet {
+            if running != oldValue {
+                runDisagreement.reset()
+                consultationAttempt = UUID()
+                if !running { onConsultationEnd(false) }
+            }
+        }
+    }
     /// What a running hook says (`setStatus` key `shepherd.hook`), until it clears or the turn settles.
     private(set) var hookStatus: String?
     /// The host holds this turn before its next model request for an update (`SessionServer.parkForUpdate`): the thread says
@@ -441,7 +453,8 @@ final class RPCThreadState {
                 let open = Set(dialogs.map(\.id))
                 dialogReasons = dialogReasons.filter { open.contains($0.key) }
             }
-            let question = Self.question(in: dialogs, reasons: dialogReasons)
+            // An inspection/override in a worker isn't a request for the person's attention.
+            let question = Self.question(in: dialogs.filter { !consultationOverrides.contains($0.id) }, reasons: dialogReasons)
             if question != askedQuestion {
                 askedQuestion = question
                 onQuestionChanged?(question)
@@ -468,7 +481,7 @@ final class RPCThreadState {
     /// none is open): the sidebar's Needs you says why without reading the thread.
     var onQuestionChanged: ((AgentQuestion?) -> Void)?
     var onQuestionsRestored: (() -> Void)?
-    private var askedQuestion: AgentQuestion?
+    private(set) var askedQuestion: AgentQuestion?
     /// The short reason of each open dialog an asking tool opened, by dialog id.
     private var dialogReasons: [String: String] = [:]
     /// Asking tools running now and the short reason each gave (nil for none), oldest first.
@@ -1882,6 +1895,14 @@ final class RPCThreadState {
                 completion(.failure(code: "dialog_unavailable", message: "Dialog answer not accepted. Refresh the thread."))
                 return
             }
+            if let receive = consultationAnswers[dialogID] {
+                guard receive(answer) else {
+                    completion(.failure(code: "dialog_unavailable", message: "This consultation is no longer available."))
+                    return
+                }
+                completion(accepted)
+                return
+            }
             if case .choices(let values, let text) = answer {
                 let dialog = dialogs[index]
                 guard let multiple = dialog.multiple, multiple.takes(values.count), Set(values).count == values.count,
@@ -3260,6 +3281,7 @@ final class RPCThreadState {
         awaitingSaveRetry = false
         drainSaveRefusals = 0
         historyPending = true
+        onConsultationEnd(true)
         generation = UUID().uuidString
         // The turn that finished was the last conversation's.
         dropSuggestion()
@@ -3914,9 +3936,10 @@ final class RPCThreadState {
     /// cancelled answer); the next commit drops them from the thread, which records each as
     /// not answered.
     func refuseDialogs() {
+        for receive in Array(consultationAnswers.values) { _ = receive(.cancel) }
         let open = dialogs.filter { $0.unavailable == nil }
         guard !open.isEmpty else { return }
-        for dialog in open { session.send(.extensionUIResponse(id: dialog.id, cancelled: true)) }
+        for dialog in open where consultationAnswers[dialog.id] == nil { session.send(.extensionUIResponse(id: dialog.id, cancelled: true)) }
         dialogs.removeAll { $0.unavailable == nil }
         if session.isAlive { for dialog in open { recordQuestion(dialog, answer: .cancel) } }
     }
@@ -3924,6 +3947,7 @@ final class RPCThreadState {
     /// A question its asker took back unanswered (the call that asked it was cancelled): the thread stops showing it and
     /// records it as not answered.
     func withdrawDialog(id: String) {
+        guard consultationAnswers[id] == nil else { return }
         guard let index = dialogs.firstIndex(where: { $0.id == id }) else { return }
         recordQuestion(dialogs.remove(at: index), answer: nil)
         commit()
@@ -3941,7 +3965,59 @@ final class RPCThreadState {
         }
     }
 
+    // These live only for the waiting tool call. Never forward their answers to harness stdin.
+    private var consultationAnswers: [String: (NativeDialogAnswer) -> Bool] = [:]
+    private var consultationOverrides = Set<String>()
+
+    func presentConsultation(_ notice: WorkerConsultation, worker: RPCThreadState, override: Bool,
+                             receive: @escaping (NativeDialogAnswer) -> Bool) -> Bool {
+        let id = "consult:" + notice.address.questionID.uuidString
+        guard dialogs.count < Self.dialogLimit, !dialogs.contains(where: { $0.id == id }) else { return false }
+        let prompt = notice.untrusted
+        let options = prompt.options
+        let title = "W\(notice.address.work) · " + (override ? "Override lead: " : "")
+            + prompt.question + (prompt.details.map { "\n\n" + $0 } ?? "")
+        var dialog = NativeThreadDialog(id: id, kind: .input, title: title,
+                                        options: options.isEmpty ? nil : options, placeholder: KestrelAsk.freeAnswer)
+        // Resolve and render with the worker's roots, never with the lead's filesystem access.
+        let specs = KestrelAsk.pictureSpecs(prompt.pictures.map(JSONValue.string), count: options.count, cwd: worker.session.cwd)
+        let draw = worker.drawQuestionPictures
+        if let specs, draw != nil {
+            dialog.pictures = specs.enumerated().compactMap { index, spec in
+                spec.map { NativeQuestionPicture(option: index + 1, design: $0.design, board: $0.board) }
+            }
+        }
+        consultationAnswers[id] = receive
+        if override { consultationOverrides.insert(id) }
+        askedAt[id] = Date().timeIntervalSince1970 * 1000
+        dialogs.append(dialog)
+        commit()
+        if let specs, let draw {
+            let token = UUID()
+            questionPictureDrawings[id] = token
+            let pictures = specs.map { spec in
+                spec.map { QuestionPictureSpec(design: $0.design, board: $0.board, crop: $0.crop, path: $0.path) }
+            }
+            draw(pictures) { [weak self] images in
+                self?.queue.async { self?.questionPicturesDrawn(id, drawing: token, images) }
+            }
+        }
+        return true
+    }
+
+    func endConsultation(_ question: UUID, humanAnswer: NativeDialogAnswer?) {
+        let id = "consult:" + question.uuidString
+        guard consultationAnswers.removeValue(forKey: id) != nil else { return }
+        consultationOverrides.remove(id)
+        defer { askedAt[id] = nil }
+        guard let index = dialogs.firstIndex(where: { $0.id == id }) else { return }
+        let dialog = dialogs.remove(at: index)
+        if let humanAnswer { recordQuestion(dialog, answer: humanAnswer) }
+        commit()
+    }
+
     private func handleUIRequest(_ request: RPCExtensionUIRequest) {
+        guard !request.id.hasPrefix("consult:") else { return }
         switch request.method {
         case "select", "confirm", "input", "editor":
             guard let kind = NativeThreadDialog.Kind(rawValue: request.method) else { return }
@@ -4772,6 +4848,7 @@ extension RPCThreadState {
 
         // The run.
         var running: Bool?
+        var supportsConsultations: Bool?
         var hookStatus: String?
         var retry: NativeThreadRetry?
         var compactingRun: NativeCompactionRun?
@@ -4883,6 +4960,7 @@ extension RPCThreadState {
         out.projectInputMark = projectInputMark
         guard bootstrapFailure == nil else { return out }
         out.running = running
+        out.supportsConsultations = supportsConsultations
         out.hookStatus = hookStatus
         out.retry = retry
         out.compactingRun = compactingRun
@@ -4922,11 +5000,11 @@ extension RPCThreadState {
         out.request = request
         out.requestSeq = requestSeq
         out.requestKey = requestKey
-        out.dialogs = dialogs
+        out.dialogs = dialogs.filter { consultationAnswers[$0.id] == nil }
         out.dialogReasons = dialogReasons
         out.questionPictureData = questionPictureData
         out.askingCalls = askingCalls.map { Handoff.Asking(id: $0.id, reason: $0.reason) }
-        out.askedAt = askedAt
+        out.askedAt = askedAt.filter { consultationAnswers[$0.key] == nil }
         out.widgets = widgets.map { Handoff.Widget(id: $0.id, value: $0.value) }
         out.goal = goal
         out.goalsAvailable = goalsAvailable
@@ -4972,6 +5050,7 @@ extension RPCThreadState {
         restoringRecovery = false
         recoveryAtLaunch = nil
         projectInputMark = saved.projectInputMark
+        supportsConsultations = saved.supportsConsultations ?? false
         running = saved.running ?? false
         backgroundWork = saved.backgroundWork
         backgroundSince = saved.backgroundSince

@@ -13,6 +13,11 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
     case review(work: Int, head: String, action: OrchestratorReviewMark.Action, evidence: String, proof: OrchestratorReviewMark.Proof? = nil)
     case setFallbacks(models: [String])
 
+    // The worker can only open an advisory request, not nominate an owner, dialog or answer source.
+    case consult(question: String, details: String?, options: [String]?, pictures: [String]?)
+    case inbox
+    case resolve(work: Int, questionID: UUID, attempt: UUID, advice: String?, escalate: Bool?)
+
     public enum Outcome: String, Codable, Hashable, Sendable {
         case done, stopped
         case needsYou = "needs_you"

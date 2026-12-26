@@ -25,7 +25,7 @@ struct ShepherdToolsExtensionsTests {
                                              "project_assign", "project_follow_up", "project_resolve", "project_outcome", "project_list_spaces",
                                              "project_propose_space", "project_no_reply", "project_remember", "project_pin", "project_unpin",
                                              "project_set_reminder", "project_cancel_reminder", "project_ask_decision", "project_close_decision"]
-    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks", "orchestrator_review"]
+    private static let orchestrator = ["orchestrator_dispatch", "orchestrator_send", "orchestrator_status", "orchestrator_finish", "orchestrator_fallbacks", "orchestrator_review", "orchestrator_inbox", "orchestrator_resolve"]
     private static let mcpSetup = ["mcp_setup"]
     private static let project = #"{"projectID":"p1","goal":"ship"}"#
 
@@ -133,6 +133,7 @@ struct ShepherdToolsExtensionsTests {
 
     @Test func onlyAnOrchestratorsOwnThreadGetsItsToolsBesideEverythingElse() {
         #expect(added(["SHEPHERD_ORCHESTRATOR": "1"]) == Self.orchestrator)
+        #expect(added(["SHEPHERD_ORCHESTRATOR": "worker"]) == ["consult_lead"])
         #expect(added(["SHEPHERD_ORCHESTRATOR": ""]) == [])
         #expect(added(["SHEPHERD_ORCHESTRATOR": "1", "SHEPHERD_EXT_BROWSER": "/x"]).contains("browser_open"))
     }
