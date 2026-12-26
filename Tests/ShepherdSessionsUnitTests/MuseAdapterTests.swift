@@ -137,6 +137,7 @@ struct MuseAdapterTests {
         let child = bridge.configuration.childEnvironment(account)
         #expect(child["XDG_CONFIG_HOME"] == fixture.directory.appendingPathComponent("config").path)
         #expect(child["MUSE_HOME"] == fixture.directory.path)
+        #expect(child["TBH_CREDENTIAL_BACKEND"] == "file")
         #expect(child["CODEX_HOME"] == config.path)
         let root = config.appendingPathComponent("skills")
         let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
