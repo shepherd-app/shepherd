@@ -626,12 +626,19 @@ extension DesignSystemTokens {
         changes.missingFiles = declarations.filter { $0.value == nil }.keys.sorted()
         let read = declarations.compactMapValues { $0 }
         func latest(_ name: String, in file: String) -> DesignCSSDeclaration? {
-            read[file]?.last { $0.name == name }
+            read[file]?.last { $0.name == name && !$0.dark }
+        }
+        func hasDark(_ name: String, in file: String) -> Bool {
+            read[file]?.contains { $0.name == name && $0.dark } ?? false
         }
         var colors: [Color] = []
         for color in self.colors {
             guard let source = color.source, read[source.file] != nil else { colors.append(color); continue }
-            guard let found = latest(color.name, in: source.file), DesignSystemCSS.isColor(found.value) else {
+            guard let found = latest(color.name, in: source.file) else {
+                if hasDark(color.name, in: source.file) { colors.append(color) } else { changes.removed.append(color.name) }
+                continue
+            }
+            guard DesignSystemCSS.isColor(found.value) else {
                 changes.removed.append(color.name)
                 continue
             }
@@ -645,7 +652,11 @@ extension DesignSystemTokens {
             var out: [Length] = []
             for step in list {
                 guard let source = step.source, read[source.file] != nil else { out.append(step); continue }
-                guard let found = latest(step.name, in: source.file), let px = DesignSystemCSS.px(found.value) else {
+                guard let found = latest(step.name, in: source.file) else {
+                    if hasDark(step.name, in: source.file) { out.append(step) } else { changes.removed.append(step.name) }
+                    continue
+                }
+                guard let px = DesignSystemCSS.px(found.value) else {
                     changes.removed.append(step.name)
                     continue
                 }
@@ -662,7 +673,7 @@ extension DesignSystemTokens {
         var known = Set(colors.map(\.name) + spacing.map(\.name) + radii.map(\.name) + changes.removed)
         known.formUnion(type.map(\.name))
         for file in read.keys.sorted() {
-            for found in read[file] ?? [] where !known.contains(found.name) {
+            for found in read[file] ?? [] where !found.dark && !known.contains(found.name) {
                 let source = Source(file: file, line: found.line)
                 if DesignSystemCSS.isHex(found.value) {
                     colors.append(Color(name: found.name, value: found.value, source: source))
@@ -694,12 +705,35 @@ public struct DesignCSSDeclaration: Hashable, Sendable, Codable {
     public var value: String
     public var file: String
     public var line: Int
+    /// Declared inside a dark-scheme block (`@media (prefers-color-scheme: dark)` or `[data-theme="dark"]`).
+    public var dark: Bool
 
-    public init(name: String, value: String, file: String, line: Int) {
+    public init(name: String, value: String, file: String, line: Int, dark: Bool = false) {
         self.name = name
         self.value = value
         self.file = file
         self.line = line
+        self.dark = dark
+    }
+
+    private enum CodingKeys: String, CodingKey { case name, value, file, line, dark }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        value = try c.decode(String.self, forKey: .value)
+        file = try c.decode(String.self, forKey: .file)
+        line = try c.decode(Int.self, forKey: .line)
+        dark = try c.decodeIfPresent(Bool.self, forKey: .dark) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(value, forKey: .value)
+        try c.encode(file, forKey: .file)
+        try c.encode(line, forKey: .line)
+        if dark { try c.encode(true, forKey: .dark) }
     }
 
     /// "--accent #4f46e5 · tokens.css:8", as a system's page lists it.
@@ -723,6 +757,9 @@ public enum DesignSystemCSS {
         }
         // Where a declaration may start: after `{`, `;` or the start, skipping space.
         var canStart = true
+        var prelude = String.UnicodeScalarView()
+        var darkBlocks: [Bool] = []
+        var darkDepth = 0
         while i < text.count {
             let s = text[i]
             if s == "/", at(i + 1) == "*" {
@@ -734,9 +771,51 @@ public enum DesignSystemCSS {
                 i += 2
                 continue
             }
-            if s == "\n" { line += 1; i += 1; continue }
-            if s == " " || s == "\t" || s == "\r" { i += 1; continue }
-            if s == "{" || s == ";" || s == "}" { canStart = true; i += 1; continue }
+            if s == "\"" || s == "'" {
+                let quote = s
+                prelude.append(s)
+                i += 1
+                while i < text.count {
+                    let c = text[i]
+                    prelude.append(c)
+                    if c == "\n" { line += 1 }
+                    i += 1
+                    if c == "\\", i < text.count {
+                        let escaped = text[i]
+                        prelude.append(escaped)
+                        if escaped == "\n" { line += 1 }
+                        i += 1
+                        continue
+                    }
+                    if c == quote { break }
+                }
+                canStart = false
+                continue
+            }
+            if s == "\n" { line += 1; prelude.append(" "); i += 1; continue }
+            if s == " " || s == "\t" || s == "\r" { prelude.append(" "); i += 1; continue }
+            if s == "{" {
+                let isDark = isDarkBlock(String(prelude))
+                darkBlocks.append(isDark)
+                if isDark { darkDepth += 1 }
+                prelude.removeAll(keepingCapacity: true)
+                canStart = true
+                i += 1
+                continue
+            }
+            if s == "}" {
+                if let wasDark = darkBlocks.popLast(), wasDark { darkDepth -= 1 }
+                prelude.removeAll(keepingCapacity: true)
+                canStart = true
+                i += 1
+                continue
+            }
+            if s == ";" {
+                prelude.removeAll(keepingCapacity: true)
+                canStart = true
+                i += 1
+                continue
+            }
             if canStart, s == "-", at(i + 1) == "-" {
                 let start = i
                 let startLine = line
@@ -763,16 +842,36 @@ public enum DesignSystemCSS {
                     if trimmed.lowercased().hasSuffix("!important") {
                         trimmed = String(trimmed.dropLast("!important".count)).trimmingCharacters(in: .whitespaces)
                     }
-                    if !trimmed.isEmpty { out.append(DesignCSSDeclaration(name: name, value: trimmed, file: file, line: startLine)) }
+                    if !trimmed.isEmpty {
+                        out.append(DesignCSSDeclaration(name: name, value: trimmed, file: file, line: startLine, dark: darkDepth > 0))
+                    }
+                    prelude.removeAll(keepingCapacity: true)
                     i = v
                     canStart = false
                     continue
                 }
             }
+            prelude.append(s)
             canStart = false
             i += 1
         }
         return out
+    }
+
+    private static func isDarkBlock(_ prelude: String) -> Bool {
+        let collapsed = prelude.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if collapsed.hasPrefix("@media ") || collapsed.hasPrefix("@media(") {
+            let body = collapsed.dropFirst("@media".count).trimmingCharacters(in: .whitespaces)
+            let queries = body.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard !queries.isEmpty else { return false }
+            return queries.allSatisfy { query in
+                guard !query.hasPrefix("not "), !query.hasPrefix("not(") else { return false }
+                let compact = query.filter { !$0.isWhitespace }
+                return compact.contains("(prefers-color-scheme:dark)")
+            }
+        }
+        let compact = collapsed.filter { !$0.isWhitespace }
+        return !collapsed.hasPrefix("@") && (compact.contains("[data-theme=\"dark\"]") || compact.contains("[data-theme='dark']"))
     }
 
     /// A hex color (`#abc`, `#aabbcc`, `#aabbccdd`).

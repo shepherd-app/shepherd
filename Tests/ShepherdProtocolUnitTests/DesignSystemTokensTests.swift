@@ -260,4 +260,48 @@ struct DesignSystemTokensTests {
         let (same, none) = next.resynced(from: ["web/tokens.css": DesignSystemCSS.declarations(css, file: "web/tokens.css")])
         #expect(none.isEmpty && same == next)
     }
+
+    /// Dark values never become a token's own (light) value, whichever side of the light block they are on.
+    @Test(arguments: [
+        ":root { --bg: #f8fafc; --gap: 8px; }\n@media (prefers-color-scheme: dark) { :root { --bg: #0b1020; --gap: 4px; --glow: #112233; } }",
+        "/* } */ @media screen and (prefers-color-scheme:dark) { :root { --bg: #0b1020; --gap: 4px; --glow: #112233; } }\n:root { --bg: #f8fafc; --gap: 8px; }",
+    ])
+    func aResyncLeavesTheDarkSchemesValuesOut(_ css: String) throws {
+        let declared = DesignSystemCSS.declarations(css, file: "tokens.css")
+        let line = try #require(declared.first { $0.value == "#f8fafc" }?.line)
+        let source = DesignSystemTokens.Source(file: "tokens.css", line: line)
+        let tokens = DesignSystemTokens(name: "acme", colors: [.init(name: "--bg", value: "#f8fafc", dark: "#0b1020", source: source)],
+                                        spacing: [.init(name: "--gap", px: 8, source: source)])
+        let (same, none) = tokens.resynced(from: ["tokens.css": declared])
+        #expect(none.isEmpty && same == tokens)
+        let (fresh, added) = DesignSystemTokens(name: "acme").resynced(from: ["tokens.css": declared])
+        #expect(added.added == ["--bg", "--gap"] && fresh.colors.map(\.value) == ["#f8fafc"] && fresh.spacing.map(\.px) == [8])
+    }
+
+    @Test func aTokenTheStylesheetNowDeclaresOnlyForDarkStaysAsItWas() {
+        let css = "@media (prefers-color-scheme: dark) { :root { --bg: #0b1020; } }"
+        let tokens = DesignSystemTokens(name: "acme", colors: [.init(name: "--bg", value: "#f8fafc", source: .init(file: "tokens.css", line: 1))])
+        let (same, none) = tokens.resynced(from: ["tokens.css": DesignSystemCSS.declarations(css, file: "tokens.css")])
+        #expect(none.isEmpty && same == tokens)
+    }
+
+    @Test(arguments: ["@media (prefers-color-scheme: light)", "@media not all and (prefers-color-scheme: dark)", "@media (min-width: 40rem)", "@supports (color: red)"])
+    func otherBlocksStillSetATokensValue(_ rule: String) {
+        let css = "@media (prefers-color-scheme: dark) { :root { --bg: #0b1020; } }\n:root { --bg: #f8fafc; }\n\(rule) { :root { --bg: #ffffff; } }"
+        let tokens = DesignSystemTokens(name: "acme", colors: [.init(name: "--bg", value: "#f8fafc", source: .init(file: "tokens.css", line: 2))])
+        let (next, changes) = tokens.resynced(from: ["tokens.css": DesignSystemCSS.declarations(css, file: "tokens.css")])
+        #expect(changes.updated == ["--bg"] && next.colors.map(\.value) == ["#ffffff"])
+    }
+
+    @Test func aResyncLeavesDataThemeDarkValuesOutAndDecodesLegacyDeclarations() throws {
+        let css = ":root { --bg: #f8fafc; }\n[data-theme=\"dark\"] { --bg: #0b1020; }\n"
+        let declared = DesignSystemCSS.declarations(css, file: "tokens.css")
+        let tokens = DesignSystemTokens(name: "acme", colors: [.init(name: "--bg", value: "#f8fafc", dark: "#0b1020", source: .init(file: "tokens.css", line: 1))])
+        let (same, none) = tokens.resynced(from: ["tokens.css": declared])
+        #expect(none.isEmpty && same == tokens)
+
+        let legacy = Data(##"{"name":"--bg","value":"#f8fafc","file":"tokens.css","line":1}"##.utf8)
+        let decoded = try JSONDecoder().decode(DesignCSSDeclaration.self, from: legacy)
+        #expect(decoded == DesignCSSDeclaration(name: "--bg", value: "#f8fafc", file: "tokens.css", line: 1, dark: false))
+    }
 }
