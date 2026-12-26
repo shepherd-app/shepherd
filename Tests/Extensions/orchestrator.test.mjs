@@ -58,11 +58,11 @@ test('an Orchestrator gets its tools and its way of working, and loses no tool',
 
 test('a call reaches the host in the shape it decodes', async t => {
   const { calls, tools } = await launch(t, '1');
-  const work = [{ title: 'Fix', brief: 'Do it', after: ['W1'] }];
+  const work = [{ title: 'Fix', brief: 'Do it', host: 'Studio', after: ['W1'] }];
   const result = await tools.get('orchestrator_dispatch').execute('c1', { work });
   assert.deepEqual(result.content, [{ type: 'text', text: 'ok' }]);
   await tools.get('orchestrator_status').execute('c2', {});
-  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work } }], ['lead', { status: {} }]]);
+  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work, callID: 'c1' } }], ['lead', { status: {} }]]);
 });
 
 test("the host's refusal is the model's error; a lost answer says to look first", async t => {
