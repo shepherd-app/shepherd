@@ -104,14 +104,16 @@ public enum PiSessionPreview {
         let references = Dictionary(sent.compactMap { entry in entry.record.references.map { (entry.id, $0) } }, uniquingKeysWith: { $1 })
         let metadata = Dictionary(sent.map { ($0.id, $0.record) }, uniquingKeysWith: { $1 })
         var value = base(sessionID: sessionID, model: model, thinking: thinking)
-        let history = RPCThreadState.projectHistory(messages, sentReferences: references) { row, message in
+        var history = RPCThreadState.projectHistory(messages, sentReferences: references) { row, message in
             if message.role == "user" {
                 row.typedCommand = metadata[row.entryID]?.command
                 row.fleetResultID = metadata[row.entryID]?.fleetResultID
+                row.workReportBatch = metadata[row.entryID]?.workReportBatch
                 row.operationID = metadata[row.entryID]?.operationID
                 row.projectInput = row.projectInput ?? metadata[row.entryID]?.projectInput
             }
         }
+        originStore?.reports(sessionID).restore(in: &history)
         RPCThreadState.fillPage(&value, from: history, end: history.count, moreBefore: moreBefore)
         value.originsProblem = originSnapshot?.problem
         return value
