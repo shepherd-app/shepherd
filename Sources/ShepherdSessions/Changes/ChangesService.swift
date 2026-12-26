@@ -463,17 +463,14 @@ public final class ChangesService: @unchecked Sendable {
         guard revision.isWellFormed else { throw ChangesError(ChangesError.invalid, "Not a revision.") }
         let key = cacheKey(repository, revision, options, (oldPath ?? "") + "\u{0}" + path)
         if let cached = diffs.value(key) { return cached }
-        let file: DiffFile
-        do {
-            let paths = [oldPath, path].compactMap { $0 }
-            let result = try ChangesGit.checked(diffArguments(options) + [revision.old, revision.new, "--"] + paths,
-                                                in: repository.root, literalPaths: true)
-            try ChangesReviewCancellation.checkCurrent()
-            let parsed = DiffFile.parse(result.text)
-            file = parsed.first { $0.displayPath == path } ?? parsed.first
-                ?? DiffFile(oldPath: oldPath ?? path, newPath: path, displayPath: path, isNew: false, isDeleted: false,
-                            isRenamed: oldPath != nil, isBinary: false, hunks: [])
-        }
+        let paths = [oldPath, path].compactMap { $0 }
+        let result = try ChangesGit.checked(diffArguments(options) + [revision.old, revision.new, "--"] + paths,
+                                            in: repository.root, literalPaths: true)
+        try ChangesReviewCancellation.checkCurrent()
+        let parsed = DiffFile.parse(result.text)
+        let file = parsed.first { $0.displayPath == path } ?? parsed.first
+            ?? DiffFile(oldPath: oldPath ?? path, newPath: path, displayPath: path, isNew: false, isDeleted: false,
+                        isRenamed: oldPath != nil, isBinary: false, hunks: [])
         let displayed = Self.truncated(file, lines: ChangesLimits.fileLines)
         // Charge retained strings and line storage, not the much smaller patch byte count.
         let cost = displayed.file.hunks.reduce(0) { total, hunk in

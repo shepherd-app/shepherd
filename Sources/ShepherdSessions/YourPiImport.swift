@@ -294,11 +294,6 @@ public struct YourPiImport: Sendable {
         }
     }
 
-    private func exists(_ url: URL) -> Bool {
-        var info = stat()
-        return lstat(url.path, &info) == 0
-    }
-
     /// The skills copied from the user's pi, by folder name, with where each came from (for
     /// Settings ▸ Skills' Source). Reads the state only.
     public func copiedSkills() -> [String: String] {
