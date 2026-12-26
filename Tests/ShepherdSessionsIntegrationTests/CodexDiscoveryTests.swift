@@ -283,10 +283,13 @@ struct CodexDiscoveryTests {
         let again = try await client.listModels(retryFailed: true)
         #expect(again.failedHarnesses == nil && again.newThreadModels?.contains(model) == true)
 
+        // The first picker read returns the kept list and refreshes behind it; signed out is not a failure to load.
         try write(script(self.server(account: "null")), in: folder)
         server.harnessOffer.invalidate(.codex)
-        let out = try await client.listModels()
-        #expect(out.failedHarnesses == nil && out.newThreadModels?.contains(model) == false, "signed out is not a failure to load")
+        try await eventually("the signed-out list without the kept model") {
+            let out = try await client.listModels()
+            return out.failedHarnesses == nil && out.newThreadModels?.contains(model) == false
+        }
     }
 
     /// codex is updated or removed by another process, and a thread's start or a model listing can be the first to look after.
