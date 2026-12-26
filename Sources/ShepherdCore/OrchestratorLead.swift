@@ -55,7 +55,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         for (work, after) in asked {
             var draft = work
             for name in after.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) {
-                if let earlier = made.last(where: { $0.title.caseInsensitiveCompare(name) == .orderedSame }) {
+                let matches = made.filter { $0.title.caseInsensitiveCompare(name) == .orderedSame }
+                guard matches.count <= 1 else { throw OrchestratorRefusal("Ambiguous prerequisite “\(name)”. Use a unique title.") }
+                if let earlier = matches.first {
                     draft.after.append(earlier.id)
                 } else if name.first == "W" || name.first == "w", let id = Int(name.dropFirst()) {
                     draft.after.append(id)
@@ -67,17 +69,28 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             }
             made.append((work.title, try next.add(draft, at: now)))
         }
-        // Until branch handoff is available all edges requiring an unmerged checkout
-        // must stay on this Mac. Validate the entire graph before committing any row.
+        // Only the producer must be local. Keep Auto chains together while
+        // waiting, but allow a named consumer or Auto on an existing branch.
         for (_, id) in made {
-            guard let item = next[id], !item.after.isEmpty || item.reviews != nil else { continue }
-            for number in [id] + item.after + [item.reviews].compactMap({ $0 }) {
+            guard let consumer = next.index(id) else { continue }
+            let item = next.work[consumer]
+            var changes = 0
+            for number in Set(item.after + [item.reviews].compactMap({ $0 })) {
                 guard let i = next.index(number), next.work[i].state.isOpen else { continue }
                 let row = next.work[i]
                 guard row.placement?.remote == nil, row.requestedHost == nil || row.requestedHost == "local" || FleetPlacement.isAuto(row.requestedHost) else {
                     throw OrchestratorRefusal("W\(number) needs a local branch for this dependency. Dispatch the chain locally.")
                 }
+                if row.kind == .change || item.reviews == number {
+                    changes += 1
+                    guard changes == 1, row.spaceID == item.spaceID else {
+                        throw OrchestratorRefusal("Choose one unmerged starting branch in the same project.")
+                    }
+                }
                 next.work[i].requestedHost = "local"
+                if row.state != .inReview, FleetPlacement.isAuto(item.requestedHost) {
+                    next.work[consumer].requestedHost = "local"
+                }
             }
         }
         self = next

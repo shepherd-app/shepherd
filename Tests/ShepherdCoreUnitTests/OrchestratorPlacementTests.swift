@@ -74,6 +74,23 @@ struct OrchestratorPlacementTests {
         #expect(lead == saved)
     }
 
+    @Test func namedConsumerCanUseOneLocalBranchButCannotBecomeARemoteProducer() throws {
+        let space = SpaceID()
+        let source = OrchestratorWork.Draft(title: "Source", brief: "Run", spaceID: space)
+        let consumer = OrchestratorWork.Draft(title: "Next", brief: "Run", spaceID: space, host: remote.hostID.uuidString)
+        var lead = OrchestratorLead()
+        _ = try lead.dispatch([(source, []), (consumer, ["Source"])], at: now)
+        #expect(lead.work.map(\.requestedHost) == ["local", remote.hostID.uuidString])
+        let saved = lead
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.dispatch([(source, ["W2"])], at: now)
+        }
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.dispatch([(source, []), (consumer, ["Source", "W1"])], at: now)
+        }
+        #expect(lead == saved)
+    }
+
     @Test func checkingIsReservedAndAConfirmedTurnCanResolveUncertainty() throws {
         var lead = try claimed()
         var report = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender", targetHostID: remote.hostID,
