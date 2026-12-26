@@ -60,7 +60,7 @@ extension FleetDispatch {
         record.parentDepth = parent.threadDepth
         record.orchestratorWork = item.id
         let macs = readyMacs(record)
-        let provider = FleetPlacement.provider(ofModel: AgentEngine.parse(model).model)
+        let provider = Self.launchProvider(model)
         if let provider, pressure.limitRemaining(provider) != nil { throw OrchestratorFlight.Deferred(reason: "Waiting for the \(provider) provider limit to lift") }
         let outcome = FleetPlacement.place(host: named?.uuidString, macs: macs, needsXcode: needsXcode(record),
             provider: provider, model: model, batteryCountsHalf: host.settings()?.fleetBatteryCountsHalf ?? true)
@@ -89,7 +89,7 @@ extension FleetDispatch {
               receipt.hostID == target, receipt.commit == record.commitSHA, receipt.repoKey == record.repoKey,
               state.spaces.contains(where: { !$0.hidden && $0.id == item.spaceID && $0.repoKey == record.repoKey }),
               let mac = readyMacs(record).first(where: { $0.hostID == target }) else { return false }
-        let provider = FleetPlacement.provider(ofModel: AgentEngine.parse(model).model)
+        let provider = Self.launchProvider(model)
         return mac.problems(needsXcode: needsXcode(record), provider: provider).isEmpty && provider.flatMap(pressure.limitRemaining) == nil
     }
 

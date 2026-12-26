@@ -373,7 +373,11 @@ extension FleetDispatch {
             transferStalls[id, default: 0] += 1
             if transferStalls[id, default: 0] <= Self.stallLimit {
                 // The link went, not the dispatch: it waits on that Mac and the next create carries on from what arrived.
-                record.state = .waitingWake
+                if record.orchestratorWork != nil {
+                    record.checkingDelivery = true
+                } else {
+                    record.state = .waitingWake
+                }
                 record.updatedAt = now
                 outbound[id] = record
                 save()

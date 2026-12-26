@@ -418,7 +418,7 @@ public struct FleetDispatchInfo: Codable, Hashable, Sendable {
 
     public init(_ record: FleetDispatchRecord) {
         self.init(dispatchID: record.id.uuidString.lowercased(), state: record.state.rawValue, host: record.targetHostName, title: record.title,
-                  branch: record.branch, activity: record.state == .running ? record.activity : nil, resultText: record.resultText, branchFacts: record.resultBranchFacts,
+                  branch: record.branch, activity: record.state == .running || record.checkingDelivery == true ? record.deliveryActivity : nil, resultText: record.resultText, branchFacts: record.resultBranchFacts,
                   failure: record.failure, detail: record.failureDetail, without: record.without.isEmpty ? nil : record.without)
         lastThreadEventAt = record.state == .running ? record.lastThreadEventAt : nil
         hostRunningDispatches = record.state == .waitingRoom ? record.hostRunningDispatches : nil

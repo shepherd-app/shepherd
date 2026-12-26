@@ -391,6 +391,12 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     public var loopStep: FleetLoopStep?
     /// Sender's W number. Its desk, not Fleet's ordinary parent message, owns the result.
     public var orchestratorWork: Int?
+    /// A create went out but its answer was lost. A substate of preparing so older hosts
+    /// also follow the original Mac rather than treating the work as unsent.
+    public var checkingDelivery: Bool?
+    public var deliveryActivity: String? {
+        checkingDelivery == true ? "Checking delivery on the original Mac" : activity
+    }
     /// A loop step's report, as the Mac that ran it checked it; nil until its thread reports, and for any other dispatch.
     public var loopReport: LoopStepReport?
     /// The sender's note that it stopped this and the Mac running it hasn't heard: it is told when its link is back. Nil otherwise.
@@ -455,7 +461,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, parentAgentID, parentHostID, parentHostName, parentTitle, targetHostID, targetHostName, requestedHost, state
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
-        case activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
+        case checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
         case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, loopStep, loopReport, cancelPending
     }
@@ -490,6 +496,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         reasonCodes = (try? c.decodeIfPresent([FleetPlacementReason].self, forKey: .reasonCodes)) ?? []
         without = try c.decodeIfPresent([String].self, forKey: .without) ?? []
         remoteAgentID = try c.decodeIfPresent(AgentID.self, forKey: .remoteAgentID)
+        checkingDelivery = try c.decodeIfPresent(Bool.self, forKey: .checkingDelivery)
         activity = try c.decodeIfPresent(String.self, forKey: .activity)
         lastThreadEventAt = try c.decodeIfPresent(Double.self, forKey: .lastThreadEventAt)
         closeReport = try c.decodeIfPresent(String.self, forKey: .closeReport)
@@ -547,6 +554,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         if !reasonCodes.isEmpty { try c.encode(reasonCodes, forKey: .reasonCodes) }
         if !without.isEmpty { try c.encode(without, forKey: .without) }
         try c.encodeIfPresent(remoteAgentID, forKey: .remoteAgentID)
+        try c.encodeIfPresent(checkingDelivery, forKey: .checkingDelivery)
         try c.encodeIfPresent(activity, forKey: .activity)
         try c.encodeIfPresent(lastThreadEventAt, forKey: .lastThreadEventAt)
         try c.encodeIfPresent(closeReport, forKey: .closeReport)

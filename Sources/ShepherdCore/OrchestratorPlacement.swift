@@ -72,8 +72,8 @@ extension OrchestratorLead {
             work[i].set(.needsYou, reason, at: now)
             tell(id, .needsYou, reason, at: now)
         default:
-            var detail = record.state.rawValue
-            if let activity = record.activity { detail += ": " + OrchestratorWork.firstLine(activity) }
+            var detail = record.checkingDelivery == true ? "Checking" : record.state.rawValue
+            if let activity = record.deliveryActivity { detail += ": " + OrchestratorWork.firstLine(activity) }
             if let bytes = record.snapshotBytes, let sent = record.snapshotProgress { detail += " (\(sent)/\(bytes) bytes)" }
             work[i].set(.working, detail, at: now)
         }
