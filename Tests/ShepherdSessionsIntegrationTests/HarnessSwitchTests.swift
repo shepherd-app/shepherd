@@ -666,13 +666,7 @@ enum HandOff {
         let engine = try #require(EngineSmoke.engine)
         let host = try await KestrelHost.launch(pi: PiSetup(engine: .bundled(engine),
                                                             home: try makeScratchDirectory("switch-pi").appendingPathComponent("pi")), listedModels: listedModels)
-        let home = host.host.server.pi.files
-        try home.install()
-        let url = try #require(host.engine.environment["HARNESS_BASE_URL"])
-        try """
-            {"providers":{"fixture":{"baseUrl":"\(url)","api":"openai-completions","apiKey":"fixture-key",\
-            "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":["text"],"contextWindow":64000,"maxTokens":1024}]}}}
-            """.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
+        try host.installPiFixture()
         host.host.server.setHarnesses(["kestrel": true])
         return host
     }

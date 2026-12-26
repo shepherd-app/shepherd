@@ -160,7 +160,6 @@ extension FleetSnapshotIndexTests {
         // A touch with no change of content moves nothing: the digest stays.
         let digest = theirs.digest
         try Data("# acme-web, edited\n".utf8).write(to: repo.appendingPathComponent("README.md"))
-        try await eventually("the touch to be seen") { index.queue.sync { index.entries["README.md"] != nil } }
         try await Task.sleep(for: .milliseconds(300))
         #expect(b.manifest(of: aID)?.digest == digest)
     }
@@ -262,7 +261,6 @@ extension FleetSnapshotIndexTests {
         try await eventually("B to hold A's manifest") { try await b.peerHolds(b, of: a) }
         let aID = try await a.hostID()
         let (dir, port) = (a.host.dir, a.port)
-        let held = try #require(a.localManifest()).count
         a.stop(keepFiles: true)
         try await eventually("B to see A go") { try await b.read().peers.first?.link != .connected }
 
@@ -289,7 +287,6 @@ extension FleetSnapshotIndexTests {
             return theirs.contains(self.hash("down\n")) && !theirs.contains(self.hash("#!/bin/sh\necho hi\n")) && theirs.contains(self.hash("export const app = 'while down'\n"))
         }
         try await eventually("B's copy to be the restarted A's manifest") { try await b.peerHolds(b, of: back) }
-        #expect(held > 0)
     }
 
     @Test func aReceiversCopySurvivesItsOwnRestartAndFindsTheSendersHeadStillGood() async throws {

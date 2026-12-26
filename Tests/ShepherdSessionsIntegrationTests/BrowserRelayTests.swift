@@ -319,7 +319,6 @@ struct BrowserRelayTests {
 
         _ = try await pi.send("tools:0 hello", from: ready)
         try await eventually("the user's message heard") { heard.current == [pi.agent.id] }
-        #expect(heard.current == [pi.agent.id], "only the accepted send of the user's counts: not the peer's, not the refused one")
     }
 
     @Test func aReplyStaysUnderTheFrameCap() async throws {

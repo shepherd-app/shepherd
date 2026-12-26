@@ -11,10 +11,6 @@ import ShepherdTestSupport
 @Suite("Thread messaging across harnesses", .integrationTimeLimit,
        .enabled(if: StagedPiEngine.found != nil, "stage the engine: python3 scripts/pi_engine.py stage"))
 struct HarnessPeerTests {
-    static func call(_ tool: String, _ arguments: [String: Any]) -> String {
-        "call \(tool) \(String(decoding: try! JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys]), as: UTF8.self))"
-    }
-
     /// A Kestrel thread and a pi thread on the Kestrel host.
     struct Pair {
         let kestrel: KestrelHost
@@ -62,7 +58,7 @@ struct HarnessPeerTests {
         var caller = try await pair.thread.ready()
         func run(_ tool: String, _ arguments: [String: Any]) async throws -> String {
             let before = caller.messages.count
-            _ = try await pair.thread.send(Self.call(tool, arguments), from: caller)
+            _ = try await pair.thread.send(HostChildrenTests.call(tool, arguments), from: caller)
             caller = try await pair.thread.settled("\(tool)'s answer") { $0.messages.count >= before + 3 && Self.result($0, of: tool) != nil }
             return try #require(Self.result(caller, of: tool))
         }
@@ -103,7 +99,7 @@ struct HarnessPeerTests {
         var caller = try await pair.pi.ready()
         func run(_ tool: String, _ arguments: [String: Any]) async throws -> String {
             let before = caller.messages.count
-            _ = try await pair.pi.send(Self.call(tool, arguments), from: caller)
+            _ = try await pair.pi.send(HostChildrenTests.call(tool, arguments), from: caller)
             caller = try await pair.pi.snapshot("\(tool)'s answer") { !$0.running && $0.messages.count >= before + 3 && Self.result($0, of: tool) != nil }
             return try #require(Self.result(caller, of: tool))
         }
@@ -147,7 +143,7 @@ struct HarnessPeerTests {
         let ready = try await target.ready()
         _ = try await target.send("hello there", from: ready)
         _ = try await target.settled("its reply") { $0.messages.last?.blocks.last?.text == "ok" }
-        _ = try await caller.send(Self.call("agent_read", ["agentID": target.agent.id.rawValue]), from: try await caller.ready())
+        _ = try await caller.send(HostChildrenTests.call("agent_read", ["agentID": target.agent.id.rawValue]), from: try await caller.ready())
         let read = try await caller.settled("the read") { Self.result($0, of: "agent_read") != nil && $0.messages.count >= 4 }
         #expect(Self.result(read, of: "agent_read")?.contains("hello there") == true)
     }

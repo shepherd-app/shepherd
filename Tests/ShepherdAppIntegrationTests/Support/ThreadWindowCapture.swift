@@ -9,7 +9,6 @@ enum ThreadWindowCapture {
     static func image(_ window: NSWindow) throws -> CGImage {
         let id = CGWindowID(window.windowNumber)
         let info = try #require((CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first)
-        #expect(info[kCGWindowOwnerPID as String] as? Int == Int(getpid()))
         try #require(info[kCGWindowOwnerPID as String] as? Int == Int(getpid()))
         typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         let symbol = try #require(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"))
