@@ -10,14 +10,17 @@ extension OrchestratorPullRequest {
     public enum Checks: String, Codable, Sendable { case pending, failed, passed, skipped, absent }
     public enum Availability: String, Codable, Sendable { case open, draft, closed }
 
-    var allowsReadiness: Bool {
-        availability == .open && checks != .failed && checks != .pending
+    func allowsReadiness(_ proof: OrchestratorReviewMark.Proof?) -> Bool {
+        guard availability == .open, let checks, checks != .failed, checks != .pending else { return false }
+        return proof == .local || (proof == .github && checks == .passed)
     }
 }
 
 /// Only these declarations can come from the lead. Evidence is its report, not an inferred verdict.
 public struct OrchestratorReviewMark: Hashable, Codable, Sendable {
     public enum Action: String, Codable, Sendable { case changesRequested, verifying, readyToMerge }
+    public enum Proof: String, Codable, Sendable { case local, github }
+    public let proof: Proof?
     public let head: String
     public let action: Action
     public let evidence: String
@@ -35,7 +38,7 @@ extension OrchestratorLead {
         if pull.availability == .closed { return .closed }
         if !stopped, let head = pull.head, !head.isEmpty,
            work.contains(where: { reviewer in
-               reviewer.reviews == id && reviewer.reviewingHead == head && reviewer.state == .working
+               reviewer.reviews == id && reviewer.reviewingHead == head && isCurrentReviewer(reviewer) && reviewer.state == .working
                    && reviewer.brief == nil && !reviewer.reminded
                    && agents.contains { $0.id == reviewer.threadID && $0.status == .working
                        && $0.waitingOn == nil && $0.harnessStopped != true && $0.keptQuestion == nil }
@@ -45,26 +48,27 @@ extension OrchestratorLead {
         switch mark.action {
         case .changesRequested: return .changesRequested
         case .verifying: return .verifying
-        case .readyToMerge: return pull.allowsReadiness ? .readyToMerge : .awaitingReview
+        case .readyToMerge: return pull.allowsReadiness(mark.proof) ? .readyToMerge : .awaitingReview
         }
     }
 
     public mutating func markReview(_ id: Int, head: String, action: OrchestratorReviewMark.Action,
-                                    evidence: String, at now: Date) throws(OrchestratorRefusal) {
+                                    evidence: String, proof: OrchestratorReviewMark.Proof? = nil, at now: Date) throws(OrchestratorRefusal) {
         let note = OrchestratorWork.firstLine(evidence)
         guard !stopped, let index = work.firstIndex(where: { $0.id == id }), work[index].state == .inReview,
               let pull = work[index].pullRequest, !pull.merged, pull.availability != .closed,
               !head.isEmpty, pull.head == head, !note.isEmpty else {
             throw OrchestratorRefusal("Read orchestrator_status and supply the current open PR head and concrete evidence.")
         }
-        guard !work.contains(where: { $0.reviews == id && $0.state.isOpen }) else {
+        guard !work.contains(where: { $0.reviews == id && $0.state.isOpen && isCurrentReviewer($0) }) else {
             throw OrchestratorRefusal("Resolve the outstanding review first.")
         }
-        guard action != .readyToMerge || pull.allowsReadiness else {
-            throw OrchestratorRefusal("Readiness requires a non-draft open PR without pending or failed checks.")
+        guard action != .readyToMerge || pull.allowsReadiness(proof) else {
+            throw OrchestratorRefusal("Readiness requires a fresh open non-draft PR, no failed, unknown or pending checks, and proof: github (all passed) or local (name actual passing checks on this head).")
         }
-        guard work[index].reviewMark?.action != action else { return }
-        work[index].reviewMark = .init(head: head, action: action, evidence: note)
+        let sameAction = work[index].reviewMark?.action == action
+        work[index].reviewMark = .init(proof: proof, head: head, action: action, evidence: note)
+        if sameAction { return }
         work[index].updatedAt = now
         work[index].reminded = false
     }
@@ -75,7 +79,27 @@ extension OrchestratorLead {
                 work[index].reviewMark = nil
                 work[index].reminded = false
             }
-            if work[index].reviews == id { work[index].reviewingHead = nil }
+            if work[index].reviews == id {
+                work[index].obsoleteReview = true
+                if work[index].state == .waiting {
+                    work[index].set(.stopped, "Review superseded before start", at: work[index].updatedAt)
+                }
+            }
+        }
+    }
+
+    public func isCurrentReviewer(_ reviewer: OrchestratorWork) -> Bool {
+        guard reviewer.obsoleteReview != true, let target = reviewer.reviews.flatMap({ self[$0] }),
+              target.state == .inReview, target.pullRequest?.availability != .closed else { return false }
+        return reviewer.reviewingHead == target.pullRequest?.head
+    }
+
+    public mutating func lookupUnavailable(_ thread: AgentID) {
+        guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].state == .inReview else { return }
+        work[index].pullRequest?.checks = nil
+        if work[index].reviewMark?.action == .readyToMerge {
+            work[index].reviewMark = nil
+            work[index].reminded = false
         }
     }
 
@@ -84,17 +108,18 @@ extension OrchestratorLead {
               work[index].state != .merged else { return }
         invalidateReview(of: work[index].id)
         work[index].pullRequest = nil
+        work[index].reviewRounds = 0
     }
 
     /// A linked reviewer owns the next event (including a failure, user question or quiet warning).
     /// Never issue a second request for its parent while that review remains open.
     var unattendedIndices: [Int] {
         guard !stopped, updates.isEmpty else { return [] }
-        let covered = Set(work.filter(\.state.isOpen).compactMap(\.reviews))
+        let covered = Set(work.filter { $0.state.isOpen && isCurrentReviewer($0) }.compactMap(\.reviews))
         return work.indices.filter {
             let item = work[$0]
             return [.inReview, .failed].contains(item.state) && !item.reminded && !covered.contains(item.id)
-                && item.pullRequest?.availability != .closed
+                && item.pullRequest?.availability != .closed && (item.reviews == nil || isCurrentReviewer(item))
         }
     }
 

@@ -5,19 +5,79 @@ import ShepherdProtocol
 /// A delivery receipt must match what we actually offered. Recheck on the server queue even on
 /// the last connection retry: a user turn, held prompt, Stop or newer news takes precedence.
 struct OrchestratorWake: Sendable {
+    let operation: UUID
     let news: [OrchestratorUpdate]
     let reminders: [OrchestratorWork]
+    private let revisions: [String]
+
+    /// Stamp a batch before offering it. Later updates never join an already offered operation,
+    /// even if some of the original rows were replaced while the host was down.
+    static func reserve(_ lead: inout OrchestratorLead, reconcile: Bool, newID: UUID) -> Self? {
+        guard !lead.stopped else { return nil }
+        if !lead.updates.isEmpty {
+            let existing = lead.updates.compactMap(\.deliveryID).first
+            let id = existing ?? newID
+            for i in lead.updates.indices where lead.updates[i].deliveryID == existing {
+                lead.updates[i].deliveryID = id
+            }
+            let batch = lead.updates.filter { $0.deliveryID == id }
+            return Self(operation: id, news: batch, reminders: [], revisions: reviewRevisions(batch, in: lead))
+        }
+        let left = lead.awaitingAttention
+        guard reconcile, !left.isEmpty else { return nil }
+        let existing = left.compactMap(\.reminderID).first
+        let id = existing ?? newID
+        let selected = Set(left.filter { $0.reminderID == existing }.map(\.id))
+        for i in lead.work.indices where selected.contains(lead.work[i].id) { lead.work[i].reminderID = id }
+        return Self(operation: id, news: [], reminders: lead.work.filter { selected.contains($0.id) }, revisions: [])
+    }
+
+    private static func reviewRevisions(_ news: [OrchestratorUpdate], in lead: OrchestratorLead) -> [String] {
+        news.compactMap { update in lead[update.work].flatMap { OrchestratorText.reviewRevision($0, in: lead) } }
+    }
 
     func matches(_ lead: OrchestratorLead) -> Bool {
-        !lead.stopped && (news.isEmpty ? lead.awaitingAttention == reminders : news.allSatisfy(lead.updates.contains))
+        guard !lead.stopped else { return false }
+        if !news.isEmpty {
+            return news.allSatisfy(lead.updates.contains) && revisions == Self.reviewRevisions(news, in: lead)
+        }
+        let eligible = lead.awaitingAttention
+        return reminders.allSatisfy(eligible.contains)
+    }
+
+    /// A replay after acceptance but before state.json was saved can find the operation in the
+    /// recovered queue, the live transcript or its durable ThreadOriginStore records.
+    func survived(in thread: RPCThreadState) -> Bool {
+        thread.items.contains { $0.entry.id == operation } || thread.operationsByEntry.values.contains(operation)
+            || thread.origins.values.contains { $0.operationID == operation }
+            || thread.history.contains { $0.operationID == operation }
     }
 
     func allowed(on server: SessionServer, for id: AgentID) -> Bool {
         guard !server.drainingForUpdate, let agent = server.store.state.agents.first(where: { $0.id == id }),
               agent.canHearWork, let lead = agent.orchestrator, matches(lead) else { return false }
-        guard let thread = server.rpcThread(forAgent: id) else { return true }
+        guard let thread = server.rpcThread(forAgent: id) else { return false }
         return !thread.paused && !thread.stopRequested && thread.canRecoverCheckpoint()
     }
+}
+
+/// Owned by a pending peer delivery on the server queue. Exit, disconnect or timeout
+/// drops it without acknowledging the durable batch.
+final class OrchestratorReceipt {
+    let wake: OrchestratorWake
+    private var reply: CheckedContinuation<Bool, Never>?
+
+    init(_ wake: OrchestratorWake, _ reply: CheckedContinuation<Bool, Never>) {
+        self.wake = wake
+        self.reply = reply
+    }
+
+    func accepted() {
+        reply?.resume(returning: true)
+        reply = nil
+    }
+
+    deinit { reply?.resume(returning: false) }
 }
 
 extension Agent {

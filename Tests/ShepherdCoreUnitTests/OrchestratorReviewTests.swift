@@ -49,10 +49,55 @@ import Testing
         #expect(lead.awaitingAttention.isEmpty)
     }
 
+    @Test func reviewerCoverageAndBudgetFollowTheExactRevision() throws {
+        var lead = try fixture()
+        let draft = OrchestratorWork.Draft(title: "Review", brief: "Read", spaceID: space, reviews: 1)
+        let old = try lead.add(draft, at: now)
+        _ = lead.claim(old, thread: reviewer, branch: "reader", at: now)
+        _ = lead.started(old, thread: reviewer, model: nil)
+        #expect(lead.base(of: lead[old]!) == "abc")
+        #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+        lead.updates.removeAll()
+        var next = pull
+        next.head = "def"
+        lead.pullRequestSeen(a, next, at: now)
+        #expect(lead.awaitingAttention.map(\.id).contains(1))
+        #expect(lead[1]?.reviewRounds == 0)
+        let replacement = try lead.add(draft, at: now)
+        #expect(lead[replacement]?.reviewingHead == "def")
+        #expect(lead[old]?.reviewingHead == "abc")
+        #expect(!lead.isCurrentReviewer(lead[old]!))
+        lead.turnEnded(reviewer, text: "Approved", pullRequest: nil, at: now)
+        #expect(lead.reviewStage(for: 1, agents: []) == .awaitingReview)
+        lead.pullRequestSeen(a, pull, at: now)
+        #expect(lead[replacement]?.state == .stopped)
+        #expect(lead[1]?.reviewRounds == 1)
+        #expect(!lead.isCurrentReviewer(lead[old]!))
+        let last = try lead.add(draft, at: now)
+        try lead.settle(last, .done, note: "Read", at: now)
+        #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
+    }
+
+    @Test func unknownIsNotAbsentAndSkippedIsNotProof() throws {
+        var lead = try fixture()
+        var seen = pull
+        for checks: OrchestratorPullRequest.Checks? in [nil, .absent, .skipped, .pending, .failed, .passed] {
+            seen.checks = checks
+            lead.pullRequestSeen(a, seen, at: now)
+            let local = try? lead.markReview(1, head: "abc", action: .readyToMerge, evidence: "Smoke suite passed", proof: .local, at: now)
+            #expect((local != nil) == (checks == .absent || checks == .skipped || checks == .passed))
+            let ci = try? lead.markReview(1, head: "abc", action: .readyToMerge, evidence: "CI", proof: .github, at: now)
+            #expect((ci != nil) == (checks == .passed))
+            lead.lookupUnavailable(a)
+            #expect(lead[1]?.pullRequest?.checks == nil)
+            #expect(lead.reviewStage(for: 1, agents: []) == .awaitingReview)
+        }
+    }
+
     @Test func decisionsAreFencedAndNeverImplyMerged() throws {
         var lead = try fixture()
         for action in [OrchestratorReviewMark.Action.changesRequested, .verifying, .readyToMerge] {
-            try lead.markReview(1, head: "abc", action: action, evidence: "Unit suite 10 passed", at: now)
+            try lead.markReview(1, head: "abc", action: action, evidence: "Unit suite 10 passed", proof: .local, at: now)
             #expect(lead.reviewStage(for: 1, agents: [])?.rawValue == action.rawValue)
             #expect(lead[1]?.state == .inReview)
         }

@@ -164,7 +164,7 @@ final class OrchestratorDesk {
             if state != .needsYou, let thread = item.threadID { server.stopThread(thread); await close(thread, of: id) }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
-        case .review(let work, let head, let action, let evidence):
+        case .review(let work, let head, let action, let evidence, let proof):
             guard !current.stopped, let thread = current[work]?.threadID,
                   let fresh = await server.pullRequestLinks?.freshPull(thread)?.orchestratorPull else {
                 throw OrchestratorRefusal("Cannot confirm the PR head with GitHub. Check status before retrying.")
@@ -172,7 +172,7 @@ final class OrchestratorDesk {
             await noting?.value
             try await change(id) { lead, now in
                 guard lead[work]?.pullRequest == fresh else { throw OrchestratorRefusal("PR changed. Check status again.") }
-                try lead.markReview(work, head: head, action: action, evidence: evidence, at: now)
+                try lead.markReview(work, head: head, action: action, evidence: evidence, proof: proof, at: now)
             }
             return "Recorded \(action.rawValue) for W\(work) at \(head)."
         case .setFallbacks(let models):
@@ -266,8 +266,15 @@ final class OrchestratorDesk {
             request.startedBy = StartedBy(agentID: id, agentTitle: sender.name, at: Date().timeIntervalSince1970 * 1000, depth: sender.threadDepth + 1,
                                           asksFirst: server.startsAskingThreads(sender, in: server.state))
             request.worktreeBranch = branch
-            // An earlier worker's branch is local, so work that follows it needs no push and no merge.
-            if branch != nil { request.worktreeBase = current.base(of: item) }
+            if let head = item.reviewingHead {
+                guard branch != nil, GitWorktree.isCommitOID(head), let latest = lead(id), latest.isCurrentReviewer(item) else {
+                    throw OrchestratorRefusal("Cannot create a pinned checkout for this review. Refresh the pull request.")
+                }
+                // Use the object, never the worker's moving (possibly unpushed) local branch.
+                request.requiredReviewHead = head
+                request.worktreeBase = head
+                request.worktreeFetchFirst = false
+            } else if branch != nil { request.worktreeBase = current.base(of: item) }
             _ = try await withCheckedThrowingContinuation { (done: CheckedContinuation<AgentID, Error>) in
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
             }
@@ -351,6 +358,17 @@ final class OrchestratorDesk {
         return true
     }
 
+    func pullRequestLookupFailed(_ agent: AgentID) {
+        guard let id = leadID(of: agent) else { return }
+        let previous = noting
+        noting = Task {
+            await previous?.value
+            guard let item = lead(id)?.work(of: agent),
+                  item.pullRequest?.checks != nil || item.reviewMark?.action == .readyToMerge else { return }
+            await note(id) { lead, _ in lead.lookupUnavailable(agent) }
+        }
+    }
+
     /// GitHub's word on a worker's pull request, from `PullRequestLinks`.
     func pullRequestSeen(_ agent: AgentID, _ link: ThreadPullRequest?) {
         guard let id = leadID(of: agent) else { return }
@@ -413,10 +431,12 @@ final class OrchestratorDesk {
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         guard stillWanted() else { return false }
+        if runs, wake != nil { return false } // retry undelivered news on the next idle event or tick
         if !runs { await server.startThreadPi(id, hosting: hosting) }
         // Its extensions connect a moment after it starts. Under the tools' own 30 seconds.
+        let deadline = ContinuousClock.now + .seconds(25)
         for _ in 0..<50 {
-            guard stillWanted() else { return false }
+            guard stillWanted(), ContinuousClock.now < deadline else { return false }
             if await server.pushMessage(toAgent: id, text: text, wake: wake) { return true }
             try? await Task.sleep(for: .milliseconds(500))
         }
@@ -430,12 +450,16 @@ final class OrchestratorDesk {
         let agents = server.state.agents
         guard let agent = agents.first(where: { $0.id == id }), agent.canHearWork,
               let current = agent.orchestrator, !current.stopped else { return }
-        let wake = OrchestratorWake(news: current.updates, reminders: reconcile ? current.awaitingAttention : [])
-        guard !wake.news.isEmpty || !wake.reminders.isEmpty, telling.insert(id).inserted else { return }
-        let text = wake.news.isEmpty ? OrchestratorText.reminder(wake.reminders, in: current, agents: agents)
-            : OrchestratorText.updates(wake.news, in: current)
+        guard !current.updates.isEmpty || (reconcile && !current.awaitingAttention.isEmpty),
+              telling.insert(id).inserted else { return }
         Task {
             defer { telling.remove(id) }
+            let operation = UUID()
+            guard let wake = try? await change(id, { lead, _ in
+                OrchestratorWake.reserve(&lead, reconcile: reconcile, newID: operation)
+            }), let latest = lead(id) else { return }
+            let text = wake.news.isEmpty ? OrchestratorText.reminder(wake.reminders, in: latest, agents: agents)
+                : OrchestratorText.updates(wake.news, in: latest)
             guard await deliver(text, to: id, wake: wake) else { return }
             // A failed connection never consumes the reminder. Never acknowledge a replacement row.
             await note(id) { lead, _ in
@@ -470,7 +494,8 @@ final class OrchestratorDesk {
         var threads: [AgentID] = []
         for case let current? in leads.map(\.orchestrator) where !current.stopped {
             for item in current.work where item.state == .working && item.brief == nil {
-                guard let id = item.threadID, !continued.contains(id),
+                guard item.reviews == nil || current.isCurrentReviewer(item),
+                      let id = item.threadID, !continued.contains(id),
                       let status = server.state.agents.first(where: { $0.id == id })?.status, status == .idle || status == .done else { continue }
                 threads.append(id)
             }
@@ -505,7 +530,8 @@ final class OrchestratorDesk {
                     }
                     continue
                 }
-                guard !current.stopped, item.state == .working, agent.status != .blocked, !item.reminded else { continue }
+                guard !current.stopped, item.state == .working, agent.status != .blocked, !item.reminded,
+                      item.reviews == nil || current.isCurrentReviewer(item) else { continue }
                 if lastSeen[thread] == nil { lastSeen[thread] = Date() }
                 let elapsed = Date().timeIntervalSince(lastSeen[thread, default: Date()])
                 let silence = item.reviews == nil ? nil : await server.reviewerSilence(thread)

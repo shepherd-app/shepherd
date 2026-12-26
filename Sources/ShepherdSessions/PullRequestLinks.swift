@@ -220,6 +220,8 @@ public final class PullRequestLinks {
     private var seenOpen: [AgentID: ForgeItemRef] = [:]
     /// Threads the poll has looked up at least once in this host's run.
     private var polled: Set<AgentID> = []
+    /// Bounded extra poll passes when the host has no link yet (especially just after restart).
+    private var initialFailures: [AgentID: Int] = [:]
     /// Threads whose turn runs: the one that ends looks its link up again.
     private var working: Set<AgentID> = []
     private var closing: Set<AgentID> = []
@@ -296,12 +298,20 @@ public final class PullRequestLinks {
                    await hosting.knowsHost(other.host, cwd) {
                     server?.runPullRequestSeen(id, url: other.url, head: other.headRefName)
                 }
+                if state.agents.contains(where: { $0.orchestrator?.work(of: id)?.state == .inReview }) {
+                    server?.orchestratorDesk?.pullRequestLookupFailed(id)
+                    if links[id] == nil, initialFailures[id, default: 0] < 3 {
+                        initialFailures[id, default: 0] += 1
+                        polled.remove(id)
+                    }
+                }
                 // A loop's Build thread may have no link to keep it in the poll.
                 if await server?.loopBuildLookupFailed(id) == true { polled.remove(id) }
                 return nil
             }
         }
         guard workspace?.agents.contains(where: { $0.id == id }) == true else { return nil }
+        initialFailures[id] = nil
         if links[id] != found {
             links[id] = found
             hosting.changed()
@@ -366,6 +376,7 @@ public final class PullRequestLinks {
         let noted = closeNotes.removeValue(forKey: id) != nil
         seenOpen.removeValue(forKey: id)
         polled.remove(id)
+        initialFailures[id] = nil
         if had || noted { hosting.changed() }
     }
 

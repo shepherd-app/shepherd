@@ -62,7 +62,10 @@ struct OrchestratorDeskTests {
         func news(_ words: String) async throws -> String {
             let client = Unchecked(value: mail)
             while true {
-                if case .message(_, let text, _) = try await blocking({ try client.value.readReply(timeout: .seconds(30)) }), text.contains(words) { return text }
+                if case .message(let id, let text, _) = try await blocking({ try client.value.readReply(timeout: .seconds(30)) }) {
+                    try mail.send(.peerMessageReceived(agentID: lead, deliveryID: id))
+                    if text.contains(words) { return text }
+                }
             }
         }
 
@@ -295,29 +298,45 @@ struct OrchestratorDeskTests {
     @Test func reconcileOnlyUncoveredWorkAcrossTicksAndHandoff() async throws {
         let s = try await Setup()
         defer { s.stop() }
+        // Hold the lead while both concurrent results arrive: one batch, not two assumed deliveries.
+        try await s.mailStatus(.working)
         try await s.dispatch(.init(title: "A", brief: "Say hello"), .init(title: "B", brief: "Say hello"),
                              .init(title: "Unrelated", brief: "stall"))
         try await s.runs(3)
+        let pinned = try git(["rev-parse", "HEAD"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
         for work in 1...2 {
             try await s.finishes(work)
             try await s.settled(work, .inReview)
-            _ = try await s.news("W\(work)")
-            try await eventuallyOnMain("news delivered") { s.record.updates.isEmpty }
             let thread = try #require(s.thread(work))
             let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: work)
-            s.desk.pullRequestSeen(thread.id, ThreadPullRequest(ref: ref, state: .open, headRefOid: "head\(work)"))
+            s.desk.pullRequestSeen(thread.id, ThreadPullRequest(ref: ref, state: .open, headRefOid: work == 1 ? pinned : "head2"))
             try await eventuallyOnMain("PR linked") { s.record[work]?.pullRequest?.number == work }
         }
+        let original = URL(fileURLWithPath: try #require(s.thread(1)?.worktreePath))
+        _ = try git(["commit", "--allow-empty", "-qm", "unpublished"], in: original)
+        let ahead = try git(["rev-parse", "HEAD"], in: original)
+        #expect(ahead.trimmingCharacters(in: .whitespacesAndNewlines) != pinned)
         try await s.dispatch(.init(title: "Review A", brief: "stall", reviews: 1))
         try await s.runs(4)
         try await eventuallyOnMain("review started") { s.record[4]?.brief == nil }
+        let checkout = URL(fileURLWithPath: try #require(s.thread(4)?.worktreePath))
+        #expect(try git(["rev-parse", "HEAD"], in: checkout).trimmingCharacters(in: .whitespacesAndNewlines) == pinned)
+        #expect(try git(["rev-parse", "HEAD"], in: original) == ahead)
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.verifyReviewHead(worktree: original.path, expected: pinned) }
         let board = try await s.desk.perform(.status(work: nil), from: s.lead)
         #expect(board.contains("W1 A | reviewing"))
         #expect(board.contains("W2 B | awaitingReview"))
-        try await s.mailStatus(.working)
         await s.desk.tick()
         #expect(s.record[2]?.reminded == false)
+        #expect(s.record.updates.count == 2)
         try await s.mailStatus(.done)
+        let batch = try await s.news("finished a turn")
+        #expect(batch.contains("W1") && batch.contains("W2"))
+        try await eventuallyOnMain("news accepted and lead rested") {
+            s.record.updates.isEmpty && s.h.server.queue.sync {
+                s.h.server.rpcThread(forAgent: s.lead)?.canRecoverCheckpoint() == true
+            }
+        }
         await s.desk.tick()
         await s.desk.tick()
         let message = try await s.news("Unattended work")
@@ -342,6 +361,83 @@ struct OrchestratorDeskTests {
         await #expect(throws: OrchestratorRefusal.self) {
             try await s.desk.perform(.review(work: 2, head: "head2", action: .readyToMerge, evidence: "Old suite"), from: s.lead)
         }
+    }
+
+    @Test func unacknowledgedNewsSurvivesReconnectAndAcceptedReplayIsNotSentTwice() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Investigate", brief: "Say hello", kind: .research))
+        try await s.finishes(1)
+        let box = Unchecked(value: s.mail)
+        guard case .message(let lost, _, _) = try await blocking({ try box.value.readReply(timeout: .seconds(30)) }) else {
+            Issue.record("missing delivery"); return
+        }
+        let pending = s.record.updates
+        let operation = try #require(pending.first?.deliveryID)
+        s.mail.closeConnection()
+        let replacement = try ExtensionClient(path: s.h.socketPath)
+        defer { replacement.closeConnection() }
+        try replacement.send(.helloAgent(agentID: s.lead))
+        try replacement.send(.peerMessageReceived(agentID: s.lead, deliveryID: lost))
+        try await s.updateHost {}
+        let receiver = Unchecked(value: replacement)
+        guard case .message(let second, _, _) = try await blocking({ try receiver.value.readReply(timeout: .seconds(30)) }) else {
+            Issue.record("no retry after reconnect"); return
+        }
+        #expect(second != lost)
+        #expect(s.record.updates == pending)
+        try replacement.send(.peerMessageReceived(agentID: s.lead, deliveryID: second))
+        try await eventuallyOnMain("tracked input accepted") { s.record.updates.isEmpty }
+        try await eventuallyOnMain("receipt in transcript") {
+            s.h.server.queue.sync { s.h.server.rpcThread(forAgent: s.lead)?.operationsByEntry.values.contains(operation) == true }
+        }
+        // Crash window: transcript survived but state.json still contains the offered batch.
+        let lead = s.lead
+        try await s.updateHost {
+            try await s.h.server.commitStateOffQueue { state in
+                if let i = state.agents.firstIndex(where: { $0.id == lead }) { state.agents[i].orchestrator?.updates = pending }
+            }
+        }
+        try await eventuallyOnMain("replay reconciled") { s.record.updates.isEmpty }
+        #expect((try? await blocking({ try receiver.value.readReply(timeout: .milliseconds(300)) })) == nil)
+    }
+
+    @Test func firstOfflinePollRetriesWithinBudgetAndRevokesStaleReadiness() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "A", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let worker = try #require(s.thread(1))
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 10)
+        var link = ThreadPullRequest(ref: ref, state: .open, headRefOid: "abc")
+        link.checks = .absent
+        var offline = true
+        let calls = Locked(0)
+        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == worker.worktreePath else { return nil }
+            calls.withValue { $0 += 1 }
+            if offline { throw URLError(.notConnectedToInternet) }
+            return link
+        }, removeWorktreeAgent: { _ in nil })
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        #expect(links.links[worker.id] == nil)
+        offline = false
+        await links.poll()
+        try await eventuallyOnMain("found after transient error") { s.record[1]?.pullRequest?.head == "abc" }
+        _ = try await s.desk.perform(.review(work: 1, head: "abc", action: .readyToMerge,
+                                            evidence: "Passed local suite", proof: .local), from: s.lead)
+        #expect(s.record.reviewStage(for: 1, agents: []) == .readyToMerge)
+        offline = true
+        await links.poll()
+        try await eventuallyOnMain("stale readiness cleared") { s.record[1]?.reviewMark == nil }
+        #expect(s.record[1]?.pullRequest?.checks == nil)
+        links.forget(worker.id)
+        calls.withValue { $0 = 0 }
+        for _ in 0..<7 { await links.poll() }
+        #expect(calls.withValue { $0 } == 4)
     }
 
     @Test func anOrdinaryThreadCannotDispatch() async throws {

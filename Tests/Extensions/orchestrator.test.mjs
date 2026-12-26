@@ -67,7 +67,7 @@ test('a call reaches the host in the shape it decodes', async t => {
 
 test('review decisions carry the observed head and evidence', async t => {
   const { calls, tools } = await launch(t, '1');
-  const review = { work: 2, head: 'abc', action: 'verifying', evidence: 'Running unit suite' };
+  const review = { work: 2, head: 'abc', action: 'readyToMerge', evidence: 'Unit suite passed', proof: 'local' };
   await tools.get('orchestrator_review').execute('c3', review);
   assert.deepEqual(calls[0].request, { review });
 });

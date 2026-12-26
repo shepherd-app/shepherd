@@ -10,6 +10,7 @@ struct PullRequestLookupTests {
         let json = #"{"url":"https://github.com/acme/payments/pull/31","state":"OPEN"}"#
         let link = try ThreadPullRequest.answer(status: 0, output: Data(json.utf8), errors: Data())
         #expect(link?.ref.number == 31 && link?.state == .open)
+        #expect(link?.checks == nil, "missing rollup is not confirmed absence")
     }
 
     @Test func checksAreEvidenceNotApproval() throws {
