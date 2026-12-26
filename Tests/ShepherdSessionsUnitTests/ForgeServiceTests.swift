@@ -75,13 +75,24 @@ struct ForgeServiceTests {
         #expect(comments[0].diffHunk.split(separator: "\n").count == ForgeLimits.hunkLines)
     }
 
-    /// The branch card asks for the newest pull request from its branch, in any state.
+    @Test func activeHeadExcludesHistoryForksAndUnknownOwnership() {
+        let rows = """
+        [{"number":1,"title":"closed","headRefName":"x","state":"CLOSED","isCrossRepository":false},
+         {"number":2,"title":"merged","headRefName":"x","state":"MERGED","isCrossRepository":false},
+         {"number":3,"title":"fork","headRefName":"x","state":"OPEN","isCrossRepository":true},
+         {"number":4,"title":"unknown","headRefName":"x","state":"OPEN"},
+         {"number":5,"title":"draft","headRefName":"x","state":"OPEN","isCrossRepository":false,"isDraft":true}]
+        """
+        #expect(ForgeParse.activePull(Data(rows.utf8), branch: "x")?.number == 5)
+        #expect(ForgeParse.activePull(Data(rows.utf8), branch: "X") == nil)
+    }
+
     @Test func aBranchsPullRequestIsTheNewestWithThatHead() async throws {
         let seen = Locked<[ForgeCommand]>([])
         let service = try Self.service(seen, answer: { arguments in
             let line = arguments.joined(separator: " ")
             if line.hasPrefix("gh pr list") {
-                guard line.contains("--head=agent/refund-events --state=all --limit=1") else { return ("[]", 0, "") }
+                guard line.contains("--head=agent/refund-events --state=open --limit=30") else { return ("[]", 0, "") }
                 return (ForgeFixtures.open, 0, "")
             }
             return ForgeFixtures.answer(arguments)

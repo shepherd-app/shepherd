@@ -28,16 +28,20 @@ struct BranchCardGitTests {
         try "a\nB\nc\n".write(to: clone.appendingPathComponent("ledger.go"), atomically: true, encoding: .utf8)
 
         let read = BranchCardGitReader.read(cwd: clone.path, base: nil)
-        #expect(read == BranchCardGit(additions: 2, deletions: 1, base: "main", behind: 2, ahead: 1))
+        #expect(read.additions == 2 && read.deletions == 1 && read.base == "main" && read.behind == 2)
+        #expect(read.ahead == 0 && read.sync?.ahead == nil && read.sync?.behind == nil)
+        #expect(read.sync?.readOnlyReason != nil, "one commit above base is not one ahead of an upstream")
         // A worktree's named base resolves the same way.
         #expect(BranchCardGitReader.read(cwd: clone.path, base: "main") == read)
     }
 
-    @Test func aRepositoryWithoutOriginHasNoBase() throws {
+    @Test func aRepositoryWithoutOriginUsesLocalMain() throws {
         let repo = try makeScratchRepo(files: ["a.txt": "a\n"])
         defer { try? FileManager.default.removeItem(at: repo) }
         try "a\nb\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
-        #expect(BranchCardGitReader.read(cwd: repo.path, base: nil) == BranchCardGit(additions: 1, deletions: 0, base: nil, behind: 0, ahead: 0))
+        let read = BranchCardGitReader.read(cwd: repo.path, base: nil)
+        #expect(read.additions == 1 && read.deletions == 0 && read.base == "main" && read.behind == 0 && read.ahead == 0)
+        #expect(read.sync?.branch == "main" && read.sync?.upstream == nil)
     }
 }
 
@@ -202,7 +206,7 @@ struct BranchCardPullRequestTests {
                 if command.arguments.contains("rev-parse") { return .json(root) }
                 if command.arguments.contains("remote") { return .json("git@github.com:\(ForgeFixtures.repo).git") }
                 await answers?.wait()
-                return .json(ForgeFixtures.authored)
+                return .json(ForgeFixtures.authored.replacingOccurrences(of: "agent/refund-events", with: branch))
             }, now: { [clock] in clock.current })
             store = vm.branchCardStore(for: mine.agent.id)
         }

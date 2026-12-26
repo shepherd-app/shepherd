@@ -222,7 +222,7 @@ extension ShepherdViewModel {
 
     private func loadBranchCard(_ id: AgentID, _ card: BranchCardModel) async -> BranchCardStatus {
         guard let directory = card.directory else { return BranchCardStatus(git: BranchCardGit()) }
-        let base = cardAgent(id)?.agent.worktreeBase
+        let base = cardAgent(id).flatMap { $0.agent.changesBase(in: $0.state) }
         let store = branchCardStores[id]
         let last = store?.lastBase
         let expected = base.map(BranchCardGitReader.baseName) ?? (last?.directory == directory ? last?.base : nil)
@@ -233,7 +233,7 @@ extension ShepherdViewModel {
         let asked = expected == card.branch ? nil : ask()
         let read = await Task.detached { BranchCardGitReader.read(cwd: directory, base: base) }.value
         store?.lastBase = (directory, read.base)
-        guard read.base != card.branch else { return BranchCardStatus(git: read) }
+        guard let resolved = read.base, resolved != card.branch, read.sync?.branch == card.branch else { return BranchCardStatus(git: read) }
         return BranchCardStatus(git: read, pull: await (asked ?? ask()).value)
     }
 
@@ -259,8 +259,9 @@ extension ShepherdViewModel {
         case .push:
             guard let card = branchCard(id), let cwd = card.directory else { return }
             let store = branchCardStores[id]
+            let expected = store?.status?.git.sync
             store?.pushing = max(1, store?.status?.git.ahead ?? 1)
-            branchGit(id, "Couldn’t push \(card.branch)", finished: { store?.pushing = nil }) { try BranchGit.push(cwd: cwd, branch: card.branch) }
+            branchGit(id, "Couldn’t push \(card.branch)", finished: { store?.pushing = nil }) { try BranchGit.push(cwd: cwd, branch: card.branch, expected: expected) }
         case .switchBranch(let name):
             guard let cwd = checkoutDirectory(of: id) else { return }
             branchGit(id, "Couldn’t switch to \(name)", rewritesTree: true, record: { local in (local, nil) }) { try BranchGit.switchBranch(cwd: cwd, to: name) }

@@ -11,6 +11,52 @@ import Testing
 /// update exactly.
 @Suite("Branch git")
 struct BranchGitTests {
+    @Test(arguments: [BranchGit.SyncMethod.merge, .rebase])
+    func pullOnlyFastForwardsAndDivergenceNeedsExplicitIntegration(method: BranchGit.SyncMethod) throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        let branch = try repo.branch()
+        func read() -> BranchCardGit { BranchCardGitReader.read(cwd: cwd, base: "main") }
+        #expect(read().sync?.ahead == nil)
+        try BranchGit.push(cwd: cwd, branch: branch)
+        let initial = try #require(read().sync)
+        try git(["switch", "-q", branch], in: repo.origin)
+        try repo.commit("remote", "first\n", in: repo.origin)
+        try "dirty".write(to: repo.clone.appendingPathComponent("scratch"), atomically: true, encoding: .utf8)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.sync(cwd: cwd, expected: initial, method: .pull) }
+        try FileManager.default.removeItem(at: repo.clone.appendingPathComponent("scratch"))
+        #expect(try BranchGit.sync(cwd: cwd, expected: initial, method: .pull) == .done)
+        #expect(try repo.head() == repo.head("@{u}"))
+        try repo.commit("local", "ours\n", in: repo.clone)
+        try repo.commit("remote", "second\n", in: repo.origin)
+        let stale = try #require(read().sync)
+        let original = try repo.head()
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.sync(cwd: cwd, expected: stale, method: .pull) }
+        #expect(try repo.head() == original)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.sync(cwd: cwd, expected: stale, method: method) }
+        let card = read()
+        let latest = try #require(card.sync)
+        #expect(card.behind == 0 && latest.behind == 1 && latest.ahead == 1)
+        #expect(try BranchGit.sync(cwd: cwd, expected: latest, method: method) == .done)
+        #expect(read().sync?.behind == 0)
+    }
+
+    @Test func trackingAnotherBranchOrMissingTipDoesNotPublish() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        let branch = try repo.branch()
+        try git(["branch", "--set-upstream-to=origin/main"], in: repo.clone)
+        let other = try #require(BranchCardGitReader.read(cwd: cwd, base: nil).sync)
+        #expect(other.ahead == 0 && other.readOnlyReason != nil)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch) }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.sync(cwd: cwd, expected: other, method: .pull) }
+        try git(["config", "branch.\(branch).merge", "refs/heads/\(branch)"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: branch) }
+        #expect(try git(["branch", "--list", branch], in: repo.origin).isEmpty)
+    }
+
     /// An origin and a clone on `agent/refund-events`, with `ledger.go` the branch can conflict on.
     struct Clone {
         let origin: URL

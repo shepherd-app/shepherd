@@ -133,12 +133,12 @@ struct BranchUpdateSheet: View {
 
     private func update() {
         stage = .running
-        let (cwd, base, rebase) = (cwd, base, rebase)
+        let (cwd, base, rebase, branch) = (cwd, base, rebase, branch)
         Task {
             let end = await vm.personWriteBegan(agentID)
             defer { end?() }
             do {
-                switch try await Task.detached(operation: { try BranchGit.update(cwd: cwd, base: base, rebase: rebase) }).value {
+                switch try await Task.detached(operation: { try BranchGit.update(cwd: cwd, base: base, rebase: rebase, expectedBranch: branch) }).value {
                 case .done: vm.branchSheet = nil
                 case .conflict(let conflict): stage = .conflict(conflict)
                 }
@@ -251,7 +251,7 @@ struct BranchSheetView: View {
             if let cwd = vm.checkoutDirectory(of: id) { BranchCommitSheet(vm: vm, agentID: id, cwd: cwd) }
         case .update(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {
-                BranchUpdateSheet(vm: vm, agentID: id, branch: label.branch, recordedBase: agent.worktreeBase.map(BranchCardGitReader.baseName), cwd: cwd)
+                BranchUpdateSheet(vm: vm, agentID: id, branch: label.branch, recordedBase: agent.changesBase(in: vm.state).map(BranchCardGitReader.baseName), cwd: cwd)
             }
         case .newBranch(let id), .renameBranch(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {

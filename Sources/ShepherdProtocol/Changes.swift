@@ -318,7 +318,7 @@ public struct ChangesOverview: Codable, Hashable, Sendable {
     public var branch: String?
     /// HEAD's short id, nil before the first commit.
     public var head: String?
-    /// Branch for a worktree agent, else Uncommitted.
+    /// Branch for a feature with a usable comparison, otherwise Uncommitted.
     public var defaultScope: ChangesScope
     /// What Branch compares against unless another base is picked ("origin/main").
     public var defaultBase: String?

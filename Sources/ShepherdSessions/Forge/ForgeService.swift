@@ -447,13 +447,12 @@ public final class ForgeService: @unchecked Sendable {
         return ForgeRepo(nameWithOwner: name, path: root)
     }
 
-    /// The newest pull request whose head is `branch` in `directory`'s repository (the thread's
-    /// branch card), any state; nil when there is none or gh can't say. A read, cached like the rest.
+    /// Branch card only. Historical links continue to use the lifecycle queries.
     public func pullRequest(directory: String, branch: String) async -> PullRequestSummary? {
         guard let repo = await repo(ofDirectory: directory),
-              case .success(let pulls) = await pulls(pullList(repo.nameWithOwner, ["--head=\(branch)", "--state=all"], limit: 1),
-                                                      repo: repo.nameWithOwner, links: Links()) else { return nil }
-        return pulls.first
+              case .success(let data) = await read(["gh"] + ForgeParse.activePullArguments(repo: repo.nameWithOwner, branch: branch)),
+              let pull = ForgeParse.activePull(data, branch: branch) else { return nil }
+        return ForgeParse.summary(pull, repo: repo.nameWithOwner)
     }
 
     /// Each distinct GitHub repository among `directories`, in their order.
