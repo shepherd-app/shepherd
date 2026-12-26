@@ -139,11 +139,11 @@ final class AntigravityModelCache: @unchecked Sendable {
     private let lock = NSLock()
     private var entry: Entry?
 
-    func models(binary: URL, now: () -> Date = { Date() }, probe: () throws -> ModelListing) throws -> ModelListing {
+    func models(binary: URL, fresh: Bool = false, now: () -> Date = { Date() }, probe: () throws -> ModelListing) throws -> ModelListing {
         lock.lock()
         defer { lock.unlock() }
         let modified = (try? FileManager.default.attributesOfItem(atPath: binary.path))?[.modificationDate] as? Date
-        if let entry, entry.binary == binary.path, entry.modified == modified, now() < entry.until { return try entry.answer.get() }
+        if !fresh, let entry, entry.binary == binary.path, entry.modified == modified, now() < entry.until { return try entry.answer.get() }
         let answer = Result(catching: probe)
         let until = if case .success = answer { now().addingTimeInterval(3600) } else { now().addingTimeInterval(60) }
         entry = Entry(binary: binary.path, modified: modified, until: until, answer: answer)

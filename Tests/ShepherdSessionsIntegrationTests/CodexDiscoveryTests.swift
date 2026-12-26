@@ -106,6 +106,41 @@ struct CodexDiscoveryTests {
         }
     }
 
+    @Test func discoveryCanListWhenLaunchCannotVerifyCodexAuth() throws {
+        let folder = try install(server(account: "{}"))
+        let home = try makeScratchDirectory("codex-home")
+        func read(forLaunch: Bool) throws -> ModelListing {
+            try CodexHarness.catalog(binary: program(folder), home: home, environment: ["PATH": "/usr/bin:/bin", "CODEX_HOME": home.path],
+                                     forLaunch: forLaunch)
+        }
+        #expect(try read(forLaunch: false).models == ["openai/gpt-a", "openai/gpt-b"])
+        #expect(throws: CodexHarness.Problem.self) { try read(forLaunch: true) }
+    }
+
+    @Test func launchResolutionUsesCurrentAccountNotPickerRows() async throws {
+        func script(_ account: String) -> String {
+            """
+            if [ "$1" = --version ]; then \(says("0.154.0")); exit; fi
+            \(server(account: account))
+            """
+        }
+        let folder = try install(script(#"{"type":"apiKey"}"#))
+        let pi = PiSetup(engine: .missing(app: folder), home: folder.appendingPathComponent("pi"))
+        let host = SessionServer(socketPath: folder.appendingPathComponent("scratch.sock").path,
+                                 stateURL: folder.appendingPathComponent("state.json"), pi: pi)
+        host.harnesses = [.codex: CodexHarness(home: folder.appendingPathComponent("codex"), discovery: discovery(folder))]
+        _ = host.harnessOffer.set(["pi": false, "codex": true])
+        let launch = try await host.resolveLaunch("openai/gpt-a")
+        #expect(launch.choice.qualified == "codex:openai/gpt-a")
+        #expect(await host.launchInventory().choices.map(\.model) == ["openai/gpt-a", "openai/gpt-b"])
+        try write(script("null"), in: folder)
+        await #expect(throws: LaunchInventory.Problem.noModels) { try await host.resolveLaunch(launch.choice.qualified) }
+        _ = host.harnessOffer.set(["pi": false, "codex": false])
+        let count = launches(folder).count
+        await #expect(throws: LaunchInventory.Problem.disabled) { try await host.resolveLaunch("codex:openai/gpt-b") }
+        #expect(launches(folder).count == count)
+    }
+
     /// Automations and clients can name a model kept from before the switch was turned off.
     @Test @MainActor func aNewThreadIsRefusedUnlessTheSwitchIsOn() async throws {
         struct Reached: Error {}
