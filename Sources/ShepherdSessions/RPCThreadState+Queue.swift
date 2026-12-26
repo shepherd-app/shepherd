@@ -27,7 +27,7 @@ extension RPCThreadState {
 
     private func admitsQueue(_ candidate: [QueueItem]) -> Bool {
         candidate.count <= Self.queueItemLimit
-            && Self.bytes(NativeQueue(items: candidate.map(\.entry), mode: effectiveMode))
+            && Self.bytes(NativeQueue(items: candidate.map(\.presented), mode: effectiveMode))
                 + candidate.reduce(0) { $0 + $1.images.reduce(0) { $0 + (($1.data.count + 2) / 3) * 4 } } <= Self.queueEncodedLimit
     }
 
@@ -61,6 +61,13 @@ extension RPCThreadState {
         var direct = false
         var fleetResultID: UUID?
         var workReportBatch: NativeWorkReportBatch?
+
+        /// Keep only one copy in the checkpoint. Expose provenance on outbound snapshots.
+        var presented: NativeQueuedMessage {
+            var value = entry
+            value.workReportBatch = workReportBatch
+            return value
+        }
 
         /// What pi is handed for it: the fenced record, then the message.
         var promptText: String { RPCThreadState.prompt(entry.text, context: context) }
@@ -131,7 +138,7 @@ extension RPCThreadState {
     var queueValue: NativeQueue {
         let uncertain = items.contains { unknownQueueChildren.contains($0.entry.id) }
         let notice = uncertain ? "Subagent startup outcome is unknown. Retry Run in subagent, or check the tray before deleting the message." : queueNotice
-        return NativeQueue(items: items.map(\.entry), mode: effectiveMode, paused: (paused || uncertain) && !items.isEmpty, notice: items.isEmpty ? nil : notice)
+        return NativeQueue(items: items.map(\.presented), mode: effectiveMode, paused: (paused || uncertain) && !items.isEmpty, notice: items.isEmpty ? nil : notice)
     }
 
     /// A goal yields to host input, not to an empty queue or a paused one, which cannot go. Keep that intent until
@@ -420,7 +427,7 @@ extension RPCThreadState {
             if let index = candidate.firstIndex(where: { $0.entry.id == id }) {
                 candidate[index].holdUntil = nil
                 if item.entry.text != text { candidate[index].fleetResultID = nil }
-                if !item.entry.text.utf8.elementsEqual(text.utf8) { candidate[index].workReportBatch = nil }
+                candidate[index].workReportBatch = nil // An edit is the person’s, even an identical paste.
             }
             if stage(candidate) { return }
             items = candidate
@@ -871,7 +878,7 @@ extension RPCThreadState {
                 return
             }
             let commandDone = self.beginCommandWindow(for: prompt)
-            self.requestInput(prompt: self.markedPrompt(prompt, id: id), images: images, delivery: delivery,
+            self.requestInput(prompt: self.markedPrompt(prompt, id: id), images: images, delivery: delivery, workerReport: workReportBatch != nil,
                               timeout: remaining.map { min(5, $0) } ?? Self.promptTimeout, expiresAt: expiresAt,
                               canSend: { !answered && authorization() && (expiresAt.map { $0 > Date().timeIntervalSince1970 * 1000 } ?? true) },
                               admitted: { [weak self] in
@@ -985,7 +992,7 @@ extension RPCThreadState {
         steersInFlight += 1
         let commandDone = beginCommandWindow(for: item.promptText)
         let generation = generation
-        requestInput(prompt: item.promptText, images: item.images, delivery: .steer, canSend: authorization) { [weak self] failure in
+        requestInput(prompt: item.promptText, images: item.images, delivery: .steer, workerReport: item.workReportBatch != nil, canSend: authorization) { [weak self] failure in
             commandDone?()
             guard let self else {
                 done(.failure(code: "send_cancelled", message: "The session was retired before the send completed.")); return
@@ -1171,7 +1178,7 @@ extension RPCThreadState {
             }
             for entry in restoring {
                 if let dispatch = entry.boundary {
-                    self.requestInput(prompt: entry.text, images: dispatch.images, delivery: .steer, canSend: authorized) { [weak self] failure in
+                    self.requestInput(prompt: entry.text, images: dispatch.images, delivery: .steer, workerReport: dispatch.workReportBatch != nil, canSend: authorized) { [weak self] failure in
                         defer { admitted(failure) }
                         guard let self, self.generation == generation, case .failure(let code, let message) = failure, code != "outcome_unknown" else { return }
                         self.dropDispatch(dispatch.id)
@@ -1498,6 +1505,9 @@ extension RPCThreadState {
             // Saved with the entry's origin, so the history still names its send after a restart: a Project coordinator's
             // wake-ups stay recognizable (and hidden) instead of turning into raw user bubbles.
             let batch = value.workReportBatch
+            if let batch, let piSessionID {
+                originStore?.recordReport(batch, sessionID: piSessionID, entryID: id, operationID: operationID)
+            }
             keepOriginChange(.origin(id: id) {
                 $0.operationID = operationID
                 $0.workReportBatch = batch

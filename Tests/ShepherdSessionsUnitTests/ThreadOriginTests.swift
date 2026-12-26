@@ -58,10 +58,10 @@ struct ThreadOriginTests {
         #expect(pasted.workReportBatch == nil && nativeUserBubbles(pasted).first?.text == text)
     }
 
-    @Test func skillMentionsInAReportAreNotSelections() throws {
+    @Test func humanSkillSelectionIsNotDisabledByAPastedHeader() {
         let report = OrchestratorText.reportOpening + "W1 “Docs” failed:\nSee /skill:missing"
-        #expect(try ClaudeSkills([]).expanded(report) == report)
-        #expect(try MuseSkills([]).expand(report) == nil)
+        #expect(throws: ClaudeSkills.Unavailable.self) { try ClaudeSkills([]).expanded(report) }
+        #expect(throws: MuseFailure.self) { try MuseSkills([]).expand(report) }
     }
 
     @Test func clippedWorkKeepsItsOriginalSummaryAndExactTail() throws {

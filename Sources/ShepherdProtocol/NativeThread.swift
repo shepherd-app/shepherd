@@ -207,6 +207,9 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
     /// The browser elements it carries, without their markup (the host keeps the fence).
     /// Absent from the wire when empty, and from older hosts.
     public var elements: [BrowserElement]
+    /// Host to client only. Use workReports instead of the raw queue text when nonempty.
+    public var workReportBatch: NativeWorkReportBatch?
+    public var workReports: [NativeWorkReport] { workReportBatch?.reports(in: text) ?? [] }
 
     public init(id: UUID, text: String, images: [NativeQueuedImage] = [], sentAt: Double, state: State = .queued, held: Bool = false,
                 elements: [BrowserElement] = []) {
@@ -219,7 +222,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         self.elements = elements
     }
 
-    private enum CodingKeys: String, CodingKey { case id, text, images, sentAt, state, held, elements }
+    private enum CodingKeys: String, CodingKey { case id, text, images, sentAt, state, held, elements, workReportBatch }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
@@ -229,6 +232,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         try values.encode(sentAt, forKey: .sentAt)
         try values.encode(state, forKey: .state)
         try values.encode(held, forKey: .held)
+        try values.encodeIfPresent(workReportBatch, forKey: .workReportBatch)
         if !elements.isEmpty { try values.encode(elements, forKey: .elements) }
     }
 
@@ -240,6 +244,7 @@ public struct NativeQueuedMessage: Codable, Hashable, Sendable, Identifiable {
         sentAt = try values.decodeIfPresent(Double.self, forKey: .sentAt) ?? 0
         state = try values.decodeIfPresent(State.self, forKey: .state) ?? .queued
         held = try values.decodeIfPresent(Bool.self, forKey: .held) ?? false
+        workReportBatch = try? values.decodeIfPresent(NativeWorkReportBatch.self, forKey: .workReportBatch)
         elements = try values.decodeIfPresent([BrowserElement].self, forKey: .elements) ?? []
     }
 }

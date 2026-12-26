@@ -145,6 +145,66 @@ struct AgentRecoveryTests {
         _ = try await restored.snapshot("the resumed turn to finish") { !$0.running && $0.messages.last?.role == "assistant" }
     }
 
+    /// The engine saved its row; the host saved its receipt but died with the previous pending checkpoint.
+    @Test func oldReportReceiptFencesReplayEvenAfterOriginEviction() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        let ready = try await pi.ready()
+        h.stop(keepFiles: true)
+        let operation = UUID(), body = "saved worker return"
+        let report = NativeWorkReport(work: 2, title: "Docs", status: .finished, body: body,
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let batch = NativeWorkReportBatch(prompt: body, reports: [(0, report)])
+        let dispatch = RPCThreadState.Dispatch(id: operation, text: body, parts: nil, items: [], expectsMessage: true, workReportBatch: batch)
+        let session = ready.piSessionID
+        let saved = AgentRecoveryStore.Checkpoint(sessionID: session, active: false, items: [], pending: [dispatch.queueItem],
+                                                  paused: true, mode: .oneAtATime)
+        try store(h).save(saved, for: pi.agent.id)
+        let origins = h.server.originStore
+        origins.recordReport(batch, sessionID: session, entryID: "user:1000", operationID: operation)
+        let later = (1...520).map { ("user:\(1000 + $0)", ThreadOriginStore.Record()) }
+        origins.save(sessionID: session, records: later, generation: origins.loadSession(sessionID: session).generation)
+        origins.flush()
+        let history = h.dir.appendingPathComponent("messages.json")
+        var rows: [[String: Any]] = []
+        for index in 0...520 {
+            let text = (index == 0 || index == 520) ? body : "human"
+            rows.append(["role": "user", "content": text, "timestamp": 1000 + index])
+        }
+        try JSONSerialization.data(withJSONObject: rows).write(to: history)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted, env: ["STUB_PI_MESSAGES_FILE": history.path])
+        let latest = try await restored.ready()
+        #expect(latest.queue?.items.isEmpty != false)
+        #expect(latest.messages.last?.workReports.isEmpty == true)
+        let first = try await restored.thread { $0.history.first }
+        #expect(first?.workReports == [report] && first?.operationID == operation)
+        #expect(restored.stdin("prompt").isEmpty)
+    }
+
+    @Test func pausedWorkerReturnKeepsItsQueueAttributionAfterRestart() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h, engine: .kestrel)
+        _ = try await pi.send("slow", from: try await pi.ready())
+        let working = try await pi.snapshot { $0.running }
+        let report = NativeWorkReport(work: 1, title: "Docs", status: .failed, body: "missing",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let batch = NativeWorkReportBatch(prompt: report.body, reports: [(0, report)])
+        #expect(await h.server.pushMessage(toAgent: pi.agent.id, text: report.body, workReportBatch: batch))
+        _ = try await pi.request(.abort(expectedSessionID: working.piSessionID, generation: working.generation, operationID: UUID()))
+        let paused = try await pi.snapshot { !$0.running && $0.queue?.paused == true }
+        #expect(paused.queue?.items.first?.workReports == [report])
+        h.stop(keepFiles: true)
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let ready = try await restored.ready()
+        #expect(ready.queue?.items.first?.workReportBatch == batch)
+        #expect(ready.queue?.items.first?.workReports == [report])
+        #expect(restored.stdin("prompt").isEmpty)
+    }
+
     @Test func explicitStopKeepsQueuedWorkPausedAfterRestart() async throws {
         let h = try ScratchServer.fresh()
         let pi = try await PiAgent.launch(on: h)

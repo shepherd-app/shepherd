@@ -26,6 +26,50 @@ struct HarnessHistoryTests {
         return entry
     }
 
+    @Test func reportReceiptOutlivesRecentOriginsSwitchAndFork() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let origins = dir.appendingPathComponent("thread-origins")
+        let store = ThreadOriginStore(directory: origins)
+        let body = "private worker body"
+        let report = NativeWorkReport(work: 7, title: "Docs", status: .finished, body: body,
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let batch = NativeWorkReportBatch(prompt: body, reports: [(0, report)])
+        let operation = UUID()
+        store.recordReport(batch, sessionID: "s", entryID: "user:1000", operationID: operation)
+        var recent = ThreadOriginStore.Record()
+        recent.operationID = operation
+        recent.workReportBatch = batch
+        let later = (1...520).map { ("user:\(1000 + $0)", ThreadOriginStore.Record()) }
+        store.save(sessionID: "s", records: [("user:1000", recent)] + later, generation: store.loadSession(sessionID: "s").generation)
+        store.flush()
+        let reopened = ThreadOriginStore(directory: origins)
+        let kept = reopened.loadSession(sessionID: "s").entries
+        #expect(kept.count == 512 && !kept.contains { $0.id == "user:1000" })
+        let session = try jsonl([piSession[0],
+            entry("e1", nil, "message", ["message": ["role": "user", "content": body, "timestamp": 1000]]),
+            entry("e2", "e1", "message", ["message": ["role": "user", "content": body, "timestamp": 1001]])])
+        let file = dir.appendingPathComponent("source.jsonl")
+        try session.write(to: file)
+        let fork = try PiSessionFile.fork(sessionFile: file.path, cwd: dir.path, sessionsRoot: dir)
+        try reopened.reports("s").copy(to: reopened.reports(fork))
+        let copy = try #require(PiSessionFile.file(sessionID: fork, cwd: dir.path, sessionsRoot: dir))
+        let page = try #require(PiSessionPreview.snapshot(file: copy, sessionID: fork, origins: origins))
+        #expect(page.messages.flatMap(\.workReports) == [report])
+        #expect(page.messages.first?.operationID == operation)
+        let seed = try #require(HarnessHistory.seed(piSession: session))
+        let object = try #require(JSONSerialization.jsonObject(with: seed) as? [String: Any])
+        let messages = try #require(object["messages"] as? [[String: Any]])
+        let transcript = try jsonl(messages)
+        var rows = RPCThreadState.projectHistory(KestrelSessionFile.messages(transcript))
+        reopened.reports("s").restore(in: &rows)
+        #expect(rows.first?.operationID == operation && rows.first?.workReports == [report])
+        #expect(rows.last?.workReports.isEmpty == true)
+        let other = PiSessionPreview.page(KestrelSessionFile.messages(transcript), model: nil, thinking: nil, sessionID: "other",
+                                          moreBefore: false, originStore: reopened)
+        #expect(other.messages.flatMap(\.workReports).isEmpty)
+    }
+
     /// pi's session: a question, a reply calling a tool with sealed reasoning, the result, a summary that kept the result,
     /// and an abandoned branch the current one doesn't hold.
     private var piSession: [[String: Any]] {
