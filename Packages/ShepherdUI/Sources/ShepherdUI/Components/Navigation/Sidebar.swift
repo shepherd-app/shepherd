@@ -709,13 +709,13 @@ public struct SHSidebarRow: View, Equatable {
 
     private var threadFont: Font {
         let weight: Font.Weight = unseen || boldsWhenSelected ? .semibold : .regular
-        return phoneThread ? .shSans(17, weight) : density.rowTitleFont(weight: weight)
+        return phoneThread ? .shSans(15, weight) : density.rowTitleFont(weight: weight)
     }
 
     private var minimumHeight: CGFloat {
         if compactChild { return SHSidebarMetrics.rowHeight(density) }
         if hasDetails {
-            return Self.touch ? (card ? 56 : 68) : density.sidebarThreadHeight
+            return Self.touch ? (card ? 56 : SH.Height.touch) : density.sidebarThreadHeight
         }
         if subtitle != nil { return SHSidebarMetrics.subtitleRowHeight }
         return roomy ? SHSidebarMetrics.padRowHeight : SHSidebarMetrics.rowHeight(density)
@@ -724,24 +724,31 @@ public struct SHSidebarRow: View, Equatable {
     private func contextLine(_ context: ThreadContext?, stacked: Bool) -> some View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: SH.Space.xxs))
                              : AnyLayout(HStackLayout(spacing: SH.Space.xs))
-        let size: CGFloat = Self.touch ? 17 : 16
+        let size: CGFloat = phoneThread ? 12 : (Self.touch ? 17 : 16)
         return layout {
             if !elbow, let childHost {
                 Image(systemName: "desktopcomputer").frame(width: size).accessibilityHidden(true)
                 Text(verbatim: childHost)
             } else if let space = context?.space {
                 HStack(spacing: SH.Space.xs) {
-                    SHSpaceIcon(space: space, png: context?.icon, size: size)
-                        .accessibilityHidden(true)
+                    if !phoneThread {
+                        SHSpaceIcon(space: space, png: context?.icon, size: size)
+                            .accessibilityHidden(true)
+                    }
                     Text(verbatim: space)
                 }
             }
             if !stacked { Spacer(minLength: 0) }
             if let context {
-                SHHarnessLogo(id: context.engine)
-                    .frame(width: size - SH.Space.xs, height: size - SH.Space.xs)
-                    .accessibilityHidden(true)
-                    .layoutPriority(1)
+                HStack(spacing: SH.Space.xs) {
+                    SHHarnessLogo(id: context.engine)
+                        .frame(width: phoneThread ? 12 : size - SH.Space.xs, height: phoneThread ? 12 : size - SH.Space.xs)
+                        .accessibilityHidden(true)
+                    if phoneThread {
+                        Text(verbatim: context.harness)
+                    }
+                }
+                .layoutPriority(1)
             }
         }
         .font(.sh(.caption))
@@ -771,7 +778,7 @@ public struct SHSidebarRow: View, Equatable {
         // A status report, a settled name, or ⌘ held changes one part in place (`.content`);
         // selection is not animated here, so it lands at once.
         let stacked = typeSize.isAccessibilitySize
-        let inset = phoneThread ? SH.Space.xl : density.sidebarRowPadding(card: card)
+        let inset = density.sidebarRowPadding(card: card)
         let guide = inset + SH.Space.m
         let childInset = inset + SHSidebarMetrics.branchIndent
         let selectionInset = groupMember || elbow ? guide + SH.Space.xs : 0
@@ -826,7 +833,7 @@ public struct SHSidebarRow: View, Equatable {
         }
         .padding(.leading, elbow ? childInset - selectionInset : groupMember ? SH.Space.m + SH.Space.xxs : nested ? density.treeChildLeading : inset)
         .padding(.trailing, inset)
-        .padding(.vertical, compactChild ? 0 : hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
+        .padding(.vertical, compactChild ? 0 : phoneThread ? SH.Space.s : hasDetails ? SH.Space.xs : subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
         .frame(maxWidth: .infinity, minHeight: minimumHeight, alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .padding(.leading, selectionInset)

@@ -15,8 +15,11 @@ struct FilesViewerWrapAndPreviewTests {
     /// An exit test attaches the accessibility client before asking for SwiftUI's rendered text.
     private func containsText(_ substring: String, in view: NSView) -> Bool {
         AccessibilityNode.all(under: view).contains {
-            // Check rendered text, not a scroll view's or window's accessibility summary.
-            ($0.role == NSAccessibility.Role.staticText.rawValue || $0.role == "AXHeading")
+            // Selectable prose is a read-only text area. Exclude the source editor and window summaries.
+            if $0.role == NSAccessibility.Role.textArea.rawValue, let text = $0.object as? NSTextView {
+                return !text.isEditable && !text.usesFindBar && text.isRichText && $0.value?.contains(substring) == true
+            }
+            return ($0.role == NSAccessibility.Role.staticText.rawValue || $0.role == "AXHeading")
                 && ($0.label?.contains(substring) == true || $0.value?.contains(substring) == true)
         }
     }
