@@ -16,7 +16,8 @@ struct RemoteSlowRequestTests {
         let client = RemoteHostClient(peerChannel: host, hostID: UUID(), capabilities: [
             RemoteProtocol.nativeThreadCapability, RemoteProtocol.nativeThreadV2Capability, RemoteProtocol.skillsCapability,
             RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hostConfigCapability,
-            RemoteProtocol.harnessAccountsCapability,
+            RemoteProtocol.harnessAccountsCapability, RemoteProtocol.usageDashboardCapability,
+            RemoteProtocol.logicalProjectRuntimeCapability, Capability.projectUsage.rawValue,
         ])
         client.timeScale = scale
         host.client = client
@@ -48,6 +49,27 @@ struct RemoteSlowRequestTests {
         let host = SlowHost(after: Self.slow) { .skills(id: $0, result: .skills(SkillsSnapshot(directory: "/skills"))) }
         let client = Self.client(host)
         _ = try await client.skills()
+        #expect(host.closed == nil)
+    }
+
+    /// A host's first read of usage since it started goes through every conversation it holds.
+    @Test func aSlowUsageReadKeepsTheConnection() async throws {
+        let dashboard = UsageDashboard(period: .month, measuredAt: 1)
+        let host = SlowHost(after: Self.slow) { .usage(id: $0, result: .dashboard(dashboard)) }
+        let client = Self.client(host)
+        #expect(try await client.usage(.dashboard(.init(period: .month, timeZone: "UTC", secondsFromGMT: 0))) == .dashboard(dashboard))
+        #expect(host.closed == nil)
+        #expect(host.probes > 0, "the host was asked whether it is still there")
+    }
+
+    @Test func aSlowProjectUsageReadKeepsTheConnection() async throws {
+        var project = Project(name: "Checkout")
+        project.usage = ProjectUsage(measuredAt: 1)
+        let answer = project
+        let host = SlowHost(after: Self.slow) { .logicalProjectRuntime(id: $0, result: .project(answer)) }
+        let client = Self.client(host)
+        let result = try await client.projectRuntime(.action(projectID: ProjectID(), expectedRevision: 1, request: .usage))
+        #expect(result == .project(answer))
         #expect(host.closed == nil)
     }
 

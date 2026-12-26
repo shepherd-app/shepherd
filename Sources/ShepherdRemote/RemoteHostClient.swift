@@ -294,6 +294,8 @@ public final class RemoteHostClient: @unchecked Sendable {
     static let localHandshakeTimeout: TimeInterval = 60
     /// How long a `slowRequest` waits before asking the host whether it is still there.
     static let probeDelay: TimeInterval = 2
+    /// How long a host may take over usage, which can mean gigabytes of conversations on a cold disk.
+    static let usageTimeout: TimeInterval = 120
     /// Tests only: scales the waits, so a test of a slow reply needn't take as long as one.
     var timeScale: Double = 1
     private static let maxQueuedWriteBytes = 8 * 1024 * 1024
@@ -1230,7 +1232,12 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard supports(.usageDashboard) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to see its usage.")
         }
-        let reply = try await self.request { .usage(id: $0, request: request) }
+        // A host's first read since it started goes through every conversation it holds; setting a price is quick.
+        let reply = if case .dashboard = request {
+            try await slowRequest(timeout: Self.usageTimeout) { .usage(id: $0, request: request) }
+        } else {
+            try await self.request { .usage(id: $0, request: request) }
+        }
         switch reply {
         case .usage(_, let result): return result
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
@@ -1413,7 +1420,14 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let prepared = try await Self.preparingImages(request)
         let reply: RemoteReply
-        do { reply = try await self.request({ .logicalProjectRuntime(id: $0, request: prepared) }) }
+        do {
+            // A Project's usage reads its conversations, as the Usage page does.
+            if case .action(_, _, .usage) = request {
+                reply = try await slowRequest(timeout: Self.usageTimeout) { .logicalProjectRuntime(id: $0, request: prepared) }
+            } else {
+                reply = try await self.request({ .logicalProjectRuntime(id: $0, request: prepared) })
+            }
+        }
         catch RemoteHostClientError.timeout {
             throw RemoteHostClientError.outcomeUnknown(message: "Project request timed out. Refresh before acting; do not automatically retry.")
         } catch RemoteHostClientError.disconnected {
