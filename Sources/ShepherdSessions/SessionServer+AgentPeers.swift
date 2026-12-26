@@ -148,7 +148,7 @@ extension SessionServer {
                 ?? state.spaces.first { !$0.hidden && expanded.hasPrefix($0.path + "/") }?.id
                 ?? sender.spaceID
             var request = RemoteCreateAgentRequest(spaceID: spaceID, cwd: expanded, model: model ?? defaults.model,
-                                                   thinking: thinking ?? defaults.thinking, initialPrompt: prompt)
+                                                   thinking: thinking, initialPrompt: prompt)
             // It nests under the thread that started it, one deeper; nothing else ties them together.
             request.startedBy = StartedBy(agentID: sender.id, agentTitle: sender.name, at: Self.nowMilliseconds(), depth: sender.threadDepth + 1,
                                           asksFirst: startsAskingThreads(sender, in: state))
@@ -160,10 +160,6 @@ extension SessionServer {
             let spacePath = state.spaces.first { $0.id == spaceID }?.path
             Task { @MainActor in
                 do {
-                    switch await spawnModel(model) {
-                    case .success(let resolved): if let resolved { request.model = resolved }
-                    case .failure(let refusal): respond(.failed(code: "harness_refused", message: refusal.message)); return
-                    }
                     if worktree {
                         guard let spacePath else { throw RemoteCreateAgentError("Space no longer exists") }
                         let start = try await Task.detached { try Self.spawnWorktree(cwd: expanded, space: spacePath, branch: branch) }.value
@@ -177,7 +173,7 @@ extension SessionServer {
                     // Spawned threads never steal the user's focus.
                     let agentID = try await hosting.startAgent(request)
                     let agent = self.state.agents.first { $0.id == agentID }
-                    respond(.agents([AgentPeerInfo(id: agentID, name: agent?.name ?? "agent", status: AgentStatus.working.rawValue,
+                    respond(.agents([AgentPeerInfo(id: agentID, name: agent?.name ?? "agent", status: "pending",
                                                    cwd: agent.flatMap { agent in self.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.cwd } ?? expanded,
                                                    isSelf: false)]))
                 } catch let error as RemoteCreateAgentError {

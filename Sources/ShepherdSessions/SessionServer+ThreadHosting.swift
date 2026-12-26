@@ -108,7 +108,13 @@ extension SessionServer {
         // An agent's agent_* tools: its peers are this host's threads.
         serveAgentPeers(AgentPeerHosting(
             defaults: hosting.defaults,
-            startAgent: { [unowned self] request in try await startRequestedAgent(request, hosting: hosting) },
+            startAgent: { [unowned self] request in
+                let receipt = try await startHostedThread(request, hosting: hosting, child: true)
+                if let parent = request.startedBy?.agentID {
+                    observePeerStartup(receipt, parent: parent, hosting: hosting)
+                }
+                return receipt.agentID
+            },
             deleteAgent: { [unowned self] id, done in
                 Task { @MainActor in
                     do { try await deleteAgent(id); done(nil) } catch { done(error) }
@@ -240,6 +246,18 @@ extension SessionServer {
     @MainActor
     func startRequestedAgent(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting) async throws -> AgentID {
         if let moved = request.moved { return try await adoptMovedThread(request, moved, hosting: hosting) }
+        return try await startHostedThread(request, hosting: hosting, child: false).agentID
+    }
+
+    @MainActor
+    func startHostedThread(_ request: RemoteCreateAgentRequest, hosting: ThreadHosting, child: Bool) async throws -> AgentStartupReceipt {
+        var parent: AgentEngine?
+        if child {
+            guard let sender = state.agents.first(where: { $0.id == request.startedBy?.agentID }) else {
+                throw RemoteCreateAgentError("The parent thread was closed.")
+            }
+            parent = sender.engine ?? .pi
+        }
         let defaults = hosting.defaults()
         var spaceID = request.spaceID, cwd = request.cwd
         var makeCheckout: (@Sendable () async throws -> String)?
@@ -324,13 +342,15 @@ extension SessionServer {
         }
         // A thread Fleet started for work in a folder of the repository starts in that folder of its fresh checkout,
         // so its checkout is made before the thread is.
+        var prepareFolder: (@MainActor (inout NewAgentConfig) async throws -> Void)?
         if let subdirectory = request.subdirectory, config.worktreePath != nil {
-            if let made = makeCheckout {
-                config.worktreeBase = try await made()
-                makeCheckout = nil
+            let made = makeCheckout
+            makeCheckout = nil
+            prepareFolder = { config in
+                if let made { config.worktreeBase = try await made() }
+                let folder = URL(fileURLWithPath: config.workingDirectory).appendingPathComponent(subdirectory).path
+                if Self.folderExists(folder) { config.workingDirectory = folder }
             }
-            let folder = URL(fileURLWithPath: config.workingDirectory).appendingPathComponent(subdirectory).path
-            if Self.folderExists(folder) { config.workingDirectory = folder }
         }
         // Otherwise the thread shows at once, with its opening prompt, and its checkout is made while it does.
         let picked = config.worktreeBase
@@ -340,8 +360,8 @@ extension SessionServer {
                 if picked == nil { try await self.setAgentWorktree(id, base: base) }
             }
         }
-        return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                       prepare: prepare)
+        return try await provision(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                   prepare: prepare, parent: parent, requestedThinking: request.thinking, prepareFolder: prepareFolder)
     }
 
     /// A client's action on one of its threads.

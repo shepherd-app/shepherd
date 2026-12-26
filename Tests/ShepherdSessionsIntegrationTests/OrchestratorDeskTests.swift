@@ -21,9 +21,11 @@ struct OrchestratorDeskTests {
         let hosting: ThreadHosting
         private var reporters: [Int: ExtensionClient] = [:]
 
-        init() async throws {
+        init(environment: [String: String] = [:], seed: (inout OrchestratorLead, SpaceID) throws -> Void = { _, _ in }) async throws {
             try StubPi.installAsEngine()
-            h = try ScratchServer.fresh()
+            let dir = try makeScratchDirectory("desk")
+            let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+            h = try ScratchServer(dir: dir, pi: pi)
             root = try makeScratchDirectory("orch")
             repo = root.appendingPathComponent("shop")
             try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
@@ -33,7 +35,11 @@ struct OrchestratorDeskTests {
             let hosting = ThreadHosting(defaults: {
                 ThreadHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head,
                                        worktreeFetchBeforeCreate: false)
-            }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+            }, launch: {
+                var settings = AgentLaunchSettings()
+                settings.childEnvironment = environment
+                return settings
+            }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
             self.hosting = hosting
             h.server.serveThreads(hosting)
             let space = Space(name: "Shop", path: repo.path)
@@ -41,7 +47,9 @@ struct OrchestratorDeskTests {
             let pane = LeafPane(cwd: repo.path, agentID: lead)
             let tab = Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
             var agent = Agent(id: lead, name: "Shop work", spaceID: space.id, tabID: tab.id, paneID: pane.id)
-            agent.orchestrator = OrchestratorLead()
+            var initial = OrchestratorLead()
+            try seed(&initial, space.id)
+            agent.orchestrator = initial
             try await h.server.addAgent(agent, withTab: tab)
             mail = try ExtensionClient(path: h.socketPath)
             try mail.send(.helloAgent(agentID: lead))
@@ -50,12 +58,12 @@ struct OrchestratorDeskTests {
         }
 
         /// The host becomes a new build in place: `meanwhile` happens with no desk there to see it.
-        func updateHost(_ meanwhile: () async throws -> Void) async throws {
+        func updateHost(tookOver: Bool = true, _ meanwhile: () async throws -> Void) async throws {
             weak var last = h.server.orchestratorDesk
             h.server.orchestratorDesk = nil
             try await eventuallyOnMain("the last build's desk to be gone") { last == nil }
             try await meanwhile()
-            h.server.serveOrchestrators(hosting, tookOver: true)
+            h.server.serveOrchestrators(hosting, tookOver: tookOver)
         }
 
         /// The next message to the lead that says `words`.
@@ -112,6 +120,88 @@ struct OrchestratorDeskTests {
                 throw error
             }
         }
+    }
+
+    private struct ReviewHarness: AgentHarness {
+        let id = AgentEngine.kestrel
+        let name = "Review harness"
+        let note = "Scratch"
+        func runs(_ config: NewAgentConfig) -> Bool { true }
+        func models() -> ModelListing { ModelListing(models: ["scratch/reviewer"], defaultModel: nil) }
+        func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
+            SessionCommand(argv: StubPi.command, env: [:])
+        }
+    }
+
+    @Test func bareReviewModelUsesOnlyOfferingHarnessAndFastCompletionWins() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        s.h.server.harnesses = [.kestrel: ReviewHarness()]
+        s.h.server.setHarnesses(["kestrel": true])
+        try await s.dispatch(.init(title: "Fast review", brief: "Check the change", kind: .review, model: "scratch/reviewer"))
+        try await s.settled(1, .done)
+        #expect(s.thread(1)?.engine == .kestrel)
+        #expect(s.record[1]?.model == "kestrel:scratch/reviewer")
+        #expect(try await s.news("W1").contains("finished a turn"))
+    }
+
+    @Test func refusedModelDoesNotCreateAReviewCheckoutOrUseFallback() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        _ = try await s.desk.perform(.setFallbacks(models: ["pi:stub/model-b"]), from: s.lead)
+        try await s.dispatch(.init(title: "Review", brief: "Inspect", kind: .review, model: "pi:missing/model"))
+        try await s.settled(1, .failed)
+        #expect(s.thread(1) == nil && s.record[1]?.branch == nil)
+        #expect(try git(["branch", "--list", "orchestrator/*"], in: s.repo).isEmpty)
+        #expect(try await s.news("W1").contains("dispatch again"))
+    }
+
+    @Test func provisionAndStatusAreNotProofOfOpeningDelivery() async throws {
+        let s = try await Setup(environment: ["STUB_PI_PROMPT_GATE": "wait"])
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Review", brief: "stall", kind: .review))
+        try await s.runs(1)
+        let item = try #require(s.record[1])
+        #expect(item.isPending && item.brief == "stall" && s.record.startable.isEmpty)
+        #expect(try await s.desk.perform(.status(work: 1), from: s.lead).contains("pending"))
+        let checkout = try #require(s.thread(1)?.worktreePath)
+        try Data().write(to: URL(fileURLWithPath: checkout).appendingPathComponent("wait"))
+        try await s.settled(1, .working)
+        #expect(s.record[1]?.brief == nil && s.record[1]?.model == "pi:stub/model-a")
+    }
+
+    @Test(arguments: [true, false])
+    func failedOpeningTellsLeadAndKeepsWorker(exit: Bool) async throws {
+        let s = try await Setup(environment: exit ? ["STUB_PI_STARTUP_EXIT": "1"] : [:])
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Worker", brief: exit ? "stall" : "refuse"))
+        try await s.settled(1, .failed)
+        #expect(s.thread(1) != nil)
+        #expect(try await s.news("W1").contains("before retrying"))
+        #expect(s.record.startable.isEmpty)
+    }
+
+    @Test func restartDoesNotReplayAnUnconfirmedOpening() async throws {
+        let s = try await Setup { lead, space in
+            let work = try lead.add(.init(title: "Interrupted", brief: "Do not replay", spaceID: space), at: Date())
+            _ = lead.claim(work, thread: AgentID(), branch: "orchestrator/interrupted", at: Date())
+        }
+        defer { s.stop() }
+        try await s.settled(1, .failed)
+        #expect(try await s.news("W1").contains("Delivery is uncertain"))
+        #expect(s.record.startable.isEmpty && s.h.server.state.agents.count == 1)
+    }
+
+    @Test func startupQuestionDoesNotHoldDispatchAndStopWins() async throws {
+        let s = try await Setup(environment: ["STUB_PI_STARTUP_CARD": "1", "STUB_PI_STARTUP_GATE": "wait"])
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "One", brief: "stall"))
+        try await s.settled(1, .needsYou)
+        #expect(try await s.news("W1").contains("startup question"))
+        try await s.dispatch(.init(title: "Two", brief: "stall"))
+        try await s.settled(2, .needsYou)
+        try await s.desk.stop(s.lead)
+        #expect(s.record.work.map(\.state) == [.stopped, .stopped])
     }
 
     @Test func independentWorkRunsAtOnceOnBranchesOfItsOwnAndComesBackToTheLead() async throws {
@@ -186,27 +276,26 @@ struct OrchestratorDeskTests {
     }
 
     @Test func aLimitMovesWorkToTheApprovedModelAndItGoesOn() async throws {
-        let s = try await Setup()
-        defer { s.stop() }
-        let lead = s.lead
-        try await s.h.server.commitStateOffQueue { state in
-            guard let index = state.agents.firstIndex(where: { $0.id == lead }) else { return }
+        let s = try await Setup { lead, _ in
             // The first is the limited provider's own: it can't help.
-            state.agents[index].orchestrator?.fallbackModels = ["stub/model-b", "anthropic/claude-sonnet"]
+            lead.fallbackModels = ["stub/model-b", "anthropic/claude-opus-4-5"]
         }
+        defer { s.stop() }
         try await s.dispatch(.init(title: "Limited", brief: "limit"))
         try await s.runs(1)
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
         try worker.send(.helloAgent(agentID: try #require(s.thread(1)?.id)))
         try await s.finishes(1)
-        try await eventuallyOnMain("the work to move", timeout: .seconds(40)) { s.record[1]?.model == "anthropic/claude-sonnet" }
-        #expect(s.record[1]?.state == .working)
+        try await eventuallyOnMain("the work to move", timeout: .seconds(40)) { s.record[1]?.model == "anthropic/claude-opus-4-5" }
+        #expect(s.record[1]?.isPending == true)
         let box = Unchecked(value: worker)
         guard case .message(_, let text, _) = try await blocking({ try box.value.readReply(timeout: .seconds(10)) }) else {
             Issue.record("the worker was not told to go on"); return
         }
-        #expect(text.contains("you now run on anthropic/claude-sonnet"))
+        #expect(text.contains("you now run on anthropic/claude-opus-4-5"))
+        try await s.runs(1)
+        try await s.settled(1, .working)
         #expect(s.record.updates.isEmpty, "the lead has nothing to do about it")
     }
 
@@ -234,6 +323,7 @@ struct OrchestratorDeskTests {
         defer { s.stop() }
         try await s.dispatch(.init(title: "Cut short", brief: "stall"))
         try await eventuallyOnMain("its thread", timeout: .seconds(30)) { s.thread(1) != nil && s.record[1]?.brief == nil }
+        try await s.updateHost(tookOver: false) {}
         let worker = try ExtensionClient(path: s.h.socketPath)
         defer { worker.closeConnection() }
         try worker.send(.helloAgent(agentID: try #require(s.thread(1)?.id)))

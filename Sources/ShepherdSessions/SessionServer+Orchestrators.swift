@@ -52,7 +52,7 @@ extension SessionServer {
 
     // MARK: What the desk asks of threads
 
-    var drainsForUpdate: Bool { queue.sync { drainingForUpdate } }
+    var drainsForUpdate: Bool { get async { await enqueueValue { self.drainingForUpdate } } }
 
     /// The thread's last message, as its own words.
     func lastAssistantText(_ agentID: AgentID) -> String? {
@@ -64,7 +64,11 @@ extension SessionServer {
     }
 
     func stopThread(_ agentID: AgentID) {
-        queue.async { self.rpcThread(forAgent: agentID)?.stop { _ in } }
+        queue.async {
+            guard let thread = self.rpcThread(forAgent: agentID) else { return }
+            if let opening = thread.startup?.openingID { thread.withdrawOpeningPrompt(id: opening) }
+            thread.stop { _ in }
+        }
     }
 
     /// Moves a resting thread to `model`, keeping its conversation. Its failed turn can't be retried there: pi's checkpoint holds

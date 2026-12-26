@@ -216,7 +216,7 @@ struct ThreadHostingTests {
         #expect(Set(peers.map(\.id)) == [lead.id, worker.id] && peers.first { $0.isSelf }?.id == lead.id)
 
         try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "Check the build",
-                                    model: "claude-fable-5-1", thinking: "low"))
+                                    model: "anthropic/claude-opus-4-5", thinking: "low"))
         guard case .agents(2, let spawned, _) = try await caller.reply(), let id = spawned.first?.id else {
             Issue.record("agent_spawn not served"); return
         }
@@ -226,7 +226,8 @@ struct ThreadHostingTests {
         #expect(created?.startedBy?.agentID == lead.id && created?.startedBy?.depth == 1 && created?.worktreeBranch == nil)
         #expect(created?.startedBy?.asksFirst == false)
         // The pinned model and reasoning level land on the new thread; its defaults are not used.
-        #expect(created?.model == "claude-fable-5-1" && created?.thinkingLevel == .low)
+        #expect(spawned.first?.status == "pending")
+        #expect(created?.model == "anthropic/claude-opus-4-5" && created?.thinkingLevel == .low)
         try await eventuallyOnMain("the spawned pi to launch") { StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == id.rawValue } }
 
         try caller.send(.coordinateAgent(id: 3, agentID: lead.id, targetAgentID: worker.id, request: .init(operation: .delete)))
@@ -234,8 +235,32 @@ struct ThreadHostingTests {
         #expect(!h.server.state.agents.contains { $0.id == worker.id })
     }
 
-    /// agent_spawn may name a harness that is on: its model is checked against the harness's own list, an empty one takes its
-    /// first, and one that is off, missing, or doesn't offer the model is refused with what is on. The new thread is told which are on.
+    @Test func agentSpawnReportsOpeningFailureToParent() async throws {
+        try StubPi.installAsEngine()
+        let dir = try makeScratchDirectory("peer")
+        let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("pi"), userHome: dir.path)
+        let h = try ScratchServer(dir: dir, pi: pi)
+        defer { h.stop() }
+        h.server.serveStubThreads()
+        let space = Space(name: "scratch", path: dir.path)
+        try await h.server.addSpace(space)
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id)
+        try await h.server.addAgent(lead, withTab: tab)
+        let caller = try ExtensionClient(path: h.socketPath)
+        defer { caller.closeConnection() }
+        try caller.send(.helloAgent(agentID: lead.id))
+        try caller.send(.spawnAgent(id: 1, agentID: lead.id, cwd: space.path, prompt: "refuse"))
+        guard case .agents(1, let rows, _) = try await caller.reply(), let row = rows.first else {
+            Issue.record("missing pending result"); return
+        }
+        #expect(row.status == "pending")
+        guard case .message(_, let text, _) = try await caller.reply() else { Issue.record("no failure notice"); return }
+        #expect(text.contains(row.id.rawValue) && text.contains("before retrying"))
+    }
+
+    /// Explicit harnesses are pinned; bare provider/model uses live inventory, never the first available model.
     @Test func agentSpawnStartsOnAHarnessThatIsOnAndRefusesOneThatIsOff() async throws {
         try StubPi.installAsEngine()
         let (h, _, _) = try host()
@@ -258,10 +283,10 @@ struct ThreadHostingTests {
             }
         }
 
-        // Off: refused, naming what is on.
+        // Off: refused with an actionable diagnostic.
         try caller.send(.spawnAgent(id: 1, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/large"))
         let off = outcome(1, try await caller.reply())
-        #expect(off.agent == nil && off.refusal?.contains("Kestrel is off in Settings ▸ Kestrel. Harnesses on: Pi.") == true)
+        #expect(off.agent == nil && off.refusal == LaunchInventory.Problem.disabled.localizedDescription)
 
         h.server.setHarnesses(["kestrel": true])
         try caller.send(.spawnAgent(id: 2, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/small"))
@@ -269,16 +294,19 @@ struct ThreadHostingTests {
         #expect(pinned.agent?.engine == .kestrel && pinned.agent?.model == "acme/small")
         try caller.send(.spawnAgent(id: 3, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:"))
         let first = outcome(3, try await caller.reply())
-        #expect(first.agent?.engine == .kestrel && first.agent?.model == "acme/large", "the harness's first model")
+        #expect(first.agent == nil && first.refusal == LaunchInventory.Problem.invalidModel.localizedDescription)
+        try caller.send(.spawnAgent(id: 7, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "acme/large"))
+        let bare = outcome(7, try await caller.reply())
+        #expect(bare.agent?.engine == .kestrel && bare.agent?.model == "acme/large")
         try caller.send(.spawnAgent(id: 4, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "kestrel:acme/huge"))
         let unknown = outcome(4, try await caller.reply())
-        #expect(unknown.agent == nil && unknown.refusal?.contains("Kestrel doesn't offer acme/huge. It offers: acme/large, acme/small.") == true)
+        #expect(unknown.agent == nil && unknown.refusal == LaunchInventory.Problem.unavailable.localizedDescription)
         try caller.send(.spawnAgent(id: 5, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "muse:any/model"))
         let missing = outcome(5, try await caller.reply())
-        #expect(missing.agent == nil && missing.refusal?.contains("There's no harness called muse. Harnesses on: Pi, Kestrel.") == true)
-        try caller.send(.spawnAgent(id: 6, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "pi:claude-fable-5-1"))
+        #expect(missing.agent == nil && missing.refusal == LaunchInventory.Problem.unknownHarness.localizedDescription)
+        try caller.send(.spawnAgent(id: 6, agentID: lead.id, cwd: space.path, prompt: "Check the build", model: "pi:anthropic/claude-opus-4-5"))
         let pi = outcome(6, try await caller.reply())
-        #expect(pi.agent?.runsOnPi == true && pi.agent?.model == "claude-fable-5-1")
+        #expect(pi.agent?.runsOnPi == true && pi.agent?.model == "anthropic/claude-opus-4-5")
         let piID = try #require(pi.agent?.id)
         try await eventuallyOnMain("the spawned pi told which harnesses are on") {
             StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == piID.rawValue && $0.env["SHEPHERD_HARNESSES"] == "pi,kestrel" }
@@ -480,6 +508,11 @@ struct ThreadHostingTests {
         // A branch belongs to a new worktree: asked for with the checkout as it is, it is refused, not quietly made a worktree.
         try caller.send(.spawnAgent(id: 9, agentID: lead.id, cwd: web, prompt: "x", place: .checkout, branch: "agent/x"))
         guard case .error(9, "invalid", _) = try await caller.reply() else { Issue.record("a branch with place checkout was accepted"); return }
+        try caller.send(.spawnAgent(id: 8, agentID: lead.id, cwd: web, prompt: "x", model: "pi:missing/model",
+                                    place: .worktree, branch: "agent/refused"))
+        guard case .error(8, _, _) = try await caller.reply() else { Issue.record("unknown model accepted"); return }
+        #expect(try git(["branch", "--list", "agent/refused"], in: repo).isEmpty)
+        #expect(h.server.state.agents.count == 1)
         try caller.send(.spawnAgent(id: 1, agentID: lead.id, cwd: web, prompt: "Shard the UI tests", place: .worktree, branch: "agent/shard-ui"))
         guard case .agents(1, let spawned, _) = try await caller.reply(), let id = spawned.first?.id else { Issue.record("agent_spawn not served"); return }
         let child = try #require(h.server.state.agents.first { $0.id == id })

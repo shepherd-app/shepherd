@@ -12104,6 +12104,9 @@ public final class SessionServer: @unchecked Sendable {
             return self.store.state.agents.first { $0.id == previous.agentID }
         }) else { return nil }
 
+        // Recheck the same harness and model, never another provider or a fresh default.
+        _ = try await resolveLaunch(agent.model, engine: agent.engine ?? .pi, thinking: agent.thinkingLevel)
+        try Task.checkCancellation()
         let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
         spawn.mcp = mcp

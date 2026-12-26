@@ -194,7 +194,7 @@ test("with Threads can start threads on, agent_spawn is no longer behind an ask 
 
 test("agent_spawn offers the harnesses that were on and names another harness's model as New thread does", async () => {
   const spawned = (frame, write) => {
-    if (frame.type === "spawnAgent") write({ type: "agents", id: frame.id, agents: [{ id: "new", name: "new", status: "working", cwd: "/work", isSelf: false }] });
+    if (frame.type === "spawnAgent") write({ type: "agents", id: frame.id, agents: [{ id: "new", name: "new", status: "pending", cwd: "/work", isSelf: false }] });
   };
   let h = await harness({ onFrame: spawned });
   try { assert.equal(h.tools.get("agent_spawn").parameters.properties.harness, undefined, "Pi alone: nothing to choose"); }
@@ -205,9 +205,10 @@ test("agent_spawn offers the harnesses that were on and names another harness's 
     const tool = h.tools.get("agent_spawn");
     assert.deepEqual(tool.parameters.properties.harness.anyOf.map((option) => option.const), ["pi", "kestrel"]);
     for (const [args, model] of [[{ harness: "kestrel", model: "openai-codex/gpt-6" }, "kestrel:openai-codex/gpt-6"],
-                                 [{ harness: "kestrel" }, "kestrel:"], [{ harness: "pi", model: "claude-fable-5-1" }, "claude-fable-5-1"],
+                                 [{ harness: "kestrel" }, "kestrel:"], [{ harness: "pi", model: "anthropic/claude-fable-5-1" }, "pi:anthropic/claude-fable-5-1"],
                                  [{}, undefined]]) {
-      await tool.execute("spawn", { prompt: "Check the build", cwd: "/work", ...args });
+      const result = await tool.execute("spawn", { prompt: "Check the build", cwd: "/work", ...args });
+      assert.match(result.content[0].text, /\[pending\]/);
       assert.equal(h.frames.filter((f) => f.type === "spawnAgent").at(-1).model, model, JSON.stringify(args));
     }
   } finally {

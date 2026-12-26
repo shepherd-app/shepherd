@@ -157,6 +157,26 @@ import Testing
         #expect(lead.startable.map(\.id) == [1])
     }
 
+    @Test func claimedWorkRoundTripsAsPendingAndCannotBeDispatchedTwice() throws {
+        var lead = OrchestratorLead()
+        try lead.add(draft(), at: now)
+        let thread = AgentID()
+        let claimed = lead.claim(1, thread: thread, branch: "a", at: now)
+        #expect(claimed)
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(restored == lead)
+        #expect(restored[1]?.isPending == true && restored.startable.isEmpty)
+        let duplicate = restored.claim(1, thread: AgentID(), branch: "b", at: now)
+        #expect(!duplicate)
+        restored.needsPerson(thread, "Approve startup", tellLead: true, at: now)
+        #expect(restored.updates.map(\.kind) == [.needsYou])
+        restored.pending(thread, "Waiting", at: now)
+        #expect(restored.updates.isEmpty && restored[1]?.isPending == true)
+        restored.couldNotStart(1, thread: thread, "Failed", keepThread: true, at: now)
+        #expect(restored[1]?.threadID == thread && restored[1]?.state == .failed)
+        #expect(restored.updates.map(\.kind) == [.failed])
+    }
+
     @Test func aTurnThatEndsBeforeItsStartIsRecordedStillCounts() throws {
         var lead = OrchestratorLead()
         try lead.add(draft(), at: now)

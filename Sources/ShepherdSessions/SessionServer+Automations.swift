@@ -91,10 +91,19 @@ extension SessionServer {
     public func startNewAgentWithReceipt(_ config: NewAgentConfig, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
                                          mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil },
                                          prepare: (@MainActor (AgentID) async throws -> Void)? = nil) async throws -> AgentStartupReceipt {
+        try await provision(config, launch: launch, defaultServiceTier: defaultServiceTier, mcp: mcp, prepare: prepare)
+    }
+
+    /// A nested checkout has to exist to determine the actual cwd, but never before admission.
+    @MainActor
+    func provision(_ config: NewAgentConfig, launch: AgentLaunchSettings, defaultServiceTier: ServiceTier,
+                   mcp: @escaping AgentSpawn.MCP, prepare: (@MainActor (AgentID) async throws -> Void)?,
+                   parent: AgentEngine? = nil, requestedThinking: ThinkingLevel? = nil,
+                   prepareFolder: (@MainActor (inout NewAgentConfig) async throws -> Void)? = nil) async throws -> AgentStartupReceipt {
         guard state.spaces.contains(where: { $0.id == config.spaceID }) else {
             throw AgentStartFailure(message: "space no longer exists")
         }
-        guard prepare != nil || Self.folderExists(config.workingDirectory) else {
+        guard prepareFolder != nil || prepare != nil || Self.folderExists(config.workingDirectory) else {
             throw AgentStartFailure(message: "\(config.workingDirectory) is missing")
         }
         let id = config.reservedAgentID ?? AgentID()
@@ -127,13 +136,21 @@ extension SessionServer {
             let resolved: LaunchInventory.Resolution
             do {
                 resolved = try await resolveLaunch(config.model, engine: piConversation ? .pi : nil,
-                                                   thinking: config.thinking, for: config)
+                                                   thinking: parent == nil ? config.thinking : requestedThinking,
+                                                   parent: parent, for: config)
             } catch {
                 throw AgentStartFailure(message: error.localizedDescription)
+            }
+            if parent != nil, requestedThinking == nil, let levels = resolved.choice.levels,
+               !levels.contains(config.thinking) {
+                guard let level = levels.first else { throw AgentStartFailure(message: LaunchInventory.Problem.unsupportedThinking.localizedDescription) }
+                config.thinking = level
             }
             config.model = resolved.choice.model
             engine = resolved.choice.engine
         }
+        try Task.checkCancellation()
+        try await prepareFolder?(&config)
         try Task.checkCancellation()
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if engine != .pi { agent.engine = engine }
