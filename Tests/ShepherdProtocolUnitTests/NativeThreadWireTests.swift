@@ -24,6 +24,16 @@ struct NativeThreadWireTests {
         #expect(fields["fleetResultID"] as? String == Self.op.uuidString)
     }
 
+    @Test func questionPreviewRoundTrip() throws {
+        let request = NativeThreadRequest.questionPreview(.init(sessionID: "s", generation: "g", dialogID: "d",
+                                                                option: 2, token: Self.op, offset: NativeImage.chunkBytes))
+        #expect(try JSONDecoder().decode(NativeThreadRequest.self, from: JSONEncoder().encode(request)) == request)
+        var picture = NativeQuestionPicture(option: 2)
+        #expect(try JSONDecoder().decode(NativeQuestionPicture.self, from: JSONEncoder().encode(picture)).previewToken == nil)
+        picture.previewToken = Self.op
+        #expect(try JSONDecoder().decode(NativeQuestionPicture.self, from: JSONEncoder().encode(picture)) == picture)
+    }
+
     /// AskPics: a question's pictures ride on its dialog through the wire; a dialog from an older host has none.
     @Test func aQuestionsPicturesRoundTripAndOlderDialogsHaveNone() throws {
         let dialog = NativeThreadDialog(id: "pics", kind: .input, title: "How should the composer show dictation?",
