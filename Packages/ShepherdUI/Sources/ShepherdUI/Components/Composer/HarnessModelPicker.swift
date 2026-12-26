@@ -508,40 +508,36 @@ public struct SHHarnessModelPicker: View {
                     .frame(width: 28, height: 28)
                     .accessibilityHidden(true)
             }
-            if empty.busy {
-                SHBusyLabel("Loading…", font: .shSans(SHHarnessPickerMetrics.messageSize))
-                    .frame(maxWidth: 240)
-            } else {
-                VStack(spacing: SH.Space.xs) {
-                    if !empty.retries {
-                        Text(empty.title)
-                            .font(.sh(.ui, weight: .medium))
-                            .foregroundStyle(sh.textPrimary)
-                            .multilineTextAlignment(.center)
-                    }
-                    Text(empty.message)
-                        .font(empty.retries ? .sh(.ui, weight: .medium) : .shSans(SHHarnessPickerMetrics.messageSize))
-                        .lineSpacing(SHHarnessPickerMetrics.messageLine - SHHarnessPickerMetrics.messageSize * 1.2)
-                        .foregroundStyle(empty.retries ? sh.textPrimary : sh.textSecondary)
+            VStack(spacing: SH.Space.xs) {
+                if !empty.retries {
+                    Text(empty.title)
+                        .font(.sh(.ui, weight: .medium))
+                        .foregroundStyle(sh.textPrimary)
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth: 260)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(empty.action)
-                    .font(.sh(.ui, weight: .medium))
-                    .foregroundStyle(sh.lanternText)
-                    .padding(.horizontal, SH.Space.l)
-                    .frame(height: SHHarnessPickerMetrics.emptyActionHeight)
-                    .background(lit ? sh.bgSelected : sh.bgRaised, in: shape)
-                    .shBorder(lit ? sh.lineStrong : sh.lineSubtle, in: shape)
-                    .contentShape(shape)
-                    .onTapGesture { act(on: empty) }
-                    .onHover { if $0 { highlighted = Self.settingsID } }
-                    .padding(.top, SH.Space.xs)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { act(on: empty) }
+                Text(empty.message)
+                    .font(empty.retries ? .sh(.ui, weight: .medium) : .shSans(SHHarnessPickerMetrics.messageSize))
+                    .lineSpacing(SHHarnessPickerMetrics.messageLine - SHHarnessPickerMetrics.messageSize * 1.2)
+                    .foregroundStyle(empty.retries ? sh.textPrimary : sh.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 260)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            Text(empty.action)
+                .font(.sh(.ui, weight: .medium))
+                .foregroundStyle(empty.busy ? sh.textTertiary : sh.lanternText)
+                .padding(.horizontal, SH.Space.l)
+                .frame(height: SHHarnessPickerMetrics.emptyActionHeight)
+                .background(lit && !empty.busy ? sh.bgSelected : sh.bgRaised, in: shape)
+                .shBorder(lit && !empty.busy ? sh.lineStrong : sh.lineSubtle, in: shape)
+                .contentShape(shape)
+                .onTapGesture { act(on: empty) }
+                .onHover { if $0, !empty.busy { highlighted = Self.settingsID } }
+                .padding(.top, SH.Space.xs)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { act(on: empty) }
+                .disabled(empty.busy)
         }
         .padding(SHHarnessPickerMetrics.emptyInsets)
         .frame(maxWidth: .infinity)
