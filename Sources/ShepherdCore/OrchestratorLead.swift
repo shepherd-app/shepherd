@@ -137,12 +137,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Asked again as its thread is about to be made: false when it must not start after all. The thread is recorded before it
     /// exists, so nothing it does can come first; the brief stays until it does.
-    public mutating func claim(_ id: Int, thread: AgentID, branch: String?, at now: Date) -> Bool {
+    public mutating func claim(_ id: Int, thread: AgentID, branch: String?, detail: String = "", at now: Date) -> Bool {
         guard !stopped, let index = index(id), work[index].state == .waiting, blocker(of: work[index]) == nil else { return false }
         work[index].placement = .local
         work[index].threadID = thread
         work[index].branch = branch
-        work[index].set(.working, "", at: now)
+        work[index].set(.working, detail, at: now)
         return true
     }
 

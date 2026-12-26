@@ -162,6 +162,44 @@ struct OrchestratorFleetTests {
         #expect(a.server.state.agents.first { $0.id == id }?.orchestrator?[1]?.state == .stopped)
     }
 
+    @Test(arguments: [UInt64(50), UInt64(90)])
+    func workerHistoryTipsOnlyCloseAutoPlacements(busy: UInt64) async throws {
+        let (a, b, origin) = try await Fleet.pair(busyA: busy, busyB: 20, isolatedPi: true, loopbackOnly: true,
+                                                 modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        let (parent, _) = try await lead(on: a)
+        let target = try await b.hostID()
+        let project = a.space
+        var lead = OrchestratorLead()
+        let number = try lead.add(.init(title: "Check", brief: "Read", spaceID: project.id, host: "Auto"), at: a.clock.now)
+        let item = try #require(lead[number])
+        let pin = FleetDispatchGit.Pin(sha: origin.sha, root: a.folder.path, unpushed: false)
+        try a.server.queue.sync {
+            let engine = try #require(a.server.fleet?.dispatch)
+            let original = engine.workerHistory
+            defer { engine.workerHistory = original }
+            func plan(_ named: UUID? = nil) throws -> OrchestratorFlight.Plan {
+                defer { engine.orchestratorReservations.removeAll() }
+                return try engine.planWorker(item, parent: parent.agent, project: project, pin: pin,
+                                             model: Self.model, thinking: .off, task: "Read", named: named)
+            }
+            engine.workerHistory = { .init() }
+            guard case .remote(let baseline) = try plan() else { Issue.record("Expected remote without history"); return }
+            #expect(baseline.record.targetHostID == target)
+            let now = engine.clock()
+            engine.workerHistory = {
+                .init(observations: [.init(hostID: target, kind: .unreachable, at: now.addingTimeInterval(-86400)),
+                                     .init(hostID: target, kind: .reachable, at: now)])
+            }
+            switch try plan() {
+            case .local(let detail): #expect(busy == 50 && detail.contains("Observed availability"))
+            case .remote(let flight): #expect(busy == 90 && flight.record.targetHostID == target)
+            }
+            guard case .remote(let explicit) = try plan(target) else { Issue.record("Named Mac changed"); return }
+            #expect(explicit.record.reasonCodes == [.init(.named)])
+        }
+    }
+
     @Test func oldAndStalePeersAreNotEligibleEvenByName() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
