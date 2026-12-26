@@ -50,11 +50,7 @@ public final class ClientHostConfig {
 
         public var harness: String? {
             switch self {
-            case .kestrel: "kestrel"
-            case .muse: "muse"
-            case .claude: "claude"
-            case .codex: "codex"
-            case .antigravity: "antigravity"
+            case .kestrel, .muse, .claude, .codex, .antigravity: rawValue
             default: nil
             }
         }

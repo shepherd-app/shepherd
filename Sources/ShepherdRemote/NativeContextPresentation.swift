@@ -226,20 +226,13 @@ public struct NativeContextDetails: Equatable, Sendable {
         variant = split == nil ? .simple : .split
         title = "Context"
         meta = modelMeta.isEmpty ? nil : modelMeta
-        total = nil
         ofWindow = windowText.map { "of \($0)" }
-        trailing = nil
         segments = []
         mark = context.autoCompactAt.map(fraction)
         markLabel = context.autoCompactAt.map { "auto-compact · \(nativeContextTokens($0)) ↑" }
         autoCompactText = context.autoCompactAt.map(nativeContextTokens)
         rows = []
-        free = nil
         largest = []
-        note = nil
-        emphasis = nil
-        footnote = nil
-        breakdown = nil
         summaryEntryID = context.summaryEntryID
         compactOffered = context.compacting == nil && context.supportsManualCompaction != false
         supportsCompactInstructions = context.supportsCompactInstructions ?? true

@@ -119,14 +119,4 @@ public struct FleetMacState: Codable, Hashable, Identifiable, Sendable {
         check = (try? c.decodeIfPresent(FleetCheckReport.self, forKey: .check)) ?? nil
         checkAge = try c.decodeIfPresent(Double.self, forKey: .checkAge)
     }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(hostID, forKey: .hostID)
-        try c.encodeIfPresent(sample, forKey: .sample)
-        try c.encodeIfPresent(sampleAge, forKey: .sampleAge)
-        try c.encodeIfPresent(readiness, forKey: .readiness)
-        try c.encodeIfPresent(check, forKey: .check)
-        try c.encodeIfPresent(checkAge, forKey: .checkAge)
-    }
 }
