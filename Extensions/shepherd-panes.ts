@@ -269,6 +269,12 @@ export default function shepherdPanes(pi: ExtensionAPI) {
                   result = { text: String(error).slice(0, 1000), code: "recipient_error" };
                 }
                 try { s.write(JSON.stringify({ type: "agentResponse", agentID, requestID: reply.requestID, result }) + "\n"); } catch {}
+              } else if (reply.type === "orchestrator" && reply.id === 0 && typeof reply.text === "string"
+                         && process.env.SHEPHERD_ORCHESTRATOR === "1") {
+                try {
+                  pi.sendMessage({ customType: "shepherd-consultation", content: reply.text, display: false },
+                    { triggerTurn: true, deliverAs: "followUp" });
+                } catch { /* Still available in the lead inbox. */ }
               } else if (reply.type === "message" && typeof reply.text === "string") {
                 try {
                   if (reply.delivery === "report") {

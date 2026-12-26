@@ -118,6 +118,8 @@ final class OrchestratorDesk {
     func perform(_ request: OrchestratorCall, from id: AgentID) async throws -> String {
         guard let current = lead(id) else { throw OrchestratorRefusal("This thread is not an Orchestrator.") }
         switch request {
+        case .consult, .inbox, .resolve:
+            throw OrchestratorRefusal("Consultations require a live tool connection.")
         case .status(let work):
             if let work {
                 guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
@@ -254,6 +256,7 @@ final class OrchestratorDesk {
             request.agentID = thread
             request.startedBy = StartedBy(agentID: id, agentTitle: sender.name, at: Date().timeIntervalSince1970 * 1000, depth: sender.threadDepth + 1,
                                           asksFirst: server.startsAskingThreads(sender, in: server.state))
+            request.startedBy?.orchestratorWork = item.id
             request.worktreeBranch = branch
             // An earlier worker's branch is local, so work that follows it needs no push and no merge.
             if branch != nil { request.worktreeBase = current.base(of: item) }
@@ -289,7 +292,7 @@ final class OrchestratorDesk {
             Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
         case .blocked:
             Task {
-                // The person answers in that thread; the lead can't, so it isn't woken for it.
+                // Native human gates stay here. Routine consultations use a separate host tool, never this status.
                 await note(id) { lead, now in lead.needsPerson(agent, "Asked you a question in its thread", tellLead: false, at: now) }
             }
         case .done:
