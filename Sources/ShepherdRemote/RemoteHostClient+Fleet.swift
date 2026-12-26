@@ -246,3 +246,33 @@ extension RemoteHostClient {
         }
     }
 }
+
+extension RemoteHostClient {
+    /// For the app connected to the lead's host. Refresh after a timeout; never replay an answer.
+    public func workerView(_ query: WorkerRequest) async throws -> WorkerView {
+        guard supports(.orchestrators), supports(.workerView), query.fits else {
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Worker view unavailable.")
+        }
+        return try Self.workerReply(try await request(timeout: 6, keepConnectionOnTimeout: true) {
+            .orchestrators(id: $0, request: .worker(query))
+        }, query)
+    }
+
+    /// For the authenticated member link only.
+    public func fleetWorker(_ query: WorkerRequest) async throws -> WorkerView {
+        guard supports(.fleetWorker), query.fits else {
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Worker view unavailable.")
+        }
+        return try Self.workerReply(try await request(timeout: 4, keepConnectionOnTimeout: true) {
+            .fleetDispatchControl(id: $0, dispatchID: query.dispatchID, control: .worker(query))
+        }, query)
+    }
+
+    private static func workerReply(_ reply: RemoteReply, _ query: WorkerRequest) throws -> WorkerView {
+        guard case .workerView(_, let view) = reply, view.dispatchID == query.dispatchID,
+              view.assistant.count <= 16, (try? JSONEncoder().encode(view).count) ?? .max <= 48 * 1024 else {
+            throw fleetFailure(reply)
+        }
+        return view
+    }
+}

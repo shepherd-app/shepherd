@@ -354,7 +354,7 @@ extension FleetDispatch {
                 entry.worktree = facts.worktree
                 // Creating a thread doesn't wait for pi to serve. Its exit can precede this callback.
                 if let problem = facts.stopProblem { return failStoppedRun(id, entry, problem: problem) }
-                entry.record.activity = Self.activity(facts)
+                entry.record.activity = Self.activity(facts, worker: entry.record.orchestratorWork != nil)
                 // Opening pi can report a turn before createThread returns its agent ID.
                 entry.startedWorking = facts.status != .idle
                 if facts.status == .done { settledAgent = agent }
@@ -404,10 +404,12 @@ extension FleetDispatch {
             return reply(.failure(Self.workerOwnershipRefusal))
         }
         switch control {
+        case .worker:
+            return reply(.failure(.init(code: "forbidden", message: "Requires a live worker link.")))
         case .status:
             // Polling must not write the inbound log or mask the next status push.
             if entry.record.state == .running, let agent = entry.record.remoteAgentID, let facts = host.threadFacts(agent) {
-                entry.record.activity = Self.activity(facts)
+                entry.record.activity = Self.activity(facts, worker: entry.record.orchestratorWork != nil)
                 entry.record.lastThreadEventAt = facts.lastThreadEventAt
             }
             reply(.success(entry.record))
@@ -489,7 +491,7 @@ extension FleetDispatch {
                     entry.expectsResult = true
                     entry.finishingRun = nil
                     let current = self.host.threadFacts(agent)
-                    entry.record.activity = current.map(Self.activity)
+                    entry.record.activity = current.map { Self.activity($0, worker: entry.record.orchestratorWork != nil) }
                     entry.startedWorking = current?.status == .working || current?.status == .blocked
                     entry.acceptedAt = self.now
                     entry.record.resultText = nil
@@ -571,8 +573,10 @@ extension FleetDispatch {
         return "\(kept), including \(count) uncommitted \(count == 1 ? "file" : "files") in the checkout; \(output) Counts include any edits sent with the dispatch."
     }
 
-    static func activity(_ facts: FleetThreadFacts) -> String {
-        switch facts.status {
+    static func activity(_ facts: FleetThreadFacts, worker: Bool = false) -> String {
+        // Never archive a worker's dialog text or feed it into the lead's instructions.
+        if worker && facts.status == .blocked { return "waiting on you" }
+        return switch facts.status {
         case .working: "working"
         case .blocked: facts.waitingOn.map { "waiting on you: \($0)" } ?? "waiting on you"
         case .idle, .done: "idle"
@@ -591,7 +595,7 @@ extension FleetDispatch {
             return finishRun(id, entry, facts: host.threadFacts(agentID))
         }
         if status == .working || status == .blocked { entry.startedWorking = true }
-        if let facts = host.threadFacts(agentID) { entry.record.activity = Self.activity(facts) }
+        if let facts = host.threadFacts(agentID) { entry.record.activity = Self.activity(facts, worker: entry.record.orchestratorWork != nil) }
         guard entry != found else { return }
         entry.record.updatedAt = now
         entry.unsent = entry.unsent || entry.record.activity != found.record.activity

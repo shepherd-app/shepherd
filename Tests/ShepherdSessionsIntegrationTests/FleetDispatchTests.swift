@@ -71,7 +71,7 @@ struct FleetDispatchTests {
              sendWork: Bool = true, cap: Int = HostSettings.fleetThreadCapDefault, checkout: Bool = true,
              uncommitted: FleetUncommittedChanges = .sendThem, links: SessionServer.FleetLinkOptions? = nil, gate: FleetTestGate? = nil,
              mcp: [String: String] = [:], lacking: Set<String> = [], noXcode: Bool = false, isolatedPi: Bool = false,
-             loopbackOnly: Bool = false, models: [String]? = nil, prepare: (@Sendable (SessionServer) async -> Void)? = nil) async throws {
+             loopbackOnly: Bool = false, models: [String]? = nil, orchestrators: Bool = false, prepare: (@Sendable (SessionServer) async -> Void)? = nil) async throws {
             self.name = name
             meter = FleetPressureIntegrationTests.Meter(busy: busy)
             settings = Locked(HostSettings(fleetThreadsCanSend: sendWork, fleetThreadCap: cap, fleetUncommitted: uncommitted))
@@ -79,7 +79,7 @@ struct FleetDispatchTests {
             // A Mac of its own pi home: the conversations of two Macs never meet in one folder (a move writes one).
             // `models`: this Mac's pi catalog, which its readiness reports to the fleet; nil reports none (as an older Mac).
             let catalog: SessionServer.ModelCatalog = if let models { { ModelListing(models: models, defaultModel: models.first) } } else { { ScratchServer.standInModels } }
-            let host = try ScratchServer(dir: scratch, modelCatalog: catalog,
+            let host = try ScratchServer(dir: scratch, orchestrators: orchestrators, modelCatalog: catalog,
                                          pi: isolatedPi ? PiSetup(engine: PiSetup.app.engine, home: scratch.appendingPathComponent("pi"), userHome: scratch.path) : .app)
             let server = host.server
             if loopbackOnly {

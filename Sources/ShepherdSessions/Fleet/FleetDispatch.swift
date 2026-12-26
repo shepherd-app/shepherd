@@ -217,6 +217,8 @@ final class FleetDispatch: @unchecked Sendable {
     var onWorker: ((AgentID, UUID) -> Void)?
     var workerNotifications: [UUID: WorkerNotice] = [:]
     var workerReceipts: [UUID: FleetDispatchRecord] = [:]
+    var workerThread: (AgentID) -> RPCThreadState? = { _ in nil }
+    var pendingViews: Set<UUID> = []
     var orchestratorReservations: [UUID: UUID] = [:]
     /// Server queue: a loop step this Mac placed changed (where it runs, how it ended, its report): its loop moves its cycle.
     var onLoopStep: ((FleetDispatchRecord) -> Void)?
@@ -1246,6 +1248,13 @@ final class FleetDispatch: @unchecked Sendable {
         record.updatedAt = now
     }
 
+    /// Older peers included dialog text in activity. Neither archive it nor project it into a W.
+    static func receivedActivity(_ activity: String?, for record: FleetDispatchRecord) -> String? {
+        guard record.orchestratorWork != nil, let activity else { return activity }
+        if activity.hasPrefix("waiting on you") { return "waiting on you" }
+        return activity == "working" || activity == "idle" ? activity : nil
+    }
+
     /// Takes what the target says into the sender's record. A finished sender record never moves back.
     func merge(_ theirs: FleetDispatchRecord, into record: inout FleetDispatchRecord) {
         guard matchesWorker(theirs, record) else { return }
@@ -1275,7 +1284,7 @@ final class FleetDispatch: @unchecked Sendable {
         }
         record.remoteAgentID = theirs.remoteAgentID ?? record.remoteAgentID
         record.branch = theirs.branch ?? record.branch
-        record.activity = theirs.activity ?? record.activity
+        record.activity = Self.receivedActivity(theirs.activity, for: record) ?? record.activity
         record.targetHostName = record.targetHostName ?? theirs.targetHostName
         // Where a clone on the target stands, while it is cloning.
         record.clone = theirs.state == .preparing ? theirs.clone : nil
@@ -1560,8 +1569,8 @@ final class FleetDispatch: @unchecked Sendable {
             closeRemoteThread(record, reply: reply)
         case .rename:
             renameRemoteThread(record, control: control, reply: reply)
-        case .commit:
-            reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A thread's tools don't hand a move over.")))
+        case .worker, .commit:
+            reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Not available to thread tools.")))
         case .message(let text, let delivery):
             if record.state == .preparing { return reply(.failure(.init(code: "starting", message: "The dispatch is still being prepared."))) }
             guard record.closeReport == nil, let target = record.targetHostID,
@@ -1585,7 +1594,7 @@ final class FleetDispatch: @unchecked Sendable {
                             self.readResults.remove(record.id)
                             mine.resultText = nil
                             mine.resultBranchFacts = nil
-                            mine.activity = theirs.activity
+                            mine.activity = Self.receivedActivity(theirs.activity, for: mine)
                         }
                         mine.remoteAgentID = theirs.remoteAgentID ?? mine.remoteAgentID
                         mine.updatedAt = self.now
@@ -1720,7 +1729,7 @@ final class FleetDispatch: @unchecked Sendable {
                 if latest.state == .running, latest.targetHostID == target, let theirs, theirs.id == id, self.matchesWorker(theirs, latest) {
                     switch theirs.state {
                     case .running:
-                        latest.activity = theirs.activity ?? latest.activity
+                        latest.activity = Self.receivedActivity(theirs.activity, for: latest) ?? latest.activity
                         latest.lastThreadEventAt = theirs.lastThreadEventAt
                     case .delivering, .done, .failed, .cancelled:
                         // A missed terminal update still has the usual result/delivery semantics.

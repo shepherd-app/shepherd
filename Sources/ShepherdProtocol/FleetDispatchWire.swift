@@ -254,6 +254,7 @@ public enum FleetMessageDelivery: String, Codable, Hashable, Sendable {
 /// `RemoteRequest.fleetDispatchControl`: ask the Mac running a dispatch about it or act on it.
 public enum FleetDispatchControl: Codable, Hashable, Sendable {
     case status
+    case worker(WorkerRequest)
     /// Stop the thread there.
     case cancel
     /// Close a settled dispatch, keeping its source and saved conversation.
@@ -267,12 +268,13 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     /// Rename the existing thread, even after its run finishes (`fleet.dispatch.rename.v1`).
     case rename(name: String)
 
-    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename }
-    private enum CodingKeys: String, CodingKey { case type, text, delivery, name }
+    private enum Kind: String, Codable { case status, cancel, close, message, commit, rename, worker }
+    private enum CodingKeys: String, CodingKey { case type, text, delivery, name, worker }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
+        case .worker: self = .worker(try c.decode(WorkerRequest.self, forKey: .worker))
         case .status: self = .status
         case .cancel: self = .cancel
         case .close: self = .close
@@ -287,6 +289,9 @@ public enum FleetDispatchControl: Codable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
+        case .worker(let request):
+            try c.encode(Kind.worker, forKey: .type)
+            try c.encode(request, forKey: .worker)
         case .status: try c.encode(Kind.status, forKey: .type)
         case .cancel: try c.encode(Kind.cancel, forKey: .type)
         case .close: try c.encode(Kind.close, forKey: .type)

@@ -24,6 +24,8 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public var revision: UInt64?
     /// Distinguishes interrupted delivery from a user-set needsYou outcome.
     public var uncertain: Bool?
+    /// Last-known hint only. Retrieve the live dialog from the owning host before offering an answer.
+    public var waitingForAnswer: Bool?
 
     public init(dispatchID: UUID, hostID: UUID, name: String, repoKey: String, commit: String) {
         self.dispatchID = dispatchID
@@ -59,9 +61,11 @@ extension OrchestratorLead {
     public mutating func observeRemote(_ id: Int, dispatch: UUID, record: FleetDispatchRecord?, at now: Date) -> Bool {
         guard !stopped, let i = work.firstIndex(where: { $0.id == id }), work[i].followsRemote,
               var remote = work[i].placement?.remote, remote.dispatchID == dispatch else { return false }
+        remote.waitingForAnswer = nil
         guard let record else {
             if remote.uncertain == true { return false }
             work[i].set(.waiting, "Checking delivery; no receipt, not resending", at: now)
+            work[i].placement = .fleet(remote)
             return true
         }
         guard record.id == dispatch, record.orchestratorWork == id, record.targetHostID == remote.hostID,
@@ -94,6 +98,7 @@ extension OrchestratorLead {
         default:
             let executing = record.state == .running && record.workerStarted == true && remote.agentID != nil
             var detail = record.checkingDelivery == true ? "Checking" : record.state == .running && !executing ? "Preparing thread" : record.state.rawValue
+            if executing, record.deliveryActivity == "waiting on you" { remote.waitingForAnswer = true }
             if let activity = record.deliveryActivity { detail += ": " + OrchestratorWork.firstLine(activity) }
             if let bytes = record.snapshotBytes, let sent = record.snapshotProgress { detail += " (\(sent)/\(bytes) bytes)" }
             work[i].set(executing ? .working : .waiting, detail, at: now)

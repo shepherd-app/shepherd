@@ -179,7 +179,9 @@ final class RPCThreadState {
     var drainSaveRefusals = 0
     /// Requests get a snapshot rather than `native_starting`.
     var isServable: Bool { piSessionID != nil && !historyPending && !originsPending }
-    private(set) var generation = UUID().uuidString
+    private(set) var generation = UUID().uuidString {
+        didSet { workerTicket = UUID() }
+    }
     private(set) var revision: UInt64 = 0
     /// Called on the session queue each time `revision` moves.
     var onRevision: (() -> Void)?
@@ -401,8 +403,11 @@ final class RPCThreadState {
     /// restart has none, and says so by offering none.
     private var timingByTimestamp: [Double: NativeResponseTiming] = [:]
     static let timingLimit = 512
+    // The harness can reuse a dialog ID. A removal or replacement invalidates every outstanding ticket.
+    private(set) var workerTicket = UUID()
     private(set) var dialogs: [NativeThreadDialog] = [] {
         didSet {
+            workerTicket = UUID()
             dialogsHash = dialogs.hashValue
             dialogBytes = nil
             if !questionPictureData.isEmpty || !questionPictureDrawings.isEmpty {

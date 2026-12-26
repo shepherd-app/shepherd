@@ -164,6 +164,75 @@ struct OrchestratorFleetTests {
         #expect(b.dispatched.count == 1)
     }
 
+    @Test(arguments: [false, true])
+    func workerViewOnlyRoutesTheCurrentQuestionOfOwnedWork(revoke: Bool) async throws {
+        try StubPi.installAsEngine()
+        let origin = try Fleet.makeOrigin()
+        let a = try await Fleet.Mac("Lead Mac", origin: origin, isolatedPi: true, loopbackOnly: true, models: [Self.model], orchestrators: true)
+        defer { a.stop() }
+        let b = try await Fleet.Mac("Worker Mac", origin: origin, isolatedPi: true, loopbackOnly: true, models: [Self.model])
+        defer { b.stop() }
+        try await a.pair(with: b)
+        try await Fleet.waitForReports(a, b)
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let id = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "fleet-question", kind: .research, host: b.name)]), from: id)
+        let thread = try await b.runningThread()
+        let dispatch = try #require(thread.dispatchedFrom?.dispatchID)
+        try await Fleet.wait("lead sees a question without its text") {
+            a.server.state.agents.first { $0.id == id }?.orchestrator?[1]?.placement?.remote?.waitingForAnswer == true
+        }
+        let read = WorkerRequest(lead: id, work: 1, dispatchID: dispatch, worker: thread.id)
+        let view = try await a.local.workerView(read)
+        let question = try #require(view.question)
+        #expect(question.title == "Retention: 30 days or 13 months?")
+        #expect(question.id != "uuid-4")
+        // The stub's saved greeting and live text, not its user row, thinking, credential or tools.
+        #expect(view.assistant == ["Hello! How can I help?", "Checking [redacted]"])
+        #expect(a.sent().first?.activity == "waiting on you")
+        let wrong = WorkerRequest(lead: id, work: 2, dispatchID: dispatch, worker: thread.id)
+        #expect((try? await a.local.workerView(wrong)) == nil)
+        let member = try await b.connectAsPeer(a)
+        defer { member.disconnect() }
+        #expect((try? await member.fleetWorker(wrong)) == nil)
+        let other = try await a.connectAsPeer(b)
+        defer { other.disconnect() }
+        #expect((try? await other.workerView(read)) == nil)
+        a.server.queue.sync { a.server.fleet?.dispatch.capabilityOverride = { _ in [] } }
+        #expect((try? await a.local.workerView(read)) == nil)
+        a.server.queue.sync { a.server.fleet?.dispatch.capabilityOverride = nil }
+        func answer(_ ticket: String, _ option: String = "30 days") -> WorkerRequest {
+            .init(lead: id, work: 1, dispatchID: dispatch, worker: thread.id, action: .answer(questionID: ticket, answer: .select(value: option)))
+        }
+        #expect((try? await a.local.workerView(answer(question.id, "forged"))) == nil)
+        // Same harness ID and same title, but a fresh request invalidates the first ticket.
+        let repeated = try JSONDecoder().decode(RPCEvent.self, from: Data(#"{"type":"extension_ui_request","id":"uuid-4","method":"select","title":"Retention: 30 days or 13 months?","options":["30 days","13 months"]}"#.utf8))
+        b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.handle(repeated) }
+        #expect((try? await a.local.workerView(answer(question.id))) == nil)
+        let current = try #require(try await a.local.workerView(read).question)
+        #expect(current.id != question.id)
+        #expect((try? await a.local.workerView(answer(current.id, String(repeating: "x", count: 17_000)))) == nil)
+        if revoke {
+            let target = try await b.hostID()
+            _ = try await a.local.fleetAction(.remove(hostID: target))
+            #expect((try? await a.local.workerView(read)) == nil)
+            #expect((try? await a.local.workerView(answer(current.id))) == nil)
+            #expect(b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.dialogs.first?.id } == "uuid-4")
+            return
+        }
+        member.disconnect()
+        let reconnected = try await b.connectAsPeer(a)
+        defer { reconnected.disconnect() }
+        let refreshed = try await reconnected.fleetWorker(read)
+        #expect(refreshed.question == current)
+        let sent = try await a.local.workerView(answer(current.id))
+        #expect(sent.accepted)
+        #expect((try? await a.local.workerView(answer(current.id))) == nil)
+        #expect((try? await reconnected.fleetWorker(answer(current.id))) == nil)
+        #expect(b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.dialogs.isEmpty } == true)
+    }
+
     @Test func namedWorkerChecksDestinationAndDoesNotFallBack() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }

@@ -571,6 +571,12 @@ final class FleetService: @unchecked Sendable {
             guard caller.access == .member, let from = caller.peerHostID else {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Only a Mac in the fleet controls a dispatch."))
             }
+            if case .worker(let query) = control {
+                guard caller.authenticated, !stopped, peers.record(from)?.revoked == false, dispatchID == query.dispatchID else {
+                    return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Worker unavailable."))
+                }
+                return dispatch.receiveWorker(query, from: from, id: id, reply: reply)
+            }
             dispatch.control(dispatchID, control, from: from) { result in
                 switch result {
                 case .success(let record): reply(.fleetDispatchState(id: id, record: record))

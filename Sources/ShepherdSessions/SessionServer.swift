@@ -1551,6 +1551,7 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
                 && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorsEnabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
+                && ($0 != RemoteProtocol.workerViewCapability || (orchestratorsAvailable && fleet != nil))
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
@@ -2479,6 +2480,14 @@ public final class SessionServer: @unchecked Sendable {
     /// Gives the dispatch engine what it needs of this server: the workspace and settings, the thread it
     /// starts and stops and messages, and the parent's own queue for results. Server queue.
     private func wireFleetDispatch(_ service: FleetService) {
+        service.dispatch.workerThread = { [weak self] id in
+            guard let self, self.isStarted, !self.hostUpdateReserved, !self.movingThreads.contains(id),
+                  self.offeredCapabilities.contains(RemoteProtocol.fleetWorkerCapability),
+                  let agent = self.store.state.agents.first(where: { $0.id == id }),
+                  self.store.state.isOrdinaryThread(agent), !self.store.state.isProjectWorker(id),
+                  self.store.state.spaces.contains(where: { $0.id == agent.spaceID && !$0.hidden }) else { return nil }
+            return self.rpcThread(forAgent: id)
+        }
         service.dispatch.reservedSink = fleetReserved
         // A loop's step another Mac runs: its report and its end move the loop's cycle here.
         service.dispatch.onWorker = { [weak self] parent, dispatch in
@@ -5205,6 +5214,16 @@ public final class SessionServer: @unchecked Sendable {
         case .orchestrators(let id, let request):
             // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`).
             switch request {
+            case .worker(let query):
+                guard client.isLocal || client.fleetDeviceID != nil, client.fleetPeerID == nil,
+                      let fleet, orchestratorsAvailable else {
+                    send(.error(id: id, code: "forbidden", message: "Worker unavailable."), to: client)
+                    return
+                }
+                fleet.dispatch.forwardWorker(query, id: id) { [weak self, weak client] result in
+                    guard let self, let client, client.authenticated, self.clients[client.fd] === client else { return }
+                    self.send(self.orchestratorsAvailable ? result : .error(id: id, code: "forbidden", message: "Worker unavailable."), to: client)
+                }
             case .start(let start):
                 guard NativeImage.fitOneSend(start.images) else {
                     send(.error(id: id, code: "invalid", message: "A new thread takes up to \(NativeImage.maxPerSend) images of \(NativeImage.maxBytes / 1024 / 1024) MiB each."), to: client)

@@ -6,6 +6,18 @@ import Testing
 /// A Goal loop's step placed on another Mac (`fleet.dispatch.loop.v1`): the step rides the create and both Macs' records, its report
 /// rides the result back, and each decodes as none from a build that sends neither.
 struct FleetDispatchWireTests {
+    @Test func workerViewsRoundTrip() throws {
+        let query = WorkerRequest(lead: AgentID(rawValue: "lead"), work: 1, dispatchID: UUID(), worker: AgentID(rawValue: "w"),
+                                  action: .answer(questionID: UUID().uuidString, answer: .select(value: "One")))
+        let calls: [RemoteRequest] = [.orchestrators(id: 1, request: .worker(query)),
+                                      .fleetDispatchControl(id: 2, dispatchID: query.dispatchID, control: .worker(query))]
+        for call in calls {
+            #expect(try JSONDecoder().decode(RemoteRequest.self, from: JSONEncoder().encode(call)) == call)
+        }
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetWorkerCapability))
+        #expect(!RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.workerViewCapability))
+    }
+
     @Test func workerHostAndIdentityRoundTrip() throws {
         let request = OrchestratorCall.dispatch(work: [.init(title: "Ship", brief: "Check", host: "Studio")])
         #expect(try JSONDecoder().decode(OrchestratorCall.self, from: JSONEncoder().encode(request)) == request)
