@@ -253,4 +253,53 @@ struct CrossHostSearchTests {
         await task.value
         #expect(delivered.count == 0)
     }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor func sixteenThreadsAreAskedAtOnceOnEachHostAndNoMore() async {
+        let studio = HeldRequests(), build = HeldRequests()
+        let delivered = Delivered()
+        let targets = Self.many(40, host: Self.studio) + Self.many(20, host: Self.build)
+        let search = Task {
+            await CrossHostSearch.fanOut(targets, search: { target in
+                try await (target.host == Self.studio ? studio : build).hold(target.agent.rawValue)
+                return "…\(target.agent.rawValue)…"
+            }, deliver: { id, outcome in
+                delivered.outcomes[id] = outcome
+                delivered.count += 1
+            })
+        }
+        for (host, name, count) in [(studio, "s", 40), (build, "b", 20)] {
+            await host.waitUntilHolding(16)
+            #expect(await Set(host.asked) == Set((0..<16).map { "\(name)\($0)" }))
+            // The newest answers first, and each answer lets one more in.
+            for index in (16..<count) {
+                await host.answer("\(name)\(index - 1)")
+                await host.waitUntilHolding(16)
+            }
+            for index in 0..<count { await host.answer("\(name)\(index)") }
+        }
+        await search.value
+        #expect(await studio.peak == 16)
+        #expect(await build.peak == 16)
+        #expect(delivered.count == targets.count)
+        // Whatever the order of the answers, the rows are in the hosts' order.
+        let rows = Self.prepared("zebra", targets: targets).results(outcomes: delivered.outcomes).rows
+        #expect(rows.map(\.target) == targets.map(\.id))
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor func aNewQueryFreesEveryRequestOfTheOldOne() async {
+        let host = HeldRequests()
+        let delivered = Delivered()
+        let search = Task {
+            await CrossHostSearch.fanOut(Self.many(40, host: Self.studio), search: { target in
+                try await host.hold(target.agent.rawValue)
+                return nil
+            }, deliver: { _, _ in delivered.count += 1 })
+        }
+        await host.waitUntilHolding(16)
+        search.cancel()
+        await search.value
+        #expect(await host.held == 0)
+        #expect(await host.asked.count == 16)
+        #expect(delivered.count == 0)
+    }
 }
