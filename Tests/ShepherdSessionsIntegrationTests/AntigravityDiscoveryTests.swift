@@ -116,9 +116,9 @@ struct AntigravityDiscoveryTests {
         let started = Locked([Agent]())
         // As above, it fails before anything is launched.
         server.automationHosting = AutomationHosting(
-            defaults: { .init(model: "stub/model-a", thinking: .off, serviceTier: .standard, worktreeFetchBeforeCreate: false, projectsEnabled: false) },
+            defaults: { .init(model: "stub/model-a", thinking: .low, serviceTier: .standard, worktreeFetchBeforeCreate: false, projectsEnabled: false) },
             startAgent: { config in
-                try await server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard, prepare: { id in
+                try await server.startNewAgentWithReceipt(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard, prepare: { id in
                     let agent = try #require(server.state.agents.first { $0.id == id })
                     started.withValue { $0.append(agent) }
                     throw Reached()
@@ -146,17 +146,23 @@ struct AntigravityDiscoveryTests {
         let loop = automation("stub/model-b")
         await #expect(throws: Reached.self) {
             try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
+                                             origin: AutomationOrigin(automationID: loop.id), model: "antigravity:google/gemini-pro")
+        }
+        #expect(started.current.last?.engine == .antigravity && started.current.last?.model == "google/gemini-pro")
+
+        // Agy reports reasoning only for its current model, never Flash here.
+        let unknown = await #expect(throws: AgentStartFailure.self) {
+            try await server.startLoopThread(loop, prompt: "Suggest", name: nil, branch: "loop/checkout",
                                              origin: AutomationOrigin(automationID: loop.id), model: "antigravity:google/gemini-flash")
         }
-        #expect(started.current.last?.engine == .antigravity && started.current.last?.model == "google/gemini-flash")
-
-        // One that really is gone, or off, still falls back.
+        #expect(unknown?.message == LaunchInventory.Problem.unknownThinking.localizedDescription)
+        // Neither a retired model nor a disabled harness may start a substitute.
         justUp()
-        await #expect(throws: Reached.self) { try await server.startTriggeredRun(automation("antigravity:google/retired"), events: []) }
-        #expect(started.current.last?.runsOnPi == true && started.current.last?.model == "stub/model-a")
+        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("antigravity:google/retired"), events: []) }
+        #expect(started.current.count == 2)
         justUp(switchedOn: false)
-        await #expect(throws: Reached.self) { try await server.startTriggeredRun(automation("antigravity:google/gemini-pro"), events: []) }
-        #expect(started.current.last?.runsOnPi == true && started.current.count == 4)
+        await #expect(throws: AgentStartFailure.self) { try await server.startTriggeredRun(automation("antigravity:google/gemini-pro"), events: []) }
+        #expect(started.current.count == 2)
     }
 
     /// The other Macs place threads here by the report's models, and it is made before the first look for agy ends. The clock

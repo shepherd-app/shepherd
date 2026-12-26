@@ -69,6 +69,24 @@ struct AutomationHostingTests {
         try await eventuallyOnMain("the stub to record the launch") { launch(of: id) != nil }
     }
 
+    @Test func refusedOpeningClosesOnlyItsOwnRun() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let automation = Automation(name: "watch CI", prompt: "refuse", cwd: h.dir.path, model: "stub/model-b")
+        try await h.server.addAutomation(automation)
+        serve(h)
+        try await h.server.startAutomation(automation.id)
+        let agent = try #require(h.server.state.automations.first?.agentID)
+        try await eventually("the refused opening to end the linked run") { @Sendable in
+            await h.server.automationRuns(automation.id).last?.result == .failed
+        }
+        let runs = await h.server.automationRuns(automation.id)
+        #expect(runs.count == 1 && runs.first?.endedAt != nil && runs.first?.unread == true)
+        #expect(runs.first?.agentID == agent)
+        #expect(launch(of: agent)?.argv.contains("stub/model-b") == true)
+    }
+
     @Test func anEnabledAutomationRunsAtLaunchAndStopDeletesIt() async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()
@@ -293,7 +311,10 @@ struct AutomationHostingTests {
         let note = "fixture"
         let launches = Locked<[AgentID: String]>([:])
         func runs(_ config: NewAgentConfig) -> Bool { true }
-        func models() -> ModelListing { ModelListing(models: ["acme/fast", "acme/large"], defaultModel: "acme/fast") }
+        func models() -> ModelListing {
+            ModelListing(models: ["acme/fast", "acme/large"], defaultModel: "acme/fast",
+                         thinkingLevels: ["acme/fast": ["medium"], "acme/large": ["medium"]])
+        }
         func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
             launches.withValue { $0[agent.id] = launch.model }
             return SessionCommand(argv: StubPi.command, env: [:])
@@ -332,10 +353,17 @@ struct AutomationHostingTests {
         #expect(pinned.automationOrigin?.loopStep?.step == .suggest)
         #expect(harness.launches.withValue { $0[pinned.id] } == "acme/fast")
         goal.stepModels.suggest = LoopStepModel(model: "kestrel:acme/retired")
-        let inherited = try await run(pin: "kestrel:acme/large", loop: goal)
-        #expect(harness.launches.withValue { $0[inherited.id] } == "acme/large")
-        let fallback = try await run(pin: "kestrel:acme/retired")
-        #expect(launch(of: fallback.id)?.argv.contains("stub/model-a") == true)
+        let refused = Automation(name: "Checkout", prompt: "Check latency", cwd: h.dir.path,
+                                 trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY")),
+                                 workspace: .local, model: "kestrel:acme/large", loop: goal)
+        try await h.server.addAutomation(refused)
+        try await h.server.startAutomation(refused.id)
+        try await eventually("step fails without launching its parent model") { @Sendable in
+            await h.server.enqueueValue { (try? h.server.loopStore.cycles(refused.id).last?.steps.last?.state) == .failed }
+        }
+        await #expect(throws: AgentStartFailure.self) { _ = try await run(pin: "kestrel:acme/retired") }
+        #expect(harness.launches.current.count == 2)
+        #expect(h.server.state.agents.count == 2)
     }
 
     private func sender(to agentID: AgentID, in dir: URL) -> Automation {

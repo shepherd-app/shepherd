@@ -310,28 +310,22 @@ extension SessionServer {
         guard Self.folderExists(cwd) else { throw AgentStartFailure(message: "\(automation.cwd) is not a directory") }
         let spaceID = try await triggeredRunSpace(cwd)
         let defaults = hosting.defaults()
-        var model = defaults.model
-        let pins = [stepModel, automation.model].compactMap { $0 }
-        if !pins.isEmpty {
-            // A pinned model that went away falls back (a step's to the loop's, the loop's to the default) rather than failing.
-            // Until the first look for codex or agy ends its models read as gone too, and a missed run can fire before then.
-            let pinned = Set(pins.map { AgentEngine.parse($0).engine })
-            let codex = pinned.contains(.codex) ? harnessOffer.codex : nil
-            let antigravity = pinned.contains(.antigravity) ? harnessOffer.antigravity : nil
-            let known = await Task.detached { [self] in
-                codex?.refresh()
-                antigravity?.refresh()
-                return offeredModels().forNewThreads.models
-            }.value
-            model = pins.first { known.isEmpty || known.contains($0) } ?? model
-        }
+        let model = automation.launchModel(step: stepModel, defaults: defaults)
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd, model: model,
                                     thinking: stepThinking ?? automation.thinking ?? defaults.thinking, initialPrompt: prompt, isAutomation: true)
         config.serviceTier = automation.serviceTier
         config.initialName = name
-        config.reservedAgentID = reservedID
+        let attempt = reservedID ?? AgentID()
+        config.reservedAgentID = attempt
+        config.automationOrigin = origin
         let isRepository = await Task.detached { (try? GitWorktree.primaryCheckout(at: cwd)) != nil }.value
         if automation.workspace == .worktree, isRepository {
+            // Check before creating a branch. Admission checks again after checkout.
+            do {
+                _ = try await resolveLaunch(model, thinking: config.thinking, for: config)
+            } catch {
+                throw AgentStartFailure(message: error.localizedDescription)
+            }
             let fetchFirst = defaults.worktreeFetchBeforeCreate
             let projectBase = state.spaces.first { $0.id == spaceID }?.worktreeBase
             let (path, base) = try await Task.detached {
@@ -343,7 +337,6 @@ extension SessionServer {
             config.worktreeBase = base
             config.worktreePath = path
         }
-        config.automationOrigin = origin
         // A Goal loop's step can be stopped while the fetch and checkout above run.
         if await !stepStillWanted(origin, reservedID) {
             if let path = config.worktreePath {
@@ -352,7 +345,21 @@ extension SessionServer {
             // The step is over, so the caller's `.stepFailed` changes nothing.
             throw AgentStartFailure(message: "the step was stopped")
         }
-        let id = try await hosting.startAgent(config)
+        let receipt: AgentStartupReceipt
+        do {
+            receipt = try await hosting.startAgent(config)
+        } catch {
+            // Once a thread exists, its run already exists too. Close that exact
+            // entry rather than letting the clock record or deliver it again.
+            if state.agents.contains(where: { $0.id == attempt && $0.automationOrigin == origin }) {
+                let reason = String(describing: error)
+                await enqueueValue { _ = self.runLog.agentStopped(attempt, failure: reason) }
+                throw RecordedAutomationFailure(description: reason)
+            }
+            throw error
+        }
+        followAutomationStartup(receipt, automation: automation)
+        let id = receipt.agentID
         // Stopped while the thread started: the Stop may have found no thread. It is stopped now rather than
         // deleted, since its row has been there for a person to send to.
         if await !stepStillWanted(origin, reservedID) { await enqueueValue { self.stopLoopThread(id) } }
@@ -551,6 +558,9 @@ extension SessionServer {
                 events.append(.works(id))
             case .blocked: events.append(.asks(id))
             case .done: settled = true
+            case .idle where previous.status == .blocked && rpcThread(forAgent: id)?.startup != nil:
+                // Dismissing a bootstrap dialog isn't a completed turn.
+                events.append(.works(id))
             case .idle where previous.status == .working || previous.status == .blocked: settled = true
             case .idle: break
             }

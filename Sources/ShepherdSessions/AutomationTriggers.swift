@@ -3,6 +3,11 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+/// A failed launch whose thread already opened a run in the history.
+struct RecordedAutomationFailure: Error, CustomStringConvertible {
+    let description: String
+}
+
 /// Fires triggered automations: it ticks a schedule clock and polls GitHub through the user's
 /// `gh`, keeps each automation's pending events, dedupe keys and cursors in
 /// `automation-triggers.json`, and starts runs through the host (the app) under each
@@ -424,6 +429,17 @@ public actor AutomationTriggers {
         try update(id) { $0.pausedReason = "" }
     }
 
+    /// The process failed after dispatch returned. Don't pause an edited or
+    /// removed automation for a stale attempt, or overwrite a person's pause.
+    func startupFailed(_ automation: Automation) async {
+        guard let host, await host.automations().contains(automation),
+              let record = file.records[automation.id.rawValue], record.pausedReason == nil,
+              record.fingerprint == Self.fingerprint(automation) else { return }
+        let message = "Its thread failed to start. Check the failed run, then resume."
+        do { try update(automation.id) { $0.pausedReason = message } } catch { return }
+        await host.notify("\(automation.name) paused", message)
+    }
+
     /// Resume after a pause or a lasting error: checks again on the next tick, and nothing that
     /// happened while paused fires (a new baseline).
     public func resume(_ id: AutomationID) throws {
@@ -488,7 +504,9 @@ public actor AutomationTriggers {
         do {
             try await host.start(automation, [pending.event])
         } catch {
-            await host.recordFailure(automation.id, pending.event, "\(error)")
+            if !(error is RecordedAutomationFailure) {
+                await host.recordFailure(automation.id, pending.event, "\(error)")
+            }
             throw error
         }
     }
@@ -862,24 +880,42 @@ public actor AutomationTriggers {
            runsToday(record, now: now) + batch.count >= automation.limits.maxPerDay {
             let day = Self.dayKey(now, calendar: calendar)
             if record.capNotifiedDay != day {
-                record.capNotifiedDay = day
+                file.records[id]?.capNotifiedDay = day
                 let count = record.pending.count
                 outbox.append(Note(title: "\(automation.name) hit its daily limit",
                                    body: "\(count) event\(count == 1 ? "" : "s") waiting. They run tomorrow, or run one now from Loops."))
             }
         }
-        for group in batch {
-            record.starts.append(time)
-            for pending in group { if let key = pending.event.itemKey { record.windows[key] = Window(start: time) } }
-        }
-        file.records[id] = record
-        for group in batch {
-            guard (try? checkStorage()) != nil else { return }
+        // Claim one group at a time, before crossing into the host. The rest
+        // remain pending across a pause, admission refusal or host restart.
+        for candidates in batch {
+            guard (try? checkStorage()) != nil, var claim = file.records[id],
+                  claim.pausedReason == nil, !file.allPaused else { return }
+            let group = candidates.filter { claim.pending.contains($0) }
+            guard !group.isEmpty else { continue }
+            claim.pending.removeAll { group.contains($0) }
+            claim.starts.append(time)
+            for pending in group { if let key = pending.event.itemKey { claim.windows[key] = Window(start: time) } }
+            file.records[id] = claim
+            save()
             do {
                 try await host.start(automation, group.map(\.event))
             } catch {
                 let message = "\(error)"
-                var current = file.records[id] ?? record
+                guard var current = file.records[id] else { return }
+                if error is AgentStartFailure || error is RecordedAutomationFailure {
+                    // A launch refusal needs intervention. Don't retry the same
+                    // opening, or burn the rest of the batch on the same bad pick.
+                    for pending in group {
+                        if let key = pending.event.itemKey { current.windows[key] = nil }
+                    }
+                    if current.pausedReason == nil { pauseForError(&current, message, automation: automation) }
+                    file.records[id] = current
+                    if !(error is RecordedAutomationFailure) {
+                        await host.recordFailure(automation.id, group.first?.event, message)
+                    }
+                    return
+                }
                 for var pending in group {
                     pending.attempts += 1
                     if let key = pending.event.itemKey { current.windows[key] = nil }

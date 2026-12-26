@@ -26,6 +26,8 @@ struct AutomationTriggersTests {
         /// Seconds that pass before the host says which runs are live.
         var liveDelay: TimeInterval = 0
         var thread: AutomationTriggers.ThreadState = .idle
+        var refusal: String?
+        var attempts = 0
         var failStarts = 0
         var failures: [String] = []
         var notes: [String] = []
@@ -99,6 +101,8 @@ struct AutomationTriggersTests {
             start: { automation, events in
                 try world.with { w in
                     if let hold = w.hold { throw AutomationTriggers.SourceError(hold, permanent: false) }
+                    w.attempts += 1
+                    if let refusal = w.refusal { throw AgentStartFailure(message: refusal) }
                     if w.failStarts > 0 {
                         w.failStarts -= 1
                         throw AutomationTriggers.SourceError("worktree failed", permanent: false)
@@ -924,6 +928,47 @@ struct AutomationTriggersTests {
     }
 
     /// A run that can't start is retried once, then recorded as a failed run.
+    @Test func scheduledBootFailureSurvivesRestartAndIgnoresStaleAttempts() async throws {
+        let (root, url) = try Self.scratchTriggerFile()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let world = World()
+        world.now = Self.date("2026-12-07T08:59:00Z")
+        let automation = Self.daily()
+        world.automations = [automation]
+        let engine = await Self.engine(world, url: url)
+        await engine.tick()
+        world.advance(60)
+        await engine.tick()
+        var stale = automation
+        stale.model = "retired:acme/old"
+        await engine.startupFailed(stale)
+        #expect(await engine.status(of: automation).state == .active)
+        await engine.startupFailed(automation)
+        let restarted = await Self.engine(world, url: url)
+        world.advance(86400)
+        await restarted.tick()
+        #expect(await restarted.status(of: automation).state == .paused)
+        #expect(world.started.count == 1)
+    }
+
+    @Test func admissionRefusalPausesWithoutRetry() async {
+        let world = World()
+        let automation = Self.loop()
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(61)
+        world.items = [1, 2].map { Self.labeled($0, at: world.now.addingTimeInterval(-5)) }
+        world.refusal = "Enable the pinned harness"
+        await engine.tick()
+        world.advance(600)
+        await engine.tick()
+        let status = await engine.status(of: automation)
+        #expect(status.state == .paused && status.reason == world.refusal)
+        #expect(world.attempts == 1 && world.failures.count == 1)
+        #expect(status.pending.count == 1)
+    }
+
     @Test func startFailures() async {
         let world = World()
         world.automations = [Self.loop()]

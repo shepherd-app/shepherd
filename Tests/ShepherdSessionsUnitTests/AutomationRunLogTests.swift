@@ -37,6 +37,46 @@ final class AutomationRunLogTests {
                              automations: [automation])
     }
 
+    @Test func existingDestinationDoesNotInheritItsPreviousCompletion() throws {
+        var done = Self.state(agent: .done)
+        let id = try #require(done.agents.first).id
+        done.automations[0].agentID = nil
+        let automationID = Self.automation.id
+        log.openThreadRun(automationID, agentID: id, trigger: nil, triggerURL: nil, now: Self.start)
+        log.record(from: done, to: done, now: Self.start)
+        #expect(log.runs[automationID]?.last?.result == .running)
+        var working = done
+        working.agents[0].status = .working
+        Self.replay([done, working, done], log: log)
+        #expect(log.runs[automationID]?.last?.result == .finished)
+        #expect(log.runs[automationID]?.last?.endedAt != nil)
+    }
+
+    @Test func bufferedStartupDoesNotReopenASettledOrInterruptedRun() throws {
+        let state = Self.state(agent: .idle)
+        let agent = try #require(state.agents.first).id
+        func apply(_ status: AgentStartupReceipt.Status) {
+            log.startup(status, automationID: Self.automation.id, agentID: agent, current: .idle, now: Self.start)
+        }
+        func latest() -> AutomationRun? { log.runs(for: Self.automation.id, in: state).last }
+        Self.replay([Self.state(agent: nil), state], log: log)
+        apply(.needsInput)
+        log.record(from: state, to: state, now: Self.start)
+        #expect(latest()?.result == .needsYou)
+        apply(.pending)
+        #expect(latest()?.result == .running)
+        apply(.failed("timeout"))
+        apply(.working)
+        #expect(latest()?.failure == "timeout" && latest()?.endedAt == Self.start.timeIntervalSince1970)
+        Self.replay([state, Self.state(agent: nil), Self.state(agent: .done)], log: log)
+        apply(.failed("late"))
+        #expect(latest()?.result == .finished)
+        Self.replay([Self.state(agent: .done), Self.state(agent: nil), state], log: log)
+        log.closeOpenRuns(keeping: [agent], now: Self.start)
+        apply(.needsInput)
+        #expect(latest()?.result == .interrupted)
+    }
+
     /// The same run through a sequence of states, one second apart.
     static func replay(_ states: [ShepherdState], log: AutomationRunLog) {
         for (index, pair) in zip(states, states.dropFirst()).enumerated() {

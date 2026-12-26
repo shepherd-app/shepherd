@@ -140,7 +140,7 @@ final class AutomationRunLog: @unchecked Sendable {
                     }
                 } else if let agentID = automation.agentID,
                           let index = list.lastIndex(where: { $0.agentID == agentID && $0.endedAt == nil }),
-                          let status = agents[agentID]?.status {
+                          let status = agents[agentID]?.status, status != oldAgents[agentID]?.status {
                     list[index] = Self.following(list[index], status: status, at: time)
                 }
                 list = Self.recordTriggered(automation, list: list, before: oldAgents, agents: agents,
@@ -192,6 +192,9 @@ final class AutomationRunLog: @unchecked Sendable {
                 continue
             }
             let previous = list[index]
+            // An unrelated state commit isn't a status report. Don't clear a
+            // bootstrap question or attribute a destination's previous turn.
+            if before[agentID]?.status == agent.status, previous.settledAt == nil { continue }
             var run = following(previous, status: agent.status, at: time)
             // A turn that ended in an error (the model refused, a sign-in expired) is a failed run, not a finished one.
             if run.result == .finished, let failure = agent.lastFailure {
@@ -200,7 +203,7 @@ final class AutomationRunLog: @unchecked Sendable {
             }
             if run.result != previous.result, run.result == .finished || run.result == .needsYou || run.result == .failed { run.unread = true }
             // A run delivered to an existing thread ends with that thread's turn; the thread stays.
-            if agent.automationOrigin?.automationID != automation.id, run.result == .finished {
+            if agent.automationOrigin?.automationID != automation.id, run.result == .finished || run.result == .failed {
                 run.endedAt = time
             }
             list[index] = run
@@ -218,12 +221,43 @@ final class AutomationRunLog: @unchecked Sendable {
 
     /// A run delivered to an existing thread (a `.thread` destination) opens here; it closes when
     /// the thread's turn settles.
-    func openThreadRun(_ automationID: AutomationID, agentID: AgentID, trigger: String?, triggerURL: String?, now: Date = Date()) {
+    func openThreadRun(_ automationID: AutomationID, agentID: AgentID, trigger: String?, triggerURL: String?, now: Date = Date(), runID: UUID = UUID()) {
         mutate { next in
             var list = next[automationID] ?? []
-            list.append(AutomationRun(startedAt: now.timeIntervalSince1970, result: .running, agentID: agentID,
+            list.append(AutomationRun(id: runID, startedAt: now.timeIntervalSince1970, result: .running, agentID: agentID,
                                       trigger: trigger, triggerURL: triggerURL))
             next[automationID] = Array(list.suffix(Self.limit))
+            return true
+        }
+    }
+
+    /// A buffered receipt can arrive after a fast turn, exit or restart.
+    func startup(_ status: AgentStartupReceipt.Status, automationID: AutomationID, agentID: AgentID,
+                 current: AgentStatus, now: Date = Date(), runID: UUID? = nil) {
+        mutate { next in
+            guard var list = next[automationID],
+                  let index = list.lastIndex(where: { $0.agentID == agentID && (runID == nil || runID == $0.id) }),
+                  list[index].endedAt == nil, list[index].settledAt == nil else { return false }
+            var run = list[index]
+            switch status {
+            case .failed(let reason):
+                run.failure = String(reason.prefix(500))
+                run.result = .failed
+                run.endedAt = now.timeIntervalSince1970
+                run.unread = true
+            case .cancelled:
+                run.result = .stopped
+                run.endedAt = now.timeIntervalSince1970
+            case .needsInput:
+                run.result = .needsYou
+                run.unread = true
+            case .pending, .ready, .working:
+                guard current != .blocked else { return false }
+                run.result = .running
+            }
+            guard run != list[index] else { return false }
+            list[index] = run
+            next[automationID] = list
             return true
         }
     }

@@ -8585,6 +8585,15 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// Ignore buffered updates from a replaced pane or a host that has shut down.
+    func automationAgent(for receipt: AgentStartupReceipt) -> Agent? {
+        guard isStarted, let agent = store.state.agents.first(where: { $0.id == receipt.agentID }),
+              let pane = agent.paneID,
+              store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID == receipt.sessionID
+        else { return nil }
+        return agent
+    }
+
     private enum AutomationEngine { case notStarted, starting, ready, leftToRetry }
 
     static let automationEngineLimit = Duration.seconds(30)
@@ -8697,15 +8706,18 @@ public final class SessionServer: @unchecked Sendable {
     /// starts one and waits for its extension. An engine that stopped or failed to start is the
     /// person's to Retry.
     @MainActor
-    func startThreadForAutomation(_ agentID: AgentID) async {
-        guard let demand = onNativeThreadDemand else { return }
+    func startThreadForAutomation(_ agentID: AgentID) async -> Bool {
         var engine = await enqueueValue { self.automationEngine(agentID) }
-        if engine == .notStarted { demand(agentID) }
+        if engine == .notStarted {
+            guard let demand = onNativeThreadDemand else { return false }
+            demand(agentID)
+        }
         let deadline = ContinuousClock.now + Self.automationEngineLimit
         while engine == .notStarted || engine == .starting, ContinuousClock.now < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(50))
             engine = await enqueueValue { self.automationEngine(agentID) }
         }
+        return engine == .ready && !Task.isCancelled
     }
 
     /// Project requests use the app's live adoption and settings reload path.
