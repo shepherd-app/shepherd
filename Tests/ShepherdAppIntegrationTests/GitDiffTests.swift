@@ -31,6 +31,26 @@ struct GitDiffRevertTests {
         #expect(try git(["rev-parse", "HEAD"], in: repo) == head)
     }
 
+    /// The new file goes to the Trash and its source keeps the person's edits, though git calls it a copy of that source.
+    @Test func revertingACopiedFileKeepsTheEditsInTheFileItWasCopiedFrom() throws {
+        let original = (1...20).map { "line \($0)\n" }.joined()
+        let repo = try makeScratchRepo(files: ["a.swift": original])
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try git(["config", "diff.renames", "copies"], in: repo)
+        let source = repo.appendingPathComponent("a.swift"), copy = repo.appendingPathComponent("copied-\(UUID().uuidString).swift")
+        try (original + "edited\n").write(to: source, atomically: true, encoding: .utf8)
+        try original.write(to: copy, atomically: true, encoding: .utf8)
+        try git(["add", copy.lastPathComponent], in: repo)
+        try #require(git(["diff", "HEAD"], in: repo).contains("copy from a.swift"), "git reports the copy under this setting")
+        let file = try #require(GitDiff.load(cwd: repo.path, reference: nil).first { $0.displayPath == copy.lastPathComponent })
+
+        try GitDiff.revert(file, cwd: repo.path)
+
+        #expect(try String(contentsOf: source, encoding: .utf8) == original + "edited\n")
+        #expect(!FileManager.default.fileExists(atPath: copy.path))
+        #expect(try git(["status", "--porcelain"], in: repo) == " M a.swift\n")
+    }
+
     @Test(.enabled(if: (try? FileManager.default.temporaryDirectory
         .resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == false))
     func revertingARenameThatOnlyChangedCaseKeepsTheFile() throws {

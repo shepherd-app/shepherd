@@ -47,8 +47,12 @@ public enum GitDiff {
             try trash(path)
             return
         }
+        let isCopy = file.isRenamed && file.oldPath.map { old in
+            tracked(old) && FileManager.default.fileExists(atPath: root.appendingPathComponent(old).path)
+                && (file.newPath.map { !namesOneFile(old, $0, in: root) } ?? true)
+        } ?? false
         var paths: [String] = []
-        if file.isRenamed, let old = file.oldPath { paths.append(old) }
+        if file.isRenamed, !isCopy, let old = file.oldPath { paths.append(old) }
         if let path = file.isNew ? nil : (file.isRenamed ? nil : (file.newPath ?? file.oldPath)) { paths.append(path) }
         if file.isNew, let path = file.newPath {
             // Staged but never committed: unstage, then trash the file.
@@ -62,10 +66,12 @@ public enum GitDiff {
                 throw GitDiffError.commandFailed(command: commandDescription(["checkout", "HEAD", "--"] + paths), status: result.status, stderr: result.stderr)
             }
         }
-        if file.isRenamed, let path = file.newPath, FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) {
+        if file.isRenamed, let path = file.newPath {
             _ = try runGit(["rm", "--cached", "-q", "--ignore-unmatch", "--", path], cwd: cwd)
-            if let old = file.oldPath, namesOneFile(old, path, in: root) { return }
-            try trash(path)
+            if FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path) {
+                if let old = file.oldPath, namesOneFile(old, path, in: root) { return }
+                try trash(path)
+            }
         }
     }
 
