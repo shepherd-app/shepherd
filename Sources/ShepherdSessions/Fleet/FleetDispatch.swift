@@ -415,6 +415,10 @@ final class FleetDispatch: @unchecked Sendable {
            let saved = try? JSONDecoder().decode([String: UUID].self, from: data) {
             leftBehind = Dictionary(saved.compactMap { key, host in UUID(uuidString: key).map { ($0, host) } }) { first, _ in first }
         }
+        savedOutbound = outbound
+        savedPins = pins
+        savedCancels = owedCancels
+        savedLeft = leftBehind
         // A fix that ended before this host started is not news.
         fixesEnded = Set(outbound.values.filter { !$0.fixes.isEmpty && Self.fixEnded.contains($0.state) }.map(\.id))
         // Nor is a loop step's: its cycle was interrupted when this host stopped (`recoverLoopCycles`).
@@ -462,39 +466,82 @@ final class FleetDispatch: @unchecked Sendable {
     /// Tests inject a failed atomic replacement at a particular ledger boundary.
     var writeLedger: (Data, URL) -> Bool = FleetStore.write
 
+    // Last successful replacements, not the last attempted save. A sidecar failure
+    // must neither publish a dependent change nor erase the previous receipt.
+    private var savedOutbound: [UUID: FleetDispatchRecord] = [:]
+    private var savedPins: [UUID: FleetDispatchGit.Pin] = [:]
+    private var savedCancels: [UUID: Set<UUID>] = [:]
+    private var savedLeft: [UUID: UUID] = [:]
+
+    static let writeRefusal = FleetDispatchRefusal(code: FleetDispatchCode.hostNotReady,
+        message: "Cannot save the Fleet dispatch.")
+
     func save() { _ = commitLedger() }
 
-    /// A worker cannot cross a network or launch boundary until its receipt is on disk.
-    /// Write the private pin before publishing the outbound record which references it.
-    func commitLedger() -> Bool {
+    enum Receipt {
+        case inbound(UUID), outbound(UUID)
+    }
+
+    /// Each file is atomic independently. Check the requested receipt, not the
+    /// aggregate health of this Mac's ledger, before acknowledging or launching.
+    func commitLedger(_ required: Receipt? = nil) -> Bool {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         func write<T: Encodable>(_ value: T, _ name: String) -> Bool {
-            guard let data = try? encoder.encode(value) else { return false }
-            return writeLedger(data, directory.appendingPathComponent(name))
+            guard let data = try? encoder.encode(value), writeLedger(data, directory.appendingPathComponent(name)) else {
+                ShepherdLog.warning("Fleet could not persist \(name)")
+                return false
+            }
+            return true
+        }
+        func sidecar<T: Encodable>(_ values: [UUID: T], _ name: String) -> Bool {
+            write(Dictionary(uniqueKeysWithValues: values.map { ($0.key.uuidString, $0.value) }), name)
         }
         prune()
         stampWorkerReceipts()
-        let sent = outbound.values.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
-        let taken = inbound.values.sorted { ($0.record.createdAt, $0.record.id.uuidString) < ($1.record.createdAt, $1.record.id.uuidString) }
-        guard write(Dictionary(uniqueKeysWithValues: pins.map { ($0.key.uuidString, $0.value) }), Self.pinsFile),
-              write(Dictionary(uniqueKeysWithValues: owedCancels.map { ($0.key.uuidString, $0.value) }), Self.cancelsFile),
-              write(Dictionary(uniqueKeysWithValues: leftBehind.map { ($0.key.uuidString, $0.value) }), Self.leftFile),
-              write(taken, Self.inboundFile), write(sent, Self.outboundFile) else {
-            ShepherdLog.warning("Fleet could not persist the dispatch ledger")
-            return false
+        // Add pins before publishing their records, retire them only after the
+        // old live records are gone. A failed outbound replacement can still
+        // leave the previous dispatch waiting for its checkout on restart.
+        var stagedPins = pins
+        for (id, pin) in savedPins where pins[id] == nil && savedOutbound[id] != nil {
+            stagedPins[id] = pin
         }
-        notifyFixesEnded()
-        updateReserved()
-        notifyLoopSteps()
-        notifyWorkers()
-        onChange?()
-        return true
+        if sidecar(stagedPins, Self.pinsFile) { savedPins = stagedPins }
+        if sidecar(owedCancels, Self.cancelsFile) { savedCancels = owedCancels }
+        if sidecar(leftBehind, Self.leftFile) { savedLeft = leftBehind }
+
+        let taken = inbound.values.sorted { ($0.record.createdAt, $0.record.id.uuidString) < ($1.record.createdAt, $1.record.id.uuidString) }
+        let received = write(taken, Self.inboundFile)
+        var publish = outbound
+        let blocked = Set(outbound.keys.filter { id in
+            // An obsolete pin left on disk cannot prevent a dispatch from ending.
+            (pins[id] != nil && pins[id] != savedPins[id]) ||
+                owedCancels[id] != savedCancels[id] || leftBehind[id] != savedLeft[id]
+        })
+        for id in blocked { publish[id] = savedOutbound[id] }
+        let sent = publish.values.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
+        let published = write(sent, Self.outboundFile)
+        if received { updateReserved() }
+        if published {
+            savedOutbound = publish
+            if blocked.isEmpty, stagedPins.count != pins.count, sidecar(pins, Self.pinsFile) {
+                savedPins = pins
+            }
+            notifyFixesEnded(in: publish)
+            notifyLoopSteps(in: publish)
+            notifyWorkers(in: publish)
+        }
+        if published || received { onChange?() }
+        switch required {
+        case .inbound(let id): return received && inbound[id] != nil
+        case .outbound(let id): return published && !blocked.contains(id) && publish[id] != nil && publish[id] == outbound[id]
+        case nil: return received && published && blocked.isEmpty
+        }
     }
 
     /// A thread that was there to fix something on a Mac (`FleetDispatchRecord.fixes`) has ended, however it did: the Mac is asked to look at
     /// itself again, once per dispatch. A record that had already ended when this host started is not news.
-    private func notifyFixesEnded() {
+    private func notifyFixesEnded(in outbound: [UUID: FleetDispatchRecord]) {
         for (id, record) in outbound where !record.fixes.isEmpty && Self.fixEnded.contains(record.state) && !fixesEnded.contains(id) {
             fixesEnded.insert(id)
             if let target = record.targetHostID { onFixEnded?(target) }
@@ -688,6 +735,7 @@ final class FleetDispatch: @unchecked Sendable {
             guard existing.parentAgentID == agentID else {
                 return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That dispatch id belongs to another thread.")))
             }
+            guard savedOutbound[id] == existing || commitLedger(.outbound(id)) else { return reply(.failure(Self.writeRefusal)) }
             return reply(.success(existing))
         }
         if placing.contains(id) { waiters[id, default: []].append(reply); return }
@@ -736,7 +784,12 @@ final class FleetDispatch: @unchecked Sendable {
                     record.parentDepth = depth
                     record.comparisonBranch = comparison
                     self.outbound[id] = record
-                    self.save()
+                    guard self.commitLedger(.outbound(id)) else {
+                        self.placing.remove(id)
+                        self.outbound[id] = nil
+                        self.pins[id] = nil
+                        return answer(.failure(Self.writeRefusal))
+                    }
                     self.waiters[id] = waiting
                     self.place(id) { [weak self] result in self?.finishPlacement(id, result) }
                 }
@@ -770,7 +823,10 @@ final class FleetDispatch: @unchecked Sendable {
     func place(_ id: UUID, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         guard outbound[id] != nil else { return completion?(.failure(.init(code: FleetDispatchCode.invalid, message: "No such dispatch."))) ?? () }
         guard !placing.contains(id) || completion != nil else { return }
-        if holdForLimit(id) { return completion?(.success(outbound[id]!)) ?? () }
+        if holdForLimit(id) {
+            guard persistPlacement(id, completion: completion) else { return }
+            return completion?(.success(outbound[id]!)) ?? ()
+        }
         placing.insert(id)
         let stale = peers().filter { peer in
             guard peer.connected else { return false }
@@ -912,7 +968,7 @@ final class FleetDispatch: @unchecked Sendable {
             record.updatedAt = now
             if roomWaits[id] != nil { roomWaits[id] = outbound[id] }
             outbound[id] = record
-            save()
+            guard persistPlacement(id, completion: completion) else { return }
             sendCancel(id)
             send(id, completion: completion)
         case .waitForRoom:
@@ -921,7 +977,7 @@ final class FleetDispatch: @unchecked Sendable {
             record.targetHostName = nil
             record.updatedAt = now
             outbound[id] = record
-            save()
+            guard persistPlacement(id, completion: completion) else { return }
             completion?(.success(record))
         case .waitForWake(let target, let reasons):
             leave(&record, goingTo: target)
@@ -931,7 +987,7 @@ final class FleetDispatch: @unchecked Sendable {
             record.state = .waitingWake
             record.updatedAt = now
             outbound[id] = record
-            save()
+            guard persistPlacement(id, completion: completion) else { return }
             sendCancel(id)
             completion?(.success(record))
         case .refuse(let code, let detail):
@@ -1076,10 +1132,27 @@ final class FleetDispatch: @unchecked Sendable {
         sendCreate(id, completion: completion)
     }
 
+    /// Do not report a queued dispatch or contact a Mac for a placement we could lose.
+    private func persistPlacement(_ id: UUID, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) -> Bool {
+        if commitLedger(.outbound(id)) { return true }
+        if outbound[id]?.kind == .move {
+            failMove(id, Self.writeRefusal.code, Self.writeRefusal.message)
+        } else {
+            outbound[id]?.state = .failed
+            outbound[id]?.failure = Self.writeRefusal.code
+            outbound[id]?.failureDetail = Self.writeRefusal.message
+            releaseSnapshot(id: id)
+            save()
+        }
+        completion?(.failure(Self.writeRefusal))
+        return false
+    }
+
     /// The create itself, with the snapshot's header when there is one. `sending` holds `id`.
     func sendCreate(_ id: UUID, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         guard let record = outbound[id], let target = record.targetHostID else { sending.remove(id); return }
-        if record.orchestratorWork != nil, !acceptsWorker(record) || !commitLedger() {
+        guard persistPlacement(id, completion: completion) else { sending.remove(id); return }
+        if record.orchestratorWork != nil, !acceptsWorker(record) {
             sending.remove(id)
             cancel(id, workerOwner: record.parentAgentID)
             return completion?(.failure(Self.refusal(FleetDispatchCode.hostNotReady, "Worker admission changed"))) ?? ()
@@ -1147,7 +1220,8 @@ final class FleetDispatch: @unchecked Sendable {
     /// The Mac `target` answered the cancel it was owed: whether the work still goes there. It can have been stopped during the wait.
     private func readyToCreate(_ id: UUID, on target: UUID) -> Bool {
         cancelSettled(id, on: target)
-        guard let record = outbound[id], record.targetHostID == target, record.state.isLive else { return false }
+        guard let record = outbound[id], record.targetHostID == target, record.state.isLive,
+              commitLedger(.outbound(id)) else { return false }
         creating.insert(id)
         return true
     }
@@ -1195,10 +1269,13 @@ final class FleetDispatch: @unchecked Sendable {
             record.updatedAt = now
             if record.state == .waitingRoom, record.kind != .move { roomWaits[id] = record }
             outbound[id] = record
-            save()
-            completion?(.success(record))
             // The target took the work and is waiting for the rest of the snapshot.
-            if !takePress(id), theirs.state == .preparing, snapshots[id] != nil { transfer(id) }
+            let needsTransfer = theirs.state == .preparing && snapshots[id] != nil
+            if !commitLedger(.outbound(id)), needsTransfer {
+                return snapshotFailed(id, Self.writeRefusal, completion: completion)
+            }
+            completion?(.success(record))
+            if !takePress(id), needsTransfer { transfer(id) }
         case .failure(let error):
             if case RemoteHostClientError.rejected(let code, _) = error, !Self.transportCodes.contains(code) {
                 let known = [FleetDispatchCode.repoMissing, FleetDispatchCode.repoAmbiguous, FleetDispatchCode.commitUnreachable, FleetDispatchCode.cloneFailed,
@@ -1341,12 +1418,11 @@ final class FleetDispatch: @unchecked Sendable {
             outbound[record.id] = record
             // Told to drop an earlier try, it would stop this one, and until then it isn't heard.
             if record.state.isLive { cancelSettled(record.id, on: moved.hostID) }
-            save()
-            return true
+            return commitLedger(.outbound(record.id))
         }
         merge(theirs, into: &record)
         outbound[record.id] = record
-        return commitLedger()
+        return commitLedger(.outbound(record.id))
     }
 
     /// The thread finished a run (`fleetDispatchResult`): keep the result, then wake the parent with it. A loop step's report goes to
@@ -1363,7 +1439,7 @@ final class FleetDispatch: @unchecked Sendable {
         record.state = .delivering
         record.updatedAt = now
         outbound[id] = record
-        save()
+        guard commitLedger(.outbound(id)) else { return false }
         deliverResult(id)
         return true
     }
@@ -1372,6 +1448,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// `delivering`; it goes when that pi next serves (`parentConnected`) or the next evaluation.
     func deliverResult(_ id: UUID) {
         guard let record = outbound[id], record.state == .delivering, record.orchestratorWork == nil, !delivering.contains(id) else { return }
+        guard savedOutbound[id] == record || commitLedger(.outbound(id)) else { return }
         guard let parent = record.parentAgentID else {
             // A thread the person started has no parent: its result is the thread.
             outbound[id]?.state = .done
