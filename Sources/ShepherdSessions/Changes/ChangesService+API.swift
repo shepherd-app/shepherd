@@ -115,12 +115,13 @@ extension ChangesService {
                                    turnHistoryProblem: turnHistoryProblem)
         }
         let branch = currentBranch(repository)
+        let base = defaultBase(repository, agentBase: context.worktreeBase)
         // gh answers over the network: asked alongside the git work, not after it.
         let pullBox = ChangesLocked<ChangesPullRequest?>(nil)
         let pullDone = DispatchGroup()
         pullDone.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            let value = self.pullRequest(repository, branch: branch)
+            let value = self.pullRequest(repository, branch: branch, base: base)
             pullBox.withValue { $0 = value }
             pullDone.leave()
         }
@@ -128,7 +129,6 @@ extension ChangesService {
         let empty = try emptyTree(repository)
         let working = try snapshot(repository).tree
         let index = try? indexTree(repository)
-        let base = defaultBase(repository, agentBase: context.worktreeBase)
         let lastTurn = TurnStore.published(turns).last
 
         func entry(_ scope: ChangesScope, _ old: String?, _ new: String?, unavailable: String? = nil) -> ChangesOverview.Entry {
@@ -140,7 +140,7 @@ extension ChangesService {
                          removed: files.reduce(0) { $0 + $1.removed })
         }
         func mergeBase(_ ref: String?, _ tip: String?) -> String? {
-            guard let ref, let tip, let id = commit(ref, in: repository) else { return nil }
+            guard let ref, let tip, let id = comparisonCommit(ref, in: repository) else { return nil }
             let result = try? ChangesGit.run(["merge-base", id, tip], in: repository.root)
             return result?.status == 0 ? result?.trimmed : nil
         }
@@ -164,7 +164,7 @@ extension ChangesService {
         }
         let branchBase = mergeBase(base, head)
         entries.append(entry(.branch(base: nil), branchBase, working,
-                             unavailable: base == nil ? "No base branch to compare against." : branchBase == nil ? "No shared history with \(base!)." : nil))
+                             unavailable: base == nil ? "Base unavailable. Fetch it or choose another comparison." : branchBase == nil ? "No shared history with \(base!)." : nil))
         // gh over a slow or absent network must not hold the overview; a later poll fills the row in.
         _ = pullDone.wait(timeout: .now() + 3)
         let pull = pullBox.withValue { $0 }
@@ -173,9 +173,9 @@ extension ChangesService {
         } else {
             entries.append(.init(scope: .pullRequest, unavailable: pull == nil ? "No pull request for this branch." : "The pull request’s base is not here. Fetch it first."))
         }
-        let worktree = context.isWorktree || repository.isLinkedWorktree
+        let feature = branch != nil && branchBase != nil && branch != base.map(BranchCardGitReader.baseName)
         return ChangesOverview(repository: repository.root, branch: branch, head: head.map(shortID),
-                               defaultScope: worktree && base != nil ? .branch(base: nil) : .uncommitted,
+                               defaultScope: feature ? .branch(base: nil) : .uncommitted,
                                defaultBase: base, entries: entries, commits: history.commits, commitsBase: history.base,
                                pullRequest: pull, lastTurn: lastTurn, turnHistoryProblem: turnHistoryProblem)
     }

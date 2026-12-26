@@ -130,6 +130,54 @@ extension ChangesList {
 
 @Suite("Changes engine", .integrationTimeLimit)
 struct ChangesEngineTests {
+    @Test func tagCannotReplaceConfiguredBaseOrManualBranch() async throws {
+        let repo = try ChangesRepo()
+        let h = try ChangesHarness(repo: repo, worktreeBase: "nightly")
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        try repo.git("branch", "nightly")
+        try repo.git("switch", "-qc", "topic")
+        try repo.write("feature", "committed\n")
+        try repo.git("add", ".")
+        try repo.git("commit", "-qm", "topic")
+        try repo.git("tag", "nightly")
+        try repo.git("tag", "topic")
+        let overview = try await h.service.overview(agentID: h.agent)
+        #expect(overview.defaultBase == "nightly" && overview.branch == "topic")
+        #expect(overview.commits.map(\.subject) == ["topic"])
+        #expect(try await h.list(.branch(base: "nightly")).summary == ["A feature"])
+        #expect(try await h.list(.branch(base: nil)).summary == ["A feature"])
+        try repo.git("branch", "-D", "nightly")
+        let missing = try await h.service.overview(agentID: h.agent)
+        #expect(missing.defaultBase == nil && missing.defaultScope == .uncommitted && missing.pullRequest == nil)
+    }
+
+    @Test func projectBaseUsesWorkingTreeEvenWithReleaseHistoryAndManualCompareIsTransient() async throws {
+        let repo = try ChangesRepo()
+        let h = try ChangesHarness(repo: repo, worktreeBase: "origin/nightly", isWorktree: true)
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        try repo.git("branch", "master")
+        try repo.git("switch", "-qc", "nightly")
+        try repo.git("update-ref", "refs/remotes/origin/nightly", "HEAD")
+        try repo.write("release", "committed\n")
+        try repo.git("add", "release")
+        try repo.git("commit", "-qm", "release")
+        try repo.write("scratch", "not tracked\n")
+        let before = try repo.state()
+        let overview = try await h.service.overview(agentID: h.agent)
+        #expect(overview.defaultScope == .uncommitted && overview.pullRequest == nil)
+        #expect(try await h.list(overview.defaultScope).summary == ["A scratch"])
+        await #expect(throws: ChangesError.self) { _ = try await h.list(.pullRequest) }
+        #expect(try await h.list(.branch(base: "master")).summary == ["A release", "A scratch"])
+        #expect(try await h.service.overview(agentID: h.agent).defaultScope == .uncommitted)
+        try repo.expectUnchanged(since: before)
+        try repo.git("switch", "-qc", "topic")
+        #expect(try await h.service.overview(agentID: h.agent).defaultScope == .branch(base: nil))
+        try repo.git("update-ref", "-d", "refs/remotes/origin/nightly")
+        let missing = try await h.service.overview(agentID: h.agent)
+        #expect(missing.defaultScope == .uncommitted && missing.defaultBase == nil)
+        #expect(try await h.list(.branch(base: "master")).summary == ["A release", "A scratch"])
+    }
+
     /// `git add` refuses a repository with no commit and would take the whole project's Changes and Undo with it.
     @Test func aNewRepositoryWithNoCommitIsLeftOutUntilItHasOne() async throws {
         let repo = try ChangesRepo(files: ["a.txt": "one\n"])

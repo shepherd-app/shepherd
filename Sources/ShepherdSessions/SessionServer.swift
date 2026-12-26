@@ -14296,7 +14296,7 @@ extension SessionServer {
         guard let agent = state.agents.first(where: { $0.id == agentID }),
               let tab = state.tabs.first(where: { $0.id == agent.tabID }) else { return nil }
         let cwd = agent.paneID.flatMap { tab.layout.leaf(withID: $0)?.cwd } ?? tab.layout.firstLeaf.cwd
-        return ChangesService.AgentContext(cwd: cwd, worktreeBase: agent.worktreeBase,
+        return ChangesService.AgentContext(cwd: cwd, worktreeBase: agent.changesBase(in: state),
                                            isWorktree: agent.worktreePath != nil || agent.worktreeBranch != nil)
     }
 

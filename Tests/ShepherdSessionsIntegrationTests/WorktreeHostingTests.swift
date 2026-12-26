@@ -26,7 +26,7 @@ struct WorktreeHostingTests {
         }
     }
 
-    private func host() async throws -> Hosted {
+    private func host(projectBase: String? = nil) async throws -> Hosted {
         let h = try ScratchServer.fresh()
         let queries = h.server.serveAgentQueries(WorktreeHosting(defaults: {
             .init(generateDescription: false)
@@ -40,7 +40,7 @@ struct WorktreeHostingTests {
                      ["config", "user.email", "tests@example.com"], ["add", "."], ["commit", "-qm", "initial"]] {
             try git(args, in: repo)
         }
-        let space = Space(name: "acme-web", path: repo.path)
+        let space = Space(name: "acme-web", path: repo.path, worktreeBase: projectBase)
         try await h.server.addSpace(space)
         let path = h.dir.appendingPathComponent("h.sock").path
         let tokenURL = h.dir.appendingPathComponent("remote-token")
@@ -220,7 +220,8 @@ struct WorktreeHostingTests {
     /// A device's branch sheet: the host reads how far the branch is behind its base, runs Update on
     /// the person's tap, and a conflict stops it until Abort puts the branch back.
     @Test func aClientReadsABranchUpdatesItAndAbortsAConflict() async throws {
-        let hosted = try await host()
+        let hosted = try await host(projectBase: "nightly")
+        try git(["branch", "nightly"], in: hosted.repo)
         defer { hosted.stop() }
         let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
         let tree = URL(fileURLWithPath: checkout)
@@ -232,7 +233,16 @@ struct WorktreeHostingTests {
             return read
         }
 
+        let plain = try await addAgent("plain", cwd: hosted.repo.path, in: hosted)
+        let project = try await hosted.scratch.server.changes.overview(agentID: plain)
+        #expect(project.defaultBase == "nightly" && project.defaultScope == .branch(base: nil))
+        let explicit = try await hosted.scratch.server.changes.overview(agentID: agentID)
+        #expect(explicit.defaultBase == "main")
         let before = try await status()
+        #expect(before?.sync?.branch == "agent/fix-login" && before?.sync?.behind == nil)
+        await #expect(throws: BranchGit.Failure.self) {
+            _ = try await hosted.scratch.server.branch(.branchUpdate(base: "nightly", rebase: true), agentID: agentID)
+        }
         #expect(before?.base == "main" && before?.behind == 1 && before?.additions == 1 && before?.conflict == nil)
         guard case .branchUpdate(let stopped) = try await hosted.client.agentQuery(agentID: agentID, query: .branchUpdate(base: "main", rebase: true)) else {
             Issue.record("expected an update"); return

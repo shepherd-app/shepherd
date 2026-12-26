@@ -16,6 +16,7 @@ struct BranchUpdateSheet: View {
     let cwd: String
     /// Set by previews: the sheet opens there and runs no git.
     var staged: Stage?
+    @State private var confirmation: BranchCardGit?
     @State private var resolvedBase: String?
     private var base: String { resolvedBase ?? recordedBase ?? "main" }
 
@@ -117,15 +118,19 @@ struct BranchUpdateSheet: View {
 
     private func read() async {
         let (cwd, recorded) = (cwd, recordedBase)
-        let (conflict, base, behind, fetched) = await Task.detached { () -> (BranchGit.Conflict?, String?, Int, Bool?) in
-            let base = recorded ?? BranchCardGitReader.read(cwd: cwd, base: nil).base
-            if let conflict = BranchGit.conflict(cwd: cwd) { return (conflict, base, 0, nil) }
+        let (conflict, status, fetched) = await Task.detached { () -> (BranchGit.Conflict?, BranchCardGit, Bool?) in
+            let initial = BranchCardGitReader.read(cwd: cwd, base: recorded)
+            let base = initial.base
+            if let conflict = BranchGit.conflict(cwd: cwd) { return (conflict, initial, nil) }
             var fetched: Bool? = true
             if let base, !GitWorktree.fetch(repo: cwd, branch: base) {
                 fetched = BranchGit.hasOriginRef(cwd: cwd, base: base) ? false : nil
             }
-            return (nil, base, BranchCardGitReader.read(cwd: cwd, base: base).behind, fetched)
+            return (nil, BranchCardGitReader.read(cwd: cwd, base: recorded), fetched)
         }.value
+        confirmation = status
+        let base = status.base
+        let behind = status.behind
         resolvedBase = base
         if conflict == nil, base == nil { stage = .failed("This checkout has no base to update from: origin has no default branch."); return }
         stage = conflict.map(Stage.conflict) ?? .ready(behind: behind, fetched: fetched)
@@ -133,12 +138,13 @@ struct BranchUpdateSheet: View {
 
     private func update() {
         stage = .running
-        let (cwd, base, rebase) = (cwd, base, rebase)
+        guard let confirmation else { stage = .failed("Refresh the branch first."); return }
+        let (cwd, base, rebase, branch) = (cwd, base, rebase, branch)
         Task {
             let end = await vm.personWriteBegan(agentID)
             defer { end?() }
             do {
-                switch try await Task.detached(operation: { try BranchGit.update(cwd: cwd, base: base, rebase: rebase) }).value {
+                switch try await Task.detached(operation: { try BranchGit.update(cwd: cwd, base: base, rebase: rebase, expectedBranch: branch, confirmation: confirmation) }).value {
                 case .done: vm.branchSheet = nil
                 case .conflict(let conflict): stage = .conflict(conflict)
                 }
@@ -251,7 +257,7 @@ struct BranchSheetView: View {
             if let cwd = vm.checkoutDirectory(of: id) { BranchCommitSheet(vm: vm, agentID: id, cwd: cwd) }
         case .update(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {
-                BranchUpdateSheet(vm: vm, agentID: id, branch: label.branch, recordedBase: agent.worktreeBase.map(BranchCardGitReader.baseName), cwd: cwd)
+                BranchUpdateSheet(vm: vm, agentID: id, branch: label.branch, recordedBase: agent.changesBase(in: vm.state), cwd: cwd)
             }
         case .newBranch(let id), .renameBranch(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {

@@ -1050,8 +1050,44 @@ public enum RemoteAgentResult: Codable, Hashable, Sendable {
     case branchUpdate(RemoteBranchConflict?)
 }
 
+public struct BranchSyncStatus: Codable, Hashable, Sendable {
+    public let branch: String
+    public let head: String
+    /// Full tracking ref; nil if not configured. A missing tip means fetch or repair tracking.
+    public let upstream: String?
+    public let tip: String?
+    /// Both counts are unknown together, never substituted from the comparison base.
+    public let ahead: Int?
+    public let behind: Int?
+    public let readOnlyReason: String?
+    /// Opaque host-run fingerprint. Never send URLs, paths or config values.
+    public let writeIdentity: String?
+    /// Absent on older hosts. Only an explicitly eligible new branch may publish.
+    public let publishable: Bool?
+
+    public var canPublish: Bool { writeIdentity != nil && upstream == nil && publishable == true }
+    public var canPush: Bool {
+        canPublish || (writeIdentity != nil && readOnlyReason == nil && upstream != nil && behind == 0 && (ahead ?? 0) > 0)
+    }
+
+    public init(branch: String, head: String, upstream: String?, tip: String?, ahead: Int?, behind: Int?, readOnlyReason: String?,
+                writeIdentity: String? = nil, publishable: Bool? = nil) {
+        self.branch = branch
+        self.head = head
+        self.upstream = upstream
+        self.tip = tip
+        self.ahead = ahead
+        self.behind = behind
+        self.readOnlyReason = readOnlyReason
+        self.writeIdentity = writeIdentity
+        self.publishable = publishable
+    }
+}
+
 /// A thread's branch as its checkout has it (`RemoteAgentQuery.branchStatus`).
 public struct RemoteBranchStatus: Codable, Hashable, Sendable {
+    /// Absent on older hosts or detached HEAD. Top-level behind remains distance to base for legacy Update.
+    public var sync: BranchSyncStatus?
     /// The base it is compared with ("main"); nil when none resolves.
     public var base: String?
     public var behind: Int
@@ -1062,7 +1098,8 @@ public struct RemoteBranchStatus: Codable, Hashable, Sendable {
     public var conflict: RemoteBranchConflict?
 
     public init(base: String?, behind: Int = 0, additions: Int = 0, deletions: Int = 0, pull: PullRequestSummary? = nil,
-                conflict: RemoteBranchConflict? = nil) {
+                conflict: RemoteBranchConflict? = nil, sync: BranchSyncStatus? = nil) {
+        self.sync = sync
         self.base = base
         self.behind = behind
         self.additions = additions
