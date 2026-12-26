@@ -633,6 +633,23 @@ struct SettingsMenuLabel: View {
     }
 }
 
+/// A page's problem: one that stands until it is fixed, else the last action's, dismissed with OK.
+struct SettingsProblemBanner: View {
+    let standing: String?
+    let problem: String?
+    let dismiss: () -> Void
+
+    var body: some View {
+        if let standing {
+            SHBanner(.failed, title: standing)
+        } else if let problem {
+            SHBanner(.failed, title: problem) {
+                Button("OK", action: dismiss).buttonStyle(.shTouchPill)
+            }
+        }
+    }
+}
+
 /// A line under a card, or in place of one: `textTertiary`, `failed` for a problem.
 struct SettingsFootnote: View {
     let text: String

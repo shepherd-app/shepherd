@@ -465,7 +465,7 @@ final class CaptureController {
                         .compactMap { frame in output.framePNGs[frame.number].map { (number: frame.number, png: $0) } }
                     let images = try CaptureResult.images(sheet: output.sheetPNG, frames: marked)
                     return CaptureResult(id: id, folder: folder, manifest: output.manifest, thumbnails: output.thumbnails,
-                                         sheetImage: CaptureVideo.scaled(output.sheet, longest: CaptureBuilder.thumbnailPixels * 2),
+                                         sheetImage: CapturePoster.scaled(output.sheet, longest: CaptureBuilder.thumbnailPixels * 2),
                                          images: images, commands: output.commands, poster: output.poster)
                 }.value
                 // Cancelled, turned off or restarted meanwhile: keep nothing.

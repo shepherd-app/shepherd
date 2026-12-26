@@ -106,20 +106,18 @@ final class ChildProcess: @unchecked Sendable {
         guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0, fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        guard let process, let pipes else {
+        if let process, let pipes {
+            process.terminationHandler = { [weak self] process in
+                let signalled = process.terminationReason == .uncaughtSignal
+                self?.exited(code: signalled ? nil : process.terminationStatus, signal: signalled ? process.terminationStatus : nil)
+            }
+            try process.run()
+            try? pipes.output.fileHandleForWriting.close()
+            try? pipes.errors.fileHandleForWriting.close()
+            try? pipes.input.fileHandleForReading.close()
+        } else {
             watchAdopted()
-            Thread.detachNewThread { [weak self] in self?.readFrames() }
-            Thread.detachNewThread { [weak self] in self?.readErrors() }
-            return
         }
-        process.terminationHandler = { [weak self] process in
-            let signalled = process.terminationReason == .uncaughtSignal
-            self?.exited(code: signalled ? nil : process.terminationStatus, signal: signalled ? process.terminationStatus : nil)
-        }
-        try process.run()
-        try? pipes.output.fileHandleForWriting.close()
-        try? pipes.errors.fileHandleForWriting.close()
-        try? pipes.input.fileHandleForReading.close()
         Thread.detachNewThread { [weak self] in self?.readFrames() }
         Thread.detachNewThread { [weak self] in self?.readErrors() }
     }

@@ -5,6 +5,7 @@ import ShepherdRemote
 import ShepherdSessions
 import ShepherdSidebar
 import ShepherdUI
+import ShepherdViews
 
 // The thread details card (ThreadDetailsCard board, `GlassBranchCard`): one card floating at the
 // thread's top right with where the thread runs, its branch, then its subagents. Flat rows of a
@@ -77,8 +78,7 @@ struct ThreadDetailsLocationGroup: View {
             }, help: directory) {
                 Button("Show in Finder") { opener.showInFinder(directory) }
                 Button("Copy Path") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString((directory as NSString).expandingTildeInPath, forType: .string)
+                    copyToClipboard((directory as NSString).expandingTildeInPath)
                 }
             }
             let apps = opener.apps(directory)

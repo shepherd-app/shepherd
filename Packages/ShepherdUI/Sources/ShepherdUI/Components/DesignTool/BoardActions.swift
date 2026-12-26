@@ -44,6 +44,16 @@ public struct SHBoardActions: View {
         #endif
     }
 
+    @ViewBuilder private var items: some View {
+        SHBoardAction("Comment", symbol: "text.bubble", action: actions.comment)
+        SHBoardAction("Tweak", symbol: "slider.horizontal.3", action: actions.tweak)
+        SHBoardAction("Variations", symbol: "square.grid.2x2", action: actions.variations)
+        SHBoardAction("Duplicate", symbol: "doc.on.doc", action: actions.duplicate)
+        if let implement = actions.implement {
+            SHBoardAction("Implement…", symbol: "chevron.left.forwardslash.chevron.right", action: implement)
+        }
+    }
+
     #if os(macOS)
     /// DZCanvas' bar: a 36pt capsule on the card fill (the toolbar capsule's line and lift), items 28pt with
     /// a 14pt glyph before 13pt words, a rule, then ⋯.
@@ -51,13 +61,7 @@ public struct SHBoardActions: View {
         let M = SHDesignChrome.self
         let shape = Capsule()
         return HStack(spacing: M.barSpacing) {
-            SHBoardAction("Comment", symbol: "text.bubble", action: actions.comment)
-            SHBoardAction("Tweak", symbol: "slider.horizontal.3", action: actions.tweak)
-            SHBoardAction("Variations", symbol: "square.grid.2x2", action: actions.variations)
-            SHBoardAction("Duplicate", symbol: "doc.on.doc", action: actions.duplicate)
-            if let implement = actions.implement {
-                SHBoardAction("Implement…", symbol: "chevron.left.forwardslash.chevron.right", action: implement)
-            }
+            items
             SHHairline(.vertical)
                 .frame(height: M.dividerHeight)
                 .padding(.horizontal, M.barDividerMargin)
@@ -87,13 +91,7 @@ public struct SHBoardActions: View {
     private var iosBar: some View {
         let M = SHDesignMetrics.self
         return HStack(spacing: M.actionsSpacing) {
-            SHBoardAction("Comment", symbol: "text.bubble", action: actions.comment)
-            SHBoardAction("Tweak", symbol: "slider.horizontal.3", action: actions.tweak)
-            SHBoardAction("Variations", symbol: "square.grid.2x2", action: actions.variations)
-            SHBoardAction("Duplicate", symbol: "doc.on.doc", action: actions.duplicate)
-            if let implement = actions.implement {
-                SHBoardAction("Implement…", symbol: "chevron.left.forwardslash.chevron.right", action: implement)
-            }
+            items
             Menu {
                 if let play = actions.play { Button("Play", systemImage: "play.fill", action: play) }
             } label: {

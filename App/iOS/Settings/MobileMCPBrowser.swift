@@ -22,7 +22,7 @@ final class MobileMCPBrowser: UIView {
         defer { relay.cancel() }
         try await relay.start()
         guard let window else { throw MobileMCPBrowserError.noWindow }
-        let context = PresentationContext(window: window)
+        let context = SignInPresentationContext(window: window)
         activeHandoff = handoff
         defer {
             // AuthenticationServices holds its presentation provider weakly.
@@ -58,13 +58,6 @@ final class MobileMCPBrowser: UIView {
         return answer
     }
 
-    @MainActor
-    private final class PresentationContext: NSObject, ASWebAuthenticationPresentationContextProviding {
-        let window: UIWindow
-        init(window: UIWindow) { self.window = window }
-        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
-    }
-
     private func finish(_ result: Result<URL, any Error>) {
         let continuation = pending
         pending = nil
@@ -86,8 +79,16 @@ private enum MobileMCPBrowserError: LocalizedError {
     }
 }
 
-struct MobileMCPBrowserAnchor: UIViewRepresentable {
-    let browser: MobileMCPBrowser
-    func makeUIView(context: Context) -> MobileMCPBrowser { browser }
-    func updateUIView(_ view: MobileMCPBrowser, context: Context) {}
+/// The window a sign-in sheet opens over.
+@MainActor
+final class SignInPresentationContext: NSObject, ASWebAuthenticationPresentationContextProviding {
+    let window: UIWindow
+    init(window: UIWindow) { self.window = window }
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
+}
+
+struct SignInBrowserAnchor<Browser: UIView>: UIViewRepresentable {
+    let browser: Browser
+    func makeUIView(context: Context) -> Browser { browser }
+    func updateUIView(_ view: Browser, context: Context) {}
 }

@@ -12,12 +12,7 @@ public enum SkillsPresentation {
     public static func checkedLine(_ checkedAt: Double?, now: Date = Date()) -> String {
         guard let checkedAt else { return "Not checked yet" }
         let seconds = max(0, now.timeIntervalSince1970 - checkedAt)
-        switch seconds {
-        case ..<60: return "Checked just now"
-        case ..<3_600: return "Checked \(Int(seconds / 60))m ago"
-        case ..<86_400: return "Checked \(Int(seconds / 3_600))h ago"
-        default: return "Checked \(Int(seconds / 86_400))d ago"
-        }
+        return "Checked " + FleetCheckPresentation.since(seconds)
     }
 
     /// The Source column: the repository, Imported for a copied skill,

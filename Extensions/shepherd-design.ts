@@ -399,12 +399,7 @@ export default function shepherdDesign(pi: ExtensionAPI) {
     parameters: Type.Object({
       namespace: Type.String({ description: "Its folder name: lower case letters, digits, - and _, such as 'acme-web'" }),
       title: Type.Optional(Type.String({ description: "Its name as people read it" })),
-      tokens: Type.Optional(Type.Object({}, {
-        additionalProperties: true,
-        description: 'tokens.json, such as {"colors":[{"name":"--accent","value":"#4f46e5","source":{"file":"web/tokens.css","line":8}}],' +
-          '"type":[{"name":"title","size":15,"weight":600}],"spacing":[{"name":"--space-4","px":16}],"radii":[],' +
-          '"components":[{"name":"Button","source":{"file":"templates/partials/button.html"},"specimen":"components/Button.html"}]}',
-      })),
+      tokens: systemTokensParameter(),
       files: Type.Optional(Type.Object({}, {
         additionalProperties: true,
         description: 'Other files by path: text, null to remove, or a font object {"base64":"..."}. Font formats: woff2, woff, ttf, otf.',
@@ -1048,12 +1043,7 @@ export default function shepherdDesign(pi: ExtensionAPI) {
     parameters: Type.Object({
       namespace: Type.String({ description: "Its folder name: lower case letters, digits, - and _, such as 'acme-web'" }),
       title: Type.Optional(Type.String({ description: "Its name as people read it" })),
-      tokens: Type.Optional(Type.Object({}, {
-        additionalProperties: true,
-        description: 'tokens.json, such as {"colors":[{"name":"--accent","value":"#4f46e5","source":{"file":"web/tokens.css","line":8}}],' +
-          '"type":[{"name":"title","size":15,"weight":600}],"spacing":[{"name":"--space-4","px":16}],"radii":[],' +
-          '"components":[{"name":"Button","source":{"file":"templates/partials/button.html"},"specimen":"components/Button.html"}]}',
-      })),
+      tokens: systemTokensParameter(),
       files: Type.Optional(Type.Object({}, {
         additionalProperties: true,
         description: 'Other files by path: text, null to remove, or a font object {"base64":"..."}. Font formats: woff2, woff, ttf, otf. DC components use the normal board format.',
@@ -1129,6 +1119,15 @@ function tokensParameter() {
       "Hold the write to the design system's tokens. warn (default) lists the off-system colors and px sizes THIS write " +
       "introduced, never the old ones; snap replaces each with the nearest token as var(--token) and reports it; strict refuses " +
       "the write and lists them",
+  }));
+}
+
+function systemTokensParameter() {
+  return Type.Optional(Type.Object({}, {
+    additionalProperties: true,
+    description: 'tokens.json, such as {"colors":[{"name":"--accent","value":"#4f46e5","source":{"file":"web/tokens.css","line":8}}],' +
+      '"type":[{"name":"title","size":15,"weight":600}],"spacing":[{"name":"--space-4","px":16}],"radii":[],' +
+      '"components":[{"name":"Button","source":{"file":"templates/partials/button.html"},"specimen":"components/Button.html"}]}',
   }));
 }
 

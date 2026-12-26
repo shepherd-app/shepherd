@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 /// One review per agent, kept while the app runs, so leaving the changes and coming back keeps
 /// the scope, comments, viewed marks and folds (as the Mac keeps an open review's session).
@@ -1282,17 +1283,6 @@ extension SHDiffLineKind {
         case .context: self = .context
         case .added: self = .added
         case .removed: self = .removed
-        }
-    }
-}
-
-extension SHFileStatus {
-    init(_ status: ReviewFileStatus) {
-        switch status {
-        case .modified: self = .modified
-        case .added: self = .added
-        case .deleted: self = .deleted
-        case .renamed: self = .renamed
         }
     }
 }

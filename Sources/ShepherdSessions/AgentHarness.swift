@@ -662,3 +662,9 @@ public enum AgentHarnesses {
         return rows
     }
 }
+
+/// Why a harness can't start or list its models, in words for the person.
+struct HarnessProblem: LocalizedError, CustomStringConvertible {
+    let description: String
+    var errorDescription: String? { description }
+}

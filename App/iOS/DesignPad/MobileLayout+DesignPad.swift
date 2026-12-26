@@ -59,7 +59,6 @@ extension MobileLayout {
     static let padDesignCommentAction: CGFloat = 14
     /// The card starts below the status bar (iPadDesign: 30pt down).
     static let padDesignPaneTop: CGFloat = 30
-    static let padDesignScribbleHint = "Handwriting in the chat box works too: Scribble turns it into text."
 }
 
 extension EnvironmentValues {

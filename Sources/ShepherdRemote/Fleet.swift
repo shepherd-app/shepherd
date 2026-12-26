@@ -520,7 +520,7 @@ public struct FleetModel: Equatable, Sendable {
                 let agent = automation.agentID.flatMap { id in host.state.agents.first { $0.id == id } }
                 automations.append(FleetAutomationRow(
                     host: host.id, automationID: automation.id, name: automation.name, prompt: automation.prompt,
-                    place: Self.lastComponent(automation.cwd), enabled: automation.enabled,
+                    place: AutomationsModel.lastComponent(automation.cwd), enabled: automation.enabled,
                     run: agent.map { FleetRef(host: host.id, agent: $0.id) }, runStatus: agent?.status,
                     stateWord: Self.automationWord(automation, agent: agent), hostName: host.name, hostTag: tag,
                     offline: !connected))
@@ -661,10 +661,6 @@ public struct FleetModel: Equatable, Sendable {
                 .joined(separator: " · ")
         }
         return "\(nativeCount(agents.count, "thread")) · none running"
-    }
-
-    static func lastComponent(_ path: String) -> String {
-        path.split(separator: "/").last.map(String.init) ?? path
     }
 }
 

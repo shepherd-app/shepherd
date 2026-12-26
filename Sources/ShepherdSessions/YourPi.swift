@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 
 /// Shepherd never reads standalone pi's home (`~/.pi/agent`) or a project's `.pi/` folder:
 /// there is no "your pi" to find, import from, adopt sessions from or survey. What an earlier
@@ -21,8 +22,6 @@ public enum PiSessionFolder {
     /// `resolvingSymlinksInPath` is not a substitute: it maps /private/tmp back to /tmp.
     public static func realPath(_ path: String) -> String {
         let expanded = (path as NSString).expandingTildeInPath
-        guard let resolved = realpath(expanded, nil) else { return (expanded as NSString).standardizingPath }
-        defer { free(resolved) }
-        return String(cString: resolved)
+        return ThreadFileSystem.canonicalRealpath(expanded) ?? (expanded as NSString).standardizingPath
     }
 }

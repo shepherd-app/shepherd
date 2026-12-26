@@ -638,18 +638,11 @@ private struct SHActivityCallRowView<Menu: View>: View {
                         .foregroundStyle(sh.textSecondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                    if row.moreLines > 0 {
+                    let more: String? = row.moreLines > 0 ? "… \(row.moreLines) more line\(row.moreLines == 1 ? "" : "s")"
+                        : row.truncated ? "Output truncated · open" : nil
+                    if let more {
                         Button { onShowAll(row.id) } label: {
-                            Text("… \(row.moreLines) more line\(row.moreLines == 1 ? "" : "s")")
-                                .frame(minHeight: SHThreadMetrics.callRowHeight, alignment: .leading)
-                                .padding(.vertical, SHThreadMetrics.callRowPress)
-                        }
-                        .buttonStyle(.shLink(font: .shMono(11)))
-                        // Pressed over the call rows' 24pt, drawn and laid out at the board's 20.
-                        .padding(.vertical, -SHThreadMetrics.callRowPress)
-                    } else if row.truncated {
-                        Button { onShowAll(row.id) } label: {
-                            Text("Output truncated · open")
+                            Text(more)
                                 .frame(minHeight: SHThreadMetrics.callRowHeight, alignment: .leading)
                                 .padding(.vertical, SHThreadMetrics.callRowPress)
                         }

@@ -222,7 +222,7 @@ public struct NativeContextDetails: Equatable, Sendable {
         let windowText = window.map(nativeContextTokens)
         func fraction(_ tokens: Int) -> Double { window.map { $0 > 0 ? min(1, Double(tokens) / Double($0)) : 0 } ?? 0 }
         let split = context.split
-        let modelMeta = [modelName ?? model.map(nativeContextModelName), windowText].compactMap { $0 }.joined(separator: " · ")
+        let modelMeta = [modelName ?? model.map(NativeModelChoices.shortName), windowText].compactMap { $0 }.joined(separator: " · ")
         variant = split == nil ? .simple : .split
         title = "Context"
         meta = modelMeta.isEmpty ? nil : modelMeta
@@ -356,12 +356,6 @@ public struct NativeContextDetails: Equatable, Sendable {
         parts.append("Compact now to say what the summary should keep.")
         return parts.joined(separator: " ")
     }
-}
-
-/// "claude-opus-4" from "anthropic/claude-opus-4": the model without its provider.
-public func nativeContextModelName(_ model: String) -> String {
-    guard let slash = model.firstIndex(of: "/") else { return model }
-    return String(model[model.index(after: slash)...])
 }
 
 // MARK: - Compactions in the thread

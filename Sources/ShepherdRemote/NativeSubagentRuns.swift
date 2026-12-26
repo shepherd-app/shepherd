@@ -296,13 +296,8 @@ public struct NativeRunSections: Equatable, Sendable {
 /// `placements` are the store's (by turn id) and `turnOrder` the thread's turn ids in order.
 public func nativeRunSections(_ runs: [ChildRun], placements: [String: NativeSubagentPlacement], turnOrder: [String]) -> NativeRunSections {
     let spawnOrder: (ChildRun, ChildRun) -> Bool = { ($0.startedAt ?? 0, $0.id) < ($1.startedAt ?? 0, $1.id) }
-    guard let latest = turnOrder.last(where: { placements[$0]?.isEmpty == false }), let placed = placements[latest] else {
-        return NativeRunSections(current: runs.filter { nativeRunPhase($0).isLive }.sorted(by: spawnOrder),
-                                 earlier: runs.filter { !nativeRunPhase($0).isLive }.sorted {
-                                     ($0.endedAt ?? $0.startedAt ?? 0, $0.id) > ($1.endedAt ?? $1.startedAt ?? 0, $1.id)
-                                 })
-    }
-    let latestIDs = Set(placed.all.map(\.id))
+    let latest = turnOrder.last { placements[$0]?.isEmpty == false }
+    let latestIDs = Set(latest.flatMap { placements[$0]?.all.map(\.id) } ?? [])
     let current = runs.filter { latestIDs.contains($0.id) || nativeRunPhase($0).isLive }
     let currentIDs = Set(current.map(\.id))
     let earlier = runs.filter { !currentIDs.contains($0.id) }

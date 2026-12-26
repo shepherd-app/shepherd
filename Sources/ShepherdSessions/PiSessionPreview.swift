@@ -103,7 +103,7 @@ public enum PiSessionPreview {
         let sent = originSnapshot?.entries ?? []
         let references = Dictionary(sent.compactMap { entry in entry.record.references.map { (entry.id, $0) } }, uniquingKeysWith: { $1 })
         let metadata = Dictionary(sent.map { ($0.id, $0.record) }, uniquingKeysWith: { $1 })
-        var value = base(sessionID: sessionID, model: model, thinking: thinking)
+        var value = empty(sessionID: sessionID, model: model, thinking: thinking)
         let history = RPCThreadState.projectHistory(messages, sentReferences: references) { row, message in
             if message.role == "user" {
                 row.typedCommand = metadata[row.entryID]?.command
@@ -129,7 +129,11 @@ public enum PiSessionPreview {
     /// A thread known to have nothing in it yet (a new agent), with the model and thinking level
     /// its pi is launched with, when known.
     public static func empty(sessionID: String, model: String?, thinking: String?) -> NativeThreadSnapshot {
-        base(sessionID: sessionID, model: model, thinking: thinking)
+        NativeThreadSnapshot(
+            piSessionID: sessionID, generation: generation, revision: 0, running: false, model: model, thinking: thinking,
+            supportedActions: RPCThreadState.supportedActions, dialogsSupported: true, dialogs: [], widgets: [],
+            messages: [], provisional: [], clipped: false, runtime: "rpc"
+        )
     }
 
     // MARK: - Reading
@@ -385,14 +389,6 @@ public enum PiSessionPreview {
             upper = lower == 0 ? 0 : lower + searchOverlap
         }
         return nil
-    }
-
-    private static func base(sessionID: String, model: String?, thinking: String?) -> NativeThreadSnapshot {
-        NativeThreadSnapshot(
-            piSessionID: sessionID, generation: generation, revision: 0, running: false, model: model, thinking: thinking,
-            supportedActions: RPCThreadState.supportedActions, dialogsSupported: true, dialogs: [], widgets: [],
-            messages: [], provisional: [], clipped: false, runtime: "rpc"
-        )
     }
 
     private static let isoFormatter: ISO8601DateFormatter = {

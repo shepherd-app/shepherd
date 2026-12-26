@@ -43,19 +43,15 @@ final class FleetRepoKeys: @unchecked Sendable {
     /// The key of the checkout at `folder`: from its origin's push URL (`git remote get-url --push`,
     /// which applies `pushurl` and `insteadOf` as git does), nil when there is none.
     static func key(folder: String) -> String? {
-        guard let result = try? BoundedCommand.run(["/usr/bin/git", "-C", folder, "remote", "get-url", "--push", "origin"],
-                                                   environment: ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0"]) { $1 }, timeout: 15),
-              result.status == 0 else { return nil }
-        return CanonicalRepoKey(remote: String(decoding: result.output, as: UTF8.self))?.value
+        guard let result = FleetDispatchGit.run(["remote", "get-url", "--push", "origin"], in: folder), result.status == 0 else { return nil }
+        return CanonicalRepoKey(remote: result.output)?.value
     }
 
     /// A checkout with no origin, by its first commit (`CanonicalRepoKey.local`); nil when there is none to name it (no commits yet).
     static func localKey(folder: String) -> String? {
-        guard let result = try? BoundedCommand.run(["/usr/bin/git", "-C", folder, "rev-list", "--max-parents=0", "HEAD"],
-                                                   environment: ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0"]) { $1 }, timeout: 15),
-              result.status == 0 else { return nil }
+        guard let result = FleetDispatchGit.run(["rev-list", "--max-parents=0", "HEAD"], in: folder), result.status == 0 else { return nil }
         // A repository can have several root commits: the smallest names it, the same on every Mac.
-        let roots = String(decoding: result.output, as: UTF8.self).split(separator: "\n").map(String.init).sorted()
+        let roots = result.output.split(separator: "\n").map(String.init).sorted()
         return roots.first.flatMap { CanonicalRepoKey.local(rootCommit: $0) }
     }
 

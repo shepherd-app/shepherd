@@ -562,20 +562,14 @@ final class FleetService: @unchecked Sendable {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Only a Mac in the fleet sends work."))
             }
             dispatch.receiveCreate(create, from: from) { result in
-                switch result {
-                case .success(let record): reply(.fleetDispatchAccepted(id: id, record: record))
-                case .failure(let refusal): reply(Self.refusal(id, refusal.code, refusal.message))
-                }
+                reply(Self.answer(id, result) { .fleetDispatchAccepted(id: id, record: $0) })
             }
         case .fleetDispatchControl(let id, let dispatchID, let control):
             guard caller.access == .member, let from = caller.peerHostID else {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Only a Mac in the fleet controls a dispatch."))
             }
             dispatch.control(dispatchID, control, from: from) { result in
-                switch result {
-                case .success(let record): reply(.fleetDispatchState(id: id, record: record))
-                case .failure(let refusal): reply(Self.refusal(id, refusal.code, refusal.message))
-                }
+                reply(Self.answer(id, result) { .fleetDispatchState(id: id, record: $0) })
             }
         case .fleetDispatchChanged(let id, let record):
             guard caller.access == .member, let from = caller.peerHostID else {
@@ -599,20 +593,14 @@ final class FleetService: @unchecked Sendable {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Only a Mac in the fleet sends a snapshot."))
             }
             dispatch.receiveSnapshotPart(dispatchID, part, from: from) { result in
-                switch result {
-                case .success(let ack): reply(.fleetSnapshotAck(id: id, ack: ack))
-                case .failure(let refusal): reply(Self.refusal(id, refusal.code, refusal.message))
-                }
+                reply(Self.answer(id, result) { .fleetSnapshotAck(id: id, ack: $0) })
             }
         case .fleetBlobPush(let id, let dispatchID, let chunk):
             guard caller.access == .member, let from = caller.peerHostID else {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Only a Mac in the fleet sends a snapshot."))
             }
             dispatch.receiveBlobPush(dispatchID, chunk, from: from) { result in
-                switch result {
-                case .success(let ack): reply(.fleetSnapshotAck(id: id, ack: ack))
-                case .failure(let refusal): reply(Self.refusal(id, refusal.code, refusal.message))
-                }
+                reply(Self.answer(id, result) { .fleetSnapshotAck(id: id, ack: $0) })
             }
         case .fleetSync(let id, let request):
             // Members only: a client device or the shared token never reads or writes the fleet's store.
@@ -998,35 +986,11 @@ final class FleetService: @unchecked Sendable {
             drop(hostID, at: nowMilliseconds, flood: true, heardFrom: nil)
             reply(.fleetResult(id: id, result: FleetResult(snapshot: snapshot())))
         case .pair(let host, let port, let code):
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    let paired = try await self.pair(host: host, port: port, code: code)
-                    reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.queue.run { self.snapshot() }, paired: paired)))
-                } catch {
-                    reply(Self.failure(id, error))
-                }
-            }
+            answerPairing(id, reply) { try await $0.pair(host: host, port: port, code: code) }
         case .findAndPair(let code):
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    let paired = try await self.findAndPair(code: code)
-                    reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.queue.run { self.snapshot() }, paired: paired)))
-                } catch {
-                    reply(Self.failure(id, error))
-                }
-            }
+            answerPairing(id, reply) { try await $0.findAndPair(code: code) }
         case .pairAt(let hostID, let port, let routes, let code, let expiresAt):
-            Task { [weak self] in
-                guard let self else { return }
-                do {
-                    let paired = try await self.pairAt(hostID: hostID, port: port, routes: routes, code: code, expiresAt: expiresAt)
-                    reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.queue.run { self.snapshot() }, paired: paired)))
-                } catch {
-                    reply(Self.failure(id, error))
-                }
-            }
+            answerPairing(id, reply) { try await $0.pairAt(hostID: hostID, port: port, routes: routes, code: code, expiresAt: expiresAt) }
         case .watching(let on):
             pressure.watch(on, connection: caller.connection)
             reply(.fleetResult(id: id, result: FleetResult(snapshot: snapshot())))
@@ -1091,10 +1055,7 @@ final class FleetService: @unchecked Sendable {
         case .sendThread(let thread):
             dispatch.dispatchUserThread(thread) { [weak self] result in
                 guard let self else { return }
-                switch result {
-                case .success(let record): reply(.fleetResult(id: id, result: FleetResult(snapshot: self.snapshot(), dispatch: record)))
-                case .failure(let refusal): reply(Self.refusal(id, refusal.code, refusal.message))
-                }
+                reply(Self.answer(id, result) { .fleetResult(id: id, result: FleetResult(snapshot: self.snapshot(), dispatch: $0)) })
             }
         case .retryDispatch(let dispatchID, let target):
             if let target, target != identity.hostID, peers.record(target).map({ !$0.revoked }) != true {
@@ -1102,18 +1063,12 @@ final class FleetService: @unchecked Sendable {
             }
             dispatch.retry(dispatchID, host: target) { [weak self] result in
                 guard let self else { return }
-                switch result {
-                case .success(let record): reply(.fleetResult(id: id, result: FleetResult(snapshot: self.snapshot(), dispatch: record.summary)))
-                case .failure(let refusal): reply(Self.refusal(id, refusal.code, refusal.message))
-                }
+                reply(Self.answer(id, result) { .fleetResult(id: id, result: FleetResult(snapshot: self.snapshot(), dispatch: $0.summary)) })
             }
         case .moveThread(let request):
             dispatch.moveThread(request) { [weak self] result in
                 guard let self else { return }
-                switch result {
-                case .success(let record): reply(.fleetResult(id: id, result: FleetResult(snapshot: self.snapshot(), dispatch: record)))
-                case .failure(let refusal): reply(Self.refusal(id, refusal.code, refusal.message))
-                }
+                reply(Self.answer(id, result) { .fleetResult(id: id, result: FleetResult(snapshot: self.snapshot(), dispatch: $0)) })
             }
         case .update(let hostID, let command):
             if let refusal = update(hostID, command) { return reply(Self.refusal(id, refusal.code, refusal.message)) }
@@ -1148,6 +1103,26 @@ final class FleetService: @unchecked Sendable {
         guard let link = links[hostID], link.phase == .connected, let client = link.active else { return .offline }
         guard (dispatch.capabilityOverride?(hostID) ?? client.capabilities).contains(RemoteProtocol.fleetUpdateCapability) else { return .old }
         return .ready { request in try await client.fleetHostUpdate(request) }
+    }
+
+    private static func answer<Value>(_ id: Int, _ result: Result<Value, FleetDispatchRefusal>, _ success: (Value) -> RemoteReply) -> RemoteReply {
+        switch result {
+        case .success(let value): success(value)
+        case .failure(let refusal): Self.refusal(id, refusal.code, refusal.message)
+        }
+    }
+
+    private func answerPairing(_ id: Int, _ reply: @escaping @Sendable (RemoteReply) -> Void,
+                               _ pair: @escaping @Sendable (FleetService) async throws -> FleetPeerStatus) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let paired = try await pair(self)
+                reply(.fleetResult(id: id, result: FleetResult(snapshot: await self.queue.run { self.snapshot() }, paired: paired)))
+            } catch {
+                reply(Self.failure(id, error))
+            }
+        }
     }
 
     private static func failure(_ id: Int, _ error: Error) -> RemoteReply {

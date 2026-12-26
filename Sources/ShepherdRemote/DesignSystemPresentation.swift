@@ -15,10 +15,10 @@ public enum DesignSystemPresentation {
     /// "11 colors, 4 type styles, 7 spacing and radius steps, 9 components".
     public static func counts(_ counts: DesignSystemCounts) -> String {
         [
-            count(counts.colors, "color"),
-            count(counts.type, "type style"),
-            count(counts.lengths, "spacing and radius step"),
-            count(counts.components, "component"),
+            nativeCount(counts.colors, "color"),
+            nativeCount(counts.type, "type style"),
+            nativeCount(counts.lengths, "spacing and radius step"),
+            nativeCount(counts.components, "component"),
         ].joined(separator: ", ")
     }
 
@@ -140,9 +140,5 @@ public enum DesignSystemPresentation {
         let file = sources.first.map { $0.split(separator: "/").last.map(String.init) ?? $0 }
         let parts = [project, file].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private static func count(_ n: Int, _ noun: String) -> String {
-        "\(n) \(noun)\(n == 1 ? "" : "s")"
     }
 }

@@ -119,12 +119,12 @@ final class FleetRepoFinder: @unchecked Sendable {
     /// Every repository this Mac has a checkout of that the last refresh saw, whether a space uses it or not: what readiness says it can
     /// serve. Reads memory only.
     func knownKeys() -> [String] {
-        lock.withLock { byKey.filter { $0.value.contains { FleetDispatch.folderExists($0.path) } }.map(\.key) }.sorted()
+        lock.withLock { byKey.filter { $0.value.contains { SessionServer.folderExists($0.path) } }.map(\.key) }.sorted()
     }
 
     /// The checkout of `key` this Mac should use, from what the last refresh saw; nil when there is none. Reads memory only.
     func locate(_ key: String) -> Candidate? {
-        let candidates = lock.withLock { byKey[key] ?? [] }.filter { FleetDispatch.folderExists($0.path) }
+        let candidates = lock.withLock { byKey[key] ?? [] }.filter { SessionServer.folderExists($0.path) }
         let ranked = candidates.sorted { a, b in
             if a.isSpace != b.isSpace { return a.isSpace }
             if a.modified != b.modified { return a.modified > b.modified }

@@ -1,10 +1,9 @@
 import CoreGraphics
-import CryptoKit
 import Foundation
 import ImageIO
 import ShepherdCore
 import ShepherdProtocol
-import UniformTypeIdentifiers
+import ShepherdRemote
 
 // Pictures of a question's options (AskPics): `ask_user` names a design's board (cropped, in board
 // CSS px) or an image file for each option. The host draws each once when the question arrives,
@@ -68,9 +67,9 @@ enum QuestionPictures {
         }
         var side = longestSide
         while side >= 200 {
-            guard let fitted = fit(image, longest: side), let png = encode(fitted) else { return nil }
+            guard let fitted = fit(image, longest: side), let png = NativeImagePreparation.encode(fitted, as: .png) else { return nil }
             if png.count <= NativeImage.maxBytes, NativeImage.fitsPixelBound(width: fitted.width, height: fitted.height) {
-                let hash = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
+                let hash = ProjectPublicationFiles.hash(png)
                 return QuestionPictureDrawn(png: png, width: fitted.width, height: fitted.height, sha256: hash)
             }
             side = side * 2 / 3
@@ -81,20 +80,13 @@ enum QuestionPictures {
     /// `path` with its symlinks and `..` resolved, when it is inside one of `roots` (themselves resolved): the
     /// places an agent may show a picture from. Nil for anything else, or a path that doesn't exist.
     static func allowedPath(_ path: String, roots: [String]) -> String? {
-        guard path.hasPrefix("/"), let resolved = realPath(path) else { return nil }
+        guard path.hasPrefix("/"), let resolved = ThreadFileSystem.canonicalRealpath(path) else { return nil }
         for root in roots {
-            guard let base = realPath(root) else { continue }
+            guard let base = ThreadFileSystem.canonicalRealpath(root) else { continue }
             let prefix = base.hasSuffix("/") ? base : base + "/"
             if resolved.hasPrefix(prefix) { return resolved }
         }
         return nil
-    }
-
-    /// The canonical path (`realpath(3)`: symlinks, `.`, `..`, and `/tmp` → `/private/tmp`); nil when it doesn't exist.
-    static func realPath(_ path: String) -> String? {
-        guard let resolved = realpath(path, nil) else { return nil }
-        defer { free(resolved) }
-        return String(cString: resolved)
     }
 
     private static func fit(_ image: CGImage, longest: Int) -> CGImage? {
@@ -108,13 +100,6 @@ enum QuestionPictures {
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return context.makeImage()
-    }
-
-    private static func encode(_ image: CGImage) -> Data? {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, image, nil)
-        return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 }
 

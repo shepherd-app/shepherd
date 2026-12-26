@@ -116,7 +116,7 @@ private struct PadDesignChat: View {
                         ThreadComposer(ref: ref)
                         // Scribble is the iPad's with a Pencil: the iPhone and iPhone Duo have no such line.
                         if UIDevice.current.userInterfaceIdiom == .pad {
-                            Text(MobileLayout.padDesignScribbleHint)
+                            Text(PadMarkupProposalsView.footnote)
                                 .font(.shSans(MobileLayout.padDesignSubtitle))
                                 .foregroundStyle(Color.sh.textTertiary)
                                 .multilineTextAlignment(.center)

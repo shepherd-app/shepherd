@@ -103,18 +103,10 @@ struct LogicalProjectSpacesTab: View {
         return SettingsLink("Add a space…", help: "Add a space…", menu: items)
     }
 
-    /// "Added by you", or "Added by the project · Oct 9": the link's own provenance and day.
-    static func provenance(_ link: ProjectSpaceLink) -> String {
-        switch link.provenance {
-        case .user: "Added by you"
-        case .project: "Added by the project · " + Date(timeIntervalSince1970: link.linkedAt / 1000).formatted(.dateTime.month(.abbreviated).day())
-        }
-    }
-
     /// The space's name over `host · provenance · path`, then Remove. A Settings description is one line: the host that tells two
     /// links apart comes first, and the path, which is the long part, is the one cut short (whole in the row's tooltip).
     private func linkRow(_ row: ProjectSpaceLinks.Row) -> some View {
-        SettingsRow(title: row.name, subtitle: ([row.hosts, Self.provenance(row.link)] + [row.path].compactMap { $0 }).joined(separator: " · ")) {
+        SettingsRow(title: row.name, subtitle: ([row.hosts, ProjectHostsPresentation.provenance(row.link)] + [row.path].compactMap { $0 }).joined(separator: " · ")) {
             // Remove names the link's own destination: another host's Space with the same ID is a different link and is left alone.
             Button("Remove") { Task { _ = await model.unlink(ref, space: row.link.spaceID, host: row.link.host) } }
                 .buttonStyle(.sh(.ghost, size: .s))
@@ -293,7 +285,7 @@ struct LogicalProjectAutomationsTab: View {
         parts.append(row.ownerName)
         if let run = row.latestRun {
             parts.append(AutomationsModel.word(run.result))
-            parts.append(LogicalProjectPane.age(run.startedAt * 1000) + " ago")
+            parts.append(ProjectAge.text(run.startedAt * 1000) + " ago")
         } else {
             parts.append("never run")
         }

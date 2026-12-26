@@ -145,6 +145,25 @@ public struct SHTurnError: View {
         if let detailsState { detailsState.wrappedValue.toggle() } else { ownDetails.toggle() }
     }
 
+    func detailsButton(size: CGFloat) -> some View {
+        Button {
+            toggleDetails()
+        } label: {
+            HStack(spacing: SH.Space.xs) {
+                Text("Details").font(.shSans(size)).foregroundStyle(Color.sh.textSecondary)
+                SHTurningChevron(isOpen: detailsOpen)
+                    .font(.system(size: SHThreadMetrics.chevron - 1, weight: .semibold))
+                    .foregroundStyle(Color.sh.textSecondary)
+                    .frame(width: SHThreadMetrics.chevron)
+            }
+            .contentShape(Rectangle())
+            .touchRow()
+        }
+        .buttonStyle(.plain)
+        .shHelp("Everything the provider sent back")
+        .accessibilityLabel(detailsOpen ? "Hide details" : "Show details")
+    }
+
     @ViewBuilder public var body: some View {
         if folded, !unfolded {
             foldedLine
@@ -302,21 +321,7 @@ public struct SHTurnError: View {
             .shHelp("Copy the error")
             .accessibilityLabel(copied ? "Copied" : "Copy error")
             Spacer(minLength: 0)
-            Button {
-                toggleDetails()
-            } label: {
-                HStack(spacing: SH.Space.xs) {
-                    Text("Details").font(.shSans(size)).foregroundStyle(sh.textSecondary)
-                    SHTurningChevron(isOpen: detailsOpen)
-                        .font(.system(size: SHThreadMetrics.chevron - 1, weight: .semibold))
-                        .foregroundStyle(sh.textSecondary)
-                        .frame(width: SHThreadMetrics.chevron)
-                }
-                .touchRow()
-            }
-            .buttonStyle(.plain)
-            .shHelp("Everything the provider sent back")
-            .accessibilityLabel(detailsOpen ? "Hide details" : "Show details")
+            detailsButton(size: size)
         }
         .shAnimation(.content, value: retry != nil)
     }

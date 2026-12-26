@@ -341,6 +341,17 @@ extension Array where Element == SHCanvasBoard {
         }
     }
 
+    /// The boards on screen, nearest the middle of the view first.
+    public func nearestMiddle(in viewport: SHCanvasViewport, size: CGSize) -> [SHCanvasBoard] {
+        let middle = viewport.canvas(CGPoint(x: size.width / 2, y: size.height / 2))
+        func distance(_ rect: CGRect) -> CGFloat {
+            let dx = Swift.max(rect.minX - middle.x, 0, middle.x - rect.maxX)
+            let dy = Swift.max(rect.minY - middle.y, 0, middle.y - rect.maxY)
+            return dx * dx + dy * dy
+        }
+        return visible(in: viewport, size: size).sorted { distance($0.frame) < distance($1.frame) }
+    }
+
     /// The front-most board under a screen point.
     public func board(at point: CGPoint, viewport: SHCanvasViewport) -> SHCanvasBoard? {
         let canvasPoint = viewport.canvas(point)

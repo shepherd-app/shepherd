@@ -382,6 +382,10 @@ struct ThreadComposer: View {
         let micView = SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer(store: store, state: state)) }
         // Stacked, the mic sits beside the + (DuoComposerA); otherwise inside the field, before the model (DictationAPhoneIdle).
         let micLeads = stacked && plus.drawn
+        let attachButton = AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
+            if store.draft.isEmpty { store.draft = "/" }
+            focused = true
+        } : nil)
         let trailingView = HStack(spacing: 0) {
             if dictates && !micLeads { micView }
             if offersModel(store) {
@@ -420,22 +424,14 @@ struct ThreadComposer: View {
                     .padding(.vertical, SH.Space.s)
                 // The + stays where it is (DictationAPhone keeps it at the left while listening).
                 if plus.drawn {
-                    SHCapsuleComposer {
-                        AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
-                            if store.draft.isEmpty { store.draft = "/" }
-                            focused = true
-                        } : nil)
-                    } field: { words } trailing: { controls } action: { EmptyView() }
+                    SHCapsuleComposer { attachButton } field: { words } trailing: { controls } action: { EmptyView() }
                 } else {
                     SHCapsuleComposer { words } trailing: { controls } action: { EmptyView() }
                 }
             } else if plus.drawn {
                 SHCapsuleComposer {
                     HStack(spacing: 0) {
-                        AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
-                            if store.draft.isEmpty { store.draft = "/" }
-                            focused = true
-                        } : nil)
+                        attachButton
                         if dictates && micLeads { micView }
                     }
                 } field: { fieldView } trailing: { trailingView } action: { actionView }
@@ -812,18 +808,23 @@ struct ThreadComposer: View {
             store.draft = draft
         case .pick(let reference, let draft)?:
             store.draft = draft
-            let designs = MobileDesigns.of(hosts)
-            let state = project?.composer ?? ComposerStates.shared.state(for: ref)
-            let host = ref.host
-            Task {
-                do { try await designs.attachReference(reference, to: store, host: host) } catch {
-                    state.attachmentError = "That design reference didn't attach: \(MobileDesignsError.words(error))"
-                }
-            }
+            attach([reference], to: store, state: project?.composer ?? ComposerStates.shared.state(for: ref))
         case .link(let draft)?:
             store.draft = draft
         case nil:
             break
+        }
+    }
+
+    private func attach(_ references: [DesignReference], to store: NativeThreadStore, state: ComposerState) {
+        let designs = MobileDesigns.of(hosts)
+        let host = ref.host
+        Task {
+            for reference in references {
+                do { try await designs.attachReference(reference, to: store, host: host) } catch {
+                    state.attachmentError = "That design reference didn't attach: \(MobileDesignsError.words(error))"
+                }
+            }
         }
     }
 
@@ -832,15 +833,7 @@ struct ThreadComposer: View {
     private func pasteReferences(store: NativeThreadStore, state: ComposerState, from old: String, to new: String) {
         guard store.supports("designReferences"), conversation == nil, let pasted = ComposerReferencePaste.extract(new, previous: old) else { return }
         store.draft = pasted.draft
-        let designs = MobileDesigns.of(hosts)
-        let host = ref.host
-        Task {
-            for reference in pasted.references {
-                do { try await designs.attachReference(reference, to: store, host: host) } catch {
-                    state.attachmentError = "That design reference didn't attach: \(MobileDesignsError.words(error))"
-                }
-            }
-        }
+        attach(pasted.references, to: store, state: state)
     }
 
     private func banner(_ text: String, failed: Bool = false) -> some View {

@@ -131,12 +131,7 @@ struct LogicalProjectOverview: View {
 
     // MARK: Suggestions
 
-    /// Prompts a person could send. They name only real context: the first linked Space's own name, never a sample's.
-    private var suggestions: [String] {
-        var items = ["Set up this project from my recent threads", "Help me work out a plan for this project"]
-        if let first = spaceNames.first { items.append("Look around \(first) and suggest first threads") }
-        return items
-    }
+    private var suggestions: [String] { ProjectSuggestions.prompts(firstSpace: spaceNames.first) }
 
     private var suggestionsCard: some View {
         VStack(alignment: .leading, spacing: 0) {

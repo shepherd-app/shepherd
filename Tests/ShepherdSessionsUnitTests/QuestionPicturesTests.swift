@@ -81,7 +81,7 @@ struct QuestionPicturesTests {
         try FileManager.default.createSymbolicLink(at: thread.appendingPathComponent("link.png"), withDestinationURL: outside)
         try FileManager.default.createSymbolicLink(at: thread.appendingPathComponent("photos"), withDestinationURL: elsewhere)
         let roots = [thread.path]
-        #expect(QuestionPictures.allowedPath(inside.path, roots: roots) == QuestionPictures.realPath(inside.path))
+        #expect(QuestionPictures.allowedPath(inside.path, roots: roots) == ThreadFileSystem.canonicalRealpath(inside.path))
         #expect(QuestionPictures.allowedPath(thread.path + "/link.png", roots: roots) == nil, "a link out of the folder")
         #expect(QuestionPictures.allowedPath(thread.path + "/photos/private.png", roots: roots) == nil, "a linked folder")
         #expect(QuestionPictures.allowedPath(thread.path + "/../Pictures/private.png", roots: roots) == nil, "..")

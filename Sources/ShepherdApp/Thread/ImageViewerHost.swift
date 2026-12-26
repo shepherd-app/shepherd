@@ -98,12 +98,7 @@ struct ViewerImage: Identifiable, Equatable {
 
     /// "PNG", "JPEG".
     var format: String {
-        switch mimeType {
-        case "image/jpeg": "JPEG"
-        case "image/gif": "GIF"
-        case "image/webp": "WebP"
-        default: "PNG"
-        }
+        NativeImageRef.format(mimeType: mimeType)
     }
 
     /// "1170 × 2532 · PNG · 1.4 MB".

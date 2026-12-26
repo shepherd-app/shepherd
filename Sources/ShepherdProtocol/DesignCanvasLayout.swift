@@ -8,16 +8,17 @@ extension DesignIndex {
     /// The page a board is on: the page it names when the index has that page, else the first
     /// page, so nothing listed goes missing. Nil on a canvas without pages.
     public func page(of path: DesignPath) -> String? {
-        guard let pages, let first = pages.first else { return nil }
-        guard let named = boards[path]?.page, pages.contains(where: { $0.id == named }) else { return first.id }
-        return named
+        page(named: boards[path]?.page)
     }
 
     /// A note's page, by the same rule as a board's.
     public func page(of note: Note) -> String? {
+        page(named: note.page)
+    }
+
+    private func page(named name: String?) -> String? {
         guard let pages, let first = pages.first else { return nil }
-        guard let named = note.page, pages.contains(where: { $0.id == named }) else { return first.id }
-        return named
+        return pages.first { $0.id == name }?.id ?? first.id
     }
 
     /// Whether `path` is shown on `page` (nil: a canvas without pages shows every board).
@@ -45,9 +46,7 @@ extension DesignIndex {
 
     /// The page a canvas opens on: `launch.page` when the index has it, else the first page.
     public var openingPage: String? {
-        guard let pages, let first = pages.first else { return nil }
-        if let wanted = launch?.page, pages.contains(where: { $0.id == wanted }) { return wanted }
-        return first.id
+        page(named: launch?.page)
     }
 
     // MARK: Duplicating a board

@@ -1100,7 +1100,9 @@ public struct NativeImageRef: Hashable, Sendable, Identifiable {
     }
 
     /// "PNG", "JPEG".
-    public var format: String {
+    public var format: String { Self.format(mimeType: mimeType) }
+
+    public static func format(mimeType: String) -> String {
         switch mimeType {
         case "image/jpeg": "JPEG"
         case "image/gif": "GIF"

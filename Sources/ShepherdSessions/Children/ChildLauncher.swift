@@ -69,14 +69,17 @@ struct ChildLauncher: Sendable {
         }
     }
 
+    private static func addOwner(_ run: Run, to env: inout [String: String]) {
+        guard let owned = run.ownedThread, let attempt = run.attempt else { return }
+        env["SHEPHERD_OWNED_THREAD"] = owned
+        env["SHEPHERD_OWNED_BASH"] = attempt
+    }
+
     private func baseEnvironment(_ run: Run) -> [String: String] {
         var env = environment.filter { key, _ in
             !key.hasPrefix("SHEPHERD_") && !["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL"].contains(key)
         }
-        if let owned = run.ownedThread, let attempt = run.attempt {
-            env["SHEPHERD_OWNED_THREAD"] = owned
-            env["SHEPHERD_OWNED_BASH"] = attempt
-        }
+        Self.addOwner(run, to: &env)
         env["SHEPHERD_CHILD"] = "1"
         env[CommandEnvironment.key] = nil
         env[CommandEnvironment.pathKey] = nil
@@ -175,10 +178,7 @@ struct ChildLauncher: Sendable {
             env[MuseConfiguration.helperAccessKey] = "1"
             env.merge(MuseHarness.commandAccess(commandEnvironment)) { $1 }
         }
-        if let owned = run.ownedThread, let attempt = run.attempt {
-            env["SHEPHERD_OWNED_THREAD"] = owned
-            env["SHEPHERD_OWNED_BASH"] = attempt
-        }
+        Self.addOwner(run, to: &env)
         env["SHEPHERD_MUSE_INSTRUCTIONS"] = try adapterInstructions(run, file: "muse-prompt.md").path
         return Command(argv: [executable.path, "--muse-rpc"], environment: env)
     }
@@ -201,10 +201,7 @@ struct ChildLauncher: Sendable {
         env["SHEPHERD_CODEX_MODEL"] = String(run.model.dropFirst("openai/".count))
         env["SHEPHERD_CODEX_THINKING"] = run.thinking
         env["SHEPHERD_CODEX_SEED"] = run.seed?.path
-        if let owned = run.ownedThread, let attempt = run.attempt {
-            env["SHEPHERD_OWNED_THREAD"] = owned
-            env["SHEPHERD_OWNED_BASH"] = attempt
-        }
+        Self.addOwner(run, to: &env)
         env["SHEPHERD_CODEX_INSTRUCTIONS"] = try adapterInstructions(run, file: "codex-prompt.md").path
         return Command(argv: [executable.path, CodexHarness.argument], environment: env)
     }
@@ -333,9 +330,7 @@ enum ChildFork {
     /// A pi session file: its header, then each message as an entry on one branch. Notes (`custom`) stay notes; a compaction's
     /// summary is a note the model reads.
     static func writePiSession(_ messages: [[String: Any]], cwd: String, parentSession: String?, to file: URL) throws {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let now = formatter.string(from: Date())
+        let now = HarnessHistory.isoFormatter.string(from: Date())
         var header: [String: Any] = ["type": "session", "version": 3, "id": UUID().uuidString.lowercased(), "timestamp": now, "cwd": PiHome.canonical(cwd)]
         if let parentSession { header["parentSession"] = parentSession }
         var lines: [[String: Any]] = [header]
@@ -363,10 +358,6 @@ enum ChildFork {
             lines.append(entry)
             parent = id
         }
-        var data = Data()
-        for line in lines where JSONSerialization.isValidJSONObject(line) {
-            data += try JSONSerialization.data(withJSONObject: line, options: [.withoutEscapingSlashes]) + Data([10])
-        }
-        try PiHome.write(data, to: file, mode: 0o600)
+        try writeSeed(lines, to: file)
     }
 }

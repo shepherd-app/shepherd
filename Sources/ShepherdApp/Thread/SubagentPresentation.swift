@@ -129,7 +129,7 @@ enum SubagentPresentation {
 
     /// "1 more file" under the touched files the inspector lists, of `count` in all.
     static func moreFiles(_ count: Int) -> String {
-        plural(count - AppLayout.inspectorMaxFiles, "more file")
+        nativeCount(count - AppLayout.inspectorMaxFiles, "more file")
     }
 
     /// "turn 4 of 11" (SubagentsDone): where a finished run's transcript is read, counted in the
@@ -144,11 +144,5 @@ enum SubagentPresentation {
         let before = turns[..<index].reduce(0) { $0 + replies($1) }
         let count = max(total ?? all, all)
         return "turn \(min(before + 1, count)) of \(count)"
-    }
-
-    // MARK: Helpers
-
-    static func plural(_ count: Int, _ noun: String) -> String {
-        "\(count) \(noun)\(count == 1 ? "" : "s")"
     }
 }

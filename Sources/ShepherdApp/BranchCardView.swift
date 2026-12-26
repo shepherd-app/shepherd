@@ -4,6 +4,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
+import ShepherdViews
 
 /// The thread details card over a thread's top right (ThreadDetailsCard board), shown while the
 /// thread works in a git checkout or has subagents. Where the transcript's column and the card both
@@ -305,7 +306,7 @@ struct BranchCardView<Subagents: View>: View {
         if let pull = status?.pull {
             Button { perform(.openPull(pull.ref)) } label: {
                 SHDetailsRow(symbol: "arrow.triangle.pull", label: "Pull request #\(pull.ref.number)", chevron: .right) {
-                    let word = Self.pullWord(pull)
+                    let word = pullRequestWord(pull)
                     let passed = pull.checks == .passed && pull.state != .merged && pull.state != .closed
                     let running = pull.checks == .running && pull.state != .merged && pull.state != .closed
                     // Passing checks and running ones are quiet words (running ones shimmer); a failure or an end says itself in its color.
@@ -356,19 +357,5 @@ struct BranchCardView<Subagents: View>: View {
     /// "Push 2 Commits", "Push 1 Commit", or "Push" with nothing to send.
     static func pushTitle(_ ahead: Int) -> String {
         ahead == 0 ? "Push" : "Push \(ahead) Commit\(ahead == 1 ? "" : "s")"
-    }
-
-    /// A finished pull request says how it ended; an open one, its checks.
-    static func pullWord(_ pull: PullRequestSummary) -> (text: String, color: Color) {
-        let (text, state): (String, AgentState) = switch (pull.state, pull.checks) {
-        case (.merged, _): ("Merged", .done)
-        case (.closed, _): ("Closed", .idle)
-        case (_, .passed): ("Checks passed", .done)
-        case (_, .failing): ("Checks failed", .failed)
-        case (_, .running): ("Checks running", .running)
-        case (.draft, .none): ("Draft", .idle)
-        case (.open, .none): ("Open", .idle)
-        }
-        return (text, state.textColor)
     }
 }

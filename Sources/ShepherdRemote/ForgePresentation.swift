@@ -337,9 +337,7 @@ public enum ForgePresentation {
 
     /// "mara requested changes and test · arm64 is failing." Nil when nothing blocks.
     public static func blockerSentence(_ blockers: [String]) -> String? {
-        guard let last = blockers.last else { return nil }
-        let joined = blockers.count == 1 ? last : blockers.dropLast().joined(separator: ", ") + " and " + last
-        return joined + "."
+        blockers.isEmpty ? nil : nativeJoinedList(blockers) + "."
     }
 
     public static func title(_ method: ForgeMergeMethod) -> String {

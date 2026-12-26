@@ -983,9 +983,6 @@ final class FleetDispatch: @unchecked Sendable {
         return FleetDispatchRefusal(code: code, message: message, detail: detail)
     }
 
-    /// A branch as the form names it ("origin/x" for a remote one): its local name.
-    static func localName(_ branch: String) -> String { branch.hasPrefix("origin/") ? String(branch.dropFirst("origin/".count)) : branch }
-
     // MARK: Create
 
     /// Sends `id`'s create to its target (this Mac included). The target answers at once with the record it
@@ -1059,7 +1056,7 @@ final class FleetDispatch: @unchecked Sendable {
         let repo = FleetRepoSource(origin: record.origin, spaceID: record.spaceID, name: space?.name, worktreeBase: space?.worktreeBase)
         let create = FleetDispatchCreate(
             dispatchID: id, kind: record.kind, task: record.task, title: record.title, repoKey: record.repoKey, commitSHA: record.commitSHA,
-            subdir: record.subdir, branch: record.branch ?? record.start?.branch.map { record.start?.place == .existingBranch ? Self.localName($0) : $0 },
+            subdir: record.subdir, branch: record.branch ?? record.start?.branch.map { record.start?.place == .existingBranch ? ($0.hasPrefix("origin/") ? String($0.dropFirst("origin/".count)) : $0) : $0 },
             model: record.model, thinking: record.thinking,
             from: FleetDispatchSender(hostID: hostID, hostName: hostName(), agentID: record.parentAgentID, agentTitle: record.parentTitle, depth: record.parentDepth),
             snapshot: snapshots[id]?.header, repo: repo, start: record.start, move: record.kind == .move ? handoff(for: record) : nil,

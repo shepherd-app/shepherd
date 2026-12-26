@@ -219,7 +219,7 @@ final class RPCSession: @unchecked Sendable {
             env.removeValue(forKey: key)
         }
 
-        guard let execPath = Self.resolveExecutable(argv[0], env: env) else {
+        guard let execPath = PTYSession.resolveExecutable(argv[0], env: env) else {
             throw SpawnError(message: "executable not found: \(argv[0])")
         }
 
@@ -1041,17 +1041,5 @@ final class RPCSession: @unchecked Sendable {
         reapTimer = nil
         procSource?.cancel()
         procSource = nil
-    }
-
-    private static func resolveExecutable(_ name: String, env: [String: String]) -> String? {
-        if name.contains("/") {
-            return access(name, X_OK) == 0 ? name : nil
-        }
-        let path = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        for dir in path.split(separator: ":") {
-            let candidate = "\(dir)/\(name)"
-            if access(candidate, X_OK) == 0 { return candidate }
-        }
-        return nil
     }
 }

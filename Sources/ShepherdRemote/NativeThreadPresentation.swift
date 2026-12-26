@@ -340,12 +340,7 @@ public func nativeSubagentPlacements(_ subagents: [ChildRun], turns: [NativeTurn
 
 /// "922k" / "1.6m" lower-case, as the board writes token counts.
 public func nativeCompactTokens(_ tokens: Int) -> String {
-    if tokens >= 1_000_000 {
-        let text = String(format: "%.1f", Double(tokens) / 1_000_000)
-        return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + "m"
-    }
-    if tokens >= 1_000 { return "\(tokens / 1_000)k" }
-    return "\(tokens)"
+    NativeGoal.compactTokens(tokens).lowercased()
 }
 
 /// "37m 21s" style durations for card headers and "37m" for sidebar rows. Live runs count

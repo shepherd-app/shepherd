@@ -349,7 +349,7 @@ enum CaptureCommand {
                 let cell = Int(CaptureVideo.sheetWidth) / CaptureSheetLayout.columns(times.count)
                 var cells: [CGImage] = []
                 let cropped = try await forEachFrame(times, manifest: manifest, asset: asset, ink: ink, full: full) { _, image in
-                    cells.append(CaptureVideo.scaled(image, longest: cell))
+                    cells.append(CapturePoster.scaled(image, longest: cell))
                 }
                 guard let sheet = CaptureVideo.sheet(cells, labels: times.indices.map { "\($0 + 1)" },
                                                      times: times.map(CaptureSummary.preciseClock), chip: chip),

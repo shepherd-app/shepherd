@@ -7,6 +7,7 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSpeech
+import ShepherdViews
 
 /// Settings ▸ Experiments (SettingsExperiments): features still being tried, each off until the
 /// user turns it on. Suggested instructions, the Design tool, conversation Goals, Projects (or Orchestrators on an updated host), Loops and Computer use each
@@ -194,7 +195,7 @@ struct ExperimentsSettings: View {
     }
 }
 
-private extension String {
+extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
 }
 
@@ -596,7 +597,7 @@ private struct SuggestionCard: View {
                     .onAppear { fieldFocused = true }
                     .onSubmit { Task { await model.add(suggestion) } }
             } else {
-                Text(Self.addedLine(suggestion.line))
+                Text(SuggestionLine.added(suggestion.line))
                     .shText(size: AppLayout.suggestionLineSize, mono: true, lineHeight: AppLayout.suggestionLineHeight)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, SH.Space.s)
@@ -672,28 +673,5 @@ private struct SuggestionCard: View {
         .fixedSize()
         .accessibilityLabel("Adds to \(file.fileName), \(hosts)")
         .help("Choose the file this line goes to")
-    }
-
-    /// "+ " in `done`, then the line's light Markdown: its bullet in `lanternText`, code spans in
-    /// `synString`, the rest `textPrimary`.
-    @MainActor static func addedLine(_ line: String) -> AttributedString {
-        var result = AttributedString("+ ")
-        result.foregroundColor = Color.sh.done
-        var body = AttributedString(line)
-        body.foregroundColor = Color.sh.textPrimary
-        let units = line.utf16
-        for span in InstructionsText.highlight(line: line) {
-            guard let lower = units.index(units.startIndex, offsetBy: span.range.lowerBound, limitedBy: units.endIndex),
-                  let upper = units.index(units.startIndex, offsetBy: span.range.upperBound, limitedBy: units.endIndex),
-                  let from = AttributedString.Index(lower, within: body),
-                  let to = AttributedString.Index(upper, within: body) else { continue }
-            switch span.role {
-            case .bullet, .headingMarker: body[from..<to].foregroundColor = Color.sh.lanternText
-            case .code: body[from..<to].foregroundColor = Color.sh.synString
-            case .heading: break
-            }
-        }
-        result.append(body)
-        return result
     }
 }

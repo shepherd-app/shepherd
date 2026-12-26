@@ -12,9 +12,7 @@ public enum SHChangesMenuMetrics {
     public static let baseWidth: CGFloat = 300
     public static let optionsWidth: CGFloat = 300
     public static let rowHeight: CGFloat = 30
-    public static let tallRowHeight: CGFloat = 30
     public static let titleHeight: CGFloat = 26
-    public static let searchHeight: CGFloat = 38
     public static let glyphWidth: CGFloat = 16
     public static let rowGap: CGFloat = 10
     public static let glyphSize: CGFloat = 12
@@ -109,16 +107,14 @@ public struct SHChangesMenuRow: View {
     let hasSubmenu: Bool
     let highlighted: Bool
     let enabled: Bool
-    let tallHeight: CGFloat
     let action: () -> Void
     @State private var hovering = false
 
     /// `systemImage` nil leaves the glyph's slot empty (Unstaged and Staged sit under
-    /// Uncommitted); `highlighted` keeps the fill (the row whose submenu is open). `tallHeight` is a
-    /// row with a subtitle's least height (the terminal's menu draws 36).
+    /// Uncommitted); `highlighted` keeps the fill (the row whose submenu is open).
     public init(_ title: String, subtitle: String? = nil, systemImage: String?,
                 trailing: SHChangesMenuTrailing = .none, checked: Bool = false, hasSubmenu: Bool = false,
-                highlighted: Bool = false, enabled: Bool = true, tallHeight: CGFloat = SHChangesMenuMetrics.tallRowHeight,
+                highlighted: Bool = false, enabled: Bool = true, tallHeight: CGFloat = 36,
                 action: @escaping () -> Void) {
         self.title = title
         self.subtitle = subtitle
@@ -128,7 +124,6 @@ public struct SHChangesMenuRow: View {
         self.hasSubmenu = hasSubmenu
         self.highlighted = highlighted
         self.enabled = enabled
-        self.tallHeight = tallHeight
         self.action = action
     }
 
@@ -223,42 +218,3 @@ public struct SHChangesMenuToggle: View {
     }
 }
 
-/// The base picker's search (BasePicker).
-public struct SHChangesMenuSearch: View {
-    @Binding var text: String
-    let prompt: String
-    var isFocused: FocusState<Bool>.Binding
-    let onSubmit: () -> Void
-    let onEscape: () -> Void
-
-    public init(text: Binding<String>, prompt: String, isFocused: FocusState<Bool>.Binding,
-                onSubmit: @escaping () -> Void, onEscape: @escaping () -> Void) {
-        _text = text
-        self.prompt = prompt
-        self.isFocused = isFocused
-        self.onSubmit = onSubmit
-        self.onEscape = onEscape
-    }
-
-    /// The boards' `.srch`: 38pt across the whole menu with a line under it; the words in 13.
-    public var body: some View {
-        let sh = Color.sh
-        HStack(spacing: SH.Space.m) {
-            Image(systemName: "magnifyingglass").font(.system(size: SHChangesMenuMetrics.glyphSize + 1, weight: .medium)).foregroundStyle(sh.textTertiary)
-            TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(sh.textTertiary))
-                .textFieldStyle(.plain)
-                .font(.sh(.ui, weight: .regular))
-                .foregroundStyle(sh.textPrimary)
-                .focused(isFocused)
-                .onSubmit(onSubmit)
-                .onKeyPress(.escape) { onEscape(); return .handled }
-        }
-        .padding(.horizontal, SH.Space.xl - SH.Space.xxs)
-        .frame(height: SHChangesMenuMetrics.searchHeight)
-        .overlay(alignment: .bottom) { SHHairline() }
-        .padding(.top, -SH.Space.s)
-        .padding(.horizontal, -SH.Space.s)
-        .padding(.bottom, SH.Space.s)
-        .onAppear { isFocused.wrappedValue = true }
-    }
-}

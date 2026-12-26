@@ -296,7 +296,7 @@ struct FleetMacCardView: View, Equatable {
                 Text(card.rowRoom).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(card.roomColor)
             }
             if card.status != .asleep {
-                SHGauge(fraction: card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRoomBarHeight)
+                SHGauge(fraction: card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRowBarHeight)
             }
             VStack(alignment: .leading, spacing: SH.Space.s) {
                 FleetFact("CPU") { Text(card.cpu?.text ?? "—").foregroundStyle(sh.textPrimary) }
