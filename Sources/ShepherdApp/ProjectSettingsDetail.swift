@@ -96,7 +96,7 @@ struct ProjectSettingsDetail: View {
                     ProjectMCPSettings(model: model, up: up, files: AnyView(filesRow), notice: AnyView(editorNotice), bar: AnyView(footer))
                         .id(model.selectedFile?.path)
                 } else {
-                SpacePageFrame {
+                SpacePageFrame(scrolls: scrolls) {
                     header
                     if model.overview {
                         overviewPage
@@ -107,7 +107,7 @@ struct ProjectSettingsDetail: View {
                     } else if model.category == .mcp {
                         editorColumn
                     } else if showsResources {
-                        SpaceResourcesView(model: model.resources, project: project,
+                        SpaceResourcesView(model: model.resources, project: project, showsKinds: false,
                                            openParent: model.inheritanceParent == nil ? nil : { Task { await model.openInheritanceParent() } })
                     } else {
                         editorColumn
@@ -127,6 +127,8 @@ struct ProjectSettingsDetail: View {
     /// The Settings form draws pi's settings as a form, not a JSON editor; Edit JSON… swaps it for the raw editor.
     private var showsForm: Bool { !model.overview && !model.showingHooks && !model.showingBrowser && model.category == .pi && !model.showingSettingsJSON }
     private var showsResources: Bool { !model.overview && !model.showingHooks && !model.showingBrowser && model.category == .skills }
+    /// The editors fill the page; every other page scrolls.
+    private var scrolls: Bool { true }
     /// The raw-file pages: Edit JSON…, and what an MCP file shows before it loads.
     private var showsEditor: Bool { !model.overview && !model.showingHooks && !model.showingBrowser && !showsResources }
 
