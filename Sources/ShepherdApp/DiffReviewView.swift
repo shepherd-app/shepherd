@@ -668,6 +668,10 @@ private struct ReviewDiffList: View, Equatable {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if compact { cardWidth = $0 } }
             .modifier(CompactDiffCard(compact: compact))
             .background { SplitDiffWheelReader(model: model) }
+            // The one file shown has no header to say it is on screen.
+            .background {
+                if compact, let id = shown.first?.id { Color.clear.modifier(FileOnScreen(model: model, fileID: id)).id(id) }
+            }
             .modifier(ReviewScrollFollower(model: model, session: session, proxy: proxy))
             // Another file's diff starts at its top.
             .onChange(of: shown.first?.id) { _, id in
@@ -693,6 +697,19 @@ private struct CompactDiffCard: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Tells the model while a file is on screen, so its colors are made first. On a file's pinned
+/// header, which is up exactly while any of the file is.
+private struct FileOnScreen: ViewModifier {
+    let model: ReviewPaneModel
+    let fileID: String
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { model.fileAppeared(fileID) }
+            .onDisappear { model.fileDisappeared(fileID) }
     }
 }
 
@@ -782,7 +799,7 @@ private struct DiffFileSection: View, Equatable {
             Section {
                 rowsContent
             } header: {
-                measured(fileHeader)
+                measured(fileHeader).modifier(FileOnScreen(model: model, fileID: file.id))
             }
         }
     }
