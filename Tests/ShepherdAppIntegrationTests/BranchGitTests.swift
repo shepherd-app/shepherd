@@ -57,6 +57,63 @@ struct BranchGitTests {
         #expect(try git(["branch", "--list", branch], in: repo.origin).isEmpty)
     }
 
+    /// An upstream deleted on origin can be created again, never over a copy origin still has.
+    @Test func publishingAgainAsksOriginFirst() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        let branch = try repo.branch()
+        try BranchGit.push(cwd: cwd, branch: branch)
+        try git(["update-ref", "-d", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        let gone = try #require(BranchCardGitReader.read(cwd: cwd, base: "main").sync)
+        #expect(gone.tip == nil && gone.upstream != nil)
+        let theirs = try git(["rev-parse", branch], in: repo.origin)
+        try repo.commit("local", "ours\n", in: repo.clone)
+        let moved = try #require(BranchCardGitReader.read(cwd: cwd, base: "main").sync)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.publishAgain(cwd: cwd, expected: gone) }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.publishAgain(cwd: cwd, expected: moved) }
+        #expect(try git(["rev-parse", branch], in: repo.origin) == theirs)
+
+        try git(["branch", "-D", branch], in: repo.origin)
+        try BranchGit.publishAgain(cwd: cwd, expected: moved)
+        let read = BranchCardGitReader.read(cwd: cwd, base: "main")
+        #expect(read.sync?.ahead == 0 && read.sync?.readOnlyReason == nil)
+        #expect(try git(["rev-parse", branch], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines) == repo.head())
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.publishAgain(cwd: cwd, expected: moved) }
+    }
+
+    @Test func trackingAnotherBranchChangesConfigurationOnly() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        let branch = try repo.branch()
+        try BranchGit.push(cwd: cwd, branch: branch)
+        let healthy = try #require(BranchCardGitReader.read(cwd: cwd, base: "main").sync)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.track(cwd: cwd, expected: healthy, upstream: "origin/main") }
+        try git(["update-ref", "-d", "refs/remotes/origin/\(branch)"], in: repo.clone)
+        let gone = try #require(BranchCardGitReader.read(cwd: cwd, base: "main").sync)
+        let head = try repo.head()
+        for bad in ["main", "origin/absent", "origin/--force", "origin/"] {
+            #expect(throws: BranchGit.Failure.self) { try BranchGit.track(cwd: cwd, expected: gone, upstream: bad) }
+        }
+        try BranchGit.track(cwd: cwd, expected: gone, upstream: "origin/main")
+        let read = try #require(BranchCardGitReader.read(cwd: cwd, base: "main").sync)
+        #expect(read.upstream == "refs/remotes/origin/main" && read.readOnlyReason != nil)
+        #expect(try repo.head() == head)
+    }
+
+    /// "Fetched 2m ago" is about the branch's own upstream: a fetch of the base alone says nothing of it.
+    @Test func theFetchAgeIsTheBranchsOwn() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try BranchGit.push(cwd: cwd, branch: repo.branch())
+        try git(["fetch", "-q", "origin", "main"], in: repo.clone)
+        #expect(BranchCardGitReader.read(cwd: cwd, base: "main").fetchedAt == nil)
+        try git(["fetch", "-q", "origin"], in: repo.clone)
+        #expect(BranchCardGitReader.read(cwd: cwd, base: "main").fetchedAt != nil)
+    }
+
     /// An origin and a clone on `agent/refund-events`, with `ledger.go` the branch can conflict on.
     struct Clone {
         let origin: URL

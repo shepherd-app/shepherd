@@ -119,7 +119,10 @@ public struct ChangesScopeOption: Identifiable, Equatable, Sendable {
 public func changesScopeOptions(_ overview: ChangesOverview, selected: ChangesScope?, base: String?) -> [ChangesScopeOption] {
     let entries = Dictionary(overview.entries.map { ($0.scope.kind, $0) }, uniquingKeysWith: { first, _ in first })
     let head = overview.branch ?? overview.head ?? "HEAD"
+    // The base branch has no pull request of its own, not even an open release.
+    let onBase = overview.branch != nil && overview.branch == overview.defaultBase.map(changesBaseBranch)
     return ChangesScope.Kind.allCases.compactMap { kind in
+        if kind == .pullRequest, onBase { return nil }
         let entry = entries[kind]
         let scope: ChangesScope
         var detail: String?
@@ -196,8 +199,10 @@ public func changesAgeText(_ date: Date, now: Date = Date()) -> String {
 public struct ChangesBaseOption: Identifiable, Equatable, Sendable {
     public var id: String { name }
     public var name: String
-    /// "default" for the default base, "worktree" for a branch checked out elsewhere.
+    /// "base" for the default base ("default" when choosing where to branch from), "worktree" for a branch checked out elsewhere.
     public var tag: String?
+    /// How long ago its last commit was ("2h"); nil when the list doesn't hold it.
+    public var age: String?
     public var selected: Bool
 }
 
@@ -205,10 +210,11 @@ public struct ChangesBaseOption: Identifiable, Equatable, Sendable {
 /// commit; the checked-out branch is not a base to compare against, but it is one to branch from
 /// (`includeCurrent`, the new-worktree chooser). `query` filters by name, ignoring case.
 public func changesBaseOptions(_ branches: ChangesBranches, selected: String?, query: String = "",
-                               includeCurrent: Bool = false) -> [ChangesBaseOption] {
+                               includeCurrent: Bool = false, now: Date = Date()) -> [ChangesBaseOption] {
     let current = includeCurrent ? [] : Set(branches.branches.filter(\.isCurrent).map(\.name))
     let worktrees = Set(branches.branches.filter { $0.worktree != nil }.map(\.name))
     let known = Set(branches.branches.map(\.name))
+    let dates = Dictionary(branches.branches.map { ($0.name, $0.committedAt) }, uniquingKeysWith: { first, _ in first })
     var order: [String] = []
     var seen: Set<String> = []
     func add(_ name: String?) {
@@ -221,7 +227,8 @@ public func changesBaseOptions(_ branches: ChangesBranches, selected: String?, q
     let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
     let chosen = selected ?? branches.defaultBase
     return order.filter { needle.isEmpty || $0.lowercased().contains(needle) }.map { name in
-        ChangesBaseOption(name: name, tag: name == branches.defaultBase ? "default" : worktrees.contains(name) ? "worktree" : nil,
+        ChangesBaseOption(name: name, tag: name == branches.defaultBase ? (includeCurrent ? "default" : "base") : worktrees.contains(name) ? "worktree" : nil,
+                          age: dates[name].map { changesAgeText(Date(timeIntervalSince1970: $0), now: now) },
                           selected: name == chosen)
     }
 }

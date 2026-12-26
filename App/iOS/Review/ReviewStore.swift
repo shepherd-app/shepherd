@@ -73,6 +73,8 @@ final class ReviewStores {
 final class ReviewPresentation {
     /// iPad: beside the thread or full screen.
     var padLayout: ReviewStore.PadLayout = .docked
+    /// Beside the thread: a file's diff rather than the file list.
+    var showsFile = false
     /// The base picker is open (the phone's sheet, the iPad's popover).
     var pickingBase = false
     /// The file Next file has reached in the pushed diff opened at `path`, whose route keeps naming the file it was opened at.
@@ -445,7 +447,7 @@ final class ReviewStore {
     private func loadChanges(id: UUID, host: MobileHost, keepingOverview: Bool = false) async {
         let agent = host.agent(ref.agent)
         let options = options
-        let guess = pickedScope ?? overview?.defaultScope ?? (agent?.worktreeBase != nil ? .branch(base: nil) : .uncommitted)
+        let guess = pickedScope ?? defaultScope ?? (agent?.worktreeBase != nil ? .branch(base: nil) : .uncommitted)
         let asksOverview = !(keepingOverview && overviewIsCurrent)
         if asksOverview { overviewIsCurrent = false }
         async let overviewReply = asksOverview ? try? query(.changesOverview()) : nil
@@ -467,12 +469,23 @@ final class ReviewStore {
         if case .changesOverview(let overview)? = await overviewReply, loadID == id {
             self.overview = overview
             overviewIsCurrent = true
-            // The host's default differs from the guess: show what it would have opened on.
-            if pickedScope == nil, overview.defaultScope.kind != guess.kind, let list = try? await changesList(overview.defaultScope, options: options),
-               loadID == id {
+            // The default differs from the guess: show what it would have opened on.
+            if pickedScope == nil, missingBase == nil, let scope = defaultScope, scope.kind != guess.kind,
+               let list = try? await changesList(scope, options: options), loadID == id {
                 apply(list, options: options)
             }
         }
+        if loadID == id, missingBase != nil { showMissingBase() }
+    }
+
+    /// The base to compare with is not on the host: the screen says so, over no files and no failure.
+    private func showMissingBase() {
+        list = nil
+        resetFiles()
+        entries = []
+        loadError = nil
+        awaitsScope = false
+        loaded = true
     }
 
     private func changesList(_ scope: ChangesScope, options: ChangesOptions) async throws -> ChangesList {
@@ -582,7 +595,29 @@ final class ReviewStore {
     // MARK: Scope
 
     /// The scope on screen, or the one on its way.
-    var scope: ChangesScope? { list?.scope ?? pickedScope ?? overview?.defaultScope }
+    var scope: ChangesScope? { list?.scope ?? pickedScope ?? defaultScope }
+
+    /// The base the worktree or its space names, as worktree creation uses it (`Agent.changesBase`).
+    var basePreference: String? {
+        guard let state = hosts?.host(ref.host)?.state else { return nil }
+        return state.agents.first { $0.id == ref.agent }?.changesBase(in: state)
+    }
+
+    private var defaultScope: ChangesScope? { overview.map { changesDefaultScope($0, preference: basePreference) } }
+
+    /// The base this review needs and the host doesn't have; nil while another comparison is picked.
+    var missingBase: String? {
+        guard usesChanges, let overview, (pickedScope ?? defaultScope) == .branch(base: nil) else { return nil }
+        return changesMissingBase(overview, preference: basePreference)
+    }
+
+    /// The way back from a picked comparison: it changes what is compared, nothing on the host.
+    var comparisonReset: ChangesComparisonReset? {
+        usesChanges ? changesComparisonReset(scope, overview: overview, preference: basePreference) : nil
+    }
+
+    /// The base branch compared with another: its commits are already made.
+    var reviewsBase: Bool { comparisonReset?.onBase == true }
 
     /// "Branch · vs main", "Last turn"; an older host's "working tree vs HEAD".
     var scopeTitle: String {
@@ -1086,7 +1121,7 @@ final class ReviewStore {
     /// "Send 1 comment".
     var sendTitle: String { comments.isEmpty ? "Send comments" : reviewSendTitle(comments: comments.count) }
     /// Commit asks for the working tree's files: never from an older host's PR diff.
-    var canCommit: Bool { !submitting && (usesChanges || (!entries.isEmpty && !filesArePR)) }
+    var canCommit: Bool { !submitting && !reviewsBase && missingBase == nil && (usesChanges || (!entries.isEmpty && !filesArePR)) }
 
     /// Sends the comments as the agent's next turn; true once the host took it. The next review
     /// opens on what the agent does with them (Last turn).

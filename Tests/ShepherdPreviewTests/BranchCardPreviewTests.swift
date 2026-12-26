@@ -241,4 +241,69 @@ struct BranchCardPreviewTests {
             }
         }
     }
+
+    private func sync(_ ahead: Int?, _ behind: Int?, branch: String = "nightly", upstream: Bool = true, gone: Bool = false) -> BranchSyncStatus {
+        BranchSyncStatus(branch: branch, head: "a", upstream: upstream ? "refs/remotes/origin/\(branch)" : nil, tip: upstream && !gone ? "b" : nil,
+                         ahead: ahead, behind: behind, readOnlyReason: upstream && !gone ? nil : "No upstream.")
+    }
+
+    /// The card in every sync state (BaseSyncMacScene): on the base branch there is no pull request and no Update.
+    func everySyncState() async throws {
+        let states: [(String, BranchSyncStatus)] = [
+            ("clean", sync(0, 0)), ("behind", sync(0, 4)), ("ahead", sync(2, 0)), ("diverged", sync(2, 3)), ("gone", sync(nil, nil, gone: true)),
+            ("unpublished", sync(nil, nil, upstream: false)), ("feature", sync(2, 0, branch: "agent/refund-events")),
+        ]
+        for (name, sync) in states {
+            let feature = name == "feature"
+            var git = BranchCardGit(additions: 46, deletions: 12, base: "nightly", behind: feature ? 3 : 0)
+            git.sync = sync
+            var status = BranchCardStatus(git: git)
+            status.fetched = "Fetched 2m ago"
+            if feature {
+                status.pull = PullRequestSummary(ref: ForgeItemRef(kind: .pullRequest, repo: "acme/payments", number: 31), title: "Add refund events",
+                                                 author: "baily", updatedAt: Date(), state: .open, checks: .passed, headRef: sync.branch, baseRef: "nightly")
+            }
+            var card = BranchCardModel(space: "payments", branch: sync.branch, worktree: feature, directory: "/tmp/payments", others: [])
+            card.changedFiles = 3
+            let (model, shown) = (card, status)
+            let store = BranchCardStore(handle: BranchCardHandle(agentID: AgentID(), card: { model }, load: { _ in shown }, perform: { _ in }))
+            await store.refresh()
+            try await Preview.render("branch-sync-\(name)", size: CGSize(width: 420, height: 360)) {
+                BranchCardOverlay(store: store, active: true, wide: true)
+                    .frame(width: 420, height: 360, alignment: .topTrailing)
+                    .background(Color.sh.bgWindow)
+            }
+        }
+    }
+
+    /// Sync… for a branch both sides moved: rebase or merge, stopped by uncommitted files, and Publish again.
+    func theSyncSheets() async throws {
+        let workspace = try PreviewWorkspace()
+        defer { workspace.stop() }
+        let diverged = sync(2, 3)
+        for (name, dirty) in [("ready", false), ("dirty", true)] {
+            try await Preview.render("branch-sync-sheet-\(name)", size: CGSize(width: AppLayout.branchSheetWidth, height: 320)) {
+                BranchSyncSheet(vm: workspace.vm, agentID: AgentID(), branch: "nightly", cwd: "/tmp/payments", staged: .ready(diverged, dirty: dirty))
+            }
+        }
+        try await Preview.render("branch-publish-again", size: CGSize(width: AppLayout.branchSheetWidth, height: 220)) {
+            BranchPublishSheet(vm: workspace.vm, agentID: AgentID(), expected: sync(nil, nil, gone: true), cwd: "/tmp/payments")
+        }
+    }
+
+    /// Settings ▸ Spaces: the base row and its picker.
+    func theSpaceBaseRow() async throws {
+        for (name, value) in [("default", nil), ("chosen", "origin/nightly")] as [(String, String?)] {
+            let setting = SpaceBaseSetting(value: value, load: { ChangesBoard.branches }, originDefault: { "main" }, choose: { _ in })
+            try await Preview.render("space-base-\(name)", size: CGSize(width: 640, height: 420)) {
+                VStack(alignment: .trailing, spacing: SH.Space.l) {
+                    SpaceBaseRow(setting: setting)
+                    SpaceBasePicker(setting: setting) {}.background(Color.sh.bgRaised)
+                }
+                .padding(SH.Space.xl)
+                .frame(width: 640, height: 420, alignment: .top)
+                .background(Color.sh.bgWindow)
+            }
+        }
+    }
 }

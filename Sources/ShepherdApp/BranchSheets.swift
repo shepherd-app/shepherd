@@ -1,6 +1,7 @@
 import ShepherdSessions
 import SwiftUI
 import ShepherdCore
+import ShepherdProtocol
 import ShepherdUI
 import ShepherdRemote
 
@@ -182,6 +183,162 @@ struct BranchUpdateSheet: View {
     }
 }
 
+/// Sync with the branch's own upstream (BaseSyncMacDiverged): origin is fetched as it opens, then the person picks rebase or merge.
+/// Nothing is pushed. Only behind, it pulls; uncommitted files or a refusal say so; a conflict stops as Update's does.
+struct BranchSyncSheet: View {
+    let vm: ShepherdViewModel
+    let agentID: AgentID
+    let branch: String
+    let cwd: String
+    /// Why the pull that opened the sheet stopped.
+    var problem: String?
+    /// Set by previews: the sheet opens there and runs no git.
+    var staged: Stage?
+
+    enum Stage: Equatable {
+        case reading, running
+        case ready(BranchSyncStatus, dirty: Bool)
+        case conflict(BranchGit.Conflict)
+        case failed(String)
+    }
+
+    @State private var stage: Stage = .reading
+    @State private var rebase = true
+    @State private var refusal: String?
+
+    var body: some View {
+        if case .conflict(let conflict) = stage {
+            BranchUpdateSheet(vm: vm, agentID: agentID, branch: branch, recordedBase: branch, cwd: cwd, staged: .conflict(conflict))
+        } else {
+            sheet
+        }
+    }
+
+    private var sheet: some View {
+        SHCardSheet("Sync with origin/\(branch)", message: message, width: AppLayout.branchSheetWidth) {
+            VStack(alignment: .leading, spacing: SH.Space.m) {
+                if diverged {
+                    SHSegmentedPicker("Sync by", selection: $rebase, options: [(true, "Rebase"), (false, "Merge")])
+                        .fixedSize()
+                        .disabled(stage == .running)
+                }
+                if let detail { Text(detail).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary) }
+                if let warning { Text(warning).font(.sh(.caption)).foregroundStyle(Color.sh.failed).textSelection(.enabled) }
+            }
+            .padding(.top, SHCardSheetMetrics.labelTop)
+        } actions: {
+            Button(canSync || stage == .running || stage == .reading ? "Cancel" : "Close") { vm.branchSheet = nil }
+                .buttonStyle(.shCardSheet(.dim)).keyboardShortcut(.cancelAction)
+            if dirty {
+                Button("Commit…") { vm.branchSheet = .commit(agentID) }.buttonStyle(.shCardSheet(.pill)).keyboardShortcut(.defaultAction)
+            } else if canSync || stage == .running {
+                Button(diverged ? (rebase ? "Rebase" : "Merge") : "Pull") { run() }
+                    .buttonStyle(.shCardSheet(.pill)).keyboardShortcut(.defaultAction)
+                    .disabled(!canSync)
+            }
+        }
+        .shAnimation(.disclosure, value: stage)
+        .task {
+            if let staged { stage = staged; return }
+            refusal = problem
+            await read()
+        }
+    }
+
+    private var status: BranchSyncStatus? { if case .ready(let status, _) = stage { status } else { nil } }
+    private var dirty: Bool { if case .ready(let status, true) = stage { (status.behind ?? 0) > 0 } else { false } }
+    private var diverged: Bool { (status?.ahead ?? 0) > 0 && (status?.behind ?? 0) > 0 }
+    private var canSync: Bool { status?.readOnlyReason == nil && (status?.behind ?? 0) > 0 && !dirty }
+
+    private var message: Text {
+        let name = Text(branch).font(.sh(.mono))
+        switch stage {
+        case .reading: return Text("Fetching origin/\(branch)…")
+        case .running: return Text("Syncing \(branch)…")
+        case .failed, .conflict: return name + Text(" is as it was.")
+        case .ready(let status, _):
+            guard let ahead = status.ahead, let behind = status.behind, status.readOnlyReason == nil else { return Text(BranchSyncPresentation(status).label) }
+            return switch (ahead, behind) {
+            case (_, 0): Text(BranchSyncPresentation(status).label)
+            case (0, _): name + Text(" has \(BranchSyncPresentation.commits(behind)) to pull.")
+            default: name + Text(" has \(BranchSyncPresentation.commits(ahead)) to push and \(behind) to pull.")
+            }
+        }
+    }
+
+    private var detail: String? {
+        guard diverged, let ahead = status?.ahead, let behind = status?.behind else { return nil }
+        return rebase ? "Your \(BranchSyncPresentation.commits(ahead)) go\(ahead == 1 ? "es" : "") on top of the \(behind) new one\(behind == 1 ? "" : "s"). Nothing is pushed."
+            : "Adds a merge commit. Nothing is pushed."
+    }
+
+    private var warning: String? {
+        if case .failed(let text) = stage { return text }
+        if dirty { return "Commit or revert the uncommitted changes first." }
+        // Diverged says itself above, better than the pull's refusal.
+        return diverged ? nil : refusal ?? status?.readOnlyReason
+    }
+
+    private func read() async {
+        let (cwd, branch) = (cwd, branch)
+        stage = await Task.detached { () -> Stage in
+            if let conflict = BranchGit.conflict(cwd: cwd) { return .conflict(conflict) }
+            let fetched = GitWorktree.fetch(repo: cwd, branch: branch)
+            let git = BranchCardGitReader.read(cwd: cwd, base: nil)
+            guard let sync = git.sync, sync.branch == branch else { return .failed("The checkout moved to another branch.") }
+            guard fetched else { return .failed("Couldn’t fetch origin/\(branch). It may be deleted, or origin can’t be reached.") }
+            return .ready(sync, dirty: BranchGit.isDirty(cwd: cwd))
+        }.value
+    }
+
+    private func run() {
+        guard let expected = status else { return }
+        let (cwd, method) = (cwd, diverged ? (rebase ? BranchGit.SyncMethod.rebase : .merge) : .pull)
+        refusal = nil
+        stage = .running
+        Task {
+            let end = await vm.personWriteBegan(agentID)
+            defer { end?() }
+            do {
+                switch try await Task.detached(operation: { try BranchGit.sync(cwd: cwd, expected: expected, method: method) }).value {
+                case .done: vm.branchSheet = nil
+                case .conflict(let conflict): stage = .conflict(conflict)
+                }
+            } catch {
+                refusal = ActionError.describe(error)
+                await read()
+            }
+            vm.readCheckoutOnHost(agentID)
+            vm.branchCardStore(for: agentID).requestRefresh()
+            vm.reloadChanges(of: agentID)
+        }
+    }
+}
+
+/// Publish again…: origin's copy was deleted, so creating it is confirmed.
+struct BranchPublishSheet: View {
+    let vm: ShepherdViewModel
+    let agentID: AgentID
+    let expected: BranchSyncStatus
+    let cwd: String
+
+    var body: some View {
+        SHCardSheet("Publish \(expected.branch) again",
+                    message: Text("Creates origin/\(expected.branch) from this branch, for everyone who uses origin. If origin still has it, nothing is pushed."),
+                    width: AppLayout.branchSheetWidth) {
+            EmptyView()
+        } actions: {
+            Button("Cancel") { vm.branchSheet = nil }.buttonStyle(.shCardSheet(.dim)).keyboardShortcut(.cancelAction)
+            Button("Publish") {
+                let (cwd, expected) = (cwd, expected)
+                vm.branchSheet = nil
+                vm.branchGit(agentID, "Couldn’t publish \(expected.branch)") { try BranchGit.publishAgain(cwd: cwd, expected: expected) }
+            }
+            .buttonStyle(.shCardSheet(.pill)).keyboardShortcut(.defaultAction)
+        }
+    }
+}
+
 /// New branch from here… and Rename branch…: one name field, checked as it is typed.
 struct BranchNameSheet: View {
     let vm: ShepherdViewModel
@@ -252,6 +409,14 @@ struct BranchSheetView: View {
         case .update(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {
                 BranchUpdateSheet(vm: vm, agentID: id, branch: label.branch, recordedBase: agent.changesBase(in: vm.state).map(BranchCardGitReader.baseName), cwd: cwd)
+            }
+        case .sync(let id, let problem):
+            if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {
+                BranchSyncSheet(vm: vm, agentID: id, branch: vm.branchCardStores[id]?.status?.git.sync?.branch ?? label.branch, cwd: cwd, problem: problem)
+            }
+        case .publishAgain(let id):
+            if let expected = vm.branchCardStores[id]?.status?.git.sync, let cwd = vm.checkoutDirectory(of: id) {
+                BranchPublishSheet(vm: vm, agentID: id, expected: expected, cwd: cwd)
             }
         case .newBranch(let id), .renameBranch(let id):
             if let agent = agent(id), let label = AgentBranchLabel(agent: agent), let cwd = vm.checkoutDirectory(of: id) {

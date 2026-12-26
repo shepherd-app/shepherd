@@ -1,0 +1,105 @@
+import Foundation
+import ShepherdProtocol
+
+/// Where a branch stands against its own upstream, in the Changes row's words (BaseSync boards). Read only from
+/// `BranchSyncStatus`: neither the base branch nor a picked comparison ever changes what this says.
+public struct BranchSyncPresentation: Equatable, Sendable {
+    public enum Action: Equatable, Sendable {
+        /// Fast-forward only.
+        case pull
+        case push
+        /// The branch has never been on origin.
+        case publish
+        /// Diverged: the person picks rebase or merge.
+        case sync
+        /// The upstream it tracks is gone.
+        case fix
+
+        public var title: String {
+            switch self {
+            case .pull: "Pull"
+            case .push: "Push"
+            case .publish: "Publish"
+            case .sync: "Sync…"
+            case .fix: "Fix…"
+            }
+        }
+    }
+
+    public var label: String
+    public var action: Action?
+    /// Why there is nothing to do here, for a tracking setup Shepherd only reads.
+    public var note: String?
+
+    public init(_ status: BranchSyncStatus) {
+        let upstream = status.upstream.map(Self.shortName)
+        switch (upstream, status.ahead, status.behind) {
+        case (nil, _, _):
+            label = "Not on origin yet"
+            action = .publish
+        case (let upstream?, _, _) where status.tip == nil:
+            label = "\(upstream) is gone"
+            action = .fix
+        case (let upstream?, let ahead?, let behind?) where status.readOnlyReason == nil:
+            switch (ahead, behind) {
+            case (0, 0): label = "Up to date with \(upstream)"
+            case (0, _): (label, action) = ("\(Self.commits(behind)) to pull from \(upstream)", .pull)
+            case (_, 0): (label, action) = ("\(Self.commits(ahead)) to push", .push)
+            default: (label, action) = ("\(Self.commits(ahead)) to push, \(behind) to pull", .sync)
+            }
+        case (let upstream?, _, _):
+            label = "Tracks \(upstream)"
+            note = status.readOnlyReason
+        }
+    }
+
+    /// "refs/remotes/origin/main" reads "origin/main".
+    public static func shortName(_ ref: String) -> String {
+        for prefix in ["refs/remotes/", "refs/heads/"] where ref.hasPrefix(prefix) { return String(ref.dropFirst(prefix.count)) }
+        return ref
+    }
+
+    public static func commits(_ count: Int) -> String { "\(count) commit\(count == 1 ? "" : "s")" }
+}
+
+// MARK: The base branch
+
+/// "origin/main" reads "main": the branch a base names, wherever its copy is.
+public func changesBaseBranch(_ base: String) -> String { base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : base }
+
+/// The base the space (or worktree) names when no such branch is here; nil when it resolves, or on the base branch itself.
+public func changesMissingBase(_ overview: ChangesOverview, preference: String?) -> String? {
+    guard let preference, !preference.isEmpty, overview.repository != nil, overview.defaultBase == nil,
+          let branch = overview.branch, branch != changesBaseBranch(preference) else { return nil }
+    return preference
+}
+
+/// What Changes opens on: the host's choice, but a feature branch whose base is missing says so
+/// rather than quietly showing only its uncommitted files.
+public func changesDefaultScope(_ overview: ChangesOverview, preference: String?) -> ChangesScope {
+    changesMissingBase(overview, preference: preference) == nil ? overview.defaultScope : .branch(base: nil)
+}
+
+/// The way back from a comparison the reader picked: "Back to uncommitted" on the base branch, else the branch's own base. Nil when
+/// `scope` is already the default. It changes only what is compared.
+public struct ChangesComparisonReset: Equatable, Sendable {
+    public var title: String
+    public var scope: ChangesScope
+    /// The base branch is being reviewed against another: its committed work is not there to commit again.
+    public var onBase: Bool
+}
+
+public func changesComparisonReset(_ scope: ChangesScope?, overview: ChangesOverview?, preference: String?) -> ChangesComparisonReset? {
+    guard case .branch(let base)? = scope, let overview else { return nil }
+    if changesDefaultScope(overview, preference: preference) == .uncommitted {
+        return ChangesComparisonReset(title: "Back to uncommitted", scope: .uncommitted, onBase: true)
+    }
+    guard let base, base != overview.defaultBase, let name = overview.defaultBase ?? preference else { return nil }
+    return ChangesComparisonReset(title: "Back to \(name)", scope: .branch(base: nil), onBase: false)
+}
+
+/// "includes 3 uncommitted files": a manual review of the base branch reads the working tree too.
+public func changesUncommittedNote(_ overview: ChangesOverview?) -> String? {
+    guard let files = overview?.entries.first(where: { $0.scope == .uncommitted })?.files, files > 0 else { return nil }
+    return "includes \(files) uncommitted file\(files == 1 ? "" : "s")"
+}

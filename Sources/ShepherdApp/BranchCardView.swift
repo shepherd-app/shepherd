@@ -105,7 +105,8 @@ struct BranchCardOverlay: View {
     /// Where the branch row ends in the card, which the picker opens under.
     @State private var pickerTop: CGFloat = AppLayout.branchCardHeaderHeight
 
-    enum Picking { case branch, base }
+    /// The Branch picker (switch, base, another upstream), or what fixes an upstream that is gone.
+    enum Picking { case branch, base, upstream, fix }
 
     /// `picking` opens the card with a picker already out (previews).
     init(store: BranchCardStore?, active: Bool, wide: Bool, runsOn: String? = nil, inPane: Bool = false,
@@ -134,11 +135,13 @@ struct BranchCardOverlay: View {
                     // The picker opens under the card's branch row, over the rest of the card (GXBranchPicker).
                     ZStack(alignment: .topTrailing) {
                         BranchCardView(card: card, status: runsOn == nil ? store?.status : nil, runsOn: runsOn, fills: inPane,
-                                       pushing: store?.pushing, location: location, branchRowBottom: { pickerTop = $0 },
+                                       pushing: store?.pushing, pulling: store?.pulling == true, location: location, branchRowBottom: { pickerTop = $0 },
                                        showsSubagents: hasSubagents) { action in
                             switch action {
                             case .pickBranch: picking = picking == .branch ? nil : .branch
                             case .pickBase: picking = .base
+                            case .pickFix: picking = picking == .fix ? nil : .fix
+                            case .pickUpstream: picking = .upstream
                             default:
                                 pinnedOpen = false
                                 store?.handle.perform(action)
@@ -237,12 +240,56 @@ extension BranchCardOverlay {
         case .base:
             BranchPickerMenu(prompt: "Search for a base branch", choosingBase: true, selected: store.status?.git.base.map { "origin/\($0)" }, load: handle.branches,
                              choose: { finish($0.map(BranchCardAction.changeBase)) }, fetch: fetch, close: { picking = nil })
+        case .upstream:
+            // Only origin's branches can be tracked here.
+            BranchPickerMenu(prompt: "Search origin’s branches", choosingBase: true, selected: "", load: {
+                var list = try await handle.branches()
+                list.branches.branches.removeAll { !$0.name.hasPrefix("origin/") }
+                return list
+            }, choose: { finish($0.map(BranchCardAction.track)) }, fetch: fetch, close: { picking = nil })
+        case .fix:
+            BranchFixMenu(branch: card.branch, changedFiles: card.changedFiles,
+                          sameName: store.status?.git.sync?.upstream == "refs/remotes/origin/\(card.branch)") { action in
+                switch action {
+                case .pickUpstream: picking = .upstream
+                case .pickBranch: picking = .branch
+                default: finish(action)
+                }
+            }
+        }
+    }
+}
+
+/// An upstream that is gone (BaseSyncMacGone): what there is to do about it. Each row says what it changes; nothing runs from here
+/// that could lose a commit.
+struct BranchFixMenu: View {
+    let branch: String
+    let changedFiles: Int
+    /// The upstream carried the branch's own name, so it can be created again.
+    let sameName: Bool
+    let perform: (BranchCardAction) -> Void
+
+    var body: some View {
+        SHChangesMenu(width: SHChangesMenuMetrics.baseWidth) {
+            SHChangesMenuRow("Track another branch…", subtitle: "Shows how far apart they are; pull and push stay in Git", systemImage: SHGlyph.gitBranch.symbolName) {
+                perform(.pickUpstream)
+            }
+            if sameName {
+                SHChangesMenuRow("Publish \(branch) again…", subtitle: "Creates origin/\(branch) from this branch", systemImage: "arrow.up") {
+                    perform(.publishAgain)
+                }
+            }
+            SHChangesMenuRow("Switch to another branch…",
+                             subtitle: changedFiles == 0 ? nil : "Your \(changedFiles) uncommitted file\(changedFiles == 1 ? " comes" : "s come") along",
+                             systemImage: SHGlyph.resync.symbolName) { perform(.pickBranch) }
+            SHChangesMenuDivider()
+            SHChangesMenuRow("Fetch from origin", systemImage: "arrow.clockwise") { perform(.fetch) }
         }
     }
 }
 
 /// The card itself, from values (`GlassBranchCard`): where the thread runs (the Mac, Open in), the
-/// branch (⌄ holds Switch Branch… and the branch's actions), a row while a push runs, the pull
+/// branch (⌄ holds Switch Branch… and the branch's actions), where it stands against its own upstream, the pull
 /// request and its checks, Changes, and the base with Update when it has moved; then the subagents.
 struct BranchCardView<Subagents: View>: View {
     /// nil: the thread works outside git, and the card holds where it runs and its subagents.
@@ -254,6 +301,8 @@ struct BranchCardView<Subagents: View>: View {
     var fills = false
     /// The commits a push in flight sends.
     var pushing: Int?
+    /// A pull runs.
+    var pulling = false
     var location: ThreadDetailsLocation?
     /// Where the branch row ends, for the picker that opens under it.
     var branchRowBottom: (CGFloat) -> Void = { _ in }
@@ -311,6 +360,10 @@ struct BranchCardView<Subagents: View>: View {
             // Nothing spins: the words shimmer while the push runs, and the row goes when it lands.
             SHDetailsRow(symbol: "arrow.triangle.pull", label: "Pushing \(pushing) commit\(pushing == 1 ? "" : "s")")
                 .shShimmer(active: true)
+        } else if pulling {
+            SHDetailsRow(symbol: "arrow.clockwise", label: "Pulling from origin").shShimmer(active: true)
+        } else if runsOn == nil {
+            syncRow
         }
         if let pull = status?.pull {
             Button { perform(.openPull(pull.ref)) } label: {
@@ -324,12 +377,22 @@ struct BranchCardView<Subagents: View>: View {
             }
             .buttonStyle(.shRow(radius: SH.Radius.m))
         }
-        if let git, git.additions + git.deletions == 0 {
+        // On the base branch the row counts the files; its commits are the upstream row's.
+        let onBase = git?.base != nil && git?.base == card.branch
+        if status?.missingBase != nil {
+            Button { perform(.showChanges) } label: {
+                SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes", chevron: .right) { Text("No base branch") }
+            }
+            .buttonStyle(.shRow(radius: SH.Radius.m))
+            .help("Show Changes")
+        } else if let git, git.additions + git.deletions == 0, card.changedFiles == 0 {
             SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes") { Text("None") }
         } else {
             // Another Mac's numbers aren't read here: its row opens that Mac's Changes.
             Button { perform(.showChanges) } label: {
-                SHDetailsRow(symbol: "plus.forwardslash.minus", label: "Changes", chevron: .right) {
+                SHDetailsRow(symbol: "plus.forwardslash.minus",
+                             label: onBase && card.changedFiles > 0 ? "\(card.changedFiles) uncommitted file\(card.changedFiles == 1 ? "" : "s")" : "Changes",
+                             chevron: .right) {
                     if let git { SHDiffStat(added: git.additions, removed: git.deletions, font: .sh(.caption)) }
                 }
             }
@@ -347,13 +410,50 @@ struct BranchCardView<Subagents: View>: View {
         }
     }
 
+    /// The branch against its own upstream, never the base it is compared with: what there is to pull and push, and the one thing to do.
+    @ViewBuilder private var syncRow: some View {
+        if let conflict = status?.conflict {
+            SHDetailsRow(symbol: "exclamationmark.triangle", label: conflict.kind == .rebase ? "Rebase stopped on conflicts" : "Merge stopped on conflicts") {
+                rowButton("Resolve…", help: "Abort, or finish it") { perform(.sync) }
+            }
+        } else if let sync = status?.git.sync.map(BranchSyncPresentation.init) {
+            SHDetailsRow(symbol: "arrow.clockwise", label: sync.label) {
+                if let action = sync.action {
+                    rowButton(action.title, help: sync.label) { perform(Self.perform(action)) }
+                } else if let fetched = status?.fetched, sync.note == nil {
+                    Text(fetched)
+                }
+            }
+            .help(sync.note ?? sync.label)
+        }
+    }
+
+    private static func perform(_ action: BranchSyncPresentation.Action) -> BranchCardAction {
+        switch action {
+        case .pull: .pull
+        case .push, .publish: .push
+        case .sync: .sync
+        case .fix: .pickFix
+        }
+    }
+
+    private func rowButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(.sh(.caption, weight: .semibold))
+            .foregroundStyle(Color.sh.textPrimary)
+            .help(help)
+    }
+
     @ViewBuilder private var localMenu: some View {
         let git = status?.git
+        let sync = git?.sync.map(BranchSyncPresentation.init)
         Button("Switch Branch…") { perform(.pickBranch) }
         Divider()
         Button("Commit…") { perform(.commit) }
-        Button(Self.pushTitle(git?.ahead ?? 0)) { perform(.push) }.disabled(git == nil || git?.ahead == 0 || pushing != nil)
-        Button("Update from \(git?.base ?? "Base")") { perform(.update) }.disabled(git?.base == nil)
+        Button(sync?.action == .publish ? "Publish" : Self.pushTitle(git?.ahead ?? 0)) { perform(.push) }
+            .disabled((sync?.action != .push && sync?.action != .publish) || pushing != nil)
+        Button("Update from \(git?.base ?? "Base")") { perform(.update) }.disabled(git?.base == nil || git?.base == card?.branch)
         Divider()
         Button("New Branch from Here…") { perform(.newBranch) }
         Button("Rename Branch…") { perform(.renameBranch) }

@@ -538,8 +538,12 @@ final class MobileNavigator {
     /// The pane shows `route` on `tab`: the file a review was opened at, the run a subagent link named.
     private func showInPane(_ route: MobileRoute, tab: PadSidePaneTab) {
         switch route {
-        case .review(.changes(let ref, let file)): ReviewStores.shared.store(for: ref).focus(file)
-        case .review(.diff(let ref, let path)): ReviewStores.shared.store(for: ref).focus(path)
+        case .review(.changes(let ref, let file)):
+            ReviewStores.shared.store(for: ref).focus(file)
+            reviewPresentation.state(for: ref).showsFile = file != nil
+        case .review(.diff(let ref, let path)):
+            ReviewStores.shared.store(for: ref).focus(path)
+            reviewPresentation.state(for: ref).showsFile = true
         case .subagents(.list(let ref)): SubagentInspection.of(self).show(ref, runID: nil)
         case .subagents(.run(let ref, let runID)): SubagentInspection.of(self).show(ref, runID: runID)
         default: break

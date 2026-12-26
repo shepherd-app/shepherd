@@ -12,47 +12,8 @@ struct ChangesMenus: View {
     let model: ReviewPaneModel
     let session: ReviewSession
     let baseAnchor: CGFloat
-    /// The side pane's Changes tab has no toolbar to hang the menus from: they open at its top right, from the pane's ⋯ menu.
-    var compact = false
 
     var body: some View {
-        if compact { compactBody } else { toolbarBody }
-    }
-
-    private var compactBody: some View {
-        ZStack(alignment: .topTrailing) {
-            if let menu = model.menu {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { model.closeMenu() }
-                    .accessibilityHidden(true)
-                switch menu {
-                case .scope, .commits:
-                    ChangesScopeMenu(model: model, session: session)
-                        .padding(.trailing, SH.Space.m)
-                        .shTransition(.overlay, edge: .top)
-                    if menu == .commits {
-                        ChangesCommitsMenu(model: model, session: session)
-                            .padding(.trailing, SH.Space.m + SHChangesMenuMetrics.scopeWidth + SH.Space.xs)
-                            .offset(y: ChangesMenuLayout.commitsTop)
-                            .shTransition(.overlay, edge: .leading)
-                    }
-                case .base:
-                    ChangesBasePicker(model: model, session: session)
-                        .padding(.trailing, SH.Space.m)
-                        .shTransition(.overlay, edge: .top)
-                case .options:
-                    ChangesOptionsMenu(model: model, session: session)
-                        .padding(.trailing, SH.Space.m)
-                        .shTransition(.overlay, edge: .top)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .shAnimation(.overlay, value: model.menu)
-    }
-
-    private var toolbarBody: some View {
         ZStack(alignment: .topLeading) {
             if let menu = model.menu {
                 Color.clear
@@ -71,9 +32,13 @@ struct ChangesMenus: View {
                             .shTransition(.overlay, edge: .leading)
                     }
                 case .base:
+                    // Under the base it changes; from Uncommitted, under Compare with… at the row's end.
+                    let picksBase = session.scope.kind == .branch
                     ChangesBasePicker(model: model, session: session)
-                        .offset(x: max(SH.Space.s, baseAnchor - SH.Space.s),
+                        .offset(x: picksBase ? max(SH.Space.s, baseAnchor - SH.Space.s) : 0,
                                 y: SHChangesMetrics.toolbarHeight + SHChangesMetrics.compareHeight - SH.Space.xs - SH.Space.xxs)
+                        .padding(.trailing, picksBase ? 0 : ChangesMenuLayout.scopeLeading)
+                        .frame(maxWidth: .infinity, alignment: picksBase ? .leading : .trailing)
                         .shTransition(.overlay, edge: .top)
                 case .options:
                     ChangesOptionsMenu(model: model, session: session)
@@ -241,7 +206,7 @@ private struct ChangesBasePicker: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        let options = pickingCommit ? [] : session.branches.map { changesBaseOptions($0, selected: currentBase, query: query) } ?? []
+        let options = pickingCommit ? [] : session.branches.map { changesBaseOptions($0, selected: currentBase ?? "", query: query) } ?? []
         SHChangesMenu(width: SHChangesMenuMetrics.baseWidth) {
             SHChangesMenuSearch(text: $query, prompt: pickingCommit ? "Search commits" : "Search branches", isFocused: $searching,
                                 onSubmit: {
@@ -266,7 +231,7 @@ private struct ChangesBasePicker: View {
                     list {
                         ForEach(options) { option in
                             SHChangesMenuRow(option.name, systemImage: SHGlyph.gitBranch.symbolName,
-                                             trailing: option.tag.map { .text($0) } ?? .none, checked: option.selected) { choose(option.name) }
+                                             trailing: (option.tag ?? option.age).map { .text($0) } ?? .none, checked: option.selected) { choose(option.name) }
                         }
                     }
                     SHChangesMenuDivider()
@@ -296,6 +261,8 @@ private struct ChangesBasePicker: View {
 
     private var currentBase: String? {
         if case .branch(let base?) = session.scope { return base }
+        // Uncommitted compares against no branch, so none is checked.
+        guard session.scope.kind == .branch else { return nil }
         return session.list?.comparison.base ?? session.branches?.defaultBase
     }
 
@@ -390,7 +357,8 @@ struct ReviewOptionItems: View {
     }
 }
 
-/// What the toolbar, the compare row and the file header hold, as menu items (the side pane's Changes tab draws none of them).
+/// What the toolbar, the compare row and the file header hold, as menu items (the side pane's Changes tab has no file header, and a
+/// toolbar without the diff's layout).
 private struct ReviewCompactItems: View {
     let model: ReviewPaneModel
     let session: ReviewSession
@@ -438,7 +406,8 @@ extension ReviewPaneModel {
     /// Commit… works on the working tree, with changes to commit.
     var canCommit: Bool {
         guard !session.isSubmitting, !session.files.isEmpty else { return false }
-        return session.engine == nil ? !session.isPRMode : session.scope.comparesWorkingTree
+        // A base branch reviewed against another shows committed work: Commit… waits for Uncommitted.
+        return session.engine == nil ? !session.isPRMode : session.scope.comparesWorkingTree && session.comparisonReset?.onBase != true
     }
 
     /// The sheet where the host commits from review; otherwise the agent is asked to.

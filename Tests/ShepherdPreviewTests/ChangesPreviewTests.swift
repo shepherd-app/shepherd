@@ -61,6 +61,42 @@ struct ChangesPreviewTests {
         try await Preview.render("changes-base", size: boardSize) { pane(session) { $0.menu = .base } }
     }
 
+    /// BaseSyncMacScene's pane: the base branch's uncommitted files, a manual comparison with its way back, and a feature whose base is
+    /// not here.
+    func changesOnTheBase() async throws {
+        let size = CGSize(width: AppLayout.paneDefaultWidth, height: 560)
+        let comparison = { (base: String) in ChangesComparison(head: "nightly", base: base, baseName: base, mergeBase: "3f2a91c") }
+        for name in ["dirty", "clean", "compare", "missing"] {
+            let session = ChangesBoard.session(comment: false)
+            session.basePreference = "origin/nightly"
+            session.overview?.branch = name == "missing" ? "agent/refund-events" : "nightly"
+            session.overview?.defaultBase = name == "missing" ? nil : "origin/nightly"
+            session.overview?.defaultScope = .uncommitted
+            session.overview?.pullRequest = nil
+            switch name {
+            case "compare":
+                session.scope = .branch(base: "origin/master")
+                session.list = ChangesBoard.listed(session.files, scope: session.scope, comparison: comparison("origin/master"))
+                #expect(session.comparisonReset?.onBase == true)
+            case "missing":
+                session.scope = .branch(base: nil)
+                (session.list, session.files) = (nil, [])
+                #expect(session.missingBase == "origin/nightly")
+            default:
+                session.scope = .uncommitted
+                if name == "clean" { session.files = [] }
+                session.list = ChangesBoard.listed(session.files, scope: .uncommitted, comparison: ChangesComparison(head: "Working tree", base: "HEAD"))
+                #expect(session.comparisonReset == nil)
+            }
+            var actions = Reviews.actions
+            actions.baseRepair = BaseRepair(branches: { throw CancellationError() }, choose: { _ in }, fetch: {})
+            let model = ReviewPaneModel(session: session, actions: actions)
+            try await Preview.render("changes-base-\(name)", size: size) {
+                ReviewPaneContent(model: model, maximized: false).frame(width: size.width, height: size.height)
+            }
+        }
+    }
+
     func changesWithDamagedBaseRecents() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }

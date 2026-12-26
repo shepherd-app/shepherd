@@ -18,6 +18,8 @@ struct ProjectSettingsDetail: View {
     var resetIcon: () -> Void = {}
     /// Rename… and Remove… for a space Shepherd lists (nil for a folder it only found).
     var rename: (() -> Void)? = nil
+    /// The space's base branch (`Space.worktreeBase`); nil for a folder Shepherd only found.
+    var base: SpaceBaseSetting? = nil
     var remove: (() -> Void)? = nil
     /// Settings ▸ Harnesses' rows: a drill-in notes a harness that is on and doesn't run it yet.
     var harnesses: [HostSettings.Harness] = []
@@ -162,6 +164,9 @@ struct ProjectSettingsDetail: View {
     private var overviewPage: some View {
         VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
                 instructionsCard
+                if let base {
+                    SettingsGroup(title: "Git") { SpaceBaseRow(setting: base) }
+                }
                 SettingsGroup(title: "Skills and tools") {
                     ForEach(shepherdDrills, id: \.label) { drillRow($0) }
                 }

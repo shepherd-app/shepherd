@@ -20,6 +20,7 @@ extension ChangesPreviewTests {
         case changesWithUnreadableTurnHistory
         case changesComponents
         case changesLargeLineNumbers
+        case changesOnTheBase
 
         /// The surfaces that wait until Vision no longer reads their loading text (`Preview.render(untilGone:)`).
         static let readingText: [Surface] = [.changesBaseFailed]
@@ -44,6 +45,7 @@ extension ChangesPreviewTests {
         case .changesWithUnreadableTurnHistory: try await changesWithUnreadableTurnHistory()
         case .changesComponents: try await changesComponents()
         case .changesLargeLineNumbers: try await changesLargeLineNumbers()
+        case .changesOnTheBase: try await changesOnTheBase()
         }
     }
 
