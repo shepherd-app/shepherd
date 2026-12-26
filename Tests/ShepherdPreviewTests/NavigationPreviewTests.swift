@@ -130,7 +130,7 @@ extension PreviewTests {
         // Projects sit under Designs and above every thread group; two Projects, one a long name.
         vm.settings.projectsEnabled = true
         for name in ["Sample App", sample == "long" ? "A project whose name is far longer than the sidebar is wide" : "Latency budget"] {
-            _ = try await workspace.server.logicalProjects(.create(projectID: ProjectID(), name: name, goal: "", linkedSpaceIDs: []))
+            try await workspace.createProject(name)
         }
         try await eventuallyOnMain("the projects arrive") { vm.state.projects.count == 2 }
         if sample != "empty" {
@@ -447,10 +447,11 @@ extension PreviewTests {
         let vm = workspace.vm
         // The app reads the runs from the host's run log after it adopts the state, not with it.
         try await eventuallyOnMain("the starting run to be read") {
-            vm.automationRun(automations[0], agent: vm.automationAgent(automations[0])) != nil
+            vm.openAutomationRuns[automations[0].id] != nil
         }
-        let starting = try #require(vm.automationRun(automations[0], agent: vm.automationAgent(automations[0])))
-        #expect(AutomationRow.isLive(vm.automationAgent(automations[0]), run: starting))
+        let starting = try #require(vm.openAutomationRuns[automations[0].id])
+        let watcher = try #require(vm.state.agents.first { $0.id == automations[0].agentID })
+        #expect(starting.agentID == watcher.id && AutomationRow.isLive(watcher, run: starting))
 
         try await Preview.render("sidebar-automations", size: CGSize(width: AppLayout.sidebarDefaultWidth, height: 480)) {
             SidebarView(vm: vm)
@@ -711,7 +712,7 @@ extension PreviewTests {
                 SHTerminalSelectionBar(add: {}, copy: {})
                 SHTerminalMenu {
                     SHChangesMenuRow("New terminal in the worktree", subtitle: "payments on build-01", systemImage: "terminal",
-                                     trailing: .chord("⌘D"), tallHeight: SHTerminalMetrics.menuTallRowHeight) {}
+                                     trailing: .chord("⌘D")) {}
                     SHChangesMenuRow("Rename tab", systemImage: "pencil") {}
                     SHChangesMenuRow("Kill process", systemImage: "xmark", enabled: false) {}
                 }
@@ -950,32 +951,27 @@ extension PreviewTests {
 
     // MARK: Toolbar and right pane
 
-    /// The thread toolbar in its states (Main, Review, QuestionAsk, PaneStates boards): a worktree
-    /// with changed files and the pane closed; your checkout on another host with the pane open;
-    /// a worktree with nothing changed and pi's news on the closed pane's button (its tip under
-    /// it); no repository, with the sidebar hidden; and a narrow toolbar.
+    /// The thread toolbar in its states (Main, Review, QuestionAsk, PaneStates boards): the pane
+    /// closed; the pane open; pi's news on the closed pane's button (its tip under it); the
+    /// sidebar hidden; and a narrow toolbar.
     func threadToolbar() async throws {
         let running = ThreadFixture(Threads.subagents(Array(Threads.liveRuns.prefix(3)), running: true))
         let idle = ThreadFixture(Threads.idle)
         defer { running.store.stop(); idle.store.stop() }
-        let worktree = AgentBranchLabel(kind: .worktree, branch: "pi/swiftui-previews", changedFiles: 3)
         try await Preview.render("thread-toolbar", size: CGSize(width: 960, height: 6 * AppLayout.headerHeight + 96),
                                  ready: { running.store.ready && idle.store.ready }) {
             VStack(alignment: .leading, spacing: 16) {
                 ThreadHeader(store: running.store, project: "Shepherd", title: "Investigate SwiftUI live preview capabilities",
-                             branch: worktree, directory: "~/code/shepherd-previews",
-                             paneShortcut: "⇧⌘B", togglePane: {}, showChanges: {}, rename: {})
+                             paneShortcut: "⇧⌘B", togglePane: {}, rename: {})
                 ThreadHeader(store: running.store, project: "homelab", title: "Deploy media stack",
-                             branch: AgentBranchLabel(kind: .checkout, branch: "chore/remove-homarr", changedFiles: 11, host: "orbit"),
-                             paneOpen: true, paneShortcut: "⇧⌘B", togglePane: {}, showChanges: {})
+                             paneOpen: true, paneShortcut: "⇧⌘B", togglePane: {})
                 ThreadHeader(store: idle.store, project: "payments", title: "Add refund events",
-                             branch: AgentBranchLabel(kind: .worktree, branch: "pi/refund-events"),
                              paneNews: SidePaneTab.changes.newsText, paneShortcut: "⇧⌘B", togglePane: {}, rename: {})
                 Color.clear.frame(height: 36)
                 ThreadHeader(store: idle.store, project: "Shepherd", title: "Fix remote nightly", leadingInset: AppLayout.trafficLightInset,
                              showSidebar: {}, paneShortcut: "⇧⌘B", togglePane: {})
                 ThreadHeader(store: running.store, project: "Shepherd", title: "Investigate SwiftUI live preview capabilities",
-                             branch: worktree, paneShortcut: "⇧⌘B", togglePane: {})
+                             paneShortcut: "⇧⌘B", togglePane: {})
                     .frame(width: 440)
             }
             .padding(.vertical, 8)

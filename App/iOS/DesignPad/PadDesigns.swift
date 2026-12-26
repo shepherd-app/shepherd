@@ -129,9 +129,6 @@ final class PadDesigns {
         PadDesignRendering.shared.prune(keeping: Set(next.map(\.ref)).union(canvases.keys.filter { onScreen[$0, default: 0] > 0 }))
     }
 
-    /// The design's row, while its host serves it.
-    func row(_ ref: PadDesignRef) -> Row? { rows.first { $0.ref == ref } }
-
     /// The design as its host's state has it.
     func design(_ ref: PadDesignRef) -> Design? {
         hosts.host(ref.host)?.state.designs.first { $0.id == ref.design }

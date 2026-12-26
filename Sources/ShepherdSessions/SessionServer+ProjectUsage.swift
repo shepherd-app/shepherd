@@ -38,14 +38,17 @@ extension SessionServer {
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let files = cache.sessionFiles(ids: Set(plans.filter { !$0.usage.unavailable }.map(\.sessionID)), in: sessionsRoot)
-                let threads = plans.map { plan -> ProjectUsageReader.Thread in
-                    let sessions = (files[plan.sessionID] ?? []).compactMap { cache.parsedFile(at: $0) }
+                let sessions = cache.parsedFiles(plans.map { (files[$0.sessionID] ?? []).map { ($0, .pi) } }).map { $0.compactMap { $0 } }
+                let helpers = sessions.map { parsed in
                     var seen = Set<String>()
-                    let helpers = sessions.flatMap(\.helpers).filter { seen.insert($0.id).inserted }.map { helper in
-                        ProjectUsageReader.Helper(id: helper.id, name: helper.name, records: cache.parsedFile(at:
-                            helpersRoot.appendingPathComponent(helper.id, isDirectory: true).appendingPathComponent("session.jsonl"))?.records)
-                    }
-                    return .init(usage: plan.usage, sessions: [], sessionRecords: sessions.map(\.records), helpers: helpers)
+                    return parsed.flatMap(\.helpers).filter { seen.insert($0.id).inserted }
+                }
+                let helperFiles = cache.parsedFiles(helpers.map { $0.map {
+                    (helpersRoot.appendingPathComponent($0.id, isDirectory: true).appendingPathComponent("session.jsonl"), .pi)
+                } })
+                let threads = plans.indices.map { index -> ProjectUsageReader.Thread in
+                    .init(usage: plans[index].usage, sessions: [], sessionRecords: sessions[index].map(\.records),
+                          helpers: zip(helpers[index], helperFiles[index]).map { .init(id: $0.id, name: $0.name, records: $1?.records) })
                 }
                 continuation.resume(returning: ProjectUsageReader.usage(threads, now: Date()))
             }

@@ -136,7 +136,6 @@ struct SideChatFlowTests {
         #expect(after.running, "the thread's turn goes on")
         #expect(after.messages.map(\.entryID) == before.messages.map(\.entryID))
         #expect(after.queue?.items.isEmpty ?? true)
-        #expect(!AppHarness.prompts(in: busy.log).contains { $0.contains("why retry there?") })
         #expect(AppHarness.prompts(in: busy.log) == ["slow"])
     }
 

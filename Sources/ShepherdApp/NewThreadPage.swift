@@ -206,7 +206,7 @@ struct NewThreadPage: View {
             if query != nil { menu = nil }
         }
         // A pasted reference becomes a chip; a mention opens the @ picker.
-        .onChange(of: draft.prompt, initial: true) { old, new in promptChanged(from: old, to: new) }
+        .onChange(of: draft.prompt, initial: true) { _, _ in updateMentions() }
         .onChange(of: references?.catalog) { _, _ in updateMentions() }
         .onChange(of: references?.catalogStage) { _, _ in updateMentions() }
         .onChange(of: references?.picturesVersion) { _, _ in if mentions.isOpen { updateMentions() } }
@@ -590,12 +590,6 @@ struct NewThreadPage: View {
     }
 
     private static func row(_ option: FleetPlaceOption) -> SHFleetPlaceRow {
-        let tone: SHFleetPlaceRow.Tone = switch option.tone {
-        case .good: .good
-        case .warn: .warn
-        case .bad: .bad
-        default: .quiet
-        }
         // The boards' words: commas between the facts, Auto's pick in the room column, and the room as words ("Most room").
         let detail = option.pick == .auto ? "The Mac with the most room when you send." : option.detail.replacingOccurrences(of: " · ", with: ", ")
         let room = switch option.roomWord {
@@ -607,7 +601,7 @@ struct NewThreadPage: View {
         default: option.roomWord
         }
         return SHFleetPlaceRow(id: option.id, title: option.name, detail: detail, room: option.room, roomWord: room,
-                               tone: tone, isCurrent: option.chosen, isEnabled: option.selectable)
+                               isCurrent: option.chosen, isEnabled: option.selectable)
     }
 
     private func toggle(_ next: Menu) {
@@ -707,19 +701,12 @@ struct NewThreadPage: View {
         mentions.close()
     }
 
-    /// The prompt changed: the picker follows the mention it ends in. (A pasted reference
-    /// becomes a chip as it is pasted, in the field.)
-    private func promptChanged(from old: String, to new: String) {
-        guard references != nil else {
+    /// Derives what the picker lists for the prompt as it is; opening it reads this Mac's designs.
+    private func updateMentions() {
+        guard let references else {
             if mentions.isOpen { mentions.close() }
             return
         }
-        updateMentions()
-    }
-
-    /// Derives what the picker lists for the prompt as it is; opening it reads this Mac's designs.
-    private func updateMentions() {
-        guard let references else { return }
         let wasOpen = mentions.isOpen, scope = mentions.scope
         let unavailable = draft.referencesUnavailable
         // Opening reads the designs afresh: the picker says it is loading from this call on.

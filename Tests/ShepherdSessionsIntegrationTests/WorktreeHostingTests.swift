@@ -70,24 +70,38 @@ struct WorktreeHostingTests {
         return operation
     }
 
+    private func commit(_ text: String, to file: String, message: String, in tree: URL) throws {
+        try text.write(to: tree.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        for args in [["add", "."], ["commit", "-qm", message]] { try git(args, in: tree) }
+    }
+
+    private func worktreeInfo(_ agentID: AgentID, in hosted: Hosted) async throws -> RemoteWorktreeInfo {
+        guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
+            throw RemoteCreateAgentError("expected worktree info")
+        }
+        return info
+    }
+
+    /// Deletes the worktree with what `info` warned of confirmed.
+    private func deleteWorktree(_ agentID: AgentID, _ info: RemoteWorktreeInfo, in hosted: Hosted) async throws -> RemoteWorktreeOperation {
+        let id = UUID()
+        _ = try await hosted.client.agentQuery(agentID: agentID, query: .deleteWorktree(operationID: id, confirmedWarning: info.warning, fingerprint: info.fingerprint))
+        return try await finished(id, agentID: agentID, in: hosted)
+    }
+
     @Test func aClientReadsAWorktreeThreadThenDeletesItWithItsCheckout() async throws {
         let hosted = try await host()
         defer { hosted.stop() }
         let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
-        try "fix\n".write(to: URL(fileURLWithPath: checkout).appendingPathComponent("fix.txt"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "fix"]] { try git(args, in: URL(fileURLWithPath: checkout)) }
+        try commit("fix\n", to: "fix.txt", message: "fix", in: URL(fileURLWithPath: checkout))
         let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
 
-        guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
-            Issue.record("expected worktree info"); return
-        }
+        let info = try await worktreeInfo(agentID, in: hosted)
         #expect(info.branch == "agent/fix-login")
         // Over the local socket the client is this Mac's own app: the in-process rule and words.
         #expect(info.warning == "1 commit only on this branch", "the branch's own commit is the loss the client confirms")
 
-        let id = UUID()
-        _ = try await hosted.client.agentQuery(agentID: agentID, query: .deleteWorktree(operationID: id, confirmedWarning: info.warning, fingerprint: info.fingerprint))
-        let operation = try await finished(id, agentID: agentID, in: hosted)
+        let operation = try await deleteWorktree(agentID, info, in: hosted)
 
         #expect(operation.error == nil)
         #expect(!hosted.scratch.server.state.agents.contains { $0.id == agentID })
@@ -107,12 +121,8 @@ struct WorktreeHostingTests {
         #expect(hosted.scratch.server.state.agents.first { $0.id == agentID }?.worktreeOriginalBranch == "agent/fix-login")
 
         _ = try await hosted.client.agentQuery(agentID: agentID, query: .setWorktree(branch: "agent/sign-in", base: nil))
-        guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
-            Issue.record("expected worktree info"); return
-        }
-        let id = UUID()
-        _ = try await hosted.client.agentQuery(agentID: agentID, query: .deleteWorktree(operationID: id, confirmedWarning: info.warning, fingerprint: info.fingerprint))
-        let operation = try await finished(id, agentID: agentID, in: hosted)
+        let info = try await worktreeInfo(agentID, in: hosted)
+        let operation = try await deleteWorktree(agentID, info, in: hosted)
 
         #expect(operation.error == nil)
         #expect(!FileManager.default.fileExists(atPath: checkout))
@@ -128,21 +138,16 @@ struct WorktreeHostingTests {
         let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
         let tree = URL(fileURLWithPath: checkout)
         if onlyThere {
-            try "fix\n".write(to: tree.appendingPathComponent("fix.txt"), atomically: true, encoding: .utf8)
-            for args in [["add", "."], ["commit", "-qm", "fix"]] { try git(args, in: tree) }
+            try commit("fix\n", to: "fix.txt", message: "fix", in: tree)
         }
         let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
         try git(["switch", "-qc", "feat/other", "main"], in: tree)
         await hosted.scratch.server.setAgentCheckouts([agentID], AgentCheckout(branch: "feat/other", changedFiles: 0))
 
-        guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
-            Issue.record("expected worktree info"); return
-        }
+        let info = try await worktreeInfo(agentID, in: hosted)
         #expect(info.branch == "agent/fix-login", "the dialog names the branch Delete removes")
         #expect(info.warning == nil)
-        let id = UUID()
-        _ = try await hosted.client.agentQuery(agentID: agentID, query: .deleteWorktree(operationID: id, confirmedWarning: info.warning, fingerprint: info.fingerprint))
-        let operation = try await finished(id, agentID: agentID, in: hosted)
+        let operation = try await deleteWorktree(agentID, info, in: hosted)
 
         #expect(operation.error == nil)
         #expect(!FileManager.default.fileExists(atPath: checkout))
@@ -159,21 +164,15 @@ struct WorktreeHostingTests {
         defer { hosted.stop() }
         let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
         let tree = URL(fileURLWithPath: checkout)
-        try "# acme-web\nbranch\n".write(to: tree.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "branch"]] { try git(args, in: tree) }
-        try "# acme-web\nmain\n".write(to: hosted.repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "main moves"]] { try git(args, in: hosted.repo) }
+        try commit("# acme-web\nbranch\n", to: "README.md", message: "branch", in: tree)
+        try commit("# acme-web\nmain\n", to: "README.md", message: "main moves", in: hosted.repo)
         let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
         #expect(throws: (any Error).self) { try git(["rebase", "main"], in: tree) }
 
-        guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
-            Issue.record("expected worktree info"); return
-        }
+        let info = try await worktreeInfo(agentID, in: hosted)
         #expect(info.branch == "agent/fix-login")
         #expect(info.warning == "1 uncommitted change")
-        let id = UUID()
-        _ = try await hosted.client.agentQuery(agentID: agentID, query: .deleteWorktree(operationID: id, confirmedWarning: info.warning, fingerprint: info.fingerprint))
-        let operation = try await finished(id, agentID: agentID, in: hosted)
+        let operation = try await deleteWorktree(agentID, info, in: hosted)
 
         #expect(operation.error == nil)
         #expect(!FileManager.default.fileExists(atPath: checkout))
@@ -191,13 +190,9 @@ struct WorktreeHostingTests {
         try git(["commit", "-q", "--allow-empty", "-m", "loose"], in: tree)
         let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
 
-        guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
-            Issue.record("expected worktree info"); return
-        }
+        let info = try await worktreeInfo(agentID, in: hosted)
         #expect(info.warning == "1 commit on no branch or remote")
-        let id = UUID()
-        _ = try await hosted.client.agentQuery(agentID: agentID, query: .deleteWorktree(operationID: id, confirmedWarning: info.warning, fingerprint: info.fingerprint))
-        let operation = try await finished(id, agentID: agentID, in: hosted)
+        let operation = try await deleteWorktree(agentID, info, in: hosted)
 
         #expect(operation.error == nil)
         #expect(!FileManager.default.fileExists(atPath: checkout))
@@ -229,10 +224,8 @@ struct WorktreeHostingTests {
         defer { hosted.stop() }
         let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
         let tree = URL(fileURLWithPath: checkout)
-        try "fix\n".write(to: tree.appendingPathComponent("fix.txt"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "fix"]] { try git(args, in: tree) }
-        try "# acme-web\nmore\n".write(to: hosted.repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "main moves"]] { try git(args, in: hosted.repo) }
+        try commit("fix\n", to: "fix.txt", message: "fix", in: tree)
+        try commit("# acme-web\nmore\n", to: "README.md", message: "main moves", in: hosted.repo)
         let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
         func status() async throws -> RemoteBranchStatus? {
             guard case .branchStatus(let read) = try await hosted.client.agentQuery(agentID: agentID, query: .branchStatus) else { return nil }
@@ -248,10 +241,8 @@ struct WorktreeHostingTests {
         #expect(try await status()?.behind == 0)
 
         // Both sides change the same line: the rebase stops, and Abort leaves the branch as it was.
-        try "# acme-web\nmain\n".write(to: hosted.repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "main again"]] { try git(args, in: hosted.repo) }
-        try "# acme-web\nbranch\n".write(to: tree.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "branch"]] { try git(args, in: tree) }
+        try commit("# acme-web\nmain\n", to: "README.md", message: "main again", in: hosted.repo)
+        try commit("# acme-web\nbranch\n", to: "README.md", message: "branch", in: tree)
         let head = try git(["rev-parse", "HEAD"], in: tree)
         guard case .branchUpdate(let conflict) = try await hosted.client.agentQuery(agentID: agentID, query: .branchUpdate(base: "main", rebase: true)) else {
             Issue.record("expected an update"); return
@@ -269,10 +260,8 @@ struct WorktreeHostingTests {
         defer { hosted.stop() }
         let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
         let tree = URL(fileURLWithPath: checkout)
-        try "fix\n".write(to: tree.appendingPathComponent("fix.txt"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "fix"]] { try git(args, in: tree) }
-        try "# acme-web\nmore\n".write(to: hosted.repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "main moves"]] { try git(args, in: hosted.repo) }
+        try commit("fix\n", to: "fix.txt", message: "fix", in: tree)
+        try commit("# acme-web\nmore\n", to: "README.md", message: "main moves", in: hosted.repo)
         let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
         // The rebase is already under way when its checkout hook runs, and the hook outlasts the limit.
         let hook = hosted.repo.appendingPathComponent(".git/hooks/post-checkout")
@@ -308,8 +297,7 @@ struct WorktreeHostingTests {
         #expect(hosted.queries.handoffBlocker() == nil)
 
         let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
-        try "# acme-web\nmore\n".write(to: hosted.repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
-        for args in [["add", "."], ["commit", "-qm", "main moves"]] { try git(args, in: hosted.repo) }
+        try commit("# acme-web\nmore\n", to: "README.md", message: "main moves", in: hosted.repo)
         let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
         let gate = hosted.scratch.dir.appendingPathComponent("hook-gate")
         let hook = hosted.repo.appendingPathComponent(".git/hooks/post-checkout")

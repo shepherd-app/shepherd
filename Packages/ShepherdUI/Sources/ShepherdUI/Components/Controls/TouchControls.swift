@@ -29,9 +29,9 @@ extension View {
     }
 }
 
-/// A pill button (`gt-btn`): 36pt, 14 medium. `.primary` is the ink fill, `.secondary` the selected fill, `.edge` a hairline only.
+/// A pill button (`gt-btn`): 36pt, 14 medium. `.primary` is the ink fill, `.secondary` the selected fill.
 public struct SHTouchPillStyle: ButtonStyle {
-    public enum Kind: Sendable { case primary, secondary, edge }
+    public enum Kind: Sendable { case primary, secondary }
 
     let kind: Kind
 
@@ -62,8 +62,7 @@ private struct SHTouchPill: View {
             .foregroundStyle(primary ? (enabled ? sh.textOnPrimary : sh.textTertiary) : sh.textPrimary)
             .padding(.horizontal, M.pillPadding)
             .frame(minHeight: M.pillHeight)
-            .background(primary && enabled ? sh.primary : kind == .edge ? .clear : sh.bgSelected, in: Capsule())
-            .overlay { Capsule().strokeBorder(kind == .edge ? sh.lineSubtle : .clear) }
+            .background(primary && enabled ? sh.primary : sh.bgSelected, in: Capsule())
             .opacity(configuration.isPressed ? 0.8 : 1)
             // An unavailable ink pill has its own colors; the others fade.
             .shEnabledOpacity(enabled || primary)
@@ -232,7 +231,6 @@ private struct SHTouchSwitch: View {
             HStack {
                 Button("Answer") {}.buttonStyle(.shTouchPill(.primary))
                 Button("Retry") {}.buttonStyle(.shTouchPill)
-                Button("Edit") {}.buttonStyle(.shTouchPill(.edge))
                 Button("Answer") {}.buttonStyle(.shTouchPill(.primary)).disabled(true)
             }
             SHTouchSegments("Kind", selection: $kind, options: [("Run", "Run"), ("Goal", "Goal")])

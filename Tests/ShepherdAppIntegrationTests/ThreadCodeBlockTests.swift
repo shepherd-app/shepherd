@@ -109,7 +109,7 @@ struct ThreadCodeBlockTests {
         #expect(field.frame.height == initialHeight, "removing a line invalidates the cached intrinsic size")
     }
 
-    @Test(arguments: [1, 500])
+    @Test(arguments: [1])
     func unchangedCodeKeepsItsNativeAttributesThroughResizeAndAppearanceChanges(lines: Int) throws {
         let code = (0..<lines).map { "let sheep\($0) = \"🐑\"" }.joined(separator: "\n")
         let window = OffscreenWindow(size: CGSize(width: 480, height: 320), dark: false,

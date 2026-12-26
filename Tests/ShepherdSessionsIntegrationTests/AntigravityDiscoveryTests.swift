@@ -115,16 +115,7 @@ struct AntigravityDiscoveryTests {
         try await server.addSpace(Space(name: "acme-web", path: host.dir.path))
         let started = Locked([Agent]())
         // As above, it fails before anything is launched.
-        server.automationHosting = AutomationHosting(
-            defaults: { .init(model: "stub/model-a", thinking: .off, serviceTier: .standard, worktreeFetchBeforeCreate: false, projectsEnabled: false) },
-            startAgent: { config in
-                try await server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard, prepare: { id in
-                    let agent = try #require(server.state.agents.first { $0.id == id })
-                    started.withValue { $0.append(agent) }
-                    throw Reached()
-                })
-            },
-            deleteAgent: { _ in }, stopRun: { _ in })
+        server.automationHosting = .failingBeforeLaunch(on: server, started: started, Reached())
         func justUp(switchedOn: Bool = true) {
             let fresh = discovery(root)
             _ = server.harnessOffer.set(["antigravity": switchedOn])
@@ -231,12 +222,14 @@ struct AntigravityDiscoveryTests {
         let again = try await client.listModels(retryFailed: true)
         #expect(again.failedHarnesses == nil && again.newThreadModels?.contains(gemini) == true)
 
-        // Signed out, though its own answer didn't say so.
+        // Signed out, though its own answer didn't say so. The first picker read returns the kept list and refreshes behind it.
         try stub.script(signedIn: false, acp: ["probeFails": "yes"])
         harness.catalog.clear()
         server.harnessOffer.invalidate(.antigravity)
-        let out = try await client.listModels()
-        #expect(out.failedHarnesses == nil && out.newThreadModels?.contains(gemini) == false)
+        try await eventually("the signed-out list without the kept model") {
+            let out = try await client.listModels()
+            return out.failedHarnesses == nil && out.newThreadModels?.contains(gemini) == false
+        }
     }
 
     #if !SHEPHERD_MANAGED_ENGINES

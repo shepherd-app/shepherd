@@ -105,7 +105,6 @@ struct DesignSharedPiecesFlowTests {
             window.layout()
             return [Self.cardPath, Self.home, Self.menu].allSatisfy { color(host, $0).map { near($0, (0, 255, 0)) } == true }
         }
-        #expect(color(host, Self.cardPath).map { near($0, (0, 255, 0)) } == true, "the piece itself")
         #expect(host.tokens[Self.plain] == plainToken, "a board that imports nothing is not redrawn")
         #expect(host.snapshotsTaken > snapshots)
 

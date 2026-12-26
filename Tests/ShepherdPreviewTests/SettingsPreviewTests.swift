@@ -78,8 +78,9 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// Settings as a modal over the window (SettingsModal), rendered through the real window root.
-    @Test(arguments: SettingsSection.allCases)
+    /// Settings as a modal over the window (SettingsModal), rendered through the real window root: a short
+    /// page and the one that fills the area. The modal's frame is the same for every section, and `settings` draws each page.
+    @Test(arguments: [SettingsSection.general, .projects])
     func settingsModal(section: SettingsSection) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
@@ -354,7 +355,7 @@ struct SettingsPreviewTests {
         case "remote":
             sheetKind = .remote
             draft = .init(name: "notion", url: "https://mcp.notion.com/mcp",
-                          check: .oauth(name: "Notion MCP", provider: "Notion", registers: true))
+                          check: .oauth(name: "Notion MCP", provider: "Notion"))
         case "local":
             sheetKind = .local
             draft = .init(name: "grafana", command: "mcp-grafana", args: ["--disable-write"],
@@ -503,8 +504,8 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// The Goals, Computer use and Projects switches on Experiments, off (the default) and on, in both appearances and at text size 1.3.
-    @Test(arguments: ["goals", "computer-use", "projects"], [false, true])
+    /// The Goals, Computer use and Projects switches on Experiments, all off (the default) and each on, in both appearances and at text size 1.3.
+    @Test(arguments: [("goals", false), ("goals", true), ("computer-use", true), ("projects", true)])
     func settingsExperimentSwitch(_ experiment: String, _ enabled: Bool) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
@@ -587,7 +588,7 @@ struct SettingsPreviewTests {
                     UpdateChannelRow(edition: .nightly, channel: .constant(.nightly))
                 }
             }
-            .padding(AppLayout.settingsWideSides)
+            .padding(40)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Color.sh.bgWindow)
         }

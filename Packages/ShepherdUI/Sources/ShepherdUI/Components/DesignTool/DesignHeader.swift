@@ -330,24 +330,12 @@ public struct SHDesignCapsuleDivider: View {
 }
 #endif
 
-extension SHDesignHeader where Trailing == EmptyView {
-    public init(_ title: String, style: Style, section: String = "Designs", status: Status? = nil, leadingInset: CGFloat = 0,
-                sidebar: (() -> Void)? = nil, sidebarShortcut: String? = nil, designs: @escaping () -> Void) {
-        self.init(title, style: style, section: section, status: status, leadingInset: leadingInset, sidebar: sidebar,
-                  sidebarShortcut: sidebarShortcut, designs: designs) { EmptyView() }
-    }
-}
-
 /// The design's chat pane tabs (DZCanvas). On the Mac they are the side pane's strip: 44pt over a
 /// hairline, 28pt tab pills 2pt apart in 13 (the current one on `bgSelected`, medium, in
 /// `textPrimary`; the others `textSecondary`), a count in 12 `textTertiary`; the pane's ⋯ menu
-/// (`SHOptionsMenu`) is laid over its trailing end by the caller. On iPad (`.touch`, iPadDesign) the tabs are 44pt tall in 14, 16pt in,
+/// (`SHOptionsMenu`) is laid over its trailing end by the caller. On iPad (iPadDesign) the tabs are 44pt tall in 14, 16pt in,
 /// their counts in the tab's own type ("Comments 3").
 public struct SHDesignPaneTabs: View {
-    public enum Size: Sendable {
-        case regular, touch
-    }
-
     public struct Tab: Identifiable, Equatable, Sendable {
         public let id: String
         public let title: String
@@ -362,24 +350,23 @@ public struct SHDesignPaneTabs: View {
 
     let tabs: [Tab]
     let selection: String
-    let size: Size
     let select: (String) -> Void
 
-    public init(_ tabs: [Tab], selection: String, size: Size = .regular, select: @escaping (String) -> Void = { _ in }) {
+    public init(_ tabs: [Tab], selection: String, select: @escaping (String) -> Void = { _ in }) {
         self.tabs = tabs
         self.selection = selection
-        self.size = size
         self.select = select
     }
 
     public var body: some View {
         #if os(macOS)
-        if size == .touch { segmented } else { pills }
+        pills
         #else
         segmented
         #endif
     }
 
+    #if os(iOS)
     /// iPadDesign: the tabs as a segmented capsule on `bgSelected`, 36pt tall with 3pt around its
     /// tabs, the current one a `bgRaised` capsule on the lift in `textPrimary`, the rest
     /// `textSecondary`, all in 13 medium, a count in regular `textTertiary` ("Comments 2").
@@ -410,8 +397,7 @@ public struct SHDesignPaneTabs: View {
         .background(Color.sh.bgSelected, in: Capsule())
         .padding(SH.Space.l)
     }
-
-    #if os(macOS)
+    #else
     private var pills: some View {
         let M = SHDesignChrome.self
         return HStack(spacing: SH.Space.xxs) {

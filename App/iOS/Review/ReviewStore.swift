@@ -190,8 +190,6 @@ final class ReviewStore {
     /// The file list's rows and the review's totals, derived with each change.
     private(set) var summaries: [ReviewFileSummary] = []
     private(set) var totals = ReviewTotals(files: 0, added: 0, removed: 0, viewed: 0)
-    /// The iPad's file chips, one per row.
-    private(set) var chips: [SHFileStrip.Item] = []
     /// Comments by file, then line, so a line finds its comment without a scan.
     private(set) var commentsByFile: [String: [Int: ReviewComment]] = [:]
     /// Unchanged lines the reader opened, by file (old line numbers), kept across reloads.
@@ -1152,9 +1150,6 @@ final class ReviewStore {
         let (rows, totals) = reviewSummaries(listed: entries, comments: comments, viewed: viewed)
         if summaries != rows {
             summaries = rows
-            chips = rows.map {
-                SHFileStrip.Item(id: $0.id, path: $0.path, status: SHFileStatus($0.status), added: $0.added, removed: $0.removed, isViewed: $0.viewed)
-            }
         }
         if self.totals != totals { self.totals = totals }
         let byFile = comments.reduce(into: [String: [Int: ReviewComment]]()) { $0[$1.fileID, default: [:]][$1.lineID] = $1 }

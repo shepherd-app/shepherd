@@ -66,7 +66,7 @@ struct SubagentReplyTests {
     static func pressingTheTray() async throws {
         AccessibilityNode.enable()
         let runs = [working, asked]
-        let rows = SubagentPresentation.tray(NativeSubagentTray(runs)).rows
+        let rows = NativeSubagentTray(runs).rows.map(SubagentPresentation.row)
         let log = Log()
         let actions = SubagentActions(
             inspect: { log.opened.append($0.runID) },

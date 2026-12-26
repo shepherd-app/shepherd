@@ -5,10 +5,6 @@ import ShepherdProtocol
 
 @Suite("Subagent cards")
 struct SubagentCardTests {
-    @Test func boardRunsMapToTheFourCardStates() {
-        #expect(Board.cards.map(nativeSubagentState) == [.running, .asked, .done, .failed])
-    }
-
     @Test(arguments: [
         ("queued", false, NativeSubagentState.running), ("running", false, .running), ("complete", false, .done),
         ("failed", false, .failed), ("stopped", false, .failed), ("rejected", false, .failed), ("paused", false, .failed),

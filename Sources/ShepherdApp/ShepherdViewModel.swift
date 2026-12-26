@@ -357,7 +357,6 @@ final class ShepherdViewModel {
     /// shown in place of the agent's own layout while `remoteInspectingAgent` is set.
     var remoteInspectorTabs: [RemoteAgentRef: TabID] = [:]
     var remoteInspectingAgent: RemoteAgentRef?
-    var remoteInspectionRequest = UUID()
     var remoteRenameTarget: RemoteAgentRef?
     /// A thread group being made or renamed (AppDialogs). Ephemeral.
     var threadGroupNameTarget: ThreadGroupNameTarget?
@@ -753,7 +752,7 @@ final class ShepherdViewModel {
     /// mounts at that moment.
     @ObservationIgnored var shownTabIDs: Set<TabID> = []
     @ObservationIgnored var parkSweepTimer: Timer?
-    /// One-shot launch guard for autoStartAutomations.
+    /// One-shot launch guard for startRemoteAutomationWatch.
     var didAutoStartAutomations = false
     /// Recently selected agents, most recent last, no duplicates. When the
     /// selected agent goes away (⌘⇧W, process exit) selection returns to the
@@ -1056,7 +1055,7 @@ final class ShepherdViewModel {
         holdsForWelcome = false
         if didAdopt, !didAutoStartAutomations {
             didAutoStartAutomations = true
-            autoStartAutomations()
+            startRemoteAutomationWatch()
         }
     }
 
@@ -1261,7 +1260,7 @@ final class ShepherdViewModel {
         // launch's welcome step is over.
         if !didAutoStartAutomations, !holdsForWelcome {
             didAutoStartAutomations = true
-            autoStartAutomations()
+            startRemoteAutomationWatch()
         }
         // A design on screen that went (deleted here, or by another device on this host): the
         // window goes back to Designs (DesignDeleted), not to another thread.

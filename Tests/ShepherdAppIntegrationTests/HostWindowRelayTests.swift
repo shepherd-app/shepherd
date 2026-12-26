@@ -16,7 +16,6 @@ struct HostWindowRelayTests {
     private struct Host {
         let scratch: ScratchServer
         let socket: String
-        let token: String
         let agent: AgentFixture
     }
 
@@ -28,10 +27,8 @@ struct HostWindowRelayTests {
         let agent = Fixture.agent("web", in: space)
         try await scratch.server.putState(Fixture.state(spaces: [space], agents: [agent]))
         let socket = scratch.dir.appendingPathComponent("h.sock").path
-        let tokenURL = scratch.dir.appendingPathComponent("remote-token")
-        try scratch.server.startLocalListener(path: socket, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        return Host(scratch: scratch, socket: socket, token: token, agent: agent)
+        try scratch.server.startLocalListener(path: socket)
+        return Host(scratch: scratch, socket: socket, agent: agent)
     }
 
     private func ask(_ client: ExtensionClient, _ message: ExtensionMessage) async throws -> ExtensionReply {
@@ -52,11 +49,8 @@ struct HostWindowRelayTests {
         }
         #expect(closed == SessionServer.reviewWindowClosed)
 
-        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: h.socket, token: h.token, host: h.scratch)
-        defer {
-            for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
-            try? FileManager.default.removeItem(at: clientDir)
-        }
+        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: h.socket, host: h.scratch)
+        defer { LocalClientTests.close(hosts, clientDir) }
         guard case .reviewResult(2, let ready) = try await ask(pi, .requestReview(id: 2, agentID: id, cwd: nil, reference: nil)) else {
             Issue.record("review_diff not relayed to the app"); return
         }
@@ -71,17 +65,14 @@ struct HostWindowRelayTests {
         defer { h.scratch.stop() }
         let phone = RemoteHostClient(localSocket: h.socket)
         // A paired iPhone draws no window: it never lists the app relay.
-        _ = try await phone.connect(host: "", port: 0, token: h.token, clientName: "iPhone",
+        _ = try await phone.connect(host: "", port: 0, token: "", clientName: "iPhone",
                                     capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.appRelayCapability })
         defer { phone.disconnect() }
         #expect(phone.capabilities.contains(RemoteProtocol.hostUpdateCapability))
         #expect(try await phone.hostUpdate(.status).error == SessionServer.hostUpdateWindowClosed)
 
-        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: h.socket, token: h.token, host: h.scratch)
-        defer {
-            for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
-            try? FileManager.default.removeItem(at: clientDir)
-        }
+        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: h.socket, host: h.scratch)
+        defer { LocalClientTests.close(hosts, clientDir) }
         let relayed = try await phone.hostUpdate(.status)
         #expect(relayed.error != SessionServer.hostUpdateWindowClosed, "answered by the app's updater")
         var own = await AppUpdater.shared.remoteUpdate(.status, authorized: { @Sendable in true })
@@ -123,11 +114,8 @@ struct HostWindowRelayTests {
         }
         #expect(code == "unavailable" && message == SessionServer.spaceDeleteWindowClosed)
 
-        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: h.socket, token: h.token, host: h.scratch)
-        defer {
-            for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
-            try? FileManager.default.removeItem(at: clientDir)
-        }
+        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: h.socket, host: h.scratch)
+        defer { LocalClientTests.close(hosts, clientDir) }
         guard case .projectResult(3, let asked?, false) = try await ask(pi, .deleteProject(id: 3, agentID: id, projectID: space.id)) else {
             Issue.record("project_delete not relayed to the app"); return
         }

@@ -678,19 +678,12 @@ struct MCPStoreTests {
     }
 
     @Test(arguments: [
-        ("npx @playwright/mcp@latest", "playwright"), ("mcp-grafana --disable-write", "grafana"),
-        ("uvx postgres-mcp --access-mode=restricted", "postgres"), ("npx -y @modelcontextprotocol/server-filesystem /tmp", "modelcontextprotocol"),
+        (["npx", "@playwright/mcp@latest"], "playwright"), (["mcp-grafana", "--disable-write"], "grafana"),
+        (["uvx", "postgres-mcp", "--access-mode=restricted"], "postgres"),
+        (["npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp"], "modelcontextprotocol"),
     ])
-    func aCommandSuggestsItsServersName(command: String, name: String) {
-        #expect(MCPServerName.suggested(forCommand: MCPCommandLine.split(command)) == name)
-    }
-
-    @Test func commandLinesSplitLikeAShell() {
-        #expect(MCPCommandLine.split(#"node "/path with space/server.js" --flag='a b' x\ y"#)
-            == ["node", "/path with space/server.js", "--flag=a b", "x y"])
-        #expect(MCPCommandLine.join(["node", "/path with space/s.js"]) == "node '/path with space/s.js'")
-        let arguments = ["server", "--password", "", "tab\tvalue", "a'b", "a\\b", "\"quoted\"", "${TOKEN}", "--read-only"]
-        #expect(MCPCommandLine.split(MCPCommandLine.join(arguments)) == arguments)
+    func aCommandSuggestsItsServersName(command: [String], name: String) {
+        #expect(MCPServerName.suggested(forCommand: command) == name)
     }
 
     @Test(arguments: [("my-server", "mcp__my_server", true), ("My_Server2", "mcp__My_Server2", true), ("a.b", "mcp__a.b", false), ("", "mcp__", false), ("é", "mcp__é", false)])

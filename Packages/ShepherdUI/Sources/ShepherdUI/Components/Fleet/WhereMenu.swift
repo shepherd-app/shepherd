@@ -5,9 +5,6 @@ import SwiftUI
 
 /// One row of the popover: Auto, or a Mac.
 public struct SHFleetPlaceRow: Identifiable, Equatable, Sendable {
-    /// How the row's gauge and word are colored.
-    public enum Tone: Sendable { case good, warn, bad, quiet }
-
     public var id: String
     public var title: String
     /// "18% CPU · 41 GB free · plugged in".
@@ -16,17 +13,15 @@ public struct SHFleetPlaceRow: Identifiable, Equatable, Sendable {
     public var room: Double
     /// "most", "little", "asleep", or the Mac Auto would pick.
     public var roomWord: String
-    public var tone: Tone
     public var isCurrent: Bool
     public var isEnabled: Bool
 
-    public init(id: String, title: String, detail: String, room: Double, roomWord: String, tone: Tone, isCurrent: Bool, isEnabled: Bool = true) {
+    public init(id: String, title: String, detail: String, room: Double, roomWord: String, isCurrent: Bool, isEnabled: Bool = true) {
         self.id = id
         self.title = title
         self.detail = detail
         self.room = room
         self.roomWord = roomWord
-        self.tone = tone
         self.isCurrent = isCurrent
         self.isEnabled = isEnabled
     }
@@ -44,15 +39,13 @@ public enum SHFleetPlaceMetrics {
 /// The pointer or the keyboard highlights it; a disabled Mac reads quiet and takes no click.
 public struct SHFleetPlaceMenuRow: View, Equatable {
     let row: SHFleetPlaceRow
-    let word: String
     let highlighted: Bool
     let index: Int
     let onHighlight: (Int) -> Void
     let action: () -> Void
 
-    public init(_ row: SHFleetPlaceRow, word: String, highlighted: Bool, index: Int, onHighlight: @escaping (Int) -> Void, action: @escaping () -> Void) {
+    public init(_ row: SHFleetPlaceRow, highlighted: Bool, index: Int, onHighlight: @escaping (Int) -> Void, action: @escaping () -> Void) {
         self.row = row
-        self.word = word
         self.highlighted = highlighted
         self.index = index
         self.onHighlight = onHighlight
@@ -60,7 +53,7 @@ public struct SHFleetPlaceMenuRow: View, Equatable {
     }
 
     public nonisolated static func == (a: SHFleetPlaceMenuRow, b: SHFleetPlaceMenuRow) -> Bool {
-        a.row == b.row && a.word == b.word && a.highlighted == b.highlighted && a.index == b.index
+        a.row == b.row && a.highlighted == b.highlighted && a.index == b.index
     }
 
     public var body: some View {
@@ -86,7 +79,7 @@ public struct SHFleetPlaceMenuRow: View, Equatable {
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: SH.Space.xs) {
                 SHMeter(fraction: row.room, height: SHFleetPlaceMetrics.gaugeHeight)
-                Text(word).font(.sh(.caption, weight: .regular)).foregroundStyle(sh.textSecondary).lineLimit(1)
+                Text(row.roomWord).font(.sh(.caption, weight: .regular)).foregroundStyle(sh.textSecondary).lineLimit(1)
             }
             .frame(width: SHFleetPlaceMetrics.roomColumn, alignment: .trailing)
         }

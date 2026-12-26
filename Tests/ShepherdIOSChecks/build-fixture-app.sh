@@ -32,7 +32,7 @@ made_from() {
     xcrun --sdk iphonesimulator --show-sdk-path
     shasum -a 256 Tests/ShepherdIOSChecks/build-fixture-app.sh "${sources[@]}"
     find App/iOS/Assets.xcassets -type f -print0 | sort -z | xargs -0 shasum -a 256
-    find "$products" ${headers[@]+"${headers[@]}"} -type f ! -path '*.app/*' ! -path '*.appex/*' -print0 | sort -z | xargs -0 stat -f '%N %z %Fm'
+    find "$products" ${headers[@]+"${headers[@]}"} -type f ! -path '*.app/*' ! -path '*.appex/*' -print0 | sort -z | xargs -0 /usr/bin/stat -f '%N %z %Fm'
 }
 record="$app.made-from"
 now=$(made_from | shasum -a 256)
@@ -62,7 +62,7 @@ cat > "$app/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 full_screen=true; if [[ "$windows" == true ]]; then full_screen=false; fi
-sed -i '' -e "s|<MULTIPLE_WINDOWS/>|<$windows/>|" -e "s|<FULL_SCREEN/>|<$full_screen/>|" "$app/Info.plist"
+/usr/bin/sed -i '' -e "s|<MULTIPLE_WINDOWS/>|<$windows/>|" -e "s|<FULL_SCREEN/>|<$full_screen/>|" "$app/Info.plist"
 xcrun --sdk iphonesimulator swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios27.0-simulator -swift-version 5 \
     -j 4 -Onone -D DEBUG -I "$products" "${wrappers[@]}" \
     "$products/ShepherdCore.o" "$products/ShepherdProtocol.o" "$products/ShepherdRemote.o" "$products/ShepherdSidebar.o" "$products/ShepherdViews.o" "$products/ShepherdUI.o" \

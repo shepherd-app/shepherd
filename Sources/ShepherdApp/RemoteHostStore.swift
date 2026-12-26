@@ -473,10 +473,6 @@ final class RemoteHostStore {
     /// False keeps every host disconnected: a unit test's hosts, which never open a socket.
     private let connects: Bool
 
-    var hosts: [HostConfig] {
-        allConnections.map(\.config)
-    }
-
     /// The remote threads polling on screen in any window: each connected host that offers revision hints is asked
     /// for its own ordinary ones (`RemoteThreadHints`), only when that set changes. Polling stays as the fallback.
     func updateThreadHints(live: Set<RemoteAgentRef>) {

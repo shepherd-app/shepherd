@@ -54,10 +54,6 @@ struct MobileShortcutTests {
         #expect(MobileShortcut.focusComposer.display == "⌘/")
     }
 
-    @Test func newWindowUsesOptionCommandN() {
-        #expect(MobileShortcut.newWindow.shortcut == KeyboardShortcut("n", modifiers: [.command, .option]))
-    }
-
     @Test(arguments: [(MobileShortcut.newThread, "⌘N"), (.newWindow, "⌥⌘N"), (.toggleSidebar, "⇧⌘S"), (.search, "⌘K"), (.goTo, "⌘P"), (.find, "⌘F")])
     func chordsReadAsTheMacShowsThem(action: MobileShortcut, display: String) {
         #expect(action.display == display)

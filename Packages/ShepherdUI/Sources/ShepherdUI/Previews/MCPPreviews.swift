@@ -35,7 +35,6 @@ private let signInSteps: [MCPSignInSheetModel.Step] = [
 #Preview("MCP server rows") {
     SHPreviewBoth {
         VStack(spacing: 0) {
-            MCPServerListHeader()
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 MCPServerRow(row, open: false, first: index == 0, actions: noActions)
             }

@@ -31,7 +31,6 @@ public struct SHSubagentTrayMetrics: Sendable {
     public var rowSpacing: CGFloat
     public var rowLeading: CGFloat
     public var rowTrailing: CGFloat
-    public var nameWidth: CGFloat
     public var nameSize: CGFloat
     public var textSize: CGFloat
     public var subjectSize: CGFloat
@@ -46,7 +45,7 @@ public struct SHSubagentTrayMetrics: Sendable {
     public static let pointer = SHSubagentTrayMetrics(
         headerHeight: 36, headerLeading: 14, headerTrailing: 10, headerGlyph: 12, titleSize: 13,
         headerButton: SH.Height.controlS, rowHeight: 46, rowSpacing: 10, rowLeading: SH.Space.m, rowTrailing: SH.Space.m,
-        nameWidth: 72, nameSize: 13, textSize: 12, subjectSize: 12, trailingSlot: SH.Height.controlS,
+        nameSize: 13, textSize: 12, subjectSize: 12, trailingSlot: SH.Height.controlS,
         showsDiff: true, cardRadius: SH.Radius.xl)
     /// A row's inset from the card, its radius, and the card's padding above the header and under the rows.
     public static let macRowMargin: CGFloat = SH.Space.s
@@ -56,18 +55,18 @@ public struct SHSubagentTrayMetrics: Sendable {
     public static let pointer = SHSubagentTrayMetrics(
         headerHeight: 32, headerLeading: SH.Space.l, headerTrailing: SH.Space.s, headerGlyph: 12, titleSize: 12,
         headerButton: SH.Height.controlS, rowHeight: 36, rowSpacing: 9, rowLeading: SH.Space.l, rowTrailing: SH.Space.s,
-        nameWidth: 72, nameSize: 12, textSize: 12.5, subjectSize: 11.5, trailingSlot: SH.Height.controlS,
+        nameSize: 12, textSize: 12.5, subjectSize: 11.5, trailingSlot: SH.Height.controlS,
         showsDiff: true, cardRadius: SH.Radius.m)
     #endif
     public static let pad = SHSubagentTrayMetrics(
         headerHeight: SHTouchQueueMetrics.headerHeight, headerLeading: SH.Space.xl, headerTrailing: SH.Space.xxs, headerGlyph: 13, titleSize: 13,
         headerButton: 36, rowHeight: SH.Height.touch, rowSpacing: SH.Space.l, rowLeading: SH.Space.xl, rowTrailing: SH.Space.xl,
-        nameWidth: 80, nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
+        nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
         showsDiff: true, cardRadius: SHTouchQueueMetrics.cardRadius)
     public static let phone = SHSubagentTrayMetrics(
         headerHeight: SHTouchQueueMetrics.headerHeight, headerLeading: SH.Space.xl, headerTrailing: SH.Space.xxs, headerGlyph: 13, titleSize: 13,
         headerButton: 36, rowHeight: SH.Height.touch, rowSpacing: SH.Space.l, rowLeading: SH.Space.xl, rowTrailing: SH.Space.xl,
-        nameWidth: 68, nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
+        nameSize: 14, textSize: 15, subjectSize: 13, trailingSlot: 34,
         showsDiff: false, cardRadius: SHTouchQueueMetrics.cardRadius)
 
     /// A finished row's chevron.

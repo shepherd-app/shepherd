@@ -162,20 +162,16 @@ public struct SHCardRow<Control: View>: View {
     let problemHelp: String?
     let style: SHCardRowStyle
     let dot: SHRowDot?
-    let monoTitle: Bool
-    let indented: Bool
     let descriptionTone: SHRowTone
     let wrapsDescription: Bool
     @ViewBuilder let control: () -> Control
 
     public init(_ title: String, description: String? = nil, descriptionTone: SHRowTone = .normal, problem: String? = nil, problemHelp: String? = nil,
-                style: SHCardRowStyle = .standard, dot: SHRowDot? = nil, monoTitle: Bool = false, indented: Bool = false,
+                style: SHCardRowStyle = .standard, dot: SHRowDot? = nil,
                 wrapsDescription: Bool = false, @ViewBuilder control: @escaping () -> Control) {
         self.descriptionTone = descriptionTone
         self.wrapsDescription = wrapsDescription
         self.dot = dot
-        self.monoTitle = monoTitle
-        self.indented = indented
         self.title = title
         self.description = description
         self.problem = problem
@@ -191,7 +187,7 @@ public struct SHCardRow<Control: View>: View {
             if let dot { SHRowDotView(dot) }
             VStack(alignment: .leading, spacing: settings ? SHCardRowMetrics.settingsTextSpacing : 3) {
                 Text(title)
-                    .font(monoTitle ? .sh(.mono) : settings ? .sh(.ui, weight: .regular) : .sh(.ui))
+                    .font(settings ? .sh(.ui, weight: .regular) : .sh(.ui))
                     .foregroundStyle(sh.textPrimary)
                     .frame(minHeight: settings ? SHCardRowMetrics.settingsLineHeight : nil, alignment: .leading)
                 if let description {
@@ -227,7 +223,6 @@ public struct SHCardRow<Control: View>: View {
             control()
         }
         .modifier(SHCardRowFrame(settings: settings))
-        .padding(.leading, indented ? SH.Space.xxl : 0)
     }
 }
 

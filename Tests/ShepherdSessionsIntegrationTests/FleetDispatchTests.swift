@@ -886,6 +886,114 @@ struct FleetDispatchTests {
         #expect(await Self.receivedTextCount("Follow up.", on: b, thread: thread) == 1)
     }
 
+    /// How the parent's model came by a result while its turn was still running.
+    enum ResultReading: String, CaseIterable {
+        /// It never asked: the message is the only copy.
+        case unread
+        /// `fleet_wait` or `fleet_read` gave it the whole result, after its message was queued or while it was on its way.
+        case waited, waitedFirst
+        /// What the tool gave it was cut short, or went to a script it ran.
+        case cutShort, script
+
+        /// The messages carrying the result that the model is still to be sent.
+        var messages: Int { self == .waited || self == .waitedFirst ? 0 : 1 }
+    }
+
+    /// A result reaches the parent's model once: as a message, or from the tool it waited with. Whatever leaves that in doubt
+    /// sends the message, and so does the dispatch's next run, even when it ends in the same words.
+    @Test(arguments: ResultReading.allCases)
+    func aResultReachesTheParentsModelOnce(_ reading: ResultReading) async throws {
+        let (a, b, _) = try await Self.pair(isolatedPi: true)
+        defer { a.stop(); b.stop() }
+        let parentID = try await a.local.startThread(.init(spaceID: a.space.id, name: "Ship checkout"))
+        let agent = try #require(a.server.state.agents.first { $0.id == parentID })
+        let parent = Parent(agent: agent, extension: try ExtensionClient(path: a.host.socketPath), mac: a)
+        try await eventually("the parent's Pi to be ready") { @Sendable in
+            await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: parentID)?.isServable == true }
+        }
+        try parent.hello()
+        // The parent is in a turn, held in its first tool call.
+        await a.server.enqueueValue { @Sendable in
+            a.server.rpcThread(forAgent: parentID)?.send(id: UUID(), text: "tools:1 build", delivery: .followUp, images: []) { _ in }
+        }
+        try await eventually("the parent's turn to run") { @Sendable in
+            await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: parentID)?.running == true }
+        }
+
+        let info = try parent.info(try await parent.dispatch("Fix the test.", title: "Fix the test", host: b.name))
+        let id = try #require(UUID(uuidString: info.dispatchID))
+        let thread = try await b.runningThread(dispatch: id)
+        // A running dispatch can still be starting its Pi. The second run needs it to accept a follow-up.
+        try await eventually("the dispatched Pi to accept messages") { @Sendable in
+            await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: thread.id)?.isServable == true }
+        }
+        func finishRun() async throws -> Int {
+            try b.report(thread.id, .working)
+            try await Self.wait("B to see the thread working") { b.server.queue.sync { b.server.fleet?.dispatch.inbound[id]?.startedWorking } == true }
+            await b.server.enqueueValue { @Sendable in b.server.fleet?.dispatch.host.threadResult = { _ in "The test passes now." } }
+            try b.report(thread.id, .done)
+            while true {
+                if case .message(let delivery, let text, .task) = try await parent.read() {
+                    #expect(text.contains("The test passes now."))
+                    return delivery
+                }
+            }
+        }
+        /// The host's own words for the dispatch, given to the model as its tool's answer.
+        func readWithTool(_ reading: ResultReading) async throws {
+            let status = try await parent.status(info)
+            let fields = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any])
+            var words = ShepherdTools.describeDispatch(fields)
+            #expect(words.contains("The test passes now."))
+            if reading == .cutShort { words = String(words.prefix(words.count - 8)) }
+            let result = try JSONDecoder().decode(RPCToolResult.self, from: JSONSerialization.data(withJSONObject: ["content": [["type": "text", "text": words]]]))
+            let script = reading == .script ? "script-call" : nil
+            await a.server.enqueueValue { @Sendable in
+                let rpc = a.server.rpcThread(forAgent: parentID)
+                rpc?.handle(.toolExecutionStart(toolCallId: "wait-1", toolName: "fleet_wait", args: nil, parentToolCallId: script))
+                rpc?.handle(.toolExecutionEnd(toolCallId: "wait-1", toolName: "fleet_wait", result: result, isError: false, parentToolCallId: script))
+            }
+        }
+        @Sendable func queued() async -> Int {
+            await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: parentID)?.items.filter { $0.fleetResultID == id }.count ?? -1 }
+        }
+        @Sendable func sent() async -> Int {
+            await a.server.enqueueValue { @Sendable in
+                guard let rpc = a.server.rpcThread(forAgent: parentID) else { return -1 }
+                return (rpc.history + rpc.live.map(\.value)).filter { $0.role == "user" && $0.blocks.map(\.text).joined().contains("The test passes now.") }.count
+            }
+        }
+
+        let delivery = try await finishRun()
+        if reading == .waitedFirst { try await readWithTool(reading) }
+        try parent.extension.send(.peerMessageReceived(agentID: parentID, deliveryID: delivery))
+        // Answered after the receipt, on the same connection: the message has been queued by now, or dropped.
+        _ = try await parent.status(info)
+        if reading != .waitedFirst {
+            try await eventually("the result to wait in the parent's queue") { @Sendable in await queued() == 1 }
+            if reading != .unread { try await readWithTool(reading) }
+        }
+        try await eventually("the queue to hold what is still to be sent") { @Sendable in await queued() == reading.messages }
+
+        if reading == .waited {
+            // The next run ends in the same words. It is another result, and the model has not read it.
+            _ = try parent.info(try await parent.call {
+                .fleetDispatchMessage(id: $0, agentID: parentID, dispatchID: info.dispatchID, text: "Run it again.", delivery: .followUp)
+            })
+            let second = try await finishRun()
+            try parent.extension.send(.peerMessageReceived(agentID: parentID, deliveryID: second))
+            try await eventually("the second result to wait in the queue") { @Sendable in await queued() == 1 }
+        }
+
+        let expected = reading.messages + (reading == .waited ? 1 : 0)
+        FileManager.default.createFile(atPath: URL(fileURLWithPath: a.space.path).appendingPathComponent("tool-1").path, contents: nil)
+        try await eventually("the parent to finish, with its queue empty") { @Sendable in
+            let idle = await a.server.enqueueValue { @Sendable in a.server.rpcThread(forAgent: parentID).map { !$0.piBusy && $0.items.isEmpty } == true }
+            return await sent() == expected && idle
+        }
+        try await eventuallyOnMain("the dispatch to be done") { a.sent().first?.state == .done }
+    }
+
     @Test func theDispatchOwnerCanRenameTheRunningThreadByDispatchID() async throws {
         let (a, b, _) = try await Self.pair(isolatedPi: true)
         defer { a.stop(); b.stop() }

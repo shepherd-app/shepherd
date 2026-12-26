@@ -73,7 +73,4 @@ enum SlashCommandWords {
         isOn ? "Turn off to disable /\(name) in every thread, typed or picked from the / menu."
              : "Disabled. /\(name) can't be invoked until you turn it back on."
     }
-
-    /// An off row's line under its name.
-    static let disabled = "Disabled. Cannot be invoked until re-enabled."
 }

@@ -37,12 +37,6 @@ enum SubagentPresentation {
         return options.isEmpty ? question : question + "\n\nIt offered: " + options.joined(separator: " · ")
     }
 
-    /// The pill's word where the state's own word would mislead ("Paused" is not "Queued").
-    static func stateLabel(_ run: ChildRun) -> String? {
-        if nativeSubagentState(run) == .asked { return "Waiting on parent" }
-        return nativeSubagentState(run) == .running && run.paused == true ? "Paused" : nil
-    }
-
     // MARK: Tray
 
     /// A phase on Shepherd Design's one status enum: queued runs, paused runs and runs waiting on
@@ -54,12 +48,6 @@ enum SubagentPresentation {
         case .done: .done
         case .failed: .failed
         }
-    }
-
-    /// The store's tray as the tray's rows and header draw it. Presents every row: the dock builds
-    /// only the rows in view (`row`), and its header alone is `summary`.
-    static func tray(_ tray: NativeSubagentTray) -> (summary: SHSubagentTraySummary, rows: [SHSubagentTrayRun]) {
-        (summary(tray), tray.rows.map(row))
     }
 
     /// The tray's header: its title, its first `NativeSubagentTray.maxCells` cells and its tally. Reads no row.

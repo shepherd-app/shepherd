@@ -48,20 +48,7 @@ struct ThreadHeavySnapshotTests {
         guard let scroll else { return -1 }
         var region = scroll.convert(scroll.bounds, to: window.host)
         region.size.height = max(1, region.height - scroll.contentInsets.bottom - 24)
-        let capture = FrameTimer.capture(window, region)
-        return capture.data.withUnsafeBytes { raw -> Int in
-            let p = raw.bindMemory(to: UInt8.self)
-            let (r, g, b) = (Int(p[0]), Int(p[1]), Int(p[2]))
-            var count = 0
-            for y in 0..<capture.height {
-                let row = y * capture.bytesPerRow
-                for x in 0..<capture.width {
-                    let i = row + x * 4
-                    if abs(Int(p[i]) - r) > 12 || abs(Int(p[i + 1]) - g) > 12 || abs(Int(p[i + 2]) - b) > 12 { count += 1 }
-                }
-            }
-            return count
-        }
+        return FrameTimer.capture(window, region).ink
     }
 
     @Test func aTurnThatFinishesWhileAnotherThreadIsShownLeavesItsHistoryOnScreen() async throws {

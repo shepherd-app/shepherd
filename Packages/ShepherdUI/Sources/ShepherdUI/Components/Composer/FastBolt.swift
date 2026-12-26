@@ -7,9 +7,6 @@ import SwiftUI
 ///
 /// It is hidden from VoiceOver: the control that wears it says "Fast" itself.
 public struct SHFastBolt: View {
-    /// The SF Symbol for a raised tier (`SHGlyph.fastBolt`).
-    public static let symbol = SHGlyph.fastBolt.symbolName
-
     public init() {}
 
     public var body: some View {

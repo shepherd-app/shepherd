@@ -126,7 +126,7 @@ export function ensureChildAgents() {
   const home = shared ? path.dirname(shared) : getAgentDir();
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   if (fs.lstatSync(home).isSymbolicLink() || !fs.lstatSync(home).isDirectory()) throw Error("Shepherd's support folder cannot be a symbolic link");
-  const dir = shared ?? path.join(home, "agents");
+  const dir = shared || path.join(home, "agents");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (fs.lstatSync(dir).isSymbolicLink() || !fs.lstatSync(dir).isDirectory()) throw Error("The subagent folder cannot be a symbolic link");
   const homeIdentity = fs.lstatSync(home), dirIdentity = fs.lstatSync(dir);

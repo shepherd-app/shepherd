@@ -227,7 +227,7 @@ final class HooksModel {
         let targets = saveTargets
         let target = path.flatMap { p in targets.first { $0.path == p } }
             ?? spaceRoot.flatMap { root in targets.first { $0.root == self.root(root) } } ?? targets[0]
-        editor = HookEditorModel(adding: draft, target: target, targets: targets, home: home)
+        editor = HookEditorModel(adding: draft, target: target, targets: targets)
         editor?.saved = saved
     }
 
@@ -236,7 +236,7 @@ final class HooksModel {
         if !targets.contains(where: { $0.path == entry.file }) {
             targets.append(HookSaveTarget(path: entry.file, label: sourceLabel(entry), root: entry.scope.root))
         }
-        editor = HookEditorModel(editing: entry, targets: targets, label: sourceLabel(entry), home: home)
+        editor = HookEditorModel(editing: entry, targets: targets, label: sourceLabel(entry))
     }
 
     func edit(hash: String) {

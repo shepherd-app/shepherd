@@ -429,30 +429,40 @@ struct ComposerSkillChipTests {
         try await expectTheFieldBack(selection, text, claimed: true)
     }
 
-    private func expectTheFieldBack(_ selection: NSRange, _ text: String, claimed: Bool) async throws {
-        var draft = text
+    /// A window showing the composer's field, or the question that takes its place.
+    @MainActor
+    private final class FieldOrQuestion {
+        var draft: String
         var focused = true
         let caret = ComposerCaret()
         let window = OffscreenWindow(size: CGSize(width: 500, height: 200))
-        defer { window.close() }
+
+        init(draft: String) { self.draft = draft }
+
         func render(field shown: Bool) {
             window.show(VStack {
                 if shown {
-                    ComposerTextField(text: Binding(get: { draft }, set: { draft = $0 }), caret: caret, placeholder: "Message",
-                                      label: "Message", focus: Binding(get: { focused }, set: { focused = $0 }), attach: { _ in })
+                    ComposerTextField(text: Binding(get: { self.draft }, set: { self.draft = $0 }), caret: caret, placeholder: "Message",
+                                      label: "Message", focus: Binding(get: { self.focused }, set: { self.focused = $0 }), attach: { _ in })
                 } else {
                     Text("Question")
                 }
             })
         }
+
         func editor() async throws -> ComposerTextField.Editor {
-            try await eventuallyOnMain("the editor to focus") { window.window.firstResponder is ComposerTextField.Editor }
+            try await eventuallyOnMain("the editor to focus") { self.window.window.firstResponder is ComposerTextField.Editor }
             return try #require(window.window.firstResponder as? ComposerTextField.Editor)
         }
-        render(field: true)
-        let first = try await editor()
+    }
+
+    private func expectTheFieldBack(_ selection: NSRange, _ text: String, claimed: Bool) async throws {
+        let composer = FieldOrQuestion(draft: text)
+        defer { composer.window.close() }
+        composer.render(field: true)
+        let first = try await composer.editor()
         first.insertText("q", replacementRange: NSRange(location: (first.string as NSString).length, length: 0))
-        let typed = draft
+        let typed = composer.draft
         let undo = try #require(first.undoManager)
         try await eventuallyOnMain("the undo group to close") { undo.groupingLevel == 0 }
         let length = (first.string as NSString).length
@@ -460,66 +470,49 @@ struct ComposerSkillChipTests {
                                        length: min(selection.length, length - min(selection.location, length))))
         let left = first.selectedRange()
 
-        focused = false
-        render(field: false)
-        try await eventuallyOnMain("the field to leave") { window.window.firstResponder !== first }
-        focused = !claimed
-        render(field: true)
+        composer.focused = false
+        composer.render(field: false)
+        try await eventuallyOnMain("the field to leave") { composer.window.window.firstResponder !== first }
+        composer.focused = !claimed
+        composer.render(field: true)
         if claimed {
-            focused = true
-            render(field: true)
+            composer.focused = true
+            composer.render(field: true)
         }
-        let second = try await editor()
+        let second = try await composer.editor()
 
         #expect(second.selectedRange() == left)
         // Dictation and ⌫ read the caret from here, before the selection moves again.
         let field = try #require((second.delegate as AnyObject?) as? ComposerTextField.Field)
-        #expect(caret.range == field.draftRange(left))
+        #expect(composer.caret.range == field.draftRange(left))
         #expect(SHSkillChips.text(of: try #require(second.textStorage)) == typed)
         second.undoManager?.undo()
-        #expect(draft == text)
+        #expect(composer.draft == text)
     }
 
     @Test(arguments: ["look today", "/skill:review look today"])
     func aTypedTokenStaysWordsThroughAQuestionCard(_ start: String) async throws {
-        var draft = start
-        var focused = true
-        let caret = ComposerCaret()
-        let window = OffscreenWindow(size: CGSize(width: 500, height: 200))
-        defer { window.close() }
-        func render(field shown: Bool) {
-            window.show(VStack {
-                if shown {
-                    ComposerTextField(text: Binding(get: { draft }, set: { draft = $0 }), caret: caret, placeholder: "Message",
-                                      label: "Message", focus: Binding(get: { focused }, set: { focused = $0 }), attach: { _ in })
-                } else {
-                    Text("Question")
-                }
-            })
-        }
-        func editor() async throws -> ComposerTextField.Editor {
-            try await eventuallyOnMain("the editor to focus") { window.window.firstResponder is ComposerTextField.Editor }
-            return try #require(window.window.firstResponder as? ComposerTextField.Editor)
-        }
-        render(field: true)
-        let first = try await editor()
+        let composer = FieldOrQuestion(draft: start)
+        defer { composer.window.close() }
+        composer.render(field: true)
+        let first = try await composer.editor()
         first.insertText(" /skill:debug", replacementRange: NSRange(location: (first.string as NSString).length, length: 0))
-        let typed = draft
+        let typed = composer.draft
         let shown = first.string
         let undo = try #require(first.undoManager)
         try await eventuallyOnMain("the undo group to close") { undo.groupingLevel == 0 }
 
-        focused = false
-        render(field: false)
-        try await eventuallyOnMain("the field to leave") { window.window.firstResponder !== first }
-        focused = true
-        render(field: true)
-        let second = try await editor()
+        composer.focused = false
+        composer.render(field: false)
+        try await eventuallyOnMain("the field to leave") { composer.window.window.firstResponder !== first }
+        composer.focused = true
+        composer.render(field: true)
+        let second = try await composer.editor()
 
         #expect(second.string == shown)
-        #expect(draft == typed)
+        #expect(composer.draft == typed)
         second.undoManager?.undo()
-        #expect(draft == start)
+        #expect(composer.draft == start)
     }
 
     /// A draft replaced from outside takes the history with it: its offsets are the old words'.

@@ -76,8 +76,15 @@ private struct NeedsYouSplit: View {
     let failures: [String: String]
     @State private var chosen: String?
 
+    init(items: [FleetAttention], answering: Set<String>, failures: [String: String]) {
+        self.items = items
+        self.answering = answering
+        self.failures = failures
+        _chosen = State(initialValue: NeedsYouSelection.latch(chosen: nil, in: items))
+    }
+
     var body: some View {
-        let current = items.first { $0.id == chosen } ?? items[0]
+        let current = NeedsYouSelection.current(chosen: chosen, in: items) ?? items[0]
         PadListDetail(listWidth: MobileLayout.inboxListWidth) {
             VStack(spacing: 0) {
                 // "Needs you" over "2 waiting", each column under its own bar (iPadInbox).
@@ -105,6 +112,12 @@ private struct NeedsYouSplit: View {
         } single: {
             // Too narrow for both (iPhone Duo): the phone's cards, answered in place.
             NeedsYouCards(items: items, answering: answering, failures: failures, showsTitle: true)
+        }
+        .onAppear {
+            chosen = NeedsYouSelection.latch(chosen: chosen, in: items)
+        }
+        .onChange(of: items.map(\.id)) {
+            chosen = NeedsYouSelection.latch(chosen: chosen, in: items)
         }
     }
 }

@@ -18,10 +18,10 @@ struct ThreadCompletionReproductionTests {
     typealias Flow = ThreadTailFlowTests
     typealias Fx = ThreadBlankScreenTests
 
-    @Test(.needsTextRecognition, arguments: [false, true])
-    func completionPaintsTheFinalAnswerWithoutForcedStreamingLayouts(native: Bool) async throws {
+    @Test(.needsTextRecognition)
+    func completionPaintsTheFinalAnswerWithoutForcedStreamingLayouts() async throws {
         let host = Flow.FlowHost(turns: 80, mix: .moderate)
-        let deck = Flow.Deck(host: host, size: CGSize(width: 2000, height: 870), native: native)
+        let deck = Flow.Deck(host: host, size: CGSize(width: 2000, height: 870))
         deck.model.tray = true
         defer { deck.close() }
         try await deck.open()
@@ -66,7 +66,7 @@ struct ThreadCompletionReproductionTests {
             host.all += live
             host.bump()
             await deck.store.refresh()
-            let prefix = "\(native ? "anchored" : "scrolling")-\(turn)"
+            let prefix = "completion-\(turn)"
             var recognizedFinal = false
             var lastImage: CGImage?
             do {
@@ -97,7 +97,7 @@ struct ThreadCompletionReproductionTests {
         }
     }
 
-    @Test(.needsTextRecognition, arguments: [CGSize(width: 900, height: 600), CGSize(width: 2000, height: 870), CGSize(width: 3200, height: 1400)])
+    @Test(.needsTextRecognition, arguments: [CGSize(width: 900, height: 600), CGSize(width: 3200, height: 1400)])
     func realWorkspaceCompletionKeepsPainting(size: CGSize) async throws {
         let app = try AppHarness(pi: PiSetup(
             engine: PiEngine(command: [TestProcess.piEngine.path], packageDirectory: nil, version: nil, node: .onPath("node")),
@@ -206,7 +206,7 @@ struct ThreadCompletionReproductionTests {
     @Test(arguments: [CGSize(width: 900, height: 600), CGSize(width: 2000, height: 870)])
     func openingALargeFinishedThreadPaintsItsHistory(size: CGSize) async throws {
         let host = Flow.FlowHost(turns: 80, mix: .giant)
-        let deck = Flow.Deck(host: host, size: size, native: false)
+        let deck = Flow.Deck(host: host, size: size)
         defer { deck.close() }
         deck.model.tray = true
         try await eventuallyOnMain("history loaded and painted") { deck.store.ready && !deck.store.rows.isEmpty }

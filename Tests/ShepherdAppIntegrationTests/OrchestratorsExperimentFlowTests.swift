@@ -21,7 +21,7 @@ struct OrchestratorsExperimentFlowTests {
         var body: some View {
             HStack(alignment: .top) {
                 SidebarView(vm: vm).frame(width: 230)
-                ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: vm.settings,
+                ExperimentsSettings(model: vm.suggestions, settings: vm.settings,
                                     showsProjects: vm.legacyProjectsServed, orchestrators: vm.orchestratorsExperimentRow,
                                     openInstructions: {})
             }

@@ -37,7 +37,6 @@ struct ForgeSectionRows: Identifiable, Equatable {
 }
 
 struct ForgeListModel: Equatable {
-    let kind: ForgeKind
     let sections: [ForgeSectionRows]
     /// The tab's count: open items in the sections read.
     let count: Int
@@ -168,7 +167,7 @@ enum ForgeRows {
                                         : ForgePresentation.title(section, kind: list.kind), rows: rows, loaded: true,
                                     error: section.error?.message)
         }
-        return ForgeListModel(kind: list.kind, sections: sections, count: count)
+        return ForgeListModel(sections: sections, count: count)
     }
 
     static func pullRow(_ pull: PullRequestSummary, section: ForgeSectionID, host: UUID, viewer: String?, showsRepo: Bool = false,

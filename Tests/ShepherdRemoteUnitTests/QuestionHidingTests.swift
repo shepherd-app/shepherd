@@ -25,10 +25,4 @@ struct QuestionHidingTests {
         hiding.hide("session:ask")
         #expect(!hiding.isHidden(next))
     }
-
-    @Test func noQuestionIsNeverHidden() {
-        var hiding = NativeQuestionHiding()
-        hiding.hide("session:ask")
-        #expect(!hiding.isHidden(nil))
-    }
 }

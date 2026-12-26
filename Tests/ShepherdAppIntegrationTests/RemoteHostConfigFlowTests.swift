@@ -13,7 +13,7 @@ import Testing
 @Suite("Remote host configuration", .integrationTimeLimit)
 @MainActor
 struct RemoteHostConfigFlowTests {
-    private static func connect(_ app: AppHarness) async throws -> RemoteHostClient {
+    static func connect(_ app: AppHarness) async throws -> RemoteHostClient {
         let tokenURL = app.dir.appendingPathComponent("remote-token")
         let port = try app.server.startRemoteListener(port: 0, tokenURL: tokenURL)
         let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)

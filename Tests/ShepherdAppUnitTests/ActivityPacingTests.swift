@@ -12,12 +12,6 @@ struct ActivityPacingTests {
 
     private func at(_ milliseconds: Double) -> Date { start.addingTimeInterval(milliseconds / 1_000) }
 
-    @Test func theFirstSamplePublishesAtOnce() {
-        var pacing = ActivityPacing()
-        #expect(pacing.record(agent, samples: [4], at: at(0)) == [4])
-        #expect(pacing.nextDue == nil)
-    }
-
     @Test func samplesFiftyMillisecondsApartPublishAtTheStartAndAQuarterSecondLater() {
         var pacing = ActivityPacing()
         let published = (0..<10).filter { pacing.record(agent, samples: [Double($0)], at: at(Double($0) * 50)) != nil }

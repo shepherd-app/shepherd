@@ -9,7 +9,7 @@ import Testing
 struct ClaudeAdapterTests {
     private let scratch = ScratchDirectories()
 
-    private struct EmptyKeys: ClaudeAPIKeyStore {
+    struct EmptyKeys: ClaudeAPIKeyStore {
         func read() -> String? { nil }
         func write(_ value: String?) throws {}
     }

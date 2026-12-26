@@ -228,7 +228,7 @@ struct CaptureTests {
         let image = try #require(context.makeImage())
         let result = CaptureResult(id: "c1", folder: URL(fileURLWithPath: "/tmp/c1.capture"),
                                    manifest: CaptureManifest(id: "c1", createdAt: Date(), duration: 3, target: .init(), frames: [], strokes: [], pins: []),
-                                   thumbnails: [], sheetImage: image, images: [], commands: nil, poster: image)
+                                   images: [], commands: nil, poster: image)
         let space = SpaceID(rawValue: "payments"), thread = AgentID(rawValue: "a")
         let ref = LogicalProjectRef(home: .local, id: ProjectID())
         let project = CaptureReviewModel.Project(id: ref, name: "Sample App", detail: "Paused, the capture waits until you resume")

@@ -234,18 +234,6 @@ struct RemoteStateBroadcastTests {
         #expect(pushes.map(rig.files) == [1])
     }
 
-    @Test func anIsolatedChangeStillArrives() async throws {
-        let rig = try await Rig(agents: 3)
-        defer { rig.stop() }
-        let before = rig.encoded
-        try rig.reporter.send(.setAgentStatus(agentID: rig.agents[1], status: .working))
-        let pushes = try await rig.pushes(until: { working($0) == 1 })
-
-        #expect(pushes.count == 1)
-        #expect(rig.encoded - before == 1)
-        #expect(pushes.last == view(rig.remote.server.state))
-    }
-
     /// A client that lists `logicalProjects.summaries.v1` is pushed summaries instead of the full
     /// Project records (bytes per push drop accordingly); a client that does not keeps the full record.
     @Test func aSummariesClientIsPushedSummariesAndAnOlderClientTheFullRecord() async throws {

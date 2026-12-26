@@ -178,7 +178,7 @@ app="$work/ShepherdFixture.app"
 # clone), so another run from this checkout can replace the kept one meanwhile; lockf keeps two from making it at once.
 kept="$root/.build/fixture-app/$([[ "$windows" == true ]] && echo windows || echo plain)/ShepherdFixture.app"
 mkdir -p "$(dirname "$kept")"
-python3 scripts/machine_queue.py run build -- /usr/bin/lockf -k "$(dirname "$kept")/lock" bash -c 'set -e; bash "$1" "$2" "$3" "$4"; cp -cR "$3" "$5"' _ \
+python3 scripts/machine_queue.py run build -- /usr/bin/lockf -k "$(dirname "$kept")/lock" bash -c 'set -e; bash "$1" "$2" "$3" "$4"; /bin/cp -cR "$3" "$5"' _ \
     "$root/Tests/ShepherdIOSChecks/build-fixture-app.sh" "$products" "$kept" "$windows" "$app"
 fi
 

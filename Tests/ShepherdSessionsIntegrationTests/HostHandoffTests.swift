@@ -238,10 +238,7 @@ struct HostHandoffTests {
         let host = try ScratchServer.fresh()
         otherHarness(host.server)
         let pi = try await PiAgent.launch(on: host)
-        // The agent's own pane, as the app makes it: the move starts the new harness only into one.
-        var tab = try #require(host.server.state.tabs.first { $0.id == pi.agent.tabID })
-        tab.layout = tab.layout.updatingLeaf(pi.agent.paneID!) { $0.agentID = pi.agent.id }
-        try await host.server.updateTab(tab)
+        try await pi.bindPane()
         return (host, pi, try ExtensionClient(path: host.socketPath), try await pi.ready())
     }
 

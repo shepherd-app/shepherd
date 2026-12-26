@@ -13,9 +13,8 @@ public enum SHTouchQuestionMetrics {
     /// The card (the boards' `.gt-dcard`): radius 20, 14pt over its head, 8pt at the sides, 10pt under its footer.
     public static let cardRadius: CGFloat = 20
     public static let cardPadding = EdgeInsets(top: 14, leading: SH.Space.m, bottom: 10, trailing: SH.Space.m)
-    /// The head: the 8pt dot 7pt down, and the question 8pt in from the card's padding.
-    public static let dot: CGFloat = 8
-    public static let dotTop: CGFloat = 7
+    /// The head: the question sits 8pt in from the card's padding.
+    public static let headSpacing: CGFloat = 10
     public static let headInset: CGFloat = SH.Space.m
     /// An answer row (`.gt-op`): 10pt over and under, 8pt at the sides, 12pt after its radio, radius 12.
     public static let rowPadding = EdgeInsets(top: 10, leading: SH.Space.m, bottom: 10, trailing: SH.Space.m)

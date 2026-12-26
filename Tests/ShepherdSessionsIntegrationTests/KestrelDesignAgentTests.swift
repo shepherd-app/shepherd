@@ -170,7 +170,7 @@ struct KestrelDesignAgentTests {
         let pi = PiSetup(engine: .bundled(engine), home: directory.appendingPathComponent("pi"), userHome: directory.appendingPathComponent("home").path)
         let kestrel = try await KestrelHost.launch(pi: pi)
         defer { kestrel.stop() }
-        try Self.piFixture(kestrel)
+        try kestrel.installPiFixture(input: ["text", "image"])
         try Self.drafter(pi.files.sharedSubagents)
         var settings = AgentLaunchSettings()
         settings.nativeSubagents = true
@@ -193,7 +193,7 @@ struct KestrelDesignAgentTests {
         let pi = PiSetup(engine: .bundled(engine), home: directory.appendingPathComponent("pi"), userHome: directory.appendingPathComponent("home").path)
         let kestrel = try await KestrelHost.launch(pi: pi)
         defer { kestrel.stop() }
-        try Self.piFixture(kestrel)
+        try kestrel.installPiFixture(input: ["text", "image"])
         kestrel.host.server.setHarnesses(["kestrel": true])
         let (design, thread) = try await Self.design(kestrel, model: "fixture/fixture")
         #expect(kestrel.host.server.state.agents.first { $0.id == thread.agent.id }?.engine == nil, "on pi")
@@ -226,16 +226,5 @@ struct KestrelDesignAgentTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try "---\nname: drafter\ndescription: Draws boards\ntools: [read, design_read, board_render]\nsystemPromptMode: append\n---\n\nDraw what you are asked.\n"
             .write(to: folder.appendingPathComponent("drafter.md"), atomically: true, encoding: .utf8)
-    }
-
-    /// The scripted provider as pi's "fixture" provider.
-    static func piFixture(_ kestrel: KestrelHost) throws {
-        let home = kestrel.host.server.pi.files
-        try home.install()
-        let url = try #require(kestrel.engine.environment["HARNESS_BASE_URL"])
-        try """
-            {"providers":{"fixture":{"baseUrl":"\(url)","api":"openai-completions","apiKey":"fixture-key",\
-            "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":["text","image"],"contextWindow":64000,"maxTokens":1024}]}}}
-            """.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
     }
 }

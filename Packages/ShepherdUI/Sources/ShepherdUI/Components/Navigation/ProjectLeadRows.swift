@@ -165,33 +165,6 @@ public struct SHLeadArchivedToggleRow: View, Equatable {
     }
 }
 
-/// The text chip beside a section header ("New project", like "Mark all seen"): a 20pt `bgHover` pill.
-public struct SHSidebarHeaderChip: View {
-    let title: String
-    let action: () -> Void
-
-    public init(_ title: String, action: @escaping () -> Void) {
-        self.title = title
-        self.action = action
-    }
-
-    public var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.shSans(SHSidebarMetrics.sectionActionFont))
-                .foregroundStyle(.sh.textSecondary)
-                .fixedSize()
-                .padding(.horizontal, SH.Space.s)
-                .frame(height: SHSidebarMetrics.markSeenHeight)
-                .background(Color.sh.bgHover, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-                .frame(minHeight: SH.Height.controlS)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(SHPlainPressStyle())
-        .accessibilityLabel(title)
-    }
-}
-
 /// A Project's toolbar (ProjectLead-EmptyV2): the Project glyph in `lantern` and the name, then the
 /// trailing controls (Overview, settings). The 44pt toolbar height and its hairline are the app's.
 public struct SHLeadToolbar<Trailing: View>: View {
