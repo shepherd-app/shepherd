@@ -19,6 +19,7 @@ extension FleetDispatch {
         guard create.from.hostID == sender else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch can only come from the Mac that sends it.")))
         }
+        if let refusal = createFence(create) { return reply(.failure(refusal)) }
         let previous = inbound[create.dispatchID]
         if let known = previous {
             guard known.record.parentHostID == sender else {
@@ -33,7 +34,7 @@ extension FleetDispatch {
                 }
                 guard commitLedger() else { return reply(.failure(Self.workerWriteRefusal)) }
                 // Ordinary Fleet retries may reuse a cancelled ID. A worker's Stop is final.
-                if known.cancelledBySender { return reply(.success(known.record)) }
+                if known.cancelledBySender || inbound[create.dispatchID] == nil { return reply(.success(known.record)) }
             }
             // The sender let that try go and sends the work here again: it starts over. Git work still going for the old one would
             // act on the new one, so this waits for it to end.
@@ -43,8 +44,8 @@ extension FleetDispatch {
             } else if known.record.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(known.record.failure ?? ""),
                create.snapshot.map({ $0.repoBundle || $0.repoOnly || (known.record.failure == FleetDispatchCode.commitUnreachable && $0.bundle != nil) }) == true {
                 // A clone that failed asked for the repository itself, and a commit origin didn't serve asked for that commit: this
-                // create carries it (the repository, or a snapshot with a bundle of the commits), and replaces the failed attempt.
-                inbound[create.dispatchID] = nil
+                // create carries it. Keep a worker receipt until the replacement passes validation.
+                if known.record.orchestratorWork == nil { inbound[create.dispatchID] = nil }
             } else {
                 return reply(.success(known.record))
             }

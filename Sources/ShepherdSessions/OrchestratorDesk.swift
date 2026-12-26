@@ -145,9 +145,13 @@ final class OrchestratorDesk {
             guard !ready.isEmpty else { throw OrchestratorRefusal("Name at least one piece of work.") }
             let asked = ready
             // All or none: a refused item leaves nothing half dispatched.
-            let made = try await change(id) { lead, now in
+            let (numbers, made) = try await change(id) { lead, now in
                 guard !lead.stopped else { throw OrchestratorRefusal("The person stopped this work.") }
-                return try lead.dispatch(asked, callID: callID, at: now).compactMap { lead[$0] }
+                let numbers = try lead.dispatch(asked, callID: callID, at: now)
+                return (numbers, numbers.compactMap { lead[$0] })
+            }
+            if numbers.count != made.count {
+                return "Already dispatched " + numbers.map { "W\($0)" }.joined(separator: ", ") + ". Older settled work has left the board."
             }
             pump(id)
             return "Dispatched " + made.map { item in

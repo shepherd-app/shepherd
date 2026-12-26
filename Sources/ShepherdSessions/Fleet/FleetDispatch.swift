@@ -226,6 +226,24 @@ final class FleetDispatch: @unchecked Sendable {
     let directory: URL
     var outbound: [UUID: FleetDispatchRecord] = [:]
     var inbound: [UUID: Inbound] = [:]
+    // A retired worker UUID is deny-only for every caller, even a create stripped of
+    // worker fields. No task, result, or authority to read/control a thread survives.
+    private var retiredWorkers: Set<UUID> = []
+    private var retiredChanged = false
+    private var receiverReadable = true
+    static let retiredFile = "dispatches-retired-workers.json"
+    static let workerIdentityLimit = 65_536
+
+    func createFence(_ create: FleetDispatchCreate) -> FleetDispatchRefusal? {
+        guard receiverReadable else { return Self.workerWriteRefusal }
+        if retiredWorkers.contains(create.dispatchID) { return Self.workerOwnershipRefusal }
+        // Reserve a permanent slot before admitting a worker. Never age IDs out.
+        if create.orchestratorWork != nil, inbound[create.dispatchID] == nil,
+           retiredWorkers.count + inbound.values.count(where: { $0.record.orchestratorWork != nil }) >= Self.workerIdentityLimit {
+            return Self.refusal(FleetDispatchCode.hostNotReady, "Worker receipt storage is full.")
+        }
+        return nil
+    }
     /// For tests: turns work away once this many run, as a Mac on an older build does. This build has no limit.
     var olderAdmissionLimit: Int?
     /// Branches chosen for dispatches whose worktree isn't made yet. `prepare` runs off the queue, so two dispatches
@@ -397,9 +415,21 @@ final class FleetDispatch: @unchecked Sendable {
            let saved = try? JSONDecoder().decode([FleetDispatchRecord].self, from: data) {
             outbound = Dictionary(saved.map { ($0.id, $0) }) { first, _ in first }
         }
-        if let data = try? Data(contentsOf: directory.appendingPathComponent(Self.inboundFile)),
-           let saved = try? JSONDecoder().decode([Inbound].self, from: data) {
-            inbound = Dictionary(saved.map { ($0.record.id, $0) }) { first, _ in first }
+        do {
+            // Missing files are normal for new and pre-tombstone hosts. Never overwrite
+            // unreadable receipts with an empty ledger.
+            func read<T: Decodable>(_ type: T.Type, _ name: String) throws -> T? {
+                do {
+                    return try JSONDecoder().decode(type, from: Data(contentsOf: directory.appendingPathComponent(name)))
+                } catch CocoaError.fileReadNoSuchFile { return nil }
+            }
+            retiredWorkers = try read(Set<UUID>.self, Self.retiredFile) ?? []
+            let saved = try read([Inbound].self, Self.inboundFile) ?? []
+            // A crash between the two replacements can leave both copies on disk.
+            inbound = Dictionary(saved.filter { !retiredWorkers.contains($0.record.id) }.map { ($0.record.id, $0) }) { first, _ in first }
+        } catch {
+            receiverReadable = false
+            ShepherdLog.warning("Fleet could not read the receiver ledger")
         }
         if let data = try? Data(contentsOf: directory.appendingPathComponent(Self.pinsFile)),
            let saved = try? JSONDecoder().decode([String: FleetDispatchGit.Pin].self, from: data) {
@@ -473,7 +503,14 @@ final class FleetDispatch: @unchecked Sendable {
             guard let data = try? encoder.encode(value) else { return false }
             return writeLedger(data, directory.appendingPathComponent(name))
         }
+        guard receiverReadable else { return false }
         prune()
+        // Publish the deny fence before removing the full receipt on disk. Retry
+        // a failed write even though prune has already removed the in-memory row.
+        if retiredChanged {
+            guard write(retiredWorkers, Self.retiredFile) else { return false }
+            retiredChanged = false
+        }
         stampWorkerReceipts()
         let sent = outbound.values.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
         let taken = inbound.values.sorted { ($0.record.createdAt, $0.record.id.uuidString) < ($1.record.createdAt, $1.record.id.uuidString) }
@@ -506,12 +543,20 @@ final class FleetDispatch: @unchecked Sendable {
     private func prune() {
         // A clone is something a dispatch that is still preparing is doing.
         for (id, record) in outbound where record.clone != nil && record.state != .preparing { outbound[id]?.clone = nil }
-        func trim<T>(_ items: inout [UUID: T], finished: (T) -> Bool, order: (T) -> Double) {
+        func trim<T>(_ items: inout [UUID: T], finished: (T) -> Bool, order: (T) -> Double, retiring: (UUID, T) -> Void = { _, _ in }) {
             let done = items.filter { finished($0.value) }.sorted { order($0.value) > order($1.value) }
-            for (id, _) in done.dropFirst(Self.keptFinished) { items[id] = nil }
+            for (id, value) in done.dropFirst(Self.keptFinished) {
+                retiring(id, value)
+                items[id] = nil
+            }
         }
         trim(&outbound, finished: { !$0.state.isLive && $0.cancelPending != true }, order: \.updatedAt)
-        trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt })
+        trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt }) { id, entry in
+            if entry.record.orchestratorWork != nil {
+                retiredWorkers.insert(id)
+                retiredChanged = true
+            }
+        }
         leftBehind = leftBehind.filter { outbound[$0.key] != nil }
         roomWaits = roomWaits.filter { id, _ in outbound[id].map { $0.state == .waitingRoom || $0.state == .preparing } ?? false }
         // A pin goes with its record, once nothing can send it again. A failed dispatch keeps it: Try again sends the same checkout.

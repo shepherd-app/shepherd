@@ -13,9 +13,14 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// What the lead hasn't been told yet. Persisted, so a restart loses none.
     public var updates: [OrchestratorUpdate] = []
     private var nextNumber = 1
-    /// The same harness call may be replayed across host handoff. Keep the receipt while any
-    /// work from the batch remains on the board.
-    private var dispatchCalls: [String: [Int]]?
+    /// Per lead, not per board row. Atomic batches allocate consecutive numbers. Never
+    /// evict an opaque call ID: at capacity we can still answer retries, not admit new IDs.
+    private var dispatchReceipts: [String: Range<Int>]?
+    private static let receiptLimit = 4096
+
+    private static func receiptKey(_ id: String) -> String {
+        FleetHash(of: Data(id.precomposedStringWithCanonicalMapping.utf8)).hex
+    }
 
     public static let settledLimit = 60
     /// Reviews of one piece of work before it ships with its gaps written down, or goes to the person.
@@ -23,7 +28,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, nextNumber, dispatchCalls }
+    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, nextNumber, dispatchReceipts }
+    private enum LegacyKeys: String, CodingKey { case dispatchCalls }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -31,8 +37,22 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         work = try c.decodeIfPresent([OrchestratorWork].self, forKey: .work) ?? []
         fallbackModels = try c.decodeIfPresent([String].self, forKey: .fallbackModels) ?? []
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
-        dispatchCalls = try c.decodeIfPresent([String: [Int]].self, forKey: .dispatchCalls)
-        nextNumber = max(try c.decodeIfPresent(Int.self, forKey: .nextNumber) ?? 1, (work.map(\.id).max() ?? 0) + 1)
+        dispatchReceipts = try c.decodeIfPresent([String: Range<Int>].self, forKey: .dispatchReceipts)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+        if let calls = try legacy.decodeIfPresent([String: [Int]].self, forKey: .dispatchCalls) {
+            if dispatchReceipts == nil { dispatchReceipts = [:] }
+            for (id, numbers) in calls {
+                let first = numbers.first ?? 1
+                guard first > 0, first <= Int.max - numbers.count,
+                      numbers.elementsEqual(first..<(first + numbers.count)) else {
+                    throw DecodingError.dataCorruptedError(forKey: .dispatchCalls, in: legacy, debugDescription: "Invalid dispatch batch")
+                }
+                dispatchReceipts?[Self.receiptKey(id)] = first..<(first + numbers.count)
+            }
+        }
+        nextNumber = max(try c.decodeIfPresent(Int.self, forKey: .nextNumber) ?? 1,
+                         (work.map(\.id).max() ?? 0) + 1,
+                         dispatchReceipts?.values.map(\.upperBound).max() ?? 1)
     }
 
     public subscript(_ id: Int) -> OrchestratorWork? { work.first { $0.id == id } }
@@ -49,7 +69,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func dispatch(_ asked: [(work: OrchestratorWork.Draft, after: [String])], callID: String? = nil, at now: Date) throws(OrchestratorRefusal) -> [Int] {
         if let callID {
             guard !callID.isEmpty, callID.utf8.count <= 1024 else { throw OrchestratorRefusal("Invalid dispatch receipt.") }
-            if let prior = dispatchCalls?[callID] { return prior }
+            if let prior = dispatchReceipts?[Self.receiptKey(callID)] { return Array(prior) }
+            guard (dispatchReceipts?.count ?? 0) < Self.receiptLimit else {
+                throw OrchestratorRefusal("Dispatch history is full. Start a new Orchestrator.")
+            }
         }
         var next = self, made: [(title: String, id: Int)] = []
         for (work, after) in asked {
@@ -80,13 +103,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
                 next.work[i].requestedHost = "local"
             }
         }
-        self = next
-        let numbers = made.map(\.id)
         if let callID {
-            if dispatchCalls == nil { dispatchCalls = [:] }
-            dispatchCalls?[callID] = numbers
+            if next.dispatchReceipts == nil { next.dispatchReceipts = [:] }
+            next.dispatchReceipts?[Self.receiptKey(callID)] = nextNumber..<next.nextNumber
         }
-        return numbers
+        self = next
+        return made.map(\.id)
     }
 
     /// Adds work to start as soon as what it waits for allows. Checks everything a start could trip on later.
@@ -318,8 +340,6 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard settled.count > Self.settledLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }
-        let kept = Set(work.map(\.id))
-        dispatchCalls = dispatchCalls?.filter { !kept.isDisjoint(with: $0.value) }
     }
 }
 

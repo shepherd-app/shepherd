@@ -44,6 +44,52 @@ struct OrchestratorPlacementTests {
         #expect(lead.startable.isEmpty && lead.updates.isEmpty && lead[1]?.state == .stopped)
     }
 
+    @Test func trimmedDispatchStillBelongsToItsLeadAfterRestart() throws {
+        let draft = OrchestratorWork.Draft(title: "Old title", brief: "Old payload", spaceID: SpaceID())
+        var lead = OrchestratorLead()
+        let batch = try lead.dispatch([(draft, []), (draft, [])], callID: "opaque-call", at: now)
+        for id in batch { try lead.settle(id, .done, note: "", at: now) }
+        for _ in 0...OrchestratorLead.settledLimit {
+            let id = try lead.add(.init(title: "Later", brief: "Work", spaceID: SpaceID()), at: now)
+            try lead.settle(id, .done, note: "", at: now)
+        }
+        #expect(lead.work.count == OrchestratorLead.settledLimit && lead[2] == nil)
+        let data = try JSONEncoder().encode(lead)
+        let json = String(decoding: data, as: UTF8.self)
+        #expect(!json.contains("Old payload") && !json.contains("Old title") && !json.contains("opaque-call"))
+        let restarted = try JSONDecoder().decode(OrchestratorLead.self, from: data)
+        for original in [lead, restarted] {
+            var copy = original
+            let numbers = try copy.dispatch([(draft, [])], callID: "opaque-call", at: now)
+            #expect(numbers == [1, 2] && copy == original)
+        }
+        var other = OrchestratorLead()
+        let independent = try other.dispatch([(draft, [])], callID: "opaque-call", at: now)
+        #expect(independent == [1] && other.work.count == 1)
+    }
+
+    @Test func legacyDispatchNumbersSurviveMigration() throws {
+        let legacy = Data(#"{"dispatchCalls":{"legacy":[1,2,3]}}"#.utf8)
+        let lead = try JSONDecoder().decode(OrchestratorLead.self, from: legacy)
+        var restarted = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let numbers = try restarted.dispatch([], callID: "legacy", at: now)
+        #expect(numbers == [1, 2, 3] && restarted == lead)
+        let fresh = try restarted.add(.init(title: "Later", brief: "Run", spaceID: SpaceID()), at: now)
+        #expect(fresh == 4)
+    }
+
+    @Test func fullDispatchHistoryRefusesNewCallsWithoutEvictingOldOnes() throws {
+        let calls = Dictionary(uniqueKeysWithValues: (1...4096).map { ("call-\($0)", [$0]) })
+        let legacy = try JSONEncoder().encode(["dispatchCalls": calls])
+        var lead = try JSONDecoder().decode(OrchestratorLead.self, from: legacy)
+        let draft = OrchestratorWork.Draft(title: "Ship", brief: "Run", spaceID: SpaceID())
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.dispatch([(draft, [])], callID: "new", at: now)
+        }
+        let replay = try lead.dispatch([(draft, [])], callID: "call-1", at: now)
+        #expect(replay == [1] && lead.work.isEmpty)
+    }
+
     @Test func replayingAHarnessCallKeepsTheBatchNumbers() throws {
         var lead = OrchestratorLead()
         let draft = OrchestratorWork.Draft(title: "Ship", brief: "Run", spaceID: SpaceID())

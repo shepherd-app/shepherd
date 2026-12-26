@@ -233,6 +233,78 @@ struct OrchestratorFleetTests {
         #expect(FleetDispatch.launchProvider(nil) == nil)
     }
 
+    @Test func retiredWorkerRejectsCreateAcrossRestart() throws {
+        let root = try makeScratchDirectory("retired")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let queue = DispatchQueue(label: "retired-worker")
+        let sender = UUID(), destination = UUID(), parent = AgentID()
+        func receiver() -> FleetDispatch {
+            let clock: @Sendable () -> Date = { Date(timeIntervalSince1970: 1) }
+            let engine = FleetDispatch(queue: queue, directory: root, hostID: destination,
+                                       pressure: FleetPressure(queue: queue, clock: clock), clock: clock)
+            engine.load()
+            return engine
+        }
+        var first = FleetDispatchRecord(parentAgentID: parent, parentHostID: sender, parentHostName: "sender",
+            targetHostID: destination, state: .running, title: "Old title", task: "Private payload", repoKey: "repo",
+            commitSHA: String(repeating: "a", count: 40), createdAt: 0)
+        first.orchestratorWork = 1
+        // Legacy array, no retirement file. Stop through the actual receiver control.
+        let file = root.appendingPathComponent(FleetDispatch.inboundFile)
+        try JSONEncoder().encode([FleetDispatch.Inbound(record: first)]).write(to: file)
+        let engine = receiver()
+        var stopped: FleetDispatchState?
+        engine.control(first.id, .cancel, from: sender) { stopped = try? $0.get().state }
+        try #require(stopped == .cancelled)
+        for i in 0...FleetDispatch.keptFinished {
+            let later = FleetDispatchRecord(parentHostID: sender, parentHostName: "sender", state: .done,
+                title: "Later", task: "Later", repoKey: "repo", createdAt: 2000 + Double(i))
+            engine.inbound[later.id] = .init(record: later)
+        }
+        let write = engine.writeLedger
+        engine.writeLedger = { data, url in url.lastPathComponent != FleetDispatch.retiredFile && write(data, url) }
+        #expect(!engine.commitLedger())
+        #expect(receiver().inbound[first.id]?.cancelledBySender == true)
+        // Crash after publishing the fence but before retiring the display row.
+        engine.writeLedger = { data, url in url.lastPathComponent != FleetDispatch.inboundFile && write(data, url) }
+        #expect(!engine.commitLedger())
+        let interrupted = receiver()
+        #expect(interrupted.inbound[first.id] == nil)
+        engine.writeLedger = write
+        try #require(engine.commitLedger())
+        let retired = try Data(contentsOf: root.appendingPathComponent(FleetDispatch.retiredFile))
+        #expect(try JSONDecoder().decode(Set<UUID>.self, from: retired) == [first.id])
+        #expect(try !String(contentsOf: file, encoding: .utf8).contains(first.task))
+
+        var create = FleetDispatchCreate(dispatchID: first.id, task: first.task, title: first.title, repoKey: first.repoKey,
+            commitSHA: first.commitSHA, from: .init(hostID: sender, hostName: "sender", agentID: parent, agentTitle: "lead"))
+        create.orchestratorWork = 1
+        var otherHost = create, otherLead = create, stripped = create
+        otherHost.from.hostID = UUID()
+        otherLead.from.agentID = AgentID()
+        stripped.orchestratorWork = nil
+        let restarted = receiver()
+        #expect(engine.inbound.count == FleetDispatch.keptFinished && restarted.inbound.count == FleetDispatch.keptFinished)
+        for host in [engine, interrupted, restarted] {
+            #expect(host.workerReceipts[first.id] == nil)
+            for attempt in [create, otherHost, otherLead, stripped] {
+                var refusal: FleetDispatchRefusal?
+                host.receiveCreate(attempt, from: attempt.from.hostID) {
+                    if case .failure(let error) = $0 { refusal = error }
+                }
+                #expect(refusal == FleetDispatch.workerOwnershipRefusal)
+                #expect(host.inbound[first.id] == nil)
+            }
+            var fresh = otherLead
+            fresh.dispatchID = UUID()
+            #expect(host.createFence(fresh) == nil)
+        }
+        try Data("invalid".utf8).write(to: root.appendingPathComponent(FleetDispatch.retiredFile))
+        let unreadable = receiver()
+        #expect(unreadable.createFence(create) == FleetDispatch.workerWriteRefusal)
+        #expect(!unreadable.commitLedger())
+    }
+
     @Test func stopFencesAReplayedNamedDispatch() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
