@@ -152,6 +152,9 @@ final class RPCThreadState {
     var beforeTranscriptRead: (() -> Void)?
     private(set) var transcriptBuildCount = 0
     var startup: Startup?
+    /// Installed by SessionServer: this start's outcome, and first, that it ran out of time. Called on the session queue.
+    var onStartupEnded: ((AgentStartupReceipt.Status) -> Void)?
+    var onStartupExpired: (() -> Void)?
     /// Installed by SessionServer: called once, on the session queue, when the thread first
     /// serves (pi has answered `get_state` and `get_messages`).
     var onServable: (() -> Void)?
@@ -2325,8 +2328,12 @@ final class RPCThreadState {
     /// same queue turn, before any request is answered, so the first snapshot a client gets shows
     /// it (pending until pi starts it) and none shows the thread without it.
     func sendOpeningPrompt(_ text: String, images: [NativeImage] = [], id: UUID) {
-        hold(QueueItem(entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
-                                                  sentAt: Date().timeIntervalSince1970 * 1000), images: images))
+        hold(Self.openingItem(text, images: images, id: id))
+    }
+
+    static func openingItem(_ text: String, images: [NativeImage], id: UUID) -> QueueItem {
+        QueueItem(entry: NativeQueuedMessage(id: id, text: text, images: images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
+                                             sentAt: Date().timeIntervalSince1970 * 1000), images: images)
     }
 
     /// A Goal loop's step stopped before its thread serves: there is no turn to abort, and its opening prompt (`id`) must
@@ -4164,7 +4171,7 @@ final class RPCThreadState {
         var base = NativeThreadSnapshot(
             piSessionID: initializing ? "" : (piSessionID ?? ""), generation: generation, revision: revision, running: running || retryDispatch != nil,
             model: model, thinking: thinking, thinkingLevels: thinkingLevels,
-            supportedActions: initializing ? ["answer"] : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []) + (backgroundTasks.isEmpty ? [] : ["backgroundTasks"]), dialogsSupported: true,
+            supportedActions: initializing ? ["answer"] + (startup == nil ? [] : ["abort"]) : Self.supportedActions.filter { !compactsItself || $0 != "compact" } + (goalsAvailable ? ["goal"] : []) + (checkpointRecovery?.version == 1 ? ["checkpointRecovery"] : []) + (backgroundTasks.isEmpty ? [] : ["backgroundTasks"]), dialogsSupported: true,
             dialogs: [], widgets: snapshotWidgets, messages: [], provisional: [],
             clipped: !clips.isEmpty,
             runtime: "rpc", stats: stats, commands: commands, subagents: snapshotSubagents, context: context,

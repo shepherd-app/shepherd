@@ -10,6 +10,27 @@ public enum NativeStartAction: Hashable, Sendable {
     case startNewConversation
     /// The Mac's own app asks where the thread's folder went.
     case locateFolder
+    // What fixes a start whose cause the host names (`NativeStartProblem.cause`): each opens its place and starts nothing. Retry stays the
+    // person's to say.
+    case signIn(AgentEngine, provider: String?)
+    case turnOn(AgentEngine)
+    case install(AgentEngine)
+    case chooseModel
+
+    public var title: String {
+        switch self {
+        case .retry: "Retry"
+        case .startNewConversation: "Start new conversation"
+        case .locateFolder: "Locate Folder…"
+        case .signIn(let engine, let provider): NewThreadReadiness.Action.signIn(engine, provider: provider).title
+        case .turnOn(let engine): NewThreadReadiness.Action.turnOn(engine).title
+        case .install(let engine): NewThreadReadiness.Action.install(engine).title
+        case .chooseModel: NewThreadReadiness.Action.chooseModel.title
+        }
+    }
+
+    /// It asks the host to start the agent again; the others open a place.
+    public var restarts: Bool { self == .retry || self == .startNewConversation }
 }
 
 /// A stopped agent's Retry from a phone or tablet: what the host must offer, and the one way to send it.
@@ -25,12 +46,38 @@ public enum NativeStartRestart {
     @MainActor
     public static func perform(_ action: NativeStartAction, store: NativeThreadStore, offered: Bool, connected: Bool,
                                send: (RemoteAgentAction) async throws -> Void) async {
-        guard action != .locateFolder,
-              NativeStartBanner(store: store, offered: offered, connected: connected, host: "")?.actions.contains(action) == true
+        guard action.restarts else { return }
+        await restart(action, store: store, offered: offered, connected: connected) {
+            try await send(.restartPi(newConversation: action == .startNewConversation))
+        }
+    }
+
+    /// The model picked from the card: the thread starts on it. One of its own harness goes with Retry; another harness's, or any on a
+    /// thread whose host names no cause, switches the thread first (`setModel`). `picked` as listed.
+    @MainActor
+    public static func use(_ picked: String, on engine: AgentEngine, store: NativeThreadStore, offered: Bool, connected: Bool,
+                           send: (RemoteAgentAction) async throws -> Void,
+                           ask: (NativeThreadRequest) async throws -> NativeThreadResult) async {
+        await restart(.chooseModel, store: store, offered: offered, connected: connected) {
+            let choice = AgentEngine.parse(picked)
+            if choice.engine == engine {
+                try await send(.restartPi(newConversation: false, model: choice.model))
+                return
+            }
+            let result = try await ask(.setModel(expectedSessionID: "", generation: "", operationID: UUID(),
+                                                 model: HarnessModelPicker.threadModelChange(for: picked, on: engine)))
+            if case .failure(let code, let message) = result { throw RemoteHostClientError.rejected(code: code, message: message) }
+        }
+    }
+
+    @MainActor
+    private static func restart(_ action: NativeStartAction, store: NativeThreadStore, offered: Bool, connected: Bool,
+                                ask: () async throws -> Void) async {
+        guard NativeStartBanner(store: store, offered: offered, connected: connected, host: "")?.actions.contains(action) == true
         else { return }
         store.restartRequested()
         do {
-            try await send(.restartPi(newConversation: action == .startNewConversation))
+            try await ask()
             store.restartAccepted()
         } catch {
             store.restartRefused("Couldn’t start the agent: \(error.localizedDescription)")
@@ -58,6 +105,8 @@ public struct NativeStartBanner: Equatable, Sendable {
     public var actions: [NativeStartAction]
     /// A restart is under way: progress instead of the problem and its buttons.
     public var inProgress: Bool
+    /// The harness's last lines, behind Details; what `message` doesn't say already.
+    public var details: [String] = []
 
     /// The one eligibility check: the banner is drawn from it, and a tap is sent only if its buttons include the action.
     @MainActor
@@ -72,9 +121,12 @@ public struct NativeStartBanner: Equatable, Sendable {
         case let restart:
             guard let problem else { return nil }
             let retryHere = offered && live
-            var message = problem.message(host: host, retryHere: retryHere)
+            let explained = problem.explained(host: host)
+            var message = explained?.message ?? problem.message(host: host, retryHere: retryHere)
             if case .failed(let why)? = restart { message += "\n\n" + why }
-            self.init(title: problem.title(for: engine), message: message, actions: problem.actions(canRestart: retryHere, canLocateFolder: false), inProgress: false)
+            self.init(title: explained?.title ?? problem.title(for: engine), message: message,
+                      actions: problem.actions(canRestart: retryHere, canLocateFolder: false).filter { live || $0.restarts }, inProgress: false)
+            if explained != nil { details = problem.causeDetails }
         }
     }
 
@@ -167,8 +219,19 @@ extension NativeStartProblem {
     /// ask the agent's host to start pi again (the Mac's own app always can; a phone or tablet
     /// when the host takes `restartPi`). `canLocateFolder`: the client has Locate Folder…, which
     /// only the Mac's app does; a missing folder is fixed on the host, never retried.
-    public func actions(canRestart: Bool, canLocateFolder: Bool) -> [NativeStartAction] {
+    /// `installs`: this client can install a harness on the thread's Mac (that Mac's own app).
+    public func actions(canRestart: Bool, canLocateFolder: Bool, installs: Bool = false) -> [NativeStartAction] {
         guard canRestart else { return [] }
+        if let cause {
+            let engine = AgentEngine(rawValue: cause.harness)
+            switch cause.reason {
+            case .signedOut: return [.signIn(engine, provider: cause.provider), .retry, .chooseModel]
+            case .off: return [.turnOn(engine), .retry, .chooseModel]
+            case .notInstalled: return (installs ? [.install(engine)] : []) + [.retry, .chooseModel]
+            case .modelGone: return [.chooseModel, .retry]
+            case .timedOut, .exited, .unreadable, .stoppedByPerson: return [.retry, .chooseModel]
+            }
+        }
         switch kind {
         case .folderMissing: return canLocateFolder ? [.locateFolder] : []
         case .resumedAsNew: return [.startNewConversation, .retry]
@@ -182,4 +245,63 @@ extension NativeStartProblem {
         let said = kind == .harnessMissing || kind == .refused ? Array(lines.dropFirst()) : lines
         return [advice(host: host, retryHere: retryHere), said.joined(separator: "\n")].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
+}
+
+extension NativeStartCause {
+    /// The thread's model as a picker lists it.
+    public var listedModel: String? { model.map { AgentEngine(rawValue: harness).qualified(AgentEngine.parse($0).model) } }
+
+    /// "Kestrel, gpt-6, Medium, on Studio": what was starting, and where.
+    public func source(thinking: String?, host: String) -> String {
+        [HarnessModelPicker.name(of: AgentEngine(rawValue: harness)), model.map { NewThreadRules.shortModel(AgentEngine.parse($0).model) },
+         thinking.map(NativeThinkingLevel.title), "on \(host)"].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// "OpenAI", of the thread's model.
+    var provider: String? { model.flatMap { NewThreadReadiness.provider(of: AgentEngine.parse($0).model) } }
+}
+
+extension NativeStartBanner {
+    /// The line under the opening message while the agent starts for it.
+    public static func starting(_ engine: AgentEngine, host: String) -> String { "Starting \(HarnessModelPicker.name(of: engine)) on \(host)" }
+}
+
+extension NativeStartProblem {
+    /// What the card says of a start whose cause the host names, on the Mac it calls `host` (HarnessReadyReasons); nil without one,
+    /// where `title(for:)` and `message` say it.
+    public func explained(host: String) -> (title: String, message: String)? {
+        guard let cause else { return nil }
+        let name = HarnessModelPicker.name(of: AgentEngine(rawValue: cause.harness))
+        let saved = holdsMessage == true ? "Your message is saved here." : nil
+        func say(_ title: String, _ parts: String?...) -> (String, String) { (title, parts.compactMap { $0 }.joined(separator: " ")) }
+        switch cause.reason {
+        case .signedOut:
+            return say("Couldn’t start: \(name) isn’t signed in" + (cause.provider.map { " to \($0)" } ?? ""),
+                       "Nothing has run.", saved, "Sign in, then retry, or choose another model.")
+        case .timedOut where holdsMessage != true:
+            // It may have been read: sending it again is the person's call.
+            return say("Couldn’t start: \(name) took too long", "Shepherd stopped it before your message got an answer. It may have been read, "
+                + "so check the conversation before you send it again.")
+        case .timedOut:
+            return say("Couldn’t start: \(name) took too long", "It wasn’t ready after 60 seconds, so Shepherd stopped it.", saved)
+        case .exited:
+            return say("Couldn’t start: \(name) quit before it was ready",
+                       exitCode.map { "It exited with code \($0)." } ?? signal.map { "It ended on signal \($0)." }, saved)
+        case .off:
+            return say("Couldn’t start: \(name) is off on \(host)", "This thread uses \(name). Turn it on, then retry, or choose another model.", saved)
+        case .notInstalled:
+            return say("Couldn’t start: \(name) isn’t installed on \(host)",
+                       "This thread uses \(name). Install it on \(host), then retry, or choose another model.", saved)
+        case .modelGone:
+            let model = cause.model.map { NewThreadRules.shortModel(AgentEngine.parse($0).model) } ?? "its model"
+            return say("Couldn’t start: \(name) no longer offers \(model)", "Nothing was picked in its place.", saved)
+        case .unreadable:
+            return say("Couldn’t start: \(name) didn’t answer", "Its models on \(host) couldn’t be read.", saved)
+        case .stoppedByPerson:
+            return say("Stopped before it started", "You stopped it while \(name) was starting.", saved)
+        }
+    }
+
+    /// The harness's own last lines, for Details: only of one that ran and ended by itself.
+    public var causeDetails: [String] { cause?.reason == .exited || cause?.reason == .signedOut ? lines.filter { !$0.isEmpty } : [] }
 }

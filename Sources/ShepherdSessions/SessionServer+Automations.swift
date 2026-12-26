@@ -126,10 +126,14 @@ extension SessionServer {
         } else {
             let resolved: LaunchInventory.Resolution
             do {
-                resolved = try await resolveLaunch(config.model, engine: piConversation ? .pi : nil,
-                                                   thinking: config.thinking, for: config)
+                let engine: AgentEngine? = piConversation ? .pi : nil
+                do {
+                    resolved = try await resolveLaunch(config.model, engine: engine, thinking: config.thinking, for: config)
+                } catch LaunchInventory.Problem.unknownThinking where config.takesUnverifiedThinking {
+                    resolved = try await resolveLaunch(config.model, engine: engine, for: config)
+                }
             } catch {
-                throw AgentStartFailure(message: error.localizedDescription)
+                throw refusal(of: error as? LaunchInventory.Problem ?? .checking, model: config.model)
             }
             config.model = resolved.choice.model
             engine = resolved.choice.engine
@@ -137,6 +141,8 @@ extension SessionServer {
         try Task.checkCancellation()
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if engine != .pi { agent.engine = engine }
+        // From its first push: lists never show it idle or at work before its harness is up.
+        agent.startPhase = .starting
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
         if let prepare {
@@ -167,14 +173,14 @@ extension SessionServer {
             guard let started = try await spawnAgent(spawn) else { throw AgentStartFailure(message: "session failed: pane unavailable") }
             info = started
         } catch {
-            await keepRefusedStart(id, error: error)
+            await keepRefusedStart(id, error: error, opening: opening)
             throw error
         }
         do {
             try await updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: info.id)
         } catch {
             killSession(info.id)
-            await keepRefusedStart(id, error: error)
+            await keepRefusedStart(id, error: error, opening: opening)
             throw AgentStartFailure(message: "session failed: \(error)")
         }
         StartTimeline.mark("thread.bound", id.rawValue)

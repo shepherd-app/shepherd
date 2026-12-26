@@ -121,7 +121,7 @@ struct NewThreadComposerTests {
         #expect(draft.model == chosen)
     }
 
-    @Test func setupSendsOnlyAfterTheChosenHarnessIsReady() async throws {
+    @Test func setupAsksForAModelAndSendsOnlyOnTheOnePicked() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness(modelCatalog: { Self.models })
         defer { app.stop() }
@@ -132,9 +132,14 @@ struct NewThreadComposerTests {
         vm.openNewThread()
         let draft = vm.newThread
         draft.startFromSetup("Plan a checkout", harness: "kestrel", vm: vm)
-        try await eventuallyOnMain("setup starts the requested model without a second click") {
-            vm.selectedAgentID != nil && !draft.starting
-        }
+        let asked = draft.pickerRequest.serial
+        try await eventuallyOnMain("setup asks for a model") { draft.pickerRequest.serial > asked || draft.setupHarnessShown != nil }
+        #expect(draft.pickerRequest.picker == .model && draft.setupHarnessShown == .kestrel)
+        #expect(draft.model.isEmpty && draft.prompt == "Plan a checkout" && !draft.starting)
+        #expect(app.server.state.agents.isEmpty, "no first model is picked, and nothing is sent")
+        draft.setModel("kestrel:acme/large")
+        draft.send(vm)
+        try await eventuallyOnMain("the picked model to start") { vm.selectedAgentID != nil && !draft.starting }
         #expect(app.server.state.agents.map(\.engine) == [.kestrel])
         #expect(app.server.state.agents.first?.model == "acme/large")
     }
@@ -152,7 +157,7 @@ struct NewThreadComposerTests {
         #expect(!vm.newThread.starting && app.server.state.agents.isEmpty)
     }
 
-    @Test func aFreshDraftDoesNotKeepASentModelFromADisabledHarness() async throws {
+    @Test func aFreshDraftKeepsASentModelFromADisabledHarnessAndSaysWhy() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness(modelCatalog: { Self.models })
         defer { app.stop() }
@@ -172,10 +177,14 @@ struct NewThreadComposerTests {
         vm.settings.harnesses = ["kestrel": false]
         app.server.setHarnesses(["kestrel": false])
         vm.openNewThread()
-        try await eventuallyOnMain("Pi defaults to load") { !draft.loadingDefaults }
+        try await eventuallyOnMain("the harness to read off") { !draft.loadingDefaults && draft.readiness(vm)?.keepsChoice == true }
         draft.prompt = "New task"
-        #expect(draft.model == "openai/gpt-5")
-        #expect(draft.selectedHarness == .pi)
+        #expect(draft.model == "kestrel:acme/large", "nothing is picked in its place")
+        let blocked = try #require(draft.readiness(vm)?.card)
+        #expect(blocked.title == "Kestrel is off on this Mac" && blocked.actions == [.turnOn(.kestrel), .chooseModel])
+        draft.send(vm)
+        #expect(!draft.starting && draft.prompt == "New task" && vm.state.agents.count == 1)
+        draft.setModel("openai/gpt-5")
         #expect(draft.blocker(vm) == nil)
     }
 

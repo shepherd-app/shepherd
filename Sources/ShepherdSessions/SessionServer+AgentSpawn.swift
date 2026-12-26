@@ -81,6 +81,11 @@ extension SessionServer {
         if Self.automationRunAgentIDs(in: state).contains(agentID) { spawn.isAutomation = true }
         if spawn.problem == nil, !Self.folderExists(pane.cwd) { spawn.problem = PiHomeProblem("folder missing: \(pane.cwd)") }
         if let bound = pane.sessionID, await sessionInfo(sessionID: bound)?.isAlive == true { return nil }
+        // A first message no harness has read: this attempt has its own deadline, as the first did.
+        if spawn.startup == nil, !spawn.handOff, let bound = pane.sessionID, let opening = await heldOpening(sessionID: bound) {
+            let (_, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            spawn.startup = AgentStartup(opening: nil, events: events, transferredOpeningID: opening)
+        }
         // Read just before pi spawns: the pane still holds the agent, and nothing bound it meanwhile.
         let wanted = spawn.stillWanted
         spawn.stillWanted = { [unowned self] in
@@ -141,7 +146,8 @@ extension SessionServer {
             let id = agent.engine ?? .pi
             guard runtimes.active(id.rawValue) != nil else {
                 let name = harnessName(id)
-                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.", kind: .harnessMissing)
+                throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.", kind: .harnessMissing,
+                                        cause: NativeStartCause(reason: .notInstalled, harness: id.rawValue, model: agent.model))
             }
         }
         if agent.engine == .codex, let harness = harnesses[.codex] as? CodexHarness {

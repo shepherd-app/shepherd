@@ -144,6 +144,21 @@ extension FixtureCatalog {
                               MobileHarnessPicker.active?.choose(tab: "harness:antigravity")
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
                           }),
+            // No harness is on: "Choose model", why Send is off, and one way forward (HarnessReadyTouch).
+            FixtureScreen(name: "newthread-ready-none", hosts: NewThreadFixtures.noHarnessHosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { _ in await NewThreadFixtures.readiness("no harness", keeps: false) }),
+            // The saved model's harness is signed out there: the chip keeps it with a warning, and the card has the way to keep it.
+            FixtureScreen(name: "newthread-ready-signin", hosts: NewThreadFixtures.signedOutHosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { _ in await NewThreadFixtures.readiness("the signed-out harness", keeps: true) }),
+            FixtureScreen(name: "newthread-ready-signin-models", hosts: NewThreadFixtures.signedOutHosts(),
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { app in
+                              await NewThreadFixtures.readiness("the signed-out harness", keeps: true)
+                              NewThreadModel.active?.panel = .model
+                              if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                          }),
             // A search across both harnesses: "opus" in pi's and Kestrel's.
             FixtureScreen(name: "newthread-models-search", hosts: NewThreadFixtures.harnessHosts(),
                           routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
@@ -258,6 +273,47 @@ enum NewThreadFixtures {
             host.thinkingLevels = Dictionary(uniqueKeysWithValues: kestrel.map { ($0, ["low", "medium", "high", "xhigh"]) })
             return host
         }
+    }
+
+    /// Studio with every harness off or missing: nothing can be offered.
+    static func noHarnessHosts() -> [FixtureHostData] {
+        readinessHosts(on: [], models: [], problems: ["pi": "off", "kestrel": "off", "claude": "notInstalled", "codex": "notInstalled",
+                                                      "muse": "notInstalled", "antigravity": "notInstalled"], saved: nil)
+    }
+
+    /// Studio's saved default is a model of Kestrel's, which isn't signed in; Claude Code runs.
+    static func signedOutHosts() -> [FixtureHostData] {
+        readinessHosts(on: ["claude", "kestrel"], models: ["claude:anthropic/claude-opus-5", "claude:anthropic/claude-sonnet-5"],
+                       problems: ["pi": "off", "kestrel": "signedOut"], saved: "kestrel:openai/gpt-6")
+    }
+
+    private static func readinessHosts(on: [String], models: [String], problems: [String: String], saved: String?) -> [FixtureHostData] {
+        var hosts = hosts()
+        hosts[0].models = []
+        hosts[0].names = nil
+        hosts[0].newThreadModels = models
+        hosts[0].enabledHarnesses = on
+        hosts[0].harnessProblems = problems
+        hosts[0].reply = { request in
+            guard case .creationOptions(let id, _, let cwd, let fetchFirst) = request else { return reply(request) }
+            return .creationOptions(id: id, options: RemoteCreationOptions(
+                base: cwd == nil ? "" : "origin/main", note: cwd == nil ? "" : "fetched when the thread starts",
+                fetchFirst: fetchFirst ?? true, model: saved, thinking: .medium))
+        }
+        return hosts
+    }
+
+    /// The form can't start, says why, and keeps what was typed.
+    @MainActor static func readiness(_ what: String, keeps: Bool) async {
+        // A model an earlier run of the fixture app picked would stand in for the host's.
+        LastNewThreadModel.setOpening("", host: FixtureData.studio)
+        await form()
+        await FixtureWindows.wait("New thread to say \(what)", seconds: 10) { NewThreadModel.active?.readiness?.card != nil }
+        guard let model = NewThreadModel.active, let readiness = model.readiness else { FixtureCheck.fail("New thread form disappeared") }
+        guard !model.canSend, model.prompt == prompt, readiness.keepsChoice == keeps else {
+            FixtureCheck.fail("New thread would send, or lost the prompt or choice, with \(what)")
+        }
+        FixtureCheck.report("FIXTURE CHECK ok: New thread can't send with \(what): \(readiness.blocker)")
     }
 
     /// Studio with Codex on beside pi.

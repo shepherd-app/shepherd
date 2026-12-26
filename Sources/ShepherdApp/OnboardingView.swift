@@ -185,7 +185,7 @@ struct OnboardingView: View {
 
     private var finishWithoutThread: String? {
         guard vm.settings.harnessManager != nil else { return nil }
-        if !installedHarness { return "Install a harness in Settings to start a thread on this Mac." }
+        if !installedHarness { return "Turn on a harness in Settings to start a thread on this Mac." }
         if model.addedSpace == nil { return "Add a space to start your first thread." }
         return nil
     }
@@ -198,7 +198,8 @@ struct OnboardingView: View {
     private var skipTitle: String? {
         if model.step == .harnesses && installing { return nil }
         return switch model.step {
-        case .harnesses, .signIn, .space: "Skip"
+        case .harnesses: "Skip for now"
+        case .signIn, .space: "Skip"
         case .ready where vm.settings.harnessManager != nil && finishWithoutThread == nil: "Skip"
         case .fleet: "Not now"
         default: nil
@@ -305,8 +306,9 @@ struct OnboardingView: View {
     private static func problemID(_ harness: String) -> String { "problem-\(harness)" }
 
     private func harnesses(_ manager: HarnessManager) -> some View {
-        let lead = manager.managesPi ? "Install one or more on this Mac. You can change this later in Settings."
-            : "Pi and Kestrel are built in. You can also install Muse Code from Meta, Claude Code from Anthropic, Codex from OpenAI or Antigravity from Google."
+        // Where pi is built in it is on from the start.
+        let lead = manager.managesPi ? "Nothing is on until you choose it. You can change this later in Settings."
+            : "Turn on the ones you want. You can change this later in Settings."
         return VStack(spacing: 0) {
             heading("Choose your harnesses", Text(lead), balance: lead)
             ScrollViewReader { list in
@@ -323,13 +325,11 @@ struct OnboardingView: View {
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
                                     Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
-                                    Text(manager.manages(row.id) ? state.detail(for: row.id) : "Built in").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                                    Text(harnessDetail(row, state: state, manager: manager)).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                                 }
                                 Spacer(minLength: SH.Space.m)
-                                if !manager.manages(row.id) {
+                                if !manager.manages(row.id) || state.version != nil {
                                     SettingsSwitch(label: row.name, isOn: Binding(get: { row.on }, set: { vm.settings.harnesses[row.id] = $0 }))
-                                } else if state.version != nil {
-                                    Text("Installed").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
                                 } else if let busy = state.busyTitle(row.name) {
                                     SHBusyLabel(busy)
                                 } else if !manager.canInstall(row.id) {
@@ -352,6 +352,12 @@ struct OnboardingView: View {
             .frame(maxWidth: AppLayout.onboardingListWidth).padding(.top, SH.Space.xxl)
         }
         .task { manager.refresh() }
+    }
+
+    private func harnessDetail(_ row: HostSettings.Harness, state: HarnessInstallState, manager: HarnessManager) -> String {
+        guard !manager.manages(row.id) || state.version != nil else { return state.detail(for: row.id) }
+        let here = manager.manages(row.id) ? "Installed" : "Built in"
+        return row.on ? here : here + " · turn on to use it"
     }
 
     private func antigravity(_ row: HostSettings.Harness?) -> AntigravityPresentation {

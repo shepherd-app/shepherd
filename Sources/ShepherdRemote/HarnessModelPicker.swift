@@ -50,6 +50,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
         public var count: Int?
         /// On, with no model to offer: nothing is signed in, as far as its host knows.
         public var signIn: Bool
+        /// Why the form's model there can't run ("Needs sign-in").
+        public var warning: String?
         public var id: Tab { tab }
     }
 
@@ -64,6 +66,8 @@ public struct HarnessModelPicker: Equatable, Sendable {
         public var context: String?
         public var fast: Bool
         public var isCurrent: Bool
+        /// The form's model, which can't run now: `context` says why, and a pick does nothing.
+        public var unavailable = false
     }
 
     public struct Section: Equatable, Sendable, Identifiable {
@@ -84,7 +88,11 @@ public struct HarnessModelPicker: Equatable, Sendable {
     }
 
     /// Every harness that is on, pi first, in the rail's order.
-    public let harnesses: [Harness]
+    public private(set) var harnesses: [Harness]
+    /// Why the form can't start on the model it holds (`keeping`), and that model.
+    public private(set) var card: NewThreadReadiness.Card?
+    private var kept: Entry?
+    private var keptNote: String?
     let models: [Model]
     /// The harnesses whose models their host couldn't read (`ModelListing.failedHarnesses`).
     let failed: Set<AgentEngine>
@@ -104,6 +112,29 @@ public struct HarnessModelPicker: Equatable, Sendable {
         if harnesses.isEmpty, on == nil { harnesses = [Harness(.pi)] }
         // pi first, as the rail lists it; the others keep their order.
         self.harnesses = harnesses.filter { $0.id == .pi } + harnesses.filter { $0.id != .pi }
+    }
+
+    /// This picker for a form holding `model`, which `readiness` says can't start (HarnessReadyMac): its harness is listed even when it is
+    /// off or missing, with the model on its own row there and why. With nothing chosen and nothing to run, it lists nothing.
+    public func keeping(_ model: String, readiness: NewThreadReadiness?) -> HarnessModelPicker {
+        guard let readiness, let card = readiness.card else { return self }
+        var picker = self
+        picker.card = card
+        guard readiness.keepsChoice else {
+            picker.harnesses = []
+            return picker
+        }
+        let engine = AgentEngine.parse(model).engine
+        picker.kept = Entry(id: model)
+        picker.keptNote = readiness.rowNote
+        if !harnesses.contains(where: { $0.id == engine }) { picker.harnesses.append(Harness(engine)) }
+        return picker
+    }
+
+    /// The card over `tab`'s list, or in place of the whole picker where nothing can be listed.
+    public func card(on tab: Tab) -> NewThreadReadiness.Card? {
+        guard let kept else { return card }
+        return tab == .harness(AgentEngine.parse(kept.id).engine) ? card : nil
     }
 
     /// This picker less one harness and its models.
@@ -173,10 +204,12 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// Recent, then each harness; with a search, how many it finds in each.
     public func rail(query: String = "") -> [RailItem] {
         let words = Self.words(query)
+        if harnesses.isEmpty, card != nil { return [] }
         return [RailItem(tab: .recent, title: "Recent", count: nil, signIn: false)] + harnesses.map { harness in
             let count = words.isEmpty ? nil : models.filter { $0.engine == harness.id && Self.matches($0, words) }.count
             return RailItem(tab: .harness(harness.id), title: harness.name, count: count,
-                            signIn: !offersModels(harness.id) && !failedToLoad(harness.id))
+                            signIn: !offersModels(harness.id) && !failedToLoad(harness.id),
+                            warning: kept.map { AgentEngine.parse($0.id).engine } == harness.id ? keptNote : nil)
         }
     }
 
@@ -203,7 +236,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         }
         switch tab {
         case .harness(let engine):
-            return group(models.filter { $0.engine == engine }, named: false, current: current)
+            return keptSection(engine) + group(models.filter { $0.engine == engine }, named: false, current: current)
         case .recent:
             let byID = Dictionary(models.map { ($0.entry.id, $0) }, uniquingKeysWith: { first, _ in first })
             var seen = Set<String>()
@@ -219,6 +252,16 @@ public struct HarnessModelPicker: Equatable, Sendable {
             let byModel = Dictionary(uniqueKeysWithValues: rows)
             return picked.compactMap { byModel[$0.entry.id] }
         }
+    }
+
+    /// The form's model that can't run, checked, over what its harness does offer.
+    private func keptSection(_ engine: AgentEngine) -> [Section] {
+        guard let kept, let keptNote, AgentEngine.parse(kept.id).engine == engine else { return [] }
+        let bare = AgentEngine.parse(kept.id).model
+        let provider = NativeTurnError.providerName(Self.provider(of: bare, on: engine, name: nil))
+        return [Section(id: "kept", title: provider, rows: [
+            Row(id: kept.id, title: NewThreadRules.shortModel(bare), name: nil, context: keptNote, fast: false, isCurrent: true, unavailable: true),
+        ])]
     }
 
     /// `models` in sections by harness and provider title, in the order each first appears.

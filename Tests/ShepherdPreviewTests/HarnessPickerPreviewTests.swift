@@ -60,6 +60,29 @@ struct HarnessPickerPreviewTests {
         }
     }
 
+    /// New thread that can't start (HarnessReadyMac): no harness on, and a saved model whose harness isn't signed in. At rest and with
+    /// the picker open on why.
+    @Test(arguments: ["none", "signin"])
+    func newThreadReadiness(_ state: String) async throws {
+        let workspace = try PreviewWorkspace(modelCatalog: { Self.listing(kestrel: false) })
+        defer { workspace.stop() }
+        let vm = workspace.vm
+        let on = state == "none" ? ["pi": false] : ["pi": true, "kestrel": true]
+        vm.settings.harnesses = on
+        if state == "signin" { vm.settings.defaultModel = "kestrel:openai/gpt-6" }
+        try await workspace.seed(ShepherdState(spaces: [Space(name: "acme-web", path: workspace.dir.path)]))
+        workspace.server.setHarnesses(on)
+        vm.openNewThread()
+        try await eventuallyOnMain("New thread to say why it can't start") { vm.newThread.readiness(vm)?.card != nil }
+        vm.newThread.prompt = "Add a retry budget to the payments webhook worker, and cover the give-up path with a test."
+        for open in [false, true] {
+            try await Preview.render("harness-ready-\(state)\(open ? "-picker" : "")", size: CGSize(width: 1100, height: 760)) {
+                NewThreadPage(vm: vm, chrome: PageHeaderChrome(), settingsOpen: open)
+            }
+        }
+        #expect(vm.newThread.prompt.hasPrefix("Add a retry budget") && workspace.server.state.agents.isEmpty)
+    }
+
     @Test func modelOnlySettings() async throws {
         let catalog = HarnessModelField.catalog(Self.listing(kestrel: true), imagesOnly: false, piOnly: false)
         for (key, reset) in [("automatic", "Automatic"), ("inherit", "Inherit from the thread")] {

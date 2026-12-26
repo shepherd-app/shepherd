@@ -85,6 +85,103 @@ struct AgentStartupTests {
         #expect(prompts.filter { !$0.hasPrefix(#"/shepherd-goal {"action":"configure","#) } == ["tools:0 first"])
     }
 
+    /// The kept start's problem, once the attempt is over.
+    @MainActor private func problem(_ host: ScratchServer, _ id: AgentID) async throws -> NativeStartProblem {
+        try await eventuallyOnMain("can’t start") { host.server.state.agents.first { $0.id == id }?.startPhase == .cantStart }
+        guard case .snapshot(let snapshot) = try await host.server.nativeThread(agentID: id, request: .snapshot()) else {
+            throw AgentStartFailure(message: "no snapshot")
+        }
+        return try #require(snapshot.startProblem)
+    }
+
+    @MainActor private func hosting(_ launch: @escaping @MainActor () -> AgentLaunchSettings) -> ThreadHosting {
+        ThreadHosting(defaults: {
+            .init(model: nil, thinking: .low, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: launch, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+    }
+
+    /// A start that fails waits under Needs you with its message; only Retry sends it, once.
+    @Test @MainActor func failedStartWaitsForADeliberateRetry() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        let log = host.dir.appendingPathComponent("input.log")
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1", "STUB_PI_LOG": log.path]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:anthropic/claude-opus-4-5", thinking: .low, initialPrompt: "tools:0 first")
+        let receipt = try await host.server.startNewAgentWithReceipt(config, launch: launch, defaultServiceTier: .standard)
+        let failed = try await problem(host, receipt.agentID)
+        #expect(failed.cause == NativeStartCause(reason: .exited, harness: "pi", model: "anthropic/claude-opus-4-5"))
+        #expect(failed.holdsMessage == true && failed.exitCode == 1)
+        #expect(host.server.state.persisted.agents.allSatisfy { $0.startPhase == nil })
+
+        launch.childEnvironment["STUB_PI_STARTUP_EXIT"] = nil
+        let settings = launch
+        let threads = hosting { settings }
+        // Neither a sign-in nor an install sends it.
+        await host.server.restartThreadsAwaitingSignIn(hosting: threads) { _, _ in true }
+        host.server.harnessInstallationChanged()
+        #expect(try await problem(host, receipt.agentID) == failed)
+
+        try await host.server.perform(.restartPi(newConversation: false), on: receipt.agentID, hosting: threads)
+        try await eventuallyOnMain("started") { host.server.state.agents.first?.startPhase == nil }
+        // A second Retry, as from another client, starts and sends nothing.
+        try await host.server.perform(.restartPi(newConversation: false), on: receipt.agentID, hosting: threads)
+        let agent = try #require(host.server.state.agents.first)
+        let session = try #require(host.server.state.tabs.first?.layout.leaves.first?.sessionID)
+        let pi = PiAgent(host: host, agent: agent, sessionID: session, log: log)
+        _ = try await pi.waitForStdin("prompt")
+        let prompts = pi.stdin("prompt").compactMap { $0["message"] as? String }.filter { !$0.hasPrefix("/shepherd-goal ") }
+        #expect(prompts == ["tools:0 first"])
+    }
+
+    @Test @MainActor func retryChecksTheHarnessBeforeItStarts() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_EXIT": "1"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:anthropic/claude-opus-4-5", thinking: .low, initialPrompt: "first")
+        let id = try await host.server.startNewAgent(config, launch: launch, defaultServiceTier: .standard)
+        _ = try await problem(host, id)
+        _ = host.server.harnessOffer.set(["pi": false])
+        let threads = hosting { AgentLaunchSettings() }
+        try await host.server.perform(.restartPi(newConversation: false), on: id, hosting: threads)
+        let off = try await problem(host, id)
+        #expect(off.cause?.reason == .off && off.holdsMessage == true)
+    }
+
+    @Test @MainActor func stopWhileStartingKeepsTheMessage() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await host.server.addSpace(space)
+        var launch = AgentLaunchSettings()
+        launch.childEnvironment = ["STUB_PI_STARTUP_GATE": "wait"]
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: host.dir.path,
+                                    model: "pi:anthropic/claude-opus-4-5", thinking: .low, initialPrompt: "first")
+        let id = try await host.server.startNewAgent(config, launch: launch, defaultServiceTier: .standard)
+        #expect(host.server.state.agents.first?.startPhase == .starting)
+        let stop = UUID()
+        let answer = try await host.server.nativeThread(agentID: id, request: .abort(expectedSessionID: "", generation: "", operationID: stop))
+        #expect(answer == .accepted(operationID: stop))
+        let stopped = try await problem(host, id)
+        #expect(stopped.cause?.reason == .stoppedByPerson && stopped.holdsMessage == true)
+    }
+
+    @Test func aStartOutOfTimeSaysSo() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let (pi, events) = try await launch(host, "first", env: ["STUB_PI_STARTUP_GATE": "wait"], timeout: 1)
+        _ = await statuses(events)
+        let late = try await problem(host, pi.agent.id)
+        #expect(late.cause?.reason == .timedOut && late.holdsMessage == true)
+    }
+
     private func statuses(_ updates: AsyncStream<Status>) async -> [Status] {
         var values: [Status] = []
         for await value in updates { values.append(value) }

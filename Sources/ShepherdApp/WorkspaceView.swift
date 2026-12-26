@@ -627,6 +627,7 @@ struct PaneLeafView: View, Equatable {
                 .environment(\.threadLinkSelf, agentID.rawValue)
                 // Its picker offers its harness's models.
                 .environment(\.threadHarness, model.engine ?? .pi)
+                .environment(\.threadStartActions, vm.startActions(agentID))
                 // Dispatches: what this thread sent, or where it came from (nil outside Fleet).
                 .environment(\.fleetThread, model.fleet)
                 .environment(\.stoppedOrchestrator, model.workStopped ? OrchestratorPage(vm: vm, row: .local(agentID)) : nil)
@@ -1312,6 +1313,7 @@ struct RemoteAgentThreadPane: View {
         .environment(\.fleetThread, fleet)
         .environment(\.stoppedOrchestrator, workStopped ? OrchestratorPage(vm: vm, row: .remote(ref)) : nil)
         .environment(\.threadHarness, engine ?? .pi)
+        .environment(\.threadStartActions, vm.startActions(ref, engine: engine ?? .pi))
         // The host's every harness, which its thread may switch to.
         .environment(\.threadModelHostID, ref.hostID)
         .environment(\.threadModelListing, { try? await vm.remoteHosts.listModels(hostID: ref.hostID) })

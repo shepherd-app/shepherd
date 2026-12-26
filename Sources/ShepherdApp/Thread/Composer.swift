@@ -84,6 +84,7 @@ struct Composer: View, Equatable {
     @Environment(\.composerModelDefaults) private var modelDefaults
     /// The thread's harness: a pick on it changes the model, a pick on another switches the thread's harness.
     @Environment(\.threadHarness) private var harness
+    @Environment(\.threadStartActions) private var startActions
     @Environment(\.modelPickerContext) private var pickerContext
     @Environment(\.threadModelListing) private var hostListing
     @Environment(\.threadModelHostID) private var modelHostID
@@ -361,9 +362,16 @@ struct Composer: View, Equatable {
 
     /// What sits above the card: a banner, the notice, extension widgets, the queue.
     private var accessories: [String] {
-        let banner = store.startProblem.map { !(hidesNotSignedIn && $0.kind == .notSignedIn) } == true ? "cannotStart" : store.loadError != nil ? "lost" : referenceError != nil ? "reference" : store.notice != nil ? "notice" : nil
+        let banner = bannerProblem != nil ? "cannotStart" : store.loadError != nil ? "lost" : referenceError != nil ? "reference" : store.notice != nil ? "notice" : nil
         return [banner].compactMap { $0 } + store.widgets.map(\.id) + (store.heldSwitchNote.map { [$0] } ?? []) + (queueStack.isVisible ? ["queue"] : [])
             + (showsBackgroundTasks ? ["background"] : []) + (showsTray ? ["tray"] : []) + (store.hasGoal ? ["goal"] : [])
+    }
+
+    /// A start that failed for a cause the host names has its card in the thread (`ThreadStartSection`).
+    private var bannerProblem: NativeStartProblem? {
+        guard let problem = store.startProblem, !(hidesNotSignedIn && problem.kind == .notSignedIn),
+              problem.cause == nil || startActions == nil else { return nil }
+        return problem
     }
 
     private var showsBackgroundTasks: Bool { !designChat && !store.backgroundTasks.isEmpty }
@@ -429,9 +437,10 @@ struct Composer: View, Equatable {
                 .shTransition(.list, edge: .bottom)
             }
             OrchestratorStoppedBanner()
-            if let problem = store.startProblem, !(hidesNotSignedIn && problem.kind == .notSignedIn) {
-                let message = problem.message(host: restartPi == nil ? store.hostName ?? "the host" : nil)
-                SHBanner(.failed, title: problem.title(for: harness), message: message.isEmpty ? nil : message) {
+            if let problem = bannerProblem {
+                let explained = problem.explained(host: restartPi == nil ? store.hostName ?? "the host" : "this Mac")
+                let message = explained?.message ?? problem.message(host: restartPi == nil ? store.hostName ?? "the host" : nil)
+                SHBanner(.failed, title: explained?.title ?? problem.title(for: harness), message: message.isEmpty ? nil : message) {
                     // `retryAgentStart` reads the problem before it takes the banner away, and opens Locate Folder… while the folder
                     // is still gone.
                     ForEach(problem.actions(canRestart: restartPi != nil, canLocateFolder: true), id: \.self) { action in
@@ -445,6 +454,8 @@ struct Composer: View, Equatable {
                         case .retry:
                             Button("Retry") { restartPi?(false) }
                             .buttonStyle(.sh(.secondary, size: .s))
+                        // The card's, where there is one.
+                        case .signIn, .turnOn, .install, .chooseModel: EmptyView()
                         }
                     }
                 }
@@ -1119,7 +1130,7 @@ struct Composer: View, Equatable {
             }
             .onComposerKey(.escape) {
                 switch ComposerEscape(menuOpen: menu != nil, commandsOpen: commandQuery != nil || loginQuery != nil || mentionShown,
-                                      canStop: running && dialogs.isEmpty && active && store.supports("abort")) {
+                                      canStop: (running || store.stopsStart) && dialogs.isEmpty && active && store.supports("abort")) {
                 case .closeMenu: menu = nil
                 case .dismissCommands where mentionShown && commandQuery == nil && loginQuery == nil:
                     mentions.dismissed = store.draft
@@ -1148,7 +1159,7 @@ struct Composer: View, Equatable {
     private var controlsModel: ComposerControlsModel {
         let working = running
         let draftEmpty = !store.hasDraft && input.attachments.isEmpty && input.capture == nil
-        let stops = NativeSendChoice.stopsInPlaceOfSend(running: working, hasInput: !draftEmpty)
+        let stops = NativeSendChoice.stopsInPlaceOfSend(running: working || store.stopsStart, hasInput: !draftEmpty)
         return ComposerControlsModel(
             active: active, canAttach: canAttach, attachFull: input.attachments.isFull,
             model: modelName, harness: projectSettingsOnly ? NativeModelChoices.selectedHarness(projectSend?.model?.current) ?? harness : harness,
@@ -1157,7 +1168,7 @@ struct Composer: View, Equatable {
             modelEnabled: modelSettable, modelsOpen: menu == .settings,
             thinking: shownThinking, thinkingShown: thinkingAvailable, thinkingEnabled: thinkingSettable,
             speed: shownSpeed, speedShown: speedOffered, speedEnabled: speedSettable,
-            startingShown: AppLayout.startingSaid(awaiting: active && store.awaitingPi, stalled: store.stalled,
+            startingShown: !store.stopsStart && AppLayout.startingSaid(awaiting: active && store.awaitingPi, stalled: store.stalled,
                                                   hostReportsStalls: store.hostReportsStalls(), waitedPastDelay: startingShown),
             busy: store.busy, stops: stops, sendMenu: working && !draftEmpty && !store.busy,
             sendRinged: menu == .send, contextOpen: menu == .context,
@@ -1187,6 +1198,7 @@ struct Composer: View, Equatable {
     }
 
     private var stopHelp: String {
+        if store.stopsStart { return "Stop starting; your message stays" }
         return store.hasLiveSubagents ? "Stop the agent and its subagents" : "Stop the agent's turn"
     }
 

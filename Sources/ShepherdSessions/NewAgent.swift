@@ -7,9 +7,11 @@ public struct AgentStartFailure: Error, CustomStringConvertible {
     public let message: String
     /// What a thread that keeps its place with this shows (`SessionServer.keepRefusedStart`).
     public let kind: NativeStartProblem.Kind
-    public init(message: String, kind: NativeStartProblem.Kind = .refused) {
+    public let cause: NativeStartCause?
+    public init(message: String, kind: NativeStartProblem.Kind = .refused, cause: NativeStartCause? = nil) {
         self.message = message
         self.kind = kind
+        self.cause = cause
     }
     public var description: String { message }
 }
@@ -47,6 +49,8 @@ public struct NewAgentConfig: Sendable {
     /// the panes extension withholds the automation_* tools (a watcher must
     /// never create watchers).
     public var isAutomation = false
+    /// The person's own thread: a level nothing says the model takes goes to the harness as it is, rather than refusing the start.
+    public var takesUnverifiedThinking = false
     /// Resume an existing pi session (a forked subagent transcript already in the cwd's
     /// session directory) instead of a fresh one keyed by the agent id.
     public var piSessionID: String?

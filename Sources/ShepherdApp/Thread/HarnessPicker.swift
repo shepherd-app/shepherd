@@ -111,6 +111,10 @@ final class HarnessPickerState {
     private(set) var signIn: String?
     /// The harness showing lists what it had: its list couldn't be read just now.
     private(set) var failure: SHHarnessEmpty?
+    /// Why New thread can't start on the model it holds, over that model's harness, and what the notice's buttons do. The picker is
+    /// where another model is chosen, so it offers no button for that.
+    private(set) var notice: SHHarnessNotice?
+    @ObservationIgnored private(set) var noticeActions: [NewThreadReadiness.Action] = []
     private(set) var loading = true
     @ObservationIgnored private(set) var picker: HarnessModelPicker?
     @ObservationIgnored private var recent: [String] = []
@@ -195,19 +199,26 @@ final class HarnessPickerState {
 
     private func rebuild() {
         guard let picker else {
-            (rail, sections, empty, signIn, failure, loading) = ([], [], nil, nil, nil, true)
+            (rail, sections, empty, signIn, failure, notice, noticeActions, loading) = ([], [], nil, nil, nil, nil, [], true)
             return
         }
         loading = false
         rail = picker.rail(query: query).map {
-            SHHarnessRailItem(id: Self.id($0.tab), title: $0.title, count: $0.count, signIn: $0.signIn)
+            SHHarnessRailItem(id: Self.id($0.tab), title: $0.title, count: $0.count, signIn: $0.signIn, warning: $0.warning)
         }
         sections = picker.sections(tab: tab, query: query, recent: recent, current: current).map { section in
             SHHarnessModelSection(id: section.id, title: section.title, rows: section.rows.map {
                 SHHarnessModelRow(id: $0.id, title: $0.title, note: $0.context, fast: $0.fast, isCurrent: $0.isCurrent,
-                                  name: AgentEngine.parse($0.id).model, spoken: $0.name)
+                                  name: AgentEngine.parse($0.id).model, spoken: $0.name, unavailable: $0.unavailable)
             })
         }
+        if let card = picker.card(on: tab) {
+            noticeActions = card.actions.filter { $0 != .chooseModel && $0 != .chooseThinking }
+            notice = SHHarnessNotice(title: card.title, message: card.message, actions: noticeActions.map(\.title))
+            (failure, empty, signIn) = (nil, nil, nil)
+            return
+        }
+        (notice, noticeActions) = (nil, [])
         if case .harness(let engine) = tab, picker.failedBeside(engine) {
             failure = SHHarnessEmpty(title: picker.name(of: engine), message: HarnessModelPicker.failedMessage,
                                      action: HarnessModelPicker.retryTitle, retries: true, busy: retrying)
@@ -248,6 +259,8 @@ struct HarnessPicker: View, Equatable {
     let chooseSpeed: (String) -> Void
     let openSettings: (AgentEngine) -> Void
     let close: () -> Void
+    /// What a button of New thread's notice does (`HarnessPickerState.notice`).
+    var act: (NewThreadReadiness.Action) -> Void = { _ in }
     /// Has the host ask for a list that failed again, and gives the state what it answers.
     var retry: @MainActor () async -> Void = {}
 
@@ -268,7 +281,8 @@ struct HarnessPicker: View, Equatable {
     var body: some View {
         SHHarnessModelPicker(
             query: $state.query, rail: rail, tab: state.query.isEmpty ? HarnessPickerState.id(state.tab) : nil,
-            sections: state.sections, empty: state.empty, signIn: state.signIn, failure: state.failure, loading: state.loading,
+            sections: state.sections, empty: state.empty, signIn: state.signIn, failure: state.failure,
+            notice: state.notice, actOnNotice: { if state.noticeActions.indices.contains($0) { act(state.noticeActions[$0]) } }, loading: state.loading,
             thinking: thinking, currentThinking: currentThinking, speeds: speeds, currentSpeed: currentSpeed,
             modelEnabled: modelEnabled, thinkingEnabled: thinkingEnabled, speedEnabled: speedEnabled,
             shortcut: resetTitle == nil ? KeybindingsStore.shared.display(.modelPicker) : nil, maxHeight: maxHeight,

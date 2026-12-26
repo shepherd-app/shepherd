@@ -55,6 +55,7 @@ struct FixtureHostData {
     /// What New thread's picker offers where another harness is on (`ModelListing.newThreadModels`); nil is pi alone.
     var newThreadModels: [String]? = nil
     var enabledHarnesses: [String]? = nil
+    var harnessProblems: [String: String]? = nil
     /// The harnesses whose models the host couldn't read (`ModelListing.failedHarnesses`).
     var failedHarnesses: [String]? = nil
     /// The models `listModels` says take no thinking level; nil answers as an older host does.

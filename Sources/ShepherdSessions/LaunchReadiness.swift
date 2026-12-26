@@ -174,3 +174,77 @@ extension SessionServer {
         return try inventory.resolve(request.model, engine: request.engine, thinking: thinking, preference: preference, parent: parent)
     }
 }
+
+extension SessionServer {
+    /// A start `problem` refused, for the thread or client that hears of it: the harness by name and the cause, never what a
+    /// probe said.
+    func refusal(of problem: LaunchInventory.Problem, model: String?) -> AgentStartFailure {
+        let request = model.map(AgentEngine.parseLaunch)
+        guard let engine = request?.engine, let reason = NativeStartCause.Reason(problem) else {
+            return AgentStartFailure(message: problem.localizedDescription)
+        }
+        let name = harnessName(engine)
+        let message = switch reason {
+        case .off: "\(name) is off. Turn it on in Settings, or choose another model."
+        case .notInstalled: "\(name) isn’t installed. Install it in Settings, or choose another model."
+        case .signedOut: "\(name) isn’t signed in. Sign in to it, or choose another model."
+        case .modelGone: "\(name) no longer offers \(request?.model ?? "this model"). Choose another."
+        default: problem.localizedDescription
+        }
+        return AgentStartFailure(message: message, kind: reason == .notInstalled ? .harnessMissing : .refused,
+                                 cause: NativeStartCause(reason: reason, harness: engine.rawValue, model: request?.model))
+    }
+
+    /// Retry of a thread whose first message was never read: its harness has to be able to run it now. A probe that can't tell
+    /// doesn't stand in the way: the harness says for itself.
+    @MainActor
+    func checkRetry(_ agent: Agent, model: String?) async throws {
+        guard let (_, pane) = try? threadPane(of: agent.id), let session = pane.sessionID, await heldOpening(sessionID: session) != nil,
+              let picked = model ?? agent.model else { return }
+        let engine = agent.engine ?? .pi
+        do {
+            _ = try await resolveLaunch(picked, engine: engine, for: Self.config(of: agent))
+        } catch {
+            guard let reason = NativeStartCause.Reason(error), reason != .unreadable else { return }
+            let failure = refusal(of: error, model: engine.rawValue + ":" + AgentEngine.parse(picked).model)
+            await keepRefusedStart(agent.id, error: failure)
+            throw failure
+        }
+    }
+
+    /// Why each harness here can't run a new thread (`ModelListing.harnessProblems`), given the models it lists.
+    func harnessProblems(_ listing: ModelListing) -> [String: String] {
+        var problems: [String: String] = [:]
+        for engine in [AgentEngine.pi] + harnesses.keys {
+            let listed = (listing.newThreadModels ?? listing.models).contains { AgentEngine.parse($0).engine == engine }
+            problems[engine.rawValue] = harnessOffer.problem(of: engine, listed: listed,
+                                                             failed: listing.failedHarnesses?.contains(engine.rawValue) == true)?.rawValue
+        }
+        return problems
+    }
+}
+
+extension HarnessOffer {
+    /// `listed`: it has models to offer; `failed`: its list couldn't be read.
+    func problem(of engine: AgentEngine, listed: Bool, failed: Bool) -> HarnessProblem? {
+        if let store = runtimeStore(for: engine), store.active(engine.rawValue) == nil { return .notInstalled }
+        guard enabled(engine) else { return .off }
+        // On in Settings, but not a build Shepherd can run.
+        guard isOn(engine) else { return .notInstalled }
+        return listed ? nil : failed ? .unreadable : .signedOut
+    }
+}
+
+extension NativeStartCause.Reason {
+    /// nil for what the request got wrong, which a harness's state doesn't change.
+    init?(_ problem: LaunchInventory.Problem) {
+        switch problem {
+        case .disabled: self = .off
+        case .notInstalled: self = .notInstalled
+        case .noModels: self = .signedOut
+        case .unavailable: self = .modelGone
+        case .checking: self = .unreadable
+        case .invalidModel, .conflictingHarness, .unknownHarness, .incompatible, .unknownThinking, .unsupportedThinking, .ambiguous: return nil
+        }
+    }
+}

@@ -24,9 +24,12 @@ public struct SHModelSettingsLabel: View {
   let harness: String?
 
   let harnessID: String?
+  /// The model can't run now (HarnessReadyMac): a warning leads the chip.
+  let warning: Bool
 
   public init(model: String, thinking: String? = nil, fast: Bool = false, changeable: Bool = true, harness: String? = nil,
-              harnessID: String? = nil) {
+              harnessID: String? = nil, warning: Bool = false) {
+    self.warning = warning
     self.harnessID = harnessID
     self.harness = harness
     self.model = model
@@ -38,6 +41,7 @@ public struct SHModelSettingsLabel: View {
   public var body: some View {
     // The boards' `.mdl`: the model in `ui`, its level dimmed after it ("claude-opus Medium").
     HStack(spacing: SH.Space.xs + 1) {
+      if warning { SHChipWarning() }
       if let harnessID {
         SHComposerHarnessMark(id: harnessID)
       } else if let harness {
@@ -50,6 +54,14 @@ public struct SHModelSettingsLabel: View {
       if fast { SHFastBolt() }
       if changeable { SHChipChevron() }
     }
+  }
+}
+
+/// The attention triangle that leads a model chip whose model can't run.
+struct SHChipWarning: View {
+  var body: some View {
+    Image(systemName: "exclamationmark.triangle").font(.sh(.ui, weight: .medium)).foregroundStyle(AgentState.attention.color)
+      .accessibilityLabel("Can’t run")
   }
 }
 

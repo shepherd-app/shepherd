@@ -45,9 +45,9 @@ struct NewThreadScreen: View {
                     Button { model.start() } label: { Label("Send", systemImage: "arrow.up") }
                         .buttonStyle(.glassProminent)
                         .tint(Color.sh.primary)
-                        .disabled(navigator.layout == .pad ? model.blocker != nil : !model.canSend)
+                        .disabled(navigator.layout == .pad ? model.blocker != nil || model.readiness != nil : !model.canSend)
                         .accessibilityLabel(model.starting ? "Starting thread" : navigator.layout == .pad ? "Start thread" : "Send")
-                        .accessibilityHint(model.blocker?.message ?? "")
+                        .accessibilityHint(model.blocker?.message ?? model.modelBlocker ?? "")
                 }
                 .visibilityPriority(.high)
             }
@@ -304,13 +304,16 @@ private struct NewThreadForm: View {
     }
 
     private var modelTitle: String {
-        ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
+        if let readiness = model.readiness, !readiness.keepsChoice { return NewThreadReadiness.Action.chooseModel.title }
+        return ModelNames.shared.name(of: model.defaults.model).map { NativeModelChoices.chipTitle(model.defaults.model, name: $0) }
             ?? NativeModelChoices.composerName(NewThreadRules.shortModel(AgentEngine.parse(model.defaults.model).model))
     }
 
     /// The harness's mark before the model. The row's 44pt and wider inset, where a thread's pill uses 42 and 4.
     private func modelChipLabel(level: Bool) -> some View {
-        SHTouchModelChipLabel(model: modelTitle, harness: model.selectedHarness?.rawValue, thinking: level ? model.thinking.title : nil,
+        let readiness = model.readiness
+        return SHTouchModelChipLabel(model: modelTitle, harness: model.selectedHarness?.rawValue, thinking: level ? model.thinking.title : nil,
+                              warning: readiness?.keepsChoice == true,
                               padding: SH.Space.m, minHeight: SH.Height.touch)
     }
 
@@ -401,6 +404,10 @@ private struct NewThreadForm: View {
     private var status: some View {
         if MobileDictation.shared.enabled, let problem = MobileDictation.shared.problems[dictationKey] {
             SHBanner(.failed, title: problem)
+        }
+        if let card = model.readiness?.card {
+            SHStartProblemCard(title: card.title, message: card.message,
+                               actions: card.actions.map { action in .init(action.title) { model.act(on: action) } })
         }
         if let error = model.errorText {
             SHBanner(.failed, title: "Couldn't start the thread", message: error) {

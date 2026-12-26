@@ -95,7 +95,8 @@ struct ThreadComposer: View {
                 banner(failure, failed: true)
             }
             // A Project's agents are started by their owner, not from here.
-            if project == nil, let banner = NativeStartBanner(store: store, offered: restartOffered(host), connected: host?.connectedClient != nil,
+            // A start that failed for a cause its host names has its card in the thread (`ThreadStartSection`).
+            if project == nil, store.startProblem?.cause == nil, !store.stopsStart, let banner = NativeStartBanner(store: store, offered: restartOffered(host), connected: host?.connectedClient != nil,
                                               host: host?.name ?? "the host", engine: hosts.agent(ref)?.engine) {
                 StartProblemBanner(banner: banner, perform: restartAgent).equatable()
                     .shTransition(.list, edge: .bottom)
@@ -307,7 +308,21 @@ struct ThreadComposer: View {
 
     private func modelPicker(_ style: ThreadModelPicker.Style, store: NativeThreadStore, state: ComposerState, host: MobileHost?, live: Bool) -> some View {
         ThreadModelPicker(style: style, host: host, store: store, state: state, engine: project?.engine ?? hosts.agent(ref)?.engine ?? .pi,
-                          project: project, live: live, close: { presentation.choosingModel = false }, openSettings: openHarnessSettings)
+                          project: project, live: live, close: { presentation.choosingModel = false }, openSettings: openHarnessSettings,
+                          startsOn: startsOnModel(store, host: host))
+    }
+
+    /// The thread couldn't start: a model picked now starts it, on this device's say.
+    private func startsOnModel(_ store: NativeThreadStore, host: MobileHost?) -> ((String) -> Void)? {
+        guard project == nil, store.startProblem?.cause != nil, restartOffered(host), let client = host?.connectedClient else { return nil }
+        let agent = ref.agent, engine = hosts.agent(ref)?.engine ?? .pi
+        return { picked in
+            Task {
+                await NativeStartRestart.use(picked, on: engine, store: store, offered: true, connected: true,
+                                             send: { try await client.agentAction(agentID: agent, action: $0) },
+                                             ask: { try await client.nativeThread(agentID: agent, request: $0) })
+            }
+        }
     }
 
     /// Asks the catalog again for a new connection, or once the thread reports a thinking level.
@@ -317,7 +332,7 @@ struct ThreadComposer: View {
     }
 
     private func offersModel(_ store: NativeThreadStore) -> Bool {
-        guard let conversation else { return store.model != nil || store.supportedActions.contains("setModel") }
+        guard let conversation else { return store.model != nil || store.supportedActions.contains("setModel") || store.startProblem?.cause?.model != nil }
         guard let model = conversation.model else { return false }
         return model.lead == nil || model.current != nil
     }
@@ -389,9 +404,10 @@ struct ThreadComposer: View {
                 // stacked card's row of buttons (DuoComposerA).
                 let engine = project?.engine ?? hosts.agent(ref).map { $0.engine ?? .pi }
                 ModelChip(harness: conversation?.model?.shownHarness(store, engine: engine ?? .pi) ?? engine,
-                          model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model,
+                          model: conversation?.model.map { $0.modelID(store, engine: project?.engine ?? .pi) ?? "Default model" } ?? store.model
+                            ?? store.startProblem?.cause?.model.map { AgentEngine.parse($0).model },
                           thinking: (wide && !compact) || stacked ? (conversation?.model?.shownThinking(store) ?? store.thinking).map(NativeThinkingLevel.title) : nil,
-                          canChange: live && (conversation != nil || store.supportedActions.contains("setModel"))) {
+                          canChange: live && (conversation != nil || store.supportedActions.contains("setModel") || startsOnModel(store, host: host) != nil)) {
                     presentation.choosingModel = true
                 }
                 // On iPad (and an open iPhone Duo) a thread's picker is New thread's popover (PickerIPad), from the chip.
@@ -600,7 +616,7 @@ struct ThreadComposer: View {
     /// words, no attachments) the same corner is Stop.
     @ViewBuilder private func sendButton(store: NativeThreadStore, state: ComposerState, live: Bool) -> some View {
         let stop = conversation?.stop
-        let running = stop?.running ?? store.running
+        let running = stop?.running ?? (store.running || store.stopsStart)
         if NativeSendChoice.stopsInPlaceOfSend(running: running, hasInput: store.hasDraft || !state.attachments.isEmpty || state.pendingImports > 0) {
             // A conversation with its own Stop sends it to its owner; any other thread's store aborts its agent.
             SHComposerActionButton(.stop, enabled: live && (stop != nil || store.supports("abort"))) {

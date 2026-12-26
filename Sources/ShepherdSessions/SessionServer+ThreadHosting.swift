@@ -188,6 +188,7 @@ extension SessionServer {
         spawn.checksResume = checksResume
         if let model { spawn.takeModelOverride = { model } }
         do {
+            try await checkRetry(agent, model: model)
             _ = try await respawnAgent(spawn)
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
@@ -205,6 +206,8 @@ extension SessionServer {
             guard let (_, pane) = try? threadPane(of: agent.id), let session = pane.sessionID,
                   let problem = await enqueueValue({ self.startProblem(of: session) }), problem.kind == .notSignedIn,
                   waitsOn(agent, problem.lines) else { continue }
+            // A first message nothing has read goes only when the person says Retry.
+            guard await heldOpening(sessionID: session) == nil else { continue }
             do { try await perform(.restartPi(newConversation: false), on: agent.id, hosting: hosting) }
             catch { ShepherdLog.warning("restart of \(agent.id) after a sign-in failed: \(error)") }
         }
@@ -259,7 +262,9 @@ extension SessionServer {
                                     serviceTier: request.serviceTier)
         config.initialName = request.name
         config.piSessionID = request.piSessionID
-        config.reservedAgentID = request.agentID
+        config.reservedAgentID = request.agentID ?? AgentID()
+        let personal = request.automationOrigin == nil && request.dispatchedFrom == nil && request.startedBy == nil
+        config.takesUnverifiedThinking = personal || request.thinking == nil
         if let path = request.worktreePath, let branch = request.worktreeBranch {
             // An existing checkout (an imported worktree): it must be the space's repository's, on `branch`.
             let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value
@@ -340,8 +345,16 @@ extension SessionServer {
                 if picked == nil { try await self.setAgentWorktree(id, base: base) }
             }
         }
-        return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
-                                       prepare: prepare)
+        do {
+            return try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp,
+                                           prepare: prepare)
+        } catch {
+            // The thread stayed, says why, and holds the message for Retry. An error would give the message back to the client's
+            // draft too, and it could go twice.
+            guard personal, let id = config.reservedAgentID, let pane = try? threadPane(of: id).1.sessionID,
+                  await heldOpening(sessionID: pane) != nil else { throw error }
+            return id
+        }
     }
 
     /// A client's action on one of its threads.
@@ -554,7 +567,7 @@ extension SessionServer {
     }
 
     @MainActor
-    private func threadPane(of agentID: AgentID) throws -> (Tab, LeafPane) {
+    func threadPane(of agentID: AgentID) throws -> (Tab, LeafPane) {
         guard let agent = state.agents.first(where: { $0.id == agentID }),
               let tab = state.tabs.first(where: { $0.id == agent.tabID }) else { throw SessionServerError.noSuchAgent(agentID) }
         return (tab, agent.paneID.flatMap { tab.layout.leaf(withID: $0) } ?? tab.layout.firstLeaf)

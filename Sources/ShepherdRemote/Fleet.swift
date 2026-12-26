@@ -198,6 +198,8 @@ public struct FleetThreadRow: Identifiable, Equatable, Sendable {
     public var worktree: Bool
     /// Its host is not connected: the row is its last known state.
     public var offline: Bool
+    /// Its harness is starting (`Agent.startPhase`): with the working ones, never counted or drawn as one.
+    public var starting = false
     /// Its last turn failed (iPadThreadError: a `failed` dot and "failed" in the sidebar).
     public var failed = false
     /// Its subagents still going, and those waiting on their parent's answer.
@@ -233,6 +235,7 @@ public struct FleetThreadRow: Identifiable, Equatable, Sendable {
             if subagentsAsking > 0 { parts.append("\(subagentsAsking) waiting on parent") }
         }
         if let hostTag { parts.append(hostTag) }
+        if starting { return (["starting"] + [hostTag].compactMap { $0 }).joined(separator: " · ") }
         return parts.isEmpty ? FleetModel.statusWord(status) : parts.joined(separator: " · ")
     }
 
@@ -429,6 +432,8 @@ public struct FleetModel: Equatable, Sendable {
     /// Threads not waiting on you, most recently active first; running ones lead.
     public var recents: [FleetThreadRow] = []
     public var running: [FleetThreadRow] = []
+    /// Threads whose harness is starting: under Working with these, and not among the ones it counts.
+    public var starting: [FleetThreadRow] = []
     public var finished: [FleetThreadRow] = []
     public var automations: [FleetAutomationRow] = []
     /// Automations whose run is working or waiting on you now.
@@ -445,7 +450,7 @@ public struct FleetModel: Equatable, Sendable {
     public var runningCount: Int { running.count + automationsRunning.count }
 
     /// Nothing for the overview's columns: no question, nothing running, nothing finished.
-    public var overviewIsEmpty: Bool { needsYou.isEmpty && runningCount == 0 && finished.isEmpty }
+    public var overviewIsEmpty: Bool { needsYou.isEmpty && runningCount == 0 && starting.isEmpty && finished.isEmpty }
 
     /// "4 need you · 6 running · 3 hosts".
     public var summary: String {
@@ -505,13 +510,14 @@ public struct FleetModel: Equatable, Sendable {
                 needsYou.append(contentsOf: attention)
                 // Automation runs live under Automations, not among the threads.
                 guard ordinary, automation == nil, space?.showsThreads != false else { continue }
-                if agent.status == .working { running += 1 }
+                if agent.status == .working, !agent.isStarting { running += 1 }
                 let row = Self.row(agent, ref: ref, digest: digest, space: space, hostName: host.name, hostTag: tag,
                                    offline: !connected)
-                if connected, agent.status == .working { self.running.append(row) }
+                if connected, agent.isStarting { starting.append(row) }
+                else if connected, agent.status == .working { self.running.append(row) }
                 if agent.status == .done { finished.append(row) }
                 if attention.isEmpty {
-                    let key = agent.status == .working && connected ? .infinity : digest?.lastActivity ?? agent.lastActiveAt ?? -1
+                    let key = (agent.status == .working || agent.isStarting) && connected ? .infinity : digest?.lastActivity ?? agent.lastActiveAt ?? -1
                     recents.append((row, order, key))
                 }
                 order += 1
@@ -573,6 +579,12 @@ public struct FleetModel: Equatable, Sendable {
                                         reason: shortReason(agent.waitingReason) ?? "needs you", reply: .open, session: digest?.session,
                                         hostName: hostName, hostTag: hostTag, since: since, reconnecting: reconnecting))
         }
+        if items.isEmpty, agent.startPhase == .cantStart {
+            // Read in its thread, where the reason, its fix and Retry are.
+            items.append(FleetAttention(ref: ref, origin: origin, thread: agent.name, question: agent.lastFailure ?? "Couldn’t start",
+                                        reason: "can't start", reply: .open, session: digest?.session, hostName: hostName,
+                                        hostTag: hostTag, since: since, reconnecting: reconnecting))
+        }
         return items
     }
 
@@ -596,13 +608,16 @@ public struct FleetModel: Equatable, Sendable {
 
     static func row(_ agent: Agent, ref: FleetRef, digest: FleetDigest?, space: Space?, hostName: String,
                     hostTag: String?, offline: Bool) -> FleetThreadRow {
-        let word = statusWord(agent.status, stopped: agent.harnessStopped == true)
-        let live = agent.status == .working && !offline
+        let starting = agent.isStarting
+        let word = starting ? "starting" : statusWord(agent.status, stopped: agent.harnessStopped == true)
+        let live = agent.status == .working && !offline && !starting
         let activity = live ? digest?.activity : nil
         // A thread Home never read (an idle one: reading it would start its pi) moves when the
         // host's state says it did.
         let clock: FleetClock? = if live {
             digest?.activitySince.map { FleetClock.elapsed(since: $0) }
+        } else if starting {
+            nil
         } else {
             (digest?.lastActivity ?? agent.lastActiveAt).map { FleetClock.ago($0) }
         }
@@ -612,6 +627,7 @@ public struct FleetModel: Equatable, Sendable {
                                  offline: offline, failed: agent.status != .working && (digest?.lastTurnFailed == true || agent.lastFailure != nil),
                                  subagents: live ? digest?.subagentsLive ?? 0 : 0,
                                  subagentsAsking: live ? digest?.subagentsAsking ?? 0 : 0)
+        row.starting = starting && !offline
         row.subagentsDone = live ? digest?.subagentsDone ?? 0 : 0
         row.queued = digest?.queued ?? 0
         row.changes = digest?.changes
