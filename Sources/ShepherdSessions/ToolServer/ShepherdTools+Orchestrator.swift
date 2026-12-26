@@ -7,8 +7,10 @@ extension ShepherdTools {
         guard context.orchestrator else { return [] }
         return OrchestratorExtension.spec.tools.map { tool in
             ShepherdTool(name: tool.name, description: tool.description, parameters: tool.parameters) { arguments, host in
-                let fast = (arguments["work"] as? [[String: Any]])?.filter { $0["speed"] as? String == "fast" }.count ?? 0
-                return replyText(try host.request(["type": "orchestrator", "request": [tool.call: arguments]],
+                var fields = arguments
+                if tool.call == "dispatch" { fields["callID"] = ToolCallCancellation.current?.toolCallID }
+                let fast = (fields["work"] as? [[String: Any]])?.filter { $0["speed"] as? String == "fast" }.count ?? 0
+                return replyText(try host.request(["type": "orchestrator", "request": [tool.call: fields]],
                                                   timeout: HostSocket.requestTimeout + 90 * Double(fast)))
             }
         }

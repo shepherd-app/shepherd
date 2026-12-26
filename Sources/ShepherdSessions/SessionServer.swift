@@ -2531,6 +2531,9 @@ public final class SessionServer: @unchecked Sendable {
     private func wireFleetDispatch(_ service: FleetService) {
         service.dispatch.reservedSink = fleetReserved
         // A loop's step another Mac runs: its report and its end move the loop's cycle here.
+        service.dispatch.onWorker = { [weak self] parent, dispatch in
+            Task { @MainActor in await self?.orchestratorDesk?.workerChanged(parent, dispatch) }
+        }
         service.dispatch.onLoopStep = { [weak self] record in self?.loopStepDispatchChanged(record) }
         service.dispatch.tookOver = tookOver
         service.dispatch.host = FleetDispatchHost(
@@ -2610,6 +2613,8 @@ public final class SessionServer: @unchecked Sendable {
             },
             repoPlaces: { [weak self] in self?.fleetRepoPlaces() ?? [] },
             bindSpace: { [weak self] binding in self?.bindFleetCheckout(binding) },
+            asksBeforeDispatch: { [weak self] agent, state in self?.startsAskingThreads(agent, in: state) ?? true },
+            workerModels: { [weak self] in self?.offeredModels(refreshing: true) },
             unattended: { [weak self] in self.map { Self.unattendedAgentIDs(in: $0.store.state) } ?? [] },
             moveSource: { [weak self] agentID in self?.fleetMoveSource(agentID) },
             queuedMessages: { [weak self] agentID in self?.fleetQueuedMessages(agentID) ?? FleetQueuedMessages() },

@@ -16,6 +16,9 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// rows, scoped to this lead. Missing on older states, which hide nothing.
     public var clearedThreads: Set<AgentID> = []
     private var nextNumber = 1
+    /// The same harness call may be replayed across host handoff. Keep the receipt while any
+    /// work from the batch remains on the board.
+    private var dispatchCalls: [String: [Int]]?
 
     public static let settledLimit = 60
     /// Reviews of one piece of work before it ships with its gaps written down, or goes to the person.
@@ -23,7 +26,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, clearedThreads, nextNumber }
+    private enum CodingKeys: String, CodingKey { case stopped, work, fallbackModels, updates, clearedThreads, nextNumber, dispatchCalls }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -48,6 +51,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         fallbackModels = try c.decodeIfPresent([String].self, forKey: .fallbackModels) ?? []
         updates = try c.decodeIfPresent([OrchestratorUpdate].self, forKey: .updates) ?? []
         clearedThreads = try c.decodeIfPresent(Set<AgentID>.self, forKey: .clearedThreads) ?? []
+        dispatchCalls = try c.decodeIfPresent([String: [Int]].self, forKey: .dispatchCalls)
         nextNumber = max(try c.decodeIfPresent(Int.self, forKey: .nextNumber) ?? 1, (work.map(\.id).max() ?? 0) + 1)
     }
 
@@ -62,7 +66,11 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Adds everything one call asks for, or nothing. `after` names a piece by its title in this call, or earlier work as "W3". A bare
     /// number is refused: a model counts it from the start of its own list, where W1 is something long finished.
-    public mutating func dispatch(_ asked: [(work: OrchestratorWork.Draft, after: [String])], at now: Date) throws(OrchestratorRefusal) -> [Int] {
+    public mutating func dispatch(_ asked: [(work: OrchestratorWork.Draft, after: [String])], callID: String? = nil, at now: Date) throws(OrchestratorRefusal) -> [Int] {
+        if let callID {
+            guard !callID.isEmpty, callID.utf8.count <= 1024 else { throw OrchestratorRefusal("Invalid dispatch receipt.") }
+            if let prior = dispatchCalls?[callID] { return prior }
+        }
         var next = self, made: [(title: String, id: Int)] = []
         for (work, after) in asked {
             var draft = work
@@ -80,7 +88,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             made.append((work.title, try next.add(draft, at: now)))
         }
         self = next
-        return made.map(\.id)
+        let numbers = made.map(\.id)
+        if let callID {
+            if dispatchCalls == nil { dispatchCalls = [:] }
+            dispatchCalls?[callID] = numbers
+        }
+        return numbers
     }
 
     /// Adds work to start as soon as what it waits for allows. Checks everything a start could trip on later.
@@ -114,6 +127,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         nextNumber += 1
         var item = OrchestratorWork(id: id, title: String(title.prefix(200)), kind: draft.reviews == nil ? draft.kind : .review, spaceID: draft.spaceID, at: now)
         item.brief = brief
+        item.requestedHost = draft.host?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "auto"
         item.model = draft.model
         item.thinking = draft.thinking
         item.speed = draft.speed
@@ -154,6 +168,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// exists, so nothing it does can come first; the brief stays until it does.
     public mutating func claim(_ id: Int, thread: AgentID, branch: String?, at now: Date) -> Bool {
         guard !stopped, let index = index(id), work[index].state == .waiting, blocker(of: work[index]) == nil else { return false }
+        work[index].placement = .local
         work[index].threadID = thread
         work[index].branch = branch
         work[index].set(.working, "", at: now)
@@ -172,6 +187,12 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard let index = index(id), work[index].threadID == thread else { return }
         work[index].threadID = nil
         work[index].branch = nil
+        work[index].set(.failed, reason, at: now)
+        tell(id, .failed, reason, at: now)
+    }
+
+    public mutating func refusePlacement(_ id: Int, _ reason: String, at now: Date) {
+        guard !stopped, let index = index(id), work[index].state == .waiting else { return }
         work[index].set(.failed, reason, at: now)
         tell(id, .failed, reason, at: now)
     }
@@ -355,7 +376,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     private func index(_ id: Int) -> Int? { work.firstIndex { $0.id == id } }
 
-    private mutating func tell(_ id: Int, _ kind: OrchestratorUpdate.Kind, _ text: String, at now: Date) {
+    mutating func tell(_ id: Int, _ kind: OrchestratorUpdate.Kind, _ text: String, at now: Date) {
         updates.removeAll { $0.work == id }
         let body = text.suffix(OrchestratorUpdate.textLimit)
         updates.append(OrchestratorUpdate(work: id, kind: kind, text: String(body), at: now,
@@ -367,6 +388,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard settled.count > Self.settledLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }
+        let kept = Set(work.map(\.id))
+        dispatchCalls = dispatchCalls?.filter { !kept.isDisjoint(with: $0.value) }
     }
 }
 
@@ -448,10 +471,11 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         /// Work this builds on.
         public var after: [Int]
         /// Work this reviews.
+        public var host: String?
         public var reviews: Int?
 
         public init(title: String, brief: String, kind: Kind = .change, spaceID: SpaceID, model: String? = nil,
-                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [Int] = [], reviews: Int? = nil) {
+                    thinking: ThinkingLevel? = nil, speed: ServiceTier? = nil, after: [Int] = [], reviews: Int? = nil, host: String? = nil) {
             self.title = title
             self.brief = brief
             self.kind = kind
@@ -460,6 +484,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
             self.thinking = thinking
             self.speed = speed
             self.after = after
+            self.host = host
             self.reviews = reviews
         }
     }
@@ -472,6 +497,9 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public private(set) var state: State = .waiting
     /// One line on where it is, or how it ended. Empty when the state says it all.
     public var detail = ""
+    /// Missing on pre-Fleet work, which stays local. Remote IDs never enter the local thread namespace.
+    public var requestedHost: String?
+    public var placement: OrchestratorPlacement?
     /// The thread doing it; nil before it starts and after it is closed.
     public var threadID: AgentID?
     public var branch: String?
@@ -530,10 +558,13 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, speed, after, reviews, reviewRounds
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID
         case pullRequest, brief, reminded, createdAt, updatedAt
+        case requestedHost, placement
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestedHost = try c.decodeIfPresent(String.self, forKey: .requestedHost)
+        placement = try c.decodeIfPresent(OrchestratorPlacement.self, forKey: .placement)
         id = try c.decode(Int.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)
         // A kind or state from a newer build must not lose the whole workspace.

@@ -61,12 +61,14 @@ test('a call reaches the host in the shape it decodes', async t => {
   const item = tools.get('orchestrator_dispatch').parameters.properties.work.items;
   assert.deepEqual(item.properties.speed.enum, ['standard', 'fast']);
   assert.ok(!item.required.includes('speed'));
-  const work = [{ title: 'Fix', brief: 'Do it', after: ['W1'], thinking: 'high', speed: 'standard' },
+  assert.equal(item.properties.host.type, 'string');
+  assert.ok(!item.required.includes('host'));
+  const work = [{ title: 'Fix', brief: 'Do it', host: 'Studio', after: ['W1'], thinking: 'high', speed: 'standard' },
     { title: 'Check', brief: 'Review', reviews: 1, speed: 'fast' }];
   const result = await tools.get('orchestrator_dispatch').execute('c1', { work });
   assert.deepEqual(result.content, [{ type: 'text', text: 'ok' }]);
   await tools.get('orchestrator_status').execute('c2', {});
-  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work } }], ['lead', { status: {} }]]);
+  assert.deepEqual(calls.map(({ agentID, request }) => [agentID, request]), [['lead', { dispatch: { work, callID: 'c1' } }], ['lead', { status: {} }]]);
 });
 
 test('review decisions carry the observed head and evidence', async t => {
