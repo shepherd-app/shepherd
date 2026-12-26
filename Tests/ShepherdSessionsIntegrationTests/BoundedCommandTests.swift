@@ -247,6 +247,26 @@ struct BoundedCommandTests {
         #expect(result.status == 3 && result.output == Data("done".utf8))
     }
 
+    @Test func aSettlingExchangeLetsTheLeaderFinishButNeverPastItsBound() throws {
+        let dir = try makeScratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let saved = dir.appendingPathComponent("saved").path
+        func run(_ script: String, settle: TimeInterval) throws -> BoundedCommand.Result {
+            try BoundedCommand.run(["/bin/sh", "-c", script, "fixture", saved], directoryFD: nil, environment: [:],
+                                   input: Data("go\n".utf8), timeout: 30, outputLimit: 1024,
+                                   exchange: { _ in nil }, settle: settle)
+        }
+        let late = #"read -r line; echo granted; sleep 0.4; echo more; touch "$1"; exit 7"#
+        // Unchanged without the option: the exchange ending stops the command at once.
+        _ = try run(late, settle: 0)
+        #expect(!FileManager.default.fileExists(atPath: saved))
+        #expect(try run(late, settle: 20).status == 7)
+        #expect(FileManager.default.fileExists(atPath: saved))
+        let start = ContinuousClock.now
+        #expect(try run(#"read -r line; echo granted; while :; do sleep 1; done"#, settle: 0.3).status == 0)
+        #expect(ContinuousClock.now - start < .seconds(10))
+    }
+
     /// Its own process: descriptors and their limit belong to the whole process.
     @Test func everyWayARunEndsClosesItsDescriptorsAndNoSpareOneIsNeeded() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
