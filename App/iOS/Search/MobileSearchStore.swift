@@ -569,36 +569,16 @@ extension MobileSearchStore {
     }
 }
 
-/// The on-screen thread's files Go to lists, relative to its folder: a breadth-first walk over the
-/// host's `files.v1` listings, hidden entries and `node_modules` left out, that stops at
-/// `folderLimit` folders or `fileLimit` files so a large tree stays quick.
+/// The on-screen thread's files Go to lists, relative to its folder (`ThreadFilesModel.walk`).
 struct GoToFiles: Equatable {
-    static let folderLimit = 60
-    static let fileLimit = 2_000
     /// The most file rows one list shows (the Mac's cap too).
     static let rowLimit = 50
 
     var thread: AgentRef
     var paths: [String]
 
-    static func walk(_ thread: AgentRef, list: ThreadFilesModel.List) async -> GoToFiles {
-        var paths: [String] = []
-        var folders = [""]
-        var listed = 0
-        while !folders.isEmpty, listed < folderLimit, paths.count < fileLimit, !Task.isCancelled {
-            let folder = folders.removeFirst()
-            listed += 1
-            guard let listing = try? await list(folder, false) else { continue }
-            for entry in listing.entries where !entry.name.hasPrefix(".") && entry.error == nil {
-                let path = folder.isEmpty ? entry.name : folder + "/" + entry.name
-                if entry.isDirectory {
-                    if entry.name != "node_modules" { folders.append(path) }
-                } else if paths.count < fileLimit {
-                    paths.append(path)
-                }
-            }
-        }
-        return GoToFiles(thread: thread, paths: paths)
+    static func walk(_ thread: AgentRef, list: @escaping ThreadFilesModel.List) async -> GoToFiles {
+        GoToFiles(thread: thread, paths: await ThreadFilesModel.walk(list: list))
     }
 }
 

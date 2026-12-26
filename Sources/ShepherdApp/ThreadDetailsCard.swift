@@ -18,6 +18,14 @@ struct ThreadDetailsSubagents {
     let store: NativeThreadStore
     let actions: SubagentActions
 
+    /// The composer drops finished runs on the next prompt. The card, like the Subagents tab,
+    /// keeps every run inspectable. Reuse the store's rows when the current tray covers them all.
+    static func tray(for runs: [ChildRun], current: NativeSubagentTray?) -> NativeSubagentTray? {
+        guard !runs.isEmpty else { return nil }
+        if let current, current.rows.count == runs.count { return current }
+        return NativeSubagentTray(runs)
+    }
+
     init(store: NativeThreadStore, inspect: @escaping (ChildRun) -> Void, steer: ((ChildRun) -> Void)?) {
         self.store = store
         actions = SubagentActions(
@@ -175,7 +183,7 @@ struct ThreadDetailsSubagentSection: View {
     let active: Bool
 
     var body: some View {
-        if let tray = subagents.store.tray {
+        if let tray = ThreadDetailsSubagents.tray(for: subagents.store.subagents, current: subagents.store.tray) {
             let enabled = active && subagents.store.supports("subagents")
             VStack(alignment: .leading, spacing: 0) {
                 SHDetailsSubagentsHeader(title: tray.title, summary: tray.detailsSummary, collapsed: state.collapsed) {

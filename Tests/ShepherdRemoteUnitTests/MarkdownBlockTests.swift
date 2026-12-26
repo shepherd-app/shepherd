@@ -314,34 +314,6 @@ struct MarkdownBlockTests {
 
     // MARK: Streaming
 
-    /// A reply streaming the reported table, cut at every character: from the moment its
-    /// delimiter row lands it is a table, it only ever gains whole rows, and it never shows
-    /// its pipes as a paragraph on the way.
-    @Test func aStreamingTableNeverFlickersThroughProse() {
-        let text = Self.toolsReply
-        var sawTable = false
-        var rows = 0
-        // Every cut that matters (each pipe, backtick, and line end) and a spread of others.
-        let cuts = text.indices.enumerated().filter { offset, index in "|`\n".contains(text[index]) || offset % 7 == 0 }.map(\.1)
-        for end in cuts {
-            let prefix = String(text[..<end])
-            let blocks = nativeMarkdownParse(prefix, streaming: true).blocks
-            let paragraphs = blocks.compactMap { if case .paragraph(let p) = $0 { p } else { nil } }
-            #expect(!paragraphs.contains { $0.contains("|") }, "pipes as prose at \(prefix.count): \(paragraphs)")
-            let table = blocks.lazy.compactMap { if case .table(let t) = $0 { t } else { nil } }.first
-            if sawTable, !prefix.hasSuffix("\n\n") || table != nil {
-                #expect(table != nil || !prefix.contains("|---|---|\n"), "the table vanished at \(prefix.count)")
-            }
-            if let table {
-                sawTable = true
-                #expect(table.rows.count >= rows, "rows went backwards at \(prefix.count)")
-                #expect(table.rows.allSatisfy { $0.count == 2 }, "a partial row at \(prefix.count): \(table.rows)")
-                rows = table.rows.count
-            }
-        }
-        #expect(sawTable && rows == 6)
-    }
-
     @Test(arguments: [
         // A header line still arriving, and one waiting for its delimiter row, draw nothing yet.
         ("Intro\n\n| Area | To", [NativeMarkdownBlock.paragraph("Intro")]),

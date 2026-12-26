@@ -62,6 +62,17 @@ final class PreviewWorkspace {
         try await eventuallyOnMain("the preview workspace to load") { vm.localHost?.phase == .connected && vm.state == server.state }
     }
 
+    /// Creates a Project, trying again as the app does when another save (a view model settling in) lands first.
+    func createProject(_ name: String) async throws {
+        for attempt in 1... {
+            do {
+                // A new id each time: a refused save keeps the folder it made.
+                _ = try await server.logicalProjects(.create(projectID: ProjectID(), name: name, goal: "", linkedSpaceIDs: []))
+                return
+            } catch let error as LogicalProjectsError where error.code == "workspace_changed" && attempt < 8 {}
+        }
+    }
+
     /// Serves `server` as `Shepherd --host` serves it (`ShepherdHost.Services`) on a socket in `dir`, `vm` its client.
     static func serve(_ server: SessionServer, in dir: URL, settings: AppSettings, to vm: ShepherdViewModel) async throws -> ShepherdHost.Services {
         let socket = dir.appendingPathComponent("h.sock").path, tokenURL = dir.appendingPathComponent("remote-token")

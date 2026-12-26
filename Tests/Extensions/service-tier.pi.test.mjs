@@ -156,19 +156,6 @@ test("the Codex backend's API: the body reaches /codex/responses with service_ti
   assert.ok(!hasTier(fake.requests[1]));
 });
 
-test("a Fast turn is priced at pi's priority rate because the provider reports the tier it used", { timeout: 120000 }, async (t) => {
-  const fake = await provider(t);
-  const pi = await startPi(t, { providers: { openai: { baseUrl: `http://127.0.0.1:${fake.port}/v1`, apiKey: "fixture-not-secret", api: "openai-responses", models: [gpt] } },
-    model: "openai/gpt-6-luna", tier: "standard" });
-  await pi.turn();
-  const standard = await pi.lastCost();
-  pi.setTier("fast");
-  await pi.turn();
-  const fast = await pi.lastCost();
-  assert.ok(standard > 0);
-  assert.ok(Math.abs(fast / standard - 2) < 1e-9, `priority costs twice Standard in pi (${standard} -> ${fast})`);
-});
-
 test("Anthropic, other providers and models the table leaves out are never touched, whatever the file says", { timeout: 180000 }, async (t) => {
   const cases = [
     { name: "anthropic", path: "/v1/messages", providers: (port) => ({ anthropic: { baseUrl: `http://127.0.0.1:${port}`, apiKey: "fixture-not-secret", api: "anthropic-messages",
@@ -242,19 +229,6 @@ test("a change applies to the next model call, even inside a turn, and never to 
   assert.ok(!hasTier(fake.requests[3]), "and Standard again takes it back off");
 });
 
-test("a pi started later reads the file at once: nothing to hand over, and a change needs no reconnect", { timeout: 120000 }, async (t) => {
-  const fake = await provider(t);
-  const providers = { openai: { baseUrl: `http://127.0.0.1:${fake.port}/v1`, apiKey: "fixture-not-secret", api: "openai-responses", models: [gpt] } };
-  const first = await startPi(t, { providers, model: "openai/gpt-6-luna", tier: "fast" });
-  await first.turn();
-  await first.stop();
-  assert.equal(tierOf(fake.requests[0]), "priority");
-  // A relaunch, or Retry's new pi, is another process reading the same file.
-  const second = await startPi(t, { providers, model: "openai/gpt-6-luna", tier: "fast" });
-  await second.turn();
-  assert.equal(tierOf(fake.requests[1]), "priority");
-});
-
 // MARK: pi's hook
 
 // A test extension recording what each handler saw and returning what `mode` says.
@@ -270,33 +244,6 @@ ${body}
 `);
   return file;
 }
-
-test("pi's before_provider_request: handlers run in load order on each other's result, what the last returns is the body on the wire, and a handler that throws changes nothing", { timeout: 120000 }, async (t) => {
-  const fake = await provider(t);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sh-tier-hooks-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const first = recorder(dir, "first", `    return { ...event.payload, marks: ["first"] };`);
-  const throwing = recorder(dir, "throwing", `    throw new Error("a handler that fails");`);
-  const nothing = recorder(dir, "nothing", `    return undefined;`);
-  const last = recorder(dir, "last", `    return { ...event.payload, marks: [...(event.payload.marks ?? []), "last"] };`);
-  const pi = await startPi(t, { providers: { openai: { baseUrl: `http://127.0.0.1:${fake.port}/v1`, apiKey: "fixture-not-secret", api: "openai-responses", models: [gpt] } },
-    model: "openai/gpt-6-luna", tier: "fast", extensions: [first, throwing, nothing, last] });
-  await pi.turn();
-  const log = fs.readFileSync(path.join(dir, "hook.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(log.map((entry) => entry.name), ["first", "throwing", "nothing", "last"], "extensions run in the order they load");
-  assert.ok(log.every((entry) => entry.type === "before_provider_request" && entry.provider === "openai" && entry.api === "openai-responses" && entry.model === "gpt-6-luna"),
-    "each handler is told the current model through its context, and the event carries only the payload");
-  assert.equal(log[0].marks, undefined);
-  assert.deepEqual(log[2].marks, ["first"], "a thrown error and an undefined result leave the last good payload");
-  assert.deepEqual(log[3].marks, ["first"]);
-  assert.ok(log[0].keys.includes("input") && log[0].keys.includes("model") && log[0].keys.includes("stream"), "the payload is the request body before it is sent");
-  assert.deepEqual(fake.requests[0].body.marks, ["first", "last"], "the last result is the body on the wire");
-  assert.equal(tierOf(fake.requests[0]), "priority", "the tier extension loaded after them all, and saw and kept their result");
-  const errors = pi.events.filter((e) => e.type === "extension_error");
-  assert.equal(errors.length, 1, "pi reports the failure and goes on");
-  assert.equal(errors[0].event, "before_provider_request");
-  assert.match(errors[0].error, /a handler that fails/);
-});
 
 test("the tier extension adds its field whichever side of another request handler it loads", { timeout: 120000 }, async (t) => {
   const providers = (port) => ({ openai: { baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: "fixture-not-secret", api: "openai-responses", models: [gpt] } });

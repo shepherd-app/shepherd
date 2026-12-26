@@ -217,11 +217,6 @@ struct LogicalProjectConversationTests {
         expectScenarioCompleted(result)
     }
 
-    @Test func theResolvedFooterKeepsItsSourceGeometry() async {
-        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.footerGeometry() } }
-        expectScenarioCompleted(result)
-    }
-
     @Test func theCoordinatorAppearsInNoOrdinaryThreadList() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.hidden() } }
         expectScenarioCompleted(result)

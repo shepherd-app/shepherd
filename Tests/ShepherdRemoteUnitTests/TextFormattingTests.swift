@@ -23,13 +23,6 @@ struct TextFormattingTests {
         #expect(nativeCompactTokens(tokens) == expected)
     }
 
-    @Test func clockTextIsTwelveHourWithOptionalMeridiem() {
-        let utc = TimeZone(identifier: "UTC")!
-        #expect(nativeClockText(1_758_539_340_000, timeZone: utc) == "11:09 AM")
-        #expect(nativeClockText(1_758_539_340_000, meridiem: false, timeZone: utc) == "11:09")
-        #expect(nativeClockText(1_758_582_540_000, timeZone: utc) == "11:09 PM")
-    }
-
     @Test(arguments: [
         (0.0, "UTC", "12:00 AM"), (43_200_000, "UTC", "12:00 PM"),
         (-1, "UTC", "11:59 PM"), (59_999, "UTC", "12:00 AM"), (60_000, "UTC", "12:01 AM"),

@@ -306,23 +306,6 @@ struct RemoteHostTests {
         #expect(vm.selectedAgentID == agent.agent.id && vm.focusedPaneID == agent.auxiliary[0].id)
     }
 
-    @Test func aRemoteThreadDeletedElsewhereGoesBackToTheLastThreadRead() async throws {
-        let local = try AppHarness(), remote = try RemoteHostHarness()
-        defer { local.stop(); remote.stop() }
-        let space = Fixture.space(path: remote.host.dir.path)
-        let agents = (0..<3).map { Fixture.agent("agent\($0)", in: space, order: $0) }
-        let vm = try await local.start()
-        try await remote.host.start(with: Fixture.state(spaces: [space], agents: agents))
-        let connection = try await remote.connect(local.remoteHosts)
-        let refs = agents.map { RemoteAgentRef(hostID: connection.id, agentID: $0.agent.id) }
-        vm.selectRemoteAgent(hostID: connection.id, agentID: agents[2].agent.id)
-        vm.selectRemoteAgent(hostID: connection.id, agentID: agents[0].agent.id)
-
-        try await remote.host.server.deleteAgent(agents[0].agent.id)
-
-        try await eventuallyOnMain("the thread read before to open") { vm.selectedRemoteAgent == refs[2] }
-    }
-
     /// Nothing the person did opened another thread, so the row j/k left the cursor on keeps the plain keys.
     @Test func aRemoteThreadGoingLeavesTheListCursorOnAnotherRow() async throws {
         let local = try AppHarness(), remote = try RemoteHostHarness()

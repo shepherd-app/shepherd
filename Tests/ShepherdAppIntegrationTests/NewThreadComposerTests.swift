@@ -97,7 +97,10 @@ struct NewThreadComposerTests {
         draft.setModel(chosen)
         draft.prompt = "Plan a checkout"
 
+        let firstRevision = vm.harnessAccountsRevision
         kestrel.letGo(listing: ["acme/next"])
+        try await eventuallyOnMain("the host's background refresh") { vm.harnessAccountsRevision != firstRevision }
+        draft.modelsChanged(vm)  // as NewThreadPage does
         try await eventuallyOnMain("the new models, with nothing pressed") { draft.listing?.models.contains("kestrel:acme/next") == true }
         #expect(draft.listing?.models.contains("kestrel:acme/large") == false)
         #expect(draft.model == chosen && draft.prompt == "Plan a checkout", "a draft being written keeps the model it shows")

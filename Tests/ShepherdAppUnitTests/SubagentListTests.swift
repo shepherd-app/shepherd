@@ -9,6 +9,19 @@ import Testing
 /// sections and their clocks, each row's words from the tray's producer, and the tab's count and dot.
 @Suite("Subagent list")
 struct SubagentListTests {
+    @MainActor @Test func noSpaceKeepsLocationAndEarlierRunsWithoutGit() {
+        let location = ThreadDetailsLocation(mac: "This Mac", directory: "/tmp/thread")
+        let overlay = BranchCardOverlay(store: nil, active: true, wide: true, location: location)
+        #expect(overlay.shows)
+        let current = nativeTrayRuns([Self.scout], placements: [:], turnOrder: [], lastUserMessageAt: Self.turn)
+        #expect(current == nil)
+        let history = ThreadDetailsSubagents.tray(for: [Self.scout], current: current.map(NativeSubagentTray.init))
+        #expect(history?.rows.map(\.runID) == ["scout"])
+        let mixed = ThreadDetailsSubagents.tray(for: [Self.scout, Self.worker], current: NativeSubagentTray([Self.worker]))
+        #expect(mixed?.rows.map(\.runID) == ["scout", "worker"])
+        #expect(ThreadDetailsSubagents.tray(for: [], current: nil) == nil)
+    }
+
     private static let utc = TimeZone(identifier: "UTC")!
     /// 14:41:00 UTC on 2023-11-14, in milliseconds.
     private static let turn: Double = 1_699_972_860_000

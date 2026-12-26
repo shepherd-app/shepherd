@@ -87,7 +87,7 @@ public struct SHHarnessEmpty: Equatable, Sendable {
 public enum SHHarnessPickerMetrics {
     static func preferredHeight(tabs: Int, rows: Int, empty: Bool, settings: Int, reset: Bool) -> CGFloat {
         let rail = CGFloat(tabs) * railItemHeight + 2 * railInset + SH.Space.s
-        let list = searchHeight + CGFloat(empty ? 3 : max(1, rows)) * rowHeight + 2 * listInset
+        let list = searchHeight + (empty ? emptyMinHeight : CGFloat(max(1, rows)) * rowHeight + 2 * listInset)
         let footer = settings == 0 ? 0 : settingsInsets.top + settingsInsets.bottom
             + CGFloat(settings) * settingHeight + CGFloat(settings - 1) * settingsGap
         return min(bodyHeight, max(rail, list) + footer + (reset ? rowHeight : 0))
@@ -121,6 +121,8 @@ public enum SHHarnessPickerMetrics {
     static let settingsLabelWidth: CGFloat = 58
     static let segmentSize: CGFloat = 12.5
     static let emptyInsets = EdgeInsets(top: 14, leading: SH.Space.l, bottom: 14, trailing: SH.Space.l)
+    static let emptyMinHeight: CGFloat = 184
+    static let emptyActionHeight: CGFloat = SH.Height.controlM
     static let messageSize: CGFloat = 12.5
     static let messageLine: CGFloat = 18
     #else
@@ -148,6 +150,8 @@ public enum SHHarnessPickerMetrics {
     static let settingsLabelWidth: CGFloat = 72
     static let segmentSize: CGFloat = 15
     static let emptyInsets = EdgeInsets(top: SH.Space.xl, leading: SH.Space.l, bottom: SH.Space.xl, trailing: SH.Space.l)
+    static let emptyMinHeight: CGFloat = 224
+    static let emptyActionHeight: CGFloat = SH.Height.touch
     static let messageSize: CGFloat = 15
     static let messageLine: CGFloat = 22
     #endif
@@ -325,7 +329,13 @@ public struct SHHarnessModelPicker: View {
                             SHHairline()
                         }
                         if showsEmpty, let empty {
-                            ScrollView { emptyPage(empty) }.scrollBounceBehavior(.basedOnSize)
+                            GeometryReader { geo in
+                                ScrollView {
+                                    emptyPage(empty)
+                                        .frame(minHeight: geo.size.height)
+                                }
+                                .scrollBounceBehavior(.basedOnSize)
+                            }
                         } else {
                             list
                         }
@@ -478,22 +488,41 @@ public struct SHHarnessModelPicker: View {
     private func emptyPage(_ empty: SHHarnessEmpty) -> some View {
         let sh = Color.sh
         let lit = zone == .list && self.lit == Self.settingsID
-        return VStack(alignment: .leading, spacing: SH.Space.s) {
-            Text(empty.message)
-                .font(.shSans(SHHarnessPickerMetrics.messageSize))
-                .lineSpacing(SHHarnessPickerMetrics.messageLine - SHHarnessPickerMetrics.messageSize * 1.2)
-                .foregroundStyle(sh.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+        let harnessID = tab.flatMap { $0.hasPrefix("harness:") ? String($0.dropFirst("harness:".count)) : nil }
+        let shape = RoundedRectangle(cornerRadius: SH.Radius.s)
+        return VStack(spacing: SH.Space.m) {
+            if let harnessID, SHHarnessLogo.names[harnessID] != nil {
+                let size: CGFloat = harnessID == "pi" ? 22 : 28
+                SHHarnessLogo(id: harnessID)
+                    .frame(width: size, height: size)
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+            }
+            VStack(spacing: SH.Space.xs) {
+                if !empty.retries {
+                    Text(empty.title)
+                        .font(.sh(.ui, weight: .medium))
+                        .foregroundStyle(sh.textPrimary)
+                        .multilineTextAlignment(.center)
+                }
+                Text(empty.message)
+                    .font(empty.retries ? .sh(.ui, weight: .medium) : .shSans(SHHarnessPickerMetrics.messageSize))
+                    .lineSpacing(SHHarnessPickerMetrics.messageLine - SHHarnessPickerMetrics.messageSize * 1.2)
+                    .foregroundStyle(empty.retries ? sh.textPrimary : sh.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 260)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(empty.action)
                 .font(.sh(.ui, weight: .medium))
                 .foregroundStyle(empty.busy ? sh.textTertiary : sh.lanternText)
-                .padding(.horizontal, SH.Space.m)
-                .frame(height: SHHarnessPickerMetrics.railItemHeight)
-                .background(lit ? sh.bgSelected : .clear, in: RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
-                .contentShape(RoundedRectangle(cornerRadius: SHHarnessPickerMetrics.rowRadius))
+                .padding(.horizontal, SH.Space.l)
+                .frame(height: SHHarnessPickerMetrics.emptyActionHeight)
+                .background(lit && !empty.busy ? sh.bgSelected : sh.bgRaised, in: shape)
+                .shBorder(lit && !empty.busy ? sh.lineStrong : sh.lineSubtle, in: shape)
+                .contentShape(shape)
                 .onTapGesture { act(on: empty) }
                 .onHover { if $0, !empty.busy { highlighted = Self.settingsID } }
-                .padding(.horizontal, -SH.Space.m)
                 .padding(.top, SH.Space.xs)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
@@ -501,7 +530,7 @@ public struct SHHarnessModelPicker: View {
                 .disabled(empty.busy)
         }
         .padding(SHHarnessPickerMetrics.emptyInsets)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity)
     }
 
     private func act(on empty: SHHarnessEmpty) {
