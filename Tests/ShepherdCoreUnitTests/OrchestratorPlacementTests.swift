@@ -1,0 +1,65 @@
+import Foundation
+import Testing
+import ShepherdCore
+
+struct OrchestratorPlacementTests {
+    let now = Date()
+    let remote = OrchestratorRemote(dispatchID: UUID(), hostID: UUID(), name: "Studio", repoKey: "example.org/team/web", commit: String(repeating: "a", count: 40))
+
+    func claimed() throws -> OrchestratorLead {
+        var lead = OrchestratorLead()
+        let number = try lead.add(.init(title: "Ship", brief: "Run", spaceID: SpaceID(), host: "Studio"), at: now)
+        let accepted = lead.claimRemote(number, remote: remote, model: "codex:openai/gpt", thinking: .high, at: now)
+        #expect(accepted)
+        return try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+    }
+
+    @Test func restartAndLateReceiptCannotStartOrReportTwice() throws {
+        var lead = try claimed()
+        #expect(lead[1]?.requestedHost == "Studio" && lead[1]?.placement?.remote == remote)
+        #expect(lead[1]?.threadID == nil && lead[1]?.brief == nil)
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: nil, at: now)
+        #expect(lead.startable.isEmpty && lead.updates.isEmpty)
+        var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender", targetHostID: UUID(),
+            state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, branch: "fleet/ship",
+            resultText: "Open PR", createdAt: 0)
+        record.orchestratorWork = 1
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        #expect(lead.updates.isEmpty, "wrong destination")
+        record.targetHostID = remote.hostID
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        #expect(lead[1]?.state == .inReview && lead.updates.map(\.work) == [1])
+        #expect(lead[1]?.branch == nil && lead[1]?.placement?.remote?.branch == "fleet/ship")
+        lead.updates.removeAll()
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        #expect(lead.updates.isEmpty)
+    }
+
+    @Test func stopThenResumeDoesNotRedispatch() throws {
+        var lead = try claimed()
+        _ = lead.stop(at: now)
+        _ = lead.resume(at: now)
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: nil, at: now)
+        #expect(lead.startable.isEmpty && lead.updates.isEmpty && lead[1]?.state == .stopped)
+    }
+
+    @Test func replayingAHarnessCallKeepsTheBatchNumbers() throws {
+        var lead = OrchestratorLead()
+        let draft = OrchestratorWork.Draft(title: "Ship", brief: "Run", spaceID: SpaceID())
+        _ = try lead.dispatch([(draft, [])], callID: "c1", at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let replay = try lead.dispatch([(draft, [])], callID: "c1", at: now)
+        #expect(replay == [1] && lead.work.count == 1)
+    }
+
+    @Test func olderWaitingWorkStaysLocal() throws {
+        var lead = OrchestratorLead()
+        try lead.add(.init(title: "Old", brief: "Run", spaceID: SpaceID()), at: now)
+        let item = try #require(lead[1])
+        var old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(item)) as? [String: Any])
+        old["requestedHost"] = nil
+        let restored = try JSONDecoder().decode(OrchestratorWork.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(restored.requestedHost == nil && restored.placement == nil)
+    }
+}

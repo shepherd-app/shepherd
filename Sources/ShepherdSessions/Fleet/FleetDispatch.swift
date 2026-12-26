@@ -107,6 +107,8 @@ struct FleetDispatchHost: @unchecked Sendable {
     var repoPlaces: @Sendable () -> [FleetRepoFinder.Place] = { [] }
     /// Puts a checkout in the workspace as a space (server queue): the one already at that path, else a new one. Nil when it couldn't.
     var bindSpace: @Sendable (FleetSpaceBinding) -> Space? = { _ in nil }
+    var asksBeforeDispatch: @Sendable (Agent, ShepherdState) -> Bool = { _, _ in true }
+    var workerModels: @Sendable () -> ModelListing? = { nil }
     /// Threads that run without a person (automation runs): they stay where they are (server queue).
     var unattended: @Sendable () -> Set<AgentID> = { [] }
     /// A move's source (server queue): the thread's pi session, its conversation file and the folder pi runs in. Nil when it isn't a thread here.
@@ -212,6 +214,9 @@ final class FleetDispatch: @unchecked Sendable {
     var onFixEnded: ((UUID) -> Void)?
     /// Fix dispatches whose end has been told of.
     var fixesEnded: Set<UUID> = []
+    var onWorker: ((AgentID, UUID) -> Void)?
+    var workerNotifications: [UUID: FleetDispatchState] = [:]
+    var orchestratorReservations: [UUID: UUID] = [:]
     /// Server queue: a loop step this Mac placed changed (where it runs, how it ended, its report): its loop moves its cycle.
     var onLoopStep: ((FleetDispatchRecord) -> Void)?
     /// What each loop step's loop was last told (`loopStepSignature`), so each change is told once.
@@ -474,6 +479,7 @@ final class FleetDispatch: @unchecked Sendable {
         }
         updateReserved()
         notifyLoopSteps()
+        notifyWorkers()
         onChange?()
     }
 
@@ -836,6 +842,12 @@ final class FleetDispatch: @unchecked Sendable {
         if completion == nil, takePress(id) { return }
         guard var record = outbound[id] else { return }
         guard [.placing, .waitingRoom, .heldLimit].contains(record.state) else { return completion?(.success(record)) ?? () }
+        if record.orchestratorWork != nil {
+            // Receiver declined admission and kept nothing. Retry only on the pinned Mac.
+            guard acceptsWorker(record) else { return }
+            send(id, completion: completion)
+            return
+        }
         let macs = placementMacs(for: record)
         let batteryHalf = host.settings()?.fleetBatteryCountsHalf ?? true
         let outcome = FleetPlacement.place(host: record.requestedHost, macs: macs, needsXcode: needsXcode(record),
@@ -1041,6 +1053,11 @@ final class FleetDispatch: @unchecked Sendable {
     /// The create itself, with the snapshot's header when there is one. `sending` holds `id`.
     func sendCreate(_ id: UUID, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         guard let record = outbound[id], let target = record.targetHostID else { sending.remove(id); return }
+        if record.orchestratorWork != nil, !acceptsWorker(record) {
+            sending.remove(id)
+            cancel(id)
+            return completion?(.failure(Self.refusal(FleetDispatchCode.hostNotReady, "Worker admission changed"))) ?? ()
+        }
         // Where a Mac with no checkout gets the repository: this Mac's origin, and the space it is, so the checkout becomes that space there.
         if record.kind == .move, handoff(for: record) == nil {
             sending.remove(id)
@@ -1060,13 +1077,14 @@ final class FleetDispatch: @unchecked Sendable {
         }
         let space = record.spaceID.flatMap { wanted in host.state().spaces.first { $0.id == wanted } }
         let repo = FleetRepoSource(origin: record.origin, spaceID: record.spaceID, name: space?.name, worktreeBase: space?.worktreeBase)
-        let create = FleetDispatchCreate(
+        var create = FleetDispatchCreate(
             dispatchID: id, kind: record.kind, task: record.task, title: record.title, repoKey: record.repoKey, commitSHA: record.commitSHA,
             subdir: record.subdir, branch: record.branch ?? record.start?.branch.map { record.start?.place == .existingBranch ? Self.localName($0) : $0 },
             model: record.model, thinking: record.thinking,
             from: FleetDispatchSender(hostID: hostID, hostName: hostName(), agentID: record.parentAgentID, agentTitle: record.parentTitle, depth: record.parentDepth),
             snapshot: snapshots[id]?.header, repo: repo, start: record.start, move: record.kind == .move ? handoff(for: record) : nil,
             comparisonBranch: record.comparisonBranch, designReferences: record.designReferences, loopStep: record.loopStep)
+        create.orchestratorWork = record.orchestratorWork
         let finish: @Sendable (Result<FleetDispatchRecord, Error>) -> Void = { [weak self] result in
             self?.queue.async { self?.created(id, result, completion: completion) }
         }
@@ -1163,7 +1181,9 @@ final class FleetDispatch: @unchecked Sendable {
                 completion?(.failure(Self.refusal(record.failure ?? code, record.failureDetail)))
             } else {
                 // The answer was lost, not the dispatch: it waits on that Mac and is sent again (same id) when its link is back.
-                record.state = .waitingWake
+                // Unknown receipt: reconcile rather than replay a worker create.
+                record.state = record.orchestratorWork == nil ? .waitingWake : .preparing
+                if record.orchestratorWork != nil { record.activity = "Delivery unconfirmed; checking Fleet" }
                 record.updatedAt = now
                 outbound[id] = record
                 save()
@@ -1190,6 +1210,7 @@ final class FleetDispatch: @unchecked Sendable {
     func merge(_ theirs: FleetDispatchRecord, into record: inout FleetDispatchRecord) {
         mergeTitle(theirs, into: &record)
         guard record.state.isLive else { return }
+        if record.orchestratorWork != nil, record.state == .delivering { return }
         if record.kind == .move { return mergeMove(theirs, into: &record) }
         // A failed clone told a second time (the push and the answer to a status question both bring it) is the same attempt, already
         // answered: the repository is on its way, and a clone from it never says this.
@@ -1216,7 +1237,7 @@ final class FleetDispatch: @unchecked Sendable {
             return
         }
         // The target couldn't clone the repository from origin: send it the repository itself, when there is a snapshot to send it with.
-        if theirs.state == .failed, theirs.failure == FleetDispatchCode.cloneFailed, record.state == .preparing, canSendRepository(record) {
+        if record.orchestratorWork == nil, theirs.state == .failed, theirs.failure == FleetDispatchCode.cloneFailed, record.state == .preparing, canSendRepository(record) {
             record.failure = nil
             record.failureDetail = nil
             let named = record.spaceID.flatMap { wanted in host.state().spaces.first { $0.id == wanted }?.name }
@@ -1256,7 +1277,7 @@ final class FleetDispatch: @unchecked Sendable {
     func changed(_ theirs: FleetDispatchRecord, from peer: UUID) -> Bool {
         guard var record = outbound[theirs.id], speaks(peer, for: record) else { return false }
         // The thread this sent work to moved on to another Mac: the work is that Mac's now, and so is its result.
-        if let moved = theirs.movedOn, record.kind != .move {
+        if let moved = theirs.movedOn, record.kind != .move, record.orchestratorWork == nil {
             mergeTitle(theirs, into: &record)
             record.targetHostID = moved.hostID
             record.targetHostName = moved.hostName
@@ -1279,6 +1300,7 @@ final class FleetDispatch: @unchecked Sendable {
         guard var record = outbound[id], speaks(peer, for: record) else { return false }
         // A dispatch that was stopped, or already failed, takes no result; the target is told it arrived.
         guard record.state.isLive else { return true }
+        if record.orchestratorWork != nil, record.state == .delivering { return true }
         record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
         record.resultBranchFacts = facts
         if record.kind == .loopStep { record.loopReport = loopReport }
@@ -1294,7 +1316,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// Wakes the parent with the result, once. A parent whose pi isn't connected keeps the record in
     /// `delivering`; it goes when that pi next serves (`parentConnected`) or the next evaluation.
     func deliverResult(_ id: UUID) {
-        guard let record = outbound[id], record.state == .delivering, !delivering.contains(id) else { return }
+        guard let record = outbound[id], record.state == .delivering, record.orchestratorWork == nil, !delivering.contains(id) else { return }
         guard let parent = record.parentAgentID else {
             // A thread the person started has no parent: its result is the thread.
             outbound[id]?.state = .done

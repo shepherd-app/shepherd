@@ -115,6 +115,9 @@ extension FleetDispatch {
         guard var record = outbound[id] else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "This Mac has no such thread.")))
         }
+        guard record.orchestratorWork == nil else {
+            return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "This work belongs to an Orchestrator.")))
+        }
         // It is waiting for room, and a try is under way: this is done as soon as that try is over. The last one asked for counts.
         if (record.state == .waitingRoom && placing.contains(id)) || (record.state == .preparing && roomWaits[id] != nil) {
             let earlier = roomPresses.updateValue((target, reply), forKey: id)
