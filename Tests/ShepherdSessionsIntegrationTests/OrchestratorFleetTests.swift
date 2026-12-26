@@ -832,6 +832,7 @@ struct OrchestratorFleetTests {
         var lead = OrchestratorLead()
         let number = try lead.add(.init(title: "Check", brief: "Read", spaceID: project.id, host: "Auto"), at: a.clock.now)
         let item = try #require(lead[number])
+        let agent = parent.agent, model = Self.model
         let pin = FleetDispatchGit.Pin(sha: origin.sha, root: a.folder.path, unpushed: false)
         try a.server.queue.sync {
             let engine = try #require(a.server.fleet?.dispatch)
@@ -839,8 +840,8 @@ struct OrchestratorFleetTests {
             defer { engine.workerHistory = original }
             func plan(_ named: UUID? = nil) throws -> OrchestratorFlight.Plan {
                 defer { engine.orchestratorReservations.removeAll() }
-                return try engine.planWorker(item, parent: parent.agent, project: project, pin: pin,
-                                             model: Self.model, thinking: .off, task: "Read", named: named)
+                return try engine.planWorker(item, parent: agent, project: project, pin: pin,
+                                             model: model, thinking: .off, task: "Read", named: named)
             }
             engine.workerHistory = { .init() }
             guard case .remote(let baseline) = try plan() else { Issue.record("Expected remote without history"); return }
