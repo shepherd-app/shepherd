@@ -217,6 +217,28 @@ struct DesignCheckpointTests {
 
     // MARK: Bounds
 
+    @Test func aFailedCheckpointMoveDoesNotPruneEarlierSaves() async throws {
+        let (h, design) = try await threeBoards()
+        defer { h.stop() }
+        let root = try #require(h.server.designs.folder(for: design.id)).appendingPathComponent("checkpoints")
+        _ = try await checkpoint(h, design, .create, "blocked")
+        // An unreadable manifest leaves an occupied destination that the list cannot see.
+        let contents = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let manifest = try #require(contents.first).appendingPathComponent("manifest.json")
+        try Data("invalid".utf8).write(to: manifest)
+        _ = try await checkpoint(h, design, .create, "keep")
+        h.server.designs.checkpointCaps.count = 1
+        do {
+            _ = try await checkpoint(h, design, .create, "blocked")
+            Issue.record("replaced an occupied checkpoint folder")
+        } catch let error as DesignStoreError {
+            #expect(error.code == "io_failed")
+        }
+        #expect(try await checkpoint(h, design, .list).checkpoints.map(\.name) == ["keep"])
+        #expect(try Data(contentsOf: manifest) == Data("invalid".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 2)
+    }
+
     @Test func aDesignKeepsAFewCheckpointsAndDropsTheOldestWithANote() async throws {
         let (h, design) = try await threeBoards()
         defer { h.stop() }

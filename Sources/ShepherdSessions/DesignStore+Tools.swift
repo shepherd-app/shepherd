@@ -424,7 +424,7 @@ extension DesignStore {
         var design = try load(id)
         let files = try self.files(of: id, &design)
         let token = checkpointToken(name)
-        var existing = try storedCheckpoints(id)
+        let existing = try storedCheckpoints(id)
         if existing.contains(where: { $0.token == token }) { throw DesignStoreError.checkpointExists(name) }
         var boards: [(path: DesignPath, data: Data)] = []
         var total = 0
@@ -471,14 +471,20 @@ extension DesignStore {
             try? FileManager.default.removeItem(at: staging)
             throw DesignStoreError.io("could not save the checkpoint: \(error.localizedDescription)")
         }
-        var pruned: [String] = []
-        for victim in victims {
-            try? FileManager.default.removeItem(at: victim.folder)
-            pruned.append(victim.name)
-        }
+        // Until the new folder is in place, a failed save must leave every earlier checkpoint intact.
         do { try FileManager.default.moveItem(at: staging, to: root.appendingPathComponent(token, isDirectory: true)) } catch {
             try? FileManager.default.removeItem(at: staging)
             throw DesignStoreError.io("could not save the checkpoint: \(error.localizedDescription)")
+        }
+        var pruned: [String] = []
+        for victim in victims {
+            do {
+                try FileManager.default.removeItem(at: victim.folder)
+                pruned.append(victim.name)
+            } catch {
+                // Keep the new checkpoint. The next save will retry pruning any remaining excess.
+                continue
+            }
         }
         return (DesignCheckpointInfo(name: name, createdAt: manifest.createdAt, boards: boards.count, bytes: total, revision: design.revision, systems: manifest.systems), pruned)
     }
