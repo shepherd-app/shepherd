@@ -61,7 +61,7 @@ private enum TerminalSamples {
             SHTerminalSelectionBar(add: {}, copy: {})
             SHTerminalMenu {
                 SHChangesMenuRow("New terminal in the worktree", subtitle: "payments on build-01", systemImage: "terminal",
-                                 trailing: .chord("⌘D"), tallHeight: SHTerminalMetrics.menuTallRowHeight) {}
+                                 trailing: .chord("⌘D")) {}
                 SHChangesMenuRow("Rename tab", systemImage: "pencil") {}
                 SHChangesMenuRow("Kill process", systemImage: "xmark", enabled: false) {}
             }

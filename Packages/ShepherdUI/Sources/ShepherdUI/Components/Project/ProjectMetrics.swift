@@ -17,7 +17,6 @@ public enum SHLeadMetrics {
     public static let toolbarGlyph: CGFloat = 14
     public static let toolbarButtonHeight: CGFloat = 28
     public static let toolbarIconWidth: CGFloat = 30
-    public static let toolbarPadding: CGFloat = 12
     /// The Overview tab's dot (Paused, Resolved: something needs you), 6pt `lantern`.
     public static let toolbarDot: CGFloat = 6
     /// The Project toolbar's glyph box starts 12pt from the page edge, and its title 6pt after the glyph (ProjectLead-Started).
@@ -30,10 +29,8 @@ public enum SHLeadMetrics {
     /// The Threads pane's box (ProjectLead-ThreadRunning markup: a 480 wrapper holding a 479 aside behind a 1pt leading line). The conversation
     /// beside it is 888pt in a 1600pt window with the 232 sidebar (1120 - 232), so its column centres on x 676.
     public static let paneWidth: CGFloat = 480
-    public static let paneBorder: CGFloat = 1
     /// The message column: 680pt wide, centred, in 24pt of side padding and 16pt above.
     public static let columnWidth: CGFloat = 680
-    public static let columnSidePadding: CGFloat = 24
     public static let columnTopPadding: CGFloat = 16
 
     // MARK: New project sheet (ProjectLead-New), measured with the bundled Geist: 560 wide on `bgRaised`, as tall as its content.
@@ -81,12 +78,6 @@ public enum SHLeadMetrics {
 
     // MARK: Conversation turns
 
-    public static let dayLabelSize: CGFloat = 11.5
-    /// A user bubble: 13.5pt on 1.5 lines, 12 by 16 padding, 1pt `lineStrong`, radius 8, on `bgBubble`, at most 520pt.
-    public static let bubbleMaxWidth: CGFloat = 520
-    public static let bubblePaddingV: CGFloat = 12
-    public static let bubblePaddingH: CGFloat = 16
-    public static let bubbleLineHeight: CGFloat = 1.5
     /// Agent prose: 13.5pt on 1.6 lines.
     public static let proseLineHeight: CGFloat = 1.6
     /// Between a bubble, prose and a task card in the column.
@@ -100,8 +91,6 @@ public enum SHLeadMetrics {
     public static let taskCardPadding = EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 12)
     public static let taskDot: CGFloat = 6
     public static let taskQuestionRowHeight: CGFloat = 24
-    public static let taskTitleSize: CGFloat = 12.5
-    public static let taskStatusSize: CGFloat = 11.5
     /// A file chip in the card: 22pt tall, 6pt sides, 4pt gap, 1pt `lineSubtle`, radius 6, mono 10.5, glyph 10.
     public static let chipHeight: CGFloat = 22
     public static let chipPaddingH: CGFloat = 6
@@ -128,7 +117,6 @@ public enum SHLeadMetrics {
     /// The summary strip over the composer ("2 of 3 done · 1 needs you"): 37pt, radius 12, a 19pt disclosure row inside.
     public static let summaryHeight: CGFloat = 37
     public static let summaryRadius: CGFloat = 12
-    public static let summaryRowHeight: CGFloat = 19
     public static let summaryChevron: CGFloat = 10
     public static let summaryPadding: CGFloat = 8
     /// At most four task rows above the composer; further tasks scroll inside the disclosure.
@@ -143,7 +131,6 @@ public enum SHLeadMetrics {
     public static let optionPaddingV: CGFloat = 8
     public static let optionPaddingH: CGFloat = 12
     public static let optionGap: CGFloat = 12
-    public static let optionTextLineHeight: CGFloat = 1.45
     /// An option's detail: 11.5pt text on 16.67pt lines (11.5 x 1.45). The caption style already sets 1.35 (15.5pt), so the extra
     /// leading is the 1.45 board line height minus that.
     public static let optionDetailLeading: CGFloat = 11.5 * (1.45 - 1.35)
@@ -165,10 +152,6 @@ public enum SHLeadMetrics {
 
     /// Between the cards over the composer (a question, an offer, the summary strip): 16pt (the board: card ends 729, strip begins 745).
     public static let dockGap: CGFloat = 16
-    public static let composerHeight: CGFloat = 94
-    public static let composerRadius: CGFloat = 8
-    public static let composerFieldHeight: CGFloat = 56
-    public static let composerBottom: CGFloat = 16
 
     /// Run on another host (ProjectRunElsewhere): a 520pt dialog.
     public static let runElsewhereWidth: CGFloat = 520
@@ -192,7 +175,6 @@ public enum SHLeadMetrics {
     public static let paneHeaderButton: CGFloat = 28
     /// "Welcome back, Alex." Geist 28/600 on 1.15, 8pt in (x1137 = 1121 + 16), 18pt down from the toolbar.
     public static let welcomeSize: CGFloat = 28
-    public static let welcomeLineHeight: CGFloat = 1.15
     public static let panePadding: CGFloat = 16
     /// A group header ("Working 3"): 28pt tall, `bgRaised`, radius 6, 12pt chevron, 12.5 title, 12.5 count.
     public static let groupHeaderHeight: CGFloat = 28
@@ -238,10 +220,8 @@ public enum SHLeadMetrics {
 
     /// Breadcrumb: "Threads" then a 12pt chevron then the title (12.5/600); 26pt icon buttons, 6pt radius.
     public static let detailButton: CGFloat = 26
-    public static let steps: CGFloat = 66
     public static let stepsRadius: CGFloat = 12
     public static let stepsPadding: CGFloat = 12
     /// The 12pt padding is inside the 1pt border (the markup's border-box is 66 = 1 + 12 + 17 + 6 + 17 + 12 + 1); `shBorder` draws over it.
     public static let stepsBorder: CGFloat = 1
-    public static let fileChipRadius: CGFloat = 8
 }

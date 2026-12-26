@@ -142,9 +142,9 @@ struct ReviewCommentsBar: View {
 }
 
 /// One item of the glass bar: its title over the item's whole share of the bar. `emphasis` is the
-/// bar's main action in semibold; `dim` an action set back in secondary.
+/// bar's main action in semibold.
 struct ReviewGlassBarItem: View {
-    enum Emphasis { case regular, main, dim }
+    enum Emphasis { case regular, main }
 
     let title: String
     var emphasis: Emphasis = .regular
@@ -155,8 +155,8 @@ struct ReviewGlassBarItem: View {
         let sh = Color.sh
         Button(action: action) {
             Text(title)
-                .font(.shSans(MobileLayout.touchBodyFont, emphasis == .main ? .semibold : emphasis == .dim ? .regular : .medium))
-                .foregroundStyle(emphasis == .dim ? sh.textSecondary : sh.textPrimary)
+                .font(.shSans(MobileLayout.touchBodyFont, emphasis == .main ? .semibold : .medium))
+                .foregroundStyle(sh.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, minHeight: SH.Height.touch)

@@ -355,7 +355,7 @@ struct SettingsPreviewTests {
         case "remote":
             sheetKind = .remote
             draft = .init(name: "notion", url: "https://mcp.notion.com/mcp",
-                          check: .oauth(name: "Notion MCP", provider: "Notion", registers: true))
+                          check: .oauth(name: "Notion MCP", provider: "Notion"))
         case "local":
             sheetKind = .local
             draft = .init(name: "grafana", command: "mcp-grafana", args: ["--disable-write"],
@@ -588,7 +588,7 @@ struct SettingsPreviewTests {
                     UpdateChannelRow(edition: .nightly, channel: .constant(.nightly))
                 }
             }
-            .padding(AppLayout.settingsWideSides)
+            .padding(40)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Color.sh.bgWindow)
         }

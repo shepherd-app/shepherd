@@ -96,8 +96,8 @@ struct SettingsSearchTests {
 
     /// MCP servers' own rows are found by the server's name, after the page's rows.
     @Test func mcpServersAreFoundByName() {
-        #expect(SettingsSection.tools.matches(for: "lin", rows: ["linear", "notion"]) == ["linear"])
-        #expect(SettingsSection.tools.matches(for: "stdio", rows: ["postgres"]) == ["Add server"])
+        #expect(SettingsSection.hits(for: "lin", rows: [.tools: ["linear", "notion"]]).filter { $0.section == .tools }.map(\.item) == ["linear"])
+        #expect(SettingsSection.hits(for: "stdio", rows: [.tools: ["postgres"]]).filter { $0.section == .tools }.map(\.item) == ["Add server"])
         #expect(SettingsSection.fleet.matches(for: "lin").isEmpty)
     }
 

@@ -60,22 +60,6 @@ extension ShepherdViewModel {
         sendToLocalHost(key, .delete)
     }
 
-    /// Watches paired hosts' automations once at launch; the background host starts its own.
-    func autoStartAutomations() {
-        startRemoteAutomationWatch()
-    }
-
-    /// The agent currently running an automation, if any.
-    func automationAgent(_ automation: Automation) -> Agent? {
-        automation.agentID.flatMap { id in state.agents.first { $0.id == id } }
-    }
-
-    /// The run log's open run of that agent; nil while the log has not caught up with it.
-    func automationRun(_ automation: Automation, agent: Agent?) -> AutomationRun? {
-        guard let agent, let run = openAutomationRuns[automation.id], run.agentID == agent.id else { return nil }
-        return run
-    }
-
     /// Run Now from the sidebar. A refusal (its run is still going, the automation is gone)
     /// shows the failed-action dialog rather than doing nothing.
     func runAutomationNow(_ id: AutomationID) {

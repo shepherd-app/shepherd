@@ -11,8 +11,6 @@ public enum SHTouchComposerMetrics {
     public static let attachSize: CGFloat = 42
     /// The + glyph in it.
     public static let plusGlyph: CGFloat = 22
-    /// The action's circle inside the pill (`SHComposerMetrics.actionSize`).
-    public static let actionSize: CGFloat = SHComposerMetrics.actionSize
     /// The pill's padding: 4 before the attach button, 6 after the action; 6 between its parts.
     public static let leadingPadding: CGFloat = SH.Space.xs
     public static let trailingPadding: CGFloat = SH.Space.s
@@ -219,12 +217,6 @@ struct SHStackedComposerLayout: Layout {
     /// The width the words are laid out at: none where the row of buttons needs all of it.
     private func fieldWidth(_ width: CGFloat?, _ subviews: Subviews) -> CGFloat? {
         (width ?? .infinity) <= subviews[1].sizeThatFits(ProposedViewSize(width: 0, height: nil)).width ? 0 : width
-    }
-}
-
-extension SHCapsuleComposer where Trailing == EmptyView {
-    public init(@ViewBuilder leading: () -> Leading, @ViewBuilder field: () -> Field, @ViewBuilder action: () -> Action) {
-        self.init(leading: leading, field: field, trailing: { EmptyView() }, action: action)
     }
 }
 

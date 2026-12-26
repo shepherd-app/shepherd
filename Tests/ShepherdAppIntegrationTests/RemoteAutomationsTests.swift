@@ -67,7 +67,7 @@ struct RemoteAutomationsTests {
         await vm.loadRemoteAutomationRuns(key)
         #expect(vm.remoteAutomationRuns[key]?.count == 1)
         vm.automationsPageSelection = key
-        let detail = try #require(vm.automationsPageModel().detail)
+        let detail = try #require(vm.automationsPage.detail)
         #expect(detail.key == key && detail.runs.map(\.word) == ["stopped"] && detail.runs.first?.thread == nil)
 
         vm.deleteAutomation(key)
@@ -177,7 +177,6 @@ struct RemoteAutomationsTests {
     }
 
     static func row(_ key: AutomationKey, in vm: ShepherdViewModel) -> Row? {
-        guard let connection = vm.remoteHosts.connections.first(where: { $0.id == key.host }) else { return nil }
-        return vm.remoteAutomationsModel(connection).rows.first { $0.key == key }.map(Row.init)
+        AutomationsModel(hosts: vm.automationHosts.filter { $0.id == key.host }, runs: vm.remoteAutomationRuns.filter { $0.key.host == key.host }).rows.first { $0.key == key }.map(Row.init)
     }
 }

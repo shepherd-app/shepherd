@@ -74,7 +74,7 @@ struct FleetScreen: View {
                         SHTouchSegments("Fleet view", selection: $tab, options: [(.macs, "Macs"), (.check, page.check.tabTitle)])
                     }
                     if tab == .check, serves {
-                        FleetCheckList(check: page.check, capitals: false,
+                        FleetCheckList(check: page.check,
                                        updates: fleet.canUpdate(store.hosts) ? FleetCheckList.Updates(
                                            start: { mac, when in Task { await fleet.update(mac, .start(when: when), store.hosts) } },
                                            cancel: { mac in Task { await fleet.update(mac, .cancel, store.hosts) } }) : nil)

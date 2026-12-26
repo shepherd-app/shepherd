@@ -405,9 +405,9 @@ struct AgentTurn: View, Equatable {
                 case _ where folded:
                     EmptyView()
                 case .thinking(_, _, _, _, true, _):
-                    itemView(item, planCallID: planCallID)
+                    itemView(item)
                 default:
-                    itemView(item, planCallID: planCallID).shArrival(entering, Self.entrance(item), edge: .bottom)
+                    itemView(item).shArrival(entering, Self.entrance(item), edge: .bottom)
                 }
             }
             // Between tools the turn ends in "Thinking…", which passes from the thread's tail into
@@ -456,7 +456,7 @@ struct AgentTurn: View, Equatable {
         return .content
     }
 
-    @ViewBuilder private func itemView(_ item: NativeTurnPresentation.Item, planCallID: String?) -> some View {
+    @ViewBuilder private func itemView(_ item: NativeTurnPresentation.Item) -> some View {
         switch item {
         case .thinking(let id, _, let blocks, let seconds, let live, let since):
             ThinkingRow(seconds: seconds, blocks: blocks, live: live, since: since, isExpanded: openThinking.contains(id)) {
@@ -468,9 +468,7 @@ struct AgentTurn: View, Equatable {
             Prose(prose: prose, maxWidth: projectCards != nil || workerStyle != nil ? SHLeadMetrics.columnWidth : AppLayout.proseMaxWidth, writingFence: live && prose.endsInOpenFence).equatable()
                 .environment(\.shProseHTML, true)
                 .environment(\.shProsePictures, SHProsePictures(presentation.replyImages))
-        case .activity(_, let bursts):
-            let lines = ActivityLinesView(bursts: bursts, review: review, cards: projectCards, planCallID: planCallID)
-            if !lines.drawsNothing { lines.equatable() }
+        case .activity: EmptyView()
         case .subagents where projectCards != nil:
             // A Project's coordinator delegates through ordinary Project threads, never subagents, and its conversation has no
             // inspector: the record line would be a control that opens nothing. A worker's helpers keep theirs, as in any thread.

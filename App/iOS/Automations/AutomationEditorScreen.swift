@@ -73,7 +73,7 @@ struct AutomationEditorScreen: View {
                     Text("Name")
                 }
                 if loops {
-                    LoopKindSection(loop: $loop, savedGoal: savedGoal) {
+                    LoopKindSection(loop: $loop) {
                         // A Goal loop runs on a trigger: a new one starts on a schedule.
                         if loop.goal.isEmpty, form.kind == .manual { form.kind = .schedule }
                     }

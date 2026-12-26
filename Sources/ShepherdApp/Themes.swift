@@ -16,13 +16,11 @@ struct ShepherdTheme: Identifiable, Equatable {
     /// "shepherd-design-dark" / "shepherd-design-light": written to the variant marker file Neovim
     /// watches, so the spelling is an external contract.
     var id: String { "\(definition.id)-\(isDark ? "dark" : "light")" }
-    var name: String { "\(definition.name) \(isDark ? "Dark" : "Light")" }
     var variant: ThemeVariant { definition.variant(dark: isDark) }
     var terminal: TerminalColors { variant.terminal }
 
     static let shepherdDesignDark = ShepherdTheme(definition: .shepherdDesign, isDark: true)
     static let shepherdDesignLight = ShepherdTheme(definition: .shepherdDesign, isDark: false)
-    static let all: [ShepherdTheme] = [.shepherdDesignDark, .shepherdDesignLight]
 }
 
 enum AppearanceMode: String, CaseIterable, Identifiable {

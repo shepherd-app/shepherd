@@ -103,7 +103,6 @@ public enum SHThreadMetrics {
     @MainActor static func stepsRule(_ sh: SHPalette) -> Color { sh.lineStrong }
     #endif
     public static let attachmentHeight: CGFloat = 26
-    public static let attachmentThumbnail: CGFloat = 20
     /// "From the queue"'s glyph.
     public static let queueGlyph: CGFloat = 11
     /// A table column takes its content's width up to this, then wraps; given room, a wrapped
@@ -167,23 +166,6 @@ public struct SHDiffStat: View {
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(added) added, \(removed) removed")
-    }
-}
-
-/// Code in prose: mono 12 on `bgSunken` with a 1px line, radius 4.
-public struct SHInlineCode: View {
-    let text: String
-
-    public init(_ text: String) { self.text = text }
-
-    public var body: some View {
-        Text(text)
-            .font(.shMono(12))
-            .foregroundStyle(.sh.textPrimary)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(Color.sh.bgSunken, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-            .shBorder(.sh.lineSubtle, radius: SH.Radius.xs)
     }
 }
 
@@ -370,27 +352,15 @@ public struct SHAttachmentChip: View {
     @ViewBuilder private var standardBody: some View {
         let sh = Color.sh
         let compact = size == .compact
-        let side = compact ? SHQueueMetrics.chipThumbnail : SHThreadMetrics.attachmentThumbnail
         HStack(spacing: compact ? SH.Space.xs : SH.Space.s) {
             if let thumbnail {
-                let picture = thumbnail
+                thumbnail
                     .resizable()
                     .aspectRatio(contentMode: .fill)
-                    .frame(width: side, height: side)
+                    .frame(width: SHQueueMetrics.chipThumbnail, height: SHQueueMetrics.chipThumbnail)
                     .background(sh.bgSunken)
-                    .clipShape(RoundedRectangle(cornerRadius: compact ? SHQueueMetrics.chipThumbnailRadius : SH.Radius.xs))
-                if let open {
-                    // The picture stays the board's 20pt; the press area is the Mac's 24pt.
-                    Button(action: open) { picture }
-                        .buttonStyle(.plain)
-                        .frame(width: SH.Height.controlS, height: SH.Height.controlS)
-                        .contentShape(Rectangle())
-                        .padding(.horizontal, -SH.Space.xxs)
-                        .shFocusRing(radius: SH.Radius.xs)
-                        .accessibilityLabel("Open \(name)")
-                } else {
-                    picture.accessibilityHidden(true)
-                }
+                    .clipShape(RoundedRectangle(cornerRadius: SHQueueMetrics.chipThumbnailRadius))
+                    .accessibilityHidden(true)
             } else {
                 Image(systemName: compact ? "photo" : "doc")
                     .font(.system(size: compact ? 11 : 10, weight: .medium))
@@ -421,7 +391,7 @@ public struct SHAttachmentChip: View {
             }
         }
         .padding(.leading, thumbnail == nil ? (compact ? SH.Space.s : SH.Space.m) : 3)
-        .padding(.trailing, compact ? SH.Space.s : remove == nil && thumbnail != nil ? SH.Space.xs : SH.Space.m)
+        .padding(.trailing, compact ? SH.Space.s : SH.Space.m)
         .frame(height: compact ? SHQueueMetrics.chipHeight : SHThreadMetrics.attachmentHeight)
         .shBorder(problem ? sh.failed : sh.lineStrong, radius: compact ? SH.Radius.xs : SH.Radius.s)
         .fixedSize(horizontal: compact, vertical: false)

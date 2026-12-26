@@ -330,7 +330,7 @@ private struct ForgePullRequestSummary: View {
             }
             ForgeTitle(title: summary.title, editable: detail.state != .merged, lineSpacing: AppLayout.forgeTitleLineSpacing) { await store.perform(.editTitle(ref: summary.ref, title: $0)) }
                 .padding(.top, SH.Space.l - SH.Space.xxs)
-            ForgeByline(author: summary.author, you: isViewer(summary.author), verb: "opened this", age: ForgePresentation.ago(detail.createdAt, now: now),
+            ForgeByline(author: summary.author, verb: "opened this", age: ForgePresentation.ago(detail.createdAt, now: now),
                         branches: (summary.headRef, summary.baseRef))
                 .padding(.top, SH.Space.m)
             if let note = ForgePresentation.stateNote(detail) {
@@ -352,7 +352,7 @@ private struct ForgePullRequestSummary: View {
                     if detail.reviewers.isEmpty { Text("No one asked yet").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary) }
                     ForEach(detail.reviewers, id: \.login) { reviewer in
                         HStack(spacing: SH.Space.m) {
-                            ForgeAvatar(login: reviewer.login, you: isViewer(reviewer.login))
+                            ForgeAvatar(login: reviewer.login)
                             Text(reviewer.login).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary)
                             Spacer()
                             Text(ForgePresentation.label(reviewer.state).forgeCapitalized).font(.sh(.caption))
@@ -373,7 +373,7 @@ private struct ForgePullRequestSummary: View {
                 if assignees.isEmpty { Text("No one yet").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary) }
                 ForEach(assignees, id: \.self) { login in
                     HStack(spacing: SH.Space.m) {
-                        ForgeAvatar(login: login, you: isViewer(login))
+                        ForgeAvatar(login: login)
                         Text(login).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary)
                     }
                     .frame(height: AppLayout.forgeRailRow)
@@ -408,8 +408,6 @@ private struct ForgePullRequestSummary: View {
         if !detail.closesIssues.isEmpty { text += " Closes " + detail.closesIssues.map { "#\($0)" }.joined(separator: ", ") + "." }
         return text
     }
-
-    private func isViewer(_ login: String) -> Bool { detail.viewer.map { $0.caseInsensitiveCompare(login) == .orderedSame } ?? false }
 
     /// "just now · baily": who merged or closed it, and when.
     private func stateEvent(now: Date) -> String? {

@@ -66,9 +66,9 @@ import SwiftUI
 #Preview("Thinking, footer, error") {
     SHPreviewBoth {
         VStack(alignment: .leading, spacing: SH.Space.xl) {
-            SHThinking("Thought for 4s", text: "Check the labels first.", isExpanded: .constant(false))
-            SHThinking("Thought for 10s", text: "", isExpanded: .constant(false), spokenTitle: "Thought for 10 seconds")
-            SHThinking("Thought for 6s", text: "I'll keep it a minimum, not a fixed height, so large text sizes still fit.", isExpanded: .constant(true))
+            SHThinking("Thought for 4s", blocks: [.paragraph("Check the labels first.")], isExpanded: .constant(false))
+            SHThinking("Thought for 10s", blocks: [], isExpanded: .constant(false), spokenTitle: "Thought for 10 seconds")
+            SHThinking("Thought for 6s", blocks: [.paragraph("I'll keep it a minimum, not a fixed height, so large text sizes still fit.")], isExpanded: .constant(true))
             SHThinking("Thought", blocks: [
                 .paragraph(AttributedString("Inspecting SSH config", attributes: AttributeContainer().inlinePresentationIntent(.stronglyEmphasized))),
                 .paragraph(AttributedString("Checking ~/.ssh/config for the runner host…")),

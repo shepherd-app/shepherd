@@ -177,7 +177,7 @@ struct ImageViewerStateTests {
         let text = folder.appendingPathComponent("notes.png")
         try Data("not a picture".utf8).write(to: text)
         #expect(ImageFile(url: text) == nil)
-        #expect(ImageAttachment(url: text) == nil)
+        #expect(ImageFile(url: text) == nil)
     }
 
     /// A flat image of `side` × `side` pixels, small on disk (a flat colour compresses to almost nothing).
@@ -264,10 +264,9 @@ struct ImageViewerStateTests {
     /// A transcript thumbnail never decodes the whole bitmap: ImageIO scales while it decodes.
     @Test func aThumbnailIsDecodedNoLargerThanItsBox() throws {
         let big = try Self.flat(4000)
-        let thumb = try #require(ViewerImage.thumbnail(big, longestSide: 768))
-        let rep = try #require(thumb.representations.first)
-        #expect(max(rep.pixelsWide, rep.pixelsHigh) <= 768, "decoded at \(rep.pixelsWide) × \(rep.pixelsHigh)")
-        #expect(ViewerImage.thumbnail(try Self.flat(4097), longestSide: 768) == nil)
+        let thumb = try #require(ViewerImage.decodedThumbnail(big, longestSide: 768)).image
+        #expect(max(thumb.width, thumb.height) <= 768, "decoded at \(thumb.width) × \(thumb.height)")
+        #expect(ViewerImage.decodedThumbnail(try Self.flat(4097), longestSide: 768) == nil)
     }
 
     /// A type the thread does not offer is refused by what the bytes are, not by what they are called.

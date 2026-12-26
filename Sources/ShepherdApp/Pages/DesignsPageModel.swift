@@ -100,8 +100,6 @@ struct DesignsPageModel: Equatable {
     var systems: [System] = []
     /// The projects a system can be built from; none leaves "Build one from a repo" disabled.
     var projects: [Project] = []
-    /// The filter matched nothing (there are designs).
-    var noMatch = false
 
     static let columns = 4
     static let systemColumns = 3
@@ -188,7 +186,6 @@ struct DesignsPageModel: Equatable {
         }
         model.systems = cards
         model.projects = spaces.filter { !$0.hidden }.map { Project(id: $0.id, name: $0.name) }
-        model.noMatch = !canvases.isEmpty && matching.isEmpty
         model.importing = importing
         return model
     }

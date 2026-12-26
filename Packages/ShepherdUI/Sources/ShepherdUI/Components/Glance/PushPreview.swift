@@ -29,17 +29,15 @@ public struct SHPushPreview: View {
     let subtitle: String?
     let message: String?
     let date: Date
-    let detail: SHPushDetail?
     /// The push asks something of the person: its kind line is `lanternText` (NotifPhoneBanner).
     let attention: Bool
 
-    public init(title: String, subtitle: String?, body: String?, date: Date, detail: SHPushDetail?, attention: Bool = false) {
+    public init(title: String, subtitle: String?, body: String?, date: Date, attention: Bool = false) {
         self.attention = attention
         self.title = title
         self.subtitle = subtitle.flatMap { $0.isEmpty ? nil : $0 }
         self.message = body.flatMap { $0.isEmpty ? nil : $0 }
         self.date = date
-        self.detail = detail
     }
 
     public var body: some View {
@@ -78,7 +76,6 @@ public struct SHPushPreview: View {
 }
 
 #Preview("Question · dark") {
-    SHPushPreview(title: "Checkout funnel events", subtitle: "Question", body: "Which key joins a refund to the funnel?", date: .now,
-                  detail: SHPushDetail(options: ["checkout_id", "order_id"]))
+    SHPushPreview(title: "Checkout funnel events", subtitle: "Question", body: "Which key joins a refund to the funnel?", date: .now)
         .background(Color.sh.bgRaised).preferredColorScheme(.dark)
 }

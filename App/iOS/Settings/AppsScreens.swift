@@ -13,7 +13,6 @@ import ShepherdRemote
 struct AppsScreen: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
-    @Environment(\.settingsColumn) private var inColumn
 
     var body: some View {
         let store = SettingsStore.of(hosts)
@@ -152,18 +151,14 @@ private struct AppStatus: View {
 /// A line under an app's state: what its button will run, or why it does nothing.
 private struct AppNote: View {
     let text: String
-    let mono: Bool
 
-    init(_ text: String, mono: Bool = false) {
-        self.text = text
-        self.mono = mono
-    }
+    init(_ text: String) { self.text = text }
 
     var body: some View {
         Text(text)
-            .font(mono ? .sh(.mono) : .sh(.caption))
+            .font(.sh(.caption))
             .foregroundStyle(Color.sh.textTertiary)
-            .lineLimit(mono ? 1 : 2)
+            .lineLimit(2)
             .truncationMode(.middle)
     }
 }
@@ -191,7 +186,6 @@ struct AppScreen: View {
     let hostID: UUID
     let rowID: String
     @Environment(MobileHosts.self) private var hosts
-    @Environment(\.settingsColumn) private var inColumn
     @State private var output: Output = .loading
 
     private enum Output: Equatable {
