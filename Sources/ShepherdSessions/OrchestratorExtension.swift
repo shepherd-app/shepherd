@@ -1,7 +1,7 @@
 import Foundation
 import ShepherdProtocol
 
-/// Installs the extension an Orchestrator's own thread loads: its five tools and its way of working. Nothing else about the thread
+/// Installs the extension an Orchestrator's own thread loads: its tools and its way of working. Nothing else about the thread
 /// differs, and the threads it dispatches to never load it.
 public enum OrchestratorExtension {
     public static let environmentKey = "SHEPHERD_ORCHESTRATOR"

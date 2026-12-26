@@ -10,6 +10,7 @@ public enum OrchestratorCall: Codable, Hashable, Sendable {
     case dispatch(work: [Dispatch])
     case send(work: Int, text: String)
     case finish(work: Int, outcome: Outcome, note: String)
+    case review(work: Int, head: String, action: OrchestratorReviewMark.Action, evidence: String, proof: OrchestratorReviewMark.Proof? = nil)
     case setFallbacks(models: [String])
 
     public enum Outcome: String, Codable, Hashable, Sendable {
