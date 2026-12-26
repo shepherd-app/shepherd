@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ShepherdRemote
 @testable import ShepherdSessions
 
 /// Frames as the Agent Client Protocol v1 schema and Antigravity's ACP page describe them. No CLI, account or service.
@@ -131,13 +132,29 @@ struct AntigravityAdapterTests {
         let skill = fixture.directory.appendingPathComponent("skills/release/SKILL.md")
         try FileManager.default.createDirectory(at: skill.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("---\nname: release\ndescription: fixture\n---\nShip it.\n".utf8).write(to: skill)
+        let second = fixture.directory.appendingPathComponent("skills/review/SKILL.md")
+        try FileManager.default.createDirectory(at: second.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("---\nname: review\ndescription: fixture\n---\nCheck it.\n".utf8).write(to: second)
         let roots = String(decoding: try JSONEncoder().encode([skill.deletingLastPathComponent().deletingLastPathComponent().path]), as: UTF8.self)
         let bridge = try fixture.open(["SHEPHERD_ANTIGRAVITY_SKILLS": roots])
-        try fixture.prompt(bridge, "/skill:release now")
+        let typed = "/skill:release /skill:review now"
+        try fixture.prompt(bridge, typed)
         let first = try #require(fixture.prompts.first)
         #expect(first.first?.hasPrefix("[Shepherd instructions for this thread]\n") == true)
         #expect(first.contains { $0.contains("picked the skill release") && $0.contains("release/SKILL.md") })
+        #expect(first.contains { $0.contains("picked the skill review") && $0.contains("review/SKILL.md") })
         #expect(first.last == "now")
+        let responseIndex = try #require(fixture.host.firstIndex { $0["type"] as? String == "response" && $0["id"] as? String == typed })
+        let startIndex = try #require(fixture.host.firstIndex { $0["type"] as? String == "message_start" })
+        #expect(responseIndex < startIndex, "the prompt must be responded before the expanded user message arrives")
+        let emitted = try #require((fixture.messages.first?["content"] as? [AntigravityFrame])?.first?["text"] as? String)
+        let saved = try #require(((try bridge.history.page([:])["messages"] as? [AntigravityFrame])?.first?["content"] as? [AntigravityFrame])?.first?["text"] as? String)
+        #expect(emitted == saved)
+        let card = try #require(NativeSentCommand.parse(emitted, typed: typed))
+        #expect(card.name == "release")
+        #expect(card.additionalSkills.map(\.name) == ["review"])
+        #expect(card.words == "now")
+        #expect(card.text.contains("Ship it."))
         try fixture.reply(bridge, "session/prompt", ["stopReason": "end_turn"])
         try fixture.prompt(bridge, "again")
         #expect(fixture.prompts.last == ["again"])
