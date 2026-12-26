@@ -60,10 +60,16 @@ public enum BoundedCommand {
                     // the deadline may be noticed.
                     idle: Int32 = 20,
                     didSpawn: (@Sendable (pid_t) -> Void)? = nil,
+                    // Opt-in, for an exchange that asked the command to save something: once the
+                    // exchange ends, close stdin and give the leader this long to exit by itself
+                    // before the usual kill. Not interrupted by cancellation, which could cut a
+                    // write short; still inside `timeout`. The status is 0 if it did not exit in time.
+                    settle: TimeInterval = 0,
                     // No controlling terminal. The leader still leads its process group, so the same kill ends it.
                     ownSession: Bool = false) throws -> Result {
         precondition(!argv.isEmpty && timeout.isFinite && timeout > 0 && timeout <= 86_400)
         precondition(outputLimit >= 0)
+        precondition(settle >= 0 && (settle == 0 || streamInput == nil))
         try Task.checkCancellation()
         var pipes = [[Int32]](repeating: [-1, -1], count: 3)
         defer { for pair in pipes { for fd in pair where fd >= 0 { Darwin.close(fd) } } }
@@ -146,6 +152,7 @@ public enum BoundedCommand {
         let exitFD = wakeFD < 0 ? kqueue() : -1
         defer { if exitFD >= 0 { Darwin.close(exitFD) } }
         var exiting = false, pause = idle
+        var settleBy: UInt64?
         if exitFD >= 0 {
             _ = fcntl(exitFD, F_SETFD, FD_CLOEXEC)
             var exit = kevent(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD),
@@ -154,14 +161,18 @@ public enum BoundedCommand {
             if kevent(exitFD, &exit, 1, nil, 0, nil) != 0, errno == ESRCH { exiting = true; pause = 1 }
         }
         while true {
-            try Task.checkCancellation()
-            if let streamInput {
-                precondition(exchange != nil)
-                if written > 0 { input.removeFirst(written); written = 0 }
-                let next = try streamInput()
-                guard next.count <= outputLimit - input.count else { throw Failure.outputTooLarge }
-                input.append(next)
-            } else if DispatchTime.now().uptimeNanoseconds >= deadline { throw Failure.timedOut }
+            if let settleBy {
+                if DispatchTime.now().uptimeNanoseconds >= settleBy { return Result(output: output, errors: errors, status: 0) }
+            } else {
+                try Task.checkCancellation()
+                if let streamInput {
+                    precondition(exchange != nil)
+                    if written > 0 { input.removeFirst(written); written = 0 }
+                    let next = try streamInput()
+                    guard next.count <= outputLimit - input.count else { throw Failure.outputTooLarge }
+                    input.append(next)
+                } else if DispatchTime.now().uptimeNanoseconds >= deadline { throw Failure.timedOut }
+            }
             if exchange == nil && inputOpen && written == input.count {
                 Darwin.close(inputFD); pipes[0][1] = -1; inputOpen = false
             }
@@ -195,13 +206,17 @@ public enum BoundedCommand {
                 let count = Darwin.read(fds[i].fd, &buffer, buffer.count)
                 if count > 0 {
                     if i == 0 {
+                        if settleBy != nil { continue } // The exchange is over: drain only.
                         if streamInput == nil {
                             guard count <= outputLimit - output.count else { throw Failure.outputTooLarge }
                             output.append(contentsOf: buffer.prefix(count))
                         }
                         if let exchange {
                             guard let next = try exchange(Data(buffer.prefix(count))) else {
-                                return Result(output: output, errors: errors, status: 0)
+                                guard settle > 0 else { return Result(output: output, errors: errors, status: 0) }
+                                settleBy = min(deadline, DispatchTime.now().uptimeNanoseconds + UInt64(settle * 1_000_000_000))
+                                if inputOpen { Darwin.close(inputFD); pipes[0][1] = -1; inputOpen = false }
+                                continue
                             }
                             if streamInput != nil, next.count > outputLimit - (input.count - written) { throw Failure.outputTooLarge }
                             input.append(next)
