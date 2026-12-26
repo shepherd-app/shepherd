@@ -57,6 +57,7 @@ struct FixtureHostData {
     var enabledHarnesses: [String]? = nil
     /// The harnesses whose models the host couldn't read (`ModelListing.failedHarnesses`).
     var failedHarnesses: [String]? = nil
+    var museEmptyReason: ModelListing.MuseEmptyReason? = nil
     /// The models `listModels` says take no thinking level; nil answers as an older host does.
     var withoutThinking: [String]? = nil
     /// The levels models.json configures per model (`ModelListing.thinkingLevels`).

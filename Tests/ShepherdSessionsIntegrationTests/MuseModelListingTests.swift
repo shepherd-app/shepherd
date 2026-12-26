@@ -85,12 +85,37 @@ struct MuseModelListingTests {
         #expect(try muse.catalog().models == ["meta/fixture-large"])
     }
 
+    @Test func malformedAccountReplyThenRecovery() throws {
+        let muse = try StubMuse()
+        let accounts = MuseAccounts(home: muse.home, executable: { muse.binary }, readKey: { nil }, writeKey: { _ in })
+        try muse.says(account: "accountLogin")
+        #expect(accounts.inventory()[0].auth == .signedIn)
+        try muse.says(account: "bad\"json")
+        let failed = accounts.inventory()[0]
+        #expect(failed.auth == .checkFailed && failed.problem != nil && !failed.isSignedIn)
+        try muse.says(account: "loggedOut")
+        #expect(accounts.inventory()[0].auth == .notSignedIn)
+        try muse.says(account: "accountLogin")
+        #expect(accounts.inventory()[0].auth == .signedIn)
+    }
+
+    @Test func unreadableAccountCannotExposeASavedCatalog() throws {
+        let muse = try StubMuse()
+        try muse.says(account: "unknown")
+        try muse.lists("saved")
+        #expect(throws: MuseHarness.Problem.self) { try muse.catalog() }
+        #expect(muse.count("asks") == 0)
+        try muse.says(account: "accountLogin")
+        #expect(try muse.catalog().models == ["meta/saved"])
+    }
+
     @Test func aSignedOutMuseListsNoneWithoutBeingAskedForThem() throws {
         let muse = try StubMuse()
         try muse.says(account: "loggedOut")
         try muse.lists("saved-from-before")
         #expect(try muse.catalog(revised: { _ in Issue.record("Signed out, there is no newer list") }).models.isEmpty)
         #expect(muse.count("asks") == 0)
+        #expect(try muse.catalog().museEmptyReason == .loggedOut)
     }
 
     @Test func anEmptyListFromASignedInMuseIsAFailureNotASignOut() throws {
@@ -111,7 +136,8 @@ struct MuseModelListingTests {
         try muse.lists("")
         try muse.logs("tbh serve: startup model-catalog fetch rejected the credential (failed to fetch model catalog: "
                       + "authentication failed) — composing the logged-out fallback")
-        #expect(try muse.catalog().models.isEmpty)
+        let refused = try muse.catalog()
+        #expect(refused.models.isEmpty && refused.museEmptyReason == .rejected)
         #expect(try muse.catalog(revised: { _ in Issue.record("There is no newer list") }).models.isEmpty)
     }
 

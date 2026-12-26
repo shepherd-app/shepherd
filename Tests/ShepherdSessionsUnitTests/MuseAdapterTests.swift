@@ -93,7 +93,7 @@ struct MuseAdapterTests {
     }
 
     @Test func standaloneKeyCannotSilentlyReplaceSubscription() throws {
-        for state in ["loggedOut", "apiKey", "accountLogin"] {
+        for state in ["loggedOut", "apiKey", "accountLogin", "unknown"] {
             let fixture = Fixture()
             var env = fixture.environment
             env["SHEPHERD_MUSE_REQUIRE_LOGIN"] = "1"
@@ -106,6 +106,13 @@ struct MuseAdapterTests {
             let result: MuseFrame = ["id": 2, "result": ["state": state]]
             if state == "accountLogin" {
                 try bridge.receiveServer(result)
+            } else if state == "unknown" {
+                do {
+                    try bridge.receiveServer(result)
+                    Issue.record("Unknown account allowed")
+                } catch let error as MuseFailure {
+                    #expect(error.message == "Couldn’t check the Muse Code account. Try again.")
+                }
             } else {
                 #expect(throws: MuseFailure.self) { try bridge.receiveServer(result) }
             }

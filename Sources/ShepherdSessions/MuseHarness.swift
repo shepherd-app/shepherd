@@ -221,11 +221,15 @@ struct MuseHarness: AgentHarness {
                     reply.append(Data((#"{"jsonrpc":"2.0","method":"initialized"}"# + "\n").utf8))
                     reply.append(request(2, "account/read"))
                 case 2:
-                    if result?["state"] as? String == "loggedOut" {
-                        answered(ModelListing(models: [], defaultModel: nil))
+                    guard frame["jsonrpc"] as? String == "2.0", frame["error"] == nil,
+                          let state = result?["state"] as? String else { return nil }
+                    switch state {
+                    case "loggedOut":
+                        answered(ModelListing(models: [], defaultModel: nil, museEmptyReason: .loggedOut))
                         return nil
+                    case "accountLogin", "apiKey", "envKey": reply.append(request(3, "model/list"))
+                    default: return nil
                     }
-                    reply.append(request(3, "model/list"))
                 case 3:
                     guard let rows = result?["models"] as? [[String: Any]] else { return nil }
                     let found = Self.listing(rows)
@@ -262,7 +266,7 @@ struct MuseHarness: AgentHarness {
         guard String(decoding: ran.errors, as: UTF8.self).contains("model-catalog fetch rejected the credential") else {
             throw Problem(description: "Muse Code has no models to list yet.")
         }
-        answered(ModelListing(models: [], defaultModel: nil))
+        answered(ModelListing(models: [], defaultModel: nil, museEmptyReason: .rejected))
     }
 
     /// The first thing an ask said, for a caller that doesn't wait for the rest.

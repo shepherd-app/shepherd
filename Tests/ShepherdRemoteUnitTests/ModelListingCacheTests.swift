@@ -95,6 +95,38 @@ struct AccountListingCacheTests {
         return (client, SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: Self.served))
     }
 
+    @Test func museRequiresALiveCheckAndCanRecoverWithoutSigningIn() async throws {
+        let root = try makeScratchDirectory("muse-cache")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AccountListingCache(directory: root)
+        let (client, host) = host([("muse", true, true)])
+        let config = ClientHostConfig()
+        config.keep(in: cache)
+        let signed = HostProviderStatus(id: "meta", name: "Meta", badge: "Subscription", auth: .signedIn)
+        let key = HostProviderStatus(id: "meta-api", name: "Meta", badge: "API key", auth: .apiKey)
+        client.museRows = [signed, key]
+        await config.readAccountsAhead(on: host)?.value
+        #expect(config.accounts(on: host, page: .muse) == [signed, key])
+        cache.flush()
+        let fresh = ClientHostConfig()
+        fresh.keep(in: cache)
+        #expect(fresh.accounts(on: host, page: .muse) == nil)
+        var legacy = signed
+        legacy.auth = .notSignedIn
+        legacy.problem = "Unable to check."
+        client.museRows = [legacy, key]
+        await config.refresh(.muse, on: host)
+        #expect(config.muse[host.id]?.map(\.auth) == [.checkFailed, .apiKey])
+        client.refuses = true
+        await config.refresh(.muse, on: host)
+        #expect(config.accounts(on: host, page: .muse) == nil && config.problems[host.id] != nil)
+        client.refuses = false
+        client.museRows = [signed, key]
+        await config.refresh(.muse, on: host)
+        #expect(config.muse[host.id] == [signed, key] && config.problems[host.id] == nil)
+        cache.flush()
+    }
+
     @Test func accountsAreReadBeforeTheirPageOpensAndSurviveARelaunch() async throws {
         let root = try makeScratchDirectory("alc")
         defer { try? FileManager.default.removeItem(at: root) }

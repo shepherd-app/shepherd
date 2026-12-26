@@ -168,8 +168,15 @@ final class MuseBridge: ToolHookAdapter {
                     throw MuseFailure("Update Muse Code to verify the subscription before starting a thread.")
                 }
                 try bridge.request("account/read", [:]) { bridge, result, error in
-                    guard error == nil, result["state"] as? String == "accountLogin" else {
+                    guard error == nil, let state = result["state"] as? String,
+                          ["accountLogin", "loggedOut", "apiKey", "envKey"].contains(state) else {
+                        throw MuseFailure("Couldn’t check the Muse Code account. Try again.")
+                    }
+                    if state == "loggedOut" {
                         throw MuseFailure("Sign in to a subscription or add a key in Shepherd Settings ▸ Muse Code.")
+                    }
+                    guard state == "accountLogin" else {
+                        throw MuseFailure("A Muse Code API key takes priority on this Mac. Check your Muse Code account settings.")
                     }
                     bridge.initialized = true
                     try bridge.openWhenRegistered()

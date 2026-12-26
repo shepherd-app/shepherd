@@ -3,12 +3,13 @@ import Testing
 import os
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdTestKit
 @testable import ShepherdSessions
 
 @Suite("A harness's offered models")
 struct HarnessOfferTests {
     private final class Flaky: AgentHarness, @unchecked Sendable {
-        let id = AgentEngine.kestrel
+        var id = AgentEngine.kestrel
         let name = "Kestrel"
         let note = "Experimental"
         var listed: ModelListing?
@@ -35,6 +36,37 @@ struct HarnessOfferTests {
 
         func runs(_ config: NewAgentConfig) -> Bool { true }
         func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: [], env: [:]) }
+    }
+
+    @Test func museKeepsModelsButMarksAStaleListForRetry() throws {
+        // Muse is downloaded-only: the offer checks the installation before asking even a mock.
+        let root = try makeScratchDirectory("muse-offer")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let install = root.appendingPathComponent("harnesses/muse")
+        let helpers = install.appendingPathComponent("versions/1.0.0-R100.1/Helpers")
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        try Data(#"{"active":"1.0.0-R100.1"}"#.utf8).write(to: install.appendingPathComponent("current.json"))
+        try Data("fixture".utf8).write(to: helpers.appendingPathComponent("muse"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helpers.appendingPathComponent("muse").path)
+        let offer = HarnessOffer(pi: PiSetup(engine: .missing(app: root), home: root.appendingPathComponent("pi")))
+        let harness = Flaky()
+        harness.id = .muse
+        harness.signedOut = false
+        harness.listed = ModelListing(models: ["meta/fixture"], defaultModel: nil)
+        var now = Date(timeIntervalSince1970: 0)
+        let initial = offer.offer(of: harness, clock: { now })
+        #expect(!initial.failed && initial.listing.models == ["meta/fixture"])
+        now += 61
+        harness.listed = nil
+        let stale = offer.offer(of: harness, clock: { now })
+        #expect(stale.failed && stale.listing.models == ["meta/fixture"])
+        offer.retryFailed([harness])
+        harness.listed = ModelListing(models: [], defaultModel: nil, museEmptyReason: .loggedOut)
+        let confirmed = offer.offer(of: harness, clock: { now })
+        #expect(!confirmed.failed && confirmed.listing.models.isEmpty)
+        var merged = ModelListing(models: [], defaultModel: nil)
+        merged.add(confirmed.listing, of: .muse)
+        #expect(merged.forNewThreads.museEmptyReason == .loggedOut)
     }
 
     @Test func aFailedListingKeepsTheLastOneAndAsksAgainSoon() {

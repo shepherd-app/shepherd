@@ -17,6 +17,7 @@ public struct MuseAccount: Sendable {
 
     public func subscription(_ row: HostProviderStatus) -> String {
         switch row.auth {
+        case .checkFailed: "Couldn’t check subscription"
         case .signedIn: HostInventoryPresentation.subscriptionUsage(row) ?? row.detail.flatMap { $0.isEmpty ? nil : $0 } ?? "Signed in on \(host)"
         case .expired: "Expired · sign in again"
         case .signingIn: "Signing in…"
@@ -26,6 +27,7 @@ public struct MuseAccount: Sendable {
 
     public static func key(_ row: HostProviderStatus) -> String {
         switch row.auth {
+        case .checkFailed: "Couldn’t check API key"
         case .apiKey: row.detail ?? "API key saved"
         case .environment: row.detail.map { "From \($0)" } ?? "From the host’s environment"
         default: "No API key"

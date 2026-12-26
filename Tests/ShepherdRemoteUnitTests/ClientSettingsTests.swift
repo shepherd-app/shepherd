@@ -114,6 +114,7 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
     private var pendingPrompt: HostSignInPrompt?
     private var kestrelSignedIn = false
     private var claudeSignedIn = false
+    var museRows: [HostProviderStatus]?
     private var museSignedIn = false
     private var nextRead: SettingsRequestGate?
     func holdNextRead(_ gate: SettingsRequestGate) { lock.withLock { nextRead = gate } }
@@ -152,7 +153,7 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
             case .harnessAccounts("claude"):
                 return .providers([.init(id: "subscription", name: "Claude Code", badge: "Subscription", auth: claudeSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("muse"):
-                return .providers([.init(id: "meta", name: "Meta", badge: "Subscription", auth: museSignedIn ? .signedIn : .notSignedIn)])
+                return .providers(museRows ?? [.init(id: "meta", name: "Meta", badge: "Subscription", auth: museSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("codex"): return .providers(codexRows)
             case .harnessAccounts("antigravity"):
                 return .providers([.init(id: "google", name: "Google", badge: "Subscription", auth: .notSignedIn, detail: "1.6.2")])

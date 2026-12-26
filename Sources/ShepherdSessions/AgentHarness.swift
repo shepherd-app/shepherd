@@ -419,8 +419,8 @@ final class HarnessOffer: @unchecked Sendable {
     func name(of model: String) -> String? { lock.withLock { names[model] } }
 
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider. An ask that
-    /// fails leaves the list this runtime gave last, and is tried again sooner. `failed`: there is no list to give
-    /// because the ask failed (`AgentHarness.listingFailed`).
+    /// fails leaves the list this runtime gave last, and is tried again sooner. `failed`: the ask failed
+    /// (`AgentHarness.listingFailed`) and there's no list, or Muse has only a stale list.
     ///
     /// `refreshing`: a picker's read, which never waits where there is any earlier list, from before a sign-in, an update or the
     /// host's start too. That one is given as it is and asked for again in the background; `modelsChanged` says when that found
@@ -474,7 +474,9 @@ final class HarnessOffer: @unchecked Sendable {
                 ?? ModelListing(models: [], defaultModel: nil)
             // Short, but kept: a thread's start asks too, and must not wait out the same failure again.
             lifetime = 10
-            failed = listing.models.isEmpty && unread
+            // Muse can return saved models even without a usable account. Keep them
+            // available, but surface the failed check beside them and allow retry.
+            failed = unread && (listing.models.isEmpty || harness.id == .muse)
             // Signed out is an answer, whichever way a harness says it.
             answered = listing.models.isEmpty && !failed
         }
@@ -616,6 +618,7 @@ extension ModelListing {
             for (id, value) in theirs ?? [:] { all[engine.qualified(id)] = value }
             return all.isEmpty ? nil : all
         }
+        if engine == .muse { museEmptyReason = other.museEmptyReason }
         newThreadModels = (newThreadModels ?? []) + ids(other.models)
         // nil is "the host does not say", which keeps every control: only add to what is said.
         if let plain = other.withoutThinking, !plain.isEmpty { withoutThinking = (withoutThinking ?? []) + ids(plain) }

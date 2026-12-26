@@ -41,6 +41,16 @@ struct HarnessModelPickerTests {
         let empty = Picker(listing: remote.forNewThreads)
         #expect(empty.rail().map(\.title) == ["Recent", "Muse Code"])
         #expect(empty.rail().last?.signIn == true)
+        #expect(empty.emptyWords(.muse).title == "No Muse Code models available")
+        remote.museEmptyReason = .rejected
+        let refused = Picker(listing: remote.forNewThreads)
+        #expect(refused.emptyWords(.muse).title == "Meta rejected the credential")
+        #expect(refused.rail().last?.signIn == false)
+        remote.museEmptyReason = .loggedOut
+        #expect(Picker(listing: remote.forNewThreads).emptyWords(.muse).title == "Nothing signed in for Muse Code")
+        remote.museEmptyReason = nil
+        let unread = Picker(entries: [], on: [.init(.muse)], failed: [.muse])
+        #expect(unread.failedToLoad(.muse) && unread.rail().last?.signIn == false)
         let id = "muse:meta/fixture"
         remote.newThreadModels = [id]
         let offered = Picker(listing: remote.forNewThreads)

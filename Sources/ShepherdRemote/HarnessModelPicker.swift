@@ -88,10 +88,13 @@ public struct HarnessModelPicker: Equatable, Sendable {
     let models: [Model]
     /// The harnesses whose models their host couldn't read (`ModelListing.failedHarnesses`).
     let failed: Set<AgentEngine>
+    private let museEmptyReason: ModelListing.MuseEmptyReason?
 
     /// `entries` in the host's order. `on` names the harnesses that are on where it is known (This Mac's Settings ▸ Harnesses),
     /// so one with nothing signed in still shows; else the harnesses are the ones `entries` list, and pi when they list none.
-    public init(entries: [Entry], on: [Harness]? = nil, failed: Set<AgentEngine> = []) {
+    public init(entries: [Entry], on: [Harness]? = nil, failed: Set<AgentEngine> = [],
+                museEmptyReason: ModelListing.MuseEmptyReason? = nil) {
+        self.museEmptyReason = museEmptyReason
         self.failed = failed
         models = entries.map { entry in
             let (engine, bare) = AgentEngine.parse(entry.id)
@@ -109,12 +112,12 @@ public struct HarnessModelPicker: Equatable, Sendable {
     /// This picker less one harness and its models.
     public func withoutHarness(_ engine: AgentEngine) -> HarnessModelPicker {
         HarnessModelPicker(entries: models.filter { $0.engine != engine }.map(\.entry), on: harnesses.filter { $0.id != engine },
-                           failed: failed.subtracting([engine]))
+                           failed: failed.subtracting([engine]), museEmptyReason: museEmptyReason)
     }
 
     /// The listing's models with what their rows show (`ModelListing.contexts`, `serviceTiers`, `names`).
     public init(listing: ModelListing, on: [Harness]? = nil) {
-        self.init(entries: Self.entries(listing), on: on ?? listing.pickerHarnesses, failed: listing.failedEngines)
+        self.init(entries: Self.entries(listing), on: on ?? listing.pickerHarnesses, failed: listing.failedEngines, museEmptyReason: listing.museEmptyReason)
     }
 
     /// The listing's models as rows list them.
@@ -176,7 +179,7 @@ public struct HarnessModelPicker: Equatable, Sendable {
         return [RailItem(tab: .recent, title: "Recent", count: nil, signIn: false)] + harnesses.map { harness in
             let count = words.isEmpty ? nil : models.filter { $0.engine == harness.id && Self.matches($0, words) }.count
             return RailItem(tab: .harness(harness.id), title: harness.name, count: count,
-                            signIn: !offersModels(harness.id) && !failedToLoad(harness.id))
+                            signIn: !offersModels(harness.id) && !failedToLoad(harness.id) && !(harness.id == .muse && museEmptyReason == .rejected))
         }
     }
 
@@ -253,6 +256,18 @@ public struct HarnessModelPicker: Equatable, Sendable {
 
     /// What an empty harness's page says (PickerMacEmpty): the title, and how its models come.
     public static func emptyTitle(_ name: String) -> String { "Nothing signed in for \(name)" }
+
+    public func emptyWords(_ engine: AgentEngine) -> (title: String, message: String) {
+        let name = name(of: engine)
+        if engine == .muse {
+            switch museEmptyReason {
+            case .rejected: return ("Meta rejected the credential", "Check your Meta sign-in or API key in Settings.")
+            case nil: return ("No Muse Code models available", "Check your Meta sign-in or API key in Settings.")
+            case .loggedOut: break
+            }
+        }
+        return (Self.emptyTitle(name), Self.emptyMessage(engine, name: name))
+    }
 
     public static func emptyMessage(_ engine: AgentEngine, name: String) -> String {
         if engine == .muse { return "Sign in with Meta to use your Muse Code plan, or add an API key." }
