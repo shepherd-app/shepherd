@@ -230,6 +230,9 @@ final class FleetDispatch: @unchecked Sendable {
     /// Of those, the ones whose create is on another Mac's link: a cancel waits for its answer, or it could get there first.
     var creating: Set<UUID> = []
     var delivering: Set<UUID> = []
+    /// Results the sending thread's model has already read whole from `fleet_wait` or `fleet_read`: they are not sent to it
+    /// again as a message. In memory only: when it is lost, a result still waiting goes as a message, as it would unread.
+    private(set) var readResults: Set<UUID> = []
     var placing: Set<UUID> = []
     /// Threads the person started whose first placement is under way (`dispatchUserThread`): one that stays here is dropped.
     var firstPlacements: Set<UUID> = []
@@ -1304,6 +1307,11 @@ final class FleetDispatch: @unchecked Sendable {
             outbound[id]?.updatedAt = now
             return save()
         }
+        if readResults.contains(id) {
+            outbound[id]?.state = .done
+            outbound[id]?.updatedAt = now
+            return save()
+        }
         delivering.insert(id)
         let text = Self.resultMessage(record)
         let wake = host.wakeParent
@@ -1351,6 +1359,16 @@ final class FleetDispatch: @unchecked Sendable {
             }
         }
         return AgentMessageFraming.framed(from: "\(record.title) on \(place)", body)
+    }
+
+    /// `agentID`'s model was given `output` by `fleet_wait` or `fleet_read`: notes the results that are in it whole. One cut short, or
+    /// longer than `limit`, isn't: its message still goes.
+    func resultRead(by agentID: AgentID, in output: String, limit: Int) {
+        for record in outbound.values where record.parentAgentID == agentID && [.delivering, .done].contains(record.state) {
+            guard let text = record.resultText, !text.isEmpty, text.utf8.count <= limit,
+                  output.contains("dispatch \(record.id.uuidString.lowercased()): "), output.contains("\n<<<\n\(text)\n>>>") else { continue }
+            readResults.insert(record.id)
+        }
     }
 
     /// A parent thread's pi connected: results held for it go now.
@@ -1482,6 +1500,7 @@ final class FleetDispatch: @unchecked Sendable {
                         // A new run begins: the earlier result is spent and the next one is delivered when it comes.
                         if theirs.state == .running {
                             mine.state = .running
+                            self.readResults.remove(record.id)
                             mine.resultText = nil
                             mine.resultBranchFacts = nil
                             mine.activity = theirs.activity
