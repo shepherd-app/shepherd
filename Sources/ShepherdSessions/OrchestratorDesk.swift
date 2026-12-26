@@ -120,7 +120,7 @@ final class OrchestratorDesk {
         switch request {
         case .status(let work):
             for item in current.work where work == nil || work == item.id {
-                if let remote = item.placement?.remote, item.state == .working { await workerChanged(id, remote.dispatchID) }
+                if let remote = item.placement?.remote, item.followsRemote { await workerChanged(id, remote.dispatchID) }
             }
             guard let current = lead(id) else { throw OrchestratorRefusal("The lead no longer exists.") }
             if let work {
@@ -175,7 +175,7 @@ final class OrchestratorDesk {
                 throw OrchestratorRefusal("W\(work)'s pull request #\(item.pullRequest?.number ?? 0) is not merged. Merge it, or finish it as stopped or needs_you.")
             }
             try await change(id) { lead, now in try lead.settle(work, state, note: note, at: now) }
-            if let remote = item.placement?.remote, item.state == .working { await cancelWorker(remote.dispatchID, parent: id) }
+            if let remote = item.placement?.remote, item.followsRemote { await cancelWorker(remote.dispatchID, parent: id) }
             if state != .needsYou, let thread = item.threadID { server.stopThread(thread); await close(thread, of: id) }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
@@ -489,7 +489,7 @@ final class OrchestratorDesk {
             guard let current = leadAgent.orchestrator else { continue }
             for item in current.work {
                 if let remote = item.placement?.remote {
-                    if item.state == .working || item.state == .stopped || remote.result != nil {
+                    if item.followsRemote || item.state == .stopped || remote.result != nil {
                         await workerChanged(leadAgent.id, remote.dispatchID)
                     }
                     continue

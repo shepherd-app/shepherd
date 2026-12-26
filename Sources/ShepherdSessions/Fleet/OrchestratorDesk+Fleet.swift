@@ -52,7 +52,7 @@ extension OrchestratorDesk {
         await server.queue.run { [server] in
             guard let engine = server.fleet?.dispatch, let record = engine.record(dispatch),
                   record.parentAgentID == parent, record.orchestratorWork != nil else { return }
-            engine.cancel(dispatch)
+            engine.cancel(dispatch, workerOwner: parent)
         }
     }
 
@@ -63,7 +63,7 @@ extension OrchestratorDesk {
         if item.state == .stopped { return await cancelWorker(dispatch, parent: parent) }
         let record = await server.queue.run { [server] in server.fleet?.dispatch.record(dispatch) }
         if let record, record.parentAgentID != parent || record.orchestratorWork != item.id { return }
-        if item.state == .working {
+        if item.followsRemote {
             // Status reads and periodic checks are read-only until the projection changes.
             guard var preview = lead(parent), preview.observeRemote(item.id, dispatch: dispatch, record: record, at: item.updatedAt),
                   preview[item.id] != item else { return }
@@ -78,6 +78,6 @@ extension OrchestratorDesk {
                 engine.save()
             }
         }
-        if item.state == .working, lead(parent)?[item.id]?.state != .working { tell(parent); pump(parent) }
+        if item.followsRemote, let updated = lead(parent)?[item.id], !updated.followsRemote || updated.state == .needsYou { tell(parent); pump(parent) }
     }
 }
