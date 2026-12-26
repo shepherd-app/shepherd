@@ -8524,8 +8524,8 @@ public final class SessionServer: @unchecked Sendable {
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
-        thread.send(id: UUID(), text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
-                    fromPerson: false) { [weak self] result in
+        thread.send(id: UUID(), text: pending.text, delivery: .followUp, images: [], alone: true,
+                    fleetResultID: pending.fleetResultID, workReportBatch: pending.workReportBatch, fromPerson: false) { [weak self] result in
             // Refusal stays fenced until exit; successful dispatch or queueing is now tracked.
             if case .accepted = result { self?.peerDeliveries.removeValue(forKey: id) }
         }
@@ -8534,7 +8534,8 @@ public final class SessionServer: @unchecked Sendable {
     /// Push a peer-thread message to an agent's registered extension
     /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
     /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
-    public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil) async -> Bool {
+    public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil,
+                            workReportBatch: NativeWorkReportBatch? = nil) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
                 guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
@@ -8560,7 +8561,8 @@ public final class SessionServer: @unchecked Sendable {
                     }?.key ?? store.state.agents.first(where: { $0.id == agentID }).flatMap { agent in
                         store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
                     }
-                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
+                    peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text,
+                                                             delivery: delivery, fleetResultID: fleetResultID, workReportBatch: workReportBatch)
                     enqueuePayload(payload, to: client)
                     continuation.resume(returning: clients[client.fd] === client)
                     return
@@ -8576,7 +8578,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 thread.lastInputFromPerson = false
                 thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, fromPerson: false) { result in
+                            fleetResultID: fleetResultID, workReportBatch: workReportBatch, fromPerson: false) { result in
                     if case .accepted = result { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
                 }
@@ -12091,6 +12093,7 @@ public final class SessionServer: @unchecked Sendable {
         let text: String
         let delivery: AgentMessageDelivery
         let fleetResultID: UUID?
+        let workReportBatch: NativeWorkReportBatch?
         var received = false
         var dispatched = false
     }
@@ -14564,7 +14567,8 @@ extension SessionServer {
             deliveries: peerDeliveries.map { id, pending in
                 HostHandoff.Delivery(id: id, agentID: pending.agentID, fd: pending.client.flatMap { $0.hostTools == nil ? $0.fd : nil },
                                      sessionID: pending.sessionID, text: pending.text, delivery: pending.delivery,
-                                     fleetResultID: pending.fleetResultID, received: pending.received, dispatched: pending.dispatched)
+                                     fleetResultID: pending.fleetResultID, workReportBatch: pending.workReportBatch,
+                                     received: pending.received, dispatched: pending.dispatched)
             },
             nextDeliveryID: nextPeerDeliveryID,
             kept: keptStarts.map { HostHandoff.Kept(session: $0.key, problem: $0.value.problem, openingPrompts: $0.value.openingPrompts) },
@@ -14578,7 +14582,7 @@ extension SessionServer {
         nextPeerDeliveryID = held.nextDeliveryID
         for saved in held.deliveries {
             var pending = PendingPeerDelivery(agentID: saved.agentID, client: saved.fd.flatMap { clients[$0] }, sessionID: saved.sessionID,
-                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID)
+                                              text: saved.text, delivery: saved.delivery, fleetResultID: saved.fleetResultID, workReportBatch: saved.workReportBatch)
             pending.received = saved.received
             pending.dispatched = saved.dispatched
             peerDeliveries[saved.id] = pending

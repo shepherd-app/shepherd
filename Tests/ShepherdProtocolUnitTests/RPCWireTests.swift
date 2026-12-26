@@ -25,6 +25,7 @@ struct RPCWireTests {
     /// (command, frame id, expected JSON)
     static let commands: [(RPCCommand, String?, String)] = [
         (.prompt(message: "Hello, world!"), "req-1", #"{"id":"req-1","type":"prompt","message":"Hello, world!"}"#),
+        (.prompt(message: "$alpha", workerReport: true), nil, #"{"type":"prompt","message":"$alpha","workerReport":true}"#),
         (.prompt(message: "What's this?", images: [RPCImage(data: "AAAA", mimeType: "image/png")]), nil,
          #"{"type":"prompt","message":"What's this?","images":[{"type":"image","data":"AAAA","mimeType":"image/png"}]}"#),
         (.prompt(message: "New instruction", streamingBehavior: .steer), nil,
