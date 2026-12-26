@@ -157,7 +157,6 @@ struct FleetThreadFacts: Sendable {
 /// keep work here when no other Mac has more room. Nothing here re-sends by itself after a restart
 /// (docs/rules.md, Features that act on their own): unplaced records come back held.
 final class FleetDispatch: @unchecked Sendable {
-    /// What a restart does to a record: the held ones stay held, `heldRestart` explains why.
     struct Inbound: Codable, Hashable {
         var record: FleetDispatchRecord
         /// The thread's next settled turn is a result to send back.

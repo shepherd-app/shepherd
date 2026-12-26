@@ -499,11 +499,7 @@ struct SettingsEditorCard<Actions: View, Content: View>: View {
     @ViewBuilder var actions: Actions
     @ViewBuilder var content: Content
 
-    var body: some View {
-        card
-    }
-
-    @ViewBuilder private var card: some View {
+    @ViewBuilder var body: some View {
         if let fixedHeight {
             base.frame(height: fixedHeight)
         } else {

@@ -235,7 +235,7 @@ struct ChangesTurnTests {
         #expect(try await send.value.failureCode == "send_cancelled")
         #expect(pi.stdin("prompt").isEmpty)
         release.signal()
-        await drain(host.server.changes, pi.agent.id)
+        await Self.drain(host.server.changes, pi.agent.id)
         #expect(try await pi.send("tools:0 new request", from: idle).failureCode == nil)
         #expect(pi.stdin("prompt").compactMap { $0["message"] as? String } == ["tools:0 new request"])
     }
@@ -257,12 +257,8 @@ struct ChangesTurnTests {
         #expect(try await send.value.failureCode == "send_cancelled")
         #expect(pi.stdin("prompt").isEmpty)
         release.signal()
-        await drain(host.server.changes, pi.agent.id)
+        await Self.drain(host.server.changes, pi.agent.id)
         #expect(pi.stdin("prompt").isEmpty)
-    }
-
-    private func drain(_ service: ChangesService, _ agent: AgentID) async {
-        await Self.drain(service, agent)
     }
 
     static func drain(_ service: ChangesService, _ agent: AgentID) async {
@@ -275,7 +271,7 @@ struct ChangesTurnTests {
         let repo = try ChangesRepo(files: ["a.txt": "start\n"])
         let h = try ChangesHarness(repo: repo)
         h.service.turnStarted(agentID: h.agent, at: 1)
-        await drain(h.service, h.agent)
+        await Self.drain(h.service, h.agent)
         try repo.write("a.txt", "first turn\n")
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
@@ -295,12 +291,12 @@ struct ChangesTurnTests {
         #expect(pending.first?.turn.endedAt == 2)
         #expect(pending.last?.turn.prompt == "second turn")
         release.signal()
-        await drain(h.service, h.agent)
+        await Self.drain(h.service, h.agent)
         let captured = h.service.turnStore.all(h.agent)
         #expect(captured.first?.endTree == captured.last?.startTree)
         try repo.write("a.txt", "second turn\n")
         h.service.turnSettled(agentID: h.agent, at: 5)
-        await drain(h.service, h.agent)
+        await Self.drain(h.service, h.agent)
         #expect(h.service.turns(agentID: h.agent).map(\.fileCount) == [1, 1])
         let last = try await h.list(.lastTurn)
         let diff = try await h.service.file(agentID: h.agent, revision: last.revision, path: "a.txt")
@@ -313,17 +309,17 @@ struct ChangesTurnTests {
         let second = AgentID()
         h.service.agentContext = { _ in ChangesService.AgentContext(cwd: repo.path) }
         h.service.turnStarted(agentID: h.agent)
-        await drain(h.service, h.agent)
+        await Self.drain(h.service, h.agent)
         try repo.write("a.txt", "changed a\n")
         h.service.turnSettled(agentID: h.agent)
-        await drain(h.service, h.agent)
+        await Self.drain(h.service, h.agent)
         // The person prompts the second agent after the first turn ended: its turn begins at the prompt.
         await withCheckedContinuation { continuation in h.service.prepareTurn(agentID: second) { continuation.resume() } }
         h.service.turnStarted(agentID: second)
-        await drain(h.service, second)
+        await Self.drain(h.service, second)
         try repo.write("b.txt", "changed b\n")
         h.service.turnSettled(agentID: second)
-        await drain(h.service, second)
+        await Self.drain(h.service, second)
         let firstTurn = try #require(h.service.turns(agentID: h.agent).last)
         let secondTurn = try #require(h.service.turns(agentID: second).last)
         let index = try Data(contentsOf: repo.url.appendingPathComponent(".git/index"))
@@ -358,10 +354,10 @@ struct ChangesTurnTests {
             h.service.turnStore.update(agent) { $0 = records }
         }
         h.service.turnStarted(agentID: h.agent)
-        await drain(h.service, h.agent)
+        await Self.drain(h.service, h.agent)
         for path in paths { try repo.write(path, "changed \(path)\n") }
         h.service.turnSettled(agentID: h.agent)
-        await drain(h.service, h.agent)
+        await Self.drain(h.service, h.agent)
         h.service.turnStore.flush()
         let turn = try #require(h.service.turns(agentID: h.agent).last)
         let before = try repo.state()
@@ -441,11 +437,11 @@ struct ChangesTurnTests {
             }
         }
         h.service.turnStarted(agentID: agent)
-        await drain(h.service, agent)
+        await Self.drain(h.service, agent)
         try repo.write("a.txt", "changed a\n")
         try repo.write("b.txt", "changed b\n")
         h.service.turnSettled(agentID: agent)
-        await drain(h.service, agent)
+        await Self.drain(h.service, agent)
         h.service.turnStore.flush()
         let turn = try #require(h.service.turns(agentID: agent).last)
         let index = try Data(contentsOf: repo.url.appendingPathComponent(".git/index"))
@@ -483,13 +479,13 @@ struct ChangesTurnTests {
         let agent = AgentID()
         service.agentContext = { _ in .init(cwd: repo.path) }
         service.turnStarted(agentID: agent)
-        await drain(service, agent)
+        await Self.drain(service, agent)
         service.turnStore.flush()
         #expect(service.writers.withValue { $0.windows.last?.agent == agent && $0.windows.last?.interval.end == nil })
         if !startDamaged { try damaged.write(to: url, options: .atomic) }
         #expect(throws: ChangesError.self) { try service.turnStore.history(agent) }
         service.turnSettled(agentID: agent)
-        await drain(service, agent)
+        await Self.drain(service, agent)
         service.turnStore.flush()
         #expect(service.writers.withValue { $0.windows.last?.interval.end != nil })
         #expect(try Data(contentsOf: url) == damaged)
@@ -519,12 +515,12 @@ struct ChangesTurnTests {
         let publications = Locked<[[ChangesTurn]]>([])
         service.onTurnsChanged = { _, turns in publications.withValue { $0.append(turns) } }
         service.turnStarted(agentID: agent)
-        await drain(service, agent)
+        await Self.drain(service, agent)
         try repo.write("a.txt", "changed a\n")
         try repo.write("b.txt", "new b\n")
         try repo.write("c.txt", "new c\n")
         service.turnSettled(agentID: agent)
-        await drain(service, agent)
+        await Self.drain(service, agent)
         service.turnStore.flush()
         let turn = try #require(service.turns(agentID: agent).last)
         let saved = try Data(contentsOf: url) // Deliberately older than the partial operation's journal.
@@ -549,10 +545,10 @@ struct ChangesTurnTests {
         let repo = try ChangesRepo(files: ["a.txt": "start\n"])
         let h = try ChangesHarness(repo: repo)
         h.service.turnStarted(agentID: h.agent)
-        await drain(h.service, h.agent)
+        await Self.drain(h.service, h.agent)
         try repo.write("a.txt", "turn edit\n")
         h.service.turnSettled(agentID: h.agent)
-        await drain(h.service, h.agent)
+        await Self.drain(h.service, h.agent)
         let turn = try #require(h.service.turns(agentID: h.agent).last)
         try repo.write("a.txt", "user edit that must survive\n")
         let before = try repo.state()
@@ -583,12 +579,12 @@ struct ChangesTurnTests {
         let agent = AgentID()
         service.agentContext = { _ in ChangesService.AgentContext(cwd: repo.path) }
         service.turnStarted(agentID: agent)
-        await drain(service, agent)
+        await Self.drain(service, agent)
         try repo.write("a.txt", "turn edit\n")
         try repo.write("z1.txt", "new one\n")
         try repo.write("z2.txt", "new two\n")
         service.turnSettled(agentID: agent)
-        await drain(service, agent)
+        await Self.drain(service, agent)
         let turn = try #require(service.turns(agentID: agent).last)
         let index = try Data(contentsOf: repo.url.appendingPathComponent(".git/index"))
 

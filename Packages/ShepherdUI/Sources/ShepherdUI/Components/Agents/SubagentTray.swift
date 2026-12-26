@@ -400,7 +400,7 @@ public struct SHSubagentTrayRow: View {
                 if let added = run.added, let removed = run.removed {
                     SHDiffStat(added: added, removed: removed, font: .sh(.caption))
                 }
-                stateWord
+                SHSubagentStateWord(run: run)
             }
             trailing(m)
         }
@@ -420,8 +420,6 @@ public struct SHSubagentTrayRow: View {
         .accessibilityAction(named: "Open") { actions.open() }
         .accessibilityHint("Opens the run")
     }
-
-    private var stateWord: some View { SHSubagentStateWord(run: run) }
     #endif
 
     @ViewBuilder private func line(_ m: SHSubagentTrayMetrics) -> some View {

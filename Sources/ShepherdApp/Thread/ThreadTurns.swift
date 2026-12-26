@@ -415,7 +415,9 @@ struct AgentTurn: View, Equatable {
             if thinking { liveLine }
             if !live, !presentation.items.isEmpty {
                 Group {
-                    if AppSettings.shared.showsEditedFiles, let changes = cardChanges { changesCard(changes) }
+                    if AppSettings.shared.showsEditedFiles, let changes = cardChanges {
+                        TurnChangesCard(changes: changes, actions: turnActions, review: review)
+                    }
                     // The ProjectLead boards draw no footer under the coordinator's replies (a hidden one still reserves 40pt of the
                     // column); worker threads and every ordinary thread keep theirs.
                     if footer, projectCards == nil, !presentation.endsInError { turnFooter }
@@ -529,10 +531,6 @@ struct AgentTurn: View, Equatable {
     private var openFirstRun: (() -> Void)? {
         guard let subagentActions, let first = subagents.first else { return nil }
         return { subagentActions.inspect(first) }
-    }
-
-    private func changesCard(_ changes: NativeTurnChanges) -> some View {
-        TurnChangesCard(changes: changes, actions: turnActions, review: review)
     }
 
     /// Copy and retry, then "2:44 PM · 3m 12s · 23 tool calls" and "3 subagents" as a link to

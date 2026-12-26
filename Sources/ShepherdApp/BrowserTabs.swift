@@ -167,7 +167,6 @@ final class BrowserTabs {
             return .text("Closed tab \(id.uuidString).")
         case .tab(let id, let inner):
             guard let id = UUID(uuidString: id), let page = page(id) else { return missingTab() }
-            guard !inner.isTabManagement else { return .failure(code: "invalid", message: "Only page actions accept a tab target.") }
             agentTargetID = id
             if case .show = inner { return show(page) }
             let outcome = await page.performPage(inner, origin: origin)

@@ -55,9 +55,6 @@ struct ActivityHeadlineTests {
 
     // MARK: Phases
 
-    /// The reported problem: an agent that writes little prose, thinking and running one command at a time, drew dozens of
-    /// "Thought for 2s" and "Ran a command" pairs. It is one line now, with its thoughts counted and kept in order.
-    /// Every platform's open line starts its rows with the boards' verbs, never the tool's name.
     @Test func skillReadsKeepTheProtocolEnvelopeInsideDetails() {
         let args = Self.json(["name": "bundled:taste"])
         let running = NativeActivityCall(F.tool("read_skill", args: args, status: "running"))

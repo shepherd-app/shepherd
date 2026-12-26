@@ -124,7 +124,7 @@ struct HarnessPickerPreviewTests {
     }
 
     /// Five harnesses (PickerMacMany): Codex chosen with Fast, one on with nothing signed in.
-    func manyHarnesses() async throws {
+    @Test func manyHarnesses() async throws {
         let entries = [("codex:openai-codex/gpt-6-codex", "400K", true), ("codex:openai-codex/gpt-6", "400K", true),
                        ("codex:openai-codex/gpt-6-mini", "400K", false)]
             + Self.pi + Self.kestrel
@@ -166,7 +166,7 @@ struct HarnessPickerPreviewTests {
 
     /// A running pi thread's composer: the same rail as New thread's, opening on the thread's harness, Kestrel's models a pick
     /// away (a thread switches harness with its model).
-    func existingThread() async throws {
+    @Test func existingThread() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
         let entries = Self.pi.map { PiModelCatalog.Entry(id: $0.0, context: $0.1, reasoning: true) }
@@ -197,7 +197,4 @@ struct HarnessPickerPreviewTests {
     static let speeds = [ServiceTier.standard, .fast].map {
         SHSpeedOption(id: $0.rawValue, title: $0.title, detail: $0.summary, boosted: $0 != .standard)
     }
-
-    @Test func manyHarnessesRender() async throws { try await manyHarnesses() }
-    @Test func existingThreadRenders() async throws { try await existingThread() }
 }

@@ -86,23 +86,13 @@ enum SubagentPresentation {
         Date(timeIntervalSince1970: milliseconds / 1000)
     }
 
-    /// Shared task names and secondary roles, with explicit workflow lane names kept.
-    static func names(_ run: ChildRun) -> (name: String, role: String?) {
-        nativeRunNames(run)
-    }
-
     // MARK: Inspector
-
-    /// The shared secondary role and metadata, ending with a finished run's state-colored time.
-    static func inspectorMeta(_ run: ChildRun, timeZone: TimeZone = .current, names: ModelNameLookup = .none) -> (meta: String, accent: String?) {
-        nativeRunInspectorMeta(run, timeZone: timeZone, names: names)
-    }
 
     /// The card's subtitle (GXSubagents' `.gsv-st`): "Worker, running for " and then the run's time, live from `since` or
     /// `until − since` once it ended. `hot` for a run waiting on its parent's answer. The time follows only a run that is
     /// running or has ended; a queued, paused or asking one has none to show.
     static func inspectorSubtitle(_ run: ChildRun) -> (lead: String, since: Date?, until: Date?, hot: Bool) {
-        let role = names(run).role ?? "Subagent"
+        let role = nativeRunNames(run).role ?? "Subagent"
         let who = role.prefix(1).uppercased() + role.dropFirst()
         let start = run.startedAt.map(date)
         // A finished run's time is its duration; with no end to measure to it has none, rather than one counting up.

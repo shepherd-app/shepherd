@@ -193,7 +193,6 @@ struct SettingsView: View {
         withTransaction(instant) { vm.settingsSection = first }
     }
 
-    /// The page: every Settings page is this host's own; Fleet shares the content that crosses hosts.
     /// The "‹ Parent" link's words, on a sub-page or a drill-in; nil on a page in the nav.
     private var backTitle: String? { drill?.parent ?? vm.settingsSection.parent?.title }
 

@@ -454,12 +454,9 @@ public struct SHThinking: View {
         self.since = since
     }
 
-    /// pi thinking between tools: its thinking streaming, or nothing yet to show for it.
-    public static func live() -> SHThinking { SHThinking(since: nil) }
-
     /// The model thinking now, since `since` (its clock; nil draws none). With `blocks`, the
     /// summary the provider has shared so far, it is a disclosure: "Thinking… · 30s".
-    public static func live(since: Date?, blocks: [SHProseBlock] = [], isExpanded: Binding<Bool> = .constant(false)) -> SHThinking {
+    public static func live(since: Date? = nil, blocks: [SHProseBlock] = [], isExpanded: Binding<Bool> = .constant(false)) -> SHThinking {
         SHThinking(since: since, blocks: blocks, isExpanded: isExpanded)
     }
 

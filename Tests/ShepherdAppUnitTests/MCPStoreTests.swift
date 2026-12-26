@@ -87,10 +87,7 @@ final class MCPHarnessState: @unchecked Sendable {
     /// The fake's own suspension while it models pi waiting for a browser.
     let loginGate = Gate()
     /// Every fake call, in order; the stream never drops, so a test that starts late still sees all.
-    private static func makeCallNotes() -> (AsyncStream<Void>, AsyncStream<Void>.Continuation) {
-        AsyncStream<Void>.makeStream()
-    }
-    private let callNotes = makeCallNotes()
+    private let callNotes = AsyncStream<Void>.makeStream()
     var callNotifications: AsyncStream<Void> { callNotes.0 }
     func noteCall() { callNotes.1.yield() }
 }

@@ -181,11 +181,9 @@ struct CaptureCommandTests {
         #expect(NativeImage.fitOneSend(images))
     }
 
-    // MARK: Review fixes
-
     static let day: TimeInterval = 86_400
 
-    /// #1: clean-up never follows a symlinked capture folder out of the captures folder, and only
+    /// Clean-up never follows a symlinked capture folder out of the captures folder, and only
     /// ever deletes a capture's own `recording.mov`, whatever its manifest names.
     @Test func cleanUpStaysInsideTheCapturesFolder() async throws {
         let (root, folder, _) = try await Self.makeCapture()
@@ -208,7 +206,7 @@ struct CaptureCommandTests {
         #expect(FileManager.default.fileExists(atPath: precious.path))
     }
 
-    /// #8: clean-up leaves the capture being reviewed or viewed alone.
+    /// Clean-up leaves the capture being reviewed or viewed alone.
     @Test func cleanUpSkipsBusyCaptures() async throws {
         let (root, folder, manifest) = try await Self.makeCapture()
         let later = manifest.createdAt.addingTimeInterval(40 * Self.day)
@@ -217,7 +215,7 @@ struct CaptureCommandTests {
         #expect(CaptureCleaner.run(root: root, keep: .week, now: later).folders == 1)
     }
 
-    /// #2 and #6: `latest` is the newest finished capture; a symlinked capture folder, `zoom/`, or
+    /// `latest` is the newest finished capture; a symlinked capture folder, `zoom/`, or
     /// `recording.mov` is refused; an output file that is a symlink is replaced, never followed.
     @Test func theCommandNeverFollowsASymlink() async throws {
         let (root, folder, _) = try await Self.makeCapture()
@@ -254,7 +252,7 @@ struct CaptureCommandTests {
         #expect(linked.code == 1 && linked.err.contains("The video was deleted"))
     }
 
-    /// #2: the user's rule for another support folder still refuses a symlinked folder there.
+    /// The user's rule for another support folder still refuses a symlinked folder there.
     @Test func anotherCapturesFolderStillRefusesASymlink() async throws {
         let (root, folder, _) = try await Self.makeCapture()
         let other = try makeScratchDirectory("support").appendingPathComponent(root.lastPathComponent, isDirectory: true)
@@ -265,7 +263,7 @@ struct CaptureCommandTests {
         #expect(outcome.code == 2 && outcome.err.contains("symlink"))
     }
 
-    /// #4: frames are read, drawn and handed on one at a time, in order.
+    /// Frames are read, drawn and handed on one at a time, in order.
     @Test nonisolated func framesAreHandedOnOneAtATime() async throws {
         let (_, folder, manifest) = try await Self.makeCapture()
         let asset = try CaptureVideo.asset(folder: folder, manifest: manifest)
@@ -280,7 +278,7 @@ struct CaptureCommandTests {
         #expect(await MainActor.run { CaptureBuilder.sheetCellPixels(frames: 12) } == 500)
     }
 
-    /// #3: a screen that stops changing still records to the end: the last frame is written again.
+    /// A screen that stops changing still records to the end: the last frame is written again.
     @Test func aStillScreenRecordsToTheEnd() async throws {
         let url = try makeScratchDirectory("movie").appendingPathComponent(CaptureManifest.videoFile)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)

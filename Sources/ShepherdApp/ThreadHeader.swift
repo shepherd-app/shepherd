@@ -5,6 +5,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 import ShepherdSidebar
+import ShepherdViews
 
 /// The thread toolbar (`SHThreadToolbar`; Main, Review, QuestionAsk, FleetMove, FleetRemote boards)
 /// for the agent on screen: "space / parent / title" (the parent only for a thread another thread
@@ -158,9 +159,9 @@ struct BranchChipMenu: View {
                 Button("Show Changes", action: showChanges)
                 Divider()
             }
-            Button("Copy Branch Name") { copy(branch.branch) }
+            Button("Copy Branch Name") { copyToClipboard(branch.branch) }
             if let directory {
-                Button("Copy Path") { copy(directory) }
+                Button("Copy Path") { copyToClipboard(directory) }
                 Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: (directory as NSString).expandingTildeInPath)])
                 }
@@ -179,22 +180,5 @@ struct BranchChipMenu: View {
                                                             changedFiles: branch.changedFiles, host: branch.host))
         // A count that moves rolls; switching agents replaces the header at once.
         .shAnimation(.content, value: branch)
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-}
-
-/// The toolbar when no thread is on screen (the space, or Shepherd) or over a remote utility
-/// terminal: the same 44pt strip with the title only.
-struct PlainHeader: View {
-    let title: String
-    var leadingInset: CGFloat = 0
-    var showSidebar: (() -> Void)?
-
-    var body: some View {
-        SHThreadToolbar(title, leadingInset: leadingInset, sidebar: showSidebar)
     }
 }

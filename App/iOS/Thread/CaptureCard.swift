@@ -19,8 +19,6 @@ extension MobileLayout {
     static let capturePosterPixels = 1600
 }
 
-// The capture card reads `threadImages` (declared in ThreadImages.swift) for its poster.
-
 /// The head of a capture's bubble: the poster with ▶, then its label.
 struct CaptureCardHead: View {
     let capture: NativeCaptureCard

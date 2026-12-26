@@ -9,8 +9,7 @@ import Testing
 @testable import ShepherdApp
 
 /// What a background host's agent asks of Shepherd's window (`relayWindowRequestsToApp`), and what
-/// the host does with a turn's error with no app (`serveTurnErrors`). Before, `review_diff` answered
-/// "no review handler" and every `project_*` tool "Project control unavailable."
+/// the host does with a turn's error with no app (`serveTurnErrors`).
 @Suite("The host's window requests", .mainActorExclusive)
 @MainActor
 struct HostWindowRelayTests {

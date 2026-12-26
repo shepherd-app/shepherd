@@ -20,8 +20,8 @@ public enum MuseAdapter {
             process.standardError = FileHandle.nullDevice
             process.environment = configuration.childEnvironment(environment)
             let bridge = try MuseBridge(configuration: configuration,
-                                        host: { try write($0, to: .standardOutput) },
-                                        server: { try write($0, to: input.fileHandleForWriting) })
+                                        host: { try AdapterLines.write($0, to: .standardOutput) },
+                                        server: { try AdapterLines.write($0, to: input.fileHandleForWriting) })
             process.arguments = bridge.configuration.arguments
             try process.run()
             defer {
@@ -36,10 +36,6 @@ public enum MuseAdapter {
             let message = (error as? MuseFailure)?.message ?? "Could not communicate with Muse Code."
             throw MuseFailure(message)
         }
-    }
-
-    static func write(_ frame: MuseFrame, to file: FileHandle) throws {
-        try AdapterLines.write(frame, to: file)
     }
 
     /// Own the translator on one thread, including while a prompt waits for human input.

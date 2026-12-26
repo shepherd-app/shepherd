@@ -25,7 +25,7 @@ struct HarnessPeerTests {
             let staged = try #require(StagedPiEngine.found)
             let engine = try #require(BundledPiEngine(contents: staged.package.deletingLastPathComponent().deletingLastPathComponent()))
             let kestrel = try await KestrelHost.launch()
-            await HarnessPeerTests.servePeers(kestrel.host.server)
+            await kestrel.host.server.serveStubThreads()
             let pi = try await RealPi.launch(engine: engine, extensions: [try PanesExtension.installedPath()], status: true, on: kestrel.host)
             let thread = try await kestrel.startThread()
             return Pair(kestrel: kestrel, pi: pi, thread: thread)
@@ -35,11 +35,6 @@ struct HarnessPeerTests {
             pi.stop()
             kestrel.stop()
         }
-    }
-
-    /// What the app serves agent_send and agent_list with (`serveThreads`).
-    @MainActor static func servePeers(_ server: SessionServer) {
-        server.serveStubThreads()
     }
 
     /// The text of the latest result of `tool` in a thread.

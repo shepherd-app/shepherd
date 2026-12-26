@@ -541,20 +541,17 @@ public struct SHQuestionHeading: View {
     }
 
     public var body: some View {
-        let M = SHTouchQuestionMetrics.self
-        HStack(alignment: .top, spacing: M.headSpacing) {
-            let asked = Text(SHProseInline.unrouted(question)).foregroundStyle(Color.sh.textPrimary)
-            let more = Text(count > 1 ? "\u{2002}1 of \(count)" : "").font(.sh(.caption, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
-            Text("\(asked)\(more)")
-                .font(.sh(.title))
-                .lineSpacing(SHQuestionDockMetrics.questionLineSpacing)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel((count > 1 ? "\(SHQuestionHead.title), 1 of \(count): " : "\(SHQuestionHead.title): ") + question)
-                .accessibilityAddTraits(.isHeader)
-        }
-        .shAnimation(.content, value: count)
+        let asked = Text(SHProseInline.unrouted(question)).foregroundStyle(Color.sh.textPrimary)
+        let more = Text(count > 1 ? "\u{2002}1 of \(count)" : "").font(.sh(.caption, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
+        Text("\(asked)\(more)")
+            .font(.sh(.title))
+            .lineSpacing(SHQuestionDockMetrics.questionLineSpacing)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel((count > 1 ? "\(SHQuestionHead.title), 1 of \(count): " : "\(SHQuestionHead.title): ") + question)
+            .accessibilityAddTraits(.isHeader)
+            .shAnimation(.content, value: count)
     }
 }
 

@@ -88,7 +88,7 @@ struct FleetScreen: View {
                                 onUpdate: { Task { await fleet.installAvailableUpdate(store.hosts) } }
                             ).equatable()
                         }
-                        Macs(rows: rows, wide: wide, duo: navigator.hingeClosed != nil, closed: navigator.hingeClosed == true, open: navigator.hingeClosed == false, actions: actions) { weight, id in
+                        Macs(rows: rows, wide: wide, duo: navigator.hingeClosed != nil, closed: navigator.hingeClosed == true, actions: actions) { weight, id in
                             fleet.choose(weight, for: id, store.hosts)
                         }
                     }
@@ -186,7 +186,6 @@ private struct Macs: View {
     /// iPhone Duo, open or closed: one card of rows (DuoClosedFleet); the phone and the iPad draw a card per Mac.
     let duo: Bool
     let closed: Bool
-    let open: Bool
     let actions: FleetRowActions
     let choose: (FleetSendWeight, UUID) -> Void
 
@@ -201,7 +200,7 @@ private struct Macs: View {
         } else {
             SHListCard {
                 ForEach(rows) { row in
-                    FleetMacRow(card: row.card, style: closed ? .compact : open ? .duo : .phone).equatable().fleetRowActions(row, actions)
+                    FleetMacRow(card: row.card, style: closed ? .compact : .duo).equatable().fleetRowActions(row, actions)
                 }
             }
         }

@@ -147,11 +147,7 @@ final class HookEditorModel: Identifiable {
         testing = true
         let timeout = Double(handler.timeout.trimmingCharacters(in: .whitespaces))
         Task {
-            do {
-                testResult = try await model.test(command: handler.command, event: event, matcher: matcher, timeout: timeout, root: targetRoot)
-            } catch {
-                problem = settingsProblem(error)
-            }
+            testResult = await model.test(command: handler.command, event: event, matcher: matcher, timeout: timeout, root: targetRoot)
             testing = false
         }
     }

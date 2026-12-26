@@ -141,17 +141,13 @@ extension FleetSnapshotIndexTests {
             try Data(content.utf8).write(to: file)
         }
         try FileManager.default.removeItem(at: repo.appendingPathComponent("src/lib/more.ts"))
-        let started = ContinuousClock.now
         try await eventually("A's index to follow", poll: .milliseconds(2)) {
             index.queue.sync { index.entries["notes/todo.md"]?.hash == self.hash("- ship it\n") && index.entries["src/lib/more.ts"] == nil && index.entries["src/app.ts"]?.hash == self.hash(edits["src/app.ts"]!) }
         }
-        let local = ContinuousClock.now - started
         try await eventually("B's copy to follow", poll: .milliseconds(2)) {
             guard let theirs = b.manifest(of: aID) else { return false }
             return theirs.contains(self.hash("- ship it\n")) && !theirs.contains(self.hash("export const more = 3\n")) && !theirs.contains(self.hash("export const app = 1\n"))
         }
-        let peer = ContinuousClock.now - started
-        print("MEASURE 4b: 5 files edited and 1 removed, warm: local index reflects in \(local), the peer's manifest in \(peer)")
         // Through events, not a rescan; and the copy is exactly the sender's.
         #expect(index.queue.sync { index.rescans == rescans || index.lostEvents > 0 }, "no rescan unless the kernel said it lost events")
         try await eventually("B's copy to settle on A's manifest") { try await b.peerHolds(b, of: a) }

@@ -66,7 +66,7 @@ public final class SHPalette: Sendable {
     // Derived (not theme roles)
     /// The keyboard focus ring: running at 60% (dark) / 50% (light).
     public let focusRing: Color
-    /// `.shPopover()`'s shadow, the only shadow in the system.
+    /// `.shPopover()`'s shadow.
     public let popoverShadow: Color
     /// The `lift` shadow's close and soft layers (`View.shLift`).
     public let liftNear: Color
@@ -75,9 +75,9 @@ public final class SHPalette: Sendable {
     public let scrim: Color
     /// Behind the Mac command palette (GXPalette): black at 6% (light) / 30% (dark).
     public let paletteScrim: Color
-    /// Behind the Export sheet and an open image: black at 55% in both appearances (DZExport).
+    /// Behind the Export sheet and an open image: black at 42% in both appearances (GXImageViewer).
     public let sheetScrim: Color
-    /// Behind the Settings modal: black at 18% (light) / 45% (dark) (SettingsModal).
+    /// Behind the Settings modal: black at 16% (light) / 40% (dark).
     public let modalScrim: Color
     /// Labels on a `failed` fill (the dangerFill button, the failed count badge).
     public let textOnFailed: Color

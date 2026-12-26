@@ -88,14 +88,7 @@ struct PaletteCard: View {
     /// `highlight` lets a test move the highlight as ↑↓ and hover do.
     init(items: [PaletteItem], run: @escaping (PaletteItem) -> Void, close: @escaping () -> Void,
          contentSearch: ContentSearch? = nil, initialQuery: String = "",
-         initialScope: PaletteItem.Scope = .all, highlight: PaletteHighlight? = nil) {
-        self.init(items: items, run: run, close: close, contentSearch: contentSearch,
-                  initialQuery: initialQuery, initialScope: initialScope, highlight: highlight, probe: nil)
-    }
-
-    init(items: [PaletteItem], run: @escaping (PaletteItem) -> Void, close: @escaping () -> Void,
-         contentSearch: ContentSearch? = nil, initialQuery: String = "",
-         initialScope: PaletteItem.Scope = .all, highlight: PaletteHighlight? = nil, probe: PaletteDerivationProbe?) {
+         initialScope: PaletteItem.Scope = .all, highlight: PaletteHighlight? = nil, probe: PaletteDerivationProbe? = nil) {
         self.items = items
         self.run = run
         self.close = close
@@ -338,12 +331,8 @@ struct PaletteResults {
 
     init() { content = Content { ([], []) } }
 
-    init(items: [PaletteItem], query: String, scope: PaletteItem.Scope, contentRows: [PaletteItem]) {
-        self.init(items: items, query: query, scope: scope, contentRows: contentRows, probe: nil)
-    }
-
     init(items: [PaletteItem], query: String, scope: PaletteItem.Scope, contentRows: [PaletteItem],
-         probe: PaletteDerivationProbe?) {
+         probe: PaletteDerivationProbe? = nil) {
         content = Content {
             #if DEBUG
             probe?.derivations += 1

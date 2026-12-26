@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { until } from "./fixtures/pi-rpc-harness.mjs";
 import { pathToFileURL } from "node:url";
-import { createResources, refreshSkills, watchSkillPaths } from "../../Extensions/shepherd-pi/resources.mjs";
+import { createResources, watchSkillPaths } from "../../Extensions/shepherd-pi/resources.mjs";
 
 const pkg = process.env.PI_PACKAGE_DIR;
 if (!pkg) throw Error("Set PI_PACKAGE_DIR to the installed Pi package");
@@ -82,21 +82,21 @@ test("stock SDK session refresh keeps inline factories, package precedence and f
     t.after(() => session.dispose());
     await session.bindExtensions({ mode: "rpc", onError: error => assert.fail(JSON.stringify(error)) });
     assert.match(session.systemPrompt, /project wins/);
-    assert.deepEqual(await refreshSkills(session), { changed: false });
+    assert.deepEqual(await session.resourceLoader.refreshSkills(session), { changed: false });
     write(join(project, "settings.json"), { skills: ["!skills/**"] });
     write(join(project, "skills/sample/SKILL.md"), skill("project changed"));
     write(join(cwd, "extra/new.md"), "from extension");
-    await assert.rejects(refreshSkills({ resourceLoader: loader, isIdle: false }), /skills_busy/);
+    await assert.rejects(loader.refreshSkills({ resourceLoader: loader, isIdle: false }), /skills_busy/);
     assert.match(session.systemPrompt, /project wins/);
-    assert.deepEqual(await refreshSkills(session), { changed: true });
+    assert.deepEqual(await session.resourceLoader.refreshSkills(session), { changed: true });
     assert.match(session.systemPrompt, /project changed/);
     assert.equal(loader.getPrompts().prompts[0].content, "from extension");
     for (const [base, winner] of [[project, "global wins"], [agentDir, "package wins"]]) {
         rmSync(join(base, "skills/sample/SKILL.md"));
-        assert.deepEqual(await refreshSkills(session), { changed: true });
+        assert.deepEqual(await session.resourceLoader.refreshSkills(session), { changed: true });
         assert(session.systemPrompt.includes(winner));
     }
-    assert.deepEqual(await refreshSkills(session), { changed: false });
+    assert.deepEqual(await session.resourceLoader.refreshSkills(session), { changed: false });
     assert.equal(loads, 1);
 });
 
@@ -109,14 +109,14 @@ test("disabled discovery stays disabled on refresh without losing explicit paths
     await resourceLoader.reload();
     const session = { resourceLoader, isIdle: true, getActiveToolNames: () => ["read"],
         setActiveToolsByName: tools => assert.deepEqual(tools, ["read"]) };
-    assert.deepEqual(await refreshSkills(session), { changed: false });
+    assert.deepEqual(await session.resourceLoader.refreshSkills(session), { changed: false });
     write(join(cwd, "manual/sample/SKILL.md"), skill("edited"));
     write(join(cwd, "templates/allowed.md"), "edited template");
     for (const dir of [agentDir, join(cwd, ".shepherd"), join(cwd, ".pi")]) {
         write(join(dir, "skills/other/SKILL.md"), "---\nname: other\ndescription: forbidden\n---\n");
         write(join(dir, "prompts/not-allowed.md"), "forbidden");
     }
-    assert.deepEqual(await refreshSkills(session), { changed: true });
+    assert.deepEqual(await session.resourceLoader.refreshSkills(session), { changed: true });
     assert.deepEqual(resourceLoader.getSkills().skills.map(s => s.description), ["edited"]);
     assert.deepEqual(resourceLoader.getPrompts().prompts.map(p => p.content), ["edited template"]);
 });

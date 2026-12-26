@@ -450,7 +450,7 @@ final class RemoteHostStore {
     /// its workspace is the app's own (`ShepherdViewModel.localHost`), so no host list, picker or
     /// page shows it. Lookups by host id (`allConnections`) still find it: requests the app routes
     /// to it go that way.
-    var connections: [Connection] { pairedConnections }
+    var connections: [Connection] { allConnections.filter { !$0.isLocalHost } }
     /// The background host on this Mac: This Mac's Settings pages read and change its stores. Nil
     /// before it is added; throws while the host is away.
     func thisMacHost() throws -> RemoteHostClient? {
@@ -531,9 +531,6 @@ final class RemoteHostStore {
             connect(connection)
         }
     }
-
-    /// The hosts the user added: every connection but the background host on this Mac.
-    var pairedConnections: [Connection] { allConnections.filter { !$0.isLocalHost } }
 
     /// The background host on this Mac, through its local socket at `socket`; not persisted.
     @discardableResult

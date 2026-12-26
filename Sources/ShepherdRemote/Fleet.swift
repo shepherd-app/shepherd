@@ -2,9 +2,6 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
-public typealias NativeThreadSession = ShepherdProtocol.NativeThreadSession
-public typealias FleetChanges = ShepherdProtocol.FleetChanges
-
 // Home across several hosts (the iOS client's Home, Needs you, Recents, the iPad sidebar and
 // overview): plain values derived once per change from each host's pushed state and, for what
 // the state does not say (a question's text, the command running now), one thread snapshot per

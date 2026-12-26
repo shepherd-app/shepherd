@@ -103,7 +103,7 @@ struct WorktreeHostingTests {
         let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-login")
         let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
         try git(["branch", "-m", "agent/fix-login", "agent/sign-in"], in: URL(fileURLWithPath: checkout))
-        await hosted.scratch.server.setAgentCheckout(agentID, AgentCheckout(branch: "agent/sign-in", changedFiles: 0))
+        await hosted.scratch.server.setAgentCheckouts([agentID], AgentCheckout(branch: "agent/sign-in", changedFiles: 0))
         #expect(hosted.scratch.server.state.agents.first { $0.id == agentID }?.worktreeOriginalBranch == "agent/fix-login")
 
         _ = try await hosted.client.agentQuery(agentID: agentID, query: .setWorktree(branch: "agent/sign-in", base: nil))
@@ -133,7 +133,7 @@ struct WorktreeHostingTests {
         }
         let agentID = try await addAgent("fix-login", cwd: checkout, in: hosted, branch: "agent/fix-login")
         try git(["switch", "-qc", "feat/other", "main"], in: tree)
-        await hosted.scratch.server.setAgentCheckout(agentID, AgentCheckout(branch: "feat/other", changedFiles: 0))
+        await hosted.scratch.server.setAgentCheckouts([agentID], AgentCheckout(branch: "feat/other", changedFiles: 0))
 
         guard case .worktreeInfo(let info) = try await hosted.client.agentQuery(agentID: agentID, query: .worktreeInfo) else {
             Issue.record("expected worktree info"); return
