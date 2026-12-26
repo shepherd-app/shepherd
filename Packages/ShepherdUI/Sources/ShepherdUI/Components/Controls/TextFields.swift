@@ -105,42 +105,32 @@ private struct SHFieldChrome: ViewModifier {
     }
 }
 
-private struct SHSearchGlyph: View {
-    var size: CGFloat = 13
-
-    var body: some View {
-        Image(systemName: "magnifyingglass")
-            .font(.system(size: size - 1, weight: .medium))
-            .foregroundStyle(Color.sh.textTertiary)
-            .accessibilityHidden(true)
-    }
-}
-
 /// A search field with a leading glass, a clear button once there is text, and an optional
-/// shortcut hint while empty. `large` is the command palette's 56pt search row (no chrome).
+/// shortcut hint while empty.
 public struct SHSearchField: View {
     let placeholder: String
     @Binding var text: String
     let shortcut: String?
-    let large: Bool
     @FocusState private var focused: Bool
     @Environment(\.shControlScale) private var scale
 
-    public init(_ placeholder: String, text: Binding<String>, shortcut: String? = nil, large: Bool = false) {
+    public init(_ placeholder: String, text: Binding<String>, shortcut: String? = nil) {
         self.placeholder = placeholder
         _text = text
         self.shortcut = shortcut
-        self.large = large
     }
 
     public var body: some View {
-        let settings = scale.isSettings && !large
-        let row = HStack(spacing: large || settings ? SH.Space.m : SH.Space.s) {
-            SHSearchGlyph(size: large ? 16 : 13)
+        let settings = scale.isSettings
+        HStack(spacing: settings ? SH.Space.m : SH.Space.s) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.sh.textTertiary)
+                .accessibilityHidden(true)
             TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(Color.sh.textTertiary))
                 .textFieldStyle(.plain)
                 .accessibilityLabel(placeholder)
-                .font(large ? .shSans(16) : .shSans(settings ? SHSettingsControlMetrics.textSize : 12.5))
+                .font(.shSans(settings ? SHSettingsControlMetrics.textSize : 12.5))
                 .foregroundStyle(.sh.textPrimary)
                 .tint(.sh.lantern)
                 .focused($focused)
@@ -153,7 +143,7 @@ public struct SHSearchField: View {
                         SHKeycap(shortcut)
                     }
                 }
-            } else if !large {
+            } else {
                 Button { text = "" } label: {
                     Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(.sh.textTertiary)
                         .frame(width: SH.Height.controlS, height: SH.Height.controlS)
@@ -163,10 +153,6 @@ public struct SHSearchField: View {
                 .accessibilityLabel("Clear search")
             }
         }
-        if large {
-            row.padding(.horizontal, SH.Space.xl).frame(height: 56)
-        } else {
-            row.shFieldChrome(focused: focused, error: false, mono: false, search: true)
-        }
+        .shFieldChrome(focused: focused, error: false, mono: false, search: true)
     }
 }

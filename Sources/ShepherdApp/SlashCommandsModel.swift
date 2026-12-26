@@ -88,8 +88,6 @@ struct SlashCommandsPresentation: Equatable {
     /// Every command, not only the ones the query leaves.
     var total: Int
     var hidden: Int
-    /// How many the query leaves.
-    var shown: Int { groups.reduce(0) { $0 + $1.rows.count } }
 
     /// The commands of `catalog` plus the names hidden that no pi lists now, grouped Extensions,
     /// Prompt templates, Skills, Other, each by name, with the ones `query` matches by name or

@@ -277,8 +277,7 @@ public struct SHAutomationGroupRow: View, Equatable {
     }
 }
 
-/// An active automation in the Activity sidebar's Automations group, drawn as a design's or a project's row: the bolt
-/// (`lanternText` while a run asks you), the name, one mono word ("2 running", "next 09:00") in its state's color, the
+/// An active automation in the Activity sidebar's Automations group, drawn as a design's or a project's row: the name, one mono word ("2 running", "next 09:00") in its state's color, the
 /// unread runs in `running`, and, while it has run threads to fold, a trailing chevron that shows or hides them. The
 /// row's tap and menu are the caller's; the chevron is its own target.
 public struct SHSidebarAutomationRow: View, Equatable {
@@ -286,7 +285,6 @@ public struct SHSidebarAutomationRow: View, Equatable {
     let word: String
     let tone: AgentState?
     let unread: Int
-    let attention: Bool
     let selected: Bool
     /// Nil: nothing to fold.
     let expanded: Bool?
@@ -299,7 +297,7 @@ public struct SHSidebarAutomationRow: View, Equatable {
     @Environment(\.shSidebarCard) private var card
     @State private var hovering = false
 
-    public init(_ name: String, word: String, tone: AgentState? = nil, unread: Int = 0, attention: Bool = false,
+    public init(_ name: String, word: String, tone: AgentState? = nil, unread: Int = 0,
                 selected: Bool = false, expanded: Bool? = nil, symbol: String? = nil, folds: String = "runs", toggle: @escaping () -> Void = {}) {
         self.symbol = symbol
         self.folds = folds
@@ -307,14 +305,13 @@ public struct SHSidebarAutomationRow: View, Equatable {
         self.word = word
         self.tone = tone
         self.unread = unread
-        self.attention = attention
         self.selected = selected
         self.expanded = expanded
         self.toggle = toggle
     }
 
     public nonisolated static func == (a: SHSidebarAutomationRow, b: SHSidebarAutomationRow) -> Bool {
-        a.name == b.name && a.word == b.word && a.tone == b.tone && a.unread == b.unread && a.attention == b.attention
+        a.name == b.name && a.word == b.word && a.tone == b.tone && a.unread == b.unread
             && a.selected == b.selected && a.expanded == b.expanded && a.symbol == b.symbol && a.folds == b.folds
     }
 
@@ -394,7 +391,7 @@ public struct SHSidebarAutomationRow: View, Equatable {
 
 #Preview("Automation inbox") {
     VStack(alignment: .leading, spacing: SH.Space.m) {
-        SHSidebarAutomationRow("pr-loop", word: "asked you", tone: .attention, unread: 2, attention: true, expanded: false)
+        SHSidebarAutomationRow("pr-loop", word: "asked you", tone: .attention, unread: 2, expanded: false)
         SHSidebarAutomationRow("Nightly triage", word: "next 09:00")
         SHAutomationGroupRow("pr-loop", count: 3, unread: 2, expanded: false, rollup: .running) {}
         SHAutomationGroupRow("triage", count: 1, expanded: true, rollup: .waiting, paused: true) {}

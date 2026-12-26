@@ -860,7 +860,7 @@ struct LogicalProjectConversationTests {
 
         // Image with words: Send is the real control. The runtime accepts it, the draft and the submitted image clear, and the owner
         // holds the image's own bytes (the project message records its byte count).
-        input.add(urls: [png], store: store, localFiles: true, imagesSupported: r.vm.projectCarriesImages(r.ref.home))
+        input.add(files: [(png, ImageFile(url: png))], store: store, localFiles: true, imagesSupported: r.vm.projectCarriesImages(r.ref.home))
         try await eventuallyOnMain("the image is on the card") { input.attachments.items.count == 1 }
         let bytes = try #require(input.attachments.images.first?.data.count)
         store.draft = "look at this"
@@ -873,7 +873,7 @@ struct LogicalProjectConversationTests {
         try await eventuallyOnMain("the draft and the submitted image cleared") { store.draft.isEmpty && input.attachments.items.isEmpty }
 
         // Image alone: no text is forced, and it is accepted.
-        input.add(urls: [png], store: store, localFiles: true, imagesSupported: r.vm.projectCarriesImages(r.ref.home))
+        input.add(files: [(png, ImageFile(url: png))], store: store, localFiles: true, imagesSupported: r.vm.projectCarriesImages(r.ref.home))
         try await eventuallyOnMain("the second image is on the card") { input.attachments.items.count == 1 }
         // The control row redraws on a change of what it draws; an image arriving alone is that change.
         try await eventuallyOnMain("Send is offered for an image alone") { window.layout(); return window.controls().contains { $0.label == "Send" && $0.isEnabled } }
@@ -882,7 +882,7 @@ struct LogicalProjectConversationTests {
         try await eventuallyOnMain("the image-only draft cleared") { input.attachments.items.isEmpty }
 
         // A refused send keeps the words and every image: the project is deleted under the composer, so the owner refuses it.
-        input.add(urls: [png], store: store, localFiles: true, imagesSupported: r.vm.projectCarriesImages(r.ref.home))
+        input.add(files: [(png, ImageFile(url: png))], store: store, localFiles: true, imagesSupported: r.vm.projectCarriesImages(r.ref.home))
         store.draft = "this one fails"
         try await eventuallyOnMain("the failing image is on the card") { input.attachments.items.count == 1 }
         try await landing("the owner deletes the Project under the composer", on: r.app.server) { shown in
@@ -1360,7 +1360,7 @@ private static func chipsAndLinks() async throws {
         try encoded.write(to: png)
         let store = r.vm.emptyProjectConversation
         let input = r.vm.emptyProjectInput
-        input.add(urls: [png], store: store, localFiles: true, imagesSupported: true)
+        input.add(files: [(png, ImageFile(url: png))], store: store, localFiles: true, imagesSupported: true)
         try await eventuallyOnMain("the image is on the card") { input.attachments.items.count == 1 }
         #expect(input.attachments.error == nil, "an image is not refused for want of a coordinator")
         let bytes = try #require(input.attachments.images.first?.data.count)
@@ -1425,7 +1425,7 @@ private static func chipsAndLinks() async throws {
         let manifest = CaptureManifest(id: "c0ffee", createdAt: Date(timeIntervalSince1970: 1_773_155_640), duration: 14,
                                        target: .init(app: "Browser", window: "Checkout · acme-web"),
                                        frames: [.init(number: 1, at: 2, file: "frame-01.png")], strokes: [], pins: [])
-        return CaptureResult(id: "c0ffee", folder: folder, manifest: manifest, thumbnails: [image], sheetImage: image,
+        return CaptureResult(id: "c0ffee", folder: folder, manifest: manifest,
                              images: [NativeImage(mimeType: "image/png", data: png, name: "contact-sheet.png")], commands: nil, poster: image)
     }
 
@@ -1705,7 +1705,7 @@ private static func chipsAndLinks() async throws {
         let tiff = try #require(image.tiffRepresentation)
         let encoded = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
         try encoded.write(to: png)
-        input.add(urls: [png], store: store, localFiles: true, imagesSupported: r.vm.projectCarriesImages(r.ref.home))
+        input.add(files: [(png, ImageFile(url: png))], store: store, localFiles: true, imagesSupported: r.vm.projectCarriesImages(r.ref.home))
         store.draft = "this one is refused"
         try await eventuallyOnMain("the image is on the card and Send is offered") {
             window.layout(); return input.attachments.items.count == 1 && window.controls().contains { $0.label == "Send" && $0.isEnabled }
@@ -1717,7 +1717,7 @@ private static func chipsAndLinks() async throws {
         // The deleted coordinator's thread went with it: the page's composer is a fresh one, given the same words and image.
         store = r.vm.threadStores.store(for: coordinator)
         input = r.vm.threadStores.input(for: coordinator)
-        input.add(urls: [png], store: store, localFiles: true, imagesSupported: true)
+        input.add(files: [(png, ImageFile(url: png))], store: store, localFiles: true, imagesSupported: true)
         store.draft = "this one is refused"
         try await eventuallyOnMain("Send is still offered") { window.layout(); return window.controls().contains { $0.label == "Send" && $0.isEnabled } }
 

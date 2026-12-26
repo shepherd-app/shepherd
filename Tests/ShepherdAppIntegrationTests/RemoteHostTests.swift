@@ -417,13 +417,13 @@ struct RemoteHostTests {
 
         remote.host.publishChildren(agent.agent.id, [ChildRun(runID: "run", label: "hidden child", state: "blocked", needsAttention: true)])
         try await eventuallyOnMain("the child's question to reach the client") { vm.remoteChildren[target]?.first?.needsAttention == true }
-        #expect(vm.blockedCount == 0, "a child's question is its parent's, not a thread waiting on the user")
+        #expect(vm.sidebarLists.needsYou.isEmpty, "a child's question is its parent's, not a thread waiting on the user")
 
         try await remote.host.server.deleteAgent(agent.agent.id)
         try await eventuallyOnMain("the retired agent's children to clear") { connection.children[agent.agent.id] == nil }
         local.remoteHosts.removeHost(id: connection.id)
         #expect(connection.children.isEmpty)
-        #expect(vm.blockedCount == 0)
+        #expect(vm.sidebarLists.needsYou.isEmpty)
     }
 
     @Test func aHostThatPushesSubagentsIsNeverAskedForThemAndItsSweepReachesTheClient() async throws {
@@ -510,12 +510,12 @@ struct RemoteHostTests {
         #expect(hostVM.sidebarLists.needsYou.isEmpty)
         #expect(hostVM.sidebarLists.working.first?.id == .local(agent.id))
         #expect(hostVM.sidebarLists.working.first?.leading == .dot(.running))
-        #expect(hostVM.blockedCount == 0)
+        #expect(hostVM.state.agents.allSatisfy { $0.status != .blocked })
         try await eventuallyOnMain("the question to reach the client") { vm.remoteChildren[target]?.first?.needsAttention == true }
         #expect(vm.sidebarLists.needsYou.isEmpty)
         #expect(vm.sidebarLists.working.first?.id == .remote(target))
         #expect(vm.sidebarLists.working.first?.accessory == .tag(connection.config.name))
-        #expect(vm.blockedCount == 0)
+        #expect(connection.state.agents.allSatisfy { $0.status != .blocked })
     }
 
     /// ⌘N over a remote thread opens New thread in that thread's project on its host, and

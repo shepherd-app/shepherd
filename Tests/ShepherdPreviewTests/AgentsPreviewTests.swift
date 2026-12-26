@@ -79,15 +79,15 @@ struct AgentsPreviewTests {
 
     private static func tray(_ tray: NativeSubagentTray, size: SHSubagentTraySize = .pointer, collapsed: Bool = false,
                              hovered: String? = nil, selected: String? = nil, shown: Int? = nil) -> some View {
-        let values = SubagentPresentation.tray(tray)
-        let rows = shown.map { Array(values.rows.prefix($0)) } ?? values.rows
-        return SHSubagentTray(values.summary, size: size, collapsed: collapsed, onToggle: {}) {
+        let all = tray.rows.map(SubagentPresentation.row)
+        let rows = shown.map { Array(all.prefix($0)) } ?? all
+        return SHSubagentTray(SubagentPresentation.summary(tray), size: size, collapsed: collapsed, onToggle: {}) {
             VStack(spacing: 0) {
                 ForEach(rows) { row in
                     SHSubagentTrayRow(row, size: size, selected: row.id == selected, hovering: row.id == hovered, actions: noActions)
                 }
-                if let shown, values.rows.count > shown {
-                    SHSubagentTrayMoreRow(hidden: values.rows.count - shown, expanded: false) {}
+                if let shown, all.count > shown {
+                    SHSubagentTrayMoreRow(hidden: all.count - shown, expanded: false) {}
                 }
             }
         }
@@ -115,9 +115,9 @@ struct AgentsPreviewTests {
 
     func subagentTray() async throws {
         let live = Self.live, done = Self.done, eight = Self.eight
-        let rows = SubagentPresentation.tray(live).rows
+        let rows = live.rows.map(SubagentPresentation.row)
         let states = [(rows[0], "running · hover", true, false), (rows[1], "asked the parent", false, false), (rows[0], "selected (inspector open)", false, true),
-                      (rows[2], "done", false, false), (SubagentPresentation.tray(eight).rows[4], "failed", false, false)]
+                      (rows[2], "done", false, false), (SubagentPresentation.row(eight.rows[4]), "failed", false, false)]
         try await Preview.render("subagent-tray", size: CGSize(width: 1600, height: 1400)) {
             VStack(alignment: .leading, spacing: 36) {
                 Text("Tray").shSectionLabel()
@@ -283,14 +283,14 @@ struct AgentsPreviewTests {
         long.question = ChildQuestion(text: "Two token names collide with existing `Tokens.textSecondary`, `Tokens.textTertiary` and the new `sh` ones in three modules. Rename the new ones, or replace the old ones everywhere, including the iPad client and the design tool?")
         let runs = live + [long]
         let tray = NativeSubagentTray(runs)
-        let rows = SubagentPresentation.tray(tray).rows
+        let rows = tray.rows.map(SubagentPresentation.row)
         let actions = SubagentActions(inspect: { _ in }, command: { _, _, _, _ in }, steer: { _ in })
         let size = CGSize(width: 980, height: 520)
         try await Preview.renderMatrix("subagent-reply", size: size) {
             VStack(alignment: .leading, spacing: SH.Space.xl) {
                 Text("Tray, hovered: Steer on the running run, Reply on the two that asked").shSectionLabel()
                 SHDockStack(showsTray: true, showsQueue: false) {
-                    SHSubagentTray(SubagentPresentation.tray(tray).summary, collapsed: false, onToggle: {}) {
+                    SHSubagentTray(SubagentPresentation.summary(tray), collapsed: false, onToggle: {}) {
                         VStack(spacing: 0) {
                             ForEach(rows) { row in
                                 SubagentTrayRow(value: row, run: runs.first { $0.id == row.id }!, selected: false, actions: actions,

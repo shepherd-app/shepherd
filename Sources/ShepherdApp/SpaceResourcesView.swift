@@ -11,9 +11,6 @@ extension ProjectResource.Kind {
     var singular: String {
         switch self { case .skill: "skill"; case .prompt: "command"; case .agent: "subagent"; case .extension: "extension" }
     }
-    var column: String {
-        switch self { case .skill: "SKILL"; case .prompt: "COMMAND"; case .agent: "SUBAGENT"; case .extension: "EXTENSION" }
-    }
     var addLabel: String { self == .extension ? "Add extension" : "New \(singular)" }
 }
 
@@ -22,8 +19,6 @@ extension ProjectResource.Kind {
 struct SpaceResourcesView: View {
     @Bindable var model: SpaceResourcesModel
     let project: ProjectsRow
-    /// The kind tabs; off where the space's page opened one kind (Skills, Prompt templates, Subagent profiles, Extensions).
-    var showsKinds = true
     /// Opens the parent space (the banner's Open <parent>); nil when it isn't listed.
     var openParent: (() -> Void)? = nil
 
@@ -31,15 +26,12 @@ struct SpaceResourcesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: AppLayout.spacePageGap) {
-            if showsKinds {
-                SpaceKindTabs(label: "Resource kind", selection: $model.kind, options: ProjectResource.Kind.allCases.map { ($0, $0.title) })
-            }
             // ProjectChildSkills: skills, slash commands and extensions inherit from the parent space.
             if model.inheritedKinds.contains(model.kind), let parent = model.parent {
                 SpaceInheritanceBanner(title: "Inherited from \(parent.name)", message: SpaceInheritanceBanner.childMessage(project.project.name),
                                        open: openParent.map { ("Open \(parent.name)", $0) }, disabled: model.saving)
             }
-            SpaceSection(title: showsKinds ? model.kind.title : ProjectSettingsDetail.title(model.kind), note: note, footnote: model.kind == .agent ? "Manage global profiles in Settings › Agents › Profiles." : nil, lazy: true) {
+            SpaceSection(title: ProjectSettingsDetail.title(model.kind), note: note, footnote: model.kind == .agent ? "Manage global profiles in Settings › Agents › Profiles." : nil, lazy: true) {
                 if model.kind == .skill {
                     Button("Add from repo") { model.install = .init() }.buttonStyle(SpaceLinkStyle()).disabled(locked)
                 }

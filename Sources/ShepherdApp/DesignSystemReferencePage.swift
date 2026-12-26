@@ -224,10 +224,10 @@ struct DesignSystemReferencePage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if !reference.tiles.isEmpty {
                 HStack(alignment: .top, spacing: gap) {
-                    heroTile(0, bordered: false).frame(width: tile, height: tile * 2 + gap)
+                    heroTile(0).frame(width: tile, height: tile * 2 + gap)
                     ForEach([[1, 2], [3, 4], [5, 6]], id: \.self) { pair in
                         VStack(spacing: gap) {
-                            ForEach(pair, id: \.self) { index in heroTile(index, bordered: true).frame(width: tile, height: tile) }
+                            ForEach(pair, id: \.self) { index in heroTile(index).frame(width: tile, height: tile) }
                         }
                     }
                 }
@@ -240,7 +240,7 @@ struct DesignSystemReferencePage: View {
 
     /// One of the hero's tiles, in the system's own color for the page's appearance; empty when it has none.
     @ViewBuilder
-    private func heroTile(_ index: Int, bordered: Bool = false) -> some View {
+    private func heroTile(_ index: Int) -> some View {
         let shape = RoundedRectangle(cornerRadius: SH.Radius.m)
         if reference.tiles.indices.contains(index), let tile = reference.tiles[index] {
             shape.fill(Color(light: tile.light, dark: tile.dark))
@@ -373,7 +373,7 @@ struct DesignSystemReferencePage: View {
             .frame(minHeight: SH.Height.controlM))
     }
 
-    private func groupHeader(_ title: String, count: Int, hint: String? = nil) -> some View {
+    private func groupHeader(_ title: String, hint: String? = nil) -> some View {
         HStack(spacing: SH.Space.s) {
             Text(title).font(.shSans(SHDesignChrome.toolbarTextSize, .semibold)).foregroundStyle(Color.sh.textPrimary)
             if let hint { Text(hint).font(.shSans(SHDesignChrome.paneCountSize)).foregroundStyle(Color.sh.textTertiary).padding(.leading, SH.Space.xs) }
@@ -391,7 +391,7 @@ struct DesignSystemReferencePage: View {
         let paired = reference.colors.contains { $0.rows.contains { $0.dark != $0.light } }
         return LazyVStack(spacing: 0) {
             ForEach(reference.colors) { group in
-                if !group.title.isEmpty { groupHeader(group.title, count: group.rows.count, hint: group.hint) }
+                groupHeader(group.title, hint: group.hint)
                 header(paired ? ["Name", "Dark", "Light"] : ["Name", "Value"])
                 ForEach(group.rows) { color in
                     ReferenceColorRow(color: color, paired: paired)
@@ -405,7 +405,7 @@ struct DesignSystemReferencePage: View {
     private var typography: some View {
         LazyVStack(spacing: 0) {
             ForEach(reference.type) { group in
-                groupHeader(group.title, count: group.rows.count)
+                groupHeader(group.title)
                 header(["Name", "Preview"], widths: Self.nameAndRest)
                 ForEach(group.rows) { style in
                     row([name(style.name), AnyView(typeSample(style))], widths: Self.nameAndRest)

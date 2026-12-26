@@ -457,11 +457,6 @@ final class ProjectsModel {
         return days > 0 ? "Edited by hand \(days) \(days == 1 ? "day" : "days") ago" : hours > 0 ? "Edited by hand \(hours) \(hours == 1 ? "hour" : "hours") ago" : "Edited by hand \(InstructionsPresentation.age(modifiedAt))"
     }
 
-    var fileDisplayPath: String {
-        guard let selected, let selectedFile else { return "" }
-        return selected.project.displayPath + "/" + selectedFile.path
-    }
-
     private func deriveReadRows() {
         guard let selected else { readRows = []; return }
         let folder = selected.project.directory + "/"

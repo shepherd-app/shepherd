@@ -68,8 +68,6 @@ extension MobileLayout {
     /// A review or merge sheet's share of the screen's height under the status bar, the page showing above it: the boards' sheets start
     /// 112pt down a 844pt screen (MobilePRReview, MobilePRMerge).
     static let forgeSheetFraction: CGFloat = 0.945
-    /// An Activity comment's author initial.
-    static let forgeAvatar: CGFloat = 24
 }
 
 /// The glyphs Issues & PRs draws in more than one place (the iPad sidebar row, its pins, Home's
@@ -77,5 +75,4 @@ extension MobileLayout {
 /// symbol's existing uses elsewhere.
 enum ForgeGlyph {
     static let pullRequest = "arrow.triangle.pull"
-    static let issue = "smallcircle.filled.circle"
 }

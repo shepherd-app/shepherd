@@ -59,7 +59,6 @@ final class DictationController {
 
     let driver: DictationDriver
     var keys: KeybindingsStore = .shared
-    var preferences: DictationPreferences { driver.preferences }
 
     /// Saves an edited vocabulary: to this Mac's host, which shares it (the view model's; the device's list alone until set).
     var saveVocabulary: ([String]) -> Void = { DictationPreferences.shared.editVocabulary($0) }
@@ -79,7 +78,6 @@ final class DictationController {
         self.driver.keyTarget = { [weak self] in self?.keyTarget?.composer }
     }
 
-    var enabled: Bool { driver.enabled }
     var openSettings: () -> Void {
         get { driver.openSettings }
         set { driver.openSettings = newValue }
@@ -154,9 +152,6 @@ final class DictationController {
     }
 
     func toggle(_ target: DictationTarget) { driver.toggle(target.composer) }
-
-    @discardableResult
-    func begin(_ target: DictationTarget, mode: DictationKeyGesture.Mode?) -> Bool { driver.begin(target.composer, mode: mode) }
 
     // MARK: The key
 

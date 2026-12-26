@@ -9,7 +9,7 @@ import Testing
 struct ThemeMarkerTests {
 
     @Test func variantIDsAreTheSpellingNeovimWatches() {
-        #expect(ShepherdTheme.all.map(\.id) == ["shepherd-design-dark", "shepherd-design-light"])
+        #expect([ShepherdTheme.shepherdDesignDark, .shepherdDesignLight].map(\.id) == ["shepherd-design-dark", "shepherd-design-light"])
         #expect(ShepherdTheme.shepherdDesignDark.isDark && !ShepherdTheme.shepherdDesignLight.isDark)
     }
 

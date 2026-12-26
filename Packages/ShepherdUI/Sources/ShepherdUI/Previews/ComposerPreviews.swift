@@ -87,6 +87,7 @@ private struct SHPreviewSizedControls: View {
     }
 }
 
+#if os(macOS)
 #Preview("Up next") {
     SHPreviewBoth {
         VStack(alignment: .leading, spacing: SH.Space.xl) {
@@ -127,6 +128,7 @@ private struct SHPreviewSizedControls: View {
         ], onChoose: { _ in }, onClose: {})
     }
 }
+#endif
 
 #Preview("Question head") {
     SHPreviewBoth {
@@ -139,6 +141,7 @@ private struct SHPreviewSizedControls: View {
     }
 }
 
+#if os(macOS)
 /// A dock with its own picks and focus, as the app hosts it.
 struct SHQuestionDockSample: View {
     let content: SHQuestionDockContent
@@ -189,6 +192,8 @@ struct SHQuestionDockSample: View {
 }
 
 /// The shared attach button and action slot: at rest, full (disabled), and the wait's words in Send's place.
+#endif
+
 #Preview("Attach and action slot") {
     SHPreviewBoth {
         HStack(spacing: SH.Space.l) {

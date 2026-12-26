@@ -7,7 +7,6 @@ struct SubagentsSettings: View {
     /// The native subagent defaults the editor shows its context against.
     var settings: AppSettings = .shared
     @State private var dontAskAgain = false
-    static let explanation = "A subagent is a Markdown file: a name, a description, and the instructions it runs with. An agent starts one by name and gets the result back. Shepherd ships a few to start with. Edit them, delete them, or add your own. They are read from one folder, and nowhere else."
 
     var body: some View {
         Group {

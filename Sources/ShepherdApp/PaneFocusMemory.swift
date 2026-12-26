@@ -23,10 +23,6 @@ struct PaneFocusMemory {
         panes = panes.filter { liveTabs.contains($0.key) }
     }
 
-    func remembered(forTab tabID: TabID) -> PaneID? {
-        panes[tabID]
-    }
-
     /// The pane to focus when entering `layout`: the one last focused there if
     /// it is still present, else `fallback` (the agent's own pane), else the
     /// layout's first leaf.

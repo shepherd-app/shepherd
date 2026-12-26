@@ -206,9 +206,6 @@ enum CaptureVideo {
 enum CaptureBuilder {
     struct Output: @unchecked Sendable {
         var manifest: CaptureManifest
-        /// Each key frame as the agent sees it, at most `thumbnailPixels` on its long side.
-        var thumbnails: [CGImage]
-        var sheet: CGImage
         var sheetPNG: Data
         /// The marked key frames' PNGs as written, by number (the ones sent beside the sheet).
         var framePNGs: [Int: Data]
@@ -221,7 +218,6 @@ enum CaptureBuilder {
     /// The poster's longer side at most this many pixels.
     static let posterPixels = 1600
 
-    static let thumbnailPixels = 720
     /// The longest side a key frame keeps for the contact sheet: its cell's width, no more.
     static func sheetCellPixels(frames: Int) -> Int {
         Int(CaptureVideo.sheetWidth) / CaptureSheetLayout.columns(frames)
@@ -258,7 +254,6 @@ enum CaptureBuilder {
         let events = manifest.timeline
         var frames: [CaptureManifest.Frame] = []
         var cells: [CGImage] = []
-        var thumbnails: [CGImage] = []
         var pngs: [Int: Data] = [:]
         // One frame at a time: extracted, inked, cropped, written; only small copies are kept.
         for (index, pick) in picks.enumerated() {
@@ -291,7 +286,6 @@ enum CaptureBuilder {
             frames.append(.init(number: number, at: pick.at, file: "frames/" + name, reasons: pick.reasons,
                                 crop: crop.map(CaptureRect.init), full: fullFile))
             cells.append(CaptureVideo.scaled(image, longest: sheetCellPixels(frames: picks.count)))
-            thumbnails.append(CaptureVideo.scaled(image, longest: thumbnailPixels))
         }
         manifest.frames = frames
         guard let sheet = CaptureVideo.sheet(cells, labels: frames.map { "#\($0.number)" },
@@ -302,8 +296,7 @@ enum CaptureBuilder {
         let commands = executable.map { Self.commands(executable: $0, folder: folder.path, manifest: manifest) }
         let summary = manifest.summary(folder: CaptureSummary.abbreviate(folder.path), note: "", commands: commands).text
         try CapturePaths.write(Data((summary + "\n").utf8), as: CaptureStore.summaryFile, in: folder)
-        return Output(manifest: manifest, thumbnails: thumbnails,
-                      sheet: sheet, sheetPNG: sheetPNG, framePNGs: pngs, commands: commands, poster: poster)
+        return Output(manifest: manifest, sheetPNG: sheetPNG, framePNGs: pngs, commands: commands, poster: poster)
     }
 
     /// The example span and moment the command lines name: around the first frame with marks,

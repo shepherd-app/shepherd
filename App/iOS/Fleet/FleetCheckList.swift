@@ -8,7 +8,6 @@ import ShepherdUI
 /// an action on that Mac like starting a thread there); fixing the rest is the Mac's page. Plain values in (`FleetCheckPage`, the same the Mac draws).
 struct FleetCheckList: View {
     let check: FleetCheckPage
-    var capitals = false
     /// What Update and Cancel do; nil while the Mac this page is read from can't be asked (an older Shepherd): the row then draws no Update.
     var updates: Updates?
 

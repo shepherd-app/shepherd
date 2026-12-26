@@ -270,7 +270,7 @@ public struct SHPlaceMenu<RowMenu: View>: View {
                         SHPopMenuHeader("Where it runs")
                         ForEach(Array(runs.enumerated()), id: \.element.id) { offset, run in
                             let index = runBase + offset
-                            SHFleetPlaceMenuRow(run, word: run.roomWord, highlighted: selection == index, index: index,
+                            SHFleetPlaceMenuRow(run, highlighted: selection == index, index: index,
                                                 onHighlight: { selection = $0 }) { onRun(run) }
                                 .equatable()
                         }
@@ -294,10 +294,7 @@ public struct SHPlaceMenu<RowMenu: View>: View {
     }
 }
 
-#endif
-
-/// The workplace chip (NavNewThread): a repo glyph and the project in mono, a `textTertiary`
-/// "·", a display glyph and the host in mono, and a chevron, as a composer chip.
+/// The workplace chip (NavNewThread), as a composer chip.
 public struct SHPlaceChipLabel: View {
     let project: String
     let host: String?
@@ -314,7 +311,6 @@ public struct SHPlaceChipLabel: View {
     }
 
     public var body: some View {
-        #if os(macOS)
         // The boards' `.where`: the folder, the project in medium ink, "on This Mac" in `textSecondary`.
         HStack(spacing: SH.Space.xs + 1) {
             Image(systemName: "folder").font(.system(size: SH.Space.l + 1)).foregroundStyle(.sh.textSecondary)
@@ -331,19 +327,6 @@ public struct SHPlaceChipLabel: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(host.map { "Where it runs: \(project) on \($0)" } ?? "Project: \(project)")
-        #else
-        HStack(spacing: SH.Space.s) {
-            Image(systemName: "folder").font(.system(size: 11, weight: .regular)).foregroundStyle(.sh.textSecondary)
-            Text(project).font(.shMono(12)).lineLimit(1)
-            if let host {
-                Text("·").foregroundStyle(.sh.textTertiary)
-                Image(systemName: "display").font(.system(size: 11, weight: .regular)).foregroundStyle(.sh.textSecondary)
-                Text(host).font(.shMono(12)).lineLimit(1)
-            }
-            SHChipChevron()
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(host.map { "Where it runs: \(project) on \($0)" } ?? "Project: \(project)")
-        #endif
     }
 }
+#endif

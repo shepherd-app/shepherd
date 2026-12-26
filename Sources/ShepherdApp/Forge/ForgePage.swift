@@ -413,7 +413,6 @@ struct ForgeLabelsLine: View {
 /// "M baily opened this 2h ago, agent/refund-events into main" (`.gch-by`).
 struct ForgeByline: View {
     let author: String
-    let you: Bool
     let verb: String?
     let age: String
     var branches: (head: String, base: String)? = nil
@@ -421,7 +420,7 @@ struct ForgeByline: View {
     var body: some View {
         let sh = Color.sh
         HStack(spacing: SH.Space.m) {
-            ForgeAvatar(login: author, you: you)
+            ForgeAvatar(login: author)
             (Text(author).fontWeight(.medium).foregroundStyle(sh.textPrimary)
                 + Text(" " + [verb, age].compactMap { $0 }.joined(separator: " ")).foregroundStyle(sh.textSecondary)
                 + Text(branches == nil ? "" : ", ").foregroundStyle(sh.textSecondary)

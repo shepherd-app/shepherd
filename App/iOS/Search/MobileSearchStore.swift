@@ -455,7 +455,6 @@ final class MobileSearchStore {
 struct ThreadActions: Equatable {
     var ref: AgentRef
     var name: String
-    var hostName: String
     var canRename: Bool
     var canDelete: Bool
     var worktree: Bool
@@ -465,7 +464,6 @@ struct ThreadActions: Equatable {
     @MainActor init(ref: AgentRef, agent: Agent, host: MobileHost) {
         self.ref = ref
         name = agent.name
-        hostName = host.name
         let live = host.phase.isConnected
         let actions = live && host.supports(RemoteProtocol.agentActionsCapability)
         worktree = agent.worktreeBranch != nil

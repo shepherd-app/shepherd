@@ -23,10 +23,6 @@ public final class SHPalette: Sendable {
     /// The sidebar's glass panel, and the 1px shine inside its top edge.
     public let bgGlass: Color
     public let glassShine: Color
-    public let projectCookieDanger: Color
-    public let projectCookieConfirm: Color
-    public let projectCookieConfirmHover: Color
-    public let projectCookieConfirmTextHover: Color
     public let projectCookieShade: Color
     /// A Browser tab's tile for a site the board colors by brand (BrowserTabsTwo, -Full): violet and
     /// orange, the same in both appearances. The board's other tiles are `running` and `done`.
@@ -151,10 +147,6 @@ public final class SHPalette: Sendable {
         textPrimary = role(\.textPrimary)
         textSecondary = role(\.textSecondary)
         textTertiary = role(\.textTertiary)
-        projectCookieDanger = mix(\.failed, \.textPrimary, portion: 0.8)
-        projectCookieConfirm = mix(\.failed, \.textOnLantern, portion: 0.75)
-        projectCookieConfirmHover = mix(\.failed, \.textOnLantern, portion: 0.75, brightness: 0.94)
-        projectCookieConfirmTextHover = mix(\.textOnRunning, \.textOnRunning, portion: 1, brightness: 0.94)
         let shadeLight = HexColor(l.bgBase) ?? HexColor(red: 1, green: 0, blue: 1)
         let shadeDark = HexColor(d.bgBase) ?? HexColor(red: 1, green: 0, blue: 1)
         projectCookieShade = Color(light: HexColor(red: shadeLight.red, green: shadeLight.green, blue: shadeLight.blue, alpha: 0.65),

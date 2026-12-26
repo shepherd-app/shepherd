@@ -436,15 +436,6 @@ public struct SHThinking: View {
         live = false
     }
 
-    /// Finished thinking as plain text: a paragraph per blank-line-separated run, with no
-    /// Markdown read. An empty `text` draws the plain line.
-    public init(_ title: String, text: String, isExpanded: Binding<Bool>, spokenTitle: String? = nil) {
-        let paragraphs = text.components(separatedBy: "\n\n")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        self.init(title, blocks: paragraphs.map { .paragraph(AttributedString($0)) }, isExpanded: isExpanded, spokenTitle: spokenTitle)
-    }
-
     private init(since: Date?, blocks: [SHProseBlock] = [], isExpanded: Binding<Bool> = .constant(false)) {
         title = "Thinking…"
         spokenTitle = "Thinking"

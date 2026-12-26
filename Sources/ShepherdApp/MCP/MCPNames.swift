@@ -36,40 +36,8 @@ enum MCPServerName {
     }
 }
 
-/// A command line split into words the way a shell would, quotes kept together.
+/// A server's program as the login shell sees it.
 enum MCPCommandLine {
-    static func split(_ line: String) -> [String] {
-        var words: [String] = []
-        var current = ""
-        var quote: Character?
-        var escaped = false
-        var inWord = false
-        for c in line {
-            if escaped { current.append(c); escaped = false; continue }
-            if c == "\\" && quote != "'" { escaped = true; inWord = true; continue }
-            if let q = quote {
-                if c == q { quote = nil } else { current.append(c) }
-                continue
-            }
-            if c == "\"" || c == "'" { quote = c; inWord = true; continue }
-            if c == " " || c == "\t" {
-                if inWord { words.append(current); current = ""; inWord = false }
-                continue
-            }
-            current.append(c)
-            inWord = true
-        }
-        if inWord { words.append(current) }
-        return words
-    }
-
-    static func join(_ words: [String]) -> String {
-        words.map { word in
-            word.isEmpty || word.contains(where: { $0.isWhitespace || "\"'\\$".contains($0) })
-                ? "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'" : word
-        }.joined(separator: " ")
-    }
-
     /// Where the login shell finds `program`, or nil.
     static func resolve(_ program: String) async -> String? {
         await withCheckedContinuation { continuation in

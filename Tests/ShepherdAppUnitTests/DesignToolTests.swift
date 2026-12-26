@@ -107,7 +107,6 @@ struct DesignToolTests {
                                                     design("Onboarding", edited: 120, system: "acme-web")],
                                           spaces: [Self.web, Self.app], firstBoards: [:], filter: filter, selection: nil, now: Self.now)
         #expect(model.cards.map(\.name) == names)
-        #expect(model.noMatch == names.isEmpty)
     }
 
 

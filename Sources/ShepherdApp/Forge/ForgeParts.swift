@@ -11,7 +11,6 @@ import ShepherdSidebar
 /// An author's initial in a circle (the boards' `.av`): `bgSelected`, 10 semibold in `textSecondary`.
 struct ForgeAvatar: View {
     let login: String
-    var you = false
     var size: CGFloat = AppLayout.forgeAvatarSize
 
     var body: some View {
@@ -76,7 +75,7 @@ struct ForgeActivityRow: View, Equatable {
         let line = ForgePresentation.line(event, viewer: viewer)
         let age = ForgePresentation.age(event.at, now: now)
         if Self.words(event) != nil || isReviewWithComments {
-            ForgeCommentBox(event: event, text: Self.commaText(line.text), you: isViewer, age: age, words: Self.words(event) ?? "",
+            ForgeCommentBox(event: event, text: Self.commaText(line.text), age: age, words: Self.words(event) ?? "",
                             comments: { if case .reviewed(_, _, let comments) = event.kind { comments } else { [] } }())
                 .accessibilityElement(children: .combine)
         } else {
@@ -104,11 +103,11 @@ struct ForgeActivityRow: View, Equatable {
         let age = ForgePresentation.age(event.at, now: now)
         return Group {
             if case .reviewed(let state, let body, let comments) = event.kind, !body.isEmpty || !comments.isEmpty {
-                ForgeReviewCard(event: event, state: state, words: body, comments: comments, you: isViewer, age: age)
+                ForgeReviewCard(event: event, state: state, words: body, comments: comments, age: age)
             } else if let body = Self.words(event) {
                 VStack(alignment: .leading, spacing: SH.Space.s) {
                     HStack(spacing: SH.Space.m) {
-                        ForgeAvatar(login: event.actor, you: isViewer)
+                        ForgeAvatar(login: event.actor)
                         Text(event.actor).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
                         Spacer(minLength: SH.Space.m)
                         Text(age).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
@@ -139,8 +138,6 @@ struct ForgeActivityRow: View, Equatable {
         .modifier(ForgeEventBox(plain: Self.words(event) == nil && !isReviewWithComments))
         .accessibilityElement(children: .combine)
     }
-
-    private var isViewer: Bool { viewer.map { $0.caseInsensitiveCompare(event.actor) == .orderedSame } ?? false }
 
     private var isReviewWithComments: Bool {
         if case .reviewed(_, let body, let comments) = event.kind { !body.isEmpty || !comments.isEmpty } else { false }
@@ -184,7 +181,6 @@ struct ForgeActivityRow: View, Equatable {
 private struct ForgeCommentBox: View {
     let event: ForgeEvent
     let text: String
-    let you: Bool
     let age: String
     let words: String
     let comments: [ForgeLineComment]
@@ -193,7 +189,7 @@ private struct ForgeCommentBox: View {
         let sh = Color.sh
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: SH.Space.m) {
-                ForgeAvatar(login: event.actor, you: you)
+                ForgeAvatar(login: event.actor)
                 (Text(event.actor).fontWeight(.medium).foregroundStyle(sh.textPrimary) + Text(" " + text).foregroundStyle(sh.textSecondary))
                     .lineLimit(1)
                 Spacer(minLength: SH.Space.m)
@@ -300,13 +296,12 @@ private struct ForgeReviewCard: View {
     let state: ForgeReviewState
     let words: String
     let comments: [ForgeLineComment]
-    let you: Bool
     let age: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: SH.Space.m) {
-                ForgeAvatar(login: event.actor, you: you)
+                ForgeAvatar(login: event.actor)
                 Text(event.actor).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary)
                 Text(ForgePresentation.line(ForgeEvent(id: event.id, actor: event.actor, at: event.at,
                                                        kind: .reviewed(state: state, body: "", comments: [])), viewer: nil).text)

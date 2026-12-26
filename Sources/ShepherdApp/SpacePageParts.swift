@@ -111,19 +111,14 @@ extension SpacePageHeader where Trailing == EmptyView {
 
 /// The column of a space page and its bar: the header and blocks scroll, the bar stays.
 struct SpacePageFrame<Content: View, Bar: View>: View {
-    var scrolls = true
     @ViewBuilder var content: Content
     @ViewBuilder var bar: Bar
 
     var body: some View {
         VStack(spacing: 0) {
-            if scrolls {
-                ScrollView {
-                    column
-                }.scrollIndicators(.automatic)
-            } else {
-                column.frame(maxHeight: .infinity, alignment: .top)
-            }
+            ScrollView {
+                column
+            }.scrollIndicators(.automatic)
             bar
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -138,8 +133,8 @@ struct SpacePageFrame<Content: View, Bar: View>: View {
 }
 
 extension SpacePageFrame where Bar == EmptyView {
-    init(scrolls: Bool = true, @ViewBuilder content: () -> Content) {
-        self.init(scrolls: scrolls, content: content, bar: { EmptyView() })
+    init(@ViewBuilder content: () -> Content) {
+        self.init(content: content, bar: { EmptyView() })
     }
 }
 
@@ -382,42 +377,6 @@ struct SpaceStepper: View {
     }
 }
 
-/// The tabs across the top of a page (`gspc-kinds`): a filled track with the shown one lifted.
-struct SpaceKindTabs<Value: Hashable>: View {
-    let label: String
-    @Binding var selection: Value
-    let options: [(Value, String)]
-    /// The sheets' segmented control: 22pt segments 10pt in.
-    var compact = false
-
-    var body: some View {
-        HStack(spacing: SH.Space.xxs) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                let on = option.0 == selection
-                Button { selection = option.0 } label: {
-                    Text(option.1).font(.sh(.ui, weight: on ? .medium : .regular)).foregroundStyle(on ? Color.sh.textPrimary : Color.sh.textSecondary)
-                        .padding(.horizontal, compact ? AppLayout.spaceSegmentPadding : SH.Space.l)
-                        .frame(height: compact ? AppLayout.spaceSegmentHeight : AppLayout.spaceKindHeight).fixedSize()
-                        .modifier(SpaceLiftedIf(on: on))
-                        // The 22pt segment is a 24pt target.
-                        .padding(.vertical, compact ? SH.Space.xxs / 2 : 0)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel(option.1).accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }.padding(SH.Space.xxs).background(Color.sh.bgHover, in: RoundedRectangle(cornerRadius: SH.Radius.m))
-            .accessibilityElement(children: .contain).accessibilityLabel(label)
-    }
-}
-
-/// The chosen tab: a card lifted at radius `s`.
-private struct SpaceLiftedIf: ViewModifier {
-    let on: Bool
-
-    func body(content: Content) -> some View {
-        if on { content.shLift(RoundedRectangle(cornerRadius: SH.Radius.s), fill: Color.sh.bgRaised) } else { content }
-    }
-}
-
 /// A bar's actions (`gspc-b`): words, `strong` in medium, `quiet` in `textSecondary`; the primary one a filled pill.
 struct SpaceBarStyle: ButtonStyle {
     enum Kind { case quiet, strong, primary, danger }
@@ -597,8 +556,6 @@ extension AppLayout {
     static let spaceAgentSheetWidth: CGFloat = 620
     static let spaceInstallSheetWidth: CGFloat = 560
     static let spaceSkillNameWidth: CGFloat = 140
-    static let spaceSegmentHeight: CGFloat = 22
-    static let spaceSegmentPadding: CGFloat = 10
     static let spaceSheetTitleSize: CGFloat = SHCardSheetMetrics.titleSize
     static let spaceSheetTitleLine: CGFloat = SHCardSheetMetrics.titleLine / SHCardSheetMetrics.titleSize
     static let spaceSheetClose: CGFloat = 22

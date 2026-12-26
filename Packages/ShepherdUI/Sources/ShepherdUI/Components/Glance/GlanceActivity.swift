@@ -21,7 +21,7 @@ public struct SHGlanceWatchCard<Buttons: View>: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.xs) {
-            SHGlanceHeader(glance, stale: stale, now: now)
+            SHGlanceHeader(glance, stale: stale)
             if let lead = glance.lead {
                 SHGlanceLead(lead, stale: stale, now: now).padding(.top, SH.Space.xs)
                 if lead.state == .needsYou, !stale {
@@ -56,12 +56,10 @@ public struct SHGlanceWatchCard<Buttons: View>: View {
 public struct SHGlanceHeader: View {
     let glance: SHGlance
     let stale: Bool
-    let now: Date
 
-    public init(_ glance: SHGlance, stale: Bool, now: Date) {
+    public init(_ glance: SHGlance, stale: Bool) {
         self.glance = glance
         self.stale = stale
-        self.now = now
     }
 
     public var body: some View {
