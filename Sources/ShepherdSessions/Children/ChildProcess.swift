@@ -179,7 +179,7 @@ final class ChildProcess: @unchecked Sendable {
     @discardableResult
     func send(_ object: [String: Any], timeout: TimeInterval = 2) -> Bool {
         guard JSONSerialization.isValidJSONObject(object),
-              var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return false }
+              var data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return false }
         data.append(10)
         // Serialize frames, but never hold the lifecycle lock while waiting for pipe space. Close and
         // cancellation can interrupt even a multi-megabyte prompt to a helper that stopped reading.

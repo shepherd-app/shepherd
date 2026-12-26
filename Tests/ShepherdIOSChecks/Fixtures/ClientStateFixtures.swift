@@ -1033,6 +1033,68 @@ enum ClientStateChecks {
         store.setFullFiles(true)
         await FixtureWindows.wait(seconds: 5) { store.diff(path)?.hunks.first?.lines.first?.text == "whole" }
         check(requests.last?.fullFiles == true && !store.opensGaps, "Full files loads whole-file hunks at the same revision")
+        await reviewOverviewRequests(app)
+    }
+
+    /// Hide whitespace and Load full files change only the diff: the list loads again and a current overview stays. One still on
+    /// its way is asked for again, as the toggle drops its reply.
+    static func reviewOverviewRequests(_ app: MobileApp) async {
+        var lists = 0
+        var overviews = 0
+        var gates: [ClientStateGate<RemoteAgentResult>] = []
+        var gated = false
+        func overview(_ branch: String) -> RemoteAgentResult {
+            .changesOverview(ChangesOverview(repository: "/tmp", branch: branch, defaultScope: .uncommitted))
+        }
+        let store = ReviewStore(ref: FixtureData.ref(FixtureData.preview)) { _, _, query in
+            switch query {
+            case .changesList(let scope, _, _):
+                lists += 1
+                return .changesList(ChangesList(scope: scope, revision: ChangesRevision(old: "aaaa", new: "bbbb"),
+                                               comparison: ChangesComparison(head: "working", base: "HEAD"), files: []))
+            case .changesOverview:
+                overviews += 1
+                guard gated else { return overview("overview \(overviews)") }
+                let gate = ClientStateGate<RemoteAgentResult>()
+                gates.append(gate)
+                return try await gate.wait()
+            default: throw RemoteHostClientError.rejected(code: "fixture", message: "Only the list and overview are served")
+            }
+        }
+        /// The list and overview requests `action` made, once its load is over.
+        func requests(_ action: () -> Void) async -> [Int] {
+            let before = (lists, overviews)
+            action()
+            await FixtureWindows.wait(seconds: 5) { lists > before.0 && !store.loading }
+            return [lists - before.0, overviews - before.1]
+        }
+        await store.load(hosts: app.hosts)
+        check(overviews == 1 && store.overview?.branch == "overview 1", "the first load asks for the overview once")
+        let whitespace = await requests { store.setIgnoreWhitespace(true) }
+        check(whitespace == [1, 0], "Hide whitespace asks for the list alone, asked \(whitespace)")
+        let whole = await requests { store.setFullFiles(true) }
+        check(whole == [1, 0], "Load full files asks for the list alone, asked \(whole)")
+        let refreshed = await requests { store.refresh() }
+        check(refreshed == [1, 1], "Refresh asks for the list and the overview, asked \(refreshed)")
+        let picked = await requests { store.pick(.staged) }
+        check(picked == [1, 1], "a scope change asks for the list and the overview, asked \(picked)")
+
+        gated = true
+        let refresh = store.refresh()
+        await FixtureWindows.wait(seconds: 5) { gates.count == 1 && gates[0].isWaiting }
+        store.setIgnoreWhitespace(false)
+        await FixtureWindows.wait(seconds: 5) { gates.count == 2 && gates[1].isWaiting }
+        guard gates.count == 2 else {
+            gates.forEach { $0.finish(.success(overview("dropped"))) }
+            check(false, "a toggle while the overview is on its way asks for it again"); return
+        }
+        gates[1].finish(.success(overview("newer")))
+        await FixtureWindows.wait(seconds: 5) { !store.loading }
+        gates[0].finish(.success(overview("dropped")))
+        await refresh?.value
+        check(store.overview?.branch == "newer", "a toggle while the overview is on its way ends with the newer overview")
+        let settled = await requests { store.setFullFiles(false) }
+        check(settled == [1, 0], "once the newer overview is in, a toggle asks for the list alone, asked \(settled)")
     }
 }
 

@@ -288,7 +288,8 @@ public enum MCPBridge {
 
         private func sendResult(id: Any, result: Any) {
             let frame: [String: Any] = ["jsonrpc": "2.0", "id": id, "result": result]
-            if let data = try? JSONSerialization.data(withJSONObject: frame) { emit(data) }
+            // Sorted, so a restarted bridge lists the same tools in the same bytes.
+            if let data = try? JSONSerialization.data(withJSONObject: frame, options: .sortedKeys) { emit(data) }
         }
 
         private func sendError(id: Any, message: String) {

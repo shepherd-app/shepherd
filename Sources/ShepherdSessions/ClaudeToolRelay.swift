@@ -59,7 +59,7 @@ final class ClaudeToolRelay: @unchecked Sendable {
         register([])
     }
     private var calls = [String: Any]()
-    private var peer: FileHandle?
+    var peer: FileHandle?
     private var listener: Int32 = -1
     private var ownsDirectory = false
     private let directory: String
@@ -175,12 +175,13 @@ final class ClaudeToolRelay: @unchecked Sendable {
 
     private func reply(_ id: Any, _ result: [String: Any], error: Bool = false) {
         let frame: [String: Any] = ["jsonrpc": "2.0", "id": id, error ? "error" : "result": result]
-        guard var data = try? JSONSerialization.data(withJSONObject: frame) else { return }
+        // Sorted, so a restarted adapter offers the same tools in the same bytes.
+        guard var data = try? JSONSerialization.data(withJSONObject: frame, options: .sortedKeys) else { return }
         data.append(10)
         try? peer?.write(contentsOf: data)
     }
 
-    private func receive(_ frame: [String: Any]) {
+    func receive(_ frame: [String: Any]) {
         let params = frame["params"] as? [String: Any] ?? [:]
         lock.withLock {
             let method = frame["method"] as? String
