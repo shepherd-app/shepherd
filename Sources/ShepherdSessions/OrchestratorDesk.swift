@@ -140,7 +140,7 @@ final class OrchestratorDesk {
         switch request {
         case .status(let work):
             for item in current.work where work == nil || work == item.id {
-                if let remote = item.placement?.remote, item.state == .working { await workerChanged(id, remote.dispatchID) }
+                if let remote = item.placement?.remote, item.followsRemote { await workerChanged(id, remote.dispatchID) }
             }
             guard let current = lead(id) else { throw OrchestratorRefusal("The lead no longer exists.") }
             if let work {
@@ -265,7 +265,7 @@ final class OrchestratorDesk {
                 if state == .stopped { server.stopThread(thread) }
                 await close(thread, of: id)
             }
-            if let remote = item.placement?.remote, item.state == .working { await cancelWorker(remote.dispatchID, parent: id) }
+            if let remote = item.placement?.remote, item.followsRemote { await cancelWorker(remote.dispatchID, parent: id) }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
         case .review(let work, let head, let action, let evidence, let proof):
@@ -751,7 +751,7 @@ final class OrchestratorDesk {
             guard let current = leadAgent.orchestrator else { continue }
             for item in current.work {
                 if let remote = item.placement?.remote {
-                    if item.state == .working || item.state == .stopped || remote.result != nil {
+                    if item.followsRemote || item.state == .stopped || remote.result != nil {
                         await workerChanged(leadAgent.id, remote.dispatchID)
                     }
                     continue

@@ -1075,6 +1075,10 @@ final class FleetService: @unchecked Sendable {
             guard dispatch.record(dispatchID) != nil else {
                 return reply(Self.refusal(id, FleetDispatchProtocol.Code.unknownDispatch, "This Mac has no such thread."))
             }
+            if dispatch.record(dispatchID)?.orchestratorWork != nil {
+                let denial = FleetDispatch.workerOwnershipRefusal
+                return reply(Self.refusal(id, denial.code, denial.message))
+            }
             dispatch.cancel(dispatchID)
             reply(.fleetResult(id: id, result: FleetResult(snapshot: snapshot(), dispatch: dispatch.record(dispatchID)?.summary)))
         }

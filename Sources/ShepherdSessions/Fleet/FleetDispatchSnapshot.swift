@@ -133,6 +133,14 @@ extension FleetDispatch {
             if let bundle = built.bundle { try? FileManager.default.removeItem(at: bundle.url) }
             return done(.failure(.init(code: FleetDispatchCode.invalid, message: "The dispatch ended.")))
         }
+        if let record = outbound[id], record.orchestratorWork != nil {
+            guard built.header.repoOnly, !built.header.repoBundle, let hash = built.header.bundle?.hash,
+                  record.workerBundle == nil || record.workerBundle == hash else {
+                if let file = built.bundle { try? FileManager.default.removeItem(at: file.url) }
+                return done(.failure(.init(code: FleetDispatchCode.snapshotMismatch, message: "Worker bundle changed.")))
+            }
+            outbound[id]?.workerBundle = hash
+        }
         var built = built
         built.madeFor = outbound[id]?.targetHostID
         // A move's conversation goes with the worktree: named in the header, asked for by the receiver first, sent before the files.
@@ -232,6 +240,28 @@ extension FleetDispatch {
         if let old = snapshots.removeValue(forKey: id), let bundle = old.bundle { try? FileManager.default.removeItem(at: bundle.url) }
         transferring.remove(id)
         send(id, completion: nil)
+    }
+
+    /// The receiver already holds the header. Rebuild only its pinned, clean commit
+    /// bundle and resume the existing transfer, never another create or a dirty snapshot.
+    func resumeWorkerBundle(_ record: FleetDispatchRecord) {
+        let id = record.id
+        guard let pin = pins[id], pin.sha == record.commitSHA, record.workerBundle != nil,
+              !sending.contains(id), !transferring.contains(id), acceptsWorker(record) else { return }
+        repoBundles.insert(id)
+        incrementalBundles.insert(id)
+        sending.insert(id)
+        buildSnapshot(id) { [weak self] result in
+            guard let self else { return }
+            self.sending.remove(id)
+            guard let current = self.outbound[id], current.state == .preparing else { return }
+            switch result {
+            case .failure(let failure): self.snapshotFailed(id, failure, completion: nil)
+            case .success:
+                guard self.acceptsWorker(current), self.commitLedger() else { return }
+                self.transfer(id)
+            }
+        }
     }
 
     private func snapshotLink(id: UUID, target: UUID) -> SnapshotLink? {
