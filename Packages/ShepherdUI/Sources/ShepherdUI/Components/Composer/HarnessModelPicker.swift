@@ -87,7 +87,7 @@ public struct SHHarnessEmpty: Equatable, Sendable {
 public enum SHHarnessPickerMetrics {
     static func preferredHeight(tabs: Int, rows: Int, empty: Bool, settings: Int, reset: Bool) -> CGFloat {
         let rail = CGFloat(tabs) * railItemHeight + 2 * railInset + SH.Space.s
-        let list = searchHeight + CGFloat(empty ? 3 : max(1, rows)) * rowHeight + 2 * listInset
+        let list = searchHeight + (empty ? emptyMinHeight : CGFloat(max(1, rows)) * rowHeight + 2 * listInset)
         let footer = settings == 0 ? 0 : settingsInsets.top + settingsInsets.bottom
             + CGFloat(settings) * settingHeight + CGFloat(settings - 1) * settingsGap
         return min(bodyHeight, max(rail, list) + footer + (reset ? rowHeight : 0))
@@ -122,6 +122,7 @@ public enum SHHarnessPickerMetrics {
     public static let segmentTrackPadding: CGFloat = 1
     static let segmentSize: CGFloat = 12.5
     static let emptyInsets = EdgeInsets(top: 14, leading: SH.Space.l, bottom: 14, trailing: SH.Space.l)
+    static let emptyMinHeight: CGFloat = 184
     static let emptyActionHeight: CGFloat = SH.Height.controlM
     static let messageSize: CGFloat = 12.5
     static let messageLine: CGFloat = 18
@@ -151,6 +152,7 @@ public enum SHHarnessPickerMetrics {
     public static let segmentTrackPadding: CGFloat = SH.Space.xxs
     static let segmentSize: CGFloat = 15
     static let emptyInsets = EdgeInsets(top: SH.Space.xl, leading: SH.Space.l, bottom: SH.Space.xl, trailing: SH.Space.l)
+    static let emptyMinHeight: CGFloat = 224
     static let emptyActionHeight: CGFloat = SH.Height.touch
     static let messageSize: CGFloat = 15
     static let messageLine: CGFloat = 22
