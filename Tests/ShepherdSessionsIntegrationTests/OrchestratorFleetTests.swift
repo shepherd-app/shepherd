@@ -49,11 +49,12 @@ struct OrchestratorFleetTests {
         let thread = try await b.runningThread(dispatch: receipt.dispatchID)
         let path = try #require(thread.worktreePath)
         try await Fleet.wait("checkout at exact SHA") { (try? Fleet.head(URL(fileURLWithPath: path))) == sha }
+        try b.report(thread.id, .working)
+        try await Fleet.wait("started") { b.server.queue.sync { b.server.fleet?.dispatch.inbound[receipt.dispatchID]?.startedWorking } == true }
+        try await Fleet.wait("confirmed worker receipt") { work()?.state == .working }
         let status = try await desk.perform(.status(work: 1), from: id)
         #expect(status.contains("W1") && status.contains("Mac mini") && status.contains("running"))
         #expect(work()?.threadID == nil && work()?.placement?.remote?.agentID == thread.id)
-        try b.report(thread.id, .working)
-        try await Fleet.wait("started") { b.server.queue.sync { b.server.fleet?.dispatch.inbound[receipt.dispatchID]?.startedWorking } == true }
         try b.report(thread.id, .done)
         let message = try #require(await parent.nextMessage())
         #expect(message.text.contains("W1") && message.text.contains("finished a turn"))
@@ -61,7 +62,9 @@ struct OrchestratorFleetTests {
         try await a.server.queue.runThrowing {
             let engine = try #require(a.server.fleet?.dispatch)
             // Replayed result and a create answer arriving after completion must both be inert.
-            #expect(engine.result(record.id, text: "second", facts: nil, from: target))
+            let finished = try #require(engine.record(record.id))
+            #expect(engine.changed(finished, from: target))
+            #expect(!engine.result(record.id, text: "second", facts: nil, from: target))
             engine.created(record.id, .failure(RemoteHostClientError.disconnected), completion: nil)
             #expect(engine.record(record.id)?.state == .done && engine.record(record.id)?.resultText != "second")
         }
@@ -69,6 +72,105 @@ struct OrchestratorFleetTests {
         let repeated = await parent.nextMessage(timeout: .milliseconds(200))
         #expect(repeated == nil)
         #expect(b.dispatched.count == 1 && a.sent().count == 1)
+    }
+
+    @Test(arguments: ["pin", "sender", "receiver", "launch"])
+    func ledgerWriteFailuresNeverLaunch(_ boundary: String) async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let mac = boundary == "sender" || boundary == "pin" ? a : b
+        let failed = Locked(false)
+        await mac.server.queue.run {
+            mac.server.fleet?.dispatch.writeLedger = { data, url in
+                let name = boundary == "pin" ? FleetDispatch.pinsFile : boundary == "sender" ? FleetDispatch.outboundFile : FleetDispatch.inboundFile
+                if url.lastPathComponent == name, data.count > 2,
+                   boundary != "launch" || String(decoding: data, as: UTF8.self).contains("\"branch\":") {
+                    failed.withValue { $0 = true }
+                    return false
+                }
+                return FleetStore.write(data, to: url)
+            }
+        }
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Write fence", brief: "stall", host: b.name)]), from: parent.agent.id)
+        try await Fleet.wait("injected \(boundary) failure") { failed.current }
+        try await Fleet.wait("terminal refusal") { a.sent().first?.state == .failed }
+        #expect(b.dispatched.isEmpty)
+        if boundary != "launch" { #expect(b.taken().isEmpty) }
+        await mac.server.queue.run { mac.server.fleet?.dispatch.writeLedger = FleetStore.write }
+    }
+
+    @Test func workerRejectsGenericControlsAndForgedPushes() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Scoped", brief: "stall", host: b.name)]), from: owner)
+        try await Fleet.wait("running worker") { a.sent().first?.state == .running }
+        let worker = try #require(a.sent().first)
+        let target = try #require(worker.targetHostID)
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            let commands: [FleetDispatchControl] = [.message(text: "again", delivery: .followUp), .cancel, .close, .rename(name: "Other"), .commit]
+            for command in commands {
+                let denied = Locked(false)
+                engine.agentControl(from: owner, key: worker.id.uuidString, command) { result in
+                    if case .failure(let problem) = result, problem == FleetDispatch.workerOwnershipRefusal { denied.withValue { $0 = true } }
+                }
+                #expect(denied.current)
+            }
+            engine.cancel(worker.id)
+            let before = try #require(engine.record(worker.id))
+            #expect(before.state == .running)
+            #expect(!engine.result(worker.id, text: "no receipt", facts: nil, from: target))
+            let mutations: [(inout FleetDispatchRecord) -> Void] = [
+                { $0.targetHostID = UUID() }, { $0.parentHostID = UUID() }, { $0.parentAgentID = AgentID() },
+                { $0.orchestratorWork = 99 }, { $0.repoKey = "wrong" }, { $0.commitSHA = "bad" },
+                { $0.remoteAgentID = AgentID() }, { $0.workerRevision = 0 }, { $0.id = UUID() }
+            ]
+            for mutate in mutations {
+                var forged = before
+                forged.state = .delivering
+                forged.resultText = "untrusted"
+                forged.workerRevision = (before.workerRevision ?? 0) + 1
+                mutate(&forged)
+                #expect(!engine.changed(forged, from: target))
+                #expect(engine.record(worker.id) == before)
+            }
+        }
+        await #expect(throws: (any Error).self) { try await a.local.fleetAction(.cancelDispatch(id: worker.id)) }
+        try await desk.stop(owner)
+        try await Fleet.wait("coordinated cancellation") { b.taken().first?.state == .cancelled }
+    }
+
+    @Test func interruptedCleanBundleResumesByHashWithoutEdits() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        try git(["commit", "--allow-empty", "-m", "unpublished"], in: a.folder)
+        let commit = try Fleet.head(a.folder)
+        let (parent, desk) = try await lead(on: a)
+        await a.server.queue.run { a.server.fleet?.dispatch.wire = { _ in throw RemoteHostClientError.disconnected } }
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Resume", brief: "stall", host: b.name)]), from: parent.agent.id)
+        try await Fleet.wait("lost transfer") { a.sent().first?.checkingDelivery == true }
+        let sent = try #require(a.sent().first)
+        let digest = try #require(sent.workerBundle)
+        try "not part of the worker".write(to: a.folder.appendingPathComponent("dirty"), atomically: true, encoding: .utf8)
+        await a.server.queue.run {
+            guard let engine = a.server.fleet?.dispatch else { return }
+            engine.wire = nil
+            // Erase only process-local transfer state as a sender restart would.
+            engine.releaseSnapshot(id: sent.id)
+            engine.reconcile()
+        }
+        let thread = try await b.runningThread(dispatch: sent.id)
+        let checkout = URL(fileURLWithPath: try #require(thread.worktreePath))
+        try await Fleet.wait("same commit") { (try? Fleet.head(checkout)) == commit }
+        #expect(a.sent().first?.workerBundle == digest)
+        #expect(!FileManager.default.fileExists(atPath: checkout.appendingPathComponent("dirty").path))
+        #expect(b.dispatched.count == 1)
     }
 
     @Test func namedWorkerChecksDestinationAndDoesNotFallBack() async throws {
@@ -160,7 +262,7 @@ struct OrchestratorFleetTests {
         try await a.server.queue.runThrowing {
             let engine = try #require(a.server.fleet?.dispatch)
             engine.outbound[sent.id]?.state = .preparing
-            engine.outbound[sent.id]?.remoteAgentID = nil
+            // Keep any progress receipt the desk already observed; never roll its revision back.
             engine.created(sent.id, .failure(RemoteHostClientError.disconnected), completion: nil)
             engine.load()
             engine.linkChanged()

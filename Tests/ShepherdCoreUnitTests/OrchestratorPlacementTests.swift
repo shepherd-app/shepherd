@@ -70,6 +70,62 @@ struct OrchestratorPlacementTests {
         #expect(replay == [1] && lead.work.count == 1)
     }
 
+    @Test func automaticPrerequisitesStayHereAndNamedChainsRefuseAtomically() throws {
+        let space = SpaceID()
+        var first = OrchestratorWork.Draft(title: "First", brief: "Run", spaceID: space)
+        let second = OrchestratorWork.Draft(title: "Second", brief: "Run", spaceID: space)
+        var lead = OrchestratorLead()
+        _ = try lead.dispatch([(first, []), (second, ["First"])], at: now)
+        #expect(lead.work.map(\.requestedHost) == ["local", "local"])
+        let stalePlan = lead.claimRemote(1, remote: remote, model: "m", thinking: .high, at: now)
+        #expect(!stalePlan)
+        first.host = "Studio"
+        let saved = lead
+        #expect(throws: OrchestratorRefusal.self) {
+            try lead.dispatch([(first, []), (second, ["First"])], at: now)
+        }
+        #expect(lead == saved)
+    }
+
+    @Test func checkingIsReservedAndAConfirmedTurnCanResolveUncertainty() throws {
+        var lead = try claimed()
+        var report = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender", targetHostID: remote.hostID,
+            state: .preparing, title: "Ship", task: "Run", repoKey: remote.repoKey, commitSHA: remote.commit, createdAt: 0)
+        report.orchestratorWork = 1
+        report.checkingDelivery = true
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+        #expect(lead[1]?.state == .waiting && lead.startable.isEmpty && lead[1]?.detail.contains("Checking") == true)
+        report.state = .heldRestart
+        report.checkingDelivery = nil
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+        #expect(lead[1]?.state == .needsYou)
+        var stopped = lead
+        _ = stopped.stop(at: now)
+        _ = stopped.resume(at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        report.state = .running
+        report.workerRevision = 3
+        report.remoteAgentID = AgentID()
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+        #expect(lead[1]?.state == .waiting && lead.updates.isEmpty)
+        report.workerStarted = true
+        report.workerRevision = 4
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+        #expect(lead[1]?.state == .working)
+        report.state = .delivering
+        report.resultText = "Complete"
+        report.workerRevision = 2
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+        #expect(lead[1]?.state == .working)
+        report.workerRevision = 5
+        for _ in 0..<2 {
+            lead.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+            stopped.observeRemote(1, dispatch: remote.dispatchID, record: report, at: now)
+        }
+        #expect(lead.updates.map(\.text) == ["Complete"])
+        #expect(stopped.updates.isEmpty && stopped[1]?.state == .stopped)
+    }
+
     @Test func olderWaitingWorkStaysLocal() throws {
         var lead = OrchestratorLead()
         try lead.add(.init(title: "Old", brief: "Run", spaceID: SpaceID()), at: now)
