@@ -11,7 +11,7 @@ import ShepherdTestKit
 @MainActor
 struct OrchestratorFleetTests {
     typealias Fleet = FleetDispatchTests
-    static let model = "stub/model-a"
+    nonisolated static let model = "stub/model-a"
 
     func lead(on mac: Fleet.Mac) async throws -> (Fleet.Parent, OrchestratorDesk) {
         let parent = try await mac.parent()
@@ -71,6 +71,9 @@ struct OrchestratorFleetTests {
         await desk.workerChanged(id, receipt.dispatchID)
         let repeated = await parent.nextMessage(timeout: .milliseconds(200))
         #expect(repeated == nil)
+        let done = try #require(a.sent().first)
+        #expect(done.workerReceiptHash != nil && done.resultBranchFacts?.branch == thread.worktreeBranch)
+        #expect(done.remoteAgentID == thread.id && done.branch == thread.worktreeBranch)
         #expect(b.dispatched.count == 1 && a.sent().count == 1)
     }
 
@@ -143,6 +146,85 @@ struct OrchestratorFleetTests {
         await #expect(throws: (any Error).self) { try await a.local.fleetAction(.cancelDispatch(id: worker.id)) }
         try await desk.stop(owner)
         try await Fleet.wait("coordinated cancellation") { b.taken().first?.state == .cancelled }
+    }
+
+    @Test func workerReceiptIsAtomicAndExactAcrossLedgerRoundTrip() async throws {
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true)
+        defer { a.stop(); b.stop() }
+        let peer = try await b.hostID()
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            var receipt = FleetDispatchRecord(parentAgentID: AgentID(), parentHostID: engine.hostID, parentHostName: a.name,
+                targetHostID: peer, state: .preparing, title: "W1", task: "Read", repoKey: Fleet.repoKey,
+                commitSHA: origin.sha, model: Self.model, thinking: "off", createdAt: 1)
+            receipt.orchestratorWork = 1
+            let id = receipt.id
+            engine.outbound[id] = receipt
+            func reject(_ bad: FleetDispatchRecord, from sender: UUID) {
+                let before = engine.record(id)
+                #expect(!engine.changed(bad, from: sender))
+                #expect(engine.record(id) == before)
+            }
+            reject(receipt, from: peer)
+            receipt.workerRevision = 0
+            reject(receipt, from: peer)
+            receipt.workerRevision = 1
+            receipt.workerStarted = false
+            receipt.branch = "fleet/read"
+            receipt.remoteAgentID = AgentID()
+            reject(receipt, from: peer)
+            receipt.remoteAgentID = nil
+            reject(receipt, from: UUID())
+            #expect(engine.changed(receipt, from: peer))
+            receipt.workerRevision = 2
+            receipt.remoteAgentID = AgentID()
+            receipt.state = .running
+            receipt.activity = "Reading"
+            #expect(engine.changed(receipt, from: peer))
+            let saved = try Data(contentsOf: engine.directory.appendingPathComponent(FleetDispatch.outboundFile))
+            let restored = try #require(JSONDecoder().decode([FleetDispatchRecord].self, from: saved).first)
+            engine.outbound[id]?.workerReceiptHash = nil
+            reject(receipt, from: peer) // A legacy projection cannot prove equal-revision identity.
+            engine.outbound[id] = restored
+            #expect(engine.changed(receipt, from: peer))
+            #expect(engine.record(id) == restored)
+            let conflicts: [(inout FleetDispatchRecord) -> Void] = [
+                { $0.title = "changed"; $0.titleRevision = 5 }, { $0.activity = "changed" },
+                { $0.updatedAt += 1 }, { $0.failureDetail = "changed" }, { $0.workerStarted = true },
+                { $0.resultBranchFacts = .init(branch: "fleet/read") }
+            ]
+            for conflict in conflicts {
+                var bad = receipt
+                conflict(&bad)
+                reject(bad, from: peer)
+            }
+            receipt.workerRevision = 3
+            receipt.workerStarted = true
+            receipt.state = .delivering
+            receipt.resultText = "Finished"
+            receipt.activity = nil
+            receipt.resultBranchFacts = .init(branch: "fleet/read")
+            let swaps: [(inout FleetDispatchRecord) -> Void] = [
+                { $0.branch = nil }, { $0.branch = "other"; $0.resultBranchFacts = .init(branch: "other") },
+                { $0.resultBranchFacts = .init(branch: "other") }, { $0.remoteAgentID = AgentID() },
+                { $0.remoteAgentID = nil }, { $0.workerRevision = 1 }, { $0.workerRevision = nil }
+            ]
+            for swap in swaps {
+                var bad = receipt
+                bad.titleRevision = 5
+                bad.title = "Do not merge"
+                swap(&bad)
+                reject(bad, from: peer)
+            }
+            #expect(engine.changed(receipt, from: peer))
+            let accepted = try #require(engine.record(id))
+            #expect(accepted.resultText == "Finished" && accepted.resultBranchFacts == receipt.resultBranchFacts)
+            engine.outbound[id]?.state = .done
+            #expect(engine.changed(receipt, from: peer))
+            #expect(engine.record(id)?.state == .done)
+            receipt.resultBranchFacts?.ahead = 42
+            reject(receipt, from: peer)
+        }
     }
 
     @Test func interruptedCleanBundleResumesByHashWithoutEdits() async throws {
@@ -441,7 +523,19 @@ struct OrchestratorFleetTests {
         #expect(eligible())
         a.server.queue.sync { a.server.fleet?.dispatch.capabilityOverride = { _ in [] } }
         #expect(!eligible())
+        let (parent, desk) = try await lead(on: a)
+        a.server.queue.sync {
+            a.server.fleet?.dispatch.capabilityOverride = { _ in [RemoteProtocol.fleetDispatchOrchestratorCapability] }
+        }
+        #expect(!eligible())
+        for name in [b.name, target.uuidString] {
+            await #expect(throws: OrchestratorRefusal.self) {
+                try await desk.perform(.dispatch(work: [.init(title: "Old", brief: "stall", host: name)]), from: parent.agent.id)
+            }
+        }
+        #expect(a.sent().isEmpty && b.taken().isEmpty)
         a.server.queue.sync { a.server.fleet?.dispatch.capabilityOverride = nil }
+        #expect(eligible())
         a.clock.advance(FleetRoom.staleAfter + 1)
         #expect(!eligible())
     }

@@ -23,6 +23,18 @@ struct FleetDispatchWireTests {
         create.orchestratorWork = 7
         #expect(try JSONDecoder().decode(FleetDispatchCreate.self, from: JSONEncoder().encode(create)) == create)
         #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetDispatchOrchestratorCapability))
+        let v2 = RemoteProtocol.fleetDispatchOrchestratorV2Capability
+        #expect(v2 == "fleet.dispatch.orchestrator.v2")
+        #expect(RemoteProtocol.fleetDispatchOrchestratorCapability == "fleet.dispatch.orchestrator.v1")
+        #expect(RemoteProtocol.fleetLinkClientCapabilities.contains(v2))
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(v2))
+        var record = FleetDispatchRecord(parentHostID: Self.mac, parentHostName: "Mac", title: "Ship", task: "Check", repoKey: "repo", createdAt: 0)
+        record.orchestratorWork = 7
+        let legacy = try JSONEncoder().encode(record)
+        #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: legacy) == record)
+        record.workerRevision = 3
+        record.workerReceiptHash = FleetHash(of: legacy)
+        #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record)) == record)
     }
 
     static let mac = UUID(uuidString: "9b2f6c1e-4a7d-4e0b-8c3a-2d5f7a9b1c0e")!
