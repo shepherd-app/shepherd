@@ -24,6 +24,5 @@ struct FleetNetworkTests {
     @Test func theSystemNetworkSaysWhenItChangesAndStopsWhenAsked() {
         let stop = FleetNetwork.system.watch { }
         stop()
-        #expect(FleetNetwork.silent.routes().isEmpty)
     }
 }

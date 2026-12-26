@@ -73,11 +73,7 @@ struct FleetPressureIntegrationTests {
                               localFacts: ownFacts ?? facts,
                               probe: probe, hardware: { (name, "M4 Pro") }, interval: 3_600, check: check)
             })
-            let tokenURL = host.dir.appendingPathComponent("remote-token")
-            let socket = host.dir.appendingPathComponent("h.sock").path
-            let port = try server.startRemoteListener(port: 0, tokenURL: tokenURL)
-            let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-            try server.startLocalListener(path: socket, tokenURL: tokenURL)
+            let (port, token, socket) = try await openFleetListeners(host, port: 0)
             server.startFleetAndWait()
             let local = RemoteHostClient(localSocket: socket)
             _ = try await local.connect(host: "", port: 0, token: token, clientName: "Shepherd")

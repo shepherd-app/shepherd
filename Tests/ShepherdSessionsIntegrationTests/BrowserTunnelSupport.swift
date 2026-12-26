@@ -44,6 +44,25 @@ struct TunnelHost {
     }
 }
 
+/// A host, the dev server on it, and a client connected to it.
+struct TunnelRig {
+    let host: TunnelHost
+    let dev: DevServerFixture
+    let client: RemoteHostClient
+
+    init(dev: DevServerFixture) async throws {
+        self.dev = dev
+        host = try await TunnelHost()
+        client = try await host.client()
+    }
+
+    func stop() {
+        client.disconnect()
+        dev.stop()
+        host.stop()
+    }
+}
+
 extension RawRemote {
     /// The next tunnel frame, skipping the state pushes and other frames a host sends meanwhile.
     func nextTunnel(timeout: Duration = .seconds(10)) async throws -> BrowserTunnelFrame {

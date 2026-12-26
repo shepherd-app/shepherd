@@ -163,13 +163,7 @@ struct BrowserDriveHostTests {
         let path = s.host.host.dir.appendingPathComponent("h.sock").path
         let tokenURL = s.host.host.dir.appendingPathComponent("local-token")
         try s.server.startLocalListener(path: path, tokenURL: tokenURL)
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        var addr = try SessionServer.socketAddress(for: path)
-        let connected = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
-        guard connected == 0 else { close(fd); throw WireError("connect: errno \(errno)") }
-        let client = RawRemote(connected: fd)
+        let client = try ChangesPersonWriteTests.rawLocal(path)
         let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         try await client.hello(token: token, capabilities: RemoteProtocol.clientCapabilities)
         return client

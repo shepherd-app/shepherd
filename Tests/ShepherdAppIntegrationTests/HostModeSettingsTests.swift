@@ -26,21 +26,13 @@ struct HostModeSettingsTests {
         #expect(process.terminationStatus == 0, "\(tool) \(arguments)")
     }
 
-    /// The host's local listener, its token, and a second client of it (an iPhone's stand-in).
-    private static func listen(_ host: ScratchServer) async throws -> (socket: String, token: String, phone: RemoteHostClient) {
+    /// The host's local listener and a second client of it (an iPhone's stand-in).
+    private static func listen(_ host: ScratchServer) async throws -> (socket: String, phone: RemoteHostClient) {
         let socket = host.dir.appendingPathComponent("h.sock").path
-        let tokenURL = host.dir.appendingPathComponent("remote-token")
-        try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        try host.server.startLocalListener(path: socket)
         let phone = RemoteHostClient(localSocket: socket)
-        _ = try await phone.connect(host: "", port: 0, token: token, clientName: "iPhone")
-        return (socket, token, phone)
-    }
-
-    /// Drops the app's hosts and its scratch directory.
-    private static func close(_ hosts: RemoteHostStore, _ clientDir: URL) {
-        for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
-        try? FileManager.default.removeItem(at: clientDir)
+        _ = try await phone.connect(host: "", port: 0, token: "", clientName: "iPhone")
+        return (socket, phone)
     }
 
     @Test func retiredHostKeepsItsOwnOptInAcrossRestarts() async throws {
@@ -140,13 +132,13 @@ struct HostModeSettingsTests {
         hostSettings.onDesignToolChange = record("designs", hostSettings.onDesignToolChange)
         hostSettings.onCompactAtChange = record("compact", hostSettings.onCompactAtChange)
 
-        let (socket, token, phone) = try await Self.listen(host)
+        let (socket, phone) = try await Self.listen(host)
         defer { phone.disconnect() }
         // The app's own settings object on the same domain, as the app process has.
         let appSettings = AppSettings(store: try #require(UserDefaults(suiteName: defaults.name)))
         appSettings.followOtherProcesses(notice: notice)
-        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: socket, token: token, host: host, settings: appSettings)
-        defer { Self.close(hosts, clientDir) }
+        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: socket, host: host, settings: appSettings)
+        defer { LocalClientTests.close(hosts, clientDir) }
 
         vm.settings.goalsEnabled = true
         vm.settings.projectsEnabled = true
@@ -218,12 +210,12 @@ struct HostModeSettingsTests {
         HostSettingsMapping.serve(on: host.server, settings: hostSettings) { nil } listener: { listener }
         ShepherdHost.serveSettings(hostSettings, on: host.server) { port, _ in listener.port = port }
 
-        let (socket, token, phone) = try await Self.listen(host)
+        let (socket, phone) = try await Self.listen(host)
         phone.disconnect()
         let appSettings = AppSettings(store: try #require(UserDefaults(suiteName: defaults.name)))
         appSettings.followOtherProcesses(notice: notice)
-        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: socket, token: token, host: host, settings: appSettings)
-        defer { Self.close(hosts, clientDir) }
+        let (vm, hosts, _, _, clientDir, _) = try await LocalClientTests.app(socket: socket, host: host, settings: appSettings)
+        defer { LocalClientTests.close(hosts, clientDir) }
 
         vm.setRemoteListenerEnabled(true)
         try await eventuallyOnMain("the page to show the host's port") { vm.remoteListenerBoundPort != nil }
@@ -249,10 +241,10 @@ struct HostModeSettingsTests {
         let space = Fixture.space(path: host.dir.path)
         let thread = Fixture.agent("acme-web", in: space)
         try await host.server.putState(Fixture.state(spaces: [space], agents: [thread]))
-        let (socket, token, phone) = try await Self.listen(host)
+        let (socket, phone) = try await Self.listen(host)
         defer { phone.disconnect() }
-        let (vm, hosts, idle, _, clientDir, _) = try await LocalClientTests.app(socket: socket, token: token, host: host)
-        defer { Self.close(hosts, clientDir) }
+        let (vm, hosts, idle, _, clientDir, _) = try await LocalClientTests.app(socket: socket, host: host)
+        defer { LocalClientTests.close(hosts, clientDir) }
 
         // Settings ▸ Instructions saves the host's file, as This Mac's own.
         await vm.instructions.refresh()
@@ -296,11 +288,11 @@ struct HostModeSettingsTests {
         host.server.hooks = HookCatalog(home: home, support: host.dir.appendingPathComponent("hooks-support"))
         HostSettingsMapping.serve(on: host.server, settings: AppSettings(store: ScratchDefaults()))
         host.server.queue.async { host.server.mergeSlashCommands([NativeCommand(name: "acme-deploy", source: "prompt")]) }
-        let (socket, token, phone) = try await Self.listen(host)
+        let (socket, phone) = try await Self.listen(host)
         defer { phone.disconnect() }
         let (vm, hosts, idle, _, clientDir, _) = try await LocalClientTests.app(
-            socket: socket, token: token, host: host, hooks: HooksModel(catalog: host.server.hooks))
-        defer { Self.close(hosts, clientDir) }
+            socket: socket, host: host, hooks: HooksModel(catalog: host.server.hooks))
+        defer { LocalClientTests.close(hosts, clientDir) }
 
         // Slash commands: the host's catalog, and each command it lists after.
         try await eventuallyOnMain("the host's slash commands") { vm.slashCommands.catalog.map(\.name) == ["acme-deploy"] }
