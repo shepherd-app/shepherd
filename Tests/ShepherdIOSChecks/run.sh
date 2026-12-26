@@ -109,6 +109,9 @@ check project-model-check \
 check forge-rows-check \
     App/iOS/Forge/ForgeRows.swift Tests/ShepherdIOSChecks/ForgeRowsCheck.swift
 
+check needs-you-selection-check \
+    App/iOS/Home/NeedsYouSelection.swift Tests/ShepherdIOSChecks/NeedsYouSelectionCheck.swift
+
 check recovery-check \
     App/iOS/Hosts/MobileHosts.swift App/FilesShared/HostTokens.swift \
     App/iOS/Thread/ThreadStores.swift App/iOS/Thread/ThreadRecovery.swift \
