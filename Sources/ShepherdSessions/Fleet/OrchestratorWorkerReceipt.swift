@@ -29,26 +29,57 @@ extension FleetDispatch {
         }
     }
 
-    /// A W report always carries the full receiver record, including for results. An old
-    /// bare result frame has neither the attempt's identity nor a revision.
-    func matchesWorker(_ theirs: FleetDispatchRecord, _ ours: FleetDispatchRecord) -> Bool {
+    /// Compare the whole receiver payload, not the sender's projection (which may already
+    /// have acknowledged delivery, renamed the target or advanced transfer progress).
+    static func receiptHash(_ record: FleetDispatchRecord) -> FleetHash? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(record) else { return nil }
+        return FleetHash(of: data)
+    }
+
+    func matchesWorker(_ theirs: FleetDispatchRecord, _ ours: FleetDispatchRecord, createReply: Bool = false) -> Bool {
         guard ours.orchestratorWork != nil else { return theirs.orchestratorWork == nil }
         guard ours.id == theirs.id, ours.kind == theirs.kind, ours.orchestratorWork == theirs.orchestratorWork,
               ours.targetHostID == theirs.targetHostID, ours.targetHostID != nil,
               ours.parentHostID == hostID, theirs.parentHostID == hostID,
               ours.parentAgentID == theirs.parentAgentID, ours.parentAgentID != nil,
-              ours.repoKey == theirs.repoKey, ours.commitSHA == theirs.commitSHA,
+              ours.repoKey == theirs.repoKey, ours.commitSHA == theirs.commitSHA, ours.subdir == theirs.subdir,
+              ours.comparisonBranch == theirs.comparisonBranch, ours.branch == nil || ours.branch == theirs.branch,
               ours.model == theirs.model, ours.thinking == theirs.thinking, theirs.movedOn == nil,
               ours.remoteAgentID == nil || ours.remoteAgentID == theirs.remoteAgentID,
-              let revision = theirs.workerRevision, revision >= (ours.workerRevision ?? 0) else { return false }
-        if [.running, .delivering, .done].contains(theirs.state), theirs.remoteAgentID == nil { return false }
-        if [.delivering, .done].contains(theirs.state), theirs.resultText == nil { return false }
-        if revision == ours.workerRevision {
-            // Only idempotent echoes can repeat a revision.
-            return ours.state == theirs.state && ours.workerStarted == theirs.workerStarted &&
-                ours.remoteAgentID == theirs.remoteAgentID && ours.resultText == theirs.resultText
+              theirs.workerReceiptHash == nil, let revision = theirs.workerRevision else { return false }
+
+        // Zero is only the stateless capacity refusal, never a receiver ledger revision.
+        if theirs.state == .waitingRoom {
+            return createReply && revision == 0 && ours.workerRevision == nil && theirs.branch == nil &&
+                theirs.remoteAgentID == nil && theirs.workerStarted == nil && theirs.resultText == nil && theirs.resultBranchFacts == nil
         }
-        return true
+        guard revision > 0, revision >= (ours.workerRevision ?? 0),
+              theirs.task == ours.task, theirs.parentDepth == ours.parentDepth else { return false }
+        if revision == ours.workerRevision {
+            // Legacy projections have no proof of equality. Wait for a newer revision.
+            guard let hash = ours.workerReceiptHash else { return false }
+            return hash == Self.receiptHash(theirs)
+        }
+
+        let result = theirs.state == .delivering || theirs.state == .done
+        guard result == (theirs.resultText != nil), result || theirs.resultBranchFacts == nil,
+              theirs.resultBranchFacts == nil || theirs.resultBranchFacts?.branch == theirs.branch,
+              theirs.state == .failed || (theirs.failure == nil && theirs.failureDetail == nil),
+              ours.workerStarted != true || theirs.workerStarted == true,
+              theirs.remoteAgentID != nil || theirs.workerStarted != true,
+              theirs.remoteAgentID == nil || theirs.branch?.isEmpty == false else { return false }
+        switch theirs.state {
+        case .preparing:
+            return ours.state == .preparing && theirs.remoteAgentID == nil
+        case .running, .delivering, .done:
+            return theirs.remoteAgentID != nil
+        case .failed, .cancelled:
+            return true
+        default:
+            return false
+        }
     }
 
     /// This is the last barrier before createThread, after the asynchronous Git work.

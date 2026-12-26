@@ -27,6 +27,8 @@ extension FleetDispatch {
             if known.record.orchestratorWork != nil || create.orchestratorWork != nil {
                 guard known.record.orchestratorWork == create.orchestratorWork, known.record.parentAgentID == create.from.agentID,
                       known.record.repoKey == create.repoKey, known.record.commitSHA == create.commitSHA,
+                      known.record.kind == create.kind, known.record.subdir == create.subdir, create.branch == nil,
+                      known.record.comparisonBranch == create.comparisonBranch,
                       known.record.model == create.model, known.record.thinking == create.thinking,
                       known.record.task == create.task else {
                     return reply(.failure(Self.refusal(FleetDispatchCode.invalid, "Worker identity changed.")))
@@ -406,7 +408,9 @@ extension FleetDispatch {
         switch control {
         case .status:
             // Polling must not write the inbound log or mask the next status push.
-            if entry.record.state == .running, let agent = entry.record.remoteAgentID, let facts = host.threadFacts(agent) {
+            // A worker status must echo the stamped payload, not sample new data at the same revision.
+            if entry.record.orchestratorWork == nil, entry.record.state == .running,
+               let agent = entry.record.remoteAgentID, let facts = host.threadFacts(agent) {
                 entry.record.activity = Self.activity(facts)
                 entry.record.lastThreadEventAt = facts.lastThreadEventAt
             }
@@ -635,12 +639,13 @@ extension FleetDispatch {
         let text = entry.record.remoteAgentID.flatMap(host.threadResult) ?? ""
         let worktree = facts?.worktree ?? entry.worktree
         let branch = entry.record.branch
+        let assignedOnly = entry.record.orchestratorWork != nil
         let start = entry.record.commitSHA
         let comparison = entry.record.comparisonBranch ?? entry.record.start?.base.flatMap { base in
             base.hasPrefix("origin/") ? String(base.dropFirst("origin/".count)) : nil
         }
         Task.detached { [weak self] in
-            let summary = branch.map { FleetDispatchGit.branchFacts(worktree: worktree, branch: $0, start: start, comparison: comparison) }
+            let summary = branch.map { FleetDispatchGit.branchFacts(worktree: worktree, branch: $0, start: start, comparison: comparison, assignedOnly: assignedOnly) }
             self?.queue.async {
                 guard let self, var entry = self.inbound[id], entry.record.state == .running, entry.finishingRun == token else { return }
                 entry.finishingRun = nil
