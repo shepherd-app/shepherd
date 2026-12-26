@@ -128,7 +128,9 @@ struct ThreadSendScrollTests {
         var testDescription: String { "\(Int(size.width))x\(Int(size.height)), \(mix.testDescription), \(lines) line\(lines == 1 ? "" : "s")" }
     }
 
-    nonisolated static let sends = T.sizes.flatMap { size in [T.Mix.moderate, .giant].flatMap { mix in [1, 6].map { SendCase(size: size, mix: mix, lines: $0) } } }
+    /// Six lines collapse the composer as the rows go in; one case keeps the send that leaves its height alone.
+    nonisolated static let sends = T.sizes.flatMap { size in [T.Mix.moderate, .giant].map { SendCase(size: size, mix: $0, lines: 6) } }
+        + [SendCase(size: T.short, mix: .moderate, lines: 1)]
 
     /// pi starts the turn straight after the host took the send: the host's pending row, and 20 ms later
     /// the message and a reply with a running tool call, as a real host's answer arrives. The composer

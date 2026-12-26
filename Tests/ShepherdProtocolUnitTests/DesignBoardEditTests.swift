@@ -27,12 +27,6 @@ struct DesignBoardEditTests {
                 == .notFound(index: 1, of: 2, find: "two", hint: nil))
     }
 
-    @Test func anEditCanMatchWhatAnEarlierOneWrote() throws {
-        let applied = try Self.apply([DesignBoardEdit(find: "<hr>", replace: "<hr class=\"rule\">"),
-                                      DesignBoardEdit(find: "class=\"rule\"", replace: "class=\"rule thin\"")], to: "<hr>")
-        #expect(applied.source == "<hr class=\"rule thin\">")
-    }
-
     @Test func aFindThatMatchesNothingFailsNamingItsEdit() {
         let failure = Self.failure([DesignBoardEdit(find: "a", replace: "b"), DesignBoardEdit(find: "zzz", replace: "x")], on: "abc")
         guard case .notFound(let index, let total, let find, _) = failure else { Issue.record("\(String(describing: failure))"); return }

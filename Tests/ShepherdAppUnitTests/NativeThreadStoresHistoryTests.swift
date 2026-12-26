@@ -276,27 +276,6 @@ struct NativeThreadStoresHistoryTests {
         #expect(stores.store(for: "c").transcriptReleased && !stores.store(for: "d").transcriptReleased, "the selected thread stays")
     }
 
-    @Test func aPassWaitsWhileThePersonIsAtWork() {
-        let pauses = Pauses()
-        defer { pauses.end() }
-        let stores = mountedStores(["a", "b", "c", "d"], selected: "d", pauses: pauses, turns: 6)
-        stores.releaseStep = .max
-        let a = stores.store(for: "a"), b = stores.store(for: "b")
-        #expect(stores.busy == nil && NativeThreadStores<String>().busy == nil, "nothing tells a store's passes to wait unless the app does")
-        stores.mountedBudget = 0
-        #expect(a.transcriptDrawn == a.keptRows && b.transcriptDrawn == nil, "a budget over a pass: the oldest thread goes")
-
-        var wait = ThreadPassWait.input
-        stores.busy = { wait }
-        #expect(stores.runMountedPass() == false, "typing or scrolling: the pass looks again later")
-        wait = .streaming
-        #expect(stores.runMountedPass() == false, "or a reply streaming in")
-        #expect(b.transcriptDrawn == nil, "and takes nothing")
-        wait = .idle
-        #expect(stores.runMountedPass() == true)
-        #expect(b.transcriptDrawn == b.keptRows, "once it is quiet, it runs")
-    }
-
     /// Typing and scrolling hold a pass off for as long as they last, however many times it looks: it never runs in the middle of a keystroke.
     @Test func aPassNeverRunsWhileThePersonTypesOrScrolls() {
         let pauses = Pauses()

@@ -78,8 +78,9 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// Settings as a modal over the window (SettingsModal), rendered through the real window root.
-    @Test(arguments: SettingsSection.allCases)
+    /// Settings as a modal over the window (SettingsModal), rendered through the real window root: a short
+    /// page and the one that fills the area. The modal's frame is the same for every section, and `settings` draws each page.
+    @Test(arguments: [SettingsSection.general, .projects])
     func settingsModal(section: SettingsSection) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
@@ -503,8 +504,8 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// The Goals, Computer use and Projects switches on Experiments, off (the default) and on, in both appearances and at text size 1.3.
-    @Test(arguments: ["goals", "computer-use", "projects"], [false, true])
+    /// The Goals, Computer use and Projects switches on Experiments, all off (the default) and each on, in both appearances and at text size 1.3.
+    @Test(arguments: [("goals", false), ("goals", true), ("computer-use", true), ("projects", true)])
     func settingsExperimentSwitch(_ experiment: String, _ enabled: Bool) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }

@@ -105,7 +105,12 @@ struct FleetNeighborsTests {
         }
 
         private func park(_ continuation: CheckedContinuation<Void, Never>) {
-            lock.withLock { gate.append(continuation) }
+            // `release` can come between a call starting and parking here: that call must not wait for a second one.
+            let waits = lock.withLock { () -> Bool in
+                if held { gate.append(continuation) }
+                return held
+            }
+            if !waits { continuation.resume() }
         }
 
         private func finish(_ call: String) -> RemoteHostClient.FleetPeerIdentity? {

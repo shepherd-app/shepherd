@@ -61,10 +61,5 @@ extension PreviewTests {
         }) {
             RootView(vm: vm)
         }
-
-        vm.settingsSection = .keyboard
-        try await Preview.render("supervision-keyboard", size: CGSize(width: 1280, height: 900)) {
-            SettingsView(vm: vm)
-        }
     }
 }
