@@ -138,17 +138,6 @@ public enum SHDesignMetrics {
     /// The bar sits 2pt above its board's label (DZCanvas: 58pt above the frame at 42%).
     public static let actionsGap: CGFloat = SH.Space.xxs
 
-    // "Ask for another direction" (DZCanvas)
-    /// A 300×190 dashed tile (1px `lineStrong`, radius 6), 36pt after the last board, top-aligned
-    /// with it: a 16pt `plus` over the words in 12 `textTertiary`, 6pt apart.
-    public static let directionTileSize = CGSize(width: 300, height: 190)
-    public static let directionTileRadius: CGFloat = SH.Radius.s
-    public static let directionTileGap: CGFloat = 36
-    public static let directionTileGlyph: CGFloat = 16
-    public static let directionTileTextSize: CGFloat = 12
-    public static let directionTileSpacing: CGFloat = SH.Space.s
-    public static let directionTileDash: [CGFloat] = [3, 3]
-
     // Notes on the canvas (not drawn on a board: canvas points, scaled with the zoom)
     /// A title note's words (`title1` and the other titles), semibold.
     public static let titleNoteSize: CGFloat = 64

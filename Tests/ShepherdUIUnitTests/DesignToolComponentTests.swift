@@ -192,7 +192,7 @@ struct DesignToolComponentTests {
         #expect(path.boundingRect == rect)
     }
 
-    // MARK: Board actions, the direction tile, presenting
+    // MARK: Board actions, presenting
 
     /// DZCanvas: the bar's bottom 6pt above the board's label, its leading edge at the frame's,
     /// kept inside the canvas; none for a board off screen.
@@ -249,11 +249,6 @@ struct DesignToolComponentTests {
         let origin = try #require(SHBoardActions.origin(over: viewport.screen(frames[selected]!), bar: bar, canvas: canvas, labels: labels))
         #expect(origin.y == SHDesignMetrics.fitTop - SHDesignChrome.barGap - SHDesignChrome.barHeight)
         #expect(!labels.contains { $0.intersects(CGRect(origin: origin, size: bar)) })
-    }
-
-    @Test func theDirectionTileFollowsTheLastBoard36PointsOn() {
-        // DZCanvas: A · phone at 626 × 480, 164 wide on screen, and the tile at 826.
-        #expect(SHDirectionTile.origin(after: CGRect(x: 626, y: 480, width: 164, height: 354)) == CGPoint(x: 826, y: 480))
     }
 
     @Test(arguments: [

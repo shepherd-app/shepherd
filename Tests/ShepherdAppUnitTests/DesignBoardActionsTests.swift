@@ -8,8 +8,8 @@ import Testing
 @testable import ShepherdApp
 
 /// The canvas's own changes and asks: the actions over a board
-/// picked whole, a board dragged (written once, where it lands), Duplicate, Variations and
-/// another direction as messages carrying a view record, Present and its Play links (in-project
+/// picked whole, a board dragged (written once, where it lands), Duplicate, Variations as a
+/// message carrying a view record, Present and its Play links (in-project
 /// only), and pages with their notes.
 @Suite("Design board actions")
 @MainActor
@@ -214,7 +214,7 @@ struct DesignBoardActionsTests {
         #expect(host.reports.isEmpty)
     }
 
-    // MARK: Duplicate, Variations, another direction
+    // MARK: Duplicate, Variations
 
     @Test func duplicateAddsOneBoardAndPicksIt() async throws {
         let host = CanvasHost(try Self.index())
