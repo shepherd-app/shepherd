@@ -62,18 +62,19 @@ extension SessionServer {
         let helpers = cache.helperFiles(in: helpersRoot)
         var helperOwner: [String: String] = [:]
         for helper in helpers { helperOwner[helper.id] = helper.owner }
-        for helper in helpers {
+        let helperRecords = cache.parsedFiles([helpers.map { ($0.file, $0.format) }])[0]
+        for (helper, parsed) in zip(helpers, helperRecords) {
             var owner = helper.owner, hops = 0
             while let next = helperOwner[owner], hops < 8 { owner = next; hops += 1 }
-            if let records = cache.parsedFile(at: helper.file, format: helper.format)?.records { helpersByOwner[owner, default: []].append(records) }
+            if let records = parsed?.records { helpersByOwner[owner, default: []].append(records) }
         }
 
         // Muse Code keeps its own session per thread (`<session>.msp.json`), and every model call in its runtime logs.
         var museByStream: [String: [ProjectUsageReader.Record]] = [:]
         if let museHome {
             let sessions = museHome.appendingPathComponent("sessions", isDirectory: true)
-            for log in cache.museLogs(in: sessions) {
-                for record in cache.parsedFile(at: log, format: .muse)?.records ?? [] {
+            for log in cache.parsedFiles([cache.museLogs(in: sessions).map { ($0, .muse) }])[0] {
+                for record in log?.records ?? [] {
                     if let stream = record.stream { museByStream[stream, default: []].append(record) }
                 }
             }
@@ -85,12 +86,17 @@ extension SessionServer {
             return binding["sessionId"] as? String
         }
 
-        let threads = sources.map { source -> UsageDashboardReader.Thread in
-            var lists = (piFiles[source.session] ?? []).compactMap { cache.parsedFile(at: $0)?.records }
+        // Each thread's pi files, then its Kestrel transcript.
+        let threadFiles = sources.map { source -> [(url: URL, format: ProjectUsageReader.Format)] in
+            var files: [(url: URL, format: ProjectUsageReader.Format)] = (piFiles[source.session] ?? []).map { ($0, .pi) }
             if let kestrelHome, let cwd = source.cwd,
                let transcript = KestrelSessionFile.transcriptFile(sessionID: source.session, cwd: cwd, home: kestrelHome) {
-                lists += [cache.parsedFile(at: transcript, format: .transcript)?.records ?? []]
+                files.append((transcript, .transcript))
             }
+            return files
+        }
+        let threads = zip(sources, cache.parsedFiles(threadFiles)).map { source, parsed -> UsageDashboardReader.Thread in
+            var lists = parsed.compactMap { $0?.records }
             if let stream = museStream(source.session) { lists.append(museByStream[stream] ?? []) }
             lists += helpersByOwner[source.session] ?? []
             return .init(id: source.id, harness: source.harness, space: source.space, records: lists)

@@ -8514,6 +8514,11 @@ public final class SessionServer: @unchecked Sendable {
         guard var pending = peerDeliveries[id], pending.received, !pending.dispatched,
               let thread = rpcThread(forAgent: pending.agentID), thread.isServable,
               thread.session.isAlive, thread.session.id == pending.sessionID else { return }
+        // The model read it from `fleet_wait` or `fleet_read` while it was on its way.
+        if let result = pending.fleetResultID, fleet?.dispatch.readResults.contains(result) == true {
+            peerDeliveries.removeValue(forKey: id)
+            return
+        }
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
@@ -12573,6 +12578,13 @@ public final class SessionServer: @unchecked Sendable {
             thread.onCommandActivity = { [weak serverWeak] running in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
                 server.fleetCommandAgents.set(agentID, running)
+            }
+            thread.fleetResultRead = { [weak serverWeak] in serverWeak?.fleet?.dispatch.readResults.contains($0) == true }
+            thread.onFleetToolAnswer = { [weak serverWeak, weak thread] output in
+                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
+                // These harnesses may cut a long answer before their model reads it, and don't say so.
+                let mayCut = thread.usesCodexContext || thread.usesMuseContext || thread.usesAntigravityContext
+                server.fleet?.dispatch.resultRead(by: agentID, in: output, limit: mayCut ? 8 * 1024 : .max)
             }
             thread.onToolFinished = { [weak serverWeak] name in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }

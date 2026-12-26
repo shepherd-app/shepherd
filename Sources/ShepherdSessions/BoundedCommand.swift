@@ -56,6 +56,9 @@ public enum BoundedCommand {
                     // there is news, or until `wakeBy`, the owner's next deadline.
                     wake: Int32? = nil,
                     wakeBy: (() -> ContinuousClock.Instant?)? = nil,
+                    // The longest sleep without news, in milliseconds: how late a cancellation or
+                    // the deadline may be noticed.
+                    idle: Int32 = 20,
                     didSpawn: (@Sendable (pid_t) -> Void)? = nil,
                     // No controlling terminal. The leader still leads its process group, so the same kill ends it.
                     ownSession: Bool = false) throws -> Result {
@@ -138,6 +141,18 @@ public enum BoundedCommand {
         var input = input ?? Data()
         var written = 0, inputOpen = true, outputOpen = true, errorsOpen = true, leaderExited = false
         let wakeFD = streamInput == nil ? -1 : wake ?? -1
+        // The leader's exit wakes the loop too: once both outputs are closed it has nothing else to
+        // wait on. An owner with a `wake` descriptor reports the exit itself.
+        let exitFD = wakeFD < 0 ? kqueue() : -1
+        defer { if exitFD >= 0 { Darwin.close(exitFD) } }
+        var exiting = false, pause = idle
+        if exitFD >= 0 {
+            _ = fcntl(exitFD, F_SETFD, FD_CLOEXEC)
+            var exit = kevent(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD),
+                              fflags: NOTE_EXIT, data: 0, udata: nil)
+            // ESRCH: it is already gone. After any other failure the loop only looks every `idle`.
+            if kevent(exitFD, &exit, 1, nil, 0, nil) != 0, errno == ESRCH { exiting = true; pause = 1 }
+        }
         while true {
             try Task.checkCancellation()
             if let streamInput {
@@ -152,14 +167,16 @@ public enum BoundedCommand {
             }
             if !leaderExited && exited(pid) {
                 leaderExited = true
+                exiting = true
                 kill(-pid, SIGKILL) // Helpers must not outlive the command, even after a clean exit.
             }
             if leaderExited && !outputOpen && !errorsOpen { break }
             var fds = [pollfd(fd: outputOpen ? outputFD : -1, events: Int16(POLLIN), revents: 0),
                        pollfd(fd: errorsOpen ? errorFD : -1, events: Int16(POLLIN), revents: 0),
                        pollfd(fd: inputOpen && written < input.count ? inputFD : -1, events: Int16(POLLOUT), revents: 0),
-                       pollfd(fd: wakeFD, events: Int16(POLLIN), revents: 0)]
-            var interval: Int32 = 20
+                       pollfd(fd: wakeFD, events: Int16(POLLIN), revents: 0),
+                       pollfd(fd: exiting ? -1 : exitFD, events: Int16(POLLIN), revents: 0)]
+            var interval = pause
             if wakeFD >= 0 {
                 interval = -1
                 if let next = wakeBy?() {
@@ -170,6 +187,8 @@ public enum BoundedCommand {
             }
             let ready = poll(&fds, nfds_t(fds.count), interval)
             if ready < 0 { if errno == EINTR { continue }; throw Failure.io(errno) }
+            // The exit event can arrive just before the leader can be reaped: look again soon, then ever later.
+            if fds[4].revents != 0 { exiting = true; pause = 1 } else if ready == 0 { pause = min(idle, pause * 2) }
             if fds[3].revents != 0 { while Darwin.read(wakeFD, &buffer, buffer.count) > 0 {} }
             // Errors first: what was logged before a reply is then in hand when the exchange reads it.
             for i in [1, 0] where fds[i].revents != 0 {

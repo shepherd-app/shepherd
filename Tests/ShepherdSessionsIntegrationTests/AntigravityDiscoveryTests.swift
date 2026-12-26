@@ -222,12 +222,14 @@ struct AntigravityDiscoveryTests {
         let again = try await client.listModels(retryFailed: true)
         #expect(again.failedHarnesses == nil && again.newThreadModels?.contains(gemini) == true)
 
-        // Signed out, though its own answer didn't say so.
+        // Signed out, though its own answer didn't say so. The first picker read returns the kept list and refreshes behind it.
         try stub.script(signedIn: false, acp: ["probeFails": "yes"])
         harness.catalog.clear()
         server.harnessOffer.invalidate(.antigravity)
-        let out = try await client.listModels()
-        #expect(out.failedHarnesses == nil && out.newThreadModels?.contains(gemini) == false)
+        try await eventually("the signed-out list without the kept model") {
+            let out = try await client.listModels()
+            return out.failedHarnesses == nil && out.newThreadModels?.contains(gemini) == false
+        }
     }
 
     #if !SHEPHERD_MANAGED_ENGINES

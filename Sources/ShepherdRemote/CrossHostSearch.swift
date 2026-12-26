@@ -167,8 +167,11 @@ public enum CrossHostSearch {
     /// Conversation search needs at least this many characters, as on the Mac (the host
     /// ignores shorter queries).
     public static let minContentQuery = 3
-    /// Requests in flight to one host at a time.
-    public static let perHostLimit = 3
+    /// Requests in flight to one host at a time. Each is a round trip, so this is what a search on a slow link waits for.
+    /// The host does not limit them: it reads one session's tail for each (a millisecond or two of one core), side by side
+    /// and ahead of its other work. 16 at once keep an older Mac with few cores busy for tens of milliseconds at most
+    /// before it gets to anything else, and that is also all a search abandoned by the next keystroke leaves running there.
+    public static let perHostLimit = 16
 
     public static func normalized(_ query: String) -> String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
