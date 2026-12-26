@@ -994,7 +994,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
         let cancellable: Bool
         switch query {
-        case .search, .changesOverview, .changesList, .changesFile, .changesBranches, .changesPatch: cancellable = true
+        case .search, .files, .changesOverview, .changesList, .changesFile, .changesBranches, .changesPatch: cancellable = true
         case .changesWriteBegan: cancellable = true // The app gives up waiting for it rather than hold a Save.
         default: cancellable = false // Undo, Redo and Revert must still await their outcome.
         }
