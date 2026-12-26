@@ -63,6 +63,44 @@ struct HarnessHistoryTests {
         #expect(context.map { $0["role"] as? String } == ["compactionSummary", "assistant", "toolResult", "user"])
     }
 
+    @Test func localHandoffKeepsTheArchiveAndBoundsOnlyEffectiveContext() throws {
+        let noise = String(repeating: "🚢\"\\\n", count: 10000)
+        let messages: [[String: Any]] = [
+            ["role": "user", "content": "superseded", "timestamp": 1],
+            ["role": "compactionSummary", "summary": "Keep schema v3", "keptMessages": 0, "timestamp": 2],
+            ["role": "assistant", "content": "Decision: use SQLite", "timestamp": 3],
+            ["role": "assistant", "content": [["type": "toolCall", "id": "A", "name": "bash", "arguments": ["command": "swift test"]],
+                                               ["type": "toolCall", "id": "B", "name": "edit", "arguments": ["path": "A.swift"]]], "timestamp": 4],
+            ["role": "toolResult", "toolCallId": "B", "content": "saved", "timestamp": 5],
+            ["role": "toolResult", "toolCallId": "A", "content": noise + "3 failed", "isError": true, "timestamp": 6],
+            ["role": "user", "content": "fix tests" + noise + "no push", "timestamp": 7]
+        ]
+        let seed = try JSONSerialization.data(withJSONObject: ["messages": messages])
+        let sizes = HarnessHistory.handoverSizes(seed: seed, held: nil)
+        let transfer = HarnessHistory.Transfer.choose(sizes: sizes, waiting: (500, true, false), limit: 6000)
+        #expect(transfer == .digest(2744))
+        let prepared = try #require(try JSONSerialization.jsonObject(with: transfer.prepare(seed)) as? [String: Any])
+        #expect(try jsonl(prepared["messages"] as! [[String: Any]]) == jsonl(messages))
+        let moved = try #require(HarnessHistory.handover(prepared, after: 6))
+        #expect(moved.whole && moved.messages.count == 1)
+        #expect(try AdapterTranscript.quoted(moved.context).utf8.count <= 3000)
+        let summary = try #require(moved.context.first?["summary"] as? String)
+        for key in ["excerpts", "Keep schema v3", "Decision: use SQLite", "bash swift test → error:", "3 failed",
+                    "edit A.swift → result: saved", "fix tests", "no push"] {
+            #expect(summary.contains(key))
+        }
+        #expect(!summary.contains("superseded"))
+        #expect(throws: HarnessHistory.Failure.self) { try HarnessHistory.Transfer.digest(32).prepare(seed) }
+    }
+
+    @Test func handoffAccountsForPendingTextAndRefusedSessions() {
+        typealias Transfer = HarnessHistory.Transfer
+        #expect(Transfer.choose(sizes: (20, 8000), waiting: (20, false, false), limit: 2000) == .delta)
+        #expect(Transfer.choose(sizes: (20, 500), waiting: (1900, false, false), limit: 2000) == .whole)
+        #expect(Transfer.choose(sizes: (0, 500), waiting: (0, true, false), limit: 2000) == .whole)
+        #expect(Transfer.choose(sizes: (0, 8000), waiting: (0, false, true), limit: 2000) == .digest(1744))
+    }
+
     /// A harness that has some of the conversation is handed the rest, or all it comes to when the host asks. Nothing is ever
     /// cut to fit: the size only says when to compact first.
     @Test func aHandoverIsWhatIsNewOrTheWholeConversation() throws {

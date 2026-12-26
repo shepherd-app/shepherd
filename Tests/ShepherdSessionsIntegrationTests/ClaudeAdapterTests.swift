@@ -1260,9 +1260,10 @@ struct ClaudeAdapterTests {
         #expect(saved.contains("before the summary") && saved.contains("iVBORw0KGgo"))
     }
 
-    /// A handover Claude Code refused as too long says what to do; the compacted one that comes next replaces it, in a new
-    /// Claude Code session.
-    @Test func aCompactedHandoverReplacesTheOneClaudeRefused() async throws {
+    /// Retry only a pre-work rejection. A second refusal remains recoverable and a completed
+    /// tool is never repeated, even when Claude's final result says the prompt was too long.
+    @Test(arguments: ["accepted", "refused", "worked"])
+    func aCompactedHandoverReplacesTheOneClaudeRefused(outcome: String) async throws {
         let root = try scratch.make()
         let cli = root.appendingPathComponent("fixture-cli"), file = root.appendingPathComponent("messages.jsonl")
         let native = root.appendingPathComponent("native.json"), seed = root.appendingPathComponent("handoff.json")
@@ -1270,6 +1271,15 @@ struct ClaudeAdapterTests {
         #!/bin/sh
         IFS= read -r request
         echo '{"type":"system","subtype":"init","session_id":"12345678-1234-4123-8123-123456789102"}'
+        printf '%s\n' "$request" >> attempts
+        if [ "\#(outcome)" = worked ]; then
+            echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c","name":"Read","input":{}}]}}'
+            echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"done"}]}}'
+        elif [ "\#(outcome)" = accepted ] && [ -f ran ]; then
+            echo '{"type":"result","is_error":false}'
+            exit 0
+        fi
+        touch ran
         echo '{"type":"result","is_error":true,"result":"Prompt is too long"}'
         """#.utf8), to: cli, mode: 0o700)
         func binding() throws -> [String: String] { try JSONDecoder().decode([String: String].self, from: Data(contentsOf: native)) }
@@ -1281,8 +1291,23 @@ struct ClaudeAdapterTests {
             .write(to: seed, atomically: true, encoding: .utf8)
         let adapter = try ClaudeAdapter(arguments, relay: ClaudeToolRelay { data in frames.withValue { $0.append(String(decoding: data, as: UTF8.self)) } })
         try adapter.receive(["type": "prompt", "message": "go on"])
-        try await eventually("the turn to fail") { frames.withValue { $0.contains { $0.contains("agent_settled") } } }
-        #expect(frames.withValue { $0.contains { $0.contains("Switch the thread to Pi or Kestrel, then back") } && !$0.contains { $0.contains("usage limits") } })
+        try await eventually("the turn to settle") { frames.withValue { $0.contains { $0.contains("agent_settled") } } }
+        let attempts = try String(contentsOf: root.appendingPathComponent("attempts"), encoding: .utf8).split(separator: "\n")
+        #expect(attempts.count == (outcome == "worked" ? 1 : 2))
+        #expect(attempts.allSatisfy { $0.contains("go on") && $0.contains("a very long talk") })
+        if outcome != "worked" { #expect(attempts.last?.contains("Local excerpts") == true) }
+        let events = frames.withValue { $0 }
+        #expect(events.filter { $0.contains("agent_start") }.count == 1)
+        #expect(events.filter { $0.contains("agent_end") }.count == 1)
+        #expect(!events.contains { $0.contains("Pi or Kestrel") || $0.contains("usage limits") })
+        let transcript = try String(contentsOf: file, encoding: .utf8)
+        #expect(transcript.components(separatedBy: "go on").count == 2)
+        if outcome == "accepted" {
+            #expect(try binding()["refused"] == nil && binding()["context"] == nil)
+            #expect(!events.contains { $0.contains("errorMessage") })
+            return
+        }
+        #expect(events.contains { $0.contains("Claude Code rejected the context. Check") })
         #expect(try binding()["context"]?.contains("a very long talk") == true && binding()["id"] != nil && binding()["refused"] != nil)
 
         let later = Date().timeIntervalSince1970 * 1000 + 60_000

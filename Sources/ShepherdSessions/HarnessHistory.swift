@@ -158,6 +158,35 @@ enum HarnessHistory {
         return Handover(messages: fresh, context: context.map(withoutImages), whole: whole)
     }
 
+    /// A fresh native session must never mistake excerpts for a delta. Only its model
+    /// input changes; messages (including media, tool IDs and timestamps) remain intact.
+    enum Transfer: Equatable {
+        case delta, whole, digest(Int)
+
+        static func choose(sizes: (new: Int, whole: Int), waiting: (bytes: Int, refused: Bool, startsOver: Bool),
+                           limit: Int) -> Self {
+            // Allow for the adapters' quotation and a smaller window than advertised after refusal.
+            let budget = max(0, (waiting.refused ? limit / 2 : limit) - 256)
+            if !waiting.refused, !waiting.startsOver, sizes.new <= budget - waiting.bytes { return .delta }
+            return sizes.whole <= budget ? .whole : .digest(budget)
+        }
+
+        func prepare(_ seed: Data) throws -> Data {
+            switch self {
+            case .delta: return seed
+            case .whole: return HarnessHistory.whole(seed)
+            case .digest(let budget):
+                guard var document = try JSONSerialization.jsonObject(with: seed) as? [String: Any],
+                      let history = handover(document, after: nil) else {
+                    throw Failure(description: "Could not read the conversation. Retry the switch.")
+                }
+                document[wholeKey] = true
+                document["context"] = try digestContext(history.context, budget: budget)
+                return try JSONSerialization.data(withJSONObject: document, options: .withoutEscapingSlashes)
+            }
+        }
+    }
+
     /// The host's word in a seed that the harness starts over with all of it.
     static let wholeKey = "whole"
 
@@ -206,7 +235,7 @@ enum HarnessHistory {
     }
 
     /// Whether a compaction counts a message among those it kept: its model was given it, and it is no summary.
-    private static func canBeKept(_ message: [String: Any]) -> Bool {
+    static func canBeKept(_ message: [String: Any]) -> Bool {
         let role = message["role"] as? String, details = message["details"] as? [String: Any]
         return role != "compactionSummary" && role != "branchSummary"
             && reachesModel(role: role, customType: message["customType"] as? String, kind: details?["kind"] as? String, event: details?["event"] as? String)

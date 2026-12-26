@@ -38,6 +38,10 @@ final class ClaudeAdapter: @unchecked Sendable {
     /// The last turn was too long for the model: the host hands over the whole conversation, compacted, when the thread
     /// next comes back (`ClaudeHarness.pendingHandover`).
     private var refused = false
+    /// A context rejection is safe to retry only before this CLI has done any work.
+    /// The second process stays inside the same host turn and can never retry again.
+    private var canRepack = false
+    private var repack = false
     /// Settings ▸ Claude Code ▸ Memory as this Claude session started. A resumed session keeps its first system prompt,
     /// so a later change reaches only the next session.
     private var remembers = false
@@ -480,6 +484,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now,
                               "content": [["type": "text", "text": raw]] + (command["images"] as? [Frame] ?? [])]
         if custom { for key in ["customType", "details", "display"] { message[key] = command[key] } }
+        canRepack = false
         steers.append((text, message, command))
     }
 
@@ -557,7 +562,7 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func prompt(_ command: Frame, custom: Bool, rows: [Frame] = [],
-                        emitUserMessage: Bool = true, resumingRecovery: Bool = false) throws {
+                        emitUserMessage: Bool = true, resumingRecovery: Bool = false, retryText: String? = nil) throws {
         let account = try account?.onActiveRuntime()
         guard let executable = account?.program.path ?? options["--executable"], let instructions = options["--instructions"],
               let config = options["--mcp-config"], let workspace = options["--workspace"], let tools = options["--tools"] else {
@@ -565,14 +570,17 @@ final class ClaudeAdapter: @unchecked Sendable {
         }
         let skills = ClaudeSkills(skillRoots)
         let raw = command[custom ? "content" : "message"] as? String ?? ""
-        let text = try (custom || resumingRecovery) ? raw : skills.expanded(raw)
+        let text = try retryText ?? ((custom || resumingRecovery) ? raw : skills.expanded(raw))
+        let priorCount = history.count
+        let historyBytes = context?.utf8.count ?? 0
+        let resumed = nativeID != nil
         let images = command["images"] as? [Frame] ?? []
         var message: Frame = ["role": custom ? "custom" : "user", "timestamp": now, "content": [["type": "text", "text": text]] + images]
         if custom {
             if command["triggerTurn"] as? Bool != true { return try join(message, from: command) }
             for key in ["customType", "details", "display"] { message[key] = command[key] }
         }
-        if !resumingRecovery {
+        if !resumingRecovery, retryText == nil {
             recovery = RecoveryState(active: true)
             try? saveRecovery()
         }
@@ -673,8 +681,12 @@ final class ClaudeAdapter: @unchecked Sendable {
         unread.removeAll(); lastFailure = nil
         background.removeAll(); stoppedWork.removeAll(); stoppedByPerson.removeAll(); tasks.removeAll(); reported.removeAll(); backgrounded = false; turnOver = false; idle = false; restarting = false; waitingOn = nil
         if nativeID == nil { counted = 0 }
-        relay.emit(["type": "agent_start"])
-        try appendRows(rows)
+        repack = false
+        canRepack = retryText == nil && priorCount > 0 && historyBytes > 0 && !resumingRecovery && !helper
+        if retryText == nil {
+            relay.emit(["type": "agent_start"])
+            try appendRows(rows)
+        }
         if emitUserMessage {
             relay.emit(["type": "message_start", "message": message]); try finish(message)
         }
@@ -697,6 +709,10 @@ final class ClaudeAdapter: @unchecked Sendable {
                 }
             } catch { lock.withLock { stop() } }
             cli.waitUntilExit()
+            // Wait for exit before creating the replacement. Read only the history before
+            // this prompt; the prompt, images and input-gate rows are supplied separately.
+            let prior = lock.withLock { repack && !aborted ? Array(history.prefix(priorCount)) : [] }
+            let compact = prior.isEmpty ? nil : try? HarnessHistory.repacked(prior, bytes: historyBytes, resumed: resumed)
             lock.withLock {
                 // The reply had ended when the CLI left between turns: nothing was cut short but background work.
                 if turnOver, !aborted { finished = true }
@@ -715,6 +731,23 @@ final class ClaudeAdapter: @unchecked Sendable {
                 _ = gates.takeAll()
                 relay.cancelAll()
                 process = nil
+                if repack, !aborted {
+                    repack = false
+                    do {
+                        guard let compact else { throw CocoaError(.fileReadCorruptFile) }
+                        let tail = context?.dropFirst(given) ?? ""
+                        (nativeID, context, counted) = (nil, compact + String(tail), nil)
+                        try saveBinding()
+                        try finish(["role": "custom", "customType": "claude-context", "display": true, "timestamp": now,
+                                    "content": [["type": "text", "text": "Claude Code rejected the context. Retrying once with local history excerpts. Full history is unchanged."]]])
+                        try self.prompt(command, custom: custom, rows: rows, emitUserMessage: false, retryText: text)
+                        return
+                    } catch {
+                        recovery.active = false
+                        try? saveRecovery()
+                        try? failure("Could not restart Claude Code with shorter history. Check the installation and retry this message.")
+                    }
+                }
                 // Stop doesn't run on cancellation or failure. Let the host pause any active goal.
                 if gates.settle, aborted || failed || !finished {
                     ask("settle_gate", ["outcome": aborted ? "aborted" : "error"]) { [self] answer in
@@ -849,6 +882,20 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func consume(_ event: Frame) throws {
+        if repack { return }
+        // A completed tool is just as unsafe to repeat as one still running. Claude can
+        // emit a synthetic API error assistant before the authoritative result.
+        switch event["type"] as? String {
+        case "assistant":
+            if event["isApiErrorMessage"] as? Bool == true, let message = event["message"] as? Frame,
+               Self.texts(message).first?.hasPrefix("Prompt is too long") == true { return }
+            canRepack = false
+        case "control_request", "stream_event": canRepack = false
+        case "user" where event["isReplay"] as? Bool != true: canRepack = false
+        case "system" where event["subtype"] as? String == "task_started":
+            canRepack = false
+        default: break
+        }
         // Claude Code's own subagents report under the call that started them. Their words and calls aren't the thread's.
         if event["parent_tool_use_id"] is String, ["assistant", "user", "stream_event"].contains(event["type"] as? String) { return }
         // A turn begins, whoever started it: a message of the person's, or Claude Code itself.
@@ -996,13 +1043,18 @@ final class ClaudeAdapter: @unchecked Sendable {
             if failed, (event["result"] as? String)?.hasPrefix("Prompt is too long") == true {
                 refused = true
                 try saveBinding()
-                try failure("This conversation is too long for Claude Code. Switch the thread to Pi or Kestrel, then back: Shepherd compacts it on the way.")
+                if canRepack, !backgrounded, !restarting, steers.isEmpty, !aborted {
+                    repack = true
+                } else {
+                    try failure("Claude Code rejected the context. Check any work already done, then send a shorter message or remove large attachments.")
+                }
             } else if failed { try failure("Claude Code couldn't finish this turn. Check the account and its usage limits in Settings.") }
             else {
                 let unread = context?.dropFirst(given) ?? ""
                 (context, given, refused) = (unread.isEmpty ? nil : String(unread), 0, false)
                 try saveBinding()
             }
+            canRepack = false
             if let usage = event["usage"] as? Frame {
                 let current = Self.tokens(usage)
                 var totals = stats["tokens"] as? [String: Int] ?? [:]
@@ -1038,6 +1090,12 @@ final class ClaudeAdapter: @unchecked Sendable {
             // stdin closed none of that turn's hooks or Shepherd's tools could be answered.
             turnOver = true
             stoppedWork.removeAll()
+            if repack {
+                finished = true
+                closeInput()
+                endProcess()
+                return
+            }
             recovery.active = false
             recovery.activeTools = []
             recovery.interruptedTools = []
@@ -1125,6 +1183,7 @@ final class ClaudeAdapter: @unchecked Sendable {
         guard let writer = input, let id = event["request_id"] as? String,
               let request = event["request"] as? Frame, request["subtype"] as? String == "hook_callback" else { return }
         func answer(_ output: Frame = [:]) {
+            guard input === writer else { return }
             let response: Frame = ["subtype": "success", "request_id": id, "response": output]
             guard let data = try? JSONSerialization.data(withJSONObject: ["type": "control_response", "response": response] as Frame) else { return }
             writes.async { try? writer.write(contentsOf: data + Data([10])) }
@@ -1273,8 +1332,11 @@ final class ClaudeAdapter: @unchecked Sendable {
     }
 
     private func closeInput() {
-        try? input?.close()
+        guard let writer = input else { return }
         input = nil
+        // A rejected or short-lived CLI can exit before the queued write of a
+        // context request. Foundation raises an exception on a closed FileHandle.
+        writes.async { try? writer.close() }
     }
 
     /// Claude Code's categories by its own ids, with its own names as labels. Only what is in the

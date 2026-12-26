@@ -52,6 +52,12 @@ public struct ClaudeHarness: AgentHarness {
         HarnessHistory.pending("context", in: directory(sessionID)?.appendingPathComponent("native.json"))
     }
 
+    func handoffWindow(model: String) -> Int? {
+        let alias = model.split(separator: "/").last.map(String.init) ?? model
+        let known = ClaudeOptions.window(of: alias, root: home)
+        return ClaudeOptions.read(root: home).compactWindow(modelWindow: known) ?? known
+    }
+
     static func listing(_ models: [ClaudeAccount.Model]) -> ModelListing {
         let ids = models.map { "anthropic/" + $0.id }
         return ModelListing(models: ids, defaultModel: ids.first,

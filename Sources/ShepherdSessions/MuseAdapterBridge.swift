@@ -323,6 +323,8 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
+    private static let inputTooLarge = "The message is too large for Muse Code. Shorten it or remove an attachment."
+
     func receiveServer(_ frame: MuseFrame) throws {
         guard let method = frame["method"] as? String else {
             guard let id = frame["id"] as? Int, let reply = pending.removeValue(forKey: id) else { return }
@@ -332,7 +334,7 @@ final class MuseBridge: ToolHookAdapter {
             // Do not proxy arbitrary error.data or diagnostics: invalid MCP configuration
             // can include credentials. Branch on the stable category, not server prose.
             switch (error?["data"] as? MuseFrame)?["kind"] as? String {
-            case "inputTooLarge": failure = "The message is too large for Muse Code. Shorten it or remove an attachment."
+            case "inputTooLarge": failure = Self.inputTooLarge
             case "backpressured", "overloaded": failure = "Muse Code is busy. Try again shortly."
             case "sessionInUse": failure = "This Muse Code session is already open."
             case "sessionNotFound": failure = "Muse Code could not find this saved session."
@@ -636,7 +638,7 @@ final class MuseBridge: ToolHookAdapter {
         }
     }
 
-    private func submit(_ frame: MuseFrame, selection: MuseSkills.Selection?,
+    private func submit(_ frame: MuseFrame, selection: MuseSkills.Selection?, retry: Bool = false,
                         then: ((MuseBridge, _ error: String?) throws -> Void)? = nil) throws {
         let id = Self.commandID()
         let steering = turn != nil && frame["streamingBehavior"] as? String == "steer"
@@ -686,7 +688,16 @@ final class MuseBridge: ToolHookAdapter {
             if error != nil {
                 bridge.reports.insert(contentsOf: context, at: 0)
                 for section in due.keys { bridge.sentInstructions.removeValue(forKey: section) }
-                bridge.submissions.removeValue(forKey: id)
+                let outstanding = bridge.submissions.removeValue(forKey: id)
+                // MSP rejected turn/start before accepting the command. Never replay
+                // an accepted submission, a steer, or a request that Stop overtook.
+                if error == Self.inputTooLarge, !retry, !steering, outstanding != nil, !bridge.stopSent,
+                   !bridge.started, bridge.turn == nil, bridge.submissions.isEmpty, try bridge.history.reduceHandoff() {
+                    try bridge.finish(["role": "custom", "customType": "muse-context", "display": true,
+                                       "timestamp": Date().timeIntervalSince1970 * 1000,
+                                       "content": [["type": "text", "text": "Muse Code rejected the context. Retrying once with local history excerpts. Full history is unchanged."]]])
+                    return try bridge.submit(frame, selection: selection, retry: true, then: then)
+                }
                 // The run it was to carry on is over: its goal stops on the person.
                 if carried, bridge.turn == nil {
                     var failed = bridge.assistant([], stop: "error")

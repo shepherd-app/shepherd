@@ -705,6 +705,20 @@ struct CodexAdapterTests {
         #expect(handovers(fixture).count == count)
     }
 
+    @Test func contextRefusalDuringInjectionOpensOnceWithExcerptsBeforeServing() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(seed(fixture))
+        try fixture.greet(bridge)
+        try fixture.answer(bridge, "thread/start", Fixture.opened("too-long"))
+        try fixture.refuse(bridge, "thread/inject_items", "too long", data: ["codexErrorInfo": "contextWindowExceeded"])
+        #expect(fixture.requests("thread/start").count == 2)
+        try fixture.answer(bridge, "thread/start", Fixture.opened("fresh"))
+        let quote = try #require(handovers(fixture).last)
+        #expect(quote.contains("Local excerpts") && quote.contains("pick a day"))
+        try fixture.answer(bridge, "thread/inject_items", [:])
+        #expect(bridge.threadID == "fresh" && fixture.requests("turn/start").isEmpty)
+    }
+
     @Test func aHandoverInterruptedOnAnExistingThreadMovesToANewOne() throws {
         let fixture = Fixture()
         let first = try fixture.open()
