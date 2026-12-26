@@ -3218,7 +3218,8 @@ public final class SessionServer: @unchecked Sendable {
         // So does a question its harness still holds (`Agent.keptQuestion`).
         func asks(_ agent: Agent) -> Bool { agent.keptQuestion != nil && agent.engine == .muse && agent.movedTo == nil }
         let staleGoals = store.state.agents.contains { restored($0.goalState) != $0.goalState || waits($0) || asks($0) }
-        if staleGoals || !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
+        let staleReviews = store.state.agents.contains { $0.orchestrator?.work.contains { $0.reviewMark?.action == .readyToMerge } == true }
+        if staleReviews || staleGoals || !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
             || !runAgents.isEmpty || staleDesigns || !store.state.projects.isEmpty || !store.state.projectExecutions.isEmpty
             || store.state.agents.contains(where: { $0.coordinatorFor != nil }) {
             var restartWakes = Set<ProjectID>()
@@ -3230,6 +3231,12 @@ public final class SessionServer: @unchecked Sendable {
                         }
                     }
                     for i in state.agents.indices {
+                        if staleReviews, var lead = state.agents[i].orchestrator {
+                            for item in lead.work where item.reviewMark?.action == .readyToMerge {
+                                if let thread = item.threadID { lead.lookupUnavailable(thread) }
+                            }
+                            state.agents[i].orchestrator = lead
+                        }
                         state.agents[i].goalState = restored(state.agents[i].goalState)
                         if asks(state.agents[i]) {
                             state.agents[i].status = .blocked
@@ -7289,6 +7296,9 @@ public final class SessionServer: @unchecked Sendable {
         }
         fleet?.connectionClosed(client.fd)
         clients.removeValue(forKey: client.fd)
+        for (id, delivery) in peerDeliveries where delivery.receipt != nil && delivery.client === client && !delivery.dispatched {
+            peerDeliveries.removeValue(forKey: id)
+        }
         for span in client.personWrites { changes.endWrite(span) }
         client.personWrites.removeAll()
         for (token, request) in agentRequests where !request.deletionConfirmed && (request.caller === client || request.target === client) {
@@ -8521,13 +8531,22 @@ public final class SessionServer: @unchecked Sendable {
             peerDeliveries.removeValue(forKey: id)
             return
         }
+        if let wake = pending.receipt?.wake, !wake.allowed(on: self, for: pending.agentID) {
+            peerDeliveries.removeValue(forKey: id)
+            return
+        }
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
-        thread.send(id: UUID(), text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
+        let operation = pending.receipt?.wake.operation ?? UUID()
+        thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
                     fromPerson: false) { [weak self] result in
-            // Refusal stays fenced until exit; successful dispatch or queueing is now tracked.
-            if case .accepted = result { self?.peerDeliveries.removeValue(forKey: id) }
+            if case .accepted(let accepted) = result, accepted == operation {
+                self?.peerDeliveries.removeValue(forKey: id)?.receipt?.accepted()
+            } else if self?.peerDeliveries[id]?.receipt != nil {
+                // The Orchestrator's durable outbox still owns this work.
+                self?.peerDeliveries.removeValue(forKey: id)
+            }
         }
     }
 
@@ -8535,9 +8554,19 @@ public final class SessionServer: @unchecked Sendable {
     /// connection, or directly to a live non-Pi RPC thread for `.task` delivery.
     /// Returns false when the agent has no live connection/servable thread, or dispatch fails.
     public func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task, fleetResultID: UUID? = nil) async -> Bool {
+        await pushMessage(toAgent: agentID, text: text, delivery: delivery, fleetResultID: fleetResultID, wake: nil)
+    }
+
+    func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task,
+                     fleetResultID: UUID? = nil, wake: OrchestratorWake?) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
-                guard !movingThreads.contains(agentID), peerDeliveries.count < 4096,
+                if let wake, let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
+                    continuation.resume(returning: true)
+                    return
+                }
+                guard wake?.allowed(on: self, for: agentID) != false,
+                      !movingThreads.contains(agentID), peerDeliveries.count < 4096,
                       peerDeliveries.values.filter({ $0.agentID == agentID }).count < 64 else {
                     continuation.resume(returning: false)
                     return
@@ -8561,8 +8590,15 @@ public final class SessionServer: @unchecked Sendable {
                         store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
                     }
                     peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text, delivery: delivery, fleetResultID: fleetResultID)
+                    if let wake {
+                        peerDeliveries[id]?.receipt = OrchestratorReceipt(wake, continuation)
+                        queue.asyncAfter(deadline: .now() + .seconds(5)) { [weak self] in
+                            guard self?.peerDeliveries[id]?.dispatched == false else { return }
+                            self?.peerDeliveries.removeValue(forKey: id)
+                        }
+                    }
                     enqueuePayload(payload, to: client)
-                    continuation.resume(returning: clients[client.fd] === client)
+                    if wake == nil { continuation.resume(returning: clients[client.fd] === client) }
                     return
                 }
                 // Non-Pi harnesses (Kestrel, Muse, Claude, Codex, Antigravity) have no persistent extension socket;
@@ -8575,9 +8611,10 @@ public final class SessionServer: @unchecked Sendable {
                     return
                 }
                 thread.lastInputFromPerson = false
-                thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true,
+                let operation = wake?.operation ?? UUID()
+                thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
                             fleetResultID: fleetResultID, fromPerson: false) { result in
-                    if case .accepted = result { continuation.resume(returning: true) }
+                    if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
                 }
             }
@@ -12091,6 +12128,7 @@ public final class SessionServer: @unchecked Sendable {
         let text: String
         let delivery: AgentMessageDelivery
         let fleetResultID: UUID?
+        var receipt: OrchestratorReceipt?
         var received = false
         var dispatched = false
     }
@@ -14372,6 +14410,7 @@ extension SessionServer {
         if fleet?.dispatch.holdsHandoff == true { return "moving a thread" }
         if keptStarts.values.contains(where: \.retrying) { return "starting an agent" }
         if !switchedTurnWaits.isEmpty { return "continuing a turn on another account" }
+        if peerDeliveries.values.contains(where: { $0.receipt != nil }) { return "delivering orchestrator news" }
         // One inside this process takes a message at once.
         if peerDeliveries.values.contains(where: { $0.delivery == .task && !$0.received && $0.client?.hostTools != nil }) { return "delivering a message" }
         // Prepared and sent to its agent in moments; then it is the agent's turn, and carried.
