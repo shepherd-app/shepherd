@@ -6,18 +6,17 @@ extension OrchestratorDesk {
     /// False means local and is possible only before claiming a dispatch.
     func startOnFleet(_ item: OrchestratorWork, parent: Agent, lead: OrchestratorLead, space: Space?,
                       model: String?, defaults: ThreadHosting.Defaults) async throws -> Bool {
-        if item.after.contains(where: { lead[$0]?.placement?.remote != nil && lead[$0]?.state == .inReview }) {
-            throw OrchestratorRefusal("The prerequisite branch is on another Mac. Bring it here before starting dependent work.")
-        }
+        let revision = try OrchestratorRevision.required(for: item, in: lead)
         guard let requested = item.requestedHost, requested != "local", item.placement != .local else { return false }
         let auto = FleetPlacement.isAuto(requested)
         guard let space, !space.hidden, !space.holdsThreads, let key = space.repoKey, let model,
-              item.after.isEmpty, item.reviews == nil, auto || UUID(uuidString: requested) != nil else {
+              auto || UUID(uuidString: requested) != nil else {
             if auto { return false }
             throw OrchestratorRefusal("Remote work needs a project with a known repository and model.")
         }
-        let pin = await Task.detached { () -> FleetDispatchGit.Pin? in
+        let pin = try await Task.detached { () throws -> FleetDispatchGit.Pin? in
             let path = (space.path as NSString).expandingTildeInPath
+            if let revision { return try revision.pin(in: path, repoKey: key) }
             guard FleetRepoKeys.key(folder: path) == key else { return nil }
             let base = GitWorktree.resolveBase(repo: path, mode: defaults.worktreeBaseMode,
                 fetchFirst: defaults.worktreeFetchBeforeCreate, projectBase: space.worktreeBase).startPoint ?? "HEAD"
@@ -38,7 +37,8 @@ extension OrchestratorDesk {
         }
         guard let flight else { return false }
         let claimed = try? await change(parent.id) { lead, now in
-            lead.claimRemote(item.id, remote: flight.remote, model: model, thinking: thinking, at: now)
+            guard try OrchestratorRevision.required(for: item, in: lead) == revision else { return false }
+            return lead.claimRemote(item.id, remote: flight.remote, model: model, thinking: thinking, at: now)
         }
         await server.queue.run { [server] in
             guard let engine = server.fleet?.dispatch else { return }

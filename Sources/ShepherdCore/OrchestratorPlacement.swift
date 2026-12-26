@@ -20,6 +20,8 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public let commit: String
     public var agentID: AgentID?
     public var branch: String?
+    /// Receiver-observed branch tip, distinct from the immutable dispatch base.
+    public var head: String?
     public var result: String?
 
     public init(dispatchID: UUID, hostID: UUID, name: String, repoKey: String, commit: String) {
@@ -60,6 +62,11 @@ extension OrchestratorLead {
         switch record.state {
         case .delivering, .done:
             guard let text = record.resultText else { return false }
+            if let facts = record.resultBranchFacts, let head = facts.head,
+               (head.count == 40 || head.count == 64), head.allSatisfy(\.isHexDigit) {
+                remote.branch = facts.branch
+                remote.head = head
+            }
             remote.result = String(text.suffix(OrchestratorUpdate.textLimit))
             work[i].set(work[i].kind == .change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
             tell(id, .finished, text, at: now)

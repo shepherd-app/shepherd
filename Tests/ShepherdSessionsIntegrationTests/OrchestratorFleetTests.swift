@@ -64,6 +64,45 @@ struct OrchestratorFleetTests {
         #expect(b.dispatched.count == 1 && a.sent().count == 1)
     }
 
+    @Test(arguments: [false, true])
+    func namedWorkerUsesUnpushedPrerequisiteInsteadOfCheckout(review: Bool) async throws {
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let branch = "orchestrator/w1-agent/example"
+        try git(["switch", "-c", branch], in: a.folder)
+        try git(["commit", "--allow-empty", "-m", "Prerequisite"], in: a.folder)
+        let sha = try Fleet.head(a.folder)
+        try git(["switch", "-"], in: a.folder)
+        #expect(try Fleet.head(a.folder) == origin.sha)
+        let (parent, desk) = try await lead(on: a)
+        let id = parent.agent.id, space = a.space.id, worker = AgentID()
+        try await desk.change(id) { lead, now in
+            let source = try lead.add(.init(title: "Source", brief: "Change", spaceID: space), at: now)
+            _ = lead.claim(source, thread: worker, branch: branch, at: now)
+            lead.turnEnded(worker, text: "Committed", pullRequest: nil, at: now)
+            lead.updates.removeAll()
+        }
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Verify", brief: "stall", kind: .research,
+            after: review ? nil : ["W1"], reviews: review ? 1 : nil, host: b.name)]), from: id)
+        try await Fleet.wait("dependent placement") { !a.sent().isEmpty || desk.lead(id)?[2]?.state == .failed }
+        let sent = try #require(a.sent().first, "\(String(describing: desk.lead(id)?[2]))")
+        #expect(sent.commitSHA == sha)
+        let thread = try await b.runningThread(dispatch: sent.id)
+        let path = try #require(thread.worktreePath)
+        #expect(try Fleet.head(URL(fileURLWithPath: path)) == sha)
+        #expect(try Fleet.head(a.folder) == origin.sha)
+        let key = try #require(a.space.repoKey)
+        for bad in ["missing", "bad..name", "HEAD", branch + "^"] {
+            #expect(throws: OrchestratorRefusal.self) {
+                try OrchestratorRevision(source: 1, branch: bad).pin(in: a.folder.path, repoKey: key)
+            }
+        }
+        #expect(throws: OrchestratorRefusal.self) {
+            try OrchestratorRevision(source: 1, branch: branch).pin(in: a.folder.path, repoKey: "other")
+        }
+    }
+
     @Test func namedWorkerChecksDestinationAndDoesNotFallBack() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }

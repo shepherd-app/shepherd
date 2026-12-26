@@ -136,9 +136,6 @@ final class OrchestratorDesk {
             for draft in drafts {
                 let space = try Self.space(draft.project, home: home, in: state)
                 let host = try await server.workerDestination(draft.host?.trimmingCharacters(in: .whitespacesAndNewlines), parent: id)
-                if UUID(uuidString: host) != nil, draft.reviews != nil || draft.after?.isEmpty == false {
-                    throw OrchestratorRefusal("Branch-dependent work requires a local worker.")
-                }
                 ready.append((.init(title: draft.title, brief: draft.brief, kind: draft.kind ?? .change, spaceID: space, model: draft.model,
                                     thinking: draft.thinking, reviews: draft.reviews, host: host), draft.after ?? []))
             }

@@ -27,12 +27,16 @@ struct OrchestratorPlacementTests {
         lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
         #expect(lead.updates.isEmpty, "wrong destination")
         record.targetHostID = remote.hostID
+        let head = String(repeating: "b", count: 40)
+        record.resultBranchFacts = .init(branch: "fleet/actual", head: head)
         lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
         #expect(lead[1]?.state == .inReview && lead.updates.map(\.work) == [1])
-        #expect(lead[1]?.branch == nil && lead[1]?.placement?.remote?.branch == "fleet/ship")
+        #expect(lead[1]?.branch == nil && lead[1]?.placement?.remote?.branch == "fleet/actual")
         lead.updates.removeAll()
         lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
         lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        #expect(lead[1]?.placement?.remote?.head == head)
+        #expect(lead[1]?.placement?.remote?.commit == remote.commit)
         #expect(lead.updates.isEmpty)
     }
 

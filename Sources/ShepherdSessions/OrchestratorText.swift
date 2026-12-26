@@ -45,6 +45,7 @@ enum OrchestratorText {
         if let remote = item.placement?.remote {
             lines.append("Fleet: \(remote.dispatchID) on \(remote.hostID), base \(remote.commit)")
             if let branch = remote.branch { lines.append("Remote branch: \(branch)") }
+            if let head = remote.head { lines.append("Remote head: \(head)") }
             if let agent = remote.agentID { lines.append("Remote thread: \(agent.rawValue)") }
         }
         if let branch = item.branch { lines.append("Branch: \(branch)") }
