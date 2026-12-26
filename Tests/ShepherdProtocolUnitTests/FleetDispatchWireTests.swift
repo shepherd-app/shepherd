@@ -6,6 +6,18 @@ import Testing
 /// A Goal loop's step placed on another Mac (`fleet.dispatch.loop.v1`): the step rides the create and both Macs' records, its report
 /// rides the result back, and each decodes as none from a build that sends neither.
 struct FleetDispatchWireTests {
+    @Test func workerHostAndIdentityRoundTrip() throws {
+        let request = OrchestratorCall.dispatch(work: [.init(title: "Ship", brief: "Check", host: "Studio")])
+        #expect(try JSONDecoder().decode(OrchestratorCall.self, from: JSONEncoder().encode(request)) == request)
+        let old = Data(#"{"dispatch":{"work":[{"title":"Ship","brief":"Check"}]}}"#.utf8)
+        #expect(try JSONDecoder().decode(OrchestratorCall.self, from: old) == .dispatch(work: [.init(title: "Ship", brief: "Check")]))
+        var create = FleetDispatchCreate(dispatchID: UUID(), task: "Check", title: "Ship", repoKey: "repo",
+                                         from: .init(hostID: Self.mac, hostName: "Mac", agentTitle: "Lead"))
+        create.orchestratorWork = 7
+        #expect(try JSONDecoder().decode(FleetDispatchCreate.self, from: JSONEncoder().encode(create)) == create)
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetDispatchOrchestratorCapability))
+    }
+
     static let mac = UUID(uuidString: "9b2f6c1e-4a7d-4e0b-8c3a-2d5f7a9b1c0e")!
     static let step = FleetLoopStep(automationID: AutomationID(rawValue: "loop-1"), cycleID: UUID(uuidString: "1f0c9a52-6b3e-4d1a-9e8f-2c7b5a4d3e10")!,
                                     step: .solutions, suggestionID: "s1", agentID: AgentID(rawValue: "step-agent"))

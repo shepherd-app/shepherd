@@ -102,6 +102,8 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
     /// A Goal loop's step (`kind == .loopStep`): which loop, cycle and step its thread works on. Only a Mac that offers
     /// `fleet.dispatch.loop.v1` is sent one.
     public var loopStep: FleetLoopStep?
+    /// Sender's W number. Its desk, not Fleet's ordinary parent message, owns the result.
+    public var orchestratorWork: Int?
 
     public init(dispatchID: UUID, kind: FleetDispatchRecord.Kind = .agentDispatch, task: String, title: String, repoKey: String,
                 commitSHA: String? = nil, subdir: String? = nil, branch: String? = nil, model: String? = nil, thinking: String? = nil,
@@ -127,7 +129,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         self.repo = repo
     }
 
-    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences, loopStep }
+    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences, orchestratorWork, loopStep }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -148,6 +150,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         start = try c.decodeIfPresent(FleetThreadStart.self, forKey: .start)
         move = try c.decodeIfPresent(FleetMoveHandoff.self, forKey: .move)
         designReferences = try c.decodeIfPresent([String].self, forKey: .designReferences) ?? []
+        orchestratorWork = try c.decodeIfPresent(Int.self, forKey: .orchestratorWork)
         loopStep = try c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
     }
 
@@ -170,6 +173,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         try c.encodeIfPresent(start, forKey: .start)
         try c.encodeIfPresent(move, forKey: .move)
         if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
+        try c.encodeIfPresent(orchestratorWork, forKey: .orchestratorWork)
         try c.encodeIfPresent(loopStep, forKey: .loopStep)
     }
 }
@@ -414,7 +418,7 @@ public struct FleetDispatchInfo: Codable, Hashable, Sendable {
 
     public init(_ record: FleetDispatchRecord) {
         self.init(dispatchID: record.id.uuidString.lowercased(), state: record.state.rawValue, host: record.targetHostName, title: record.title,
-                  branch: record.branch, activity: record.state == .running ? record.activity : nil, resultText: record.resultText, branchFacts: record.resultBranchFacts,
+                  branch: record.branch, activity: record.state == .running || record.checkingDelivery == true ? record.deliveryActivity : nil, resultText: record.resultText, branchFacts: record.resultBranchFacts,
                   failure: record.failure, detail: record.failureDetail, without: record.without.isEmpty ? nil : record.without)
         lastThreadEventAt = record.state == .running ? record.lastThreadEventAt : nil
         hostRunningDispatches = record.state == .waitingRoom ? record.hostRunningDispatches : nil
