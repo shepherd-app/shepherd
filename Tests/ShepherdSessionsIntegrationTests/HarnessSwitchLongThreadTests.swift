@@ -16,13 +16,14 @@ import ShepherdTestSupport
 struct HarnessSwitchLongThreadTests {
     /// The most conversation a model is handed here, in bytes: far under what the thread holds.
     fileprivate static let limit = 6_000
+    private static let decision = "Decision: keep the existing SQLite schema and migrate only the index."
     private static let newest = "the newest answer on Muse Code"
 
     /// A person's long talk with Muse Code: `count` messages of about 700 bytes, a user's then an assistant's.
     private static func conversation(_ count: Int = 24) -> [[String: Any]] {
         let start = (Date().timeIntervalSince1970 * 1000).rounded() - 3_600_000
         return (0..<count).map { index in
-            let said = index == count - 1 ? newest : "message \(index) " + String(repeating: "abcdefghi ", count: 64)
+            let said = index == count - 1 ? newest : index == 3 ? decision : "message \(index) " + String(repeating: "abcdefghi ", count: 64)
             return ["role": index.isMultiple(of: 2) ? "user" : "assistant", "content": [["type": "text", "text": said]],
                     "timestamp": start + Double(index) * 1000]
         }
@@ -65,6 +66,7 @@ struct HarnessSwitchLongThreadTests {
         // What Claude Code's model is given with its first message: the newest of it, in the room it has.
         let given = try rig.given()
         #expect(given.size > 0 && given.size <= Self.limit, "\(given.size) bytes")
+        #expect(given.context.contains(Self.decision), "the earlier design decision reaches Claude, not just the archive")
         #expect(given.context.contains(Self.newest) && given.context.contains("hello from Muse"))
         #expect(!rig.claude.pendingHandover(sessionID: rig.session).refused)
 
@@ -182,6 +184,7 @@ struct HarnessSwitchLongThreadTests {
         let context = try #require(binding["context"])
         #expect(!context.contains("what Claude Code refused"), "what it refused is not handed to it again")
         #expect(context.contains(Self.newest))
+        #expect(context.contains(Self.decision), "retain decisions predating the refused session’s cutoff")
         // A model that refused has less room than its window says.
         let given = try rig.given()
         #expect(given.size > 0 && given.size <= Self.limit / 2, "\(given.size) bytes")

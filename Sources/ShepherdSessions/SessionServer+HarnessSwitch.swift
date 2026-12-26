@@ -486,10 +486,11 @@ extension SessionServer {
             await enqueueValue {
                 if plan.restart {
                 } else if let thread = self.rpcThread(forAgent: agentID) {
-                    thread.recordHarnessSwitch(mark)
+                    let note: String?
                     if case .digest = plan.transfer {
-                        thread.recordHostNotice("\(name) will use local excerpts to fit its context window. The full history is still here.", level: .info, kept: true)
-                    }
+                        note = "\(name) will use local excerpts to fit its context window. The full history is still here."
+                    } else { note = nil }
+                    thread.recordHarnessSwitch(mark, preparation: note)
                 } else {
                     self.originStore.update(sessionID: plan.agent.effectivePiSessionID, change: .harnessSwitch(mark), generation: 0) { _ in }
                 }
@@ -596,9 +597,11 @@ extension SessionServer {
         guard case .digest = await prepare() else { return nil }
         guard await enqueueValue({ self.harnessSwitches[agentID]?.calledOff == false }) else { return nil }
         let name = move.target.name, from = harnessName(move.from)
-        await answerClients()
         // A parked turn is not idle: a compact command would interrupt it.
+        // A local handoff answers on service like a short one, not before a failed
+        // destination has been restored or its previous failure notice has gone.
         guard !midTurn, move.from == .pi || move.from == .kestrel else { return nil }
+        await answerClients()
         if !move.runs {
             // Starting it here would run what it was stopped with, on the harness the person is leaving.
             if let saved = await enqueueValue({ self.handOffCheckpoint(for: agentID) }), saved.active || (!saved.paused && !saved.items.isEmpty) {
