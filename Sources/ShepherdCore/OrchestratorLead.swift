@@ -67,6 +67,19 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             }
             made.append((work.title, try next.add(draft, at: now)))
         }
+        // Until branch handoff is available all edges requiring an unmerged checkout
+        // must stay on this Mac. Validate the entire graph before committing any row.
+        for (_, id) in made {
+            guard let item = next[id], !item.after.isEmpty || item.reviews != nil else { continue }
+            for number in [id] + item.after + [item.reviews].compactMap({ $0 }) {
+                guard let i = next.index(number), next.work[i].state.isOpen else { continue }
+                let row = next.work[i]
+                guard row.placement?.remote == nil, row.requestedHost == nil || row.requestedHost == "local" || FleetPlacement.isAuto(row.requestedHost) else {
+                    throw OrchestratorRefusal("W\(number) needs a local branch for this dependency. Dispatch the chain locally.")
+                }
+                next.work[i].requestedHost = "local"
+            }
+        }
         self = next
         let numbers = made.map(\.id)
         if let callID {
@@ -111,7 +124,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Waiting work that nothing holds back, in the order it was asked for. There is no limit on how much runs at once.
     public var startable: [OrchestratorWork] {
-        stopped ? [] : work.filter { $0.state == .waiting && blocker(of: $0) == nil }
+        stopped ? [] : work.filter { $0.state == .waiting && $0.placement?.remote == nil && blocker(of: $0) == nil }
     }
 
     /// The first thing `item` waits for, in words, or nil. Work it follows only has to have a branch to build on and a
@@ -138,7 +151,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Asked again as its thread is about to be made: false when it must not start after all. The thread is recorded before it
     /// exists, so nothing it does can come first; the brief stays until it does.
     public mutating func claim(_ id: Int, thread: AgentID, branch: String?, at now: Date) -> Bool {
-        guard !stopped, let index = index(id), work[index].state == .waiting, blocker(of: work[index]) == nil else { return false }
+        guard !stopped, let index = index(id), work[index].state == .waiting, work[index].placement?.remote == nil, blocker(of: work[index]) == nil else { return false }
         work[index].placement = .local
         work[index].threadID = thread
         work[index].branch = branch
@@ -236,6 +249,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func settle(_ id: Int, _ state: OrchestratorWork.State, note: String, at now: Date) throws(OrchestratorRefusal) {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
+        if case .fleet(var remote) = work[index].placement {
+            remote.uncertain = nil
+            work[index].placement = .fleet(remote)
+        }
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
         updates.removeAll { $0.work == id }
         trim()
@@ -253,7 +270,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         stopped = true
         updates.removeAll()
         var threads: [AgentID] = []
-        for index in work.indices where [.waiting, .working].contains(work[index].state) {
+        for index in work.indices where [.waiting, .working].contains(work[index].state) || work[index].followsRemote {
             // One still being made has nothing to stop: `started` refuses it, and a resume starts it afresh.
             if work[index].brief != nil { work[index].threadID = nil } else if let thread = work[index].threadID { threads.append(thread) }
             work[index].set(.stopped, Self.stoppedByPerson, at: now)
@@ -369,8 +386,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         public var thinking: ThinkingLevel?
         /// Work this builds on.
         public var after: [Int]
-        /// Work this reviews.
         public var host: String?
+        /// Work this reviews.
         public var reviews: Int?
 
         public init(title: String, brief: String, kind: Kind = .change, spaceID: SpaceID, model: String? = nil,
