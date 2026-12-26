@@ -19,9 +19,21 @@ extension FleetDispatch {
         guard create.from.hostID == sender else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch can only come from the Mac that sends it.")))
         }
-        if let known = inbound[create.dispatchID] {
+        let previous = inbound[create.dispatchID]
+        if let known = previous {
             guard known.record.parentHostID == sender else {
                 return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That dispatch belongs to another Mac.")))
+            }
+            if known.record.orchestratorWork != nil || create.orchestratorWork != nil {
+                guard known.record.orchestratorWork == create.orchestratorWork, known.record.parentAgentID == create.from.agentID,
+                      known.record.repoKey == create.repoKey, known.record.commitSHA == create.commitSHA,
+                      known.record.model == create.model, known.record.thinking == create.thinking,
+                      known.record.task == create.task else {
+                    return reply(.failure(Self.refusal(FleetDispatchCode.invalid, "Worker identity changed.")))
+                }
+                guard commitLedger() else { return reply(.failure(Self.workerWriteRefusal)) }
+                // Ordinary Fleet retries may reuse a cancelled ID. A worker's Stop is final.
+                if known.cancelledBySender { return reply(.success(known.record)) }
             }
             // The sender let that try go and sends the work here again: it starts over. Git work still going for the old one would
             // act on the new one, so this waits for it to end.
@@ -58,7 +70,8 @@ extension FleetDispatch {
         }
         // Every dispatch worktree (including a move) lives on the local support volume. Admit
         // only before beginning transfer, clone or creation; named placement can't bypass this.
-        if let free = freeWorktreeBytes(directory.deletingLastPathComponent().path), free < Self.worktreeDiskFloor {
+        let available = freeWorktreeBytes(directory.deletingLastPathComponent().path)
+        if let free = available, free < Self.worktreeDiskFloor {
             return reply(.failure(Self.refusal(FleetDispatchCode.diskLow, nil)))
         }
         // The repo: the spaces here that are this repository, by their origin.
@@ -68,6 +81,14 @@ extension FleetDispatch {
         let checkouts = Dictionary(grouping: matches) { PiHome.canonical($0.path) }
         guard checkouts.count <= 1 else {
             return reply(.failure(Self.refusal(FleetDispatchCode.repoAmbiguous, matches.map(\.name).sorted().joined(separator: ", "))))
+        }
+        if let number = create.orchestratorWork {
+            guard number > 0, create.kind == .agentDispatch, create.from.agentID != nil,
+                  create.start == nil, create.move == nil, create.branch == nil, create.designReferences.isEmpty,
+                  create.snapshot?.repoOnly != false, matches.count == 1, matches.first?.holdsThreads == false,
+                  available != nil, create.subdir == nil else {
+                return reply(.failure(Self.refusal(FleetDispatchCode.hostNotReady, "Worker needs one available project checkout.")))
+            }
         }
         var space = matches.first
         // No space here is that repository: a checkout this Mac already has binds to it (slice 4f), else it is cloned.
@@ -90,6 +111,8 @@ extension FleetDispatch {
         record.comparisonBranch = create.comparisonBranch
         record.designReferences = create.designReferences
         record.loopStep = create.loopStep
+        record.orchestratorWork = create.orchestratorWork
+        record.workerRevision = previous?.record.workerRevision
         // A name the person gave the branch, or the branch they chose, is the name here; a thread's own dispatch gets `fleet/<title>`.
         let exact = create.start?.branch != nil || create.kind == .move
         // No checkout yet: the Mac gets one first, and says where that stands (the card "Cloning acme-web on Mac mini").
@@ -113,15 +136,18 @@ extension FleetDispatch {
             }
             snapshotsIn[record.id] = snap
             inbound[record.id] = Inbound(record: record, acceptedAt: now, handoff: create.move, transcript: header.transcript)
-            save()
-            reply(.success(record))
-            if space == nil { acquireRepo(record.id, create) }
-            return
+        } else {
+            inbound[record.id] = Inbound(record: record, acceptedAt: now)
         }
-        inbound[record.id] = Inbound(record: record, acceptedAt: now)
-        save()
-        reply(.success(record))
-        if let space { prepare(record.id, space: space, requestedBranch: create.branch) } else { acquireRepo(record.id, create) }
+        guard commitLedger() || record.orchestratorWork == nil else {
+            dropSnapshot(record.id)
+            inbound[record.id] = previous
+            return reply(.failure(Self.workerWriteRefusal))
+        }
+        reply(.success(inbound[record.id]?.record ?? record))
+        if let space {
+            if create.snapshot == nil { prepare(record.id, space: space, requestedBranch: create.branch) }
+        } else { acquireRepo(record.id, create) }
     }
 
     /// Full: nothing is kept; the sender decides again when anything changes. Preparing dispatches take admission slots, but only
@@ -130,6 +156,13 @@ extension FleetDispatch {
         var full = FleetDispatchRecord(id: create.dispatchID, kind: create.kind, parentAgentID: create.from.agentID, parentHostID: sender,
                                        parentHostName: create.from.hostName, targetHostID: hostID, targetHostName: hostName(),
                                        state: .waitingRoom, title: create.title, task: "", repoKey: create.repoKey, createdAt: now)
+        if let work = create.orchestratorWork {
+            full.orchestratorWork = work
+            full.workerRevision = 0
+            full.commitSHA = create.commitSHA
+            full.model = create.model
+            full.thinking = create.thinking
+        }
         full.hostRunningDispatches = inbound.values.count { $0.record.state == .running }
         return full
     }
@@ -154,6 +187,14 @@ extension FleetDispatch {
         beginWork(id)
         Task.detached { [weak self] in
             defer { self?.queue.async { [weak self] in self?.endWork(id) } }
+            if record.orchestratorWork != nil {
+                guard let listing = self?.host.workerModels(), Self.supportsWorker(record, listing: listing),
+                      FleetRepoKeys.key(folder: repo) == record.repoKey,
+                      case .success(let pin) = FleetDispatchGit.pin(cwd: repo), pin.subdir == nil else {
+                    self?.queue.async { self?.failInbound(id, FleetDispatchCode.hostNotReady, "Repository, harness, model or effort unavailable") }
+                    return
+                }
+            }
             // A thread started on `origin/<base>` starts at that ref as this Mac has it once it has asked origin for it (a thread started from a
             // local branch, or whose base this Mac can't see, starts at the commit the sender had).
             var startPoint = record.commitSHA
@@ -228,6 +269,7 @@ extension FleetDispatch {
                 FleetSnapshotApply.discard(repo: repo, worktree: built.path, branch: branch, ref: built.madeRef ? id : nil)
                 return
             }
+            if record.orchestratorWork != nil, await self.queue.run({ !self.readyToLaunchWorker(id, space: space) }) { return }
             var outcome = await self.host.createThread(request)
             // Design pieces go with the task as its first message, from this Mac's copy of the fleet's designs, once pi serves.
             if case .success(let agent) = outcome, !record.designReferences.isEmpty {
@@ -284,6 +326,7 @@ extension FleetDispatch {
 
     /// What the thread is asked and where it starts.
     static func prompt(for record: FleetDispatchRecord, branch: String) -> String {
+        if record.orchestratorWork != nil { return record.task }
         if record.kind == .loopStep {
             return record.task + FleetDispatchProtocol.promptSeparator + "the loop \(record.parentTitle) on \(record.parentHostName) to do the step above. "
                 + "You start on \(branch). Report with your step's tool: the report goes back to \(record.parentHostName)."
@@ -356,6 +399,9 @@ extension FleetDispatch {
                  reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
         guard var entry = inbound[id], entry.record.parentHostID == sender else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
+        }
+        if entry.record.orchestratorWork != nil, control != .status, control != .cancel {
+            return reply(.failure(Self.workerOwnershipRefusal))
         }
         switch control {
         case .status:
@@ -695,7 +741,7 @@ extension FleetDispatch {
                 pushing.insert(id)
                 Task {
                     do {
-                        if record.state == .delivering, let text = record.resultText {
+                        if record.orchestratorWork == nil, record.state == .delivering, let text = record.resultText {
                             try await link.fleetDispatchResult(id, text: text, branchFacts: record.resultBranchFacts, loopReport: record.loopReport)
                         } else {
                             try await link.fleetDispatchChanged(record)
@@ -712,7 +758,7 @@ extension FleetDispatch {
 
     /// A push to this very Mac (a dispatch that stayed here): the sender side takes it as a peer's.
     private func receivePush(_ record: FleetDispatchRecord, from peer: UUID) -> Bool {
-        if record.state == .delivering, let text = record.resultText {
+        if record.orchestratorWork == nil, record.state == .delivering, let text = record.resultText {
             return result(record.id, text: text, facts: record.resultBranchFacts, loopReport: record.loopReport, from: peer)
         }
         return changed(record, from: peer)
