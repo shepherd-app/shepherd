@@ -923,6 +923,10 @@ struct FleetDispatchTests {
         let info = try parent.info(try await parent.dispatch("Fix the test.", title: "Fix the test", host: b.name))
         let id = try #require(UUID(uuidString: info.dispatchID))
         let thread = try await b.runningThread(dispatch: id)
+        // A running dispatch can still be starting its Pi. The second run needs it to accept a follow-up.
+        try await eventually("the dispatched Pi to accept messages") { @Sendable in
+            await b.server.enqueueValue { @Sendable in b.server.rpcThread(forAgent: thread.id)?.isServable == true }
+        }
         func finishRun() async throws -> Int {
             try b.report(thread.id, .working)
             try await Self.wait("B to see the thread working") { b.server.queue.sync { b.server.fleet?.dispatch.inbound[id]?.startedWorking } == true }
