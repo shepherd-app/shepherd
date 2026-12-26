@@ -574,6 +574,9 @@ esac
         self.write(script, (ROOT / script).read_text())
         self.script, self.app = self.root / script, self.root / "kept/ShepherdFixture.app"
         self.compiles, self.toolchain = self.write("compiles", ""), self.write("toolchain", "Swift 6.4")
+        # GNU tools can shadow the macOS versions required for BSD stat and in-place sed.
+        for name in ("stat", "sed"):
+            self.write(f"tools/{name}", "#!/bin/bash\nexit 64\n").chmod(0o755)
         for name, body in (("xcrun", self.XCRUN), ("codesign", "#!/bin/bash\n")):
             self.write(f"tools/{name}", body).chmod(0o755)
 
@@ -661,6 +664,8 @@ chmod +x "$out"
         self.script = self.write(f"{verify.IOS}/run.sh", (ROOT / verify.IOS / "run.sh").read_text())
         self.compiles, self.toolchain = self.write("compiles", ""), self.write("toolchain", "Swift 6.4")
         self.write("tools/xcrun", self.XCRUN).chmod(0o755)
+        # Only macOS cp supports the APFS clone flag.
+        self.write("tools/cp", "#!/bin/bash\nexit 64\n").chmod(0o755)
         # CI's build folder outlives the run: here it goes with the scratch folder.
         self.write("tools/mktemp", f"#!/bin/bash\nexec /usr/bin/mktemp -d '{self.root}/build.XXXXXX'\n").chmod(0o755)
 
