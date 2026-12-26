@@ -32,7 +32,7 @@ extension FleetDispatch {
         let requested = FleetPlacement.isAuto(thread.host) ? nil : thread.host?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Named for this very Mac: nothing to send, unless the provider of its model is limited and the thread has to wait for that: a
         // dispatch to this Mac holds it as it would hold one to any other.
-        let limited = FleetPlacement.provider(ofModel: thread.model?.fleetNonEmpty ?? host.defaultModel()).flatMap { pressure.limitRemaining($0) } != nil
+        let limited = Self.launchProvider(thread.model?.fleetNonEmpty ?? host.defaultModel()).flatMap { pressure.limitRemaining($0) } != nil
         if let requested, requested.lowercased() == hostName().lowercased() || requested.lowercased() == hostID.uuidString.lowercased(), !limited {
             return reply(.success(nil))
         }
@@ -114,6 +114,9 @@ extension FleetDispatch {
     func retry(_ id: UUID, host target: UUID?, reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
         guard var record = outbound[id] else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "This Mac has no such thread.")))
+        }
+        guard record.checkingDelivery != true else {
+            return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Checking delivery on the original Mac. Wait for confirmation or cancel this dispatch.")))
         }
         guard record.orchestratorWork == nil else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "This work belongs to an Orchestrator.")))

@@ -77,6 +77,62 @@ struct OrchestratorFleetTests {
         #expect(b.dispatched.isEmpty && a.server.state.agents.count == 1)
     }
 
+    @Test(arguments: [false, true])
+    func lostCreateAnswerChecksOnlyTheOriginalMacOrCancels(cancel: Bool) async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true)
+        defer { a.stop(); b.stop() }
+        let parent = try await a.parent()
+        try parent.hello()
+        let info = try parent.info(try await parent.dispatch("stall", host: b.name))
+        let id = try #require(UUID(uuidString: info.dispatchID))
+        let original = try await b.runningThread(dispatch: id)
+        let here = try await a.hostID(), there = try await b.hostID()
+        try await Fleet.wait("sender to see one worker") { a.sent().first?.state == .running }
+
+        // B really accepted it. Rewind only A's knowledge of that answer and drive the
+        // actual create completion with a transport error and a queued Run here press.
+        let checked = try await a.server.queue.runThrowing { () -> FleetDispatchRecord in
+            let engine = try #require(a.server.fleet?.dispatch)
+            var waiting = try #require(engine.record(id))
+            waiting.state = .waitingRoom
+            engine.roomWaits[id] = waiting
+            engine.outbound[id]?.state = .preparing
+            engine.outbound[id]?.remoteAgentID = nil
+            let pressed = Locked(false)
+            engine.roomPresses[id] = (here, { result in
+                if case .failure = result { pressed.withValue { $0 = true } }
+            })
+            engine.created(id, .failure(RemoteHostClientError.disconnected), completion: nil)
+            #expect(pressed.current && engine.roomWaits[id] == nil)
+            let record = try #require(engine.record(id))
+            let saved = try Data(contentsOf: engine.directory.appendingPathComponent(FleetDispatch.outboundFile))
+            let restored = try JSONDecoder().decode([FleetDispatchRecord].self, from: saved)
+            #expect(restored.first?.checkingDelivery == true && restored.first?.targetHostID == there)
+            let refused = Locked(false)
+            engine.retry(id, host: here) { result in
+                if case .failure = result { refused.withValue { $0 = true } }
+            }
+            #expect(refused.current)
+            engine.evaluate()
+            if cancel { engine.cancel(id) }
+            return record
+        }
+        #expect(checked.state == .preparing && checked.checkingDelivery == true)
+        #expect(FleetDispatchInfo(checked).activity?.contains("Checking") == true)
+        try await Fleet.wait("reconcile by ID or stop the receiver") {
+            if cancel { return a.sent().first?.state == .cancelled && b.taken().first?.state == .cancelled }
+            return a.sent().first?.state == .running && a.sent().first?.remoteAgentID == original.id
+        }
+        #expect(a.sent().first?.checkingDelivery == nil && a.sent().first?.targetHostID == there)
+        #expect(a.dispatched.isEmpty && b.dispatched.map(\.id) == [original.id])
+    }
+
+    @Test func launchProviderUsesTheHarnessQualifiedModel() {
+        #expect(FleetDispatch.launchProvider("kestrel:anthropic/claude") == "anthropic")
+        #expect(FleetDispatch.launchProvider("openrouter/vendor/model:free") == "openrouter")
+        #expect(FleetDispatch.launchProvider(nil) == nil)
+    }
+
     @Test func stopFencesAReplayedNamedDispatch() async throws {
         let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop(); b.stop() }
