@@ -94,7 +94,7 @@ extension FleetDispatch {
               let model = record.model, target != hostID, (try? checkOrchestrator(parent)) != nil else { return false }
         let state = host.state()
         guard let item = state.agents.first(where: { $0.id == parent })?.orchestrator?[number],
-              item.state == .working, let receipt = item.placement?.remote, receipt.dispatchID == record.id,
+              item.followsRemote, let receipt = item.placement?.remote, receipt.dispatchID == record.id,
               receipt.hostID == target, receipt.commit == record.commitSHA, receipt.repoKey == record.repoKey,
               state.spaces.contains(where: { !$0.hidden && $0.id == item.spaceID && $0.repoKey == record.repoKey }),
               let mac = readyMacs(record).first(where: { $0.hostID == target }) else { return false }
@@ -104,10 +104,18 @@ extension FleetDispatch {
 
     func submitWorker(_ flight: OrchestratorFlight) {
         let record = flight.record, id = record.id
-        guard orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
+        guard let owner = record.parentAgentID, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
         outbound[id] = record
         pins[id] = flight.pin
-        save()
+        guard commitLedger() else {
+            outbound[id]?.state = .failed
+            outbound[id]?.failure = FleetDispatchCode.snapshotFailed
+            outbound[id]?.failureDetail = "Could not save the Fleet dispatch. Nothing was sent."
+            pins[id] = nil
+            save()
+            onWorker?(owner, id)
+            return
+        }
         send(id, completion: nil)
     }
 
@@ -116,8 +124,9 @@ extension FleetDispatch {
         guard let onWorker else { return }
         for id in workerNotifications.keys where outbound[id] == nil { workerNotifications[id] = nil }
         for record in outbound.values where record.orchestratorWork != nil {
-            guard let parent = record.parentAgentID, record.state != .done, workerNotifications[record.id] != record.state else { continue }
-            workerNotifications[record.id] = record.state
+            let notice = WorkerNotice(state: record.state, revision: record.workerRevision, checking: record.checkingDelivery)
+            guard let parent = record.parentAgentID, record.state != .done, workerNotifications[record.id] != notice else { continue }
+            workerNotifications[record.id] = notice
             onWorker(parent, record.id)
         }
     }

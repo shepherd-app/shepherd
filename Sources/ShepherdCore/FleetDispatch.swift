@@ -396,6 +396,12 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     /// A create went out but its answer was lost. A substate of preparing so older hosts
     /// also follow the original Mac rather than treating the work as unsent.
     public var checkingDelivery: Bool?
+    /// Receiver-authored sequence within one immutable worker dispatch.
+    public var workerRevision: UInt64?
+    /// A receiver observed a turn, not merely a successful thread creation.
+    public var workerStarted: Bool?
+    /// The clean incremental bundle must rebuild byte-for-byte after a sender restart.
+    public var workerBundle: FleetHash?
     public var deliveryActivity: String? {
         checkingDelivery == true ? "Checking delivery on the original Mac" : activity
     }
@@ -463,7 +469,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, parentAgentID, parentHostID, parentHostName, parentTitle, targetHostID, targetHostName, requestedHost, state
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
-        case checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
+        case workerRevision, workerStarted, workerBundle, checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
         case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, loopStep, loopReport, cancelPending
     }
@@ -498,6 +504,9 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         reasonCodes = (try? c.decodeIfPresent([FleetPlacementReason].self, forKey: .reasonCodes)) ?? []
         without = try c.decodeIfPresent([String].self, forKey: .without) ?? []
         remoteAgentID = try c.decodeIfPresent(AgentID.self, forKey: .remoteAgentID)
+        workerRevision = try c.decodeIfPresent(UInt64.self, forKey: .workerRevision)
+        workerStarted = try c.decodeIfPresent(Bool.self, forKey: .workerStarted)
+        workerBundle = try c.decodeIfPresent(FleetHash.self, forKey: .workerBundle)
         checkingDelivery = try c.decodeIfPresent(Bool.self, forKey: .checkingDelivery)
         activity = try c.decodeIfPresent(String.self, forKey: .activity)
         lastThreadEventAt = try c.decodeIfPresent(Double.self, forKey: .lastThreadEventAt)
@@ -556,6 +565,9 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         if !reasonCodes.isEmpty { try c.encode(reasonCodes, forKey: .reasonCodes) }
         if !without.isEmpty { try c.encode(without, forKey: .without) }
         try c.encodeIfPresent(remoteAgentID, forKey: .remoteAgentID)
+        try c.encodeIfPresent(workerRevision, forKey: .workerRevision)
+        try c.encodeIfPresent(workerStarted, forKey: .workerStarted)
+        try c.encodeIfPresent(workerBundle, forKey: .workerBundle)
         try c.encodeIfPresent(checkingDelivery, forKey: .checkingDelivery)
         try c.encodeIfPresent(activity, forKey: .activity)
         try c.encodeIfPresent(lastThreadEventAt, forKey: .lastThreadEventAt)
