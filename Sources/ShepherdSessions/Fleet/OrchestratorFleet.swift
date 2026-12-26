@@ -98,20 +98,21 @@ extension FleetDispatch {
         guard let owner = record.parentAgentID, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
         outbound[id] = record
         pins[id] = flight.pin
-        guard commitLedger() else {
+        guard commitLedger(.outbound(id)) else {
             outbound[id]?.state = .failed
             outbound[id]?.failure = FleetDispatchCode.snapshotFailed
             outbound[id]?.failureDetail = "Could not save the Fleet dispatch. Nothing was sent."
             pins[id] = nil
-            save()
-            onWorker?(owner, id)
+            // A successful replacement already issued the terminal notice.
+            // Otherwise report the local refusal to the owner of the reservation.
+            if !commitLedger(.outbound(id)) { onWorker?(owner, id) }
             return
         }
         send(id, completion: nil)
     }
 
     /// Project state changes immediately; byte progress is read on demand and at each desk tick.
-    func notifyWorkers() {
+    func notifyWorkers(in outbound: [UUID: FleetDispatchRecord]) {
         guard let onWorker else { return }
         for id in workerNotifications.keys where outbound[id] == nil { workerNotifications[id] = nil }
         for record in outbound.values where record.orchestratorWork != nil {
