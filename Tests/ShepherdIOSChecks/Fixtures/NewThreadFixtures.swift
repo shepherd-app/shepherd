@@ -295,7 +295,7 @@ enum NewThreadFixtures {
         case .creationOptions(let id, _, let cwd, let fetchFirst):
             // As a host answers: the base only when asked for a directory.
             return .creationOptions(id: id, options: RemoteCreationOptions(
-                base: cwd == nil ? "" : "origin/main", note: cwd == nil ? "" : "origin fetched just now",
+                base: cwd == nil ? "" : "origin/main", note: cwd == nil ? "" : "fetched when the thread starts",
                 fetchFirst: fetchFirst ?? true, model: "anthropic/claude-opus", thinking: .medium))
         case .creationBranches(let id, _):
             return .agentResult(id: id, result: .changesBranches(branches))
