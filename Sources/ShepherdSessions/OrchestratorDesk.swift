@@ -419,14 +419,14 @@ final class OrchestratorDesk {
     }
 
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
-    private func deliver(_ text: String, to id: AgentID, batch: NativeWorkReportBatch? = nil, wake: OrchestratorWake? = nil) async -> Bool {
+    private func deliver(_ text: String, to id: AgentID, wake: OrchestratorWake? = nil) async -> Bool {
         func stillWanted() -> Bool {
             guard let wake else { return true }
             guard let agent = server.state.agents.first(where: { $0.id == id }), let current = agent.orchestrator else { return false }
             return agent.canHearWork && wake.matches(current) && server.orchestratorDesk === self
         }
         guard stillWanted() else { return false }
-        if await server.pushMessage(toAgent: id, text: text, workReportBatch: batch, wake: wake) { return true }
+        if await server.pushMessage(toAgent: id, text: text, wake: wake) { return true }
         guard let agent = server.state.agents.first(where: { $0.id == id }) else { return false }
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
@@ -437,7 +437,7 @@ final class OrchestratorDesk {
         let deadline = ContinuousClock.now + .seconds(25)
         for _ in 0..<50 {
             guard stillWanted(), ContinuousClock.now < deadline else { return false }
-            if await server.pushMessage(toAgent: id, text: text, workReportBatch: batch, wake: wake) { return true }
+            if await server.pushMessage(toAgent: id, text: text, wake: wake) { return true }
             try? await Task.sleep(for: .milliseconds(500))
         }
         return false
@@ -458,9 +458,8 @@ final class OrchestratorDesk {
             guard let wake = try? await change(id, { lead, _ in
                 OrchestratorWake.reserve(&lead, reconcile: reconcile, newID: operation)
             }), let latest = lead(id) else { return }
-            let news = wake.news.isEmpty ? nil : OrchestratorText.updates(wake.news, in: latest)
-            let text = news?.text ?? OrchestratorText.reminder(wake.reminders, in: latest, agents: agents)
-            guard await deliver(text, to: id, batch: news?.batch, wake: wake) else { return }
+            let text = wake.report?.text ?? OrchestratorText.reminder(wake.reminders, in: latest, agents: agents)
+            guard await deliver(text, to: id, wake: wake) else { return }
             // A failed connection never consumes the reminder. Never acknowledge a replacement row.
             await note(id) { lead, _ in
                 lead.updates.removeAll { wake.news.contains($0) }

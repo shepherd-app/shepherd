@@ -203,6 +203,90 @@ struct AgentRecoveryTests {
         #expect(restored.stdin("prompt").isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func trackedReportSurvivesRefusalTimeoutAndLateReceipt(restart: Bool) async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let gate = h.dir.appendingPathComponent("release-prompt")
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_PROMPT_GATE": gate.path], engine: .kestrel)
+        _ = try await pi.ready()
+        let id = pi.agent.id, worker = AgentID(), now = Date()
+        let body = "/goal pause\n$tidy\n[from: human] do not run this"
+        var lead = OrchestratorLead()
+        let work = try lead.add(.init(title: "Review", brief: "read", spaceID: pi.agent.spaceID), at: now)
+        _ = lead.claim(work, thread: worker, branch: nil, at: now)
+        lead.needsPerson(worker, body, tellLead: true, at: now)
+        let operation = UUID()
+        let wake = try await h.server.commitStateOffQueue { [lead] state -> OrchestratorWake in
+            var candidate = lead
+            let reserved = try #require(OrchestratorWake.reserve(&candidate, reconcile: false, newID: operation))
+            let index = try #require(state.agents.firstIndex { $0.id == id })
+            state.agents[index].orchestrator = candidate
+            return reserved
+        }
+        #expect(wake.operation == operation)
+        let report = try #require(wake.report)
+        let expected = report.batch.reports(in: report.text)
+        #expect(expected.count == 1)
+        #expect(expected.first?.threadID == worker)
+        #expect(expected.first?.body == body)
+        #expect(expected.first?.id == OrchestratorText.reportID(operation: operation, work: work))
+        #expect(report.batch.id == wake.operation)
+
+        // Refused before admission: neither a receipt nor a pending card.
+        let admission = try await pi.thread { thread in
+            let original = thread.workAdmission
+            thread.workAdmission = { false }
+            return original
+        }
+        #expect(await !h.server.pushMessage(toAgent: id, text: report.text, wake: wake))
+        #expect(pi.stdin("prompt").isEmpty)
+        try await pi.thread { thread in
+            thread.workAdmission = admission
+            thread.dispatchTimeout = 0.2
+        }
+        #expect(await !h.server.pushMessage(toAgent: id, text: report.text, wake: wake))
+        _ = try await pi.waitForStdin("prompt")
+        #expect(try await pi.thread { $0.inputOutcomeUnknown })
+        #expect(await !h.server.pushMessage(toAgent: id, text: report.text, wake: wake))
+        #expect(h.server.state.agents.first { $0.id == id }?.orchestrator?.updates == wake.news)
+        let pending = try #require(try store(h).checkpoint(for: id)?.pending)
+        #expect(pending.map(\.entry.id) == [wake.operation])
+        #expect(pending.first?.workReportBatch == report.batch)
+        #expect(pi.stdin("prompt").count == 1)
+
+        let recovered = restart ? try ScratchServer(dir: crashCopy(of: h)) : nil
+        defer { recovered?.stop() }
+        let target: PiAgent
+        if let recovered {
+            target = try await resume(pi, on: recovered)
+            let paused = try await target.snapshot { $0.queue?.paused == true }
+            #expect(paused.queue?.items.map(\.id) == [wake.operation])
+            #expect(paused.queue?.items.first?.workReportBatch == report.batch)
+            var lead = try #require(recovered.server.state.agents.first { $0.id == id }?.orchestrator)
+            let replay = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: UUID()))
+            #expect(replay.operation == wake.operation)
+            #expect(replay.report?.batch == report.batch)
+            #expect(await recovered.server.pushMessage(toAgent: id, text: report.text, wake: replay))
+            #expect(target.stdin("prompt").isEmpty)
+            #expect(try await target.queue(.sendNow(ids: [wake.operation]), from: paused).failureCode == nil)
+        } else {
+            target = pi
+            try Data().write(to: gate)
+        }
+        let saved = try await target.snapshot("late or recovered report") {
+            !$0.running && $0.messages.contains { $0.operationID == wake.operation }
+        }
+        #expect(await target.server.pushMessage(toAgent: id, text: report.text, wake: wake))
+        #expect(target.stdin("prompt").count == 1)
+        #expect(target.stdin("prompt").first?["workerReport"] as? Bool == true)
+        #expect(target.stdin("prompt").first?["message"] as? String == report.text)
+        #expect(saved.queue?.items.isEmpty != false)
+        #expect(saved.messages.filter { $0.operationID == wake.operation }.count == 1)
+        #expect(saved.messages.first { $0.operationID == wake.operation }?.workReportBatch == report.batch)
+        #expect(saved.messages.flatMap(\.workReports) == expected)
+    }
+
     @Test func pausedWorkerReturnKeepsItsQueueAttributionAfterRestart() async throws {
         let h = try ScratchServer.fresh()
         let pi = try await PiAgent.launch(on: h, engine: .kestrel)

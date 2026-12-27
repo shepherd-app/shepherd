@@ -369,11 +369,16 @@ struct OrchestratorDeskTests {
         try await s.dispatch(.init(title: "Investigate", brief: "Say hello", kind: .research))
         try await s.finishes(1)
         let box = Unchecked(value: s.mail)
-        guard case .message(let lost, _, _) = try await blocking({ try box.value.readReply(timeout: .seconds(30)) }) else {
+        guard case .message(let lost, let firstText, .task) = try await blocking({ try box.value.readReply(timeout: .seconds(30)) }) else {
             Issue.record("missing delivery"); return
         }
         let pending = s.record.updates
         let operation = try #require(pending.first?.deliveryID)
+        let expected = OrchestratorText.updates(pending, in: s.record)
+        #expect(firstText == expected.text)
+        let worker = try #require(s.thread(1)?.id)
+        #expect(expected.batch.id == operation)
+        #expect(s.h.server.queue.sync { s.h.server.rpcThread(forAgent: s.lead)?.dispatches.isEmpty == true })
         s.mail.closeConnection()
         let replacement = try ExtensionClient(path: s.h.socketPath)
         defer { replacement.closeConnection() }
@@ -381,16 +386,31 @@ struct OrchestratorDeskTests {
         try replacement.send(.peerMessageReceived(agentID: s.lead, deliveryID: lost))
         try await s.updateHost {}
         let receiver = Unchecked(value: replacement)
-        guard case .message(let second, _, _) = try await blocking({ try receiver.value.readReply(timeout: .seconds(30)) }) else {
+        guard case .message(let second, let retryText, .task) = try await blocking({ try receiver.value.readReply(timeout: .seconds(30)) }) else {
             Issue.record("no retry after reconnect"); return
         }
         #expect(second != lost)
+        #expect(retryText == firstText)
         #expect(s.record.updates == pending)
+        let preparing = Locked<(() -> Void)?>(nil)
+        let server = s.h.server, agent = s.lead
+        try await server.enqueue { @Sendable in
+            server.rpcThread(forAgent: agent)?.beforePrompt = { send in preparing.withValue { $0 = send } }
+        }
         try replacement.send(.peerMessageReceived(agentID: s.lead, deliveryID: second))
+        try await eventuallyOnMain("extension received, thread not admitted") { preparing.current != nil }
+        #expect(s.record.updates == pending)
+        try await server.enqueue { @Sendable in
+            let dispatches = try #require(server.rpcThread(forAgent: agent)?.dispatches)
+            #expect(dispatches.map(\.id) == [operation])
+            #expect(dispatches.first?.workReportBatch == expected.batch)
+            preparing.current?()
+        }
         try await eventuallyOnMain("tracked input accepted") { s.record.updates.isEmpty }
         try await eventuallyOnMain("receipt in transcript") {
             s.h.server.queue.sync { s.h.server.rpcThread(forAgent: s.lead)?.operationsByEntry.values.contains(operation) == true }
         }
+        try replacement.send(.peerMessageReceived(agentID: s.lead, deliveryID: second))
         // Crash window: transcript survived but state.json still contains the offered batch.
         let lead = s.lead
         try await s.updateHost {
@@ -400,6 +420,17 @@ struct OrchestratorDeskTests {
         }
         try await eventuallyOnMain("replay reconciled") { s.record.updates.isEmpty }
         #expect((try? await blocking({ try receiver.value.readReply(timeout: .milliseconds(300)) })) == nil)
+        guard case .snapshot(let saved) = try await s.h.server.nativeThread(agentID: lead, request: .snapshot()) else {
+            Issue.record("Missing lead transcript"); return
+        }
+        let rows = saved.messages.filter { $0.operationID == operation }
+        #expect(rows.count == 1)
+        #expect(rows.first?.workReportBatch == expected.batch)
+        let reports = saved.messages.flatMap(\.workReports)
+        #expect(reports == expected.batch.reports(in: firstText))
+        #expect(reports.count == 1)
+        #expect(reports.first?.id == OrchestratorText.reportID(operation: operation, work: 1))
+        #expect(reports.first?.threadID == worker)
     }
 
     @Test func firstOfflinePollRetriesWithinBudgetAndRevokesStaleReadiness() async throws {

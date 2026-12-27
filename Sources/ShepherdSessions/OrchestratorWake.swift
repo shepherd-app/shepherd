@@ -8,6 +8,8 @@ struct OrchestratorWake: Sendable {
     let operation: UUID
     let news: [OrchestratorUpdate]
     let reminders: [OrchestratorWork]
+    let report: (text: String, batch: NativeWorkReportBatch)?
+    private let workers: [AgentID?]
     private let revisions: [String]
 
     /// Stamp a batch before offering it. Later updates never join an already offered operation,
@@ -21,7 +23,8 @@ struct OrchestratorWake: Sendable {
                 lead.updates[i].deliveryID = id
             }
             let batch = lead.updates.filter { $0.deliveryID == id }
-            return Self(operation: id, news: batch, reminders: [], revisions: reviewRevisions(batch, in: lead))
+            return Self(operation: id, news: batch, reminders: [], report: OrchestratorText.updates(batch, in: lead),
+                        workers: batch.map { lead[$0.work]?.threadID }, revisions: reviewRevisions(batch, in: lead))
         }
         let left = lead.awaitingAttention
         guard reconcile, !left.isEmpty else { return nil }
@@ -29,7 +32,8 @@ struct OrchestratorWake: Sendable {
         let id = existing ?? newID
         let selected = Set(left.filter { $0.reminderID == existing }.map(\.id))
         for i in lead.work.indices where selected.contains(lead.work[i].id) { lead.work[i].reminderID = id }
-        return Self(operation: id, news: [], reminders: lead.work.filter { selected.contains($0.id) }, revisions: [])
+        return Self(operation: id, news: [], reminders: lead.work.filter { selected.contains($0.id) },
+                    report: nil, workers: [], revisions: [])
     }
 
     private static func reviewRevisions(_ news: [OrchestratorUpdate], in lead: OrchestratorLead) -> [String] {
@@ -39,7 +43,8 @@ struct OrchestratorWake: Sendable {
     func matches(_ lead: OrchestratorLead) -> Bool {
         guard !lead.stopped else { return false }
         if !news.isEmpty {
-            return news.allSatisfy(lead.updates.contains) && revisions == Self.reviewRevisions(news, in: lead)
+            return news.allSatisfy(lead.updates.contains) && workers == news.map({ lead[$0.work]?.threadID })
+                && revisions == Self.reviewRevisions(news, in: lead)
         }
         let eligible = lead.awaitingAttention
         return reminders.allSatisfy(eligible.contains)
@@ -53,11 +58,15 @@ struct OrchestratorWake: Sendable {
             || thread.history.contains { $0.operationID == operation }
     }
 
-    func allowed(on server: SessionServer, for id: AgentID) -> Bool {
+    func current(on server: SessionServer, for id: AgentID) -> Bool {
         guard !server.drainingForUpdate, let agent = server.store.state.agents.first(where: { $0.id == id }),
               agent.canHearWork, let lead = agent.orchestrator, matches(lead) else { return false }
-        guard let thread = server.rpcThread(forAgent: id) else { return false }
-        return !thread.paused && !thread.stopRequested && thread.canRecoverCheckpoint()
+        return true
+    }
+
+    func allowed(on server: SessionServer, for id: AgentID) -> Bool {
+        guard current(on: server, for: id), let thread = server.rpcThread(forAgent: id) else { return false }
+        return !thread.paused && !thread.stopRequested && !thread.inputOutcomeUnknown && thread.canRecoverCheckpoint()
     }
 }
 

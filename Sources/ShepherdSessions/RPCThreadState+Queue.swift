@@ -879,7 +879,7 @@ extension RPCThreadState {
             }
             let commandDone = self.beginCommandWindow(for: prompt)
             self.requestInput(prompt: self.markedPrompt(prompt, id: id), images: images, delivery: delivery, workerReport: workReportBatch != nil,
-                              timeout: remaining.map { min(5, $0) } ?? Self.promptTimeout, expiresAt: expiresAt,
+                              timeout: remaining.map { min(5, $0) } ?? self.dispatchTimeout, expiresAt: expiresAt,
                               canSend: { !answered && authorization() && (expiresAt.map { $0 > Date().timeIntervalSince1970 * 1000 } ?? true) },
                               admitted: { [weak self] in
                 wasAdmitted = true

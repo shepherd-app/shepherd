@@ -47,6 +47,7 @@ final class RPCThreadState {
     /// an aborted run, image processing, or an extension command running to its end. Allow the
     /// same bounded time for a preflight compaction as for Compact now.
     static let promptTimeout: TimeInterval = compactTimeout
+    var dispatchTimeout = RPCThreadState.promptTimeout
 
     /// One row of the run pi is streaming, in the order pi produced it: its assistant messages,
     /// tool calls, the user messages it read, and prompts it has not read yet (pending).

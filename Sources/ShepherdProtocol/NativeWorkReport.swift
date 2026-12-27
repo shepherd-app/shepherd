@@ -48,8 +48,8 @@ public struct NativeWorkReportBatch: Codable, Hashable, Sendable, Identifiable {
     private let parts: [Part]
     private let digest: Data
 
-    public init(prompt: String, reports: [(offset: Int, report: NativeWorkReport)]) {
-        id = UUID()
+    public init(id: UUID = UUID(), prompt: String, reports: [(offset: Int, report: NativeWorkReport)]) {
+        self.id = id
         parts = reports.map { offset, report in
             Part(id: report.id, work: report.work, title: report.title, status: report.status,
                  threadID: report.threadID, pullRequestNumber: report.pullRequestNumber, clippedSummary: report.clippedSummary,

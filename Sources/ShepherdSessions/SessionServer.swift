@@ -8538,15 +8538,27 @@ public final class SessionServer: @unchecked Sendable {
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
-        let operation = pending.receipt?.wake.operation ?? UUID()
+        let wake = pending.receipt?.wake
+        let operation = wake?.operation ?? UUID()
         thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
-                    workReportBatch: pending.workReportBatch, fromPerson: false) { [weak self] result in
+                    workReportBatch: pending.workReportBatch, fromPerson: false,
+                    authorization: wakeAuthorization(wake, for: pending.agentID)) { [weak self] result in
             if case .accepted(let accepted) = result, accepted == operation {
                 self?.peerDeliveries.removeValue(forKey: id)?.receipt?.accepted()
             } else if self?.peerDeliveries[id]?.receipt != nil {
                 // The Orchestrator's durable outbox still owns this work.
                 self?.peerDeliveries.removeValue(forKey: id)
             }
+        }
+    }
+
+    // Recheck the outbox after asynchronous checkpoint preparation, without testing
+    // for an empty input lane: this very operation now occupies it.
+    private func wakeAuthorization(_ wake: OrchestratorWake?, for id: AgentID) -> () -> Bool {
+        guard let wake else { return { true } }
+        return { [weak self] in
+            guard let self else { return false }
+            return wake.current(on: self, for: id)
         }
     }
 
@@ -8560,9 +8572,12 @@ public final class SessionServer: @unchecked Sendable {
 
     func pushMessage(toAgent agentID: AgentID, text: String, delivery: AgentMessageDelivery = .task,
                      fleetResultID: UUID? = nil, workReportBatch: NativeWorkReportBatch? = nil, wake: OrchestratorWake?) async -> Bool {
-        await withCheckedContinuation { continuation in
+        if let wake, let report = wake.report, !text.utf8.elementsEqual(report.text.utf8) { return false }
+        let batch = wake == nil ? workReportBatch : wake?.report?.batch
+        return await withCheckedContinuation { continuation in
             queue.async { [self] in
-                if let wake, let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
+                if let wake, wake.current(on: self, for: agentID),
+                   let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
                     continuation.resume(returning: true)
                     return
                 }
@@ -8591,7 +8606,7 @@ public final class SessionServer: @unchecked Sendable {
                         store.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
                     }
                     peerDeliveries[id] = PendingPeerDelivery(agentID: agentID, client: client, sessionID: runtime, text: text,
-                                                             delivery: delivery, fleetResultID: fleetResultID, workReportBatch: workReportBatch)
+                                                             delivery: delivery, fleetResultID: fleetResultID, workReportBatch: batch)
                     if let wake {
                         peerDeliveries[id]?.receipt = OrchestratorReceipt(wake, continuation)
                         queue.asyncAfter(deadline: .now() + .seconds(5)) { [weak self] in
@@ -8615,7 +8630,8 @@ public final class SessionServer: @unchecked Sendable {
                 thread.lastInputFromPerson = false
                 let operation = wake?.operation ?? UUID()
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, workReportBatch: workReportBatch, fromPerson: false) { result in
+                            fleetResultID: fleetResultID, workReportBatch: batch, fromPerson: false,
+                            authorization: wakeAuthorization(wake, for: agentID)) { result in
                     if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
                     else { continuation.resume(returning: false) }
                 }

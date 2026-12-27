@@ -29,6 +29,14 @@ import ShepherdCore
         let replay = try #require(OrchestratorWake.reserve(&restored, reconcile: true, newID: UUID()))
         #expect(replay.operation == news.operation)
         #expect(replay.news == news.news)
+        #expect(replay.report?.batch == news.report?.batch)
+        #expect(replay.report?.batch.id == news.operation)
+        var stale = restored
+        stale.threadGone(worker, at: now)
+        #expect(!replay.matches(stale))
+        var stopped = restored
+        _ = stopped.stop(at: now)
+        #expect(!replay.matches(stopped))
         restored.updates.removeAll { replay.news.contains($0) }
         let next = try #require(OrchestratorWake.reserve(&restored, reconcile: true, newID: UUID()))
         #expect(next.operation != replay.operation)
@@ -54,6 +62,7 @@ import ShepherdCore
         lead.turnEnded(reader, text: "Approved", pullRequest: nil, at: now)
         let report = OrchestratorText.updates(lead.updates, in: lead)
         #expect(report.text.contains("STALE") && report.text.contains("W1 at abc"))
+        #expect(report.batch.reports(in: report.text).last?.body == "Approved")
         #expect(lead.reviewStage(for: 1, agents: []) == .awaitingReview)
     }
 }
