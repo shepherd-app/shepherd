@@ -78,6 +78,7 @@ public struct MessageSpec: Hashable, Sendable {
         .fleetPairDevice: MessageSpec(.beforeHello),
         .fleetSyncDevices: MessageSpec(.authenticated),
         .nativeThread: MessageSpec(.authenticated),
+        .nativeThreadPull: MessageSpec(.authenticated, requires: .negotiated(.nativeThreadDelta, "Ask for a thread snapshot.")),
         .nativeThreadSubscribe: MessageSpec(.authenticated, requires: .negotiated(.nativeThreadRevisions, "Watch at most 64 ordinary threads.")),
         .fleetDigest: MessageSpec(.authenticated, requires: .negotiated(.nativeFleetDigest, "Fleet digests require an ordinary thread.")),
         .projectExecution: MessageSpec(.authenticated),
