@@ -389,6 +389,20 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     public var parentDepth: Int?
     /// A loop step (`kind == .loopStep`): which loop, cycle and step.
     public var loopStep: FleetLoopStep?
+    /// Sender's W number. Its desk, not Fleet's ordinary parent message, owns the result.
+    public var orchestratorWork: Int?
+    /// A create went out but its answer was lost. A substate of preparing so older hosts
+    /// also follow the original Mac rather than treating the work as unsent.
+    public var checkingDelivery: Bool?
+    /// Receiver-authored sequence within one immutable worker dispatch.
+    public var workerRevision: UInt64?
+    /// A receiver observed a turn, not merely a successful thread creation.
+    public var workerStarted: Bool?
+    /// The clean incremental bundle must rebuild byte-for-byte after a sender restart.
+    public var workerBundle: FleetHash?
+    public var deliveryActivity: String? {
+        checkingDelivery == true ? "Checking delivery on the original Mac" : activity
+    }
     /// A loop step's report, as the Mac that ran it checked it; nil until its thread reports, and for any other dispatch.
     public var loopReport: LoopStepReport?
     /// The sender's note that it stopped this and the Mac running it hasn't heard: it is told when its link is back. Nil otherwise.
@@ -453,9 +467,9 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, parentAgentID, parentHostID, parentHostName, parentTitle, targetHostID, targetHostName, requestedHost, state
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
-        case activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
+        case workerRevision, workerStarted, workerBundle, checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
-        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, loopStep, loopReport, cancelPending
+        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, loopStep, loopReport, cancelPending
     }
 
     public init(from decoder: Decoder) throws {
@@ -488,6 +502,10 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         reasonCodes = (try? c.decodeIfPresent([FleetPlacementReason].self, forKey: .reasonCodes)) ?? []
         without = try c.decodeIfPresent([String].self, forKey: .without) ?? []
         remoteAgentID = try c.decodeIfPresent(AgentID.self, forKey: .remoteAgentID)
+        workerRevision = try c.decodeIfPresent(UInt64.self, forKey: .workerRevision)
+        workerStarted = try c.decodeIfPresent(Bool.self, forKey: .workerStarted)
+        workerBundle = try c.decodeIfPresent(FleetHash.self, forKey: .workerBundle)
+        checkingDelivery = try c.decodeIfPresent(Bool.self, forKey: .checkingDelivery)
         activity = try c.decodeIfPresent(String.self, forKey: .activity)
         lastThreadEventAt = try c.decodeIfPresent(Double.self, forKey: .lastThreadEventAt)
         closeReport = try c.decodeIfPresent(String.self, forKey: .closeReport)
@@ -508,6 +526,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         designReferences = (try? c.decodeIfPresent([String].self, forKey: .designReferences)) ?? []
         limitProvider = try c.decodeIfPresent(String.self, forKey: .limitProvider)
         parentDepth = try? c.decodeIfPresent(Int.self, forKey: .parentDepth)
+        orchestratorWork = try c.decodeIfPresent(Int.self, forKey: .orchestratorWork)
         loopStep = try? c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
         loopReport = try? c.decodeIfPresent(LoopStepReport.self, forKey: .loopReport)
         cancelPending = try c.decodeIfPresent(Bool.self, forKey: .cancelPending)
@@ -544,6 +563,10 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         if !reasonCodes.isEmpty { try c.encode(reasonCodes, forKey: .reasonCodes) }
         if !without.isEmpty { try c.encode(without, forKey: .without) }
         try c.encodeIfPresent(remoteAgentID, forKey: .remoteAgentID)
+        try c.encodeIfPresent(workerRevision, forKey: .workerRevision)
+        try c.encodeIfPresent(workerStarted, forKey: .workerStarted)
+        try c.encodeIfPresent(workerBundle, forKey: .workerBundle)
+        try c.encodeIfPresent(checkingDelivery, forKey: .checkingDelivery)
         try c.encodeIfPresent(activity, forKey: .activity)
         try c.encodeIfPresent(lastThreadEventAt, forKey: .lastThreadEventAt)
         try c.encodeIfPresent(closeReport, forKey: .closeReport)
@@ -564,6 +587,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
         try c.encodeIfPresent(limitProvider, forKey: .limitProvider)
         try c.encodeIfPresent(parentDepth, forKey: .parentDepth)
+        try c.encodeIfPresent(orchestratorWork, forKey: .orchestratorWork)
         try c.encodeIfPresent(loopStep, forKey: .loopStep)
         try c.encodeIfPresent(loopReport, forKey: .loopReport)
         try c.encodeIfPresent(cancelPending, forKey: .cancelPending)

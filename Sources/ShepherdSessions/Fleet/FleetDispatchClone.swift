@@ -86,10 +86,14 @@ extension FleetDispatch {
 
     private func beginClone(_ id: UUID, _ job: FleetRepoClone, _ folder: String) -> Bool {
         guard inbound[id]?.record.state == .preparing else { return false }
+        inbound[id]?.cloneDirectory = folder
+        guard commitLedger(.inbound(id)) else {
+            inbound[id]?.cloneDirectory = nil
+            failInbound(id, Self.writeRefusal.code, Self.writeRefusal.message)
+            return false
+        }
         clones[id] = job
         cloneCount += 1
-        inbound[id]?.cloneDirectory = folder
-        save()
         return true
     }
 
