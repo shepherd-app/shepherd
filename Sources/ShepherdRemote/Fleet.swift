@@ -411,7 +411,7 @@ public struct FleetAutomationRow: Identifiable, Equatable, Sendable {
     /// Its run's agent, while one exists.
     public var run: FleetRef?
     public var runStatus: AgentStatus?
-    /// "running", "needs you", "done", "stopped", "off".
+    /// "running", "starting", "needs you", "done", "stopped", "off".
     public var stateWord: String
     public var hostName: String
     public var hostTag: String?
@@ -649,6 +649,7 @@ public struct FleetModel: Equatable, Sendable {
 
     static func automationWord(_ automation: Automation, agent: Agent?) -> String {
         guard let agent else { return automation.enabled ? "stopped" : "off" }
+        if agent.isStarting { return "starting" }
         return switch agent.status {
         case .working: "running"
         case .blocked: "needs you"

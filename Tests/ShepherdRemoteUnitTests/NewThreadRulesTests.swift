@@ -290,6 +290,19 @@ struct NewThreadRulesTests {
         #expect(!NewThreadBlocker.hostOffline("Studio").isPending)
     }
 
+    /// The Mac re-verifies when its target's listing changes or its catalog revision rotates under an identical
+    /// listing (a reconnect), instead of sticking on "Couldn't verify" (iOS `track()` watches the revision too).
+    @Test func anIdenticalCatalogReconnectReverifies() {
+        let listing = ModelListing(models: ["openai/gpt-6"], defaultModel: "openai/gpt-6")
+        let before = NewThreadModelsWatch(listing: listing, revision: Self.studioID)
+        #expect(before == NewThreadModelsWatch(listing: listing, revision: Self.studioID))
+        #expect(before != NewThreadModelsWatch(listing: listing, revision: Self.buildID),
+                "a rotated revision re-verifies even when the listing reads the same")
+        #expect(before != NewThreadModelsWatch(listing: nil, revision: Self.studioID))
+        let changed = ModelListing(models: ["openai/gpt-7"], defaultModel: nil)
+        #expect(before != NewThreadModelsWatch(listing: changed, revision: Self.studioID))
+    }
+
     // MARK: Words and search
 
     @Test(arguments: [

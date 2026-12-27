@@ -710,7 +710,8 @@ public enum SidebarDerivation {
             if let parent {
                 let starting = agent.status == .working || source.openingTurns.contains(agent.id)
                 tally(&row, parent, host: PageHost.localID, hostIndex: 0, hostName: nil, agent: agent,
-                      running: agent.status != .blocked && (starting || watching), watcher: watching, needsYou: needsYou)
+                      running: agent.status != .blocked && !agent.isStarting && (starting || watching),
+                      watcher: watching, needsYou: needsYou)
             }
             appendEntry(row, automation == nil && parent == nil ? .local(agent.id) : nil, needsYou: needsYou,
                                  key: agent.lastActiveAt ?? -1, host: 0, index: index)
@@ -759,7 +760,7 @@ public enum SidebarDerivation {
                 if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
                 if let parent {
                     tally(&row, parent, host: host.id, hostIndex: hostIndex + 1, hostName: host.name, agent: agent,
-                          running: agent.status == .working, watcher: live, needsYou: needsYou)
+                          running: agent.status == .working && !agent.isStarting, watcher: live, needsYou: needsYou)
                 }
                 let pin = watcher == nil && parent == nil ? PinnedThread.remote(RemoteAgentRef(hostID: host.id, agentID: agent.id)) : nil
                 appendEntry(row, pin, needsYou: needsYou, key: agent.lastActiveAt ?? -1, host: hostIndex + 1, index: index)

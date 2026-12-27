@@ -629,9 +629,12 @@ final class NewThreadState {
     /// Someone is writing with a model on the chip: a list that arrives now doesn't change it. One it no longer has says so (`blocker`).
     private var settled: Bool { !model.isEmpty && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// What the Mac the thread would start on last listed, whoever asked: a Mac that comes back is read as it connects.
-    func knownModels(_ vm: ShepherdViewModel) -> ModelListing? {
-        vm.remoteHosts.knownModels(hostID: place?.host ?? pickedMac(vm)?.id)
+    /// What the page watches for model changes: the cached listing and its catalog revision. A Mac that comes back
+    /// is read as it connects, and one that lists identical models under a new revision re-verifies, as on iOS.
+    func modelsWatch(_ vm: ShepherdViewModel) -> NewThreadModelsWatch {
+        let hostID = place?.host ?? pickedMac(vm)?.id
+        return NewThreadModelsWatch(listing: vm.remoteHosts.knownModels(hostID: hostID),
+                                    revision: vm.remoteHosts.modelCatalogID(hostID: hostID))
     }
 
     /// The host's models may have changed while the page is up. The draft stays as it is, and sendable, while its model is still
@@ -679,9 +682,8 @@ final class NewThreadState {
         let host = connection?.config.name ?? (place.host == nil ? "this Mac" : "the host")
         let current = vm.remoteHosts.modelCatalogID(hostID: place.host)
         let fresh = verifiedCatalog != nil && verifiedCatalog == current
-        let legacyPi = connection.map { !$0.capabilities.contains(RemoteProtocol.harnessesCapability) } ?? false
         return NewThreadReadiness(choice, listing: fresh ? listing : nil, levels: thinkingLevels(vm),
-                                  host: host, installs: place.host == nil, legacyPi: legacyPi)
+                                  host: host, installs: place.host == nil)
     }
 
     /// The target's models with the draft's own, when that can't run, and why.

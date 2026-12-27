@@ -343,8 +343,7 @@ final class NewThreadModel {
         let current = hostID.flatMap { hosts.host($0)?.modelCatalogID }
         let fresh = verifiedCatalog != nil && verifiedCatalog == current
         return NewThreadReadiness(choice, listing: fresh ? models : nil, levels: thinkingLevels,
-                                  host: host?.name ?? "the host", installs: false,
-                                  legacyPi: host?.capabilities.contains(RemoteProtocol.harnessesCapability) == false)
+                                  host: host?.name ?? "the host", installs: false)
     }
 
     /// Why Send is off for the model, for its hint.

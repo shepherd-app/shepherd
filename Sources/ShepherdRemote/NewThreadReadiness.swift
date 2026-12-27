@@ -73,11 +73,12 @@ public struct NewThreadReadiness: Equatable, Sendable {
         }
     }
 
-    /// Only a verified offer admits a start. Pre-harness peers can confirm a bare Pi row, never a default.
+    /// Only a verified offer admits a start. A bare listing (pi-only, then and now) confirms a pi row; an older
+    /// harness-aware one without per-harness problems falls back to what its other fields say (`problem(of:)`).
     /// `host` is the Mac by name; `installs` where this client can install a harness there (that Mac's own app).
-    public init?(_ choice: Choice, listing: ModelListing?, levels: [ThinkingLevel] = [], host: String, installs: Bool, legacyPi: Bool = false) {
-        guard let listing, listing.harnessProblems != nil ||
-                (legacyPi && listing.newThreadModels == nil && listing.enabledHarnesses == nil && listing.failedHarnesses == nil) else {
+    public init?(_ choice: Choice, listing: ModelListing?, levels: [ThinkingLevel] = [], host: String, installs: Bool) {
+        guard let listing, listing.harnessProblems != nil || listing.enabledHarnesses != nil ||
+                (listing.newThreadModels == nil && listing.enabledHarnesses == nil && listing.failedHarnesses == nil) else {
             self.init(card: Card(title: "Couldn’t verify models on \(host)", message: "Try loading the models again.",
                                  actions: [.tryAgain]), keepsChoice: !choice.model.isEmpty)
             return
@@ -95,7 +96,8 @@ public struct NewThreadReadiness: Equatable, Sendable {
         // A failed refresh may retain rows from disk for display, not admission.
         let failed = listing.failedHarnesses?.contains(engine.rawValue) == true
         let problem: HarnessProblem? = failed ? .unreadable : listing.problem(of: engine)
-        if problem == nil, offered.contains(choice.model), listing.harnessProblems != nil || engine == .pi {
+        if problem == nil, offered.contains(choice.model),
+           listing.harnessProblems != nil || listing.enabledHarnesses != nil || engine == .pi {
             if !choice.picked, AgentEngine.parseLaunch(choice.model).engine == nil {
                 let sources = offered.filter { AgentEngine.parse($0).model == bare }
                 if sources.count > 1 {

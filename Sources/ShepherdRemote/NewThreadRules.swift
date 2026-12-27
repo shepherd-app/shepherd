@@ -358,6 +358,19 @@ public struct NewThreadCreation: Equatable, Sendable {
     public var thinkingPicked = false
 }
 
+/// What a New thread form watches on its target for model changes: the cached listing and its catalog revision.
+/// A reconnect rotates the revision even when the listing reads the same, and the form re-verifies then instead of
+/// sticking on "Couldn't verify" (as iOS `track()` does on catalog rotation).
+public struct NewThreadModelsWatch: Equatable, Sendable {
+    public var listing: ModelListing?
+    public var revision: UUID?
+
+    public init(listing: ModelListing?, revision: UUID?) {
+        self.listing = listing
+        self.revision = revision
+    }
+}
+
 public enum NewThreadRules {
     /// The space id that asks a host for No space (`createAgentNoSpaceCapability`).
     public static let noSpace = SpaceID(rawValue: "")

@@ -174,8 +174,8 @@ struct NewThreadPage: View {
             guard !draft.loadingDefaults, !draft.starting else { return }
             draft.modelsChanged(vm)
         }
-        // A Mac that reconnected may list other models than before.
-        .onChange(of: draft.knownModels(vm)) { _, _ in
+        // A Mac that reconnected may list other models than before, or the same ones under a new catalog revision.
+        .onChange(of: draft.modelsWatch(vm)) { _, _ in
             guard !draft.loadingDefaults, !draft.starting else { return }
             draft.modelsChanged(vm)
         }

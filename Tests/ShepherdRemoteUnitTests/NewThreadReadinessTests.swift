@@ -24,13 +24,31 @@ struct NewThreadReadinessTests {
         #expect(readiness(choice, nil)?.card?.actions == [.tryAgain])
         let pi = Choice(model: "pi:openai/x", picked: false)
         let old = ModelListing(models: [pi.model], defaultModel: pi.model)
-        #expect(readiness(pi, old)?.card?.actions == [.tryAgain])
-        #expect(NewThreadReadiness(pi, listing: old, host: "old", installs: false, legacyPi: true) == nil)
-        #expect(readiness(pi, listing([pi.model], problems: nil)) != nil)
+        #expect(readiness(pi, old) == nil, "a bare listing is pi-only, then and now")
+        #expect(readiness(pi, listing([pi.model], problems: nil)) == nil)
         var stale = listing([pi.model])
         stale.failedHarnesses = ["pi"]
         #expect(readiness(pi, stale)?.card?.actions.first == .tryAgain)
         #expect(readiness(pi, listing([pi.model], problems: ["pi": "unreadable"]))?.card?.actions.first == .tryAgain)
+    }
+
+    /// A host from before per-harness problems (one that advertises harnesses but omits them): a verified listing
+    /// admits what it offers, with why from its other fields, while an unverified one still can't start.
+    @Test func aHostWithoutHarnessProblemsAdmitsOnlyVerifiedOffers() throws {
+        let choice = Choice(model: "kestrel:openai/gpt-6", picked: true)
+        let host = listing(["kestrel:openai/gpt-6", "anthropic/claude-opus-5"], problems: nil)
+        #expect(readiness(choice, host) == nil)
+        #expect(readiness(choice, nil)?.card?.title == "Couldn’t verify models on Studio")
+        #expect(readiness(choice, nil)?.card?.actions == [.tryAgain])
+        let off = listing(["anthropic/claude-opus-5"], on: ["pi"], problems: nil)
+        let offCard = try #require(readiness(choice, off)?.card)
+        #expect(offCard.title == "Kestrel is off on Studio" && offCard.actions.first == .turnOn(.kestrel))
+        let out = listing(["anthropic/claude-opus-5"], problems: nil)
+        #expect(readiness(choice, out)?.card?.actions.first == .signIn(.kestrel, provider: "OpenAI"))
+        var failed = out
+        failed.failedHarnesses = ["kestrel"]
+        let unread = try #require(readiness(choice, failed)?.card)
+        #expect(unread.title == "Couldn’t load Kestrel’s models" && unread.actions == [.tryAgain, .chooseModel])
     }
 
     @Test func explicitThinkingSurvivesIncompatibleModelsAndCatalogChanges() {

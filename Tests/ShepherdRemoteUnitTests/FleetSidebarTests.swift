@@ -140,6 +140,20 @@ struct FleetSidebarTests {
         #expect(summaryModel.hosts.first?.summary == "1 thread running · alpha")
     }
 
+    /// A watcher's run that is still starting says "starting", never "running" (its run group rolls up quiet, not running).
+    @Test func aStartingAutomationSaysStartingNotRunning() throws {
+        var starting = F.agent("run", .working, space: F.hidden)
+        starting.startPhase = .starting
+        let automation = Automation(id: AutomationID(rawValue: "a1"), name: "Nightly", prompt: "watch CI", cwd: "/src/Shepherd",
+                                    agentID: starting.id)
+        let model = FleetModel(hosts: [F.host(F.studio, "Studio", agents: [starting], automations: [automation])], digests: [:])
+        #expect(try #require(model.automations.first).stateWord == "starting")
+        var running = starting
+        running.startPhase = nil
+        let live = FleetModel(hosts: [F.host(F.studio, "Studio", agents: [running], automations: [automation])], digests: [:])
+        #expect(try #require(live.automations.first).stateWord == "running")
+    }
+
     @Test func theBadgeCountsAPinnedThreadThatAsks() {
         let agents = [Self.agent("ask", .blocked), Self.agent("pinned", .blocked), Self.agent("calm", .idle)]
         let state = Self.observed(agents, pins: [F.ref("pinned"), F.ref("calm")])
