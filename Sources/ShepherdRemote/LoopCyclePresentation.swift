@@ -44,8 +44,7 @@ public struct LoopDeliveryReview: Equatable, Sendable, Identifiable {
         let steps: [Self] = cycles.reversed().flatMap { cycle in
             cycle.steps.indices.reversed().compactMap { index -> Self? in
                 let record = cycle.steps[index]
-                guard record.startup?.delivery == .uncertain,
-                      [.failed, .interrupted, .stopped].contains(record.state) else { return nil }
+                guard record.requiresDeliveryReview else { return nil }
                 let warning = AutomationStartupIssue.warning(original: record.agentID)
                 return Self(id: "\(cycle.id):\(index)", title: "Cycle \(cycle.number) · \(LoopWords.title(record.step))",
                             message: [record.failure, warning].compactMap { $0 }.joined(separator: " "), agent: record.agentID)

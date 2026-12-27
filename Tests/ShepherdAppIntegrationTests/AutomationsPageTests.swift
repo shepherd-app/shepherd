@@ -90,6 +90,29 @@ struct AutomationsPageActionTests {
         }
     }
 
+    @Test func uncertainSidebarAndDetailRequireTheSameCurrentDecision() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let automation = Automation(name: "Review", prompt: "Review", cwd: app.dir.path, enabled: false)
+        let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)], automations: [automation]))
+        let key = AutomationKey(host: PageHost.localID, automation: automation.id)
+        let failed = AutomationRun(startedAt: 1, endedAt: 2, result: .failed, agentID: AgentID(),
+                                   startup: .init(phase: .failed, delivery: .uncertain))
+        let later = AutomationRun(startedAt: 3, endedAt: 4, result: .finished)
+        vm.localAutomationRuns[automation.id] = [failed, later]
+        vm.runAutomationNow(automation.id)
+        let review = try #require(vm.automationDeliveryReview)
+        vm.automationDeliveryReview = nil
+        #expect(vm.automationsPage.detail?.uncertainRun?.agent == nil)
+        #expect(vm.automationsPage.detail?.uncertainRun?.failure?.contains("unavailable") == true)
+        vm.runAutomation(key)
+        #expect(vm.automationDeliveryReview == review)
+        vm.localAutomationRuns[automation.id] = [later]
+        vm.confirmDelivery(review)
+        #expect(vm.remoteActionError == AutomationDeliveryReview.changed)
+        #expect(app.server.state.agents.isEmpty)
+    }
+
     /// Run Now from the page starts a run on this Mac, its detail lists the run, and opening the
     /// run's thread leaves the page for that thread.
     @Test func runNowStartsARunWhoseThreadOpensFromThePage() async throws {

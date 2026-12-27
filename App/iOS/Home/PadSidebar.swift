@@ -108,6 +108,7 @@ struct SidebarItem: View, Equatable {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
+    @State private var deliveryReview: AutomationDeliveryReview?
 
     /// New Orchestrator: the New thread form for the first connected Mac that has them on.
     private var newOrchestrator: (title: String, action: () -> Void)? {
@@ -212,7 +213,8 @@ struct SidebarItem: View, Equatable {
         .accessibilityValue(expanded.map { $0 ? "runs shown" : "runs hidden" } ?? "")
         .accessibilityAddTraits(automation.selected ? .isSelected : [])
         .accessibilityAction(named: expanded == true ? "Hide runs" : "Show runs") { if expanded != nil { toggle() } }
-        .contextMenu { AutomationKeyMenu(key: key) }
+        .contextMenu { AutomationKeyMenu(key: key, ask: { deliveryReview = $0 }) }
+        .deliveryReview($deliveryReview, key: key, store: AutomationsStore.of(hosts))
     }
 
     /// A thread group's row (Thread groups): a tap or its chevron shows or hides its threads; its long press renames or ungroups it.

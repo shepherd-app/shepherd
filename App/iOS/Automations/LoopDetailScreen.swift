@@ -21,6 +21,7 @@ struct LoopDetailContent: View {
     @State private var dismissing: LoopSuggestionLine?
     @State private var reason = ""
     @State private var confirmingDelete = false
+    @State private var review: AutomationDeliveryReview?
     /// The width the page can use: the detail column's, up to `automationDetailMaxWidth`.
     @State private var columnWidth = MobileLayout.automationDetailMaxWidth
     /// The strip's step names are one line each, so the width it needs grows with the text.
@@ -37,7 +38,8 @@ struct LoopDetailContent: View {
         let store = AutomationsStore.of(hosts)
         if let row = store.model.row(key), let spec = store.saved(key)?.loop {
             // On an iPhone Duo's side bars there is no title slot: the title heads the page (ForgeIssueScreen does the same).
-            VerticalBars { bars in content(row, spec: spec, record: store.loops[key], store: store, verticalBars: bars && !pad) }
+            VerticalBars { bars in content(row, spec: spec, record: store.visibleLoop(key), store: store, verticalBars: bars && !pad) }
+                .deliveryReview($review, key: key, store: store)
         } else {
             SHEmptyState(Text("Loop gone"), message: "This loop is no longer on its host.") { EmptyView() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -218,7 +220,7 @@ struct LoopDetailContent: View {
             }
             if let owner = store.model.row(key), owner.abilities.edit {
                 if cell.retryAfterConfirmation {
-                    SHDeliveryRetryButton("Retry step…") {
+                    Button("Retry step…") {
                         act(.retry, step: cell.step, cycle: cycle, store: store)
                     }
                     .id("\(cycle.id):\(cycle.revision):\(cell.step.rawValue)")
@@ -301,7 +303,7 @@ struct LoopDetailContent: View {
         case .openThread(let agent): navigator.open(.thread(AgentRef(host: key.host, agent: agent)))
         case .pick: navigator.present(.automations(.pick(host: key.host, automation: key.automation)))
         case .retry:
-            store.sendLoopControl(key, .retryStep(cycleID: cycle.id, revision: cycle.revision, step: step))
+            store.requestDelivery(key, .retryStep(cycleID: cycle.id, revision: cycle.revision, step: step)) { review = $0 }
         }
     }
 
@@ -355,7 +357,7 @@ struct LoopDetailContent: View {
             if pad {
                 Button("Journal") { openJournal() }
             } else {
-                Button("Run now") { store.run(key) }.disabled(!row.abilities.run || busy)
+                Button("Run now") { store.requestDelivery(key, .run) { review = $0 } }.disabled(!row.abilities.run || busy)
             }
             if picking, pad, let cycle, let chosen {
                 primary("Build \(chosen.letter)") {
@@ -369,7 +371,7 @@ struct LoopDetailContent: View {
             } else if picking {
                 primary("Pick") { navigator.present(.automations(.pick(host: key.host, automation: key.automation))) }
             } else if pad {
-                primary("Run now") { store.run(key) }.disabled(!row.abilities.run || busy)
+                primary("Run now") { store.requestDelivery(key, .run) { review = $0 } }.disabled(!row.abilities.run || busy)
             }
         }
         .frame(maxWidth: pad ? MobileLayout.automationDetailMaxWidth - 2 * inset : .infinity)

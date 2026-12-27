@@ -193,7 +193,7 @@ struct LoopPage: View {
             if model.canEdit {
                 ForEach(model.steps) { step in
                     if step.retryAfterConfirmation {
-                        SHDeliveryRetryButton("Retry \(step.title)…") {
+                        Button("Retry \(step.title)…") {
                             actions.send(.retryStep(cycleID: cycle.id, revision: cycle.revision, step: step.step))
                         }
                         .id("\(cycle.id):\(cycle.revision):\(step.step.rawValue)")
@@ -388,10 +388,11 @@ struct LoopPage: View {
                 }
                 ForEach(model.deliveryHistory) { attempt in
                     SHBanner(.failed, title: attempt.title, message: attempt.message) {
-                        if let agent = attempt.agent {
-                            Button("Open original thread") { actions.openThread(agent) }
-                                .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                        Button("Open original thread") {
+                            if let agent = attempt.agent { actions.openThread(agent) }
                         }
+                        .disabled(attempt.agent == nil)
+                        .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
                     }
                 }
                 ForEach(runs?.runs ?? []) { run in

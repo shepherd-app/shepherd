@@ -510,7 +510,7 @@ public struct AutomationsModel: Equatable, Sendable {
 
     private static func runRow(_ run: AutomationRun, host: UUID, dates: RunDates) -> AutomationRunRow {
         let started = Date(timeIntervalSince1970: run.startedAt)
-        let uncertain = run.startup?.delivery == .uncertain && [.failed, .stopped, .interrupted].contains(run.result)
+        let uncertain = run.requiresDeliveryReview
         let reason = uncertain ? [run.failure, AutomationStartupIssue.warning(original: run.agentID)]
             .compactMap { $0 }.joined(separator: " ") : run.failure
         return AutomationRunRow(id: run.id, started: dates.stamp(started), startedAt: started,

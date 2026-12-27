@@ -18,7 +18,7 @@ struct LoopJournalScreen: View {
 
     var body: some View {
         let store = AutomationsStore.of(hosts)
-        let record = store.loops[key]
+        let record = store.visibleLoop(key)
         let kinds = LoopWords.kinds(filter)
         let entries = (record?.journal ?? []).filter { kinds?.contains($0.kind) ?? true }.map { LoopEntryLine.make($0) }
         let canEdit = store.model.row(key)?.abilities.edit ?? false
@@ -36,12 +36,13 @@ struct LoopJournalScreen: View {
                 if filter == .all {
                     ForEach(LoopDeliveryReview.history(record?.cycles ?? [], runs: store.details[key]?.runs ?? [])) { attempt in
                         SHBanner(.failed, title: attempt.title, message: attempt.message, stacked: true) {
-                            if let agent = attempt.agent {
-                                Button("Open original thread") {
+                            Button("Open original thread") {
+                                if let agent = attempt.agent {
                                     navigator.open(.thread(AgentRef(host: key.host, agent: agent)))
                                 }
-                                .buttonStyle(.shTouchPill)
                             }
+                            .disabled(attempt.agent == nil)
+                            .buttonStyle(.shTouchPill)
                         }
                     }
                 }

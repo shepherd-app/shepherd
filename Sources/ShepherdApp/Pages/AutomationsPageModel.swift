@@ -271,9 +271,7 @@ struct AutomationsPageModel: Equatable {
                 live: row.live, run: row.run, canRun: row.abilities.run && !busy, canStop: row.abilities.stop && !busy,
                 canEdit: row.abilities.edit && !busy, disabledReason: row.abilities.edit ? (busy ? "Working…" : nil) : row.abilities.readOnlyReason)
             page.offline = row.offline
-            if let last = runs[row.key]?.last {
-                page.reviewDelivery = last.startup?.delivery == .uncertain && [.failed, .stopped, .interrupted].contains(last.result)
-            }
+            page.reviewDelivery = runs[row.key]?.contains(where: \.requiresDeliveryReview) == true
             if let automation = saved[row.key] {
                 (page.trigger, page.triggerGlyph) = Self.triggerKind(automation.trigger)
                 // The row says only what is wrong or waiting; Next run and the day's count are in the detail.
@@ -290,7 +288,9 @@ struct AutomationsPageModel: Equatable {
         } else if kept.isEmpty {
             model.emptyText = "No loops match “\(query)”."
         }
-        if let selected, var detail = shared.detail(selected, runs: runs[selected], now: now, timeZone: timeZone, locale: locale) {
+        let agents = Set(hosts.first { $0.id == selected?.host }?.state.agents.map(\.id) ?? [])
+        if let selected, var detail = shared.detail(selected, runs: runs[selected]?.map { $0.verifyingThread(agents) },
+                                                    now: now, timeZone: timeZone, locale: locale) {
             detail.runsProblem = runProblems[selected]
             let host = hosts.first { $0.id == selected.host }
             model.detail = Self.detail(detail, host: host, busy: pending.contains(selected), names: names)
@@ -554,7 +554,7 @@ struct AutomationsPageModel: Equatable {
         return AutomationsPageDetail(
             key: row.key, name: row.name,
             summary: "Starts a thread on \(place) " + (row.enabled ? "when Shepherd starts" : "when you run it"),
-            startupIssue: detail.startupIssue, uncertainRun: detail.lastRun?.uncertainDelivery == true ? detail.lastRun : nil,
+            startupIssue: detail.startupIssue, uncertainRun: detail.runs.first(where: \.uncertainDelivery),
             prompt: row.prompt, facts: facts, runs: runs, runsNote: note, live: row.live,
             canRun: row.abilities.run && !busy, canStop: row.abilities.stop && !busy, canEdit: row.abilities.edit && !busy,
             readOnlyReason: row.abilities.readOnlyReason)

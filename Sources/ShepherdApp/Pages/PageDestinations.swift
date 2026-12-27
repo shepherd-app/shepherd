@@ -86,7 +86,8 @@ struct AutomationsDestination: View {
         let row = vm.automationsPage.rows.first { $0.key == key }
         let hostName = key.host == PageHost.localID ? nil : vm.automationHosts.first { $0.id == key.host }?.name
         let status = vm.automationTriggersByKey[key]
-        return LoopPageModel.make(key: key, automation: automation, record: vm.loopRecords[key],
+        let agents = Set(vm.automationHosts.first { $0.id == key.host }?.state.agents.map(\.id) ?? [])
+        return LoopPageModel.make(key: key, automation: automation, record: vm.loopRecords[key]?.verifyingThreads(agents),
                                   runCount: vm.automationRunsByKey[key]?.count ?? 0, canEdit: row?.canEdit ?? false,
                                   canRun: row?.canRun ?? false, paused: status.map { $0.state == .paused }, hostName: hostName,
                                   sources: status?.sources ?? [])

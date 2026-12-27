@@ -159,6 +159,11 @@ extension ShepherdViewModel {
     /// A control from a page (Explore, Dismiss, Retry step, Stop cycle, journal edits, Read now): a
     /// refusal shows the failed-action dialog.
     func performLoopControl(_ key: AutomationKey, _ request: RemoteAutomationRequest) {
+        if case .retryStep = request { requestDelivery(key, request) }
+        else { sendReviewedLoopControl(key, request) }
+    }
+
+    func sendReviewedLoopControl(_ key: AutomationKey, _ request: RemoteAutomationRequest) {
         Task { @MainActor in
             do { try await loopControl(key, request) } catch { remoteActionError = String(describing: error) }
         }

@@ -57,6 +57,7 @@ struct AutomationDetailContent: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// The iPad's detail column is under `automationDetailWideWidth`.
     @State private var narrow = false
+    @State private var review: AutomationDeliveryReview?
 
     /// One edge for the iPad's bar, the page and the action bar.
     private var inset: CGFloat { pad && !narrow ? MobileLayout.settingsPadPageInset : MobileLayout.gutter }
@@ -67,6 +68,7 @@ struct AutomationDetailContent: View {
             // Pushed beside the sidebar on iPhone Duo, where the screen starts at the top edge (`DuoTopEdge`), the name heads
             // the page as a Goal loop's does; the bar's title would lie over it.
             VerticalBars { bars in content(detail, store: store, headed: bars && !pad && sizeClass == .regular) }
+                .deliveryReview($review, key: key, store: store)
         } else {
             SHEmptyState(Text("Loop gone"), message: "This loop is no longer on its host.") { EmptyView() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -93,9 +95,12 @@ struct AutomationDetailContent: View {
                         Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                     }
                 }
-                if let original = detail.lastRun, original.uncertainDelivery, let agent = original.agent {
-                    Button("Open original thread") { open(run: original, agent: agent) }
-                        .buttonStyle(.shTouchPill)
+                if let original = detail.runs.first(where: \.uncertainDelivery) {
+                    Button("Open original thread") {
+                        if let agent = original.agent { open(run: original, agent: agent) }
+                    }
+                    .disabled(original.agent == nil)
+                    .buttonStyle(.shTouchPill)
                 }
                 if let issue = detail.startupIssue {
                     SHBanner(.failed, title: "Can't start on \(row.hostName)", message: issue.message, stacked: true) {
@@ -338,7 +343,7 @@ struct AutomationDetailContent: View {
             SHListCard {
                 ForEach(trigger.pending) { event in
                     AutomationPendingRowView(event: event, enabled: row.abilities.triggers && !busy,
-                                             run: { store.runEvent(key, eventID: event.id) },
+                                             run: { store.requestDelivery(key, .runEvent(eventID: event.id)) { review = $0 } },
                                              dismiss: { store.dismissEvent(key, eventID: event.id) })
                         .equatable()
                         }
@@ -372,15 +377,14 @@ struct AutomationDetailContent: View {
                         Text("Its thread on \(row.hostName) is deleted. The loop stays.")
                     }
                 primary("Open run") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }
-            } else if let original = detail.lastRun, original.uncertainDelivery {
-                SHDeliveryRetryButton("Run now…") { store.run(key) }
-                    .id(original.id)
+            } else if detail.runs.contains(where: \.uncertainDelivery) {
+                Button("Run now…") { store.requestDelivery(key, .run) { review = $0 } }
                     .disabled(!row.abilities.run || busy)
             } else {
                 if let run = row.run {
                     Button("Open run") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }
                 }
-                primary("Run now") { store.run(key) }
+                primary("Run now") { store.requestDelivery(key, .run) { review = $0 } }
                     .disabled(!row.abilities.run || busy)
             }
         }
@@ -467,6 +471,18 @@ struct AutomationInboxRunRow: View, Equatable {
         .accessibilityElement(children: .combine)
         .accessibilityLabel([run.unread ? "Unread" : nil, run.trigger ?? "Run now", run.word, run.started, run.duration, run.failure]
             .compactMap { $0 }.joined(separator: ", "))
+    }
+}
+
+extension View {
+    func deliveryReview(_ review: Binding<AutomationDeliveryReview?>, key: AutomationKey, store: AutomationsStore) -> some View {
+        alert(item: review) { decision in
+            Alert(title: Text(decision.title), message: Text(decision.message),
+                  primaryButton: .destructive(Text("Start again")) {
+                      if decision.key == key { store.confirmDelivery(decision) }
+                  }, secondaryButton: .cancel())
+        }
+        .onChange(of: key) { review.wrappedValue = nil }
     }
 }
 

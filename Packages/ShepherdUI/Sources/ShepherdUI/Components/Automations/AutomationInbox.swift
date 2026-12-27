@@ -1,28 +1,5 @@
 import SwiftUI
 
-/// An explicit second decision, never an automatic retry after changing settings.
-/// Callers key the button by the original attempt so a stale alert can't retry a new one.
-public struct SHDeliveryRetryButton: View {
-    private let title: String
-    private let retry: () -> Void
-    @State private var confirming = false
-
-    public init(_ title: String, retry: @escaping () -> Void) {
-        self.title = title
-        self.retry = retry
-    }
-
-    public var body: some View {
-        Button(title) { confirming = true }
-            .alert("Start again despite uncertain delivery?", isPresented: $confirming) {
-                Button("Cancel", role: .cancel) {}
-                Button("Start again", role: .destructive, action: retry)
-            } message: {
-                Text("The original message may already have started work. Starting again could duplicate it, even if the thread is gone.")
-            }
-    }
-}
-
 // A triggered automation's inbox on the Mac (the Automations page's detail and the sidebar):
 // a run with what fired it, an event waiting for a free slot, and the sidebar's group of an
 // automation's run threads. Plain values in; what a button does is the caller's.

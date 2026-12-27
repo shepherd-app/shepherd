@@ -63,6 +63,10 @@ extension ShepherdViewModel {
     /// Run Now from the sidebar. A refusal (its run is still going, the automation is gone)
     /// shows the failed-action dialog rather than doing nothing.
     func runAutomationNow(_ id: AutomationID) {
+        runAutomation(AutomationKey(host: PageHost.localID, automation: id))
+    }
+
+    func startReviewedAutomation(_ id: AutomationID) {
         Task { @MainActor in
             do {
                 try await startAutomation(id)

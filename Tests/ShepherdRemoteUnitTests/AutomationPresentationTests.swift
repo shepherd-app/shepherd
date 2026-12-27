@@ -82,6 +82,18 @@ struct AutomationPresentationTests {
         #expect(detail.runs[2].failure?.contains("Delivery is uncertain") == true)
         #expect(detail.runs[1].failure?.contains("unavailable") == true)
         #expect(detail.runs[1].agent == nil && detail.runs[1].uncertainDelivery)
+        func review(_ history: [AutomationRun]?, host: UUID) -> AutomationDeliveryReview? {
+            AutomationDeliveryReview(key: AutomationKey(host: host, automation: automation.id), request: .run,
+                                     automation: automation, runs: history, record: nil)
+        }
+        let decision = try #require(review(runs, host: key.host))
+        #expect(decision.required)
+        #expect(review(runs, host: UUID()) != decision)
+        #expect(review([old, runs[2]], host: key.host) != decision)
+        #expect(review([runs[2]], host: key.host)?.required == false)
+        #expect(review(nil, host: key.host) == nil)
+        #expect(old.verifyingThread([]).agentID == nil)
+        #expect(old.verifyingThread([AgentID(rawValue: "original")]).agentID == old.agentID)
     }
 
     @Test func onlyReceiptsDistinguishStartingFromRunning() throws {

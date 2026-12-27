@@ -118,7 +118,7 @@ public enum LoopWords {
                 return LoopStepCell(step: step, title: title, word: word, state: .later)
             }
             let open = record.agentID.map(LoopStepCell.Action.openThread)
-            if record.startup?.delivery == .uncertain, [.failed, .stopped, .interrupted].contains(record.state) {
+            if record.requiresDeliveryReview {
                 let issue = AutomationStartupIssue(record.startup, reason: record.failure, original: record.agentID)
                 let warning = AutomationStartupIssue.warning(original: record.agentID)
                 let word = issue.map { "Can't start: \($0.message)" }

@@ -257,8 +257,11 @@ struct AutomationDetailPane: View, Equatable {
                 .font(.sh(.ui, weight: .regular))
                 .foregroundStyle(detail.startupIssue == nil ? Color.sh.textSecondary : AgentState.failed.textColor)
                 .fixedSize(horizontal: false, vertical: true)
-            if let thread = detail.uncertainRun?.agent {
-                action("Open original thread", nil, main: true) { actions.openThread(thread) }
+            if let original = detail.uncertainRun {
+                action("Open original thread", nil, main: true) {
+                    if let thread = original.agent { actions.openThread(thread) }
+                }
+                .disabled(original.agent == nil)
             }
             if let engine = detail.startupIssue?.settingsEngine, detail.canEdit {
                 action("\(HarnessModelPicker.name(of: engine)) settings", nil, main: false) {
@@ -314,9 +317,8 @@ struct AutomationDetailPane: View, Equatable {
             if detail.live && !detail.triggered {
                 action("Stop", "stop.fill", main: true) { actions.stop(key) }
                     .disabled(!detail.canStop)
-            } else if let original = detail.uncertainRun {
-                SHDeliveryRetryButton("Run now…") { actions.run(key) }
-                    .id(original.id)
+            } else if detail.uncertainRun != nil {
+                Button("Run now…") { actions.run(key) }
                     .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
                     .disabled(!detail.canRun)
             } else {
@@ -531,10 +533,8 @@ struct LoopTableRowView: View, Equatable {
             }
             if row.live {
                 Button("Stop") { actions.stop(key) }.disabled(!row.canStop)
-            } else if row.reviewDelivery {
-                Button("Review delivery") { actions.select(key) }
             } else {
-                Button("Run Now") { actions.run(key) }.disabled(!row.canRun)
+                Button(row.reviewDelivery ? "Run Now…" : "Run Now") { actions.run(key) }.disabled(!row.canRun)
             }
             Button("Edit…") { actions.edit(key) }.disabled(!row.canEdit)
             Divider()

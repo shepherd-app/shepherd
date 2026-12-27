@@ -519,6 +519,7 @@ final class ShepherdViewModel {
     var worktreeDeleteTarget: AgentID?
     /// Automation pending delete confirmation (sheet in RootView): its prompt, schedule and
     /// settings go with it and nothing brings them back.
+    var automationDeliveryReview: AutomationDeliveryReview?
     var automationDeleteTarget: AutomationID?
     /// Agent pending delete confirmation (sheet in RootView): deleting stops a run and drops the
     /// thread from the sidebar with nothing to bring it back, so it always confirms.
