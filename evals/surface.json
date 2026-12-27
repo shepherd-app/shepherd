@@ -3272,7 +3272,7 @@
       }
     },
     {
-      "description" : "Start an owned background Pi helper. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
+      "description" : "Start an owned background helper. model is harness:provider/id on an enabled, signed-in harness (a bare provider/id: the ready harness offering it, this thread's first); an unavailable one fails, never substituted. Explicit call overrides profile, then Shepherd defaults, then parent model/thinking. Fresh or fork context; tools intersect the parent allowlist. Cwd is not a sandbox. Progress stays in the child record. A child never reaches the user: when it is blocked it asks you (needsReply, in a notice and result with a questionID): answer it yourself if you can with shepherd_child_resume and that questionID, else ask the user in your own reply and pass their answer down. Result reads consume pending notices. For dependent work use delivery:continue and end your turn; completion resumes you. Do not poll child_result. No nested delegation or automatic worktrees.",
       "name" : "shepherd_child_start",
       "parameters" : {
         "properties" : {

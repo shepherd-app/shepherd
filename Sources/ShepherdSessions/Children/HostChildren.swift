@@ -31,6 +31,11 @@ final class HostChildren: @unchecked Sendable {
         var launcher: ChildLauncher
         /// Tests shorten it, as they do a thread's stall bound.
         var stallBound: TimeInterval = HostChildren.stallBound
+        /// How long a helper's process has to open its session (`get_state`) before the host stops it. It bounds the start,
+        /// never a turn: no model request exists yet.
+        var startBound: TimeInterval = 20
+        /// How long a start waits for the launch inventory. Past it the model reads as unverified and the start is refused.
+        var resolveBound: TimeInterval = 40
         /// What a helper's silence is measured on, in milliseconds: time awake, so a sleeping Mac is not a silent model.
         var awakeClock: () -> Double = HostChildren.awake
         /// `SHEPHERD_OWNED_THREAD` of the parent, for its helpers' process ownership.
@@ -64,6 +69,18 @@ final class HostChildren: @unchecked Sendable {
         /// What Kestrel's own model list says of the models a helper on Kestrel runs (`KestrelHarness.models`), for which can't
         /// view a relayed picture. Blocking: asked on a relayed call's own thread.
         var kestrelModels: () -> ModelListing = { ModelListing(models: [], defaultModel: nil) }
+        /// The enabled, installed and signed-in harness that offers a model someone named, as it is now
+        /// (`SessionServer.resolveLaunch`). A nil engine is a bare `provider/id`: the one ready harness that has it, the
+        /// parent's among several. Unanswered reads as unverified, which refuses the start: there is no harness to fall back to.
+        var resolveLaunch: @Sendable (_ model: String, _ engine: AgentEngine?, _ parent: AgentEngine?) async
+            -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> = { _, _, _ in .failure(.checking) }
+    }
+
+    /// One question to the launch inventory, shared by the starts that ask it at once (a workflow's helpers on one model).
+    final class LaunchAnswer: @unchecked Sendable {
+        let gate = ChildGate()
+        /// Written before `gate` opens and read only after it.
+        var result: Result<LaunchInventory.Resolution, LaunchInventory.Problem>?
     }
 
     static let keptRuns = 64
@@ -104,6 +121,7 @@ final class HostChildren: @unchecked Sendable {
         var failure: Error?
     }
     var queueStarts: [String: QueueStart] = [:]
+    var resolving: [String: LaunchAnswer] = [:]
 
     enum Delivery { case accepted, rejected, unknown }
     var sending = false
@@ -338,6 +356,7 @@ extension HostChildren {
         var settled = false
         var exited = true
         var cancelled = false
+        /// The host stopped it itself (silence, a limit, or a start that never opened), so it reads failed, not stopped.
         var stalled = false
         var preparing = false
         var stderr = ""

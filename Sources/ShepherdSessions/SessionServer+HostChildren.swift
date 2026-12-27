@@ -93,7 +93,13 @@ extension SessionServer {
                 }
             },
             designRelay: { [weak hostTools] in drawsDesign ? hostTools?.designRelay() : nil },
-            kestrelModels: { kestrelHarness.map { offer.models(of: $0) } ?? ModelListing(models: [], defaultModel: nil) }))
+            kestrelModels: { kestrelHarness.map { offer.models(of: $0) } ?? ModelListing(models: [], defaultModel: nil) },
+            resolveLaunch: { [weak self] model, engine, parent in
+                guard let self else { return .failure(.checking) }
+                // Only the named harness is asked when there is one. The level is the harness's to apply, as before.
+                do throws(LaunchInventory.Problem) { return .success(try await self.resolveLaunch(model, engine: engine, parent: parent)) }
+                catch { return .failure(error) }
+            }))
         HostChildren.register(runtime)
         if let adopting { runtime.adopt(adopting) }
         HostChildren.noticeIO.async { runtime.restore() }

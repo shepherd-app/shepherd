@@ -50,13 +50,17 @@ extension HostChildren {
     static let noAntigravityHelpers = "Helpers can't run on Antigravity yet. Pass a Pi, Claude Code, Codex, Kestrel or Muse Code model."
 
     /// The harness, model and thinking level a helper runs with: the call's, else its profile's, else Settings', else the
-    /// parent's. A name the harness that would run it doesn't have is refused here, saying who named it.
-    func resolveModel(profile: ChildProfiles.Profile?, explicit: String?) throws -> (engine: AgentEngine, model: String, thinking: String?) {
+    /// parent's. Nothing here picks a harness by default. The parent's own harness and model are inherited as they are; a
+    /// named model must be offered now by an enabled, installed, signed-in harness (`Host.resolveLaunch`), and one that is
+    /// not is refused here, saying who named it. A bare `provider/id` in a call is whichever ready harness has it (the
+    /// parent's among several); in a profile or Settings it is a picker's Pi row, as those have always been written.
+    func resolveModel(profile: ChildProfiles.Profile?, explicit: String?, cancellation: ToolCallCancellation? = nil) throws -> (engine: AgentEngine, model: String, thinking: String?) {
         let requested = explicit ?? profile?.model ?? configuration.defaults.model ?? "inherit"
         if requested == "inherit" {
             guard let parent = host.parentModel().model, !parent.isEmpty else {
                 throw Failure("No model is selected in this thread, so the helper has none to inherit. Pass model as provider/id, or select a model in the thread first.")
             }
+            // The thread's stored identity, where no prefix is Pi's: not a default, the harness the parent runs on.
             let (engine, model) = AgentEngine.parse(parent)
             if engine == .antigravity { throw Failure(Self.noAntigravityHelpers) }
             return (engine, model, nil)
@@ -66,10 +70,32 @@ extension HostChildren {
             thinking = String(match.output.1)
             name = String(requested[..<match.range.lowerBound])
         }
-        let (engine, model) = AgentEngine.parse(name)
         let origin = explicit != nil ? "The model argument" : profile?.model != nil ? "Agent profile \(profile!.name)" : "Shepherd's native-subagent model default"
         let fix = explicit != nil ? "Pass model as one of those, or omit model to use the thread's."
             : profile?.model != nil ? "Fix model: in the profile, or pass model as one of those." : "Pass model as one of those."
+        let parsed = AgentEngine.parseLaunch(name)
+        let named = parsed.engine ?? (explicit == nil ? .pi : nil)
+        if let named { try checkHelper(named, parsed.model, name: name, requested: requested, origin: origin, fix: fix) }
+        try cancellation?.check()
+        switch askInventory(parsed.model, engine: named, cancellation: cancellation) {
+        case .success(let resolution):
+            let choice = resolution.choice
+            if named == nil { try checkHelper(choice.engine, choice.model, name: choice.qualified, requested: requested, origin: origin, fix: fix) }
+            return (choice.engine, choice.model, thinking)
+        case .failure(let problem):
+            try cancellation?.check()
+            // A provider Kestrel reaches through an endpoint this host configured has no sign-in to ask about and no place
+            // in Kestrel's list. With Kestrel itself on and installed, the helper's own start is what checks the model.
+            if named == .kestrel, problem == .unavailable || problem == .noModels,
+               configuration.launcher.kestrel?.endpointProviders.contains(String(parsed.model.prefix { $0 != "/" })) == true {
+                return (.kestrel, parsed.model, thinking)
+            }
+            throw Failure(Self.notReady(name, problem, origin: origin, source: explicit != nil ? "call" : profile?.model != nil ? "profile" : "default"))
+        }
+    }
+
+    /// What a helper on `engine` needs of this host before anything is asked of the harness itself.
+    private func checkHelper(_ engine: AgentEngine, _ model: String, name: String, requested: String, origin: String, fix: String) throws {
         switch engine {
         case .claude:
             guard let claude = configuration.launcher.claude else { throw Failure("Install and enable Claude Code for this helper.") }
@@ -96,7 +122,43 @@ extension HostChildren {
         default:
             throw Failure("\(origin) names \(name), which runs on \(engine.rawValue): this Shepherd can't start helpers on that harness.")
         }
-        return (engine, model, thinking)
+    }
+
+    /// Asks the launch inventory once for every start that names the same model at the same time (again, once, when it
+    /// couldn't verify), and waits no longer than `resolveBound`. Unanswered, or cancelled, reads as unverified.
+    func askInventory(_ model: String, engine: AgentEngine?, cancellation: ToolCallCancellation?) -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> {
+        let key = (engine?.rawValue ?? "") + "\u{0}" + model
+        let (answer, mine): (LaunchAnswer, Bool) = lock.withLock {
+            if let asked = resolving[key] { return (asked, false) }
+            let answer = LaunchAnswer()
+            resolving[key] = answer
+            return (answer, true)
+        }
+        if mine {
+            // Helpers can't run on Antigravity, so it never breaks a tie between the harnesses that can.
+            let ask = host.resolveLaunch, parent = configuration.parentEngine == .antigravity ? nil : configuration.parentEngine
+            Task.detached { [weak self] in
+                var result = await ask(model, engine, parent)
+                // Unverified is not unavailable: a harness whose files changed under the question (Pi's first start in a
+                // home) answers the next one. Once more, then the caller is told.
+                if case .failure(.checking) = result { result = await ask(model, engine, parent) }
+                answer.result = result
+                self?.lock.withLock { if self?.resolving[key] === answer { self?.resolving[key] = nil } }
+                answer.gate.open()
+            }
+        }
+        guard answer.gate.wait(timeout: configuration.resolveBound, cancellation: cancellation), let result = answer.result else { return .failure(.checking) }
+        return result
+    }
+
+    /// Why no helper starts on a named model, and that nothing else was started in its place.
+    static func notReady(_ name: String, _ problem: LaunchInventory.Problem, origin: String, source: String) -> String {
+        let fix = switch source {
+        case "call": "Pass a model a ready harness offers as harness:provider/id, or omit model to use the thread's."
+        case "profile": "Fix model: in the profile, or pass model."
+        default: "Change the model in Settings ▸ Agents ▸ Subagents, or pass model."
+        }
+        return "\(origin) names \(name), which no helper can start on now. \(problem.errorDescription ?? "It is unavailable.") Shepherd starts a helper only on the harness and model named, never on another in its place. \(fix)"
     }
 
     /// A model the harness that would run it can't see: which providers it does have, and where the same id is.
@@ -219,7 +281,7 @@ extension HostChildren {
         if !unknown.isEmpty, profile.extensions.isEmpty {
             throw Failure("Agent profile \(roleName) lists tools no helper can load: \(unknown.joined(separator: ", ")). Remove them from tools: in \(profile.filePath ?? "its file"), or add extensions: files that provide them.")
         }
-        let model = try resolveModel(profile: profile, explicit: params["model"] as? String)
+        let model = try resolveModel(profile: profile, explicit: params["model"] as? String, cancellation: cancellation)
         if model.engine == .kestrel, !profile.extensions.isEmpty {
             throw Failure("Agent profile \(roleName) loads pi extensions (\(profile.extensions.joined(separator: ", "))), which a helper on Kestrel can't run. Pass a Pi model, or remove extensions: from \(profile.filePath ?? "its file").")
         }
@@ -402,6 +464,22 @@ extension HostChildren {
             try process.start()
             run.process = process; run.preparing = false; run.exited = false
         }
+        let harness = switch run.engine {
+        case .claude: "Claude Code"
+        case .muse: "Muse Code"
+        case .codex: "Codex"
+        case .kestrel: "Kestrel"
+        default: "Pi"
+        }
+        // The helper's own start: its process opening its session and model, then taking the prompt. Each step has its own
+        // bound and no model request exists yet, so one that fails here failed to start, whatever stopped it.
+        var opening = false
+        func starting<T>(_ step: () throws -> T) throws -> T {
+            opening = true
+            let value = try step()
+            opening = false
+            return value
+        }
         do {
             try lock.withLock {
                 guard run.process === process, !run.cancelled else { throw Failure("Child exited or dispatch cancelled") }
@@ -411,23 +489,17 @@ extension HostChildren {
             // A Kestrel helper is offered its relayed design tools as host tools, which the parent answers.
             var registered: [String] = []
             if run.engine != .pi, !relayTools.isEmpty {
-                _ = try command(run, "register_tools", ["tools": relayDefinitions(relayTools)])
+                _ = try starting { try command(run, "register_tools", ["tools": relayDefinitions(relayTools)]) }
                 registered = relayTools
             }
-            let state = try command(run, "get_state", timeout: 20)
+            let state = try starting { try command(run, "get_state", timeout: configuration.startBound) }
             // An adapter opens the selected model before answering get_state. Its tool modes are enforced at launch.
             let adapter = run.engine.helperUsesAdapter
-            let catalog = adapter ? nil : try command(run, "get_available_models")
-            let harness = switch run.engine {
-            case .claude: "Claude Code"
-            case .muse: "Muse Code"
-            case .codex: "Codex"
-            case .kestrel: "Kestrel"
-            default: "Pi"
-            }
+            let catalog = adapter ? nil : try starting { try command(run, "get_available_models") }
             let (missing, expected): ([String], String) = lock.withLock {
                 (adapter ? [] : run.tools.filter { !(run.availableTools ?? []).contains($0) && !registered.contains($0) }, AgentEngine.parse(run.model).model)
             }
+            opening = true
             if !missing.isEmpty, run.engine == .claude { throw Failure("Claude Code helper cannot use: \(missing.joined(separator: ", ")).") }
             if !missing.isEmpty {
                 throw Failure("Tools unavailable in child \(harness): \(missing.joined(separator: ", ")). Supply their explicit local extension providers.")
@@ -446,6 +518,7 @@ extension HostChildren {
                 let place = "the helper's \(harness)"
                 throw Failure("Model \(expected) is unavailable in isolated \(harness). \(Self.modelNotFound(expected, models: listed, where: place)) Check the model id and enabled Pi user extensions; project or CLI-only providers require an explicit profile extension.")
             }
+            opening = false
             try lock.withLock {
                 try cancellation?.check()
                 try checkScope(run.projectScope)
@@ -453,7 +526,7 @@ extension HostChildren {
             }
             var fields: [String: Any] = ["message": message]
             if !images.isEmpty { fields["images"] = images }
-            try command(run, "prompt", fields, expected: closed, resuming: question)
+            _ = try starting { try command(run, "prompt", fields, expected: closed, resuming: question) }
             try lock.withLock {
                 try cancellation?.check()
                 guard current(run), !run.cancelled else { throw Failure("Parent session ended or dispatch cancelled") }
@@ -462,6 +535,13 @@ extension HostChildren {
             var failure = Self.clip(String(describing: error))
             if failure.contains("not found"), failure.contains("Model \""), run.engine == .pi {
                 failure += " \(run.model) resolves in this Pi, so its provider is one the helper doesn't load: a helper loads the user's enabled extensions and a profile's own extensions, not a project's or another CLI-only one."
+            }
+            if opening, failure.hasSuffix("acknowledgement timed out") {
+                failure = "\(harness) didn't finish starting the helper in time (\(failure)), so Shepherd stopped it before any work began. Check that \(harness) is installed and signed in, or pass another model. Nothing was started in its place."
+            }
+            // Not a stop anyone asked for: the helper never started, so its row and notice say failed and why.
+            lock.withLock {
+                if opening, run.closed === closed, !run.cancelled, current(run), cancellation?.isCancelled != true { run.stalled = true }
             }
             stop(run, reason: failure, expected: closed)
             throw Failure(failure)
