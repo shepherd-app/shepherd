@@ -73,11 +73,11 @@ extension OrchestratorLead {
         work[index].reminded = false
     }
 
-    mutating func invalidateReview(of id: Int) {
+    mutating func invalidateReview(of id: Int, preserveDelivery: Bool = false) {
         for index in work.indices {
             if work[index].id == id {
                 work[index].reviewMark = nil
-                work[index].reminded = false
+                if !preserveDelivery { work[index].reminded = false }
             }
             if work[index].reviews == id {
                 work[index].obsoleteReview = true
