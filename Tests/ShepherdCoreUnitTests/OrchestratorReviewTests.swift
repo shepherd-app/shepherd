@@ -78,6 +78,49 @@ import Testing
         #expect(throws: OrchestratorRefusal.self) { try lead.add(draft, at: now) }
     }
 
+    @Test func reviewerSendReservationFencesRefusalAndImmediateSettlement() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        let claimed = lead.claim(id, thread: reviewer, branch: "r", at: now)
+        let started = lead.started(id, thread: reviewer, model: nil)
+        #expect(claimed && started)
+        lead.turnEnded(reviewer, text: "Findings", pullRequest: nil, at: now)
+        let prior = lead, refused = UUID()
+        try lead.reserveReviewSend(reviewer, token: refused)
+        #expect(throws: OrchestratorRefusal.self) { try lead.reserveReviewSend(reviewer, token: UUID()) }
+        lead.resolveReviewSend(reviewer, token: refused, accepted: false, at: now)
+        #expect(lead == prior)
+        let sent = UUID()
+        try lead.reserveReviewSend(reviewer, token: sent)
+        lead.resolveReviewSend(reviewer, token: sent, accepted: true, at: now)
+        lead.turnEnded(reviewer, text: "Tests passed", pullRequest: nil, at: now)
+        lead.resolveReviewSend(reviewer, token: sent, accepted: true, at: now)
+        #expect(lead[id]?.state == .done)
+        #expect(lead.updates.last?.text == "Tests passed")
+    }
+
+    @Test func obsoleteWatermarkSurvivesReviewerEvictionBeforeHeadChange() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Read", brief: "Read", spaceID: space, reviews: 1), at: now)
+        let claimed = lead.claim(id, thread: reviewer, branch: "r", at: now)
+        let started = lead.started(id, thread: reviewer, model: nil)
+        #expect(claimed && started)
+        lead.turnEnded(reviewer, text: "Findings", pullRequest: nil, at: now)
+        lead.threadGone(reviewer, at: now)
+        for n in 0..<OrchestratorLead.settledLimit {
+            let later = try lead.add(.init(title: String(n), brief: "Work", spaceID: space), at: now)
+            try lead.settle(later, .done, note: "Done", at: now)
+        }
+        #expect(lead[id] == nil)
+        var changed = pull
+        changed.head = "new"
+        lead.pullRequestSeen(a, changed, at: now)
+        lead.pullRequestSeen(a, pull, at: now)
+        let restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect((restored[1]?.obsoleteReviewThrough ?? 0) >= id)
+        #expect(restored.reviewStage(for: 1, agents: []) == .awaitingReview)
+    }
+
     @Test func unknownIsNotAbsentAndSkippedIsNotProof() throws {
         var lead = try fixture()
         var seen = pull

@@ -29,6 +29,8 @@ final class OrchestratorDesk {
     private var pumping: Set<AgentID> = []
     private var pumpAgain: Set<AgentID> = []
     private var telling: Set<AgentID> = []
+    /// Test seam for a harness that replies before delivery has returned to the desk.
+    var reviewDelivered: (@MainActor (AgentID) async throws -> Void)?
     private var ticker: Task<Void, Never>?
     /// The last change asked for, settled or not.
     private var saving: Task<Void, Never>?
@@ -165,10 +167,21 @@ final class OrchestratorDesk {
             guard item.reviewStorageFailed != true else { throw OrchestratorReports.unavailable }
             guard let thread = item.threadID else { throw OrchestratorRefusal("W\(work) has no thread to write to. Dispatch new work instead.") }
             let name = server.state.agents.first { $0.id == id }?.name ?? "Orchestrator"
-            guard await deliver(AgentMessageFraming.framed(from: name, text), to: thread) else {
+            let reservation = item.reviews.map { _ in UUID() }
+            if let reservation {
+                try await change(id) { lead, _ in try lead.reserveReviewSend(thread, token: reservation) }
+            }
+            let sent = await deliver(AgentMessageFraming.framed(from: name, text), to: thread)
+            if let reservation {
+                if sent { try await reviewDelivered?(thread) }
+                try await change(id) { lead, now in
+                    lead.resolveReviewSend(thread, token: reservation, accepted: sent, at: now)
+                }
+            }
+            guard sent else {
                 throw OrchestratorRefusal("W\(work)'s thread could not be started, so it did not get this. Try again in a moment, or dispatch new work from its branch.")
             }
-            try await change(id) { lead, now in try lead.resumed(work, at: now) }
+            if reservation == nil { try await change(id) { lead, now in try lead.resumed(work, at: now) } }
             lastSeen[thread] = Date()
             return "Sent to W\(work)."
         case .finish(let work, let outcome, let note):
@@ -336,6 +349,9 @@ final class OrchestratorDesk {
 
     private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID) async {
         if lead(id)?.work(of: agent)?.reviews != nil {
+            if let token = lead(id)?.work(of: agent)?.reviewSending {
+                await note(id) { lead, now in lead.resolveReviewSend(agent, token: token, accepted: true, at: now) }
+            }
             await server.flushReviewReports()
             if lead(id)?.work(of: agent)?.reviewStorageFailed == true {
                 await note(id) { lead, now in
@@ -423,7 +439,7 @@ final class OrchestratorDesk {
 
     /// Closes a settled thread with its checkout. One that holds work nothing else has is kept: `closeBlocker` says so.
     private func close(_ agent: AgentID, of id: AgentID) async {
-        guard lead(id)?.work(of: agent)?.reviewStorageFailed != true,
+        guard lead(id)?.work(of: agent)?.reviewProtected != true,
               let item = server.state.agents.first(where: { $0.id == agent }), item.status != .working, item.status != .blocked else { return }
         do {
             if let path = item.worktreePath {
@@ -522,7 +538,7 @@ final class OrchestratorDesk {
         var threads: [AgentID] = []
         for case let current? in leads.map(\.orchestrator) where !current.stopped {
             for item in current.work where item.state == .working && item.brief == nil {
-                guard item.reviews == nil || current.isCurrentReviewer(item),
+                guard !item.reviewProtected, item.reviews == nil || current.isCurrentReviewer(item),
                       let id = item.threadID, !continued.contains(id),
                       let status = server.state.agents.first(where: { $0.id == id })?.status, status == .idle || status == .done else { continue }
                 threads.append(id)

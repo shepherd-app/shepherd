@@ -12,7 +12,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public var fallbackModels: [String] = []
     /// What the lead hasn't been told yet. Persisted, so a restart loses none.
     public var updates: [OrchestratorUpdate] = []
-    private var nextNumber = 1
+    private(set) var nextNumber = 1
 
     public static let settledLimit = 60
     /// Reviews of one piece of work before it ships with its gaps written down, or goes to the person.
@@ -175,6 +175,32 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         updates.removeAll { $0.work == id }
     }
 
+    /// Reserve capture before delivery, without reopening work or discarding earlier news on refusal.
+    public mutating func reserveReviewSend(_ thread: AgentID, token: UUID) throws(OrchestratorRefusal) {
+        guard !stopped, let i = work.firstIndex(where: { $0.threadID == thread }), work[i].reviews != nil,
+              !work[i].reviewProtected else { throw OrchestratorRefusal("The reviewer is unavailable or already receiving work.") }
+        work[i].reviewSending = token
+    }
+
+    /// Either delivery or an immediate reply can win. A late delivery completion must not
+    /// reopen an already settled reply or overwrite a newer send.
+    public mutating func resolveReviewSend(_ thread: AgentID, token: UUID, accepted: Bool, at now: Date) {
+        guard let i = work.firstIndex(where: { $0.threadID == thread }), work[i].reviewSending == token else { return }
+        work[i].reviewSending = nil
+        if accepted && !stopped { try? resumed(work[i].id, at: now) }
+    }
+
+    public mutating func recoverInterruptedReviews(at now: Date) {
+        for i in work.indices where work[i].reviewWrite != nil || work[i].reviewSending != nil {
+            work[i].reviewWrite = nil
+            work[i].reviewSending = nil
+            work[i].reviewStorageFailed = true
+            let warning = "Review capture interrupted. Findings may be missing; inspect the retained reviewer thread."
+            work[i].set(.needsYou, warning, at: now)
+            if !stopped { tell(work[i].id, .needsYou, warning, at: now) }
+        }
+    }
+
     // MARK: What its threads did
 
     /// The thread's turn ended with `text`, its last message.
@@ -248,6 +274,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
         guard [.done, .needsYou, .stopped].contains(state) else { throw OrchestratorRefusal("Invalid outcome.") }
+        work[index].reviewSending = nil
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
         updates.removeAll { $0.work == id }
         trim()
@@ -265,7 +292,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         stopped = true
         updates.removeAll()
         var threads: [AgentID] = []
-        for index in work.indices where [.waiting, .working].contains(work[index].state) {
+        for index in work.indices where [.waiting, .working].contains(work[index].state) || work[index].reviewSending != nil {
+            work[index].reviewSending = nil
             // One still being made has nothing to stop: `started` refuses it, and a resume starts it afresh.
             if work[index].brief != nil { work[index].threadID = nil } else if let thread = work[index].threadID { threads.append(thread) }
             work[index].set(.stopped, Self.stoppedByPerson, at: now)
@@ -295,7 +323,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Threads whose work is over and heard of: closed once the lead rests. Not what the person stopped, which they may resume.
     public var finishedThreads: [AgentID] {
         work.compactMap { item in
-            guard item.reviewStorageFailed != true, !item.state.isOpen, item.detail != Self.stoppedByPerson, !updates.contains(where: { $0.work == item.id }) else { return nil }
+            guard !item.reviewProtected, !item.state.isOpen, item.detail != Self.stoppedByPerson, !updates.contains(where: { $0.work == item.id }) else { return nil }
             return item.threadID
         }
     }
@@ -420,6 +448,12 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     /// Host-only bodies share a namespace with the target, even after one of the work rows ages out.
     public var reviewArchive: UUID?
     public var reviewStorageFailed: Bool?
+    /// Tokens, never report text. A cold restart cannot assume an interrupted write or send succeeded.
+    public var reviewSending: UUID?
+    public var reviewWrite: UUID?
+    public var reviewProtected: Bool { reviewStorageFailed == true || reviewSending != nil || reviewWrite != nil }
+    /// On the target: W numbers are monotonic even after the reviewer row ages out.
+    public internal(set) var obsoleteReviewThrough: Int?
     public var reviewRounds = 0
     public internal(set) var reviewMark: OrchestratorReviewMark?
     public internal(set) var reviewingHead: String?
@@ -468,6 +502,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, reviewArchive, reviewStorageFailed
+        case reviewSending, reviewWrite, obsoleteReviewThrough
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
 
@@ -486,6 +521,9 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
         after = try c.decodeIfPresent([Int].self, forKey: .after) ?? []
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
+        reviewSending = try c.decodeIfPresent(UUID.self, forKey: .reviewSending)
+        reviewWrite = try c.decodeIfPresent(UUID.self, forKey: .reviewWrite)
+        obsoleteReviewThrough = try c.decodeIfPresent(Int.self, forKey: .obsoleteReviewThrough)
         reviewArchive = try c.decodeIfPresent(UUID.self, forKey: .reviewArchive)
         reviewStorageFailed = try c.decodeIfPresent(Bool.self, forKey: .reviewStorageFailed)
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)

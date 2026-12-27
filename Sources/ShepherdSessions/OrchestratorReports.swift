@@ -116,6 +116,7 @@ struct OrchestratorReports: Sendable {
             let current = lead[report.target]?.pullRequest?.head
             let stale = report.head == nil || current != report.head || lead[report.target]?.state != .inReview
                 || lead[report.target]?.pullRequest?.availability == .closed || lead[report.reviewer]?.obsoleteReview == true
+                || report.reviewer <= (lead[report.target]?.obsoleteReviewThrough ?? 0)
             var header = "Report \(number)/\(count): reviewer W\(report.reviewer) (\(report.thread)), target W\(report.target), head \(report.head ?? "unknown"), \(report.status.rawValue)."
             if stale { header += " STALE or unverified; current head \(current ?? "unknown")." }
             if let nextOffset { header += " Next: report \(number), offset \(nextOffset)." }
@@ -165,20 +166,24 @@ extension SessionServer {
     func keepReviewReply(_ reply: RPCMessage?, from thread: AgentID) {
         guard let owner = store.state.agents.first(where: { $0.orchestrator?.work(of: thread) != nil }),
               let lead = owner.orchestrator, let work = lead.work(of: thread), let target = work.reviews,
-              work.state == .working || work.state == .needsYou else { return }
+              work.state == .working || work.state == .needsYou || work.reviewSending != nil else { return }
         // No report on an empty provider failure; preserve the normal retry/fallback path.
         if let reply, ["error", "aborted"].contains(reply.stopReason ?? ""), reply.texts.allSatisfy(\.isEmpty) { return }
         let archive = work.reviewArchive ?? lead[target]?.reviewArchive ?? UUID()
-        if work.reviewArchive == nil { // Reviewer was dispatched by an earlier build.
-            do {
-                try updateReview(thread) { lead, index in
+        // Commit the intent before handing bytes to the file queue. The newest token
+        // covers every earlier outstanding write (FIFO); only its own rename may clear it.
+        let intent = UUID()
+        do {
+            try updateReview(thread) { lead, index in
+                lead.work[index].reviewWrite = intent
+                if work.reviewArchive == nil {
                     lead.work[index].reviewArchive = archive
                     if let parent = lead.work.firstIndex(where: { $0.id == target }) { lead.work[parent].reviewArchive = archive }
                 }
-            } catch {
-                reviewFailed(thread)
-                return
             }
+        } catch {
+            reviewFailed(thread)
+            return
         }
         let reports = OrchestratorReports(root: store.url.deletingLastPathComponent(), owner: owner.id, archive: archive)
         pendingReports[thread, default: 0] += 1
@@ -194,7 +199,12 @@ extension SessionServer {
                 saved = true
             } catch { saved = false }
             self.queue.async {
-                if !saved { self.reviewFailed(thread) }
+                do {
+                    try self.updateReview(thread) { lead, index in
+                        if !saved { lead.work[index].reviewStorageFailed = true }
+                        if lead.work[index].reviewWrite == intent { lead.work[index].reviewWrite = nil }
+                    }
+                } catch { self.reviewFailed(thread) }
                 let left = self.pendingReports[thread, default: 1] - 1
                 self.pendingReports[thread] = left == 0 ? nil : left
             }

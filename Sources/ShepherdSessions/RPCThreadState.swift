@@ -1042,6 +1042,12 @@ final class RPCThreadState {
 
     // MARK: - Events (session queue)
 
+    func reviewPassContinued() {
+        guard let reply = reviewCandidate, reply.stopReason == "stop" else { return }
+        reviewCandidate = nil
+        onFinalReply?(reply)
+    }
+
     func handle(_ event: RPCEvent) {
         lastEventAt = .now
         lastEventAwake = awakeNow()
@@ -1270,12 +1276,14 @@ final class RPCThreadState {
             upsertAssistant(ended, ended: true)
             requestDone(ended)
             lastTurnAssistant = live.last(where: { $0.value.role == "assistant" })?.value
-            if ended.stopReason != "toolUse", collectingReview?() == true {
-                reviewCandidate = RPCMessage(role: "assistant", content: ended.content.filter {
-                    if case .text = $0 { return true }
-                    return false
-                }, stopReason: ended.stopReason)
-            } else { reviewCandidate = nil }
+            if ended.stopReason == "toolUse" || ended.content.contains(where: { if case .toolCall = $0 { true } else { false } }) {
+                reviewCandidate = nil
+            } else if collectingReview?() == true {
+                let visible = ended.texts
+                if visible.contains(where: { !$0.isEmpty }) || ended.stopReason == "error" || ended.stopReason == "aborted" {
+                    reviewCandidate = RPCMessage(role: "assistant", content: visible.map { .text($0) }, stopReason: ended.stopReason)
+                }
+            }
             captureResult(ended)
             currentAssistant = nil
             // A reply pi stopped, or that failed, runs none of its calls: those still being

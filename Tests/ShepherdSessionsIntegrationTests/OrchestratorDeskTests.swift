@@ -469,22 +469,51 @@ struct OrchestratorDeskTests {
         let beforeAck = try await s.desk.perform(request, from: s.lead)
         #expect(beforeAck.contains("First issue"))
 
-        // Reopen the same reviewer as orchestrator_send does. Exercise a second adapter's
-        // empty agent_end after message_end, without synthesizing a settle over a busy engine.
+        // Exercise the real send path. Force the reply to finish while the caller is
+        // still awaiting delivery, before it can persist the ordinary resumed transition.
         let owner = s.lead, now = Date()
-        try await server.commitStateOffQueue { state in
-            guard let index = state.agents.firstIndex(where: { $0.id == owner }) else { throw OrchestratorRefusal("Lead gone") }
-            try state.agents[index].orchestrator?.resumed(2, at: now)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: reader))
+        let peer = Unchecked(value: worker)
+        let deskBeforeRestart = s.desk
+        deskBeforeRestart.reviewDelivered = { id in
+            #expect(id == reader && s.record[2]?.reviewSending != nil && s.record[2]?.state == .done)
+            guard case .message(_, let body, _) = try await blocking({ try peer.value.readReply(timeout: .seconds(10)) }) else {
+                throw OrchestratorRefusal("No follow-up reached the reviewer")
+            }
+            #expect(body.contains("Verify again"))
+            try await s.runs(2)
+            try server.queue.sync {
+                let thread = try #require(server.rpcThread(forAgent: reader))
+                func end(_ blocks: [RPCContentBlock], stop: String = "stop") {
+                    thread.handle(.messageEnd(message: .init(role: "assistant", content: blocks, stopReason: stop)))
+                }
+                end([.text("commentary")], stop: "toolUse")
+                end([.text("partial")])
+                end([.thinking("private"), .text("Detailed issue A"), .text("Detailed issue B")])
+                // Codex's Stop hook continues the same run: no intervening agent_end.
+                let root = server.store.url.deletingLastPathComponent()
+                let features = KestrelFeatures(agentID: reader, sessionID: "review", cwd: root.path,
+                                               environment: ["SHEPHERD_HARNESS_ENGINE": "codex"],
+                                               userHome: root.path, stateDirectory: root, queue: server.queue)
+                features.thread = thread
+                features.session = thread.session
+                let rows = [KestrelRow(customType: "shepherd.hook", content: "continue", display: false)]
+                features.settle("first", messages: rows, continues: true)
+                features.settle("duplicate", messages: rows, continues: true)
+                end([.thinking("private"), .text("Tests passed")])
+                thread.handle(.agentEnd(messages: [], willRetry: false))
+            }
+            try await s.finishes(2)
+            try await eventuallyOnMain("reply settled before send returned") {
+                s.record[2]?.reviewSending == nil && s.record[2]?.state == .done
+            }
         }
-        try await s.runs(2)
-        try server.queue.sync {
-            let thread = try #require(server.rpcThread(forAgent: reader))
-            thread.handle(.messageEnd(message: .init(role: "assistant", content: [.text("commentary")], stopReason: "toolUse")))
-            thread.handle(.messageEnd(message: .init(role: "assistant", content: [.thinking("private"), .text("Tests passed")], stopReason: "stop")))
-            thread.handle(.agentEnd(messages: [], willRetry: false))
-        }
-        try await s.finishes(2)
-        try await s.settled(2, .done)
+        defer { deskBeforeRestart.reviewDelivered = nil }
+        _ = try await s.desk.perform(.send(work: 2, text: "Verify again"), from: owner)
+        deskBeforeRestart.reviewDelivered = nil
+        #expect(s.record[2]?.state == .done)
         try await s.mailStatus(.done)
         let news = try await s.news("W2")
         #expect(!news.contains("First issue"))
@@ -515,10 +544,28 @@ struct OrchestratorDeskTests {
         #expect(first.contains("offset \(part.utf8.count)"))
         let tail = try await desk.perform(.status(work: 1, report: 1, offset: part.utf8.count), from: s.lead)
         #expect(part + (tail.components(separatedBy: separator).last ?? "") == findings)
-        let followUp = try await desk.perform(.status(work: 1, report: 2), from: s.lead)
+        let pass = try await desk.perform(.status(work: 1, report: 2), from: owner)
+        #expect(pass.hasSuffix("Detailed issue A\nDetailed issue B"))
+        #expect(!pass.contains("private") && !pass.contains("commentary") && !pass.contains("partial"))
+        let followUp = try await desk.perform(.status(work: 1, report: 3), from: s.lead)
+        #expect(followUp.contains("Report 3/3"))
         #expect(followUp.hasSuffix("Tests passed") && followUp.contains("finished"))
         #expect(!followUp.contains("private") && !followUp.contains("commentary"))
         await #expect(throws: OrchestratorRefusal.self) { try await desk.perform(.status(work: nil, report: 1), from: s.lead) }
+        // Even after eviction, returning to the exact same SHA cannot revive this report.
+        try await restarted.server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == owner }),
+                  var lead = state.agents[index].orchestrator, var pull = lead[1]?.pullRequest else {
+                throw OrchestratorRefusal("Missing review target")
+            }
+            lead.work.removeAll { $0.id == 2 }
+            pull.head = pinned
+            lead.pullRequestSeen(target, pull, at: now)
+            state.agents[index].orchestrator = lead
+        }
+        let returned = try await desk.perform(.status(work: 1, report: 1), from: owner)
+        #expect(returned.contains("STALE") && returned.contains("current head \(pinned)"))
+        await #expect(throws: OrchestratorRefusal.self) { try await desk.perform(request, from: owner) }
     }
 
     @Test func reviewReportsFailClosedAndExpireWithTheirOwner() async throws {
@@ -538,10 +585,30 @@ struct OrchestratorDeskTests {
         let other = OrchestratorReports(root: s.h.dir, owner: AgentID(), archive: archive)
         let fm = FileManager.default
         try fm.createSymbolicLink(at: reports.directory, withDestinationURL: s.root)
-        server.queue.sync {
-            server.keepReviewReply(.init(role: "assistant", content: [.text("Findings")]), from: reader)
+        // The crash image is the real state.json after capture but before any rename.
+        let crash = try makeScratchDirectory("review-interrupted")
+        defer { try? fm.removeItem(at: crash) }
+        do {
+            server.reportFiles.suspend()
+            defer { server.reportFiles.resume() }
+            server.queue.sync {
+                server.keepReviewReply(.init(role: "assistant", content: [.text("Findings")]), from: reader)
+            }
+            #expect(s.record[2]?.reviewWrite != nil)
+            try fm.copyItem(at: s.h.stateURL, to: crash.appendingPathComponent("state.json"))
+            await #expect(throws: OrchestratorRefusal.self) { try await server.deleteAgent(reader) }
         }
         await server.flushReviewReports()
+        // A deletion that passed its early checks before the failure must still lose at commit.
+        await #expect(throws: OrchestratorRefusal.self) { try await server.deleteAgent(reader) }
+        let restart = try ScratchServer(dir: crash)
+        defer { restart.stop(keepFiles: true) }
+        restart.server.serveOrchestrators(s.hosting)
+        let recovered = try #require(restart.server.orchestratorDesk)
+        let detail = try await recovered.perform(.status(work: 2), from: s.lead)
+        #expect(detail.contains("Findings may be missing"))
+        await #expect(throws: OrchestratorRefusal.self) { try await restart.server.deleteAgent(reader) }
+        #expect(restart.server.state.agents.contains { $0.id == reader })
         #expect(s.record[2]?.reviewStorageFailed == true)
         await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(.send(work: 2, text: "More"), from: s.lead) }
         try s.mail.send(.coordinateAgent(id: 42, agentID: s.lead, targetAgentID: reader, request: .init(operation: .delete)))

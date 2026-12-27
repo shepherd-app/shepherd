@@ -550,14 +550,18 @@ final class KestrelFeatures {
 
     /// A goal or Stop hook can keep the same run alive for many passes, without agent_settled.
     /// Give that pass the pending results rather than starting a competing turn.
-    private func settle(_ id: String, messages: [KestrelRow], continues: Bool) {
+    func settle(_ id: String, messages: [KestrelRow], continues: Bool) {
         let batch = continues ? children?.continuationNotices() ?? [] : []
         let rows = withNotices(batch, before: messages)
         let fields: [String: JSONValue] = ["messages": .array(rows.map(\.json)), "continue": .bool(continues)]
         // A successful pipe write is not a receipt. Kestrel emits the custom message
         // on its run stream once it has actually joined the conversation.
         gates.remove(id)
-        if session?.send(.harness(type: "settle_gate_response", fields: fields), id: id) != true, !batch.isEmpty {
+        if session?.send(.harness(type: "settle_gate_response", fields: fields), id: id) == true {
+            // Codex continues without an intervening agent_end. Seal the completed
+            // pass before the next reply can replace it on this session queue.
+            if continues { thread?.reviewPassContinued() }
+        } else if !batch.isEmpty {
             // The combined frame was too large. Leave the notices queued and let this run settle.
             respond("settle_gate", id: id, ["messages": .array([]), "continue": .bool(false)])
         }
