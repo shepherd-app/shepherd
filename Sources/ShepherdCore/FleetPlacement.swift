@@ -163,7 +163,8 @@ public enum FleetPlacement {
     /// whose pi can't start it never takes (Auto passes it by; a named one refuses it with `modelMissing`).
     public static func place(host: String?, macs: [Mac], needsXcode: Bool = false, provider: String? = nil, model: String? = nil,
                              batteryCountsHalf: Bool = true) -> Outcome {
-        isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, model: model, batteryCountsHalf: batteryCountsHalf)
+        let provider = Self.provider(ofModel: model) ?? provider
+        return isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, model: model, batteryCountsHalf: batteryCountsHalf)
             : named(host ?? "", macs, needsXcode: needsXcode, provider: provider, model: model)
     }
 

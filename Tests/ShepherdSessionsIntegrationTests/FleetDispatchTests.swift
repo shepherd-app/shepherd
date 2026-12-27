@@ -1850,6 +1850,20 @@ struct FleetDispatchTests {
         let sender = try await a.hostID()
         let viaA = try await b.connectAsPeer(a)
         defer { viaA.disconnect() }
+        let parent = try await a.parent()
+        try parent.hello()
+        let reply = try await parent.call {
+            .fleetDispatch(id: $0, agentID: parent.agent.id, dispatchID: nil, task: "Review", title: nil, host: "Mac mini", model: nil, thinking: "future")
+        }
+        guard case .error(_, FleetDispatchCode.invalid, _) = reply else { throw WireError("expected invalid thinking, got \(reply)") }
+        do {
+            let thread = FleetUserThread(spaceID: a.space.id, task: "Review", host: "MacBook Pro", thinking: "future")
+            _ = try await a.local.fleetAction(.sendThread(thread))
+            Issue.record("invalid thinking fell through to a local launch")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == FleetDispatchCode.invalid)
+        }
+        #expect(a.sent().isEmpty)
         let from = FleetDispatchSender(hostID: sender, hostName: "MacBook Pro", agentTitle: "Review")
         let move = FleetMoveHandoff(agentID: AgentID(), sessionID: "s", name: "Thread", nameIsFinal: true, thinking: "future", movedAt: 1)
         for create in [

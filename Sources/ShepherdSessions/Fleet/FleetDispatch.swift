@@ -482,6 +482,7 @@ final class FleetDispatch: @unchecked Sendable {
             inbound[id]?.cloneDirectory = nil
             inbound[id]?.record.clone = nil
             inbound[id]?.record.state = .failed
+            inbound[id]?.expectsResult = false
             inbound[id]?.record.failure = FleetDispatchCode.restarted
             // A sender on an older Shepherd shows the detail: "It wasn't sent: restarted".
             inbound[id]?.record.failureDetail = "restarted"

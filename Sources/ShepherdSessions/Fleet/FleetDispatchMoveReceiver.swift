@@ -57,7 +57,7 @@ extension FleetDispatch {
         switch (entry.record.state, entry.record.move?.stage) {
         case (.done, .moved?):
             reply(.success(entry.record))
-        case (.preparing, .starting?) where commitWaiters[id] != nil:
+        case (.preparing, .starting?) where commitWaiters[id]?.isEmpty == false:
             commitWaiters[id, default: []].append(reply)
         case (.preparing, .staged?), (.preparing, .starting?):
             commitWaiters[id, default: []].append(reply)
