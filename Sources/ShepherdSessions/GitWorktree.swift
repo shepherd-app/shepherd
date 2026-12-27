@@ -544,6 +544,45 @@ public enum GitWorktree {
         }
     }
 
+    /// Automatic Orchestrator cleanup is not a user's confirmation to discard files.
+    /// Capture BEFORE checking safety; never adopt a later checkout as the baseline.
+    struct AutomaticClose: Sendable {
+        let repo: String
+        let path: String
+        let branch: String
+        let pushedHead: String
+        private let fingerprint: String
+
+        init(repo: String, path: String, branch: String, pushedHead: String) throws {
+            self.repo = repo
+            self.path = path
+            self.branch = branch
+            self.pushedHead = pushedHead
+            try verifyIdentity(worktree: path, repo: repo, branch: branch)
+            fingerprint = try deletionFingerprint(worktree: path)
+            try validate()
+        }
+
+        func validate() throws {
+            try verifyIdentity(worktree: path, repo: repo, branch: branch)
+            if let reason = try OrchestratorDesk.closeBlocker(worktree: path, branch: branch, pushedHead: pushedHead) {
+                throw Failure(message: reason)
+            }
+            // git worktree remove can discard ignored files even without --force.
+            guard try run(["-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).isEmpty,
+                  try deletionFingerprint(worktree: path) == fingerprint else {
+                throw Failure(message: "Checkout changed or contains ignored files.")
+            }
+        }
+
+        func remove() throws {
+            try validate()
+            try run(["-C", repo, "worktree", "remove", path])
+            // Let Git decline branch deletion when it cannot prove the merge.
+            _ = try? run(["-C", repo, "branch", "-d", "--", branch])
+        }
+    }
+
     /// Remove the confirmed checkout and its original branch, if it still exists.
     /// A checkout switched after merging keeps its new branch. The loss checks count only the
     /// checkout's HEAD, so an original branch the checkout has left is deleted only when another

@@ -10733,8 +10733,16 @@ public final class SessionServer: @unchecked Sendable {
     /// layout. The GUI never observes the invalid intermediate state where
     /// only one side of that relationship exists.
     public func deleteAgent(_ agentID: AgentID) async throws {
+        try await deleteAgent(agentID, retirement: nil)
+    }
+
+    func deleteAgent(_ agentID: AgentID, retirement: OrchestratorRetirement?) async throws {
         let deleted = state.agents.first { $0.id == agentID }
-        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
+        if let checkout = retirement?.checkout {
+            do { try await Task.detached { try checkout.validate() }.value }
+            catch { throw OrchestratorRefusal("Cannot verify an unchanged checkout. Thread kept.") }
+        }
+        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil, retirement: retirement)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
         if let deleted, let home = adapterHome(of: deleted.engine) ?? (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
@@ -10750,11 +10758,21 @@ public final class SessionServer: @unchecked Sendable {
         _ = await sweep?.value
     }
 
-    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?) async throws
+    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?, retirement: OrchestratorRetirement? = nil) async throws
         -> (Set<SessionID>, Task<ThreadProcessSweep.Report, Never>?) {
         try await enqueue {
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
+            }
+            if let retirement {
+                let lead = self.store.state.agents.first { $0.id == retirement.owner }?.orchestrator
+                let thread = self.rpcThread(forAgent: agentID)
+                guard retirement.matches(agent, lead: lead),
+                      thread?.canRecoverCheckpoint() != false, thread?.piBusy != true,
+                      self.waitingForPi[agentID]?.isEmpty != false,
+                      !self.peerDeliveries.values.contains(where: { $0.agentID == agentID }),
+                      !self.keptStarts.contains(where: { !$0.value.openingPrompts.isEmpty && self.agentID(forSession: $0.key) == agentID })
+                else { throw OrchestratorRefusal("The work changed or is active. Its thread was kept.") }
             }
             if let closingDispatch {
                 let thread = self.rpcThread(forAgent: agentID)
