@@ -105,6 +105,32 @@ struct KestrelLaunchTests {
         #expect(listing.name(of: "kestrel:anthropic/claude-sonnet-5") == nil)
     }
 
+    @Test func workerFollowUpsNeverCarryFastAcrossModelsOrUnboundRoutesOrUpgradeStandard() {
+        let model = "codex:openai/gpt-6"
+        var worker = Agent(name: "worker", spaceID: SpaceID(), tabID: TabID())
+        worker.engine = .codex
+        worker.model = "openai/gpt-6"
+        worker.serviceTier = .fast
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: model))
+        #expect(!SpawnSpeed.allowsDelivery(to: worker, requested: .standard, model: model))
+        worker.model = "openai/gpt-other"
+        #expect(!SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: model))
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: nil, model: nil))
+        worker.serviceTier = .standard
+        #expect(SpawnSpeed.allowsDelivery(to: worker, requested: .fast, model: model))
+        // Kestrel has no host-verifiable account binding: explicit Fast is refused fail-closed,
+        // while omitted speed (user default) and standard still deliver.
+        var kestrel = Agent(name: "kestrel-worker", spaceID: SpaceID(), tabID: TabID())
+        kestrel.engine = .kestrel
+        kestrel.model = "openai-codex/gpt-6"
+        kestrel.serviceTier = .fast
+        #expect(!SpawnSpeed.allowsDelivery(to: kestrel, requested: .fast, model: "kestrel:openai-codex/gpt-6"))
+        #expect(!SpawnSpeed.allowsDelivery(to: kestrel, requested: .standard, model: "kestrel:openai-codex/gpt-6"))
+        #expect(SpawnSpeed.allowsDelivery(to: kestrel, requested: nil, model: "kestrel:openai-codex/gpt-6"))
+        kestrel.serviceTier = .standard
+        #expect(SpawnSpeed.allowsDelivery(to: kestrel, requested: .standard, model: "kestrel:openai-codex/gpt-6"))
+    }
+
     /// An agent-spawned Fast needs a route bound to the signed-in account, not just a listing that claims a tier:
     /// Kestrel reports no binding the host can verify (however the model is named, however the endpoint is served),
     /// and a Codex route needs a listed `openai/` chat model offering Fast.

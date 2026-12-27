@@ -20,6 +20,24 @@ import Testing
         return (lead, thread)
     }
 
+    @Test func speedSurvivesPendingReviewAndInterruptedStart() throws {
+        var (lead, _) = try inReview()
+        var review = draft("Review", reviews: 1)
+        review.speed = .standard
+        var later = draft("Next", after: [2])
+        later.speed = .fast
+        later.thinking = .high
+        try lead.add(review, at: now)
+        try lead.add(later, at: now)
+        _ = lead.claim(2, thread: AgentID(), branch: nil, at: now)
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        restored.work[1].wait(at: now)
+        #expect(restored[1]?.speed == nil)
+        #expect(restored.startable.first?.speed == .standard)
+        #expect(restored[3]?.speed == .fast)
+        #expect(restored[3]?.thinking == .high)
+    }
+
     @Test func independentWorkAllStartsTogether() throws {
         var lead = OrchestratorLead()
         for index in 1...100 { try lead.add(draft("Piece \(index)"), at: now) }

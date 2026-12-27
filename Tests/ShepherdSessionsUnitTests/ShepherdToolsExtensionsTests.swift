@@ -210,6 +210,11 @@ struct ShepherdToolsExtensionsTests {
         #expect(try property("project_set_reminder", "inMinutes", coordinator)["maximum"] as? Int == 10_080)
         #expect(try property("project_ask_decision", "options", coordinator)["minItems"] as? Int == 2)
         #expect(try schema(tool("project_read", coordinator))["additionalProperties"] as? Bool == false)
+        let work = try property("orchestrator_dispatch", "work", ["SHEPHERD_ORCHESTRATOR": "1"])
+        let item = try #require(work["items"] as? [String: Any])
+        let fields = try #require(item["properties"] as? [String: Any])
+        let speed = try #require(fields["speed"] as? [String: Any])
+        #expect(speed["enum"] as? [String] == ["standard", "fast"])
         #expect(try property("orchestrator_dispatch", "work", ["SHEPHERD_ORCHESTRATOR": "1"])["maxItems"] == nil, "no limit on how much is dispatched")
     }
 
