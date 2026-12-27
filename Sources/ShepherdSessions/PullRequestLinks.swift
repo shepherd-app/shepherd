@@ -98,6 +98,8 @@ public struct PullRequestLinkHosting {
     public var lookupURL: @MainActor (_ url: String, _ cwd: String) async throws -> ThreadPullRequest? = {
         try await ThreadPullRequest.lookup(url: $0, cwd: $1)
     }
+    /// Read-only observation for Fleet workers without a local checkout.
+    var workerRead: ForgeService.Runner?
     /// Whether a host that isn't github.com is one this checkout or gh knows.
     var knowsHost: @MainActor (_ host: String, _ cwd: String) async -> Bool = {
         await ForeignPullRequest.isKnownHost($0, cwd: $1)
@@ -139,6 +141,7 @@ extension SessionServer {
                     if let path { try self.verifyWorktreeUnused(path, except: id) }
                 })
             })
+        hosting.workerRead = ForgeService.gh
         hosting.closed = { agent, link, _, _, kept in
             ShepherdLog.info("closed \(agent.id): pull request #\(link.ref.number) merged\(kept.map { "; kept branch \($0)" } ?? "")")
         }
@@ -224,6 +227,7 @@ public final class PullRequestLinks {
     private var refreshes: [AgentID: Task<ThreadPullRequest?, Never>] = [:]
     private weak var server: SessionServer?
     private let hosting: PullRequestLinkHosting
+    var workerRead: ForgeService.Runner? { hosting.workerRead }
     private var workspace: ShepherdState? { server?.state }
 
     init(server: SessionServer, hosting: PullRequestLinkHosting) {
@@ -346,6 +350,7 @@ public final class PullRequestLinks {
         }
         passAnswers = nil
         guard let server else { return }
+        await server.orchestratorDesk?.pollRemotePulls()
         for orphan in await server.orphanedLoopPullRequests() {
             // gh couldn't say: the cycle stays as it is until the next poll.
             guard let link = try? await hosting.lookupURL(orphan.url, orphan.cwd) else { continue }

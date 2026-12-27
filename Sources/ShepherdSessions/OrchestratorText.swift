@@ -22,7 +22,14 @@ enum OrchestratorText {
         if let remote = item.placement?.remote { parts.append(remote.name) }
         else if item.placement == .local { parts.append("local") }
         if let blocker = item.state == .waiting ? lead.blocker(of: item) : nil { parts.append(blocker) } else if !item.detail.isEmpty { parts.append(item.detail) }
-        if let pull = item.pullRequest { parts.append("PR #\(pull.number)") }
+        if let pull = item.pullRequest {
+            parts.append("PR #\(pull.number)")
+            if item.placement?.remote != nil {
+                parts.append("GitHub: \(pull.merged ? "merged" : pull.availability?.rawValue ?? "unknown"), checks: \(pull.checks?.rawValue ?? "unknown")")
+            }
+        } else if item.placement?.remote != nil, item.state == .inReview {
+            parts.append("GitHub: no verified PR, checks: unknown")
+        }
         if let target = item.reviews { parts.append("reviews W\(target)") }
         return parts.joined(separator: " | ")
     }
