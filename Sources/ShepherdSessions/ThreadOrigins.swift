@@ -135,7 +135,9 @@ final class ThreadOriginStore: @unchecked Sendable {
             command = try fields.decodeWhenPresent(.command)
             fleetResultID = try fields.decodeWhenPresent(.fleetResultID)
             workReportBatch = try? fields.decodeWhenPresent(.workReportBatch)
-            operationID = try fields.decodeWhenPresent(.operationID)
+            // A malformed worker receipt must not become an ordinary, unchecked send ID.
+            operationID = fields.contains(.workReportBatch) && workReportBatch == nil
+                ? nil : try fields.decodeWhenPresent(.operationID)
             projectInput = try? fields.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)
         }
 

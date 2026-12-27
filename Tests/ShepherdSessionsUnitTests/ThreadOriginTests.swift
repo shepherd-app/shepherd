@@ -44,6 +44,7 @@ struct ThreadOriginTests {
         let store = ThreadOriginStore(directory: dir)
         var record = Record()
         record.workReportBatch = batch
+        record.operationID = dispatch.id
         store.save(sessionID: "s", records: [("user:100", record)], generation: store.loadSession(sessionID: "s").generation)
         store.flush()
         let rows = [100, 101].map { RPCMessage(role: "user", content: [.text(text)], timestamp: Double($0)) }
@@ -52,6 +53,14 @@ struct ThreadOriginTests {
         let wire = try JSONDecoder().decode(NativeThreadSnapshot.self, from: JSONEncoder().encode(page))
         let sent = try #require(wire.messages.first)
         #expect(sent.workReports == reports)
+        #expect(sent.operationID == dispatch.id)
+        let changed = PiSessionPreview.page([RPCMessage(role: "user", content: [.text(text + "!")], timestamp: 100)],
+                                            model: nil, thinking: nil, sessionID: "s", moreBefore: false, originStore: store)
+        let replacement = try #require(changed.messages.first)
+        #expect(replacement.workReportBatch == nil && replacement.operationID == nil)
+        let malformed = try JSONSerialization.data(withJSONObject: ["operationID": dispatch.id.uuidString, "workReportBatch": "invalid"])
+        let decoded = try JSONDecoder().decode(Record.self, from: malformed)
+        #expect(decoded.operationID == nil && decoded.workReportBatch == nil)
         let bubbles = nativeUserBubbles(sent)
         #expect(bubbles.count == 1 && bubbles.first?.workReports == reports && bubbles.first?.id == batch.id.uuidString)
         let pasted = try #require(wire.messages.last)

@@ -3,6 +3,17 @@ import Foundation
 import ShepherdProtocol
 import ShepherdRemote
 
+extension NativeThreadMessage {
+    /// A worker send ID is evidence of delivery only together with its matching receipt.
+    mutating func restoreDelivery(operation: UUID?, batch: NativeWorkReportBatch?) {
+        if let batch {
+            guard role == "user", !batch.reports(in: blocks.filter { $0.kind == .text }.map(\.text).joined()).isEmpty else { return }
+        }
+        operationID = operation
+        workReportBatch = batch
+    }
+}
+
 /// One receipt per actual worker return, not per input. Independent of the rotating
 /// thread-origin cache. Never save the prompt/body or build a session-wide index.
 /// Forks copy receipts under their own session ID; a harness switch keeps the ID.
@@ -40,10 +51,8 @@ public struct WorkReportArchive: Sendable {
             let row = rows[index]
             guard let data = try? Data(contentsOf: file(row.entryID)),
                   let receipt = try? decoder.decode(Receipt.self, from: data),
-                  row.operationID == nil || row.operationID == receipt.operationID,
-                  !receipt.batch.reports(in: row.blocks.filter { $0.kind == .text }.map(\.text).joined()).isEmpty else { continue }
-            rows[index].operationID = receipt.operationID
-            rows[index].workReportBatch = receipt.batch
+                  row.operationID == nil || row.operationID == receipt.operationID else { continue }
+            rows[index].restoreDelivery(operation: receipt.operationID, batch: receipt.batch)
         }
     }
 

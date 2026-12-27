@@ -526,6 +526,10 @@ final class AntigravityBridge {
         try prompt(submission)
     }
 
+    private static func shouldExpandSkills(_ message: String, in frame: AntigravityFrame) -> Bool {
+        frame["workerReport"] as? Bool != true && (message.contains("$") || message.contains("/skill:"))
+    }
+
     private func prompt(_ frame: AntigravityFrame) throws {
         // Refused before it can be held, where nothing would check it again.
         if frame["type"] as? String == "prompt" {
@@ -538,7 +542,7 @@ final class AntigravityBridge {
                 return try respond(frame, error: "Missing message.")
             }
             let message = frame["message"] as? String ?? ""
-            if message.contains("$") || message.contains("/skill:") {
+            if Self.shouldExpandSkills(message, in: frame) {
                 do { _ = try MuseSkills(configuration.skillRoots).expand(message) }
                 catch { return try respond(frame, error: (error as? MuseFailure)?.message ?? "Could not prepare the selected skill.") }
             }
@@ -653,7 +657,7 @@ final class AntigravityBridge {
         texts += due.sorted { $0.key < $1.key }.map { "[Shepherd instructions for this thread]\n" + $0.value }
         texts += dueReports.map { $0.text }
         // A skill removed while its message waited goes as the words typed.
-        let expanded = frame["workerReport"] as? Bool != true && (message.contains("$") || message.contains("/skill:"))
+        let expanded = Self.shouldExpandSkills(message, in: frame)
             ? (try? MuseSkills(configuration.skillRoots).expand(message)) : nil
         let picked = expanded?.entries ?? []
         let words = expanded?.words ?? message

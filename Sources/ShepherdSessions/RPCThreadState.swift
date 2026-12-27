@@ -2693,10 +2693,10 @@ final class RPCThreadState {
                 }
                 value.typedCommand = origins[value.entryID]?.command
                 value.fleetResultID = origins[value.entryID]?.fleetResultID
-                value.workReportBatch = origins[value.entryID]?.workReportBatch
-                value.projectInput = value.projectInput ?? origins[value.entryID]?.projectInput
-                // This run's sends first; one from an earlier run is known only from its saved origin.
-                value.operationID = operationsByEntry[value.entryID] ?? origins[value.entryID]?.operationID
+                let record = origins[value.entryID]
+                value.projectInput = value.projectInput ?? record?.projectInput
+                value.restoreDelivery(operation: operationsByEntry[value.entryID] ?? record?.operationID,
+                                      batch: record?.workReportBatch)
             }
         }
     }
