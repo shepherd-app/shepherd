@@ -611,6 +611,181 @@ struct FleetLedgerTests {
         #expect(rejected && restarted.outbound.count == 1 && restarted.placing.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func preCreateFailureOnFirstDispatchRetriesOfflineWithoutCancelDebt(failTerminal: Bool) async throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        defer { fleet.stop() }
+        var fresh = record()
+        let id = fresh.id
+        fresh.targetHostID = nil
+        fresh.state = .placing
+        fresh.neverSent = true
+        fleet.outbound[id] = fresh
+        try #require(fleet.commitLedger(.outbound(id)))
+        fleet.outbound[id]?.targetHostID = peer
+        fleet.outbound[id]?.state = .preparing
+        try #require(fleet.commitLedger(.outbound(id)))
+        var writes = 0
+        fleet.writeLedger = { data, url in
+            if url.lastPathComponent == FleetDispatch.outboundFile {
+                writes += 1
+                if writes == 1 || failTerminal { return false }
+            }
+            return FleetStore.write(data, to: url)
+        }
+        fleet.sending.insert(id)
+        var refusal: FleetDispatchRefusal?
+        fleet.sendCreate(id) {
+            if case .failure(let problem) = $0 { refusal = problem }
+        }
+        #expect(refusal == FleetDispatch.writeRefusal)
+        #expect(fleet.sending.isEmpty && fleet.creating.isEmpty)
+        #expect(fleet.outbound[id]?.state == .failed)
+        #expect(fleet.outbound[id]?.cancelPending == nil)
+        #expect(fleet.owedCancels.isEmpty && fleet.leftBehind.isEmpty)
+        if failTerminal {
+            let interrupted = engine(dir)
+            defer { interrupted.stop() }
+            interrupted.peers = { [(self.peer, "B", false)] }
+            interrupted.load()
+            #expect(interrupted.record(id)?.state == .heldRestart)
+            #expect(interrupted.record(id)?.cancelPending == nil)
+            #expect(interrupted.owedCancels.isEmpty && interrupted.leftBehind.isEmpty)
+            let heldRetry: Result<FleetDispatchRecord, FleetDispatchRefusal> = await withCheckedContinuation { continuation in
+                interrupted.queue.async {
+                    interrupted.retry(id, host: self.peer) { continuation.resume(returning: $0) }
+                }
+            }
+            let waiting = try heldRetry.get()
+            #expect(waiting.state == .waitingWake && waiting.targetHostID == peer && waiting.cancelPending == nil)
+            #expect(interrupted.queue.sync { interrupted.owedCancels.isEmpty && interrupted.leftBehind.isEmpty })
+            fleet.writeLedger = FleetStore.write
+            fleet.save()
+        }
+        let restarted = engine(dir)
+        defer { restarted.stop() }
+        restarted.peers = { [(self.peer, "B", false)] }
+        restarted.load()
+        #expect(restarted.record(id)?.state == .failed && restarted.record(id)?.cancelPending == nil)
+        #expect(restarted.owedCancels.isEmpty && restarted.leftBehind.isEmpty)
+        let retried: Result<FleetDispatchRecord, FleetDispatchRefusal> = await withCheckedContinuation { continuation in
+            restarted.queue.async {
+                restarted.retry(id, host: self.peer) { continuation.resume(returning: $0) }
+            }
+        }
+        let next = try retried.get()
+        #expect(next.id != id && next.state == .waitingWake && next.targetHostID == peer && next.cancelPending == nil)
+        #expect(restarted.queue.sync { restarted.owedCancels.isEmpty && restarted.leftBehind.isEmpty && restarted.outbound[id] == nil })
+    }
+
+    @Test func preCreateFailureAfterPriorAttemptRetainsDebtUntilCancelled() async throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = engine(dir)
+        defer { fleet.stop() }
+        var first = record()
+        let id = first.id
+        first.targetHostID = peer
+        first.state = .preparing
+        first.neverSent = true
+        fleet.outbound[id] = first
+        try #require(fleet.commitLedger(.outbound(id)))
+        // Once create crosses the wire, neverSent clears before any response arrives.
+        fleet.outbound[id]?.neverSent = nil
+        try #require(fleet.commitLedger(.outbound(id)))
+        var writes = 0
+        fleet.writeLedger = { data, url in
+            if url.lastPathComponent == FleetDispatch.outboundFile {
+                writes += 1
+                if writes == 1 { return false }
+            }
+            return FleetStore.write(data, to: url)
+        }
+        fleet.sending.insert(id)
+        var refusal: FleetDispatchRefusal?
+        fleet.sendCreate(id) {
+            if case .failure(let problem) = $0 { refusal = problem }
+        }
+        #expect(refusal == FleetDispatch.writeRefusal)
+        #expect(fleet.outbound[id]?.state == .failed && fleet.outbound[id]?.cancelPending == true)
+
+        let restarted = engine(dir)
+        defer { restarted.stop() }
+        restarted.peers = { [(self.peer, "B", false)] }
+        restarted.load()
+        for target in [peer, UUID()] {
+            var rejected = false
+            restarted.retry(id, host: target) {
+                if case .failure = $0 { rejected = true }
+            }
+            #expect(rejected && restarted.outbound.count == 1 && restarted.placing.isEmpty)
+        }
+        // Once the previous Mac is no longer owed a cancel, retry succeeds offline.
+        restarted.peers = { [] }
+        restarted.sendCancel(id)
+        #expect(restarted.record(id)?.cancelPending == nil)
+        restarted.peers = { [(self.peer, "B", false)] }
+        let retried: Result<FleetDispatchRecord, FleetDispatchRefusal> = await withCheckedContinuation { continuation in
+            restarted.queue.async {
+                restarted.retry(id, host: self.peer) { continuation.resume(returning: $0) }
+            }
+        }
+        let next = try retried.get()
+        #expect(next.id != id && next.state == .waitingWake && next.targetHostID == peer)
+    }
+
+    @Test func firstDispatchPreCreateFailureNeverCancelsReceiverAndRetriesOffline() async throws {
+        let (a, b, _) = try await FleetDispatchTests.pair(isolatedPi: true, loopbackOnly: true)
+        defer { a.stop() }
+        let bID = try await b.hostID()
+        let parent = try await a.parent()
+        try parent.hello()
+        let failedPreCreate = Locked(false)
+        let sawPlacement = Locked(false)
+        await a.server.queue.run {
+            a.server.fleet?.dispatch.writeLedger = { data, url in
+                if url.lastPathComponent == FleetDispatch.outboundFile {
+                    let text = String(decoding: data, as: UTF8.self)
+                    if text.contains("\"preparing\""), text.contains(bID.uuidString) {
+                        if text.contains("\"neverSent\":true") {
+                            sawPlacement.withValue { $0 = true }
+                        } else if sawPlacement.current, !failedPreCreate.current {
+                            failedPreCreate.withValue { $0 = true }
+                            return false
+                        }
+                    }
+                }
+                return FleetStore.write(data, to: url)
+            }
+        }
+        let reply = try await parent.dispatch("stall", host: b.name)
+        guard case .error = reply else { Issue.record("Expected pre-create refusal: \(reply)"); return }
+        #expect(sawPlacement.current && failedPreCreate.current)
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty)
+        let failed = try #require(a.sent().first)
+        #expect(failed.state == .failed && failed.failure == FleetDispatch.writeRefusal.code && failed.cancelPending == nil)
+        #expect(await a.server.queue.run { a.server.fleet?.dispatch.owedCancels.isEmpty == true && a.server.fleet?.dispatch.leftBehind.isEmpty == true })
+
+        await a.server.queue.run { a.server.fleet?.dispatch.writeLedger = FleetStore.write }
+        b.stop()
+        try await FleetDispatchTests.wait("A to see B disconnected") {
+            await a.server.queue.run { a.server.fleet?.dispatch.isConnected(bID) == false }
+        }
+        let retried: Result<FleetDispatchRecord, FleetDispatchRefusal> = await withCheckedContinuation { continuation in
+            a.server.queue.async {
+                guard let dispatch = a.server.fleet?.dispatch else {
+                    return continuation.resume(returning: .failure(.init(code: "missing", message: "missing")))
+                }
+                dispatch.retry(failed.id, host: bID) { continuation.resume(returning: $0) }
+            }
+        }
+        let next = try retried.get()
+        #expect(next.id != failed.id && next.state == .waitingWake && next.targetHostID == bID && next.cancelPending == nil)
+        #expect(await a.server.queue.run { a.server.fleet?.dispatch.owedCancels.isEmpty == true && a.server.fleet?.dispatch.leftBehind.isEmpty == true })
+    }
+
     @Test func formerTargetSurvivesFailedDebtHandoff() throws {
         let dir = try makeScratchDirectory("ledger")
         defer { try? FileManager.default.removeItem(at: dir) }

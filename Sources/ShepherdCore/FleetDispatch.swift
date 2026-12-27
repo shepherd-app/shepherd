@@ -428,6 +428,9 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     public var loopReport: LoopStepReport?
     /// The sender's note that it stopped this and the Mac running it hasn't heard: it is told when its link is back. Nil otherwise.
     public var cancelPending: Bool?
+    /// Sender only. True while this dispatch has been placed without ever sending a create to its current target.
+    /// Cleared durably in the pre-create barrier; nil on older records so recovery defaults conservatively.
+    public var neverSent: Bool?
     /// Epoch milliseconds.
     public var createdAt: Double
     public var updatedAt: Double
@@ -491,7 +494,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         case messageReceipt, messageRun, pendingMessageCall, acceptedMessageCalls
         case workerRevision, workerStarted, workerBundle, checkingDelivery, activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
-        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, loopStep, loopReport, cancelPending
+        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, orchestratorWork, loopStep, loopReport, cancelPending, neverSent
     }
 
     public init(from decoder: Decoder) throws {
@@ -556,6 +559,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         loopStep = try? c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
         loopReport = try? c.decodeIfPresent(LoopStepReport.self, forKey: .loopReport)
         cancelPending = try c.decodeIfPresent(Bool.self, forKey: .cancelPending)
+        neverSent = try c.decodeIfPresent(Bool.self, forKey: .neverSent)
         createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
         updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? createdAt
     }
@@ -621,6 +625,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(loopStep, forKey: .loopStep)
         try c.encodeIfPresent(loopReport, forKey: .loopReport)
         try c.encodeIfPresent(cancelPending, forKey: .cancelPending)
+        try c.encodeIfPresent(neverSent, forKey: .neverSent)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
     }
@@ -632,6 +637,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         copy.pendingMessageCall = nil
         copy.acceptedMessageCalls = nil
         copy.messageReceipt = nil
+        copy.neverSent = nil
         copy.task = ""
         copy.resultText = nil
         return copy

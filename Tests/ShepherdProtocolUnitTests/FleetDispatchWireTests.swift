@@ -21,6 +21,17 @@ struct FleetDispatchWireTests {
         #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record)) == record)
     }
 
+    @Test func neverSentMarkerRoundTripsAndDefaultsConservative() throws {
+        var record = FleetDispatchRecord(kind: .agentDispatch, parentHostID: Self.mac, parentHostName: "Mac",
+                                         state: .preparing, title: "Check", task: "Check", repoKey: "repo", createdAt: 1)
+        let legacy = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record))
+        #expect(legacy.neverSent == nil)
+        record.neverSent = true
+        let decoded = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record))
+        #expect(decoded == record && decoded.neverSent == true)
+        #expect(decoded.summary.neverSent == nil)
+    }
+
     @Test func workerHostAndIdentityRoundTrip() throws {
         let request = OrchestratorCall.dispatch(work: [.init(title: "Ship", brief: "Check", host: "Studio")])
         #expect(try JSONDecoder().decode(OrchestratorCall.self, from: JSONEncoder().encode(request)) == request)

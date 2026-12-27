@@ -58,6 +58,7 @@ extension FleetDispatch {
         record.updatedAt = record.createdAt
         record.loopStep = loopStep
         record.parentTitle = loopName
+        record.neverSent = true
         outbound[id] = record
         firstPlacements.insert(id)
         save()
@@ -128,8 +129,10 @@ extension FleetDispatch {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Checking delivery on the original Mac. Wait for confirmation or cancel this dispatch.")))
         }
         // A failed pre-create write can still leave a previous worker on
-        // this Mac. A failed retry gets a new ID, so wait for the old stop.
-        if record.state == .failed, record.cancelPending == true, record.failure == Self.writeRefusal.code {
+        // that Mac. A failed retry gets a new ID, so wait for the old stop;
+        // a proven never-sent failure has no debt and remains retryable offline.
+        if record.state == .failed, record.failure == Self.writeRefusal.code,
+           record.cancelPending == true || owedCancels[id]?.isEmpty == false {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Waiting for the previous Mac to confirm cancellation.")))
         }
         guard record.orchestratorWork == nil else {
@@ -180,18 +183,21 @@ extension FleetDispatch {
             record.id = UUID()
             record.fileMillis = nil
             record.cancelPending = nil
+            record.neverSent = true
         } else if record.kind != .move {
             // The Mac it was on may hold part of it, or already run it. Sent to another, that one is told to drop it, now when a Mac
             // is named, else once one is chosen (`decide`). The id stays, as a thread's tool key names it.
-            let old = record.targetHostID ?? leftBehind[id]
+            let old = (record.neverSent == true ? nil : record.targetHostID) ?? leftBehind[id]
             leftBehind[id] = nil
             if let old, let target, target != old {
                 // The snapshot leaves out what the first Mac holds, which this one may lack: it gets one of its own.
                 forgetSnapshot(of: &record)
                 owe(id, to: old)
+                record.neverSent = nil
             } else if let old, old != hostID {
                 // Even a named retry has no target in its .placing receipt.
                 leftBehind[id] = old
+                record.neverSent = nil
             }
         }
         record.state = .placing

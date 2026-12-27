@@ -426,6 +426,9 @@ final class FleetDispatch: @unchecked Sendable {
         savedCancels = owedCancels
         savedLeft = leftBehind
         // A crash after outbound publication can leave a redundant sidecar.
+        for (id, target) in leftBehind where outbound[id]?.targetHostID == target {
+            outbound[id]?.neverSent = nil
+        }
         leftBehind = leftBehind.filter { outbound[$0.key]?.targetHostID != $0.value }
         // A fix that ended before this host started is not news.
         fixesEnded = Set(outbound.values.filter { !$0.fixes.isEmpty && Self.fixEnded.contains($0.state) }.map(\.id))
@@ -436,6 +439,8 @@ final class FleetDispatch: @unchecked Sendable {
             let held = switch record.state {
             // Whoever asked for this placement went with the old process.
             case .placing: true
+            // Placement committed before sendCreate crossed the wire: nothing was sent.
+            case .preparing where record.neverSent == true && record.orchestratorWork == nil: true
             // One an older build saved without saying its checkout can't go by itself with its edits.
             case .waitingRoom, .waitingWake, .heldLimit: !tookOver || (wantsSnapshot(record) && pins[id] == nil)
             default: false
@@ -835,6 +840,7 @@ final class FleetDispatch: @unchecked Sendable {
                     record.updatedAt = record.createdAt
                     record.parentDepth = depth
                     record.comparisonBranch = comparison
+                    record.neverSent = true
                     self.outbound[id] = record
                     guard self.commitLedger(.outbound(id)) else {
                         self.placing.remove(id)
@@ -1001,6 +1007,13 @@ final class FleetDispatch: @unchecked Sendable {
             }
         }
         record.hostRunningDispatches = nil
+        func hasPriorTarget(_ target: UUID) -> Bool {
+            leftBehind[id] == target
+                || savedLeft[id] == target
+                || owedCancels[id]?.contains(target) == true
+                || (record.targetHostID == target && record.neverSent != true)
+                || (savedOutbound[id]?.targetHostID == target && savedOutbound[id]?.neverSent != true)
+        }
         switch outcome {
         case .place(let target, let reasons):
             // A thread the person started (or a loop's step) that stays on this Mac isn't a dispatch: the app (the loop) starts it itself.
@@ -1009,7 +1022,9 @@ final class FleetDispatch: @unchecked Sendable {
                 save()
                 return completion?(.failure(.init(code: Self.keptHere, message: "It stays on this Mac."))) ?? ()
             }
+            let priorTarget = hasPriorTarget(target)
             leave(&record, goingTo: target)
+            record.neverSent = priorTarget ? nil : true
             record.targetHostID = target
             record.targetHostName = macs.first { $0.hostID == target }?.name
             record.reasonCodes = reasons
@@ -1032,7 +1047,9 @@ final class FleetDispatch: @unchecked Sendable {
             guard persistPlacement(id, completion: completion) else { return }
             completion?(.success(record))
         case .waitForWake(let target, let reasons):
+            let priorTarget = hasPriorTarget(target)
             leave(&record, goingTo: target)
+            record.neverSent = priorTarget ? nil : true
             record.targetHostID = target
             record.targetHostName = macs.first { $0.hostID == target }?.name
             record.reasonCodes = reasons
@@ -1044,6 +1061,7 @@ final class FleetDispatch: @unchecked Sendable {
             completion?(.success(record))
         case .refuse(let code, let detail):
             leave(&record, goingTo: nil)
+            record.neverSent = nil
             record.state = .failed
             record.failure = code
             record.failureDetail = detail
@@ -1190,16 +1208,26 @@ final class FleetDispatch: @unchecked Sendable {
         if outbound[id]?.kind == .move {
             failMove(id, Self.writeRefusal.code, Self.writeRefusal.message)
         } else {
+            let target = outbound[id]?.targetHostID
+            let priorTarget = target.map { target in
+                target != hostID && outbound[id]?.orchestratorWork == nil && (
+                    savedLeft[id] == target ||
+                    (savedOutbound[id]?.targetHostID == target && savedOutbound[id]?.neverSent != true)
+                )
+            } ?? false
             outbound[id]?.state = .failed
             outbound[id]?.failure = Self.writeRefusal.code
             outbound[id]?.failureDetail = Self.writeRefusal.message
-            // A terminal replacement still owes the former worker a stop.
-            // The placement commit may already have retired savedLeft
-            // before the final pre-create write fails.
-            if let target = outbound[id]?.targetHostID, target != hostID, outbound[id]?.orchestratorWork == nil,
-               savedLeft[id] == target || savedOutbound[id]?.targetHostID == target {
+            if priorTarget {
+                // A terminal replacement still owes the former worker a stop.
+                // The placement commit may already have retired savedLeft
+                // before the final pre-create write fails.
                 outbound[id]?.cancelPending = true
+                outbound[id]?.neverSent = nil
                 scheduleEvaluation()
+            } else {
+                outbound[id]?.cancelPending = nil
+                if savedOutbound[id]?.neverSent == true { outbound[id]?.neverSent = true }
             }
             releaseSnapshot(id: id)
             save()
@@ -1211,6 +1239,13 @@ final class FleetDispatch: @unchecked Sendable {
     /// The create itself, with the snapshot's header when there is one. `sending` holds `id`.
     func sendCreate(_ id: UUID, completion: ((Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)?) {
         guard let record = outbound[id], let target = record.targetHostID else { sending.remove(id); return }
+        let willSend = target == hostID || (client(target) != nil
+            && (record.orchestratorWork == nil || acceptsWorker(record))
+            && (record.kind != .move || handoff(for: record) != nil)
+            && (record.kind != .loopStep || runsLoopSteps(target)))
+        // Clear proven non-send in the pre-create barrier before contacting
+        // the target so any post-barrier crash assumes possible delivery.
+        if willSend, record.neverSent == true { outbound[id]?.neverSent = nil }
         guard persistPlacement(id, completion: completion) else { sending.remove(id); return }
         if record.orchestratorWork != nil, !acceptsWorker(record) {
             sending.remove(id)
@@ -1291,6 +1326,7 @@ final class FleetDispatch: @unchecked Sendable {
         creating.remove(id)
         awaitingRepository.remove(id)
         guard var record = outbound[id] else { return }
+        record.neverSent = nil
         guard record.state == .preparing || record.state == .waitingWake else {
             // The person stopped it, or the target already reported: nothing to add. A cancel that waited for this answer goes now.
             sendCancel(id)
@@ -1469,6 +1505,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// The Mac running a dispatch told us where it stands (`fleetDispatchChanged`).
     func changed(_ theirs: FleetDispatchRecord, from peer: UUID) -> Bool {
         guard var record = outbound[theirs.id], speaks(peer, for: record), matchesWorker(theirs, record) else { return false }
+        record.neverSent = nil
         // A follow-up may settle before its ack, or its ack may never arrive.
         // Only the pending operation can reopen a finished record, exactly once.
         if let pending = record.messageReceipt, pending.phase == .pending,
@@ -1648,8 +1685,9 @@ final class FleetDispatch: @unchecked Sendable {
         if record.orchestratorWork != nil, workerOwner == nil || workerOwner != record.parentAgentID { return }
         if record.kind == .move { return cancelMove(id) }
         // A held one with a target may be running there: the answer to its create can have been lost before the restart.
-        let sent = record.targetHostID != nil && [.preparing, .running, .delivering, .waitingWake, .heldRestart].contains(record.state)
+        let sent = record.targetHostID != nil && record.neverSent != true && [.preparing, .running, .delivering, .waitingWake, .heldRestart].contains(record.state)
         record.checkingDelivery = nil
+        record.neverSent = nil
         record.state = .cancelled
         record.cancelPending = sent && record.targetHostID != hostID ? true : nil
         record.updatedAt = now
