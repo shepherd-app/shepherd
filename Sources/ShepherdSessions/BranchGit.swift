@@ -149,6 +149,7 @@ public enum BranchGit {
         guard try git(["ls-remote", "origin", "refs/heads/\(branch)"], cwd: cwd, timeout: GitWorktree.networkTimeout * 3).isEmpty else {
             throw Failure(message: "origin still has \(branch). Fetch from origin instead.")
         }
+        try checkGone(cwd, expected)
         try git(["push", "--no-progress", "--no-follow-tags", "--recurse-submodules=no", "origin", "refs/heads/\(branch):refs/heads/\(branch)"],
                 cwd: cwd, timeout: 120)
     }

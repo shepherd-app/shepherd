@@ -629,7 +629,7 @@ private struct PadFullReview: View {
 }
 
 /// "Review" over where the review stands: "agent/refund-events vs origin/main · 2 of 5 viewed".
-/// It holds the base picker, which opens from the options' Compare against….
+/// It holds the base picker, which opens from the options' Compare with….
 private struct PadReviewTitle: View {
     let store: ReviewStore
     let presentation: ReviewPresentation
