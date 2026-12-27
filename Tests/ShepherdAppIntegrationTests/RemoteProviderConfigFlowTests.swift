@@ -23,11 +23,7 @@ struct RemoteProviderConfigFlowTests {
         let app = try AppHarness(pi: setup.pi)
         defer { app.stop() }
         try await app.start(piAuth: auth)
-        let tokenURL = app.dir.appendingPathComponent("provider-token")
-        let port = try app.server.startRemoteListener(port: 0, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient()
-        _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: "phone")
+        let client = try await RemoteHostConfigFlowTests.connect(app)
         defer { client.disconnect() }
 
         guard case .providers(let rows) = try await client.hostInventory(.providers) else { Issue.record("expected providers"); return }
@@ -83,11 +79,7 @@ struct RemoteProviderConfigFlowTests {
         let app = try AppHarness(pi: setup.pi)
         defer { app.stop() }
         try await app.start(piAuth: auth)
-        let tokenURL = app.dir.appendingPathComponent("remote-token")
-        let port = try app.server.startRemoteListener(port: 0, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let client = RemoteHostClient()
-        _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: "phone")
+        let client = try await RemoteHostConfigFlowTests.connect(app)
         defer { client.disconnect() }
 
         func deepseek(_ result: RemoteHostConfigResult) throws -> HostProviderStatus {

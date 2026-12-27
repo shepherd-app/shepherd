@@ -146,7 +146,7 @@ struct DesignSystemFlowTests {
         #expect(result.changed && result.summary.info.ownerDesignID == build.id && result.summary.info.spaceID == space.id)
         try await eventuallyOnMain("the page to show the system") { vm.designSystemPage(.build(build.id)).namespace == "acme-web" }
         let page = vm.designSystemPage(.build(build.id))
-        #expect(!page.building && page.canResync)
+        #expect(page.canResync)
         #expect(page.sections.map(\.count) == [2, 1, 1, 1, 0])
         #expect(page.source.map(\.text).joined() == "Read from dashboard-web: web/static/tokens.css and 1 template in templates/partials/ · synced just now")
         #expect(page.components.map(\.template) == ["partials/button.html"])

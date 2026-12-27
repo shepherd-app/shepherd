@@ -91,19 +91,6 @@ struct MermaidRenderingTests {
                 window.layout()
                 return presentation.page == nil && !window.controls().contains { $0.label == "Close" }
             }
-
-            // The existing callback remains an override, including beneath a window state.
-            var received: String?
-            window.show(SHMermaidBlock(source)
-                .environment(\.shDiagramPresentation, presentation)
-                .environment(\.shPresentDiagram) { received = $0 })
-            try await eventuallyOnMain("the legacy full-screen callback control") {
-                window.layout()
-                return window.controls().contains { $0.label == "Open diagram full screen" }
-            }
-            try window.press("Open diagram full screen")
-            #expect(received == source)
-            #expect(first.diagramViewer == nil && second.diagramViewer == nil)
         }
     }
 

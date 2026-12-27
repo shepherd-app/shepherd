@@ -137,8 +137,8 @@ struct CapturePreviewTests {
         let marked = output.manifest.frames.filter { $0.reasons.contains(.mark) }.compactMap { frame in
             output.framePNGs[frame.number].map { (number: frame.number, png: $0) }
         }
-        return CaptureResult(id: id, folder: folder, manifest: output.manifest, thumbnails: output.thumbnails,
-                             sheetImage: output.sheet, images: try CaptureResult.images(sheet: output.sheetPNG, frames: marked),
+        return CaptureResult(id: id, folder: folder, manifest: output.manifest,
+                             images: try CaptureResult.images(sheet: output.sheetPNG, frames: marked),
                              commands: output.commands, poster: output.poster)
     }
 

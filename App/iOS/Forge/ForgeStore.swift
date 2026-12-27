@@ -14,7 +14,6 @@ struct ForgeLoad<Value: Equatable>: Equatable {
 /// A repository on one host: the picker's row.
 struct ForgeRepoChoice: Hashable, Identifiable {
     let host: UUID
-    let hostName: String
     let repo: ForgeRepo
 
     var id: String { "\(host.uuidString)|\(repo.nameWithOwner)" }
@@ -261,7 +260,7 @@ final class ForgeStore {
         for host in serving {
             switch await send(.repos, to: host.id) {
             case .success(.repos(let repos)):
-                choices += repos.map { ForgeRepoChoice(host: host.id, hostName: host.name, repo: $0) }
+                choices += repos.map { ForgeRepoChoice(host: host.id, repo: $0) }
             case .failure(let error): lastError = error
             default: break
             }

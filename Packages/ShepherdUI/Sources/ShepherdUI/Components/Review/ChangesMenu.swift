@@ -12,7 +12,6 @@ public enum SHChangesMenuMetrics {
     public static let baseWidth: CGFloat = 300
     public static let optionsWidth: CGFloat = 300
     public static let rowHeight: CGFloat = 30
-    public static let tallRowHeight: CGFloat = 30
     public static let titleHeight: CGFloat = 26
     public static let searchHeight: CGFloat = 38
     public static let glyphWidth: CGFloat = 16
@@ -109,16 +108,14 @@ public struct SHChangesMenuRow: View {
     let hasSubmenu: Bool
     let highlighted: Bool
     let enabled: Bool
-    let tallHeight: CGFloat
     let action: () -> Void
     @State private var hovering = false
 
     /// `systemImage` nil leaves the glyph's slot empty (Unstaged and Staged sit under
-    /// Uncommitted); `highlighted` keeps the fill (the row whose submenu is open). `tallHeight` is a
-    /// row with a subtitle's least height (the terminal's menu draws 36).
+    /// Uncommitted); `highlighted` keeps the fill (the row whose submenu is open).
     public init(_ title: String, subtitle: String? = nil, systemImage: String?,
                 trailing: SHChangesMenuTrailing = .none, checked: Bool = false, hasSubmenu: Bool = false,
-                highlighted: Bool = false, enabled: Bool = true, tallHeight: CGFloat = SHChangesMenuMetrics.tallRowHeight,
+                highlighted: Bool = false, enabled: Bool = true,
                 action: @escaping () -> Void) {
         self.title = title
         self.subtitle = subtitle
@@ -128,7 +125,6 @@ public struct SHChangesMenuRow: View {
         self.hasSubmenu = hasSubmenu
         self.highlighted = highlighted
         self.enabled = enabled
-        self.tallHeight = tallHeight
         self.action = action
     }
 

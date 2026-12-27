@@ -139,7 +139,6 @@ private struct OverviewColumns: View {
     let failures: [String: String]
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
-    @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
         column("Needs you", count: model.needsYou.count) {

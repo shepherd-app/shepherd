@@ -143,8 +143,7 @@ private final class ThreadHarness {
         }
     }
 
-    /// The rendered label's viewport position, independent of lazy document-height estimates.
-    func position(of text: String, diagnoseMissing: Bool = false) throws -> CGFloat? {
+    private func recognizedText() throws -> [VNRecognizedTextObservation] {
         window.layout()
         let host = window.host
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -154,10 +153,16 @@ private final class ThreadHarness {
         try request.useCPUForTests()
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: image).perform([request])
-        let result = request.results?.first { $0.topCandidates(1).first?.string == text }
-            .map { (1 - $0.boundingBox.midY) * host.bounds.height }
+        return request.results ?? []
+    }
+
+    /// The rendered label's viewport position, independent of lazy document-height estimates.
+    func position(of text: String, diagnoseMissing: Bool = false) throws -> CGFloat? {
+        let observations = try recognizedText()
+        let result = observations.first { $0.topCandidates(1).first?.string == text }
+            .map { (1 - $0.boundingBox.midY) * window.host.bounds.height }
         if diagnoseMissing && result == nil {
-            let recognized = (request.results ?? []).prefix(16).compactMap { $0.topCandidates(1).first?.string }
+            let recognized = observations.prefix(16).compactMap { $0.topCandidates(1).first?.string }
             print("Paging label '\(text)' missing: visible OCR=\(recognized), clip=\(scrollView.contentView.bounds), document=\(String(describing: scrollView.documentView?.bounds)), insets=\(scrollView.contentInsets), model messages=\(store.messages.count), requests=\(olderRequests), loading=\(store.loadingOlder)")
         }
         return result
@@ -165,20 +170,12 @@ private final class ThreadHarness {
 
     /// Every `## Marker N` heading on screen, by N, at its viewport position (OCR, so independent of lazy-stack height estimates).
     func markerPositions() throws -> [Int: CGFloat] {
-        window.layout()
-        let host = window.host
-        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        let image = try #require(bitmap.cgImage)
-        let request = VNRecognizeTextRequest()
-        try request.useCPUForTests()
-        request.usesLanguageCorrection = false
-        try VNImageRequestHandler(cgImage: image).perform([request])
+        let observations = try recognizedText()
         var found: [Int: CGFloat] = [:]
-        for observation in request.results ?? [] {
+        for observation in observations {
             guard let text = observation.topCandidates(1).first?.string, text.hasPrefix("Marker "),
                   let number = Int(text.dropFirst("Marker ".count)) else { continue }
-            found[number] = (1 - observation.boundingBox.midY) * host.bounds.height
+            found[number] = (1 - observation.boundingBox.midY) * window.host.bounds.height
         }
         return found
     }

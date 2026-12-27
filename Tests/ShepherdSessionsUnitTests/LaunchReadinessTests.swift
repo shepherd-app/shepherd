@@ -6,6 +6,25 @@ import ShepherdProtocol
 @testable import ShepherdSessions
 
 struct LaunchReadinessTests {
+    @Test func codexAccountReadRequiresSupportedAccountOrBooleanWaiver() throws {
+        func ready(_ json: String) throws -> Bool {
+            let result = try JSONSerialization.jsonObject(with: Data(json.utf8))
+            return try CodexHarness.accountReady(#require(result as? [String: Any]))
+        }
+        #expect(try ready(#"{"account":{"type":"chatgpt","email":"user@example.invalid","planType":"plus"},"requiresOpenaiAuth":true}"#))
+        #expect(try ready(#"{"account":{"type":"apiKey"},"requiresOpenaiAuth":true}"#))
+        #expect(try ready(#"{"account":null,"requiresOpenaiAuth":false}"#))
+        #expect(try !ready(#"{"account":null,"requiresOpenaiAuth":true}"#))
+        for json in [
+            #"{"account":{"type":"future"},"requiresOpenaiAuth":true}"#,
+            #"{"account":{"type":42}}"#, #"{"account":{}}"#, #"{"requiresOpenaiAuth":true}"#,
+            #"{"account":null,"requiresOpenaiAuth":0}"#, #"{"account":null,"requiresOpenaiAuth":1}"#,
+            #"{"requiresOpenaiAuth":"false"}"#
+        ] {
+            #expect(throws: CodexHarness.Problem.self) { try ready(json) }
+        }
+    }
+
     @Test func providerAuthIsNotGuessed() throws {
         #expect(try CodexHarness.accountReady(["requiresOpenaiAuth": false]))
         #expect(try CodexHarness.accountReady(["account": ["type": "chatgpt"]]))

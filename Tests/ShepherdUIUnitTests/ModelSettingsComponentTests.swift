@@ -39,7 +39,7 @@ struct ModelSettingsComponentTests {
 
     /// Fast is a filled bolt, never the outline `bolt` an automation wears.
     @Test func theFastBoltIsFilled() {
-        #expect(SHFastBolt.symbol == "bolt.fill")
+        #expect(SHGlyph.fastBolt.symbolName == "bolt.fill")
     }
 
     /// Every bolt in the composer's components and the screens that draw its controls goes through

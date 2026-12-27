@@ -26,18 +26,10 @@ struct StopAllWorkingAppTests {
         working.agent.status = .working
         finished.agent.status = .working
         let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [working, idle, finished]))
-        let snapshot = try await app.readyThread(busy.agent.id)
         _ = try await app.readyThread(idle.agent.id)
         _ = try await app.readyThread(finished.agent.id)
 
-        // "slow" holds the turn open until `continue-1` appears, so the thread is working when Stop all runs.
-        _ = try await app.server.nativeThread(agentID: busy.agent.id, request: .send(
-            expectedSessionID: snapshot.piSessionID, generation: snapshot.generation, operationID: UUID(), text: "slow", delivery: .followUp))
-        let server = app.server, busyID = busy.agent.id
-        try await eventuallyAsync("the busy thread's turn to run") {
-            if case .snapshot(let value)? = try? await server.nativeThread(agentID: busyID, request: .snapshot()) { return value.running }
-            return false
-        }
+        try await runningTurn(on: app, busy: busy)
         #expect(vm.workingThreads.map(\.agent) == [busy.agent.id, finished.agent.id])
         let menu = MenuState()
         menu.apply(MenuState.Snapshot(vm))
@@ -53,9 +45,8 @@ struct StopAllWorkingAppTests {
         try await eventuallyOnMain("the result") { vm.actionError != nil }
         #expect(vm.actionError?.title == "Stopped 1 thread")
         #expect(vm.actionError?.message == "1 thread had already finished.")
-        let aborts = { (log: URL) in ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").filter { $0.contains("\"type\":\"abort\"") || $0.contains("\"type\": \"abort\"") }.count }
-        #expect(aborts(busyLog) >= 1, "the working thread's pi was told to abort")
-        #expect(aborts(idleLog) == 0, "the idle thread's pi was never asked")
+        #expect(abortCount(busyLog) >= 1, "the working thread's pi was told to abort")
+        #expect(abortCount(idleLog) == 0, "the idle thread's pi was never asked")
     }
 
     /// Holds a stub pi turn open ("slow" until `continue-1` appears), so the thread is running.

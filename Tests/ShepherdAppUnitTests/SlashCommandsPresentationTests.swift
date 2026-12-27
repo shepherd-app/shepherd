@@ -47,6 +47,5 @@ struct SlashCommandsPresentationTests {
         let page = SlashCommandsPresentation(catalog: Self.catalog, hidden: [], query: query)
         #expect(page.groups.flatMap(\.rows).map(\.name) == names)
         #expect(page.total == 5, "the summary counts every command, not the ones the search leaves")
-        #expect(page.shown == names.count)
     }
 }

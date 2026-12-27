@@ -27,9 +27,9 @@ struct PushPreviewTests {
         try await Preview.render("push-preview", size: CGSize(width: 900, height: 400)) {
             HStack(alignment: .top, spacing: SH.Space.xxl) {
                 card { SHPushPreview(title: "Refunds in the ledger", subtitle: "Question",
-                                     body: "Which key joins a refund to the funnel?", date: now, detail: question) }
+                                     body: "Which key joins a refund to the funnel?", date: now) }
                 card { SHPushPreview(title: "Checkout funnel events", subtitle: "Turn finished",
-                                     body: "Every order joins the funnel now; the checks pass.", date: now, detail: nil) }
+                                     body: "Every order joins the funnel now; the checks pass.", date: now) }
             }
             .padding(SH.Space.xxl)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

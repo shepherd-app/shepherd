@@ -557,7 +557,7 @@ struct AgentStartupTests {
         }
         let id = fixture.agent.id
         let sessionID = fixture.agent.effectivePiSessionID
-        try Self.writeStubHistory(sessionID: sessionID, cwd: missing.path, sessionsRoot: app.server.pi.sessionsRoot)
+        try AgentStartProblemTests.writeStubHistory(sessionID: sessionID, cwd: missing.path, sessionsRoot: app.server.pi.sessionsRoot)
         let history = try #require(PiSessionFile.file(sessionID: sessionID, cwd: missing.path,
                                                       sessionsRoot: app.server.pi.sessionsRoot))
         let original = try Data(contentsOf: history)
@@ -609,19 +609,6 @@ struct AgentStartupTests {
         #expect(!store.starting && store.loadError == nil && !store.messages.isEmpty)
     }
 
-    /// The stub pi's history, as pi would have written it into the agent's session file.
-    private static func writeStubHistory(sessionID: String, cwd: String, sessionsRoot: URL) throws {
-        let directory = PiSessionFile.projectDirectory(forCwd: cwd, sessionsRoot: sessionsRoot)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let lines = [
-            #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"\#(PiSessionFile.realPath(cwd))"}"#,
-            #"{"type":"message","id":"e0","parentId":null,"timestamp":"2026-09-24T00:00:01.000Z","message":{"role":"user","content":"Hello!","timestamp":1733234567890}}"#,
-            #"{"type":"message","id":"e1","parentId":"e0","timestamp":"2026-09-24T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Hello! How can I help?"}],"provider":"anthropic","model":"claude-sonnet-4-20250514","stopReason":"stop","timestamp":1733234567891}}"#,
-        ]
-        try Data((lines.joined(separator: "\n") + "\n").utf8)
-            .write(to: directory.appendingPathComponent("2026-09-24T00-00-00-000Z_\(sessionID).jsonl"))
-    }
-
     /// A relaunched agent's thread shows its history from pi's session file while pi boots,
     /// not live, and pi's first snapshot then lands on the same rows: the thread never empties.
     @Test func aRestoredThreadShowsItsHistoryFromDiskUntilPiServesTheSameRows() async throws {
@@ -631,7 +618,7 @@ struct AgentStartupTests {
         try Self.holdPi(in: app.dir)
         let space = Fixture.space(path: app.dir.path)
         let agent = Fixture.agent("worker", in: space, piSession: SessionID())
-        try Self.writeStubHistory(sessionID: agent.agent.effectivePiSessionID, cwd: space.path, sessionsRoot: app.server.pi.sessionsRoot)
+        try AgentStartProblemTests.writeStubHistory(sessionID: agent.agent.effectivePiSessionID, cwd: space.path, sessionsRoot: app.server.pi.sessionsRoot)
         let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
         let store = vm.threadStores.store(for: agent.agent.id)
         let server = app.server, id = agent.agent.id

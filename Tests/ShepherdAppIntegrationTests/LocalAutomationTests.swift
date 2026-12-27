@@ -23,7 +23,7 @@ struct LocalAutomationTests {
                                     enabled: enabled, deleteAfterRun: true)
         state.automations = [automation]
         let vm = try await app.start(with: state)
-        vm.autoStartAutomations()
+        vm.startRemoteAutomationWatch()
         await app.settle()
         #expect(app.server.state.agents.isEmpty)
         #expect(app.server.state.automations == [automation])
@@ -44,8 +44,8 @@ struct LocalAutomationTests {
 
         // pi still starting: idle, no turn settled. The row reads running and offers Stop.
         func row() -> (live: Bool, word: String) {
-            let agent = vm.automationAgent(automation)
-            let open = vm.automationRun(automation, agent: agent)
+            let agent = vm.state.agents.first { $0.id == run.agent.id }
+            let open = vm.openAutomationRuns[automation.id].flatMap { $0.agentID == agent?.id ? $0 : nil }
             return (AutomationRow.isLive(agent, run: open), AutomationRow.stateWord(agent, run: open, turnFailed: false))
         }
         #expect(row().live && row().word == "running")
@@ -60,7 +60,7 @@ struct LocalAutomationTests {
         let ext = try ExtensionClient(path: app.scratch.socketPath)
         for status in [AgentStatus.working, .done] {
             try ext.send(.setAgentStatus(agentID: run.agent.id, status: status))
-            try await eventuallyOnMain("the run to read \(status)") { vm.automationAgent(automation)?.status == status }
+            try await eventuallyOnMain("the run to read \(status)") { vm.state.agents.first { $0.id == run.agent.id }?.status == status }
         }
         #expect(!row().live && row().word == "done")
 
@@ -174,7 +174,7 @@ struct LocalAutomationTests {
         let ext = try ExtensionClient(path: app.scratch.socketPath)
         for status in [AgentStatus.working, .done] {
             try ext.send(.setAgentStatus(agentID: run.agent.id, status: status))
-            try await eventuallyOnMain("the run to read \(status)") { vm.automationAgent(automation)?.status == status }
+            try await eventuallyOnMain("the run to read \(status)") { vm.state.agents.first { $0.id == run.agent.id }?.status == status }
         }
         return (vm, space, runs, other, run, automation)
     }

@@ -105,14 +105,14 @@ struct FleetDevicesFlowTests {
         let defaults = ScratchDefaults()
         let store = RemoteHostStore(defaults: defaults, connects: false)
         store.addHost(name: "mini", host: "127.0.0.1", port: try #require(b.port), token: "an-old-shared-token", fleetManaged: true)
-        let config = try #require(store.hosts.first)
+        let config = try #require(store.allConnections.first?.config)
         #expect(!config.ownToken)
 
         await a.model.refresh()
         await FleetConnections(hosts: store, fleet: a.model).sync(a.model.snapshot)
-        let reloaded = try #require(RemoteHostStore(defaults: defaults, connects: false).hosts.first)
+        let reloaded = try #require(RemoteHostStore(defaults: defaults, connects: false).allConnections.first?.config)
         #expect(reloaded.ownToken && reloaded.token != "an-old-shared-token" && reloaded.bindingID == config.bindingID && reloaded.id == config.id)
-        #expect(store.hosts.count == 1, "the Mac it already held is not added twice")
+        #expect(store.allConnections.count == 1, "the Mac it already held is not added twice")
         let probe = RemoteHostClient()
         defer { probe.disconnect() }
         _ = try await probe.connect(host: "127.0.0.1", port: try #require(b.port), token: reloaded.token, clientName: "MacBook Pro", capabilities: [], fetchesState: false)

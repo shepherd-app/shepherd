@@ -87,7 +87,6 @@ import SwiftUI
         VStack(alignment: .leading, spacing: SH.Space.l) {
             HStack(spacing: SH.Space.l) {
                 SHDiffStat(added: 58, removed: 41)
-                SHInlineCode("Color.sh.lantern")
                 SHAttachmentChip("screenshot.png") {}
             }
             HStack(spacing: SH.Space.s) {

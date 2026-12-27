@@ -15,7 +15,6 @@ final class MenuState {
 
     struct Snapshot: Equatable {
         var hasVisibleThread = false
-        var hasSelection = false
         var canActOnSelection = false
         var sidebarVisible = true
         var sidebarStyle = SHSidebarStyle.activity
@@ -51,7 +50,6 @@ final class MenuState {
     }
 
     private(set) var hasVisibleThread = false
-    private(set) var hasSelection = false
     private(set) var canActOnSelection = false
     private(set) var sidebarVisible = true
     private(set) var sidebarStyle = SHSidebarStyle.activity
@@ -77,7 +75,6 @@ final class MenuState {
     /// Writes only the fields that changed, so only the menus reading them rebuild.
     func apply(_ snapshot: Snapshot) {
         if hasVisibleThread != snapshot.hasVisibleThread { hasVisibleThread = snapshot.hasVisibleThread }
-        if hasSelection != snapshot.hasSelection { hasSelection = snapshot.hasSelection }
         if canActOnSelection != snapshot.canActOnSelection { canActOnSelection = snapshot.canActOnSelection }
         if sidebarVisible != snapshot.sidebarVisible { sidebarVisible = snapshot.sidebarVisible }
         if sidebarStyle != snapshot.sidebarStyle { sidebarStyle = snapshot.sidebarStyle }
@@ -107,7 +104,6 @@ extension MenuState.Snapshot {
         let queues = vm.supervisionQueues
         self.init(
             hasVisibleThread: vm.visibleThread != nil,
-            hasSelection: selected != nil || vm.selectedRemoteAgent != nil,
             canActOnSelection: selected != nil,
             sidebarVisible: vm.isSidebarVisible,
             sidebarStyle: vm.sidebarStyle,
@@ -425,7 +421,7 @@ struct AgentCommands: Commands {
         CommandMenu("Agent") {
             Group {
                 Button("Focus") { later { vm?.focusSelectedAgent() } }
-                    .disabled(!menu.hasSelection)
+                    .disabled(!menu.canActOnSelection)
                 Button("Rename…") { later { vm?.renameSelectedAgent() } }
                     .keyboardShortcut(keys.shortcut(.renameAgent))
                     .disabled(!menu.canActOnSelection)

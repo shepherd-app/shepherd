@@ -129,8 +129,6 @@ extension AppLayout {
     /// An open editor renews its hold on the host this often; the host lets a hold lapse after
     /// two minutes, so a client that went away cannot keep the queue from going.
     static let queueHoldRenewal: Duration = .seconds(60)
-    /// Row height of the directory picker's list (RemoteDirectoryPicker).
-    static let menuRowHeight: CGFloat = 36
 
     /// The thread's side gutters in a thread `width` wide: the full gutter while the widest
     /// column fits between two of them, else the compact one, so a narrow thread keeps its
