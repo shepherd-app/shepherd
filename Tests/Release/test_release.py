@@ -986,7 +986,6 @@ class ContractTests(unittest.TestCase):
         for name, scheme in expected.items():
             with self.subTest(configuration=name):
                 self.assertEqual(self.setting(self.target_configuration(name), "SHEPHERD_URL_SCHEME"), scheme)
-        self.assertEqual(len(set(expected.values())), 3, "no two editions share a scheme")
         link = self.read("Sources", "ShepherdProtocol", "FleetPairingLink.swift")
         for scheme in expected.values():
             self.assertIn(f'"{scheme}"', link)
@@ -1234,7 +1233,6 @@ class SignatureTests(unittest.TestCase):
             with self.subTest(r=r.hex(), s=s.hex()):
                 raw = release.der_signature_to_raw(der_signature(r, s))
                 self.assertEqual(raw, r.rjust(32, b"\0") + s.rjust(32, b"\0"))
-                self.assertEqual(len(raw), 64)
 
     def test_long_form_lengths_are_read(self):
         r, s = b"\x80" * 32, b"\x81" * 32

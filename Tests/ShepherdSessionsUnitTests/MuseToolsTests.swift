@@ -57,10 +57,6 @@ struct MuseToolsTests {
         MuseTools.folder(MuseTools.workspaceName(cwd), in: fixture.directory)
     }
 
-    private func mode(_ url: URL) throws -> Int {
-        try #require(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
-    }
-
     private func link(_ folder: URL) throws -> String {
         try FileManager.default.destinationOfSymbolicLink(atPath: folder.appendingPathComponent(".agents/memory").path)
     }
@@ -87,14 +83,14 @@ struct MuseToolsTests {
 
         #expect(try link(folder) == "/fixture/.agents/memory")
         for part in ["", ".git", ".agents"] {
-            #expect(try mode(folder.appendingPathComponent(part)) == 0o500, "\(part) is locked")
+            #expect(try posixPermissions(folder.appendingPathComponent(part)) == 0o500, "\(part) is locked")
         }
         #expect(throws: (any Error).self) { try Data().write(to: folder.appendingPathComponent("stray")) }
 
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         bridge = try open(fixture)
         #expect(bridge.configuration.hostTools, "it reopens with the tools")
-        #expect(try mode(folder) == 0o500, "and is locked again")
+        #expect(try posixPermissions(folder) == 0o500, "and is locked again")
         #expect(try prompt(fixture, "session/resume").contains("Your working folder is /fixture."))
     }
 

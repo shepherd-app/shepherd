@@ -10,9 +10,6 @@ struct PiHomeTests {
     static let engine = PiEngine(command: ["/Apps/Shepherd.app/Contents/Helpers/node", "/Apps/Shepherd.app/Contents/Resources/pi-engine/dist/bundle/cli.js"],
                                  packageDirectory: "/Apps/Shepherd.app/Contents/Resources/pi-engine", version: "1.0.0",
                                  node: .executable("/Apps/Shepherd.app/Contents/Helpers/node"))
-    /// An explicit `userHome`, so no test here reads the environment's HOME.
-    static let home = PiHome(directory: URL(fileURLWithPath: "/Users/me/Library/Application Support/Shepherd/pi"), engine: engine,
-                             userHome: "/Users/me")
 
     // MARK: ~/.agents/skills
 
@@ -108,24 +105,24 @@ struct PiHomeTests {
     @Test func trustedRootsAreReadOncePerIntervalAndNeverOnALaterStartsPath() {
         let roots = PiHome.TrustedRoots()
         let file = URL(fileURLWithPath: "/tmp/shepherd-unit-\(UUID().uuidString)/keychain-certificates.pem")
-        let reads = Counter()
+        let reads = Locked(0)
         let start = ContinuousClock.now
-        let read: @Sendable () -> Void = { reads.add() }
+        let read: @Sendable () -> Void = { reads.withValue { $0 += 1 } }
         let queued = Queued()
         roots.refresh(for: file, interval: .seconds(300), now: start, later: queued.add, read)
-        #expect(reads.value == 1, "the first start has the file when it launches")
+        #expect(reads.current == 1, "the first start has the file when it launches")
         for second in 1..<300 where second % 10 == 0 { roots.refresh(for: file, interval: .seconds(300), now: start.advanced(by: .seconds(second)), later: queued.add, read) }
-        #expect(reads.value == 1, "thirty more starts within the interval read nothing")
+        #expect(reads.current == 1, "thirty more starts within the interval read nothing")
         roots.refresh(for: file, interval: .seconds(300), now: start.advanced(by: .seconds(301)), later: queued.add, read)
         roots.refresh(for: file, interval: .seconds(300), now: start.advanced(by: .seconds(302)), later: queued.add, read)
-        #expect(reads.value == 1 && queued.count == 1, "an old file is asked for again once, and not on the start's own path")
+        #expect(reads.current == 1 && queued.count == 1, "an old file is asked for again once, and not on the start's own path")
         queued.runAll()
-        #expect(reads.value == 2)
+        #expect(reads.current == 2)
         roots.refresh(for: file, interval: .seconds(300), now: start.advanced(by: .seconds(303)), later: queued.add, read)
-        #expect(queued.count == 0 && reads.value == 2, "and it is not asked for again once it is made")
+        #expect(queued.count == 0 && reads.current == 2, "and it is not asked for again once it is made")
         let other = URL(fileURLWithPath: "/tmp/shepherd-unit-\(UUID().uuidString)/keychain-certificates.pem")
         roots.refresh(for: other, interval: .seconds(300), now: start, later: queued.add, read)
-        #expect(reads.value == 3, "another home has its own")
+        #expect(reads.current == 3, "another home has its own")
     }
 
     final class Queued: @unchecked Sendable {
@@ -133,13 +130,6 @@ struct PiHomeTests {
         var count: Int { work.count }
         func add(_ item: @escaping @Sendable () -> Void) { work.append(item) }
         func runAll() { let items = work; work = []; items.forEach { $0() } }
-    }
-
-    final class Counter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var count = 0
-        func add() { lock.withLock { count += 1 } }
-        var value: Int { lock.withLock { count } }
     }
 
 }

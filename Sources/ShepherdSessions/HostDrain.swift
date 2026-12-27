@@ -30,7 +30,6 @@ public final class HostDrain {
     /// or nil when the build there now can't take over.
     private let handOver: (@MainActor () async -> String?)?
     private let exit: @MainActor () -> Void
-    private var task: Task<Void, Never>?
 
     /// `exit` ends the host (stop the server, exit the process); tests pass their own.
     public init(server: SessionServer, cap: Duration = HostDrain.cap, poll: Duration = .seconds(5),
@@ -48,7 +47,7 @@ public final class HostDrain {
         draining = true
         ShepherdLog.info("host draining (build \(server.hostBuild ?? "?")): \(reason)")
         guard let handOver else { return waitAndExit() }
-        task = Task { [weak self] in
+        Task { [weak self] in
             var said: String?
             let started = ContinuousClock.now
             while !Task.isCancelled {
@@ -81,7 +80,7 @@ public final class HostDrain {
         server.queue.async { [server] in server.beginParkingForUpdate() }
         let deadline = ContinuousClock.now.advanced(by: cap)
         // ponytail: polls every few seconds; a state observer if exits need to be prompter.
-        task = Task { [weak self] in
+        Task { [weak self] in
             while let self, !Task.isCancelled {
                 var quiet = self.server.quietForDrain
                 // The server queue is asked only when a restored goal may be what holds: a drain must end while that queue is busy.

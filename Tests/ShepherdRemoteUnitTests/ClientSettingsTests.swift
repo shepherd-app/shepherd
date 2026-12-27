@@ -114,6 +114,7 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
     private var pendingPrompt: HostSignInPrompt?
     private var kestrelSignedIn = false
     private var claudeSignedIn = false
+    var museRows: [HostProviderStatus]?
     private var museSignedIn = false
     private var nextRead: SettingsRequestGate?
     func holdNextRead(_ gate: SettingsRequestGate) { lock.withLock { nextRead = gate } }
@@ -132,7 +133,11 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
     /// The harnesses the host's settings list.
     var harnesses: [HostSettings.Harness] = []
     var codexRows: [HostProviderStatus] = []
-    func hostSettings(_ request: RemoteHostSettingsRequest) async throws -> HostSettings { HostSettings(harnesses: harnesses) }
+    var beforeSettings: (@Sendable () async throws -> Void)?
+    func hostSettings(_ request: RemoteHostSettingsRequest) async throws -> HostSettings {
+        try await beforeSettings?()
+        return HostSettings(harnesses: harnesses)
+    }
     func instructions(_ request: RemoteInstructionsRequest) async throws -> InstructionsSnapshot { InstructionsSnapshot(directory: "~") }
     func suggestions(_ request: RemoteSuggestionsRequest) async throws -> SuggestionsSnapshot { SuggestionsSnapshot() }
     func listModels() async throws -> ModelListing {
@@ -152,7 +157,7 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
             case .harnessAccounts("claude"):
                 return .providers([.init(id: "subscription", name: "Claude Code", badge: "Subscription", auth: claudeSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("muse"):
-                return .providers([.init(id: "meta", name: "Meta", badge: "Subscription", auth: museSignedIn ? .signedIn : .notSignedIn)])
+                return .providers(museRows ?? [.init(id: "meta", name: "Meta", badge: "Subscription", auth: museSignedIn ? .signedIn : .notSignedIn)])
             case .harnessAccounts("codex"): return .providers(codexRows)
             case .harnessAccounts("antigravity"):
                 return .providers([.init(id: "google", name: "Google", badge: "Subscription", auth: .notSignedIn, detail: "1.6.2")])

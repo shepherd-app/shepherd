@@ -31,7 +31,7 @@ public enum LoopMetrics {
         if line.hasPrefix("{") {
             guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let value = object["value"] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
-            return finite(value.doubleValue)
+            return value.doubleValue.isFinite ? value.doubleValue : nil
         }
         return LoopMCP.lastNumber(line)
     }
@@ -114,11 +114,6 @@ public enum LoopMetrics {
     private static func tail(_ text: String) -> String {
         let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         return String(lines.suffix(2).joined(separator: " ").prefix(200))
-    }
-
-    private static func finite(_ value: Double?) -> Double? {
-        guard let value, value.isFinite else { return nil }
-        return value
     }
 
     // MARK: Reading (processes)
