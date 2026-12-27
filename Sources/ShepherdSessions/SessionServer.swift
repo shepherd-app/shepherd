@@ -1196,6 +1196,17 @@ public final class SessionServer: @unchecked Sendable {
     private var isStarted = false
     /// Main actor: what runs every Orchestrator's dispatched work (`serveOrchestrators`); nil until served.
     @MainActor var orchestratorDesk: OrchestratorDesk?
+    var consultations: [UUID: Consultation] = [:]
+    var consultationReplyBound: TimeInterval = 30
+
+    func consultationParticipantsLive(_ pending: Consultation) -> Bool {
+        isStarted && clients[pending.caller.fd] === pending.caller &&
+            !movingThreads.contains(pending.owner) && !movingThreads.contains(pending.worker)
+    }
+
+    func consultationRecipient(_ agent: AgentID) -> ExtensionConnection? {
+        clients.values.first { $0.agentID == agent && connection($0, speaksFor: agent) }
+    }
     /// Server queue: Settings ▸ Experiments ▸ Orchestrators; nil before `configureOrchestrators`.
     var orchestratorsEnabled: Bool?
     var orchestratorsAvailable: Bool { isStarted && orchestratorsEnabled == true }
@@ -7428,6 +7439,10 @@ public final class SessionServer: @unchecked Sendable {
             Task { await projects.cancelMCP(owner: client.projectMCPOwner) }
         }
         client.tunnels = nil
+        cancelConsultations { $0.caller === client }
+        for ticket in consultations.values.filter({ $0.recipient === client }).map(\.id) {
+            consultationUnanswered(ticket)
+        }
         browserDriveConnectionClosed(client)
         if client.isLocal, client.authenticated {
             localAppsChanged()
@@ -7553,6 +7568,7 @@ public final class SessionServer: @unchecked Sendable {
         switch message {
         case .orchestrator(let id, let agent, let request):
             // The connection already speaks for `agent`; the desk refuses a thread that is no Orchestrator.
+            if consultationCall(request, agent: agent, client: client, id: id) { return }
             orchestratorCall(request, from: agent) { result in
                 self.queue.async {
                     guard self.clients[client.fd] === client else { return }
@@ -7785,6 +7801,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             finishAgentRequest(token, result: result)
         case .cancelAgentRequest(let id, let agentID):
+            cancelConsultations { $0.caller === client && $0.worker == agentID && $0.request == id }
             guard client.agentID == agentID else { return }
             for (token, pending) in agentRequests where pending.caller === client && pending.id == id && !pending.deletionConfirmed {
                 finishAgentRequest(token, result: .init(text: "request cancelled", code: "cancelled"))
@@ -9382,7 +9399,7 @@ public final class SessionServer: @unchecked Sendable {
     /// A card that came and went on a thread that has run nothing leaves it idle, not finished.
     private func applyHarnessStatus(agentID: AgentID, thread: RPCThreadState, running: Bool? = nil) {
         guard let agent = store.state.agents.first(where: { $0.id == agentID }) else { return }
-        if RPCThreadState.question(in: thread.dialogs) != nil {
+        if thread.askedQuestion != nil {
             if !thread.running, agent.status == .done || agent.status == .idle {
                 restedUnderCard[agentID] = (thread.turnSequence, agent.status)
             }
@@ -9421,7 +9438,7 @@ public final class SessionServer: @unchecked Sendable {
             .blocked
         } else if goal?.isActive == true && (status == .idle || status == .done) {
             // pi can settle between goal turns.
-            RPCThreadState.question(in: thread?.dialogs ?? []) == nil ? .working : .blocked
+            thread?.askedQuestion == nil ? .working : .blocked
         } else {
             status
         }
@@ -9489,7 +9506,7 @@ public final class SessionServer: @unchecked Sendable {
     private func endRestoredGoalWait(_ agentID: AgentID) {
         guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }),
               store.state.agents[index].goalWaitingOn != nil,
-              RPCThreadState.question(in: rpcThread(forAgent: agentID)?.dialogs ?? []) == nil else { return }
+              rpcThread(forAgent: agentID)?.askedQuestion == nil else { return }
         // A thread's status report may have moved it on already: its words still go.
         store.updateLive {
             if $0.agents[index].status == .blocked { $0.agents[index].status = .idle }
@@ -9575,7 +9592,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue: a reopened thread has put back every question its harness held. None: the one a restart showed is gone.
     func endKeptQuestion(agentID: AgentID) {
         guard store.state.agents.first(where: { $0.id == agentID })?.keptQuestion != nil,
-              RPCThreadState.question(in: rpcThread(forAgent: agentID)?.dialogs ?? []) == nil else { return }
+              rpcThread(forAgent: agentID)?.askedQuestion == nil else { return }
         keepQuestion(nil, agentID: agentID)
         applyAgentQuestion(agentID: agentID, question: nil)
         if store.state.agents.first(where: { $0.id == agentID })?.status == .blocked { applyAgentStatus(agentID: agentID, status: .idle) }
@@ -9848,6 +9865,7 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue, after a successfully persisted commit (including an off-queue staged one).
     func stateDidCommit(before: ShepherdState) {
+        retireStaleConsultations()
         let state = store.state
         if before.spaces != state.spaces {
             _ = setSidebarIcons(Self.icons(sidebarIcons ?? [:], from: before.spaces, stillIn: Self.iconFolders(state.spaces)))
@@ -12648,8 +12666,13 @@ public final class SessionServer: @unchecked Sendable {
             // pi is idle and nothing continues (the run a done was held across has settled, or the
             // queue did not go after all): the agent is done even though its report was held.
             // Stop on a thread cancels the work it sent to other Macs, and nothing wakes it back up.
+            thread.onConsultationEnd = { [weak serverWeak, weak thread] sessionEnded in
+                guard let thread else { return }
+                serverWeak?.cancelConsultations { $0.source === thread || (sessionEnded && $0.destination === thread) }
+            }
             thread.onStopRequested = { [weak serverWeak] explicit in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                server.cancelConsultations { $0.owner == agentID || $0.worker == agentID }
                 HostChildren.runtime(for: agentID.rawValue)?.parentStopped(explicit: explicit)
                 if let children = server.clients.values.first(where: { $0.childrenAgentID == agentID }) {
                     server.reply(.stopManagedBash(sweepChildren: explicit ? true : nil), to: children)
@@ -12730,7 +12753,7 @@ public final class SessionServer: @unchecked Sendable {
                     $0.agents[index].goalState = goal?.state.rawValue
                     $0.agents[index].goalWaitingOn = goal?.state == .needsYou ? goal?.metaLabel : nil
                 }
-                let question = RPCThreadState.question(in: thread?.dialogs ?? [])
+                let question = thread?.askedQuestion
                 // An open dialog already published its own title and short reason.
                 if question == nil { server.applyAgentQuestion(agentID: agentID, question: nil) }
                 // A thread no pane holds yet is still starting: only a goal that waits on the person says anything of its status.
@@ -12763,6 +12786,10 @@ public final class SessionServer: @unchecked Sendable {
             }
             thread.onQuestionChanged = { [weak serverWeak] question in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                // A real gate always wins over a concurrent advisory tool.
+                if question != nil, server.rpcThread(forAgent: agentID)?.hasHarnessGate == true {
+                    server.cancelConsultations { $0.worker == agentID }
+                }
                 // A host that is stopping takes its cards down; the questions are still open.
                 if server.isStarted { server.keepQuestion(question?.title, agentID: agentID) }
                 server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason, dialogID: question?.id)
@@ -12942,6 +12969,7 @@ public final class SessionServer: @unchecked Sendable {
                     Thread.detachNewThread { hostChildren.shutdown() }
                 }
                 // A question pi can no longer take keeps no pictures, and a drawing under way lands nowhere.
+                thread?.onConsultationEnd(true)
                 thread?.questionPicturesEnd()
                 serverWeak?.sessionDidExit(sid, code: code)
             }
@@ -13847,6 +13875,7 @@ public final class SessionServer: @unchecked Sendable {
     func beginParkingForUpdate() {
         guard !drainingForUpdate else { return }
         drainingForUpdate = true
+        cancelConsultations { _ in true }
         for client in clients.values where client.statusAgentID != nil { reply(.drainingForUpdate, to: client) }
     }
 
@@ -14545,6 +14574,7 @@ extension SessionServer {
     var handoffBlocker: String? {
         guard isStarted, ownershipFD >= 0 else { return "starting" }
         if pendingAdoption != nil { return "taking over" }
+        if !consultations.isEmpty { return "waiting for a consultation" }
         // Held in memory only: the next build would finish the deletion while Undo is still offered.
         if !pendingDesignDeletions.isEmpty || designFoldersMoving > 0 { return "keeping a deleted design for Undo" }
         if store.recoveryError != nil { return "repairing its workspace" }

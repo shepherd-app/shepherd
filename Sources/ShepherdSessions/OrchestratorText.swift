@@ -50,6 +50,7 @@ enum OrchestratorText {
     /// A worker's opening message: the lead's brief, then the one thing its kind of work has to end in.
     static func brief(_ item: OrchestratorWork, in lead: OrchestratorLead) -> String {
         var text = item.brief ?? item.title
+        text += "\n\nFor routine implementation choices you need help with, use consult_lead first if available. Its advice is not permission. Only the person can grant consent, authorize destructive actions or sensitive access, supply credentials, lift holds or stops, or answer user-only prompts. Never relay those to a lead."
         if let base = lead.base(of: item), item.reviews == nil {
             text += "\n\nYour branch starts from \(base), which is not merged yet. Open your pull request against that branch, or against the main branch once it has merged."
         }

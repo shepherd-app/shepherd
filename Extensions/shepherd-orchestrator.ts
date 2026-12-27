@@ -1,7 +1,6 @@
 // @ts-nocheck -- loaded by pi/jiti.
 //
-// An Orchestrator's own thread (SHEPHERD_ORCHESTRATOR=1): an ordinary thread, with every tool it has anyway, plus the five here
-// and the way of working below. The threads it dispatches to are ordinary too and never load this.
+// A lead gets the orchestration tools. Assigned workers get only consult_lead.
 //
 // Wire (ShepherdProtocol/OrchestratorCall.swift): one JSON line to SHEPHERD_SOCKET,
 //   {"type":"orchestrator","id":<Int>,"agentID":"<SHEPHERD_AGENT_ID>","request":<OrchestratorCall>}
@@ -19,7 +18,8 @@ const spec = JSON.parse(readFileSync(fileURLToPath(new URL("./shepherd-orchestra
 
 export default function orchestrator(pi: ExtensionAPI) {
   const agentID = process.env.SHEPHERD_AGENT_ID, socketPath = process.env.SHEPHERD_SOCKET;
-  if (process.env.SHEPHERD_ORCHESTRATOR !== "1" || !agentID || !socketPath) return;
+  const worker = process.env.SHEPHERD_ORCHESTRATOR === "worker";
+  if ((!worker && process.env.SHEPHERD_ORCHESTRATOR !== "1") || !agentID || !socketPath || process.env.SHEPHERD_CHILD === "1") return;
   let sequence = 0;
 
   const request = (call, signal) => new Promise((resolve, reject) => {
@@ -34,7 +34,8 @@ export default function orchestrator(pi: ExtensionAPI) {
     };
     const unknown = why => new Error(why + " It may still have been done: read orchestrator_status before you repeat it.");
     const abort = () => finish(unknown("Cancelled."));
-    const timer = setTimeout(() => finish(unknown("Shepherd did not answer in time.")), TIMEOUT);
+    const timer = setTimeout(() => finish(unknown("Shepherd did not answer in time.")), worker ? 3605000 : TIMEOUT);
+    timer.unref();
     signal?.addEventListener("abort", abort, { once: true });
     socket.on("error", error => finish(error));
     socket.on("end", () => finish(unknown("Shepherd disconnected.")));
@@ -55,7 +56,7 @@ export default function orchestrator(pi: ExtensionAPI) {
     });
   });
 
-  for (const tool of spec.tools) {
+  for (const tool of worker ? [spec.worker] : spec.tools) {
     pi.registerTool({
       name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters,
       async execute(_id, parameters, signal) {
@@ -63,5 +64,5 @@ export default function orchestrator(pi: ExtensionAPI) {
       },
     });
   }
-  pi.on("before_agent_start", event => ({ systemPrompt: event.systemPrompt + "\n\n" + spec.instructions.join("\n") }));
+  if (!worker) pi.on("before_agent_start", event => ({ systemPrompt: event.systemPrompt + "\n\n" + spec.instructions.join("\n") }));
 }
