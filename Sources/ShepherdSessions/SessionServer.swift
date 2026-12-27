@@ -2039,6 +2039,8 @@ public final class SessionServer: @unchecked Sendable {
     private let fleetReserved = FleetCounter()
     /// Tests: overrides Kestrel's ChatGPT `account.json` location for Fleet sync so tests stay in scratch directories.
     var fleetKestrelOpenAIFile: URL?
+    /// Scratch hosts can stage a credential write at the synchronization boundary without pairing.
+    var afterCredentialFenceForTests: (@Sendable () -> Void)?
     /// Tests: overrides Shepherd's Keychain API key store for Fleet sync so tests never touch the macOS Keychain.
     var fleetHarnessKeyStore: (any FleetHarnessKeyStore)?
     /// Tests: overrides `/usr/bin/security` Keychain sync (Claude subscription, Antigravity) so tests never touch the macOS Keychain.
@@ -2057,17 +2059,20 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    private func harnessAuthSyncWrote(_ engine: AgentEngine) {
+    // FleetMaterializer writes on this same serial queue. Publish the new
+    // revision inline, before a launch already queued behind the write can run.
+    func harnessAuthSyncWrote(_ engine: AgentEngine) {
+        invalidateHarnessModels(engine)
         queue.async { [self] in
             if engine == .muse {
                 MuseUsage.clear(home: MuseSessionFile.home(beside: pi.home))
             }
-            invalidateHarnessModels(engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
 
     private func harnessSecurityAuthSyncWrote(_ entry: FleetSecurityKeychainEntry) {
+        invalidateHarnessModels(entry.engine)
         queue.async { [self] in
             switch entry.engine {
             case .claude:
@@ -2079,12 +2084,12 @@ public final class SessionServer: @unchecked Sendable {
             default:
                 break
             }
-            invalidateHarnessModels(entry.engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
 
     private func harnessKeySyncWrote(_ entry: FleetHarnessKeyEntry) {
+        invalidateHarnessModels(entry.engine)
         queue.async { [self] in
             switch entry.engine {
             case .claude:
@@ -2096,7 +2101,6 @@ public final class SessionServer: @unchecked Sendable {
             default:
                 break
             }
-            invalidateHarnessModels(entry.engine)
             pushSettingsChanged(.harnessAccounts)
         }
     }
@@ -2109,6 +2113,7 @@ public final class SessionServer: @unchecked Sendable {
             queue.async { [self] in continuation.resume(returning: fleet?.isActive == true ? fleet?.syncEngine : nil) }
         }
         await engine?.catchUpCredentials()
+        afterCredentialFenceForTests?()
     }
 
     /// Tests: the saved versions of a unit in this host's fleet store, newest first, and what decides it now.
@@ -3528,6 +3533,7 @@ public final class SessionServer: @unchecked Sendable {
         for terminal in terminals { terminal.signalProcessGroup(SIGKILL) }
         let reapDeadline = DispatchTime.now() + .seconds(2)
         for session in sessions.values {
+            session.thread?.startup?.finish(.cancelled)
             session.shutdown(reapDeadline: reapDeadline)
         }
         for output in outputStates.values {
@@ -9986,11 +9992,15 @@ public final class SessionServer: @unchecked Sendable {
                 self.sessions[sessionID]?.thread?.heldForHandOff = true
                 self.sessions[sessionID]?.thread?.handOffBegan = true
             }
+            if let previous, previous != sessionID { self.sessions[previous]?.thread?.startup?.finish(.cancelled) }
             // A pi started again in place of one that stopped takes over the
             // opening prompt that one never read.
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
                 self.startProblemCleared(kept, sessionID: sessionID ?? previous)
-                if let sessionID, let thread = self.sessions[sessionID]?.thread {
+                if let sessionID, self.keptStarts[sessionID] != nil {
+                    // The replacement also exited before its pane was bound.
+                    self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: kept.openingPrompts)
+                } else if let sessionID, let thread = self.sessions[sessionID]?.thread {
                     for prompt in kept.openingPrompts { thread.hold(prompt) }
                 }
             }
@@ -10004,6 +10014,7 @@ public final class SessionServer: @unchecked Sendable {
                     for item in waiting { thread.hold(item) }
                 }
             }
+            if let sessionID { self.sessions[sessionID]?.thread?.startupBound() }
             // A pi that exited before its pane was bound (a refused launch) had no agent to tell this
             // Mac's app why (`sessionDidExit`): say so now.
             if let sessionID, let kept = self.keptStarts[sessionID], !kept.retrying, let problem = kept.problem,
@@ -12090,9 +12101,21 @@ public final class SessionServer: @unchecked Sendable {
     /// warning that it found no such session, and will start a new one under its id, then stops it
     /// before it writes anything, and its agent waits (`NativeStartProblem.Kind.resumedAsNew`).
     public func createSession(params: CreateSessionParams, resuming: String? = nil) async throws -> SessionInfo {
-        return try await enqueue {
-            try self.makeSessionOnQueue(params: params, resuming: resuming)
+        try await createSession(params: params, resuming: resuming, startup: nil)
+    }
+
+    func createSession(params: CreateSessionParams, resuming: String? = nil, startup: AgentStartup?,
+                       fence: LaunchFence? = nil) async throws -> SessionInfo {
+        try await enqueue {
+            try self.launchOnQueue(params: params, resuming: resuming, startup: startup, fence: fence)
         }
+    }
+
+    /// The last admission check and process creation share one turn with respect to Fleet writes.
+    func launchOnQueue(params: CreateSessionParams, resuming: String?, startup: AgentStartup?, fence: LaunchFence?) throws -> SessionInfo {
+        dispatchPrecondition(condition: .onQueue(queue))
+        try fence?.check(in: store.state, offer: harnessOffer)
+        return try makeSessionOnQueue(params: params, resuming: resuming, startup: startup)
     }
 
     /// Starting an agent's pi again after it stopped, before it served or on its own after
@@ -12103,6 +12126,39 @@ public final class SessionServer: @unchecked Sendable {
             guard let kept = self.keptStarts[sessionID], !kept.retrying else { return }
             self.keptStarts[sessionID]?.retrying = true
             self.startProblemCleared(kept, sessionID: sessionID)
+        }
+    }
+
+    /// Opt-in, at most one retry of a stopped attempt. A missing held opening
+    /// means delivery could have happened: never reconstruct it from caller text.
+    @MainActor
+    public func retryStartup(_ previous: AgentStartupReceipt, launch: AgentLaunchSettings,
+                             mcp: @escaping AgentSpawn.MCP = { _, _, _, _, _ in nil }) async throws -> AgentStartupReceipt? {
+        let sid = previous.sessionID
+        guard !previous.isRetry, var fence = previous.fence, let agent = await enqueueValue({ () -> Agent? in
+            guard self.agentID(forSession: sid) == previous.agentID,
+                  let kept = self.keptStarts[sid], kept.problem != nil, !kept.retrying else { return nil }
+            if let id = previous.openingID, !kept.openingPrompts.contains(where: { $0.entry.id == id }) { return nil }
+            return self.store.state.agents.first { $0.id == previous.agentID }
+        }) else { return nil }
+
+        let (updates, events) = AsyncStream<AgentStartupReceipt.Status>.makeStream(bufferingPolicy: .bufferingNewest(16))
+        var spawn = AgentSpawn(agent: agent, cwd: "", settings: launch)
+        spawn.mcp = mcp
+        fence.replacing = sid
+        spawn.fence = fence
+        spawn.startup = AgentStartup(opening: nil, events: events, waitsForBinding: true, transferredOpeningID: previous.openingID)
+        spawn.stillWanted = { [weak self] in
+            guard !Task.isCancelled, let pane = agent.paneID else { return false }
+            return self?.state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID == sid
+        }
+        do {
+            guard let info = try await respawnAgent(spawn) else { return nil }
+            return AgentStartupReceipt(agentID: agent.id, sessionID: info.id, openingID: previous.openingID,
+                                       updates: updates, isRetry: true, fence: fence)
+        } catch let error as PaneBindingFailed {
+            killSession(error.sessionID)
+            throw error
         }
     }
 
@@ -12352,6 +12408,7 @@ public final class SessionServer: @unchecked Sendable {
             guard case .rpc(let session, _)? = self.sessions[sessionID], session.isAlive else { return }
             self.clearAgentRecovery(sessionID: sessionID)
             self.startRecords[sessionID]?.requestStop()
+            self.sessions[sessionID]?.thread?.startup?.finish(.cancelled)
             ShepherdLog.info("rpc session \(sessionID) stop requested; its agent stays")
             self.sessions[sessionID]?.thread?.pushRunArmed = false
             session.kill()
@@ -12359,7 +12416,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// `adopting`: an agent the build before this one launched, whose process goes on; nothing is spawned, admitted or prompted.
-    private func makeSessionOnQueue(params: CreateSessionParams, resuming: String? = nil, adopting: HostHandoff.Agent? = nil) throws -> SessionInfo {
+    private func makeSessionOnQueue(params: CreateSessionParams, resuming: String? = nil, adopting: HostHandoff.Agent? = nil, startup: AgentStartup? = nil) throws -> SessionInfo {
         try requireStarted()
         guard pendingAdoption == nil else { throw SessionServerError.conflict("Shepherd is finishing an update. Try again in a moment.") }
         guard !hostUpdateReserved else { throw ProjectFileError("host_updating", "Host update in progress.") }
@@ -12767,6 +12824,12 @@ public final class SessionServer: @unchecked Sendable {
                 session?.kill()
             }
             session.onExit = { [weak serverWeak, weak thread] code in
+                if serverWeak?.startRecords[sid]?.stop == .requested {
+                    thread?.startup?.finish(.cancelled)
+                } else {
+                    let status = code.map { " (exit code \($0))" } ?? ""
+                    thread?.startup?.finish(.failed("The harness exited during startup" + status + "."))
+                }
                 // The turn ended with its pi: no later one continues in its place.
                 if let server = serverWeak, let agentID = server.agentID(forSession: sid) { server.continueOnSwitchedAccount.remove(agentID) }
                 thread?.cancelPreparingPrompts()
@@ -12825,6 +12888,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
             thread.onUserMessageConsumed = { [weak serverWeak, weak thread] operation, entry in
+                thread?.startup?.consumed(operation)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
                 server.designMergeMessageConsumed(operation: operation)
                 server.projectChildUserStarted(agentID: agentID, thread: thread, operation: operation)
@@ -12832,6 +12896,7 @@ public final class SessionServer: @unchecked Sendable {
                 server.executionUserStarted(agentID: agentID, session: thread.piSessionID, generation: thread.generation, operation: operation, entryID: entry)
             }
             thread.onUnconsumedDispatchRetired = { [weak serverWeak, weak thread] deliveryID in
+                thread?.startup?.retired(deliveryID)
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
                       server.rpcThread(forAgent: agentID) === thread else { return }
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
@@ -12884,6 +12949,13 @@ public final class SessionServer: @unchecked Sendable {
                 adopt(adopting, folder: params.cwd, session: session, thread: thread, sessionQueue: sessionQueue)
                 ShepherdLog.info("rpc session \(sid) taken over: pid \(adopting.session.pid)")
                 return session.info
+            }
+            if let startup {
+                thread.awaitingStartupBinding = startup.waitsForBinding
+                thread.startup = RPCThreadState.Startup(startup, thread: thread)
+                if let opening = startup.opening {
+                    thread.sendOpeningPrompt(opening.text, images: opening.images, id: opening.operationID)
+                }
             }
             session.start()
             if let tools = thread.hostTools {
@@ -13167,6 +13239,7 @@ public final class SessionServer: @unchecked Sendable {
     func killSessionOnQueue(_ sessionID: SessionID) {
         clearAgentRecovery(sessionID: sessionID)
         guard let session = sessions[sessionID] else { return }
+        session.thread?.startup?.finish(.cancelled)
         if session.isAlive {
             session.thread?.pushRunArmed = false
             session.pty?.killRequested = true
@@ -13210,6 +13283,7 @@ public final class SessionServer: @unchecked Sendable {
             keptStarts.removeValue(forKey: sessionID)
         }
         unannouncedServable.remove(sessionID)
+        session.thread?.startup?.finish(.failed("The harness disconnected during startup."))
         sessions.removeValue(forKey: sessionID)
         attachedSessions.remove(sessionID)
         outputStates[sessionID]?.delivery?.cancel()

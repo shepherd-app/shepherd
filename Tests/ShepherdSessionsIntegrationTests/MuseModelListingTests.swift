@@ -85,6 +85,22 @@ struct MuseModelListingTests {
         #expect(try muse.catalog().models == ["meta/fixture-large"])
     }
 
+    @Test func launchRequiresTheSelectedMuseAccountButDiscoveryCanStillList() throws {
+        let muse = try StubMuse()
+        try muse.lists("fixture-large")
+        let environment = MuseHarness.environment(home: muse.home, inherited: ["HOME": muse.dir.path])
+        func launch() throws -> ModelListing {
+            try MuseHarness.catalog(binary: muse.binary, home: muse.home, environment: environment, forLaunch: true)
+        }
+        for account in ["unknown", "envKey"] {
+            try muse.says(account: account)
+            #expect(try muse.catalog().models == ["meta/fixture-large"])
+            #expect(throws: MuseHarness.Problem.self) { try launch() }
+        }
+        try muse.says(account: "accountLogin")
+        #expect(try launch().models == ["meta/fixture-large"])
+    }
+
     @Test func aSignedOutMuseListsNoneWithoutBeingAskedForThem() throws {
         let muse = try StubMuse()
         try muse.says(account: "loggedOut")
