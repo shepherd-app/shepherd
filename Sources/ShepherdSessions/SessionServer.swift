@@ -2509,6 +2509,14 @@ public final class SessionServer: @unchecked Sendable {
             },
             stopThread: { [weak self] agentID in self?.rpcThread(forAgent: agentID)?.stop { _ in } },
             terminateThread: { [weak self] agentID in self?.terminateFleetThread(agentID) },
+            localStopMarkers: { [weak self] record in
+                guard let self, let agent = self.localDispatchOwner(record) else { return nil }
+                return self.threadProcessMarkers[agent]
+            },
+            confirmLocalExit: { [weak self] record, markers, done in
+                guard let self else { return done(false) }
+                self.confirmLocalFleetExit(record, markers: markers, done: done)
+            },
             closeThread: { [weak self] agent, dispatch in
                 guard let self else { throw FleetDispatchRefusal(code: "unreachable", message: "The receiving host is shutting down.") }
                 let (sessions, sweep) = try await self.deleteAgent(agent, closingDispatch: dispatch)
@@ -12331,6 +12339,38 @@ public final class SessionServer: @unchecked Sendable {
         }
         await enqueueValue { _ = self.movingThreads.remove(agentID) }
         return true
+    }
+
+    private func localDispatchOwner(_ record: FleetDispatchRecord) -> AgentID? {
+        guard let id = record.remoteAgentID, record.orchestratorWork == nil,
+              let agent = store.state.agents.first(where: { $0.id == id }), agent.movedTo == nil,
+              let origin = agent.dispatchedFrom, origin.dispatchID == record.id,
+              origin.hostID == record.parentHostID, origin.agentID == record.parentAgentID,
+              origin.at == record.createdAt else { return nil }
+        return id
+    }
+
+    private func localFleetSessionsExited(_ record: FleetDispatchRecord, markers: Set<String>) -> Bool {
+        guard let agent = localDispatchOwner(record), !markers.isEmpty,
+              (threadProcessMarkers[agent] ?? []).isSubset(of: markers) else { return false }
+        return !sessions.values.contains {
+            guard case .rpc(let rpc, _) = $0 else { return false }
+            return rpc.launchAgentID == agent && rpc.isAlive
+        }
+    }
+
+    /// Read-only: a recovered marker is evidence for inspection, never permission to signal.
+    private func confirmLocalFleetExit(_ record: FleetDispatchRecord, markers: Set<String>,
+                                       done: @escaping @Sendable (Bool) -> Void) {
+        guard localFleetSessionsExited(record, markers: markers) else { return done(false) }
+        guard let earliest = UInt64(exactly: (record.createdAt / 1000).rounded(.down)) else { return done(false) }
+        let sweep = ThreadProcessSweep(markers: markers, earliestBirth: earliest)
+        Task.detached { [weak self] in
+            let empty = sweep.confirmsExit()
+            self?.queue.async { [weak self] in
+                done(empty && self?.localFleetSessionsExited(record, markers: markers) == true)
+            }
+        }
     }
 
     /// Cancel stops pi and its owned descendants, not a person's terminals in the same tab.

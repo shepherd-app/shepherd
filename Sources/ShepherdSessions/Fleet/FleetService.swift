@@ -1128,7 +1128,7 @@ final class FleetService: @unchecked Sendable {
             }
             dispatch.cancel(dispatchID)
             if let current = dispatch.outbound[dispatchID], dispatch.localStopPending(current) {
-                let refusal = FleetDispatch.writeRefusal
+                let refusal = FleetDispatch.stopPendingRefusal
                 return reply(Self.refusal(id, refusal.code, refusal.message))
             }
             reply(.fleetResult(id: id, result: FleetResult(snapshot: snapshot(), dispatch: dispatch.record(dispatchID)?.summary)))
