@@ -130,6 +130,151 @@ extension ChangesList {
 
 @Suite("Changes engine", .integrationTimeLimit)
 struct ChangesEngineTests {
+    @Test func comparisonPickerCarriesExactRefsAndFleetPins() async throws {
+        let repo = try ChangesRepo()
+        let h = try ChangesHarness(repo: repo, worktreeBase: "nightly")
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        let initial = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        try repo.git("branch", "nightly")
+        try repo.git("branch", "origin/nightly")
+        try repo.git("update-ref", "refs/remotes/upstream/nightly", initial)
+        try repo.git("tag", "-a", "pinned", "-m", "fleet")
+        try repo.git("switch", "-qc", "topic")
+        try repo.write("feature", "one\n")
+        try repo.git("add", ".")
+        try repo.git("commit", "-qm", "feature")
+        try repo.git("tag", "upstream/nightly")
+        try repo.git("update-ref", "refs/remotes/origin/nightly", "HEAD")
+        let before = try repo.state()
+        let branches = try await h.service.branches(agentID: h.agent)
+        let options = changesBaseOptions(branches, selected: "refs/heads/origin/nightly")
+        #expect(options.filter(\.selected).map(\.id) == ["refs/heads/origin/nightly"])
+        for ref in ["refs/heads/nightly", "refs/heads/origin/nightly", "refs/remotes/upstream/nightly", "refs/remotes/origin/nightly"] {
+            let option = try #require(options.first { $0.id == ref })
+            let result = try await h.list(.branch(base: option.id))
+            #expect(result.summary == (ref == "refs/remotes/origin/nightly" ? [] : ["A feature"]))
+        }
+        #expect(try await h.list(.branch(base: nil)).summary == ["A feature"])
+        for pin in [initial, "refs/tags/pinned", "pinned"] {
+            let pinned = try ChangesHarness(repo: repo, worktreeBase: pin)
+            defer { try? FileManager.default.removeItem(at: pinned.directory) }
+            #expect(try await pinned.service.overview(agentID: pinned.agent).defaultScope == .branch(base: nil))
+            #expect(try await pinned.list(.branch(base: nil)).summary == ["A feature"])
+        }
+        try repo.expectUnchanged(since: before)
+    }
+
+    @Test func publishedDiffUsesOnlyGitHubEndpoints() async throws {
+        let repo = try ChangesRepo()
+        let h = try ChangesHarness(repo: repo, worktreeBase: "nightly")
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        try repo.git("remote", "add", "origin", "https://github.com/acme/payments.git")
+        try repo.git("switch", "-qc", "nightly")
+        let base = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        try repo.git("update-ref", "refs/remotes/origin/nightly", base)
+        try repo.git("branch", "--set-upstream-to=origin/nightly")
+        h.service.runPullQuery = { _ in Issue.record("Base must not query GitHub"); return nil }
+        let clean = try await h.service.overview(agentID: h.agent)
+        #expect(clean.defaultScope == .uncommitted && clean.pullRequest == nil)
+        #expect(!changesScopeOptions(clean, selected: nil, base: nil).contains { $0.kind == .pullRequest })
+        #expect(try await h.list(clean.defaultScope).files.isEmpty)
+        try repo.write("published", "one\n")
+        let status = BranchCardGitReader.status(cwd: repo.path, base: nil, changesBase: "nightly")
+        #expect(status.sync?.detail == "Synced" && status.additions == 1 && status.featureBranch == nil)
+        #expect(try await h.list(clean.defaultScope).summary == ["A published"])
+        try repo.git("switch", "-qc", "topic")
+        try repo.git("add", ".")
+        try repo.git("commit", "-qm", "published")
+        let head = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        try repo.git("update-ref", "refs/remotes/origin/topic", head)
+        try repo.git("branch", "--set-upstream-to=origin/topic")
+        try repo.write("local", "two\n")
+        try repo.git("add", ".")
+        try repo.git("commit", "-qm", "unpublished")
+        let before = try repo.state()
+        h.service.runPullQuery = { args in
+            #expect(args.contains("--head=topic") && args.contains("--state=open"))
+            #expect(args.last?.contains("headRefOid") == true)
+            return Data("""
+            [{"number":5,"title":"draft","state":"OPEN","isDraft":true,"isCrossRepository":false,
+            "url":"https://github.com/acme/payments/pull/5","baseRefName":"nightly","headRefName":"topic",
+            "headRefOid":"\(head)","baseRefOid":"\(base)"}]
+            """.utf8)
+        }
+        let overview = try await h.service.overview(agentID: h.agent)
+        #expect(overview.pullRequest?.isDraft == true)
+        #expect(overview.entries.first { $0.scope == .pullRequest }?.files == 1)
+        #expect(try await h.list(.pullRequest).summary == ["A published"])
+        #expect(try await h.list(.branch(base: "refs/heads/main")).summary == ["A local", "A published"])
+        let topic = BranchCardGitReader.status(cwd: repo.path, base: nil, changesBase: "nightly")
+        #expect(topic.sync?.ahead == 1 && topic.sync?.behind == 0 && topic.featureBranch == "topic")
+        #expect(topic.base == nil && topic.additions == 2)
+        try repo.expectUnchanged(since: before)
+        let absent = try ChangesHarness(repo: repo, worktreeBase: "nightly")
+        defer { try? FileManager.default.removeItem(at: absent.directory) }
+        absent.service.runPullQuery = { _ in
+            Data("""
+            [{"number":6,"title":"missing","state":"OPEN","isCrossRepository":false,
+            "url":"https://github.com/acme/payments/pull/6","baseRefName":"nightly","headRefName":"topic",
+            "headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRefOid":"\(base)"}]
+            """.utf8)
+        }
+        await #expect(throws: ChangesError.self) { _ = try await absent.list(.pullRequest) }
+        try repo.git("update-ref", "-d", "refs/remotes/origin/topic")
+        let missing = BranchCardGitReader.status(cwd: repo.path, base: nil, changesBase: "nightly")
+        #expect(missing.sync?.detail == "Sync unknown" && missing.sync?.ahead == nil)
+    }
+
+    @Test func tagCannotReplaceConfiguredBaseOrManualBranch() async throws {
+        let repo = try ChangesRepo()
+        let h = try ChangesHarness(repo: repo, worktreeBase: "refs/heads/nightly")
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        try repo.git("branch", "nightly")
+        try repo.git("switch", "-qc", "topic")
+        try repo.write("feature", "committed\n")
+        try repo.git("add", ".")
+        try repo.git("commit", "-qm", "topic")
+        let unpublished = BranchCardGitReader.status(cwd: repo.path, base: "nightly", changesBase: "main")
+        #expect(unpublished.sync?.ahead == nil && unpublished.ahead == 1, "First push stays reachable without a tracking count")
+        try repo.git("tag", "nightly")
+        try repo.git("tag", "topic")
+        let overview = try await h.service.overview(agentID: h.agent)
+        #expect(overview.defaultBase == "nightly" && overview.branch == "topic")
+        #expect(overview.commits.map(\.subject) == ["topic"])
+        #expect(try await h.list(.branch(base: "nightly")).summary == ["A feature"])
+        #expect(try await h.list(.branch(base: nil)).summary == ["A feature"])
+        try repo.git("branch", "-D", "nightly")
+        let missing = try await h.service.overview(agentID: h.agent)
+        #expect(missing.defaultBase == nil && missing.defaultScope == .uncommitted && missing.pullRequest == nil)
+    }
+
+    @Test func projectBaseUsesWorkingTreeEvenWithReleaseHistoryAndManualCompareIsTransient() async throws {
+        let repo = try ChangesRepo()
+        let h = try ChangesHarness(repo: repo, worktreeBase: "origin/nightly", isWorktree: true)
+        defer { for url in [repo.url, h.directory] { try? FileManager.default.removeItem(at: url) } }
+        try repo.git("branch", "master")
+        try repo.git("switch", "-qc", "nightly")
+        try repo.git("update-ref", "refs/remotes/origin/nightly", "HEAD")
+        try repo.write("release", "committed\n")
+        try repo.git("add", "release")
+        try repo.git("commit", "-qm", "release")
+        try repo.write("scratch", "not tracked\n")
+        let before = try repo.state()
+        let overview = try await h.service.overview(agentID: h.agent)
+        #expect(overview.defaultScope == .uncommitted && overview.pullRequest == nil)
+        #expect(try await h.list(overview.defaultScope).summary == ["A scratch"])
+        await #expect(throws: ChangesError.self) { _ = try await h.list(.pullRequest) }
+        #expect(try await h.list(.branch(base: "master")).summary == ["A release", "A scratch"])
+        #expect(try await h.service.overview(agentID: h.agent).defaultScope == .uncommitted)
+        try repo.expectUnchanged(since: before)
+        try repo.git("switch", "-qc", "topic")
+        #expect(try await h.service.overview(agentID: h.agent).defaultScope == .branch(base: nil))
+        try repo.git("update-ref", "-d", "refs/remotes/origin/nightly")
+        let missing = try await h.service.overview(agentID: h.agent)
+        #expect(missing.defaultScope == .uncommitted && missing.defaultBase == nil)
+        #expect(try await h.list(.branch(base: "master")).summary == ["A release", "A scratch"])
+    }
+
     /// `git add` refuses a repository with no commit and would take the whole project's Changes and Undo with it.
     @Test func aNewRepositoryWithNoCommitIsLeftOutUntilItHasOne() async throws {
         let repo = try ChangesRepo(files: ["a.txt": "one\n"])

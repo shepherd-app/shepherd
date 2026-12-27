@@ -73,6 +73,7 @@ final class BranchStatusStore {
 
     /// The menu's line under Branch: "refund-events · 3 behind".
     func menuDetail(branch: String) -> String {
+        if let sync = status?.sync, sync.branch == branch { return "\(branch) · \(sync.detail)" }
         guard let status, status.behind > 0 else { return branch }
         return "\(branch) · \(status.behind) behind"
     }
@@ -167,6 +168,14 @@ struct BranchStatusRows: View {
     @State private var choosing = false
 
     var body: some View {
+        if let sync = store.status?.sync {
+            BranchSheetRow(symbol: SHGlyph.resync.symbolName) {
+                Text("Sync")
+                Spacer(minLength: SH.Space.m)
+                Text(sync.detail)
+            }
+            SHHairline()
+        }
         if let conflict = store.status?.conflict {
             BranchSheetRow(symbol: "exclamationmark.triangle") {
                 Text(conflict.files.count == 1 ? "Stopped on a conflict" : "Stopped on \(conflict.files.count) conflicts")

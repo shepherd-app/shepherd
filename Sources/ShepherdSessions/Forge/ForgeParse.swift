@@ -37,6 +37,10 @@ enum ForgeParse {
         var createdAt: String?
         var state: String
         var isDraft: Bool?
+        var url: String?
+        var isCrossRepository: Bool?
+        var headRefOid: String?
+        var baseRefOid: String?
         var headRefName: String?
         var baseRefName: String?
         var reviewDecision: String?
@@ -224,6 +228,19 @@ enum ForgeParse {
             state: PullRequestState(gitHub: pull.state, isDraft: pull.isDraft), checks: rollup(checks(pull.statusCheckRollup)),
             reviewDecision: reviewDecision(pull.reviewDecision), headRef: pull.headRefName ?? "", baseRef: pull.baseRefName ?? "",
             additions: pull.additions ?? 0, deletions: pull.deletions ?? 0, team: team)
+    }
+
+    /// Changes has no lifecycle semantics. gh can return a fork with an identical head name.
+    static func activePull(_ data: Data, repo: String, branch: String) -> Pull? {
+        (try? decode([Pull].self, data))?.first {
+            $0.state == "OPEN" && $0.headRefName == branch && $0.isCrossRepository == false
+                && $0.number > 0 && $0.url?.lowercased() == "https://github.com/\(repo.lowercased())/pull/\($0.number)"
+        }
+    }
+
+    static func activePullArguments(repo: String, branch: String) -> [String] {
+        ["pr", "list", "--repo=\(repo)", "--head=\(branch)", "--state=open", "--limit=30",
+         "--json", pullFields + ",isCrossRepository,url,headRefOid,baseRefOid"]
     }
 
     static func pullRequests(_ data: Data, repo: String) throws -> [PullRequestSummary] {

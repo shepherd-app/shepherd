@@ -83,9 +83,9 @@ struct ChangesParseTests {
             "refs/heads/agent/retry-plan\0agent/retry-plan\01758000000\0/w/retry",
         ].joined(separator: "\n")
         #expect(ChangesParse.branches(text, current: "agent/refund-events") == [
-            ChangesBranch(name: "agent/refund-events", isRemote: false, isCurrent: true, committedAt: 1_758_000_300),
-            ChangesBranch(name: "origin/main", isRemote: true, committedAt: 1_758_000_100),
-            ChangesBranch(name: "agent/retry-plan", isRemote: false, worktree: "/w/retry", committedAt: 1_758_000_000),
+            ChangesBranch(name: "agent/refund-events", isRemote: false, isCurrent: true, committedAt: 1_758_000_300, comparisonRef: "refs/heads/agent/refund-events"),
+            ChangesBranch(name: "origin/main", isRemote: true, committedAt: 1_758_000_100, comparisonRef: "refs/remotes/origin/main"),
+            ChangesBranch(name: "agent/retry-plan", isRemote: false, worktree: "/w/retry", committedAt: 1_758_000_000, comparisonRef: "refs/heads/agent/retry-plan"),
         ])
     }
 

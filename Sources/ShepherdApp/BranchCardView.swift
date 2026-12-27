@@ -308,9 +308,12 @@ struct BranchCardView<Subagents: View>: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { branchRowBottom($0) }
+        if let sync = git?.sync, sync.branch == card.branch {
+            SHDetailsRow(symbol: SHGlyph.resync.symbolName, label: "Sync") { Text(sync.detail) }
+        }
         if let pushing {
             // Nothing spins: the words shimmer while the push runs, and the row goes when it lands.
-            SHDetailsRow(symbol: "arrow.triangle.pull", label: "Pushing \(pushing) commit\(pushing == 1 ? "" : "s")")
+            SHDetailsRow(symbol: "arrow.triangle.pull", label: git?.sync?.ahead == nil ? "Pushing…" : "Pushing \(pushing) commit\(pushing == 1 ? "" : "s")")
                 .shShimmer(active: true)
         }
         if let pull = status?.pull {
@@ -353,7 +356,7 @@ struct BranchCardView<Subagents: View>: View {
         Button("Switch Branch…") { perform(.pickBranch) }
         Divider()
         Button("Commit…") { perform(.commit) }
-        Button(Self.pushTitle(git?.ahead ?? 0)) { perform(.push) }.disabled(git == nil || git?.ahead == 0 || pushing != nil)
+        Button(Self.pushTitle(git?.sync?.ahead ?? 0)) { perform(.push) }.disabled(git == nil || git?.ahead == 0 || pushing != nil)
         Button("Update from \(git?.base ?? "Base")") { perform(.update) }.disabled(git?.base == nil)
         Divider()
         Button("New Branch from Here…") { perform(.newBranch) }
