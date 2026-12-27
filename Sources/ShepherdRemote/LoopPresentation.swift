@@ -96,13 +96,12 @@ public enum LoopWords {
     /// The cycle's five steps as its strip shows them. `now` times a running step.
     public static func steps(_ cycle: LoopCycle, now: Date = Date()) -> [LoopStepCell] {
         let current = current(cycle.phase)
-        let reached = Set(cycle.steps.map(\.step)).union(cycle.pick == nil ? [] : [.pick])
         return strip.map { step in
             let title = title(step)
             if step == .pick { return pickCell(cycle, current: current == .pick) }
             // Solutions may run once per explored suggestion: the latest says how it stands.
             guard let record = cycle.steps.last(where: { $0.step == step }) else {
-                let word = cycle.phase.isEnded && !reached.contains(step) ? "Not needed" : waitingWord(step, cycle: cycle)
+                let word = cycle.phase.isEnded ? "Not needed" : waitingWord(step, cycle: cycle)
                 return LoopStepCell(step: step, title: title, word: word, state: .later)
             }
             let open = record.agentID.map(LoopStepCell.Action.openThread)
@@ -361,8 +360,7 @@ public enum LoopWords {
     /// "Cycle 7, started 09:00 on schedule" for the card; "Started today 09:00 on schedule" beside the cycle's title.
     public static func started(_ cycle: LoopCycle, now: Date = Date(), calendar: Calendar = .current) -> String {
         let date = Date(timeIntervalSince1970: cycle.startedAt)
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        let clock = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        let clock = InstructionsPresentation.clock(date, timeZone: calendar.timeZone)
         let day = calendar.isDate(date, inSameDayAs: now) ? "today " : calendar.isDateInYesterday(date) ? "yesterday " : ""
         let why = cycle.trigger.map { " · " + $0 } ?? ""
         return "Started \(day)\(clock)\(why)"
@@ -371,8 +369,7 @@ public enum LoopWords {
     /// The day column of a journal row: "Today", "Yesterday", "Sep 27"; with the time on today's.
     public static func journalDay(_ at: Double, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> (day: String, time: String?) {
         let date = Date(timeIntervalSince1970: at)
-        let parts = calendar.dateComponents([.hour, .minute], from: date)
-        let clock = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        let clock = InstructionsPresentation.clock(date, timeZone: calendar.timeZone)
         if calendar.isDate(date, inSameDayAs: now) { return ("Today", clock) }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) {
             return ("Yesterday", nil)

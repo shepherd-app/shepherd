@@ -294,6 +294,11 @@ public enum CapturePoster {
             let cell = CaptureSheetGeometry.firstCell(width: Double(full.width), height: Double(full.height), count: max(1, frames))
             image = full.cropping(to: cell.integral) ?? full
         }
+        return scaled(image, longest: longest)
+    }
+
+    /// `image` no wider or taller than `longest` pixels.
+    public static func scaled(_ image: CGImage, longest: Int) -> CGImage {
         let scale = Double(longest) / Double(max(image.width, image.height))
         guard scale < 1 else { return image }
         let width = max(1, Int(Double(image.width) * scale)), height = max(1, Int(Double(image.height) * scale))

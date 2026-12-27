@@ -37,26 +37,18 @@ struct AntigravityHarness: AgentHarness {
     /// Whether an agy that threads can run on is installed; nil until the first look at one finishes.
     var installed: Bool? { discovery.snapshot.map { $0.reason == nil } }
 
-    struct Problem: LocalizedError, CustomStringConvertible {
-        let description: String
-        var errorDescription: String? { description }
-    }
+    typealias Problem = HarnessProblem
 
     /// Side chats and coordinators must not edit or run commands, and `agy acp` documents no way to stop it.
     func runs(_ config: NewAgentConfig) -> Bool { config.sideChatOf == nil && config.coordinatorFor == nil }
 
     func transcript(sessionID: String, cwd: String) -> URL? {
-        guard MuseHarness.validID(sessionID) else { return nil }
-        let file = home.appendingPathComponent("sessions/\(sessionID).harness-transcript")
-        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+        AdapterSession.transcript(sessionID: sessionID, home: home)
     }
 
-    /// `MuseHarness.fork`: what Shepherd keeps of the thread, copied into a new Pi session.
+    /// `AdapterSession.fork`: what Shepherd keeps of the thread, copied into a new Pi session.
     func fork(sessionID: String, cwd: String, sessionsRoot: URL) throws -> String? {
-        guard let file = transcript(sessionID: sessionID, cwd: cwd), HarnessHistory.seed(transcript: file) != nil else { return nil }
-        let child = UUID().uuidString.lowercased()
-        guard try HarnessHistory.appendToPi(transcript: file, sessionID: child, cwd: cwd, sessionsRoot: sessionsRoot, model: nil) > 0 else { return nil }
-        return child
+        try AdapterSession.fork(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot, home: home)
     }
 
     static func validModel(_ value: String) -> Bool {

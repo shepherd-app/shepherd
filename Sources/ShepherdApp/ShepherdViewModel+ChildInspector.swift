@@ -2,6 +2,7 @@ import ShepherdSessions
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 /// Subagent inspection happens in the native side panel inside the parent agent's own
 /// workspace: picking a run in the palette selects the parent and opens that run beside the
@@ -21,6 +22,15 @@ extension ShepherdViewModel {
     /// The tray's Steer: the run's inspector, with its Steer field focused.
     func steerSubagent(agentID: AgentID, runID: String) {
         subagentInspector.runByAgent[agentID] = runID
+        subagentInspector.steerRun = runID
+    }
+
+    func toggleSubagentInspector(ref: RemoteAgentRef, runID: String) {
+        subagentInspector.remoteRuns[ref] = subagentInspector.remoteRuns[ref] == runID ? nil : runID
+    }
+
+    func steerSubagent(ref: RemoteAgentRef, runID: String) {
+        subagentInspector.remoteRuns[ref] = runID
         subagentInspector.steerRun = runID
     }
 

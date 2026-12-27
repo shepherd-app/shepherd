@@ -320,16 +320,7 @@ struct FleetSnapshotApply {
             index += 2
             guard meta.count >= 5 else { continue }
             if meta[4].hasPrefix("D") { out.append(Change(path: path, deleted: true, entry: nil)); continue }
-            var entry: FleetTreeEntry?
-            if let id = FleetGitBlobID(hex: String(meta[3])) {
-                switch meta[1] {
-                case "100644": entry = FleetTreeEntry(kind: .file, gitID: id)
-                case "100755": entry = FleetTreeEntry(kind: .executable, gitID: id)
-                case "120000": entry = FleetTreeEntry(kind: .symlink, gitID: id)
-                case "160000": entry = FleetTreeEntry(kind: .file, gitID: id, isSubmodule: true)
-                default: entry = nil
-                }
-            }
+            let entry = FleetGitBlobID(hex: String(meta[3])).flatMap { FleetTreeEntry(gitMode: meta[1], id: $0) }
             out.append(Change(path: path, deleted: false, entry: entry))
         }
         return out
@@ -736,7 +727,6 @@ enum FleetFastWorktree {
     }
 
     private static func realPath(_ path: String) -> String? {
-        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX) + 1)
-        return realpath((path as NSString).expandingTildeInPath, &buffer) == nil ? nil : String(cString: buffer)
+        ThreadFileSystem.canonicalRealpath((path as NSString).expandingTildeInPath)
     }
 }

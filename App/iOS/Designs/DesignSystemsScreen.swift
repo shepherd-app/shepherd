@@ -25,7 +25,7 @@ struct DesignSystemsScreen: View {
                     SHListCard {
                         ForEach(builds, id: \.build.id) { item in
                             Button {
-                                if let agent = designs.buildAgent(host: item.host, build: item.build.id) { navigator.open(.thread(agent)) }
+                                if let agent = designs.agent(HostDesignRef(host: item.host, design: item.build.id)) { navigator.open(.thread(agent)) }
                             } label: {
                                 SHDesignSystemRow(name: item.build.name, source: [item.space.map { "\($0) · building" } ?? "building", item.hostName]
                                     .joined(separator: " · "))

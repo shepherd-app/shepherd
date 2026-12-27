@@ -3,6 +3,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 /// The review pane's Commit… sheet (the iPadCommit board as a Mac dialog): the message drafted
 /// from the diff, the changed files with their checkboxes (all ticked), Push after commit or Open
@@ -17,7 +18,7 @@ struct ReviewCommitSheet: View {
     var staged = false
 
     var body: some View {
-        SHDialog(title, message: subtitle, width: AppLayout.commitSheetWidth) {
+        SHDialog(store.heading, message: subtitle, width: AppLayout.commitSheetWidth) {
             content
         } status: {
             status
@@ -37,17 +38,6 @@ struct ReviewCommitSheet: View {
     }
 
     // MARK: Header
-
-    private var title: String {
-        switch store.outcome {
-        case .running?: return "Committing…"
-        case .succeeded(let url)?: return url == nil ? "Committed" : "Pull request opened"
-        case .failed?: return "Commit stopped"
-        case nil:
-            let count = store.selectedFiles.count
-            return count == 0 ? "Commit" : "Commit \(count) file\(count == 1 ? "" : "s")"
-        }
-    }
 
     private var subtitle: String? {
         switch store.stage {
@@ -235,24 +225,6 @@ struct ReviewCommitSheet: View {
         switch state {
         case .done(let text), .failed(let text): text
         case .pending, .running: nil
-        }
-    }
-}
-
-extension SHCommitFileRow.Item {
-    init(_ row: ReviewCommitFileRow) {
-        self.init(id: row.id, name: row.name, directory: row.directory, status: SHFileStatus(row.status), added: row.added,
-                  removed: row.removed, selected: row.selected)
-    }
-}
-
-extension SHFileStatus {
-    init(_ status: ReviewFileStatus) {
-        switch status {
-        case .modified: self = .modified
-        case .added: self = .added
-        case .deleted: self = .deleted
-        case .renamed: self = .renamed
         }
     }
 }

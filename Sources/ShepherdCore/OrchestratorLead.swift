@@ -135,7 +135,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     /// Asked again as its thread is about to be made: false when it must not start after all. The thread is recorded before it
     /// exists, so nothing it does can come first; the brief stays until it does.
-    public mutating func claim(_ id: Int, thread: AgentID, branch: String?, at now: Date) -> Bool {
+    public mutating func claim(_ id: Int, thread: AgentID, branch: String?, reviewToken: UUID? = nil, at now: Date) -> Bool {
         guard !stopped, let index = index(id), work[index].state == .waiting, blocker(of: work[index]) == nil else { return false }
         // The host replays this mutation before committing. Reuse the first reviewer's
         // already allocated identity so the archive is stable across replay and new heads.
@@ -143,6 +143,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
             let archive = work[parent].reviewArchive ?? UUID(uuidString: thread.rawValue)
             work[parent].reviewArchive = archive
             work[index].reviewArchive = archive
+            work[index].reviewOperations = reviewToken.map { [$0] }
         }
         work[index].threadID = thread
         work[index].branch = branch
@@ -161,6 +162,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func couldNotStart(_ id: Int, thread: AgentID, _ reason: String, at now: Date) {
         guard let index = index(id), work[index].threadID == thread else { return }
         work[index].threadID = nil
+        work[index].reviewOperations = nil
         work[index].branch = nil
         work[index].set(.failed, reason, at: now)
         tell(id, .failed, reason, at: now)
@@ -187,11 +189,32 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func resolveReviewSend(_ thread: AgentID, token: UUID, accepted: Bool, at now: Date) {
         guard let i = work.firstIndex(where: { $0.threadID == thread }), work[i].reviewSending == token else { return }
         work[i].reviewSending = nil
-        if accepted && !stopped { try? resumed(work[i].id, at: now) }
+        if accepted && !stopped {
+            work[i].reviewOperations = (work[i].reviewOperations ?? []) + [token]
+            try? resumed(work[i].id, at: now)
+        }
+    }
+
+    /// Retire only the host dispatch that was withdrawn. A replacement (including an
+    /// Undo of a deleted row) never inherits permission to retain its reply.
+    public mutating func withdrawReview(_ thread: AgentID, token: UUID, at now: Date) {
+        guard let i = work.firstIndex(where: { $0.threadID == thread }), work[i].expectsReview(token) else { return }
+        if work[i].reviewSending == token { work[i].reviewSending = nil }
+        work[i].reviewOperations?.removeAll { $0 == token }
+        guard work[i].reviewOperations?.isEmpty != false, !stopped, work[i].state == .working else { return }
+        needsPerson(thread, "Review interrupted or withdrawn. Inspect the thread before requesting a new pass.", tellLead: true, at: now)
     }
 
     public mutating func recoverInterruptedReviews(at now: Date) {
-        for i in work.indices where work[i].reviewWrite != nil || work[i].reviewSending != nil {
+        for i in work.indices {
+            let interrupted = work[i].reviewOperations?.isEmpty == false
+            work[i].reviewOperations = nil
+            guard work[i].reviewWrite != nil || work[i].reviewSending != nil else {
+                if interrupted, !stopped, let thread = work[i].threadID {
+                    needsPerson(thread, "Review interrupted. Inspect the thread before requesting a new pass.", tellLead: true, at: now)
+                }
+                continue
+            }
             work[i].reviewWrite = nil
             work[i].reviewSending = nil
             work[i].reviewStorageFailed = true
@@ -210,6 +233,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         // A person writing in the thread of work that is already settled changes nothing here.
         guard work[index].state == .working || work[index].state == .needsYou else { return }
         let change = work[index].kind == .change
+        work[index].reviewOperations = nil
         work[index].set(change ? .inReview : .done, OrchestratorWork.firstLine(text), at: now)
         tell(work[index].id, .finished, text, at: now)
     }
@@ -230,6 +254,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Its thread works again after a question was answered or a limit passed.
     public mutating func workingAgain(_ thread: AgentID, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }),
+              work[index].reviews == nil || work[index].reviewOperations?.isEmpty == false,
               [.needsYou, .failed, .inReview].contains(work[index].state) else { return }
         invalidateReview(of: work[index].id)
         work[index].set(.working, "", at: now)
@@ -275,6 +300,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
         guard [.done, .needsYou, .stopped].contains(state) else { throw OrchestratorRefusal("Invalid outcome.") }
         work[index].reviewSending = nil
+        work[index].reviewOperations = nil
         work[index].set(state, OrchestratorWork.firstLine(note), at: now)
         updates.removeAll { $0.work == id }
         trim()
@@ -284,6 +310,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     public mutating func threadGone(_ thread: AgentID, at now: Date) {
         guard let index = work.firstIndex(where: { $0.threadID == thread }) else { return }
         work[index].threadID = nil
+        work[index].reviewOperations = nil
+        work[index].reviewSending = nil
         if work[index].state.isOpen { work[index].set(.stopped, "Its thread was deleted", at: now) }
     }
 
@@ -294,6 +322,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         var threads: [AgentID] = []
         for index in work.indices where [.waiting, .working].contains(work[index].state) || work[index].reviewSending != nil {
             work[index].reviewSending = nil
+            work[index].reviewOperations = nil
             // One still being made has nothing to stop: `started` refuses it, and a resume starts it afresh.
             if work[index].brief != nil { work[index].threadID = nil } else if let thread = work[index].threadID { threads.append(thread) }
             work[index].set(.stopped, Self.stoppedByPerson, at: now)
@@ -450,6 +479,12 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var reviewStorageFailed: Bool?
     /// Tokens, never report text. A cold restart cannot assume an interrupted write or send succeeded.
     public var reviewSending: UUID?
+    /// Opening prompt and accepted follow-ups not yet finished. Queued passes have distinct IDs.
+    public var reviewOperations: [UUID]?
+
+    public func expectsReview(_ operation: UUID) -> Bool {
+        reviews != nil && (reviewSending == operation || reviewOperations?.contains(operation) == true)
+    }
     public var reviewWrite: UUID?
     public var reviewProtected: Bool { reviewStorageFailed == true || reviewSending != nil || reviewWrite != nil }
     /// On the target: W numbers are monotonic even after the reviewer row ages out.
@@ -490,6 +525,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     /// Back in line, after a start that a restart cut short.
     public mutating func wait(at now: Date) {
         threadID = nil
+        reviewOperations = nil
         branch = nil
         set(.waiting, "", at: now)
     }
@@ -502,7 +538,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
         case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, reviewArchive, reviewStorageFailed
-        case reviewSending, reviewWrite, obsoleteReviewThrough
+        case reviewSending, reviewOperations, reviewWrite, obsoleteReviewThrough
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
 
@@ -521,6 +557,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
         after = try c.decodeIfPresent([Int].self, forKey: .after) ?? []
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
+        reviewOperations = try c.decodeIfPresent([UUID].self, forKey: .reviewOperations)
         reviewSending = try c.decodeIfPresent(UUID.self, forKey: .reviewSending)
         reviewWrite = try c.decodeIfPresent(UUID.self, forKey: .reviewWrite)
         obsoleteReviewThrough = try c.decodeIfPresent(Int.self, forKey: .obsoleteReviewThrough)

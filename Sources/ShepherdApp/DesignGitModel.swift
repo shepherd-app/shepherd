@@ -291,12 +291,6 @@ extension ShepherdViewModel {
 
     // MARK: The merge
 
-    /// Keep working locally (GitDesignConflict's close): the dialog goes; the merge waits, the
-    /// chip reads Pull paused and the canvas says so until the user resolves it or drops it.
-    func keepDesignGitLocal(_ id: DesignID) {
-        designGitMergeDialog = nil
-    }
-
     /// Drop the merge (the panel's, while it waits): both commits stay; Pull again later.
     func dropDesignGitMerge(_ id: DesignID) {
         designGitMergeDialog = nil
@@ -386,7 +380,7 @@ struct DesignGitSheetsOverlay: View {
                 SHGitMergeDialog(branch: status.branch, upstream: status.upstream,
                                  local: DesignGitPresentation.commit(merge.ours, local: true), incoming: DesignGitPresentation.commit(merge.theirs),
                                  failure: vm.designGitStates[id]?.failure ?? merge.reason,
-                                 keepLocal: { vm.keepDesignGitLocal(id) }, resolve: { vm.resolveDesignGitMerge(id) },
+                                 keepLocal: { vm.designGitMergeDialog = nil }, resolve: { vm.resolveDesignGitMerge(id) },
                                  drop: { vm.dropDesignGitMerge(id) })
                     .accessibilityAddTraits(.isModal)
                     .designSheetPlaced()

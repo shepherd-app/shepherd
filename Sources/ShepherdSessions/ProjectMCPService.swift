@@ -104,7 +104,7 @@ actor ProjectMCPService {
             var run = Run(owner: owner, namespace: namespace, loginServer: isLogin ? server : nil, started: started,
                           directory: directory, file: file, result: .init(id: id, phase: .waiting))
             if let package {
-                let script = try ProjectMCPScript.install(in: pi.home)
+                let script = try PiSignInScript.install(in: pi.home, name: "shepherd-project-mcp-sign-in.mjs")
                 let sdk = URL(fileURLWithPath: package).appendingPathComponent(BundledPiEngine.libraryPath).path
                 let command = isLogin ? "login" : "logout"
                 let payload: [String: Any] = ["server": server, "config": entry, "shared": file == ".mcp.json", "directory": directory, "space": space, "command": command]

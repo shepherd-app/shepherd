@@ -8,7 +8,7 @@ private let started = Date().addingTimeInterval(-41 * 60)
             ForEach([SHDensity.standard, .compact]) { density in
                 SHSidebar(topBar: SHSidebarTopBar(searchShortcut: "⌘K", hideShortcut: "⇧⌘S", search: {}, hide: {})) {
                     VStack(alignment: .leading, spacing: SHSidebarMetrics.rowSpacing) {
-                        SHSidebarDestination("New thread", icon: .newThread, trailing: .keycaps("⌘N")) {}
+                        SHSidebarDestination("New thread", icon: .symbol("square.and.pencil"), trailing: .keycaps("⌘N")) {}
                         SHSidebarDestination("Automations", icon: .symbol("bolt")) {}
                         SHSidebarDestination("More", icon: .disclosure(open: true)) {}
                         SHSidebarDestination("Hosts", icon: .symbol("display"), selected: true, child: true,

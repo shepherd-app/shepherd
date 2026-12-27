@@ -172,7 +172,7 @@ struct FleetStoreTests {
         let name = String(repeating: "é", count: 80)
         let cut = FleetDiscovery.instanceName(name)
         #expect(cut.utf8.count <= 63 && cut.allSatisfy { $0 == "é" })
-        #expect(FleetDiscovery.truncated("abc", bytes: 10) == "abc")
+        #expect(FleetPairingLink.truncated("abc", bytes: 10) == "abc")
     }
 
     static func entries(of txt: Data) -> [String] {

@@ -82,9 +82,7 @@ public final class ProjectSettingsStore: @unchecked Sendable {
         if case .open(let directory, let file) = request {
             let value = try await self.request(.read(directory: directory, file: file), state: state)
             guard case .text(let text) = value, text.file.exists else { throw ProjectFileError("missing", "Save the file before opening it in an editor.") }
-            let reference: URL = try await withCheckedThrowingContinuation { continuation in
-                queue.async { [self] in continuation.resume(with: Result { try editorReference(root: root(directory), file: file) }) }
-            }
+            let reference = try await queue.runThrowing { [self] in try editorReference(root: root(directory), file: file) }
             if let openEditor { try await openEditor(reference) } else { try await Self.openEditor(reference, store: self) }
             return .opened
         }

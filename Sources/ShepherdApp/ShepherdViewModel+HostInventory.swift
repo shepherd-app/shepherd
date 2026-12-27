@@ -26,31 +26,22 @@ struct HostStores {
     /// Installs both handlers on `server`. Secrets a client sends go to the Keychain or pi's
     /// auth.json and are never in a reply or a log.
     func serve(on server: SessionServer) {
-        // Kestrel's models follow its accounts, and so does every app's Settings ▸ Kestrel.
-        kestrel.didChange = { [weak server] in
-            server?.invalidateHarnessModels(.kestrel)
-            server?.settingsChanged(.harnessAccounts)
+        // A harness's models follow its accounts, and so does every app's Settings page for it.
+        func changed(_ engine: AgentEngine) -> () -> Void {
+            { [weak server] in
+                server?.invalidateHarnessModels(engine)
+                server?.settingsChanged(.harnessAccounts)
+            }
         }
+        kestrel.didChange = changed(.kestrel)
         // A Kestrel engine holds its key while it runs. Claude Code reads its own at each turn's start, so nothing restarts.
         kestrel.keyChanged = { [weak server] provider in
             MainActor.assumeIsolated { server?.kestrelKeyChanged(provider: provider) }
         }
-        claude.didChange = { [weak server] in
-            server?.invalidateHarnessModels(.claude)
-            server?.settingsChanged(.harnessAccounts)
-        }
-        muse.didChange = { [weak server] in
-            server?.invalidateHarnessModels(.muse)
-            server?.settingsChanged(.harnessAccounts)
-        }
-        codex.didChange = { [weak server] in
-            server?.invalidateHarnessModels(.codex)
-            server?.settingsChanged(.harnessAccounts)
-        }
-        antigravity.didChange = { [weak server] in
-            server?.invalidateHarnessModels(.antigravity)
-            server?.settingsChanged(.harnessAccounts)
-        }
+        claude.didChange = changed(.claude)
+        muse.didChange = changed(.muse)
+        codex.didChange = changed(.codex)
+        antigravity.didChange = changed(.antigravity)
         antigravity.usageDidChange = { [weak server] in server?.settingsChanged(.harnessAccounts) }
         server.onRemoteHostInventory = { request, completion in
             Task { @MainActor in
@@ -96,7 +87,6 @@ struct HostStores {
                 return
             }
             guard agent?.runsOnPi != false else { return }
-            guard agent?.engine != .muse, agent?.engine != .codex else { return }
             MainActor.assumeIsolated { piAuth.noteTurnError(message, provider: provider) }
         }
     }

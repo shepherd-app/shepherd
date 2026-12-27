@@ -211,7 +211,6 @@ public final class NativeThreadImages {
         started += 1
         var data = Data()
         var total: Int?
-        var mimeType: String?
         while total == nil || data.count < total! {
             if Task.isCancelled || session != epoch { return .cancelled }
             let result: NativeThreadResult
@@ -224,15 +223,14 @@ public final class NativeThreadImages {
             if Task.isCancelled || session != epoch { return .cancelled }
             switch result {
             case .imageChunk(let chunk):
-                // One piece, in order, of this image: the type the snapshot named and every earlier piece agreed on, a total that is
+                // One piece, in order, of this image: the type the snapshot named, a total that is
                 // positive, within the limit and the same each time (and the byte count the snapshot promised, when it did).
                 guard chunk.imageID == ref.id, chunk.offset == data.count, !chunk.data.isEmpty,
-                      chunk.data.count <= NativeImage.chunkBytes, chunk.mimeType == ref.mimeType, mimeType == nil || mimeType == chunk.mimeType,
+                      chunk.data.count <= NativeImage.chunkBytes, chunk.mimeType == ref.mimeType,
                       chunk.totalBytes > 0, chunk.totalBytes <= NativeImage.maxBytes, total == nil || total == chunk.totalBytes,
                       promise.bytes == nil || promise.bytes == chunk.totalBytes,
                       chunk.data.count <= chunk.totalBytes - data.count else { return .unavailable }
                 total = chunk.totalBytes
-                mimeType = chunk.mimeType
                 data.append(chunk.data)
             case .failure(let code, _) where code == NativeImageCode.unknown || code == NativeImageCode.unsupported:
                 return .unavailable

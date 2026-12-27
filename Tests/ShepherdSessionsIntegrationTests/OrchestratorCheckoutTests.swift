@@ -1,0 +1,61 @@
+import Foundation
+import Testing
+import ShepherdCore
+@testable import ShepherdSessions
+import ShepherdTestSupport
+
+@Suite(.integrationTimeLimit)
+struct OrchestratorCheckoutTests {
+    /// Only the repository and linked checkout created below are ever handed to Git.
+    /// Change the checkout after the desk's preflight but before server retirement.
+    @Test(arguments: ["edit", "commit", "alsoKept", "ignored", "unchanged"])
+    func automaticCloseKeepsTheOriginalBaseline(kind: String) async throws {
+        let repo = try makeScratchRepo(files: ["README.md": "initial", ".gitignore": "ignored.txt\n"])
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let root = try makeScratchDirectory("automatic-close")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("linked")
+        try git(["worktree", "add", "-b", "worker", path.path], in: repo)
+
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let space = Fixture.space(path: repo.path)
+        var owner = Fixture.agent(in: space, name: "lead")
+        var worker = Fixture.agent(in: space, status: .done)
+        worker.agent.worktreeBranch = "worker"
+        worker.agent.worktreePath = path.path
+        let now = Date()
+        var lead = OrchestratorLead()
+        let id = try lead.add(.init(title: "Read", brief: "Read", kind: .research, spaceID: space.id), at: now)
+        _ = lead.claim(id, thread: worker.agent.id, branch: "worker", at: now)
+        _ = lead.started(id, thread: worker.agent.id, model: nil)
+        try lead.settle(id, .done, note: "Done", at: now)
+        owner.agent.orchestrator = lead
+        try await host.seed(Fixture.workspace([owner, worker], space: space))
+        let proof = try GitWorktree.AutomaticClose(repo: repo.path, path: path.path, branch: "worker", pushedHead: "")
+        let retirement = OrchestratorRetirement(owner: owner.agent.id, work: try #require(lead[id]),
+                                                agent: worker.agent, checkout: proof)
+        if kind == "unchanged" {
+            try await host.server.retireOrchestratorThread(retirement)
+            #expect(!host.server.state.agents.contains { $0.id == worker.agent.id })
+            #expect(!FileManager.default.fileExists(atPath: path.path))
+            return
+        }
+
+        let file = path.appendingPathComponent(kind == "ignored" ? "ignored.txt" : "README.md")
+        try "new work".write(to: file, atomically: true, encoding: .utf8)
+        if kind == "commit" || kind == "alsoKept" {
+            try git(["commit", "-am", "unpushed"], in: path)
+            if kind == "alsoKept" {
+                // A second safety check alone would now pass. The original fingerprint must still match.
+                try git(["branch", "other"], in: path)
+                #expect(try OrchestratorDesk.closeBlocker(worktree: path.path, branch: "worker", pushedHead: "") == nil)
+            }
+        }
+        await #expect(throws: OrchestratorRefusal.self) { try await host.server.retireOrchestratorThread(retirement) }
+        #expect(host.server.state.agents.contains { $0.id == worker.agent.id })
+        // A race after thread retirement must also fail at the final removal gate.
+        #expect(throws: GitWorktree.Failure.self) { try proof.remove() }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "new work")
+    }
+}

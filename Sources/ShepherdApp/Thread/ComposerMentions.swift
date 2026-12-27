@@ -3,6 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdSidebar
 
 // The composer's design references (DesignRefStates › In the composer, RefPasted, RefAtDesigns,
 // RefAtElements, RefAtSearch) and thread links (ThreadLinkA): the @ picker's rules, a pasted
@@ -188,7 +189,7 @@ struct MentionPickerContent: Equatable {
             }
             content.crumbs = scope.crumbs
             let whole = own.kind == .design
-                ? SHMentionRow(id: wholeID(own), kind: .design, title: "Whole design", subtitle: boardsText(own.boardCount ?? 0),
+                ? SHMentionRow(id: wholeID(own), kind: .design, title: "Whole design", subtitle: RemoteDesignPresentation.boardsText(own.boardCount ?? 0),
                                trailing: .pick, thumbnail: thumbnail(own))
                 : SHMentionRow(id: wholeID(own), kind: .board, title: "Whole board", subtitle: boardLine(own),
                                trailing: .pick, thumbnail: thumbnail(own))
@@ -258,7 +259,7 @@ struct MentionPickerContent: Equatable {
     static func searchRow(_ item: DesignMentionItem, words: [String], thumbnail: SHReferenceImage?) -> SHMentionRow {
         switch item.kind {
         case .design:
-            SHMentionRow(id: item.id, kind: .design, title: item.title, subtitle: boardsText(item.boardCount ?? 0), lead: item.system,
+            SHMentionRow(id: item.id, kind: .design, title: item.title, subtitle: RemoteDesignPresentation.boardsText(item.boardCount ?? 0), lead: item.system,
                          trailing: .drill, thumbnail: thumbnail, matched: words)
         case .page:
             SHMentionRow(id: item.id, kind: .page, title: item.title, crumbs: item.breadcrumb, subtitle: pageLine(item),
@@ -275,7 +276,7 @@ struct MentionPickerContent: Equatable {
 
     /// "4 boards · edited 2h ago", "3 boards · yesterday", "9 boards · 3d ago".
     static func designLine(_ item: DesignMentionItem, now: Date) -> String {
-        var parts = [boardsText(item.boardCount ?? 0)]
+        var parts = [RemoteDesignPresentation.boardsText(item.boardCount ?? 0)]
         if let active = item.activeAt, active > 0 { parts.append(activeText(active, now: now)) }
         return parts.joined(separator: " · ")
     }
@@ -292,7 +293,7 @@ struct MentionPickerContent: Equatable {
 
     /// A page picks all of its boards, not the board whose name may be the same.
     static func pageLine(_ item: DesignMentionItem) -> String {
-        "Page · " + boardsText(item.boardCount ?? 0) + " · attaches all boards"
+        "Page · " + RemoteDesignPresentation.boardsText(item.boardCount ?? 0) + " · attaches all boards"
     }
 
     /// "1280 × 800 · 14 elements".
@@ -311,8 +312,6 @@ struct MentionPickerContent: Equatable {
         guard let width = item.width, let height = item.height else { return nil }
         return "\(Int(width)) × \(Int(height))"
     }
-
-    static func boardsText(_ count: Int) -> String { count == 1 ? "1 board" : "\(count) boards" }
 
     static func matches(_ title: String, _ words: [String]) -> Bool {
         let folded = title.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)

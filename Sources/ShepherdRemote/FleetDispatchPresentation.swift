@@ -295,7 +295,7 @@ public enum FleetDispatchPresentation {
     }
 
     /// The MCP servers a Mac lacked, by command: "bearcli (MCP)", "bearcli (MCP) and muse (MCP)".
-    public static func withoutWords(_ commands: [String]) -> String { joined(commands.map { "\($0) (MCP)" }) }
+    public static func withoutWords(_ commands: [String]) -> String { nativeJoinedList(commands.map { "\($0) (MCP)" }) }
 
     /// Why it went where it did, from the codes the sender's host recorded.
     static func whyWords(_ record: FleetDispatchRecord, macs: [UUID: String]) -> String {
@@ -355,7 +355,7 @@ public enum FleetDispatchPresentation {
         }
         let ahead = records.filter { $0.state == .waitingRoom && $0.createdAt < record.createdAt }.count
         let line = ahead == 0 ? "it's first in line" : "\(ahead) \(ahead == 1 ? "thread is" : "threads are") ahead of it"
-        let lead = facts.isEmpty ? "Every Mac is busy." : joined(facts) + "."
+        let lead = facts.isEmpty ? "Every Mac is busy." : nativeJoinedList(facts) + "."
         return "\(lead) It goes to the first Mac with room; \(line)."
     }
 
@@ -424,15 +424,6 @@ public enum FleetDispatchPresentation {
             return "\(host) refused it" + (record.failureDetail.map { " (\($0))" } ?? "") + "."
         default:
             return "It wasn't sent" + (record.failureDetail.map { ": \($0)" } ?? ".")
-        }
-    }
-
-    /// "a, b and c".
-    static func joined(_ parts: [String]) -> String {
-        switch parts.count {
-        case 0: ""
-        case 1: parts[0]
-        default: parts.dropLast().joined(separator: ", ") + " and " + parts[parts.count - 1]
         }
     }
 

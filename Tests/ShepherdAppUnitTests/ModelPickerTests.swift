@@ -252,6 +252,21 @@ struct ModelPickerTests {
         #expect(state.query.isEmpty && state.tab == .recent)
     }
 
+    @MainActor @Test func runningMuseModelIsNotAnAccountCheck() {
+        let current = "muse:meta/muse-spark-1.3"
+        var listing = ModelListing(models: [], defaultModel: nil, newThreadModels: [], enabledHarnesses: ["muse"])
+        func models() -> HarnessModelPicker { HarnessModelPicker(listing: listing.forRunningThread(current: current)) }
+        let state = HarnessPickerState(models(), recent: [], current: current)
+        #expect(state.sections.first?.rows.first?.isCurrent == true && state.rail.last?.signIn == false)
+        listing.failedHarnesses = ["muse"]
+        state.update(models(), current: current)
+        #expect(state.failure?.retries == true && state.sections.first?.rows.first?.id == current)
+        listing.failedHarnesses = nil
+        listing.museEmptyReason = .loggedOut
+        state.update(models(), current: current)
+        #expect(state.rail.last?.signIn == true && state.sections.isEmpty)
+    }
+
     @MainActor @Test func aHarnessWithNothingSignedInShowsItsEmptyPage() {
         let state = HarnessPickerState(HarnessModelPicker(entries: [.init(id: "openai/gpt-5")], on: [.init(.pi), .init(.kestrel)]),
                                        recent: [], current: "openai/gpt-5")

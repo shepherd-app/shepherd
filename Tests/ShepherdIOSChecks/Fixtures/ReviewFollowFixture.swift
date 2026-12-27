@@ -96,10 +96,6 @@ import UIKit
         return hosts
     }
 
-    private static func check(_ ok: Bool, _ what: String) {
-        FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): \(what)")
-    }
-
     private static func text(_ store: ReviewStore, _ lineID: Int?) -> String? {
         store.diff(ledger)?.hunks.flatMap(\.lines).first { $0.id == lineID }?.text
     }
@@ -111,7 +107,7 @@ import UIKit
         await ChangesFixture.filesLoaded(store)
         let lines = store.diff(ledger)?.hunks.flatMap(\.lines) ?? []
         guard let total = lines.first(where: { $0.text.contains("rows.total") }), let load = lines.first(where: { $0.text.contains("load()") })
-        else { check(false, "the first diff is in"); return }
+        else { FixtureCheck.check(false, "the first diff is in"); return }
         store.select(fileID: ledger, lineID: total.id)
         store.draft = "Cache this."
         store.saveDraft()
@@ -126,12 +122,12 @@ import UIKit
             emptied = emptied || store.diff(ledger) == nil || store.entries.isEmpty
             return store.list?.revision.new == "stage1" && !store.loading
         }
-        check(!emptied, "a settled turn reloads the review on screen without emptying it")
-        check(store.comments.count == 1 && store.comments[0].lineID != total.id && text(store, store.comments[0].lineID) == total.text,
+        FixtureCheck.check(!emptied, "a settled turn reloads the review on screen without emptying it")
+        FixtureCheck.check(store.comments.count == 1 && store.comments[0].lineID != total.id && text(store, store.comments[0].lineID) == total.text,
               "the comment moved with its line")
-        check(store.selection?.lineID != load.id && text(store, store.selection?.lineID) == load.text && store.draft == "Half a thou",
+        FixtureCheck.check(store.selection?.lineID != load.id && text(store, store.selection?.lineID) == load.text && store.draft == "Half a thou",
               "the half-typed comment moved with its line")
-        check(store.viewed == [refund], "the viewed mark stays")
+        FixtureCheck.check(store.viewed == [refund], "the viewed mark stays")
 
         // Away: the files change with no turn. Opening a changed file from the thread shows them.
         // Half open (iPhone Duo) the review is pushed over the thread too, on the split view's stack.
@@ -144,32 +140,32 @@ import UIKit
         await FixtureWindows.wait("the diff as it is now", seconds: 60) { store.list?.revision.new == "stage2" && !store.loading }
         if navigator.layout == .phone || navigator.padFolded {
             let path = navigator.layout == .phone ? navigator[path: navigator.tab] : navigator.padPath
-            check(Array(path.suffix(2)) == [.review(.changes(ref, file: nil)), .review(.diff(ref, path: refund))],
+            FixtureCheck.check(Array(path.suffix(2)) == [.review(.changes(ref, file: nil)), .review(.diff(ref, path: refund))],
                   "a changed file in the thread opens its diff, over the list of files")
         } else {
-            check(navigator.sidePane.isOpen && store.currentFile == refund, "a changed file in the thread opens in the side pane")
+            FixtureCheck.check(navigator.sidePane.isOpen && store.currentFile == refund, "a changed file in the thread opens in the side pane")
         }
         await ReviewFixture.until { store.diff(refund)?.hunks.first?.lines.first?.text.contains("stage2") == true && store.texts[refund] != nil }
         let shown = store.unifiedRows(refund, gaps: false)
-        check(shown.count == 31, "every added line shows, none folded (\(shown.count) rows)")
+        FixtureCheck.check(shown.count == 31, "every added line shows, none folded (\(shown.count) rows)")
         store.ensure(ledger)
         await ReviewFixture.until { store.diff(ledger)?.hunks.flatMap(\.lines).contains { $0.text.contains("sum()") } == true }
-        check(store.comments.count == 1 && text(store, store.comments[0].lineID) == nil && store.comments[0].content == total.text,
+        FixtureCheck.check(store.comments.count == 1 && text(store, store.comments[0].lineID) == nil && store.comments[0].content == total.text,
               "a comment whose line is gone sits under no other line and still quotes its own")
-        check(store.detachedComments(ledger).map(\.id) == store.comments.map(\.id), "and is still listed")
+        FixtureCheck.check(store.detachedComments(ledger).map(\.id) == store.comments.map(\.id), "and is still listed")
         store.select(fileID: ledger, lineID: store.comments[0].lineID)
         store.draft = "Cache the sum."
         store.saveDraft()
-        check(store.comments.map(\.text) == ["Cache the sum."] && store.comments[0].content == total.text, "and still edited")
+        FixtureCheck.check(store.comments.map(\.text) == ["Cache the sum."] && store.comments[0].content == total.text, "and still edited")
 
         // A gap whose lines could not be read says so, and opens on the next tap.
         failsWhole.value = 1
         store.loadWhole(ledger)
         await ReviewFixture.until { store.copyNotice != nil }
-        check(store.copyNotice?.contains("git stopped") == true && store.diff(ledger) != nil, "a gap that failed to open says why and keeps the diff")
+        FixtureCheck.check(store.copyNotice?.contains("git stopped") == true && store.diff(ledger) != nil, "a gap that failed to open says why and keeps the diff")
         store.loadWhole(ledger)
         await FixtureWindows.wait("the gap asks again", seconds: 10) { store.isWhole(ledger) }
-        check(store.copyNotice == nil, "and opens when tapped again, its error gone")
+        FixtureCheck.check(store.copyNotice == nil, "and opens when tapped again, its error gone")
 
         // With the review on screen, a changed file in a turn's card opens that turn, at that file: not one on screen whose path
         // only ends the same.
@@ -182,8 +178,8 @@ import UIKit
         ReviewHooks.open(thread: ref, turn: turn, file: refund, navigator: navigator)
         await turned(turn)
         let pushed = navigator.layout == .phone || navigator.padFolded
-        check((pushed ? store.entry(matching: refund)?.id : store.currentFile) == refund, "a turn's changed file opens while Changes is on screen")
-        check(store.unlistedComments.map(\.id) == store.comments.map(\.id) && store.comments.count == 1,
+        FixtureCheck.check((pushed ? store.entry(matching: refund)?.id : store.currentFile) == refund, "a turn's changed file opens while Changes is on screen")
+        FixtureCheck.check(store.unlistedComments.map(\.id) == store.comments.map(\.id) && store.comments.count == 1,
               "a comment on a file this scope leaves out is still listed")
         if pushed {
             // Its Edit works where it is listed: there is no diff of its file to open.
@@ -198,7 +194,7 @@ import UIKit
             if let edit = editAction() { _ = edit.actionHandler?(edit) }
             await FixtureWindows.wait("its editor", seconds: 10) { SidebarAutomationsCheck.labels().contains("Add comment") }
             let now = navigator.layout == .phone ? navigator[path: navigator.tab] : navigator.padPath
-            check(SidebarAutomationsCheck.labels().contains("Add comment") && store.draft == "Cache the sum." && now == path,
+            FixtureCheck.check(SidebarAutomationsCheck.labels().contains("Add comment") && store.draft == "Cache the sum." && now == path,
                   "Edit on it opens its editor in the list")
             store.clearSelection()
         }
@@ -207,12 +203,12 @@ import UIKit
         failsList.value = 1
         ReviewHooks.open(thread: ref, turn: rootTurn, file: "Refund.swift", navigator: navigator)
         await FixtureWindows.wait("the failed turn", seconds: 20) { refused.value > 0 && store.loadError != nil && !store.loading }
-        check(store.loadError?.contains("git stopped") == true && store.entries.isEmpty && !store.loaded && store.comments.count == 1,
+        FixtureCheck.check(store.loadError?.contains("git stopped") == true && store.entries.isEmpty && !store.loaded && store.comments.count == 1,
               "a turn that failed to load shows its error alone, and keeps the comments")
         failsList.value = 0
         ReviewHooks.open(thread: ref, turn: rootTurn, file: "Refund.swift", navigator: navigator)
         await turned(rootTurn)
-        check(store.loadError == nil && store.entries.map(\.path) == ["Refund.swift"], "and loads when tapped again")
+        FixtureCheck.check(store.loadError == nil && store.entries.map(\.path) == ["Refund.swift"], "and loads when tapped again")
 
         // The same turn asked for again while the host fails keeps its diff, with the error over it.
         failsList.value = 1
@@ -222,10 +218,10 @@ import UIKit
             await FixtureWindows.wait("the failed reload", seconds: 20) { refused.value > before && !store.loading && store.loadError != nil }
         }
         failsList.value = 0
-        check(store.loaded && store.entries.map(\.path) == ["Refund.swift"], "a turn on hand stays through reloads that fail")
+        FixtureCheck.check(store.loaded && store.entries.map(\.path) == ["Refund.swift"], "a turn on hand stays through reloads that fail")
 
         // A half-written comment stays through its file leaving the diff, and the file is shown when it returns.
-        guard let before else { check(false, "the first scope"); return }
+        guard let before else { FixtureCheck.check(false, "the first scope"); return }
         store.show(before)
         await FixtureWindows.wait("the first scope", seconds: 60) { store.list?.scope == before && !store.loading }
         store.ensure(ledger)
@@ -236,11 +232,11 @@ import UIKit
         }
         store.show(turn: rootTurn)
         await turned(rootTurn)
-        check(store.draft == "Half again" && store.unlistedComments.contains { $0.lineID == store.selection?.lineID }, "a half-written comment stays while its file is gone")
+        FixtureCheck.check(store.draft == "Half again" && store.unlistedComments.contains { $0.lineID == store.selection?.lineID }, "a half-written comment stays while its file is gone")
         store.show(before)
         await FixtureWindows.wait("the file is back", seconds: 60) { store.list?.scope == before && !store.loading }
         store.leaveFile()
-        check(store.draft == "Half again" && store.selection?.fileID == ledger && store.currentFile == ledger, "and is on screen again with its file")
+        FixtureCheck.check(store.draft == "Half again" && store.selection?.fileID == ledger && store.currentFile == ledger, "and is on screen again with its file")
 
         // Unfolded after Next file, the pane shows the file on screen then, where the comment is being written.
         let folding = MobileNavigator()
@@ -248,7 +244,7 @@ import UIKit
         folding.reviewPresentation.state(for: ref).step = .init(path: refund, fileID: ledger)
         store.currentFile = refund
         folding.adopt(.pad)
-        check(folding.sidePane.isOpen && store.currentFile == store.selection?.fileID, "unfolding keeps the file Next file reached, and its half-written comment")
+        FixtureCheck.check(folding.sidePane.isOpen && store.currentFile == store.selection?.fileID, "unfolding keeps the file Next file reached, and its half-written comment")
 
         // The laptop pose keeps that file above the fold, shut and opened again too.
         let laptop = MobileNavigator()
@@ -258,15 +254,15 @@ import UIKit
         laptop.open(.review(.diff(ref, path: refund)))
         laptop.reviewPresentation.state(for: ref).step = .init(path: refund, fileID: ledger)
         laptop.adopt(.phone)
-        check(laptop.homePath.last == .review(.diff(ref, path: refund)) && laptop.diffReached(ref, from: refund) == ledger,
+        FixtureCheck.check(laptop.homePath.last == .review(.diff(ref, path: refund)) && laptop.diffReached(ref, from: refund) == ledger,
               "shutting from the laptop pose keeps the file Next file reached")
         laptop.adopt(.pad)
-        check(laptop.sidePane.arrangedDiff == refund && laptop.diffReached(ref, from: refund) == ledger, "and opening again puts it back above the fold")
+        FixtureCheck.check(laptop.sidePane.arrangedDiff == refund && laptop.diffReached(ref, from: refund) == ledger, "and opening again puts it back above the fold")
 
         // Send takes the saved comments, not the words still being written.
         let sent = await store.sendComments(hosts: app.hosts)
-        check(sent && store.comments.isEmpty, "Send sends the saved comments")
-        check(store.draft == "Half again" && store.selection?.fileID == ledger, "and keeps the half-written one")
+        FixtureCheck.check(sent && store.comments.isEmpty, "Send sends the saved comments")
+        FixtureCheck.check(store.draft == "Half again" && store.selection?.fileID == ledger, "and keeps the half-written one")
         print("REVIEW FOLLOW CHECK COMPLETE")
     }
 }

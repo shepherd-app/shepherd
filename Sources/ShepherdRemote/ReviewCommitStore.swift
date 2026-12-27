@@ -491,3 +491,15 @@ public func operationSteps(_ progress: [String]) -> [OperationStep] {
         return OperationStep(label: label, state: state)
     }
 }
+
+extension ReviewCommitStore {
+    /// The commit's title: what it does, then how it went.
+    public var heading: String {
+        switch outcome {
+        case .running?: return "Committing…"
+        case .succeeded(let url)?: return url == nil ? "Committed" : "Pull request opened"
+        case .failed?: return "Commit stopped"
+        case nil: return selectedFiles.isEmpty ? "Commit" : "Commit \(nativeCount(selectedFiles.count, "file"))"
+        }
+    }
+}

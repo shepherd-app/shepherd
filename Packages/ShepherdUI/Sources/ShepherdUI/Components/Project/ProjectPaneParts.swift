@@ -270,7 +270,6 @@ public struct SHLeadCloseMark: Shape {
 public struct SHLeadDaySeparator: View {
     let word: String
 
-    /// `at`: the turn's start, in milliseconds since 1970. `word` is made by the app's own day producer.
     public init(word: String) { self.word = word }
 
     public var body: some View {

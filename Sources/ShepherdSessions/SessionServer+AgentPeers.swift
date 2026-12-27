@@ -140,9 +140,7 @@ extension SessionServer {
                 return
             }
             let expanded = (cwd as NSString).expandingTildeInPath
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory),
-                  isDirectory.boolValue else {
+            guard Self.folderExists(expanded) else {
                 respond(.failed(code: "no_such_directory", message: "\(cwd) is not a directory"))
                 return
             }

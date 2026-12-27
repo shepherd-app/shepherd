@@ -139,7 +139,7 @@ final class OrchestratorDesk {
             guard offset == nil else { throw OrchestratorRefusal("Specify a report for this offset.") }
             if let work {
                 guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
-                return OrchestratorText.detail(item, in: current, agents: server.state.agents, lastMessage: item.threadID.flatMap(server.lastAssistantText))
+                return OrchestratorText.detail(item, in: current, agents: server.state.agents, lastMessage: item.reviews == nil ? item.threadID.flatMap(server.lastAssistantText) : nil)
             }
             return OrchestratorText.board(current, agents: server.state.agents, spaces: server.state.spaces.filter { !$0.hidden }, home: server.state.agents.first { $0.id == id }?.spaceID)
         case .dispatch(let drafts):
@@ -171,7 +171,7 @@ final class OrchestratorDesk {
             if let reservation {
                 try await change(id) { lead, _ in try lead.reserveReviewSend(thread, token: reservation) }
             }
-            let sent = await deliver(AgentMessageFraming.framed(from: name, text), to: thread)
+            let sent = await deliver(AgentMessageFraming.framed(from: name, text), to: thread, review: reservation)
             if let reservation {
                 if sent { try await reviewDelivered?(thread) }
                 try await change(id) { lead, now in
@@ -274,9 +274,10 @@ final class OrchestratorDesk {
         guard let sender = server.state.agents.first(where: { $0.id == id }), let current = sender.orchestrator else { return }
         let space = server.state.spaces.first { $0.id == item.spaceID }
         let thread = AgentID()
+        let review = item.reviews.map { _ in ReviewDispatch(thread: thread, token: UUID()) }
         let branch = space.flatMap { GitWorktree.isRepo($0.path) ? "orchestrator/w\(item.id)-\(GitWorktree.generatedBranch())" : nil }
         do {
-            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, at: now) }) else { return }
+            guard try await change(id, { lead, now in lead.claim(item.id, thread: thread, branch: branch, reviewToken: review?.token, at: now) }) else { return }
         } catch {
             // Still waiting, so the next tick tries again.
             ShepherdLog.warning("orchestrator \(id): W\(item.id) could not be claimed: \(error)")
@@ -293,6 +294,7 @@ final class OrchestratorDesk {
                                                    initialPrompt: OrchestratorText.brief(item, in: current))
             request.name = item.title
             request.agentID = thread
+            request.openingReview = review
             request.startedBy = StartedBy(agentID: id, agentTitle: sender.name, at: Date().timeIntervalSince1970 * 1000, depth: sender.threadDepth + 1,
                                           asksFirst: server.startsAskingThreads(sender, in: server.state))
             request.worktreeBranch = branch
@@ -309,9 +311,9 @@ final class OrchestratorDesk {
                 create(request) { done.resume(with: $0.mapError { $0 as Error }) }
             }
             if (try? await change(id, { lead, _ in lead.started(item.id, thread: thread, model: model) })) != true {
-                // Stopped, or the lead was deleted, while the checkout was made: nothing of it is wanted.
+                // The assignment disappeared during launch. Stop, but without a live
+                // assignment we cannot prove the checkout safe for automatic deletion.
                 server.stopThread(thread)
-                try await server.deleteAgentRemovingWorktree(thread)
             }
         } catch {
             let reason = (error as? RemoteCreateAgentError)?.message ?? String(describing: error)
@@ -349,15 +351,19 @@ final class OrchestratorDesk {
 
     private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID) async {
         if lead(id)?.work(of: agent)?.reviews != nil {
-            if let token = lead(id)?.work(of: agent)?.reviewSending {
-                await note(id) { lead, now in lead.resolveReviewSend(agent, token: token, accepted: true, at: now) }
-            }
             await server.flushReviewReports()
-            if lead(id)?.work(of: agent)?.reviewStorageFailed == true {
+            guard let item = lead(id)?.work(of: agent) else { return }
+            if item.reviewStorageFailed == true {
                 await note(id) { lead, now in
                     lead.needsPerson(agent, OrchestratorReports.unavailable.description, tellLead: true, at: now)
                 }
                 tell(id)
+                return
+            }
+            // Only the operation-bound file completion can settle a successful review.
+            guard failure != nil, item.reviewOperations?.isEmpty == true, item.state == .working else {
+                tell(id)
+                pump(id)
                 return
             }
         }
@@ -439,23 +445,28 @@ final class OrchestratorDesk {
 
     /// Closes a settled thread with its checkout. One that holds work nothing else has is kept: `closeBlocker` says so.
     private func close(_ agent: AgentID, of id: AgentID) async {
-        guard lead(id)?.work(of: agent)?.reviewProtected != true,
+        guard let current = lead(id), let work = current.work(of: agent), current.finishedThreads.contains(agent),
               let item = server.state.agents.first(where: { $0.id == agent }), item.status != .working, item.status != .blocked else { return }
+        var retirement = OrchestratorRetirement(owner: id, work: work, agent: item)
         do {
             if let path = item.worktreePath {
+                guard let branch = item.worktreeOriginalBranch ?? item.worktreeBranch, !branch.isEmpty,
+                      let repo = server.state.spaces.first(where: { $0.id == item.spaceID })?.path else { return }
                 let head = server.pullRequestLinks?.links[agent]?.headRefOid ?? ""
-                let branch = item.worktreeOriginalBranch ?? item.worktreeBranch ?? ""
-                if let reason = try await Task.detached(operation: { try Self.closeBlocker(worktree: path, branch: branch, pushedHead: head) }).value {
+                do {
+                    retirement.checkout = try await Task.detached {
+                        try GitWorktree.AutomaticClose(repo: repo, path: path, branch: branch, pushedHead: head)
+                    }.value
+                } catch {
+                    let reason = error.localizedDescription
                     await note(id) { lead, _ in
-                        guard let index = lead.work.firstIndex(where: { $0.threadID == agent }) else { return }
+                        guard let index = lead.work.firstIndex(where: { $0 == work }) else { return }
                         lead.work[index].detail = "Thread kept: \(reason)"
                     }
                     return
                 }
-                try await server.deleteAgentRemovingWorktree(agent)
-            } else {
-                try await server.deleteAgent(agent)
             }
+            try await server.retireOrchestratorThread(retirement)
             await note(id) { lead, now in lead.threadGone(agent, at: now) }
         } catch {
             ShepherdLog.warning("orchestrator \(id): kept \(agent): \(error)")
@@ -463,25 +474,36 @@ final class OrchestratorDesk {
     }
 
     /// Writes to a thread, starting its agent first when none runs: after a restart a resting thread has none until someone opens it.
-    private func deliver(_ text: String, to id: AgentID, wake: OrchestratorWake? = nil) async -> Bool {
+    private func deliver(_ text: String, to id: AgentID, wake: OrchestratorWake? = nil, review: UUID? = nil) async -> Bool {
+        // Provider fallback and restart continuations are also dispatched review work.
+        if review == nil, wake == nil, let owner = leadID(of: id), lead(owner)?.work(of: id)?.reviews != nil {
+            let token = UUID()
+            do {
+                try await change(owner) { lead, _ in try lead.reserveReviewSend(id, token: token) }
+                let sent = await deliver(text, to: id, review: token)
+                try await change(owner) { lead, now in lead.resolveReviewSend(id, token: token, accepted: sent, at: now) }
+                return sent
+            } catch { return false }
+        }
         func stillWanted() -> Bool {
+            if let review { return leadID(of: id).flatMap { lead($0)?.work(of: id)?.reviewSending } == review }
             guard let wake else { return true }
             guard let agent = server.state.agents.first(where: { $0.id == id }), let current = agent.orchestrator else { return false }
             return agent.canHearWork && wake.matches(current) && server.orchestratorDesk === self
         }
         guard stillWanted() else { return false }
-        if await server.pushMessage(toAgent: id, text: text, wake: wake) { return true }
+        if await server.pushMessage(toAgent: id, text: text, wake: wake, review: review) { return true }
         guard let agent = server.state.agents.first(where: { $0.id == id }) else { return false }
         let session = server.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: agent.paneID ?? PaneID())?.sessionID
         let runs = if let session { await server.sessionInfo(sessionID: session)?.isAlive == true } else { false }
         guard stillWanted() else { return false }
-        if runs, wake != nil { return false } // retry undelivered news on the next idle event or tick
+        if runs, wake != nil || review != nil { return false } // retry undelivered news on the next idle event or tick
         if !runs { await server.startThreadPi(id, hosting: hosting) }
         // Its extensions connect a moment after it starts. Under the tools' own 30 seconds.
         let deadline = ContinuousClock.now + .seconds(25)
         for _ in 0..<50 {
             guard stillWanted(), ContinuousClock.now < deadline else { return false }
-            if await server.pushMessage(toAgent: id, text: text, wake: wake) { return true }
+            if await server.pushMessage(toAgent: id, text: text, wake: wake, review: review) { return true }
             try? await Task.sleep(for: .milliseconds(500))
         }
         return false

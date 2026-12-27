@@ -67,7 +67,7 @@ extension MuseBridge {
                 if terminal != "cancelled" {
                     let error = params["error"] as? MuseFrame
                     switch error?["kind"] as? String {
-                    case "authRequired": message["errorMessage"] = "Sign in to Muse Code in Shepherd, then send your message again."
+                    case "authRequired": message["errorMessage"] = sendAuthenticationFailure
                     case "mcpLinkError": message["errorMessage"] = "Muse Code could not connect to an MCP server."
                     case "contextOverflow": message["errorMessage"] = "Muse Code ran out of context. Compact the conversation, then send your message again."
                     default:
@@ -86,14 +86,16 @@ extension MuseBridge {
             turnEnded(completed: terminal == "completed", cancelled: terminal == "cancelled")
             // A subagent asks under its own turn, and still waits after this one.
             for key in dialogs.filter({ $0.value["turnId"] as? String ?? id == id }).keys { try settled(key, timedOut: nil) }
+            if started, terminal == "completed", !queued.isEmpty, gates.settle || (!stopSent && backgroundNames != nil) {
+                try host(["type": "queued_turn_completed"])
+                return
+            }
             if started, !stopSent, terminal != "cancelled", backgroundNames != nil {
                 // A queued message Muse Code runs next carries the run on by itself.
                 if queued.isEmpty { try wait(ending) }
                 return
             }
             guard gates.settle, started else { return try endRun(ending) }
-            // A queued message Muse Code runs next carries the same run on.
-            if terminal == "completed", !queued.isEmpty { return }
             try askSettle(stop: terminal == "completed" ? "stop" : terminal == "cancelled" ? "aborted" : "error", ending: ending)
         case "item/started", "item/updated", "item/completed":
             guard let item = params["item"] as? MuseFrame, let id = item["itemId"] as? String else { return }
