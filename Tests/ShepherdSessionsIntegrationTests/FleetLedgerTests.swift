@@ -641,7 +641,7 @@ struct FleetLedgerTests {
         #expect(!consulted.current)
     }
 
-    @Test func localStopAdoptsOrphanThreadAfterColdRestart() throws {
+    @Test func localStopAdoptsLiveOrphanThread() throws {
         let dir = try makeScratchDirectory("ledger")
         defer { try? FileManager.default.removeItem(at: dir) }
         let fleet = localEngine(dir)
@@ -677,6 +677,7 @@ struct FleetLedgerTests {
         #expect(stops.current == [orphan])
         #expect(fleet.savedInbound[id]?.record.remoteAgentID == orphan)
         #expect(fleet.savedInbound[id]?.localStopMarkers == ["scratch-launch"])
+        #expect(fleet.savedInbound[id]?.localStopUnprovable == false)
         fleet.evaluate()
         #expect(fleet.record(id)?.cancelPending == true)
         #expect(stops.current == [orphan])
@@ -684,6 +685,123 @@ struct FleetLedgerTests {
         fleet.evaluate()
         #expect(fleet.record(id)?.cancelPending == nil)
         #expect(stops.current == [orphan])
+    }
+
+    @Test func localStopAdoptsOrphanThreadAfterColdRestart() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = localEngine(dir)
+        defer { fleet.stop() }
+        let parent = AgentID(), orphan = AgentID()
+        let stops = Locked<[AgentID]>([])
+        fleet.host.terminateThread = { agent in stops.withValue { $0.append(agent) } }
+        let consulted = Locked(false)
+        fleet.host.confirmLocalExit = { _, _, done in consulted.withValue { $0 = true }; done(true) }
+        // Real cold restart: the pre-crash launch markers are gone.
+        fleet.host.localStopMarkers = { _ in nil }
+        var local = record()
+        local.parentAgentID = parent
+        local.targetHostID = host
+        let id = local.id
+        var received = local
+        received.state = .failed
+        received.failure = FleetDispatchCode.restarted
+        var thread = Agent(id: orphan, name: "Check", spaceID: SpaceID(), tabID: TabID())
+        thread.dispatchedFrom = DispatchedFrom(hostID: host, hostName: "A", agentID: parent, agentTitle: "P",
+                                              dispatchID: id, at: received.createdAt)
+        fleet.host.state = { [thread] in
+            var state = ShepherdState()
+            state.agents = [thread]
+            return state
+        }
+        fleet.outbound[id] = local
+        fleet.inbound[id] = .init(record: received)
+        try #require(fleet.commitLedger())
+        fleet.cancel(id)
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(stops.current == [orphan])
+        #expect(fleet.savedInbound[id]?.record.remoteAgentID == orphan)
+        #expect(fleet.savedInbound[id]?.localStopMarkers == nil)
+        #expect(fleet.savedInbound[id]?.localStopUnprovable == true)
+        // A later session on the orphan must neither fast-settle nor substitute its markers.
+        fleet.host.localStopMarkers = { _ in ["m2"] }
+        fleet.host.threadFacts = { [orphan] agent in
+            agent == orphan ? FleetThreadFacts(status: .idle, waitingOn: nil, lastThreadEventAt: nil, completedAt: nil, worktree: nil, failure: nil) : nil
+        }
+        fleet.evaluate()
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.savedInbound[id]?.localStopMarkers == nil)
+        #expect(stops.current == [orphan])
+        #expect(!consulted.current)
+    }
+
+    @Test func localStopRetainsWithAmbiguousOrphans() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = localEngine(dir)
+        defer { fleet.stop() }
+        let parent = AgentID()
+        fleet.host.terminateThread = { _ in Issue.record("Stopped an ambiguous orphan") }
+        var local = record()
+        local.parentAgentID = parent
+        local.targetHostID = host
+        let id = local.id
+        var received = local
+        received.state = .failed
+        let origin = DispatchedFrom(hostID: host, hostName: "A", agentID: parent, agentTitle: "P",
+                                    dispatchID: id, at: received.createdAt)
+        var first = Agent(id: AgentID(), name: "Check", spaceID: SpaceID(), tabID: TabID())
+        first.dispatchedFrom = origin
+        var second = Agent(id: AgentID(), name: "Check", spaceID: SpaceID(), tabID: TabID())
+        second.dispatchedFrom = origin
+        fleet.host.state = { [first, second] in
+            var state = ShepherdState()
+            state.agents = [first, second]
+            return state
+        }
+        fleet.outbound[id] = local
+        fleet.inbound[id] = .init(record: received)
+        try #require(fleet.commitLedger())
+        fleet.cancel(id)
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.savedInbound[id]?.record.remoteAgentID == nil)
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.savedInbound[id]?.record.remoteAgentID == nil)
+    }
+
+    @Test func localStopRetainsWithMovedOrphan() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = localEngine(dir)
+        defer { fleet.stop() }
+        let parent = AgentID(), orphan = AgentID()
+        fleet.host.terminateThread = { _ in Issue.record("Stopped a moved-away orphan") }
+        var local = record()
+        local.parentAgentID = parent
+        local.targetHostID = host
+        let id = local.id
+        var received = local
+        received.state = .failed
+        var thread = Agent(id: orphan, name: "Check", spaceID: SpaceID(), tabID: TabID())
+        thread.dispatchedFrom = DispatchedFrom(hostID: host, hostName: "A", agentID: parent, agentTitle: "P",
+                                              dispatchID: id, at: received.createdAt)
+        thread.movedTo = MovedTo(hostID: peer, hostName: "B", at: 2, moveID: UUID())
+        fleet.host.state = { [thread] in
+            var state = ShepherdState()
+            state.agents = [thread]
+            return state
+        }
+        fleet.outbound[id] = local
+        fleet.inbound[id] = .init(record: received)
+        try #require(fleet.commitLedger())
+        fleet.cancel(id)
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.savedInbound[id]?.record.remoteAgentID == nil)
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(fleet.savedInbound[id]?.record.remoteAgentID == nil)
     }
 
     @Test func localStopProvesExitWhenDesignPiecesFailAfterCreate() async throws {
@@ -896,6 +1014,160 @@ struct FleetLedgerTests {
         fleet.evaluate()
         #expect(stops.current == [child])
         #expect(fleet.savedInbound[id]?.localStopMarkers == ["m1", "m2"])
+        #expect(fleet.record(id)?.cancelPending == nil)
+    }
+
+    @Test func localStopKeepsFrozenMarkersAcrossColdRestart() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = localEngine(dir)
+        defer { fleet.stop() }
+        let child = AgentID()
+        fleet.host.threadFacts = { [child] id in
+            id == child ? FleetThreadFacts(status: .idle, waitingOn: nil, lastThreadEventAt: nil, completedAt: nil, worktree: nil, failure: nil) : nil
+        }
+        fleet.host.terminateThread = { _ in Issue.record("Stopped an idle thread") }
+        // Cold restart: current markers unknown, but M1 is durably frozen.
+        fleet.host.localStopMarkers = { _ in nil }
+        let consulted = Locked(false)
+        let quiet = Locked(false)
+        fleet.host.confirmLocalExit = { _, markers, done in
+            #expect(markers == ["m1"])
+            consulted.withValue { $0 = true }
+            done(quiet.current)
+        }
+        var sent = record()
+        sent.remoteAgentID = child
+        sent.targetHostID = host
+        sent.state = .cancelled
+        sent.cancelPending = true
+        let id = sent.id
+        var received = sent
+        received.state = .failed
+        received.cancelPending = nil
+        var entry = FleetDispatch.Inbound(record: received)
+        entry.localStopMarkers = ["m1"]
+        fleet.outbound[id] = sent
+        fleet.inbound[id] = entry
+        try #require(fleet.commitLedger())
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(consulted.current)
+        #expect(fleet.savedInbound[id]?.localStopMarkers == ["m1"])
+        quiet.withValue { $0 = true }
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == nil)
+        #expect(fleet.savedInbound[id]?.localStopMarkers == ["m1"])
+    }
+
+    @Test func localStopAdoptCommitsBeforeSignalling() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = localEngine(dir)
+        defer { fleet.stop() }
+        let parent = AgentID(), orphan = AgentID()
+        let stops = Locked<[AgentID]>([])
+        var local = record()
+        local.parentAgentID = parent
+        local.targetHostID = host
+        let id = local.id
+        fleet.host.terminateThread = { [id, orphan] agent in
+            stops.withValue { $0.append(agent) }
+            #expect(agent == orphan)
+            #expect(fleet.savedInbound[id]?.record.remoteAgentID == orphan)
+        }
+        var received = local
+        received.state = .failed
+        var thread = Agent(id: orphan, name: "Check", spaceID: SpaceID(), tabID: TabID())
+        thread.dispatchedFrom = DispatchedFrom(hostID: host, hostName: "A", agentID: parent, agentTitle: "P",
+                                              dispatchID: id, at: received.createdAt)
+        fleet.host.state = { [thread] in
+            var state = ShepherdState()
+            state.agents = [thread]
+            return state
+        }
+        fleet.outbound[id] = local
+        fleet.inbound[id] = .init(record: received)
+        try #require(fleet.commitLedger())
+        fail(FleetDispatch.inboundFile, on: fleet)
+        fleet.cancel(id)
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(stops.current.isEmpty)
+        #expect(fleet.inbound[id]?.record.remoteAgentID == nil)
+        fleet.writeLedger = FleetStore.write
+        fleet.evaluate()
+        #expect(stops.current == [orphan])
+        #expect(fleet.savedInbound[id]?.record.remoteAgentID == orphan)
+        #expect(fleet.record(id)?.cancelPending == true)
+        fleet.evaluate()
+        #expect(fleet.record(id)?.cancelPending == nil)
+        #expect(stops.current == [orphan])
+    }
+
+    @Test func localStopSignalsDesignThreadDespiteFailedNote() async throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = localEngine(dir)
+        defer { fleet.stop() }
+        let parent = AgentID(), child = AgentID()
+        let stops = Locked<[AgentID]>([])
+        fleet.host.terminateThread = { agent in stops.withValue { $0.append(agent) } }
+        let failWrites = Locked(false)
+        fleet.writeLedger = { [failWrites] data, url in
+            if failWrites.current, url.lastPathComponent == FleetDispatch.inboundFile { return false }
+            return FleetStore.write(data, to: url)
+        }
+        fleet.host.createThread = { [failWrites] _ in
+            failWrites.withValue { $0 = true }
+            return .success(child)
+        }
+        fleet.host.sendDesignReferences = { _, _, _ in throw RemoteCreateAgentError("pieces unavailable") }
+        var local = record()
+        local.parentAgentID = parent
+        local.targetHostID = host
+        local.state = .preparing
+        local.designReferences = ["piece"]
+        let id = local.id
+        fleet.inbound[id] = .init(record: local)
+        try #require(fleet.commitLedger(.inbound(id)))
+        fleet.prepare(id, space: Space(name: "repo", path: dir.path), requestedBranch: nil)
+        try await FleetDispatchTests.wait("design pieces to fail") {
+            fleet.working[id] == nil && fleet.inbound[id]?.record.state == .failed
+        }
+        // One-shot: the signal cannot wait for the write, but the receipt stays clean for adoption.
+        #expect(stops.current == [child])
+        #expect(fleet.inbound[id]?.record.remoteAgentID == nil)
+        #expect(fleet.savedInbound[id]?.record.state == .preparing)
+    }
+
+    @Test func localStopProvesExitWhenBoundSessionDead() throws {
+        let dir = try makeScratchDirectory("ledger")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fleet = localEngine(dir)
+        defer { fleet.stop() }
+        let child = AgentID()
+        fleet.host.threadFacts = { [child] id in
+            id == child ? FleetThreadFacts(status: .idle, waitingOn: nil, lastThreadEventAt: nil, completedAt: nil, worktree: nil, failure: nil,
+                                            served: true, waitingOnHelpers: false, alive: false) : nil
+        }
+        fleet.host.terminateThread = { _ in Issue.record("Stopped an idle thread") }
+        let consulted = Locked(false)
+        let quiet = Locked(false)
+        fleet.host.confirmLocalExit = { _, _, done in consulted.withValue { $0 = true }; done(quiet.current) }
+        var local = record()
+        local.remoteAgentID = child
+        local.targetHostID = host
+        let id = local.id
+        var received = local
+        received.state = .failed
+        fleet.outbound[id] = local
+        fleet.inbound[id] = .init(record: received)
+        try #require(fleet.commitLedger())
+        fleet.cancel(id)
+        #expect(fleet.record(id)?.cancelPending == true)
+        #expect(consulted.current)
+        quiet.withValue { $0 = true }
+        fleet.evaluate()
         #expect(fleet.record(id)?.cancelPending == nil)
     }
 

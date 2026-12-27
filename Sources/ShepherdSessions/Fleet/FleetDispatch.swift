@@ -151,6 +151,8 @@ struct FleetThreadFacts: Sendable {
     var served = true
     /// Its turn ended to wait on background helpers (`SessionServer+Helpers.swift`).
     var waitingOnHelpers = false
+    /// Its bound session is actually alive right now. Distinct from `served`: a dead session can still read servable.
+    var alive = true
 }
 
 /// Dispatch (`fleet.dispatch.v1`): a thread on this Mac sends work to another, which makes a fresh
@@ -190,6 +192,9 @@ final class FleetDispatch: @unchecked Sendable {
         var cancelledBySender = false
         /// Local only, never sent on the wire or used to authorize signals. Frozen before the receiver records cancellation.
         var localStopMarkers: Set<String>?
+        /// Local only. Its pre-crash launch markers are gone (cold-restart orphan): exit can never be proven,
+        /// so a Stop must retain forever rather than settle or substitute a later session's markers.
+        var localStopUnprovable = false
     }
 
     let queue: DispatchQueue
@@ -1654,12 +1659,18 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// A thread came out for a try that will not run it (stopped first, orphaned by a crash, or its design pieces
     /// failed): name it on the receipt with its launch markers, so a local Stop proves its exit instead of missing it.
-    func noteCreatedThread(_ id: UUID, _ agent: AgentID) {
-        guard var entry = inbound[id] else { return }
+    /// True when the naming reached disk; a failure leaves the entry dirty for the caller to restore or recommit.
+    @discardableResult
+    func noteCreatedThread(_ id: UUID, _ agent: AgentID) -> Bool {
+        guard var entry = inbound[id] else { return false }
         entry.record.remoteAgentID = agent
-        if let owned = host.localStopMarkers(entry.record), !owned.isEmpty { entry.localStopMarkers = owned }
+        if let owned = host.localStopMarkers(entry.record), !owned.isEmpty {
+            entry.localStopMarkers = owned
+        } else {
+            entry.localStopUnprovable = true
+        }
         inbound[id] = entry
-        save()
+        return commitLedger(.inbound(id))
     }
 
     /// Same queue, two independent durable receipts. Never route a generic
@@ -1677,6 +1688,9 @@ final class FleetDispatch: @unchecked Sendable {
         guard !cancelling.contains(cancel), let entry = inbound[id], matches(entry.record),
               let saved = savedInbound[id], matches(saved.record),
               saved.record.createdAt == entry.record.createdAt else { return }
+        // A cold-restart orphan whose pre-crash markers are gone can never prove exit: a later session must
+        // neither fast-settle nor substitute its markers. Retain forever instead of settling without proof.
+        if entry.localStopUnprovable { return }
         // Nothing to stop, durably: no thread was ever made for this try and creation has drained. A thread
         // that arrives late names itself on the receipt first (`prepared`), which takes the proof path below.
         // A crash between `createThread` and `prepared` orphans the thread in host state instead: adopt it
@@ -1686,7 +1700,11 @@ final class FleetDispatch: @unchecked Sendable {
             let orphans = orphanStopThreads(for: entry.record)
             if orphans.isEmpty { return cancelSettled(id, on: hostID) }
             if orphans.count == 1, orphans[0].movedTo == nil {
-                noteCreatedThread(id, orphans[0].id)
+                // Fence first, durably: only a committed adoption earns its signal.
+                guard noteCreatedThread(id, orphans[0].id) else {
+                    inbound[id] = entry
+                    return
+                }
                 host.terminateThread(orphans[0].id)
             }
             return
@@ -1698,15 +1716,15 @@ final class FleetDispatch: @unchecked Sendable {
         if entry == saved, [.done, .failed].contains(entry.record.state),
            working[id] == nil, clones[id] == nil, let agent = entry.record.remoteAgentID,
            entry.localStopMarkers == nil, let facts = host.threadFacts(agent),
-           facts.served, !facts.waitingOnHelpers, facts.stopProblem == nil,
+           facts.served, facts.alive, !facts.waitingOnHelpers, facts.stopProblem == nil,
            facts.status == .idle || facts.status == .done,
            let owned = host.localStopMarkers(entry.record), !owned.isEmpty {
             return cancelSettled(id, on: hostID)
         }
-        // No receipt yet means no signal went out (control signals only after it commits), so the fence follows
-        // the thread as it stands. After the receipt the frozen markers stand: a later session's markers cannot
-        // substitute for a missing receipt after a crash.
-        if !entry.cancelledBySender, entry.record.remoteAgentID != nil {
+        // No receipt yet and nothing durably frozen means no signal went out (control signals only after it
+        // commits), so the fence follows the thread as it stands. Already-frozen markers stand as they are: a
+        // later session's markers cannot substitute for them, and a cold restart must not wedge on them.
+        if !entry.cancelledBySender, entry.record.remoteAgentID != nil, saved.localStopMarkers == nil {
             guard let owned = host.localStopMarkers(entry.record), !owned.isEmpty else { return }
             inbound[id]?.localStopMarkers = owned
         }
@@ -2109,6 +2127,7 @@ extension FleetDispatch.Inbound {
         madeRef = try c.decodeIfPresent(Bool.self, forKey: .madeRef) ?? false
         cancelledBySender = try c.decodeIfPresent(Bool.self, forKey: .cancelledBySender) ?? false
         localStopMarkers = try c.decodeIfPresent(Set<String>.self, forKey: .localStopMarkers)
+        localStopUnprovable = try c.decodeIfPresent(Bool.self, forKey: .localStopUnprovable) ?? false
     }
 }
 

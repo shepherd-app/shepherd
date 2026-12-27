@@ -288,11 +288,16 @@ extension FleetDispatch {
                 do {
                     try await self.host.sendDesignReferences(agent, Self.prompt(for: record, branch: branch), record.designReferences)
                 } catch {
-                    // The thread exists and was only asked once to stop: name it before failing, so a local
-                    // Stop proves its exit instead of settling past an unnamed receipt.
+                    // The thread exists: fence it durably first. When the write fails the receipt stays clean
+                    // so a later stop adopts (names and signals) it instead of missing it — but the signal
+                    // cannot wait, because this block runs once: skipping it would leave the thread running
+                    // free with no retry.
                     await self.queue.run {
+                        let before = self.inbound[id]
+                        if !self.noteCreatedThread(id, agent), let before {
+                            self.inbound[id] = before
+                        }
                         self.host.terminateThread(agent)
-                        self.noteCreatedThread(id, agent)
                     }
                     let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                     outcome = .failure(RemoteCreateAgentError("The thread started, but its design pieces didn't go: \(reason)"))

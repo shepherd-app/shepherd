@@ -2561,7 +2561,8 @@ public final class SessionServer: @unchecked Sendable {
                 return FleetThreadFacts(status: agent.status, waitingOn: agent.waitingOn, lastThreadEventAt: thread?.lastTurnEventAt,
                                         completedAt: agent.completedAt, worktree: agent.worktreePath, failure: thread?.turnFailure,
                                         stopProblem: sessionID.flatMap { self.keptStarts[$0]?.problem } ?? self.unboundStarts[agentID], served: thread?.isServable == true,
-                                        waitingOnHelpers: self.isWaitingOnHelpers(agentID))
+                                        waitingOnHelpers: self.isWaitingOnHelpers(agentID),
+                                        alive: sessionID.flatMap { self.sessions[$0]?.isAlive } == true)
             },
             threadResult: { [weak self] agentID in
                 guard let thread = self?.rpcThread(forAgent: agentID) else { return nil }
