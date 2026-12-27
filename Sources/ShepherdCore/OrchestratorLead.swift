@@ -376,7 +376,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
 
     private mutating func trim() {
         let pending = Set(updates.map(\.work))
-        let settled = work.filter { !$0.state.isOpen && $0.threadID == nil && !pending.contains($0.id) }
+        // Quarantined merges stay on the board: dropping one would silently unblock its dependents.
+        let settled = work.filter { !$0.state.isOpen && $0.threadID == nil && !pending.contains($0.id) && !$0.needsOutcomeValidation }
         guard settled.count > Self.settledLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }

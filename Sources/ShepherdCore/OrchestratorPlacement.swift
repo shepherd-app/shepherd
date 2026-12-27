@@ -112,7 +112,9 @@ extension OrchestratorRemote {
 extension OrchestratorWork {
     public var needsOutcomeValidation: Bool {
         guard let remote = placement?.remote, remote.verifiedLaunch != OrchestratorRemote.Launch(self) else { return false }
-        return state == .inReview || (state == .done && remote.result != nil)
+        // A merge settled before launch validation, or after the launch changed, is still
+        // an unverified outcome: it authorizes neither dependents nor PR reporting.
+        return state == .inReview || ((state == .done || state == .merged) && remote.result != nil)
     }
 
     public var followsRemote: Bool {

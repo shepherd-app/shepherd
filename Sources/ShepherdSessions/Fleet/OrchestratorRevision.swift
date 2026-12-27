@@ -25,6 +25,7 @@ struct OrchestratorRevision: Equatable, Sendable {
         var revision: Self?
         for id in sources.sorted() {
             guard let work = lead[id] else { throw OrchestratorRefusal("Missing prerequisite W\(id).") }
+            if work.needsOutcomeValidation { throw OrchestratorRefusal("W\(id) is verifying its stored Fleet result. Wait for it before depending on it.") }
             if item.reviews != id, work.state == .merged || work.state == .done { continue }
             guard work.state == .inReview, work.spaceID == item.spaceID, work.placement?.remote == nil,
                   let branch = work.branch, ChangesService.isSafeName(branch) else {

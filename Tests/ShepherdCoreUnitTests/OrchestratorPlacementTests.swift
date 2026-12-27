@@ -114,6 +114,92 @@ struct OrchestratorPlacementTests {
         }
     }
 
+    @Test func legacyMergedOutcomeCannotAuthorizeDependentsOrReports() throws {
+        var record = FleetDispatchRecord(id: remote.dispatchID, parentHostID: UUID(), parentHostName: "sender",
+            targetHostID: remote.hostID, state: .delivering, title: "Ship", task: "Run", repoKey: remote.repoKey,
+            commitSHA: remote.commit, branch: "fleet/ship", model: "codex:openai/gpt", thinking: "high", remoteAgentID: AgentID(), resultText: "report", createdAt: 0)
+        record.orchestratorWork = 1
+        record.workerRevision = 5
+        record.workerStarted = true
+        let head = String(repeating: "d", count: 40)
+        record.resultBranchFacts = .init(branch: "fleet/ship", head: head)
+        var lead = try claimed()
+        lead.observeRemote(1, dispatch: remote.dispatchID, record: record, at: now)
+        let verified = try #require(lead[1])
+        #expect(verified.needsOutcomeValidation == false)
+        let mergedPR = OrchestratorPullRequest(number: 8, url: "https://github.com/team/web/pull/8", merged: true, head: head)
+        let applied = lead.observeRemotePull(verified, mergedPR, at: now)
+        #expect(applied)
+        #expect(lead[1]?.state == .merged)
+        // Strip the proof: state written before launch validation carried no verifiedLaunch.
+        var legacy = try #require(lead[1]?.placement?.remote)
+        legacy.verifiedLaunch = nil
+        lead.work[0].placement = .fleet(legacy)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let item = try #require(lead[1])
+        #expect(item.needsOutcomeValidation)
+        let next = try lead.add(.init(title: "Next", brief: "Run", spaceID: SpaceID(), after: [1]), at: now)
+        #expect(lead.blocker(of: try #require(lead[next])) == "Verifying W1 on Fleet")
+        #expect(lead.startable.isEmpty)
+        #expect(lead.claimRemote(next, remote: remote, model: "m", thinking: .off, at: now) == false)
+        var bad = record
+        bad.model = "other"
+        var rejected = lead
+        rejected.validateOutcome(item, record: bad, at: now)
+        #expect(rejected[1]?.state == .failed && rejected[1]?.placement?.remote?.result == nil)
+        #expect(rejected[1]?.pullRequest == nil)
+        let before = lead.updates
+        lead.validateOutcome(item, record: record, at: now)
+        #expect(lead[1]?.state == .merged && lead[1]?.needsOutcomeValidation == false)
+        #expect(lead.updates == before)
+        #expect(lead.blocker(of: try #require(lead[next])) == nil)
+        // A merge with no stored worker outcome is a settlement, not an outcome to validate.
+        var bare = try #require(lead[1]?.placement?.remote)
+        bare.result = nil
+        bare.verifiedLaunch = nil
+        lead.work[0].placement = .fleet(bare)
+        #expect(lead[1]?.needsOutcomeValidation == false)
+    }
+
+    @Test func trimKeepsMergedWorkAwaitingOutcomeValidation() throws {
+        var lead = OrchestratorLead()
+        var ids: [Int] = []
+        for n in 1...61 {
+            let space = SpaceID()
+            let id = try lead.add(.init(title: "Ship \(n)", brief: "Run", spaceID: space), at: now)
+            let dispatch = UUID()
+            let host = UUID()
+            let placement = OrchestratorRemote(dispatchID: dispatch, hostID: host, name: "Studio", repoKey: "example.org/team/web", commit: String(repeating: "a", count: 40))
+            let claimedRemote = lead.claimRemote(id, remote: placement, model: "m", thinking: .off, at: now)
+            #expect(claimedRemote)
+            var receipt = FleetDispatchRecord(id: dispatch, parentHostID: UUID(), parentHostName: "sender",
+                targetHostID: host, state: .delivering, title: "Ship", task: "Run", repoKey: placement.repoKey,
+                commitSHA: placement.commit, branch: "fleet/ship", model: "m", thinking: "off", remoteAgentID: AgentID(), resultText: "report \(n)", createdAt: 0)
+            receipt.orchestratorWork = id
+            receipt.workerRevision = 1
+            receipt.workerStarted = true
+            let tip = String(repeating: "d", count: 40)
+            receipt.resultBranchFacts = .init(branch: "fleet/ship", head: tip)
+            lead.observeRemote(id, dispatch: dispatch, record: receipt, at: now)
+            let current = try #require(lead[id])
+            let merged = OrchestratorPullRequest(number: n, url: "https://github.com/team/web/pull/\(n)", merged: true, head: tip)
+            let observed = lead.observeRemotePull(current, merged, at: now)
+            #expect(observed)
+            ids.append(id)
+        }
+        lead.updates.removeAll()
+        // The oldest merge loses its launch proof, as state written before validation has none.
+        var legacy = try #require(lead[ids[0]]?.placement?.remote)
+        legacy.verifiedLaunch = nil
+        lead.work[0].placement = .fleet(legacy)
+        #expect(lead[ids[0]]?.needsOutcomeValidation == true)
+        let settled = try lead.add(.init(title: "Local", brief: "Run", spaceID: SpaceID()), at: now)
+        let count = lead.work.count
+        try lead.settle(settled, .stopped, note: "done", at: now)
+        #expect(lead.work.count < count)
+        #expect(lead[ids[0]] != nil)
+    }
+
     @Test func stopThenResumeDoesNotRedispatch() throws {
         var lead = try claimed()
         _ = lead.stop(at: now)
