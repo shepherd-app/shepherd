@@ -502,4 +502,103 @@ struct BranchGitTests {
             try GitWorktree.addExisting(repo: repo.clone.path, branch: "agent/refund-events")
         }
     }
+
+    @Test func branchShortcutsTagsAndMissingRefsFailClosedOnSwitchCreateRenameAndWorktree() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try git(["branch", "remote-only"], in: repo.origin)
+        try BranchGit.fetchAll(cwd: cwd)
+        try git(["branch", "local-only"], in: repo.clone)
+        try git(["tag", "only-tag"], in: repo.clone)
+        try git(["switch", "-q", "main"], in: repo.clone)
+        try git(["switch", "-q", "agent/refund-events"], in: repo.clone)
+        // `@{-1}` now expands to `main` in git; every branch API must refuse it.
+        #expect(BranchGit.invalidName("@{-1}", cwd: cwd) != nil)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.switchBranch(cwd: cwd, to: "@{-1}") }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.createBranch(cwd: cwd, name: "@{-1}") }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.renameBranch(cwd: cwd, from: "@{-1}", to: "renamed") }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.push(cwd: cwd, branch: "@{-1}") }
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.add(repo: cwd, branch: "@{-1}") }
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.addExisting(repo: cwd, branch: "@{-1}") }
+        #expect(try repo.branch() == "agent/refund-events")
+
+        // No DWIM remote-guess on local names, no tag detach, and no local fallback for missing `origin/<name>`.
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.switchBranch(cwd: cwd, to: "remote-only") }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.switchBranch(cwd: cwd, to: "only-tag") }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.switchBranch(cwd: cwd, to: "origin/local-only") }
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.addExisting(repo: cwd, branch: "remote-only") }
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.addExisting(repo: cwd, branch: "only-tag") }
+        #expect(throws: GitWorktree.Failure.self) { try GitWorktree.addExisting(repo: cwd, branch: "origin/local-only") }
+        #expect(throws: (any Error).self) { try git(["show-ref", "--verify", "refs/heads/remote-only"], in: repo.clone) }
+        #expect(try repo.branch() == "agent/refund-events")
+
+        // Parent/child ref conflicts and unreadable directories fail closed in invalidName.
+        #expect(BranchGit.invalidName("agent", cwd: cwd) != nil)
+        #expect(BranchGit.invalidName("main/sub", cwd: cwd) != nil)
+        let nonRepo = try makeScratchDirectory("not-git")
+        defer { try? FileManager.default.removeItem(at: nonRepo) }
+        #expect(BranchGit.invalidName("valid-name", cwd: nonRepo.path) != nil)
+
+        // Switch, create, and rename all refuse while a merge conflict is in progress.
+        try repo.commit("ledger.go", "a\nours\n", in: repo.clone)
+        try repo.commit("ledger.go", "a\ntheirs\n", in: repo.origin)
+        _ = try BranchGit.update(cwd: cwd, base: "main", rebase: false)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.switchBranch(cwd: cwd, to: "main") }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.createBranch(cwd: cwd, name: "during-merge") }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.renameBranch(cwd: cwd, from: "agent/refund-events", to: "during-merge") }
+        try BranchGit.abort(cwd: cwd, .merge)
+    }
+
+    @Test func danglingOriginSymrefIsBlockedBeforeFetchAndForcePushedOriginBranchesStillFetch() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try git(["branch", "poison"], in: repo.origin)
+        try git(["symbolic-ref", "refs/remotes/origin/poison", "refs/heads/victim"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.fetchBase(cwd: cwd, base: "poison") }
+        #expect(throws: BranchGit.Failure.self) { try BranchGit.fetchAll(cwd: cwd) }
+        #expect(!GitWorktree.fetch(repo: cwd, branch: "poison"))
+        #expect(throws: (any Error).self) { try git(["show-ref", "--verify", "refs/heads/victim"], in: repo.clone) }
+
+        // Remove the poisoned symref, rewrite a remote branch, and verify guarded fetches still update remote-tracking refs.
+        try git(["update-ref", "--no-deref", "-d", "refs/remotes/origin/poison"], in: repo.clone)
+        try BranchGit.fetchAll(cwd: cwd)
+        try git(["switch", "-q", "poison"], in: repo.origin)
+        try git(["commit", "-q", "--amend", "--allow-empty", "-m", "rewritten"], in: repo.origin)
+        let rewritten = try git(["rev-parse", "HEAD"], in: repo.origin).trimmingCharacters(in: .whitespacesAndNewlines)
+        try git(["switch", "-q", "main"], in: repo.origin)
+        try BranchGit.fetchAll(cwd: cwd)
+        #expect(try repo.head("refs/remotes/origin/poison") == rewritten)
+    }
+
+    @Test func requireOriginAndGitWorktreeFetchAndCardReaderFailClosed() throws {
+        let repo = try Clone()
+        defer { repo.remove() }
+        let cwd = repo.clone.path
+        try git(["branch", "release"], in: repo.clone)
+        try git(["tag", "tagged-base"], in: repo.clone)
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.confirmUpdate(cwd: cwd, base: "release", requireOrigin: true)
+        }
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.update(cwd: cwd, base: "release", rebase: true, requiresFetch: true, requireOrigin: true)
+        }
+        #expect(throws: BranchGit.Failure.self) {
+            try BranchGit.confirmUpdate(cwd: cwd, base: "agent/refund-events")
+        }
+        #expect(!BranchGit.hasOriginRef(cwd: cwd, base: "main~0"))
+        #expect(BranchCardGitReader.read(cwd: cwd, base: "tagged-base").base == nil)
+        #expect(BranchCardGitReader.read(cwd: cwd, base: "origin/release").base == nil)
+
+        // Custom origin mapping is also rejected by GitWorktree.fetch before contacting origin.
+        let head = try repo.head()
+        try git(["branch", "victim"], in: repo.clone)
+        try repo.commit("main.txt", "changed\n", in: repo.origin)
+        try git(["config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/heads/victim"], in: repo.clone)
+        try git(["config", "remote.origin.uploadpack", "touch contacted; git upload-pack"], in: repo.clone)
+        #expect(!GitWorktree.fetch(repo: cwd, branch: "main"))
+        #expect(!FileManager.default.fileExists(atPath: cwd + "/contacted"))
+        #expect(try repo.head("victim") == head)
+    }
 }

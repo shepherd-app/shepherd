@@ -275,6 +275,47 @@ struct WorktreeHostingTests {
         #expect(try git(["rev-parse", "HEAD"], in: tree) == head)
     }
 
+    @Test func remoteUpdateUsesOriginPrefixedRecordedBaseAndRefusesManualBase() async throws {
+        let hosted = try await host()
+        defer { hosted.stop() }
+        let origin = hosted.scratch.dir.appendingPathComponent("origin.git")
+        try git(["init", "-q", "--bare", "--initial-branch=main", origin.path], in: hosted.scratch.dir)
+        try git(["remote", "add", "origin", origin.path], in: hosted.repo)
+        try git(["push", "-q", "-u", "origin", "main"], in: hosted.repo)
+        try git(["remote", "set-head", "origin", "main"], in: hosted.repo)
+
+        let checkout = try GitWorktree.add(repo: hosted.repo.path, branch: "agent/fix-origin", from: "origin/main")
+        let tree = URL(fileURLWithPath: checkout)
+        try commit("fix\n", to: "fix.txt", message: "fix", in: tree)
+        let pane = LeafPane(cwd: checkout)
+        let tab = ShepherdCore.Tab(spaceID: hosted.space.id, order: 0, layout: .leaf(pane))
+        let agent = Agent(name: "fix-origin", spaceID: hosted.space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true,
+                          worktreeBranch: "agent/fix-origin", worktreeBase: "origin/main", worktreePath: checkout)
+        try await hosted.scratch.server.addAgent(agent, withTab: tab)
+
+        // Advance origin/main directly via primary checkout push.
+        try commit("# acme-web\nupstream\n", to: "README.md", message: "upstream", in: hosted.repo)
+        try git(["push", "-q", "origin", "main"], in: hosted.repo)
+        let upstreamTip = try git(["rev-parse", "HEAD"], in: hosted.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // A manual/non-recorded base is refused.
+        try git(["branch", "other"], in: tree)
+        await #expect(throws: (any Error).self) {
+            _ = try await hosted.client.agentQuery(agentID: agent.id, query: .branchUpdate(base: "other", rebase: true))
+        }
+
+        // The recorded `origin/main` base matches the short base name `"main"` from `.branchStatus`.
+        guard case .branchStatus(let status) = try await hosted.client.agentQuery(agentID: agent.id, query: .branchStatus) else {
+            Issue.record("expected branch status"); return
+        }
+        #expect(status.base == "main")
+        guard case .branchUpdate(let conflict) = try await hosted.client.agentQuery(agentID: agent.id, query: .branchUpdate(base: "main", rebase: true)) else {
+            Issue.record("expected branch update"); return
+        }
+        #expect(conflict == nil)
+        #expect(try git(["rev-parse", "HEAD~1"], in: tree).trimmingCharacters(in: .whitespacesAndNewlines) == upstreamTip)
+    }
+
     /// A device stops waiting long before the Mac's own Update would, so the host's limit for it is shorter.
     @Test func aDevicesUpdateStopsAtItsOwnShorterLimit() async throws {
         let hosted = try await host()

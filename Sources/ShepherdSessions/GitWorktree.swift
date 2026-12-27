@@ -167,14 +167,18 @@ public enum GitWorktree {
     /// `checkout: false` (`--no-checkout`) makes the worktree and its branch and leaves the folder empty but for its
     /// `.git` file: a fleet dispatch fills it itself, from files it already holds.
     public static func add(repo: String, branch: String, from startPoint: String? = nil, checkout: Bool = true) throws -> String {
+        let repoPath = (repo as NSString).expandingTildeInPath
+        guard !branch.isEmpty, !branch.hasPrefix("-"), !branch.contains("\0"),
+              (try? run(["-C", repoPath, "check-ref-format", "--branch", branch])) == branch + "\n" else {
+            throw Failure(message: "“\(branch)” isn’t a valid branch name.")
+        }
         let destination = destination(repo: repo, branch: branch)
         let arguments = try addArguments(destination: destination, branch: branch, from: startPoint, checkout: checkout)
-        let repo = (repo as NSString).expandingTildeInPath
         try retryingUnreadableSibling {
-            try run(["-C", repo] + parallelCheckout(repo: repo) + arguments)
+            try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + arguments)
         } cleanup: {
             // git made the branch before it failed; `-b` refuses one that was there already, so this one is ours.
-            _ = try? run(["-C", repo, "branch", "-D", "--", branch])
+            _ = try? run(["-C", repoPath, "branch", "-D", "--", branch])
         }
         return destination
     }
@@ -223,18 +227,40 @@ public enum GitWorktree {
         let repoPath = (repo as NSString).expandingTildeInPath
         let remote = branch.hasPrefix("origin/")
         let local = remote ? String(branch.dropFirst("origin/".count)) : branch
-        guard !local.hasPrefix("-"), (try? run(["-C", repoPath, "check-ref-format", "--branch", local])) != nil else {
+        guard !local.isEmpty, !local.hasPrefix("-"), !local.contains("\0"),
+              (try? run(["-C", repoPath, "check-ref-format", "--branch", local])) == local + "\n" else {
             throw Failure(message: "“\(branch)” isn’t a valid branch name.")
         }
+        func verifyCommitRef(_ ref: String) throws {
+            guard (try? run(["-C", repoPath, "symbolic-ref", "--quiet", ref])) == nil else {
+                throw Failure(message: "“\(branch)” isn’t a branch.")
+            }
+            let oid = try run(["-C", repoPath, "show-ref", "--verify", "--hash", ref])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard try run(["-C", repoPath, "cat-file", "-t", oid]).trimmingCharacters(in: .whitespacesAndNewlines) == "commit" else {
+                throw Failure(message: "“\(branch)” isn’t a branch.")
+            }
+        }
+        if remote { try verifyCommitRef("refs/remotes/origin/\(local)") }
         let destination = destination(repo: repo, branch: local)
         guard !FileManager.default.fileExists(atPath: destination) else { throw Failure(message: "\(destination) already exists") }
-        let hasLocal = (try? run(["-C", repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/\(local)"])) != nil
+        let localRef = "refs/heads/\(local)"
+        let hasLocal = try run(["-C", repoPath, "for-each-ref", "--format=%(refname)", localRef])
+            .split(separator: "\n").contains { $0.utf8.elementsEqual(localRef.utf8) }
         if remote, !hasLocal {
+            guard (try? run(["-C", repoPath, "symbolic-ref", "--quiet", localRef])) == nil else {
+                throw Failure(message: "“\(branch)” isn’t a branch.")
+            }
             try retryingUnreadableSibling {
-                try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + ["worktree", "add", "--track", "-b", local, "--", destination, "refs/remotes/\(branch)"])
+                try run(["-C", repoPath] + parallelCheckout(repo: repoPath)
+                        + ["worktree", "add", "--no-guess-remote", "--track", "-b", local, "--", destination, "refs/remotes/origin/\(local)"])
             } cleanup: { _ = try? run(["-C", repoPath, "branch", "-D", "--", local]) }
         } else {
-            try retryingUnreadableSibling { try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + ["worktree", "add", "--", destination, local]) }
+            guard hasLocal else { throw Failure(message: "Branch “\(local)” doesn’t exist.") }
+            try verifyCommitRef(localRef)
+            try retryingUnreadableSibling {
+                try run(["-C", repoPath] + parallelCheckout(repo: repoPath) + ["worktree", "add", "--no-guess-remote", "--", destination, local])
+            }
         }
         return (destination, local)
     }
@@ -250,28 +276,26 @@ public enum GitWorktree {
     public static func defaultBranch(repo: String, network: Bool = true) -> String? {
         let repoPath = (repo as NSString).expandingTildeInPath
         func read() -> String? {
-            guard let out = try? run(["-C", repoPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) else {
+            guard let out = try? run(["-C", repoPath, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]) else {
                 return nil
             }
-            let short = out.trimmingCharacters(in: .whitespacesAndNewlines)
-            return short.hasPrefix("origin/") ? String(short.dropFirst("origin/".count)) : short
+            let full = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard full.hasPrefix("refs/remotes/origin/"), full != "refs/remotes/origin/HEAD" else { return nil }
+            return String(full.dropFirst("refs/remotes/origin/".count))
         }
         if let branch = read() { return branch }
-        if network {
+        if network, BranchGit.hasSafeOrigin(cwd: repoPath) {
             _ = try? run(["-C", repoPath, "remote", "set-head", "origin", "--auto"], timeout: networkTimeout)
             if let branch = read() { return branch }
         }
         return ["main", "master"].first { name in
-            (try? run(["-C", repoPath, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(name)"])) != nil
+            BranchGit.hasOriginRef(cwd: repoPath, base: name)
         }
     }
 
     /// Fetch a literal branch, never an option or a refspec; false on failure (offline, no remote).
     public static func fetch(repo: String, branch: String) -> Bool {
-        let repoPath = (repo as NSString).expandingTildeInPath
-        let ref = "refs/heads/\(branch)"
-        guard (try? run(["-C", repoPath, "check-ref-format", ref])) != nil else { return false }
-        return (try? run(["-C", repoPath, "fetch", "--quiet", "--no-progress", "--", "origin", ref], timeout: networkTimeout)) != nil
+        (try? BranchGit.fetchOrigin(cwd: repo, branch: branch, allowOptionLikeName: true)) != nil
     }
 
     /// A branch the user picked as the base honours Settings ▸ Worktrees ▸ Fetch before creating

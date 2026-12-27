@@ -400,6 +400,8 @@ extension SessionServer {
                                                     pull: git.base == branch ? nil : await pull, conflict: conflict(stopped)))
         case .branchUpdate(let base, let rebase):
             let recorded = agent.worktreeBase
+            let recordedName = recorded.map(BranchCardGitReader.baseName)
+            let requireOrigin = recorded?.hasPrefix("origin/") ?? true
             let branch = agent.checkout?.branch ?? agent.worktreeBranch
             // Update rewrites the tree for the person: no turn running meanwhile takes it for the agent's.
             let span = UUID()
@@ -410,12 +412,12 @@ extension SessionServer {
             let limit = BranchGit.deviceUpdateTimeout
             // The device's dialog says the base is fetched first, and it shows nothing but a failure.
             let outcome = try await Task.detached {
-                let allowed = recorded ?? BranchCardGitReader.read(cwd: cwd, base: nil).base
+                let allowed = recordedName ?? BranchCardGitReader.read(cwd: cwd, base: nil).base
                 guard let allowed, allowed.utf8.elementsEqual(base.utf8), let branch else {
                     throw BranchGit.Failure(message: "Refresh the thread’s branch and base before updating.")
                 }
                 return try BranchGit.update(cwd: cwd, base: allowed, rebase: rebase, timeout: limit,
-                                            requiresFetch: true, expectedBranch: branch)
+                                            requiresFetch: true, expectedBranch: branch, requireOrigin: requireOrigin)
             }.value
             if case .conflict(let stopped) = outcome { return .branchUpdate(conflict(stopped)) }
             return .branchUpdate(nil)
