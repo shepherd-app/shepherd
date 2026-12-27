@@ -16,7 +16,7 @@ struct ExtensionMessageTests {
     static func caseName(_ message: ExtensionMessage) -> String {
         switch message {
         case .setAgentStatus, .setAgentName, .setAgentSession, .setAgentChildren, .notify, .helloAgent, .responseTiming, .nativeQueueBoundary, .parkForUpdate,
-             .helloChildren, .stopBashProcesses, .resolveChildModel, .childScope, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
+             .helloChildren, .stopBashProcesses, .resolveChildModel, .cancelChildModel, .childScope, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
              .sendPaneInput, .readPane, .requestReview, .app, .generateTitle, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived,
              .coordinateAgent, .agentResponse, .cancelAgentRequest, .createAutomation, .listAutomations,
              .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction,
@@ -30,7 +30,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 93
+    static let caseCount = 94
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -75,6 +75,7 @@ struct ExtensionMessageTests {
         .helloAgent(agentID: agent),
         .helloChildren(agentID: agent, projectScopes: true),
         .stopBashProcesses(agentID: agent, bashScope: UUID(uuidString: "10000000-0000-0000-0000-000000000000")!),
+        .cancelChildModel(id: 74, agentID: agent),
         .resolveChildModel(id: 75, agentID: agent, model: "openai/fixture", thinking: "high"),
         .resolveChildModel(id: 76, agentID: agent, model: "pi:fixture/fixture", thinking: nil),
         .childScope(id: 77, agentID: agent, sessionID: "session", userTimestamp: 1234),
@@ -248,7 +249,7 @@ struct ExtensionMessageTests {
         "startAutomation", "stopAutomation",
     ]
     /// Messages that carry an `id` and are never answered with one.
-    static let neverAnswered: Set<String> = ["childCommandResult", "cancelAgentRequest"]
+    static let neverAnswered: Set<String> = ["childCommandResult", "cancelAgentRequest", "cancelChildModel"]
 
     /// The server serves a message only on a connection opened by the pi of the agent it speaks
     /// for: that agent is the one the message's wire form names as `agentID`.

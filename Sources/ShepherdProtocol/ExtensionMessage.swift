@@ -69,6 +69,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     case stopBashProcesses(agentID: AgentID, bashScope: UUID)
     /// Read-only preflight on the registered Pi children channel. Never starts a run.
     case resolveChildModel(id: Int, agentID: AgentID, model: String, thinking: String?)
+    /// Abandon just this connection's matching preflight. No response.
+    case cancelChildModel(id: Int, agentID: AgentID)
     case childScope(id: Int, agentID: AgentID, sessionID: String, userTimestamp: Double?)
     /// Outcome of a `childCommand`; `error` is nil on success.
     case childCommandResult(id: Int, error: String?)
@@ -342,7 +344,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     private enum Kind: String, Codable {
         case app
         case setAgentStatus, setAgentName, setAgentSession, setAgentChildren, notify, helloAgent, responseTiming, nativeQueueBoundary, parkForUpdate
-        case helloChildren, stopBashProcesses, childCommandResult, resolveChildModel, childScope, prepareProjectConfiguration
+        case helloChildren, stopBashProcesses, childCommandResult, resolveChildModel, cancelChildModel, childScope, prepareProjectConfiguration
         case listPanes, openPane, closePane, focusPane, sendPaneInput, readPane, requestReview
         case createAutomation, listAutomations, updateAutomation, deleteAutomation
         case startAutomation, stopAutomation
@@ -447,6 +449,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             self = .helloChildren(agentID: try c.decode(AgentID.self, forKey: .agentID), projectScopes: try c.decodeIfPresent(Bool.self, forKey: .projectScopes))
         case .stopBashProcesses:
             self = .stopBashProcesses(agentID: try c.decode(AgentID.self, forKey: .agentID), bashScope: try c.decode(UUID.self, forKey: .bashScope))
+        case .cancelChildModel:
+            self = .cancelChildModel(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
         case .resolveChildModel:
             self = .resolveChildModel(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                 model: try c.decode(String.self, forKey: .model), thinking: try c.decodeIfPresent(String.self, forKey: .thinking))
@@ -943,6 +947,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(Kind.stopBashProcesses, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(scope, forKey: .bashScope)
+        case .cancelChildModel(let id, let agentID):
+            try c.encode(Kind.cancelChildModel, forKey: .type)
+            try c.encode(id, forKey: .id); try c.encode(agentID, forKey: .agentID)
         case .resolveChildModel(let id, let agentID, let model, let thinking):
             try c.encode(Kind.resolveChildModel, forKey: .type)
             try c.encode(id, forKey: .id); try c.encode(agentID, forKey: .agentID)

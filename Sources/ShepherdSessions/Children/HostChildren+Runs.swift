@@ -899,14 +899,20 @@ extension HostChildren {
 
     /// The parent's thread ended: every helper and workflow stops, as when pi's session shuts down.
     func shutdown() {
-        let (all, flows): ([Run], [Workflow]) = lock.withLock {
+        let (all, flows, lookups): ([Run], [Workflow], [LaunchAnswer]) = lock.withLock {
             active = false
             pending.removeAll(); pendingOrder.removeAll()
             timer?.cancel(); timer = nil
             refresh?.cancel(); refresh = nil
             for watcher in watchers.values { watcher.cancel() }
             watchers.removeAll()
-            return (order.compactMap { runs[$0] }, Array(workflows.values))
+            let lookups = Array(resolving.values)
+            resolving.removeAll()
+            return (order.compactMap { runs[$0] }, Array(workflows.values), lookups)
+        }
+        for lookup in lookups {
+            lookup.task?.cancel()
+            lookup.gate.open()
         }
         for workflow in flows { workflow.cancellation.cancel() }
         for workflow in flows { workflow.done.wait(timeout: 10) }

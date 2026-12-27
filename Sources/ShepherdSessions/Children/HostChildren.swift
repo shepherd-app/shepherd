@@ -81,7 +81,9 @@ final class HostChildren: @unchecked Sendable {
     /// One question to the launch inventory, shared by the starts that ask it at once (a workflow's helpers on one model).
     final class LaunchAnswer: @unchecked Sendable {
         let gate = ChildGate()
-        /// Written before `gate` opens and read only after it.
+        /// Protected by the runtime lock. Only the last departing waiter retires the task.
+        var waiters: Set<UUID> = []
+        var task: Task<Void, Never>?
         var result: Result<LaunchInventory.Resolution, LaunchInventory.Problem>?
     }
 

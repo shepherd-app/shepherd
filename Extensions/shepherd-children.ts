@@ -1179,18 +1179,28 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (!socket || socket.destroyed) throw Error("Helper model check requires the connected Shepherd host.");
     const id = ++scopeSequence;
     const routed = await new Promise<string>((resolve, reject) => {
+      let sent = false;
+      const agentID = process.env.SHEPHERD_AGENT_ID;
       const send = () => {
-        if (scopeRequests.has(id)) socket.write(JSON.stringify({ type: "resolveChildModel", id,
-          agentID: process.env.SHEPHERD_AGENT_ID, model, thinking: effort }) + "\n");
+        if (!scopeRequests.has(id)) return;
+        socket.write(JSON.stringify({ type: "resolveChildModel", id, agentID, model, thinking: effort }) + "\n");
+        sent = true;
       };
       const clean = () => {
         scopeRequests.delete(id); clearTimeout(timer);
         socket.off("connect", send); signal?.removeEventListener("abort", abort);
       };
       const fail = error => { clean(); reject(error); };
-      const abort = () => fail(signal.reason);
+      const abandon = error => {
+        // Never disconnect a shared controller or cancel another caller's lookup.
+        if (sent && control === socket && !socket.destroyed && process.env.SHEPHERD_CHILD_MODEL_CANCEL === "1") {
+          socket.write(JSON.stringify({ type: "cancelChildModel", id, agentID }) + "\n");
+        }
+        fail(error);
+      };
+      const abort = () => abandon(signal.reason);
       // Allow the host’s 40-second inventory bound to report the actual refusal first.
-      const timer = setTimeout(() => fail(Error("Helper model check timed out. No helper started.")), 45_000);
+      const timer = setTimeout(() => abandon(Error("Helper model check timed out. No helper started.")), timers.modelBound ?? 45_000);
       timer.unref();
       scopeRequests.set(id, { timer, model, resolve: value => { clean(); resolve(value); }, reject: fail });
       signal?.addEventListener("abort", abort, { once: true });

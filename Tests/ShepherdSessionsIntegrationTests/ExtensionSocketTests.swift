@@ -325,6 +325,32 @@ struct ExtensionSocketTests {
         #expect(refused == HostChildren.noAntigravityHelpers)
     }
 
+    @Test func cancelledPiLookupCannotReplyOverAFreshRequest() async throws {
+        let entered = ChildGate(), release = ChildGate()
+        let h = try ScratchServer(modelCatalog: {
+            entered.open()
+            release.wait(timeout: 10)
+            return ModelListing(models: [], defaultModel: nil)
+        })
+        defer { release.open(); h.stop() }
+        let space = Fixture.space()
+        let worker = Fixture.agent(in: space)
+        try await h.seed(Fixture.workspace([worker], space: space))
+        let client = try ExtensionClient(path: h.socketPath)
+        try client.send(.helloChildren(agentID: worker.agent.id))
+        try client.send(.resolveChildModel(id: 1, agentID: worker.agent.id, model: "pi:fixture/old", thinking: nil))
+        try await eventually("lookup entered") { entered.isOpen }
+        try client.send(.cancelChildModel(id: 1, agentID: worker.agent.id))
+        // A barrier on the same socket: cancellation was handled before the old read returns.
+        try client.send(.resolveChildModel(id: 2, agentID: worker.agent.id, model: "unsupported:fixture/new", thinking: nil))
+        guard case .error(2, "child_model", let reason) = try await client.reply() else { throw WireError("Lookup channel was lost") }
+        #expect(reason.contains("unsupported:fixture/new"))
+        release.open()
+        try client.send(.resolveChildModel(id: 1, agentID: worker.agent.id, model: "pi:fixture/fresh", thinking: nil))
+        guard case .error(1, "child_model", let message) = try await client.reply() else { throw WireError("Fresh lookup did not reply") }
+        #expect(message.contains("pi:fixture/fresh") && !message.contains("fixture/old"))
+    }
+
     /// One children control channel per agent: a newer helloChildren replaces the old connection.
     @Test func aNewChildrenConnectionReplacesTheOldOne() async throws {
         let h = try ScratchServer.fresh()

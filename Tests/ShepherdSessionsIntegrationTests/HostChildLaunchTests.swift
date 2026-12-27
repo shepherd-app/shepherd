@@ -58,6 +58,7 @@ struct HostChildLaunchTests {
 
     private final class Asked: Sendable {
         let questions = OSAllocatedUnfairLock(initialState: [String]())
+        let cancelled = ChildGate()
         var all: [String] { questions.withLock { $0 } }
     }
 
@@ -71,7 +72,7 @@ struct HostChildLaunchTests {
                          defaults: ChildProfiles.Defaults = .init(), inventory: LaunchInventory = .init(choices: []),
                          asked: Asked = Asked(), slow: Duration? = nil, startBound: TimeInterval = 0.5,
                          unverifiedFirst: Bool = false, piModels: [String] = ["fixture/fixture"], codex: Bool = false,
-                         promptBound: TimeInterval = 0.5, resolveBound: TimeInterval? = nil, hold: ChildGate? = nil) throws -> HostChildren {
+                         promptBound: TimeInterval = 0.5, resolveBound: TimeInterval? = nil, hold: ChildGate? = nil, secondHold: ChildGate? = nil) throws -> HostChildren {
         let root = try scratch.make("child-launch")
         let profiles = root.appendingPathComponent("profiles")
         try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: true)
@@ -102,8 +103,16 @@ struct HostChildLaunchTests {
                                      publish: { _ in }, deliver: { _, _, done in done(.accepted) })
         host.resolveLaunch = { model, engine in
             let count = asked.questions.withLock { $0.append("\(engine.rawValue) \(model)"); return $0.count }
+            if let gate = count == 1 ? hold : count == 2 ? secondHold : nil {
+                // A blocking discovery can outlive cancellation. Observe cancellation immediately,
+                // but return its stale answer only when the test explicitly releases the probe.
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                        Thread.detachNewThread { gate.wait(timeout: 10); done.resume() }
+                    }
+                } onCancel: { asked.cancelled.open() }
+            }
             if unverifiedFirst, count == 1 { return .failure(.checking) }
-            if let hold, count == 1 { while !hold.isOpen { try? await Task.sleep(for: .milliseconds(5)) } }
             if let slow { try? await Task.sleep(for: slow) }
             do throws(LaunchInventory.Problem) { return .success(try inventory.resolve(model, engine: engine)) }
             catch { return .failure(error) }
@@ -462,6 +471,7 @@ struct HostChildLaunchTests {
         #expect(await ask(runtime) == .failure(.checking))
         #expect(runtime.handoffBlocker == nil && runtime.lock.withLock { runtime.resolving.isEmpty && runtime.lookupWaiters == 0 },
                 "nothing waits on it, so it holds nothing")
+        #expect(asked.cancelled.isOpen, "the timeout reached the underlying discovery task")
         // The first question is still unanswered. This one is its own, and is answered.
         #expect(try await ask(runtime).get().choice.engine == .kestrel)
         #expect(asked.all.count == 2)
@@ -469,6 +479,46 @@ struct HostChildLaunchTests {
         hold.open()
         #expect(try await ask(runtime).get().choice.engine == .kestrel)
         #expect(runtime.handoffBlocker == nil && runtime.lock.withLock { runtime.resolving.isEmpty })
+    }
+
+    @Test(arguments: [true, false])
+    func cancellingTheFinalWaiterFencesEvenALateCheckingReply(_ checking: Bool) async throws {
+        let asked = Asked(), firstGate = ChildGate(), nextGate = ChildGate(), cancellation = ToolCallCancellation()
+        let runtime = try runtime(inventory: .init(choices: [Self.choice(.kestrel)]), asked: asked,
+                                  unverifiedFirst: checking, hold: firstGate, secondHold: nextGate)
+        defer { firstGate.open(); nextGate.open(); runtime.shutdown() }
+        async let first = ask(runtime, cancellation: cancellation)
+        try await eventually("first probe entered") { asked.all.count == 1 }
+        let retired = try #require(runtime.lock.withLock { runtime.resolving.values.first })
+        let old = try #require(runtime.lock.withLock { retired.task })
+        cancellation.cancel()
+        #expect(await first == .failure(.checking))
+        #expect(old.isCancelled && asked.cancelled.isOpen)
+        async let replacement = ask(runtime)
+        try await eventually("retry gets its own discovery") { asked.all.count == 2 }
+        let fresh = try #require(runtime.lock.withLock { runtime.resolving.values.first })
+        firstGate.open()
+        await old.value
+        #expect(retired.result == nil && !retired.gate.isOpen)
+        #expect(asked.all.count == 2, "a cancelled checking response cannot issue another probe")
+        #expect(runtime.lock.withLock { runtime.resolving.values.first === fresh && !fresh.gate.isOpen })
+        nextGate.open()
+        #expect(try await replacement.get().choice.engine == .kestrel)
+        #expect(runtime.handoffBlocker == nil)
+    }
+
+    @Test func shuttingDownReleasesWaitersAndCancelsDiscovery() async throws {
+        let asked = Asked(), hold = ChildGate()
+        let runtime = try runtime(asked: asked, hold: hold)
+        defer { hold.open() }
+        async let result = ask(runtime)
+        try await eventually("lookup entered") { asked.all.count == 1 }
+        runtime.shutdown()
+        #expect(await result == .failure(.checking))
+        #expect(asked.cancelled.isOpen)
+        #expect(runtime.handoffBlocker == nil)
+        #expect(await ask(runtime) == .failure(.checking))
+        #expect(asked.all.count == 1)
     }
 
     @Test func aWaiterThatLeavesDoesNotTakeTheAnswerFromOneStillWaiting() async throws {
@@ -482,7 +532,11 @@ struct HostChildLaunchTests {
         cancellation.cancel()
         #expect(await first == .failure(.checking))
         #expect(runtime.lock.withLock { runtime.lookupWaiters == 1 } && runtime.handoffBlocker != nil, "one start still waits")
+        #expect(!asked.cancelled.isOpen)
+        async let third = ask(runtime)
+        try await eventually("a new waiter can still join the shared flight") { runtime.lock.withLock { runtime.lookupWaiters == 2 } }
         hold.open()
+        #expect(try await third.get().choice.engine == .kestrel)
         #expect(try await second.get().choice.engine == .kestrel)
         #expect(asked.all.count == 1 && runtime.handoffBlocker == nil)
     }

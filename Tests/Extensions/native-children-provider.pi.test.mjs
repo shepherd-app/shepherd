@@ -235,6 +235,46 @@ test("an older host never guesses Pi for a new bare call, even with the model lo
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a Pi lookup abort and timeout cancel only their own request, never the fresh retry", { timeout: 10000 }, async () => {
+  const dir = tempDir("cancel-route");
+  const frames = [], started = Promise.withResolvers();
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (!["resolveChildModel", "cancelChildModel"].includes(frame.type)) return;
+      frames.push(frame);
+      if (frame.type === "cancelChildModel") {
+        // Even a stale completion already in transit cannot satisfy a later attempt.
+        socket.write(JSON.stringify({ type: "error", id: frame.id, message: "stale" }) + "\n");
+      } else if (frame.model === "fixture/fresh") {
+        socket.write(JSON.stringify({ type: "error", id: frame.id, message: "fresh answer" }) + "\n");
+      } else started.resolve();
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const env = fixtureParentEnv(dir, scratchHome(dir));
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_CHILD_MODEL_CANCEL: "1" }, async () => {
+      const h = await harness(dir, { timers: { setInterval, clearInterval, modelBound: 500 } });
+      try {
+        const controller = new AbortController();
+        const aborted = assert.rejects(h.call("start", { task: "x", model: "fixture/held" }, controller.signal), /stop lookup/);
+        await started.promise;
+        controller.abort(Error("stop lookup"));
+        await aborted;
+        await assert.rejects(h.call("start", { task: "x", model: "fixture/held" }), /model check timed out/);
+        await assert.rejects(h.call("start", { task: "x", model: "fixture/fresh" }), /fresh answer/);
+        assert.deepEqual(frames.map(f => f.type), ["resolveChildModel", "cancelChildModel", "resolveChildModel", "cancelChildModel", "resolveChildModel"]);
+        assert.ok(frames.every(f => f.agentID === "fixture"));
+        assert.equal(frames[0].id, frames[1].id);
+        assert.equal(frames[2].id, frames[3].id);
+        assert.equal(new Set(frames.map(f => f.id)).size, 3);
+        assert.deepEqual(await h.call("result", {}), []);
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a Pi parent checks the host route and explicit effort before starting a helper", async () => {
   const dir = tempDir("route");
   const requests = [];

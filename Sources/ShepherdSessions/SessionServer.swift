@@ -137,7 +137,7 @@ public final class SessionServer: @unchecked Sendable {
         var agentID: AgentID?
         /// Set by helloChildren: the children extension's control channel for that agent.
         var childrenAgentID: AgentID?
-        let childLookupCancellation = ToolCallCancellation()
+        var childLookups: [Int: ToolCallCancellation] = [:]
         /// Set by the first setAgentStatus: the status extension's connection for that agent, which hears `drainingForUpdate`.
         var statusAgentID: AgentID?
         var projectChildScopes = false
@@ -7290,7 +7290,8 @@ public final class SessionServer: @unchecked Sendable {
         }
         fleet?.connectionClosed(client.fd)
         clients.removeValue(forKey: client.fd)
-        client.childLookupCancellation.cancel()
+        for lookup in client.childLookups.values { lookup.cancel() }
+        client.childLookups.removeAll()
         for span in client.personWrites { changes.endWrite(span) }
         client.personWrites.removeAll()
         for (token, request) in agentRequests where !request.deletionConfirmed && (request.caller === client || request.target === client) {
@@ -7365,6 +7366,7 @@ public final class SessionServer: @unchecked Sendable {
     private static func answeredRequestID(_ line: Data, _ message: ExtensionMessage) -> Int? {
         struct Header: Decodable { var id: Int? }
         if case .parkForUpdate = message { return nil }
+        if case .cancelChildModel = message { return nil }
         return (try? JSONDecoder().decode(Header.self, from: line))?.id
     }
 
@@ -7584,6 +7586,10 @@ public final class SessionServer: @unchecked Sendable {
             applyAgentSession(agentID: agentID, piSessionID: piSessionID)
         case .setAgentChildren(let agentID, let children, let resultPending):
             applyAgentChildren(agentID: agentID, children: children, resultPending: resultPending)
+        case .cancelChildModel(let id, let agentID):
+            guard client.childrenAgentID == agentID, let lookup = client.childLookups.removeValue(forKey: id) else { return }
+            client.outstanding[id] = nil
+            lookup.cancel()
         case .resolveChildModel(let id, let agentID, let model, let thinking):
             guard client.childrenAgentID == agentID, client.hostTools == nil, !client.isRemote,
                   store.state.agents.contains(where: { $0.id == agentID && ($0.engine ?? .pi) == .pi }) else {
@@ -7591,7 +7597,8 @@ public final class SessionServer: @unchecked Sendable {
                 return
             }
             // resolveModel waits on the selected inventory probes. Never block a server queue.
-            let cancellation = client.childLookupCancellation
+            let cancellation = ToolCallCancellation()
+            client.childLookups.updateValue(cancellation, forKey: id)?.cancel()
             Thread.detachNewThread { [weak client] in
                 let response: ExtensionReply
                 do {
@@ -7602,8 +7609,9 @@ public final class SessionServer: @unchecked Sendable {
                     response = .error(id: id, code: "child_model", message: reason)
                 }
                 self.queue.async { [weak client] in
-                    guard let client, self.clients[client.fd] === client, client.childrenAgentID == agentID,
-                          self.connection(client, speaksFor: agentID) else { return }
+                    guard let client, self.clients[client.fd] === client, client.childLookups[id] === cancellation else { return }
+                    client.childLookups[id] = nil
+                    guard client.childrenAgentID == agentID, self.connection(client, speaksFor: agentID) else { return }
                     self.reply(response, to: client)
                 }
             }
@@ -12409,6 +12417,7 @@ public final class SessionServer: @unchecked Sendable {
             // Only the serving host can advertise the read-only helper lookup (not a newer client).
             if onPi, !coordinator, launch.env?["SHEPHERD_NATIVE_CHILDREN"] == "1" {
                 launch.env?["SHEPHERD_CHILD_MODEL_ROUTE"] = "1"
+                launch.env?["SHEPHERD_CHILD_MODEL_CANCEL"] = "1"
             }
             let sessionQueue = DispatchQueue(label: "shepherd.rpc", target: queue)
             let session: RPCSession

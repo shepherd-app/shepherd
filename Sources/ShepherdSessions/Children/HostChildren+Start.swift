@@ -208,38 +208,60 @@ extension HostChildren {
         return answers.withLock { $0 }
     }
 
-    /// Asks the launch inventory about one harness, once for every start that names the same model there at the same time
-    /// (again, once, when it couldn't verify), and waits no longer than `resolveBound`. Unanswered, or cancelled, reads as
-    /// unverified. A lookup a waiter gave up on takes no new waiters: the next start asks afresh, those still waiting on it
-    /// get its answer, and what it says later reaches nobody else.
+    /// One in-flight lookup per harness and model. A timeout or cancellation detaches
+    /// only that waiter. The last one cancels discovery so a retry starts a fresh flight.
     func askInventory(_ model: String, engine: AgentEngine, cancellation: ToolCallCancellation?) -> Result<LaunchInventory.Resolution, LaunchInventory.Problem> {
         let key = engine.rawValue + "\u{0}" + model
-        let (answer, mine): (LaunchAnswer, Bool) = lock.withLock {
+        let waiter = UUID()
+        let answer: LaunchAnswer? = lock.withLock {
+            guard active, cancellation?.isCancelled != true else { return nil }
             lookupWaiters += 1
-            if let asked = resolving[key] { return (asked, false) }
-            let answer = LaunchAnswer()
+            let answer = resolving[key] ?? LaunchAnswer()
+            answer.waiters.insert(waiter)
+            guard resolving[key] == nil else { return answer }
             resolving[key] = answer
-            return (answer, true)
-        }
-        if mine {
             let ask = host.resolveLaunch
-            Task.detached { [weak self] in
+            answer.task = Task.detached { [weak self, weak answer] in
+                guard !Task.isCancelled else { return }
                 var result = await ask(model, engine)
-                // Unverified is not unavailable: a harness whose files changed under the question (Pi's first start in a
-                // home) answers the next one. Once more, then the caller is told.
-                if case .failure(.checking) = result { result = await ask(model, engine) }
-                answer.result = result
-                self?.lock.withLock { if self?.resolving[key] === answer { self?.resolving[key] = nil } }
-                answer.gate.open()
+                // Pi's first catalog read can change its files. Ask once more only
+                // for a live flight; a cancelled probe can itself return checking.
+                guard let self, let answer else { return }
+                if case .failure(.checking) = result {
+                    guard self.lock.withLock({ self.resolving[key] === answer }), !Task.isCancelled else { return }
+                    result = await ask(model, engine)
+                }
+                self.lock.withLock {
+                    guard self.resolving[key] === answer else { return }
+                    self.resolving[key] = nil
+                    answer.task = nil
+                    answer.result = result
+                    answer.gate.open()
+                }
             }
+            return answer
         }
+        guard let answer else { return .failure(.checking) }
+        func leave() {
+            let task: Task<Void, Never>? = lock.withLock {
+                guard answer.waiters.remove(waiter) != nil, answer.waiters.isEmpty,
+                      resolving[key] === answer else { return nil }
+                resolving[key] = nil
+                defer { answer.task = nil }
+                return answer.task
+            }
+            // Cancellation may synchronously run the inventory's termination handlers.
+            task?.cancel()
+        }
+        let token = cancellation?.onCancel(leave)
         let arrived = answer.gate.wait(timeout: configuration.resolveBound, cancellation: cancellation)
-        lock.withLock {
+        if let token { cancellation?.remove(token) }
+        leave()
+        return lock.withLock {
             lookupWaiters -= 1
-            if !arrived, resolving[key] === answer { resolving[key] = nil }
+            guard arrived, cancellation?.isCancelled != true, let result = answer.result else { return .failure(.checking) }
+            return result
         }
-        guard arrived, let result = answer.result else { return .failure(.checking) }
-        return result
     }
 
     /// Why no helper starts on a named model, and that nothing else was started in its place.
