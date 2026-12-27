@@ -21,7 +21,8 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
     public var agentID: AgentID?
     public var branch: String?
     public var result: String?
-    /// Committed with an explicit finish, before the Fleet ledger can record the cancel.
+    /// True until Fleet durably settles the cancellation. False is a receipt, not the
+    /// same as nil: older stopped rows predate this field and still need reconciliation.
     public var stopRequested: Bool?
     public var revision: UInt64?
     /// Distinguishes interrupted delivery from a user-set needsYou outcome.
@@ -37,6 +38,11 @@ public struct OrchestratorRemote: Codable, Hashable, Sendable {
 }
 
 extension OrchestratorWork {
+    public var awaitsRemoteStop: Bool {
+        guard let remote = placement?.remote else { return false }
+        return remote.stopRequested ?? (state == .stopped)
+    }
+
     public var followsRemote: Bool {
         guard let remote = placement?.remote else { return false }
         return state == .waiting || state == .working || (state == .needsYou && remote.uncertain == true)
@@ -44,6 +50,14 @@ extension OrchestratorWork {
 }
 
 extension OrchestratorLead {
+    /// Called only after the matching terminal Fleet record has been persisted.
+    public mutating func confirmRemoteStop(_ id: Int, dispatch: UUID) {
+        guard let i = work.firstIndex(where: { $0.id == id }), work[i].awaitsRemoteStop,
+              var remote = work[i].placement?.remote, remote.dispatchID == dispatch else { return }
+        remote.stopRequested = false
+        work[i].placement = .fleet(remote)
+    }
+
     public mutating func claimRemote(_ id: Int, remote: OrchestratorRemote, model: String, thinking: ThinkingLevel, at now: Date) -> Bool {
         guard !stopped, let i = work.firstIndex(where: { $0.id == id }), work[i].state == .waiting,
               blocker(of: work[i]) == nil, work[i].placement == nil, work[i].requestedHost != "local" else { return false }

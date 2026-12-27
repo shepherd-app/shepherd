@@ -250,7 +250,8 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         guard let index = index(id) else { throw OrchestratorRefusal("There is no W\(id).") }
         guard work[index].state != .merged else { throw OrchestratorRefusal("W\(id) is already merged.") }
         if case .fleet(var remote) = work[index].placement {
-            if work[index].followsRemote || state == .stopped { remote.stopRequested = true }
+            if work[index].followsRemote || work[index].awaitsRemoteStop { remote.stopRequested = true }
+            else if state == .stopped { remote.stopRequested = false }
             remote.uncertain = nil
             work[index].placement = .fleet(remote)
         }
@@ -274,6 +275,11 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         for index in work.indices where [.waiting, .working].contains(work[index].state) || work[index].followsRemote {
             // One still being made has nothing to stop: `started` refuses it, and a resume starts it afresh.
             if work[index].brief != nil { work[index].threadID = nil } else if let thread = work[index].threadID { threads.append(thread) }
+            if case .fleet(var remote) = work[index].placement {
+                remote.stopRequested = true
+                remote.uncertain = nil
+                work[index].placement = .fleet(remote)
+            }
             work[index].set(.stopped, Self.stoppedByPerson, at: now)
         }
         return threads
@@ -315,7 +321,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     }
 
     private mutating func trim() {
-        let settled = work.filter { !$0.state.isOpen && $0.threadID == nil }
+        let settled = work.filter { !$0.state.isOpen && $0.threadID == nil && !$0.awaitsRemoteStop }
         guard settled.count > Self.settledLimit else { return }
         let old = Set(settled.prefix(settled.count - Self.settledLimit).map(\.id))
         work.removeAll { old.contains($0.id) }

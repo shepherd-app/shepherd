@@ -131,7 +131,7 @@ extension FleetDispatch {
         guard let onWorker else { return }
         for id in workerNotifications.keys where outbound[id] == nil { workerNotifications[id] = nil }
         for record in outbound.values where record.orchestratorWork != nil {
-            let notice = WorkerNotice(state: record.state, revision: record.workerRevision, checking: record.checkingDelivery)
+            let notice = WorkerNotice(state: record.state, revision: record.workerRevision, checking: record.checkingDelivery, cancelPending: record.cancelPending)
             guard let parent = record.parentAgentID, record.state != .done, workerNotifications[record.id] != notice else { continue }
             workerNotifications[record.id] = notice
             onWorker(parent, record.id)

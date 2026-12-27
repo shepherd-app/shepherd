@@ -6,6 +6,13 @@ import Testing
 /// A Goal loop's step placed on another Mac (`fleet.dispatch.loop.v1`): the step rides the create and both Macs' records, its report
 /// rides the result back, and each decodes as none from a build that sends neither.
 struct FleetDispatchWireTests {
+    @Test func absenceConfirmationIsDistinctFromUnknownDispatch() throws {
+        let reply = RemoteReply.error(id: 4, code: FleetDispatchProtocol.Code.cancelAbsent, message: "No dispatch to cancel.")
+        let decoded = try NDJSON.decode(RemoteReply.self, from: NDJSON.encode(reply).dropLast())
+        #expect(decoded == reply)
+        #expect(FleetDispatchProtocol.Code.cancelAbsent != FleetDispatchProtocol.Code.unknownDispatch)
+    }
+
     @Test func workerHostAndIdentityRoundTrip() throws {
         let request = OrchestratorCall.dispatch(work: [.init(title: "Ship", brief: "Check", host: "Studio")])
         #expect(try JSONDecoder().decode(OrchestratorCall.self, from: JSONEncoder().encode(request)) == request)

@@ -12,6 +12,7 @@ extension FleetDispatch {
         let state: FleetDispatchState
         let revision: UInt64?
         let checking: Bool?
+        let cancelPending: Bool?
     }
 
     /// Time stamps aren't revisions: several changes can happen in the same millisecond.
@@ -43,8 +44,11 @@ extension FleetDispatch {
               let revision = theirs.workerRevision, revision >= (ours.workerRevision ?? 0) else { return false }
         if [.running, .delivering, .done].contains(theirs.state), theirs.remoteAgentID == nil { return false }
         if [.delivering, .done].contains(theirs.state), theirs.resultText == nil { return false }
-        // Local Stop changed our state without advancing the receiver revision.
-        if confirmingStop { return ours.cancelPending == true && !theirs.state.isLive }
+        // Local Stop is not receiver evidence. Require a new durable event even
+        // when the local ledger already says cancelled.
+        if confirmingStop {
+            return ours.cancelPending == true && !theirs.state.isLive && revision > (ours.workerRevision ?? 0)
+        }
         if revision == ours.workerRevision {
             // Only idempotent echoes can repeat a revision.
             return ours.state == theirs.state && ours.workerStarted == theirs.workerStarted &&

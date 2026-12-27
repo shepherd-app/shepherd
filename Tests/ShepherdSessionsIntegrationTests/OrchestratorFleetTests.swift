@@ -242,6 +242,109 @@ struct OrchestratorFleetTests {
         #expect(FleetDispatch.launchProvider(nil) == nil)
     }
 
+    @Test func failedInboundReadCannotConfirmAbsenceOrReplaceTheLedger() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true)
+        defer { a.stop(); b.stop() }
+        let owner = try await a.hostID()
+        try await b.server.queue.runThrowing {
+            let engine = try #require(b.server.fleet?.dispatch)
+            let file = engine.directory.appendingPathComponent(FleetDispatch.inboundFile)
+            let missing = UUID()
+            func answer() -> String? {
+                let code = Locked<String?>(nil)
+                engine.control(missing, .cancel, from: owner) { result in
+                    if case .failure(let refusal) = result { code.withValue { $0 = refusal.code } }
+                }
+                return code.current
+            }
+            try #require(engine.commitLedger())
+            let saved = try Data(contentsOf: file)
+            #expect(answer() == FleetDispatchProtocol.Code.cancelAbsent)
+            let damaged = Data("[".utf8)
+            try damaged.write(to: file, options: .atomic)
+            engine.load()
+            #expect(answer() == FleetDispatch.workerWriteRefusal.code)
+            #expect(!engine.commitLedger())
+            #expect(try Data(contentsOf: file) == damaged)
+            try saved.write(to: file, options: .atomic)
+            engine.load()
+            #expect(answer() == FleetDispatchProtocol.Code.cancelAbsent)
+        }
+    }
+
+    @Test func stopBeforeLedgerWriteRequiresDurableAdvancedReceiptAndSurvivesPruning() async throws {
+        let (a, b, _) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        defer { a.stop(); b.stop() }
+        for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
+        let (parent, desk) = try await lead(on: a)
+        let owner = parent.agent.id
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Crash", brief: "stall", host: b.name)]), from: owner)
+        try await Fleet.wait("running worker") { a.sent().first?.state == .running }
+        let sent = try #require(a.sent().first)
+        let target = try #require(sent.targetHostID)
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            engine.capabilityOverride = { _ in [] }
+            var bad = sent
+            bad.repoKey = "other"
+            engine.noteWorkerProbe(.success(bad), for: sent)
+            #expect(engine.workerRetries[sent.id]?.ready(at: engine.now) == false)
+            bad = sent
+            bad.workerRevision = 0
+            engine.noteWorkerProbe(.success(bad), for: sent)
+            #expect(engine.workerRetries[sent.id]?.delay == 6)
+        }
+        // Crash boundary: the W has committed the person's decision; no call to cancel yet.
+        try await desk.change(owner) { lead, now in try lead.settle(1, .done, note: "Enough", at: now) }
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            engine.load()
+            let pending = try #require(engine.record(sent.id))
+            try #require(pending.cancelPending == true)
+            #expect(engine.cancelling.isEmpty)
+            var answer = pending
+            answer.cancelPending = nil
+            answer.workerRevision = (pending.workerRevision ?? 0) + 1
+            engine.workerCancelAnswered(sent.id, on: target, .success(answer))
+            #expect(engine.record(sent.id)?.cancelPending == true, "No worker capability")
+            engine.capabilityOverride = nil
+            for state in [FleetDispatchState.cancelled, .failed] {
+                var stale = answer
+                stale.state = state
+                stale.workerRevision = pending.workerRevision
+                engine.workerCancelAnswered(sent.id, on: target, .success(stale))
+                #expect(engine.record(sent.id)?.cancelPending == true)
+            }
+            engine.workerCancelAnswered(sent.id, on: target, .failure(RemoteHostClientError.rejected(
+                code: FleetDispatchProtocol.Code.unknownDispatch, message: "Unknown")))
+            #expect(engine.record(sent.id)?.cancelPending == true)
+            engine.writeLedger = { _, _ in false }
+            engine.workerCancelAnswered(sent.id, on: target, .success(answer))
+            #expect(engine.record(sent.id) == pending)
+            engine.writeLedger = FleetStore.write
+            engine.load()
+            #expect(engine.record(sent.id)?.cancelPending == true)
+            engine.workerRetries[sent.id] = nil
+            engine.evaluate()
+        }
+        try await Fleet.wait("receiver and desk confirmed") {
+            b.taken().first?.state == .cancelled && desk.lead(owner)?[1]?.awaitsRemoteStop == false
+        }
+        try await a.server.queue.runThrowing {
+            let engine = try #require(a.server.fleet?.dispatch)
+            for n in 1...FleetDispatch.keptFinished {
+                let later = FleetDispatchRecord(parentHostID: sent.parentHostID, parentHostName: a.name, state: .done,
+                    title: "Later", task: "Done", repoKey: sent.repoKey, createdAt: engine.now + Double(n))
+                engine.outbound[later.id] = later
+            }
+            try #require(engine.commitLedger())
+            engine.load()
+            #expect(engine.record(sent.id) == nil)
+        }
+        let status = try await desk.perform(.status(work: 1), from: owner)
+        #expect(!status.contains("Cancellation pending"))
+    }
+
     @Test func offlineStopSurvivesMembershipLossAndLedgerReloadUntilReceiverConfirms() async throws {
         let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
         defer { a.stop() }

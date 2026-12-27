@@ -19,6 +19,7 @@ extension FleetDispatch {
         guard create.from.hostID == sender else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch can only come from the Mac that sends it.")))
         }
+        guard inboundLedger != .unreadable else { return reply(.failure(Self.workerWriteRefusal)) }
         let previous = inbound[create.dispatchID]
         if let known = previous {
             guard known.record.parentHostID == sender else {
@@ -397,6 +398,10 @@ extension FleetDispatch {
     /// `fleetDispatchControl` from `sender`, which must be the Mac that sent the dispatch.
     func control(_ id: UUID, _ control: FleetDispatchControl, from sender: UUID,
                  reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
+        guard inboundLedger != .unreadable else { return reply(.failure(Self.workerWriteRefusal)) }
+        if control == .cancel, inbound[id] == nil, inboundLedger == .ready {
+            return reply(.failure(.init(code: FleetDispatchProtocol.Code.cancelAbsent, message: "No dispatch to cancel.")))
+        }
         guard var entry = inbound[id], entry.record.parentHostID == sender else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "That Mac has no such dispatch.")))
         }
@@ -448,6 +453,8 @@ extension FleetDispatch {
             }
             // The answer carries the record, so it isn't pushed too: a sender that has moved the work on would refuse the push for good.
             guard entry.record.state.isLive else {
+                // A first Stop of an already-terminal worker still needs its own durable revision.
+                if entry.record.orchestratorWork != nil, !entry.cancelledBySender { workerReceipts[id] = nil }
                 entry.cancelledBySender = true
                 entry.unsent = false
                 inbound[id] = entry

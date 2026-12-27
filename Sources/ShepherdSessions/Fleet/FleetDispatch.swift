@@ -226,6 +226,8 @@ final class FleetDispatch: @unchecked Sendable {
     let directory: URL
     var outbound: [UUID: FleetDispatchRecord] = [:]
     var inbound: [UUID: Inbound] = [:]
+    enum InboundLedger { case fresh, ready, unreadable }
+    private(set) var inboundLedger: InboundLedger = .fresh
     /// For tests: turns work away once this many run, as a Mac on an older build does. This build has no limit.
     var olderAdmissionLimit: Int?
     /// Branches chosen for dispatches whose worktree isn't made yet. `prepare` runs off the queue, so two dispatches
@@ -398,9 +400,16 @@ final class FleetDispatch: @unchecked Sendable {
            let saved = try? JSONDecoder().decode([FleetDispatchRecord].self, from: data) {
             outbound = Dictionary(saved.map { ($0.id, $0) }) { first, _ in first }
         }
-        if let data = try? Data(contentsOf: directory.appendingPathComponent(Self.inboundFile)),
-           let saved = try? JSONDecoder().decode([Inbound].self, from: data) {
+        do {
+            let data = try Data(contentsOf: directory.appendingPathComponent(Self.inboundFile))
+            let saved = try JSONDecoder().decode([Inbound].self, from: data)
             inbound = Dictionary(saved.map { ($0.record.id, $0) }) { first, _ in first }
+            inboundLedger = .ready
+        } catch CocoaError.fileReadNoSuchFile where inboundLedger == .fresh && inbound.isEmpty {
+            // First use. A missing file is not an affirmative absence receipt.
+        } catch {
+            inboundLedger = .unreadable
+            ShepherdLog.warning("Fleet cannot read the receiver ledger; keeping it for recovery")
         }
         if let data = try? Data(contentsOf: directory.appendingPathComponent(Self.pinsFile)),
            let saved = try? JSONDecoder().decode([String: FleetDispatchGit.Pin].self, from: data) {
@@ -427,7 +436,7 @@ final class FleetDispatch: @unchecked Sendable {
             if let number = record.orchestratorWork, record.state.isLive, let parent = record.parentAgentID,
                let item = host.state().agents.first(where: { $0.id == parent })?.orchestrator?[number],
                let remote = item.placement?.remote, remote.dispatchID == id, remote.hostID == record.targetHostID,
-               item.state == .stopped || remote.stopRequested == true {
+               item.awaitsRemoteStop {
                 cancel(id, save: false, workerOwner: parent)
                 changed = true
                 continue
@@ -490,6 +499,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// A worker cannot cross a network or launch boundary until its receipt is on disk.
     /// Write the private pin before publishing the outbound record which references it.
     func commitLedger() -> Bool {
+        guard inboundLedger != .unreadable else { return false }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         func write<T: Encodable>(_ value: T, _ name: String) -> Bool {
@@ -507,6 +517,7 @@ final class FleetDispatch: @unchecked Sendable {
             ShepherdLog.warning("Fleet could not persist the dispatch ledger")
             return false
         }
+        inboundLedger = .ready
         notifyFixesEnded()
         updateReserved()
         notifyLoopSteps()
@@ -539,7 +550,16 @@ final class FleetDispatch: @unchecked Sendable {
                 continue
             }
         }
-        trim(&outbound, finished: { !$0.state.isLive && $0.cancelPending != true }, order: \.updatedAt)
+        // Keep the settlement until the desk has durably copied it to its W.
+        if outbound.count > Self.keptFinished {
+            var unprojected = Set<UUID>()
+            for agent in host.state().agents {
+                for item in agent.orchestrator?.work ?? [] where item.awaitsRemoteStop {
+                    if let remote = item.placement?.remote { unprojected.insert(remote.dispatchID) }
+                }
+            }
+            trim(&outbound, finished: { !$0.state.isLive && $0.cancelPending != true && !unprojected.contains($0.id) }, order: \.updatedAt)
+        }
         trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt })
         leftBehind = leftBehind.filter { outbound[$0.key] != nil }
         roomWaits = roomWaits.filter { id, _ in outbound[id].map { $0.state == .waitingRoom || $0.state == .preparing } ?? false }
@@ -1544,28 +1564,26 @@ final class FleetDispatch: @unchecked Sendable {
             return
         }
         guard workerRetries[id]?.ready(at: now) != false else { return }
+        if worker != nil, capabilities(of: target)?.contains(RemoteProtocol.fleetDispatchOrchestratorCapability) != true { return }
         let cancel = FleetCancel(id: id, host: target)
         guard !cancelling.contains(cancel), let link = client(target) else { return }
         cancelling.insert(cancel)
         Task { [weak self] in
-            let settled: Bool
-            do {
-                if let worker {
-                    let answer = try await link.fleetDispatchControl(id, .cancel)
-                    settled = !answer.state.isLive && self?.matchesWorker(answer, worker, confirmingStop: true) == true
-                } else {
-                    try await Self.tellCancel(id, over: link)
-                    settled = true
-                }
-            } catch RemoteHostClientError.rejected(let code, _) where code == FleetDispatchProtocol.Code.unknownDispatch {
-                settled = true
-            } catch { settled = false }
+            let answer: Result<FleetDispatchRecord, Error>
+            do { answer = .success(try await link.fleetDispatchControl(id, .cancel)) }
+            catch { answer = .failure(error) }
             self?.queue.async {
                 guard let self else { return }
                 self.cancelling.remove(cancel)
-                if settled { self.cancelSettled(id, on: target) }
-                else if worker != nil, self.pendingCancel(id) == target {
-                    self.workerRetries[id, default: WorkerBackoff()].failed(at: self.now)
+                if worker != nil {
+                    self.workerCancelAnswered(id, on: target, answer)
+                } else {
+                    switch answer {
+                    case .success: self.cancelSettled(id, on: target)
+                    case .failure(RemoteHostClientError.rejected(let code, _)) where !Self.transportCodes.contains(code):
+                        self.cancelSettled(id, on: target)
+                    default: break
+                    }
                 }
             }
         }
@@ -1581,6 +1599,24 @@ final class FleetDispatch: @unchecked Sendable {
     private func pendingCancel(_ id: UUID) -> UUID? {
         guard let record = outbound[id], [.cancelled, .failed].contains(record.state), record.cancelPending == true else { return nil }
         return record.targetHostID
+    }
+
+    func workerCancelAnswered(_ id: UUID, on target: UUID, _ answer: Result<FleetDispatchRecord, Error>) {
+        guard pendingCancel(id) == target, let record = outbound[id], record.orchestratorWork != nil else { return }
+        let confirmed: Bool
+        switch answer {
+        case .success(let receipt): confirmed = matchesWorker(receipt, record, confirmingStop: true)
+        case .failure(RemoteHostClientError.rejected(let code, _)): confirmed = code == FleetDispatchProtocol.Code.cancelAbsent
+        default: confirmed = false
+        }
+        if confirmed, capabilities(of: target)?.contains(RemoteProtocol.fleetDispatchOrchestratorCapability) == true {
+            outbound[id]?.cancelPending = nil
+            if case .success(let receipt) = answer { outbound[id]?.workerRevision = receipt.workerRevision }
+            if commitLedger() { return }
+            outbound[id] = record
+        }
+        workerRetries[id, default: WorkerBackoff()].failed(at: now)
+        scheduleEvaluation()
     }
 
     private func cancelSettled(_ id: UUID, on target: UUID) {
@@ -1830,16 +1866,20 @@ final class FleetDispatch: @unchecked Sendable {
                 guard !self.stopped, let current = self.outbound[id],
                       current.state == record.state, current.checkingDelivery == record.checkingDelivery else { return }
                 if record.orchestratorWork != nil {
-                    if case .failure = result {
-                        self.workerRetries[id, default: WorkerBackoff()].failed(at: self.now)
-                    } else {
-                        self.workerRetries[id] = nil
-                    }
+                    self.noteWorkerProbe(result, for: current)
                 } else if current.checkingDelivery != true { return }
                 self.reconciled(id, result, from: target)
             }
         }
         if !sent { deliveryProbes.remove(id) }
+    }
+
+    func noteWorkerProbe(_ result: Result<FleetDispatchRecord, Error>, for current: FleetDispatchRecord) {
+        if case .success(let receipt) = result, matchesWorker(receipt, current) {
+            workerRetries[current.id] = nil
+        } else {
+            workerRetries[current.id, default: WorkerBackoff()].failed(at: now)
+        }
     }
 
     private func reconciled(_ id: UUID, _ result: Result<FleetDispatchRecord, Error>, from target: UUID) {

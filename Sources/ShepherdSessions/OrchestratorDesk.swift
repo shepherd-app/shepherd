@@ -176,7 +176,7 @@ final class OrchestratorDesk {
                 throw OrchestratorRefusal("W\(work)'s pull request #\(item.pullRequest?.number ?? 0) is not merged. Merge it, or finish it as stopped or needs_you.")
             }
             try await change(id) { lead, now in try lead.settle(work, state, note: note, at: now) }
-            if let remote = item.placement?.remote, item.followsRemote || state == .stopped { await cancelWorker(remote.dispatchID, parent: id) }
+            if let remote = item.placement?.remote, item.followsRemote || item.awaitsRemoteStop { await cancelWorker(remote.dispatchID, parent: id) }
             if state != .needsYou, let thread = item.threadID { server.stopThread(thread); await close(thread, of: id) }
             pump(id)
             return "W\(work) is \(OrchestratorText.word(state))."
@@ -210,7 +210,7 @@ final class OrchestratorDesk {
         let threads = try await change(id) { lead, now in lead.stop(at: now) }
         for thread in threads { working.remove(thread); server.stopThread(thread) }
         server.stopThread(id)
-        for item in lead(id)?.work ?? [] where item.state == .stopped {
+        for item in lead(id)?.work ?? [] where item.awaitsRemoteStop {
             if let remote = item.placement?.remote { await cancelWorker(remote.dispatchID, parent: id) }
         }
     }
@@ -490,7 +490,7 @@ final class OrchestratorDesk {
             guard let current = leadAgent.orchestrator else { continue }
             for item in current.work {
                 if let remote = item.placement?.remote {
-                    if item.followsRemote || item.state == .stopped || remote.stopRequested == true || remote.result != nil {
+                    if item.followsRemote || item.awaitsRemoteStop || remote.result != nil {
                         await workerChanged(leadAgent.id, remote.dispatchID)
                     }
                     continue

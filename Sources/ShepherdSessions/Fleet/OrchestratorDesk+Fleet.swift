@@ -61,7 +61,7 @@ extension OrchestratorDesk {
                 guard let remote = item.placement?.remote else { continue }
                 let record = engine?.record(remote.dispatchID)
                 if let record, record.parentAgentID != parent || record.orchestratorWork != item.id || record.targetHostID != remote.hostID { continue }
-                let pending = record?.cancelPending == true || ((item.state == .stopped || remote.stopRequested == true) && record?.state.isLive != false)
+                let pending = record?.cancelPending == true || item.awaitsRemoteStop
                 guard item.followsRemote || pending else { continue }
                 var notes: [String] = []
                 if pending { notes.append("Cancellation pending confirmation") }
@@ -76,10 +76,19 @@ extension OrchestratorDesk {
     }
 
     func cancelWorker(_ dispatch: UUID, parent: AgentID) async {
-        await server.queue.run { [server] in
+        guard let item = lead(parent)?.work.first(where: { $0.placement?.remote?.dispatchID == dispatch }),
+              item.awaitsRemoteStop, let remote = item.placement?.remote else { return }
+        let confirmed = await server.queue.run { [server] in
             guard let engine = server.fleet?.dispatch, let record = engine.record(dispatch),
-                  record.parentAgentID == parent, record.orchestratorWork != nil else { return }
+                  record.parentAgentID == parent, record.orchestratorWork == item.id,
+                  record.targetHostID == remote.hostID, record.repoKey == remote.repoKey,
+                  record.commitSHA == remote.commit else { return false }
             engine.cancel(dispatch, workerOwner: parent)
+            guard let final = engine.record(dispatch), !final.state.isLive, final.cancelPending != true else { return false }
+            return engine.commitLedger()
+        }
+        if confirmed {
+            try? await change(parent) { lead, _ in lead.confirmRemoteStop(item.id, dispatch: dispatch) }
         }
     }
 
@@ -87,7 +96,7 @@ extension OrchestratorDesk {
     /// ambiguous: never turn it into a new start. Only acknowledge after the lead save succeeds.
     func workerChanged(_ parent: AgentID, _ dispatch: UUID) async {
         guard let item = lead(parent)?.work.first(where: { $0.placement?.remote?.dispatchID == dispatch }) else { return }
-        if item.state == .stopped || item.placement?.remote?.stopRequested == true { return await cancelWorker(dispatch, parent: parent) }
+        if item.awaitsRemoteStop { return await cancelWorker(dispatch, parent: parent) }
         let record = await server.queue.run { [server] in server.fleet?.dispatch.record(dispatch) }
         if let record, record.parentAgentID != parent || record.orchestratorWork != item.id { return }
         if item.followsRemote {

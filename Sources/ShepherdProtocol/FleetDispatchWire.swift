@@ -311,6 +311,9 @@ public enum FleetDispatchProtocol {
     public enum Code {
         /// The receiver holds no dispatch with that id.
         public static let unknownDispatch = "unknown_dispatch"
+        /// A cancel found no entry in a successfully loaded receiver ledger.
+        /// Unlike unknownDispatch, this is affirmative evidence, not a scope refusal.
+        public static let cancelAbsent = "dispatch_cancel_absent"
     }
 
     /// The longest task the receiver takes, and the longest result it sends back (bytes).

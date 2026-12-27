@@ -53,6 +53,27 @@ struct OrchestratorPlacementTests {
         #expect(lead[1]?.placement?.remote?.stopRequested == true)
     }
 
+    @Test(arguments: [true, false])
+    func oldStopSurvivesTrimAndRestartUntilMatchingSettlement(person: Bool) throws {
+        var lead = try claimed()
+        for _ in 0...OrchestratorLead.settledLimit {
+            let id = try lead.add(.init(title: "Later", brief: "Done", spaceID: SpaceID()), at: now)
+            try lead.settle(id, .done, note: "Finished", at: now)
+        }
+        if person { _ = lead.stop(at: now) }
+        else { try lead.settle(1, .done, note: "Enough", at: now) }
+        let last = try #require(lead.work.last?.id)
+        try lead.settle(last, .done, note: "Trim", at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        lead.confirmRemoteStop(1, dispatch: UUID())
+        #expect(lead[1]?.awaitsRemoteStop == true)
+        lead.confirmRemoteStop(1, dispatch: remote.dispatchID)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(lead[1]?.awaitsRemoteStop == false)
+        try lead.settle(last, .done, note: "Trim again", at: now)
+        #expect(lead[1] == nil)
+    }
+
     @Test func stopThenResumeDoesNotRedispatch() throws {
         var lead = try claimed()
         _ = lead.stop(at: now)
