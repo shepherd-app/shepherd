@@ -162,6 +162,9 @@ public struct NativeSentCommand: Equatable, Sendable {
     /// Additional attachment cards in the same message. Only the first carries the user's words.
     public private(set) var additionalSkills: [NativeSentCommand] = []
 
+    /// The command as it was typed, to send again.
+    public var typed: String { (["/" + (kind == .skill ? "skill:" : "") + name, words].filter { !$0.isEmpty }).joined(separator: " ") }
+
     /// "SKILL.md · 6.1k chars", or "38 lines" for a template.
     public var meta: String {
         let count = text.count

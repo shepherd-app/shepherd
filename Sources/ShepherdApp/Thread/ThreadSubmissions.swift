@@ -41,8 +41,17 @@ struct ThreadSubmissions: View {
         forgetSettledCaptures(store: store, input: input)
         // The chip first: it keeps its image slot free. Its own images stay with it.
         if let sent { input.capture = sent.draft }
-        // Back at once, in order and within the limits they were sent under; their thumbnails decode off the main actor.
-        let attachments = restored.images.dropFirst(sent?.images ?? 0).map { ImageAttachment(name: $0.name ?? "Image", image: $0) }
+        attach(Array(restored.images.dropFirst(sent?.images ?? 0)), input: input)
+    }
+
+    /// Where a failed reply's prompt goes back (`NativeThreadStore.retry`), under the same rules.
+    static func composer(_ input: ThreadInput) -> NativeThreadStore.PromptComposer {
+        .init(isEmpty: { input.capture == nil && input.attachments.isEmpty && input.preparingImages == 0 }, attach: { attach($0, input: input) })
+    }
+
+    /// Back at once, in order and within the limits they were sent under; their thumbnails decode off the main actor.
+    private static func attach(_ images: [NativeImage], input: ThreadInput) {
+        let attachments = images.map { ImageAttachment(name: $0.name ?? "Image", image: $0) }
         input.attachments.add(attachments.map { ($0.name, $0) }, clearingError: false)
         input.focus()
         let pixels = ThreadImageLoad.thumbnailPixels

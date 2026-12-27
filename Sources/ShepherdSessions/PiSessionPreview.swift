@@ -106,6 +106,10 @@ public enum PiSessionPreview {
         var value = base(sessionID: sessionID, model: model, thinking: thinking)
         var history = RPCThreadState.projectHistory(messages, sentReferences: references) { row, message in
             if message.role == "user" {
+                // A design message's origin is its fence (`project`); a steer stays in the reply it steered.
+                if row.origin == nil {
+                    row.origin = metadata[row.entryID]?.origin(text: DesignViewRecord.strippingFence(from: message.texts.joined()))
+                }
                 row.typedCommand = metadata[row.entryID]?.command
                 row.fleetResultID = metadata[row.entryID]?.fleetResultID
                 row.workReportBatch = metadata[row.entryID]?.workReportBatch

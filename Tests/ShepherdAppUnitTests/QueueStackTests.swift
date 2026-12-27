@@ -117,6 +117,20 @@ struct QueueStackTests {
         if translation < -2.5 * SHQueueMetrics.rowHeight { #expect(state.drop == .init(boundary: 0, index: 0)) }
     }
 
+    /// ↑ passes over a thread's report to the last message the person wrote, and no other way opens one.
+    @Test func aReportNeverOpensInTheEditor() {
+        let report = NativeWorkReport(work: 1, title: "Docs", status: .finished, body: "R", threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        var waiting = Self.message("R", id: 5)
+        waiting.workReportBatch = NativeWorkReportBatch(prompt: "R", reports: [(0, report)])
+        let state = QueueStackState(), store = NativeThreadStore()
+        state.update([waiting])
+        #expect(!state.editLast(store: store))
+        state.edit(waiting.id, store: store)
+        #expect(state.editing == nil && state.draft.isEmpty)
+        state.update([Self.a, waiting])
+        #expect(state.editLast(store: store) && state.editing == Self.a.id && state.draft == "A")
+    }
+
     /// Undo rows are slots a drag passes, not places in the order.
     @Test func undoRowsAreNotCountedInTheOrder() {
         let rows = QueueStackLayout.rows(queue: [Self.a, Self.c], undo: [Self.undo(Self.b, at: 1)])

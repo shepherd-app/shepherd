@@ -55,6 +55,9 @@ struct UserTurn: View, Equatable {
         var command: NativeSentCommand?
         /// A screen capture's message (CaptureThread): its contact sheet and label in the bubble, the note under them.
         var capture: NativeCaptureCard?
+        /// What dispatched threads sent back: their cards stand here, and no bubble.
+        var workReports: [NativeWorkReport] = []
+        var sentAt: Double?
     }
 
     let bubbles: [Bubble]
@@ -74,7 +77,7 @@ struct UserTurn: View, Equatable {
                        : DesignReferenceFence.withoutHumanLine(bubble.text, count: bubble.references.count),
                    images: bubble.images, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
                    references: bubble.references, elements: bubble.elements, imageRefs: bubble.imageRefs, command: bubble.command,
-                   capture: bubble.capture)
+                   capture: bubble.capture, workReports: bubble.workReports, sentAt: bubble.sentAt)
         }, fromQueue: turn.fromQueue, note: turn.sendingNote, hover: hover)
     }
 
@@ -113,7 +116,9 @@ struct UserTurn: View, Equatable {
                     // No board draws a sent message's page elements as chips (the user's decision,
                     // 2026-09-29): only the composer's chip and the queue row's stand for them.
                     VStack(alignment: .trailing, spacing: SH.Space.s) {
-                        if let capture = bubble.capture {
+                        if !bubble.workReports.isEmpty {
+                            WorkReportCard<HighlightedCodeBlock>(reports: bubble.workReports, at: bubble.sentAt).equatable()
+                        } else if let capture = bubble.capture {
                             // The images it carries are the agent's (its contact sheet and frames): never drawn here.
                             SHUserBubble(capture.note, attachments: [],
                                          timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
@@ -136,7 +141,9 @@ struct UserTurn: View, Equatable {
                         // can leave a plain bubble with no spoken text.
                         }
                     }
-                    .opacity(bubble.pending ? 0.7 : 1)
+                    // A card stands clear of its neighbour; bubbles in a row sit close.
+                    .padding(.top, index > 0 && !(bubble.workReports.isEmpty && bubbles[index - 1].workReports.isEmpty) ? SH.Space.m : 0)
+                    .opacity(bubble.pending && bubble.workReports.isEmpty ? 0.7 : 1)
                     .shAnimation(.hover, value: bubble.pending)
                 }
             }
@@ -508,6 +515,8 @@ struct AgentTurn: View, Equatable {
         case .steer(_, let text, let sentAt, let images, let refs):
             // Where pi read it, inside the turn it steered.
             SteeredBubble(text: text, images: images, refs: refs, time: sentAt.map { nativeClockText($0) }, hover: hover)
+        case .workReports(_, let reports, let sentAt):
+            WorkReportCard<HighlightedCodeBlock>(reports: reports, at: sentAt).equatable()
         case .compaction(let row):
             CompactionItem(row: row)
         case .question(let row):

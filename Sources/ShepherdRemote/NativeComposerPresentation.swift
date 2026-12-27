@@ -48,6 +48,8 @@ public struct NativeQueueStackRow: Equatable, Identifiable, Sendable {
     public var images: [String]
     /// An editor is open on it (here or on another device).
     public var held: Bool
+    /// Its words can be edited (`NativeQueuedMessage.isEditable`).
+    public var editable = false
 
     public var isQueued: Bool {
         if case .queued = kind { return true }
@@ -67,12 +69,12 @@ public enum NativeQueueStack {
     /// dropped).
     public static func rows(_ queue: [NativeQueuedMessage], undo: [NativeQueueUndo] = []) -> [NativeQueueStackRow] {
         func row(_ message: NativeQueuedMessage, _ kind: NativeQueueStackRow.Kind) -> NativeQueueStackRow {
-            NativeQueueStackRow(id: message.id.uuidString, kind: kind, message: message.id, text: message.text,
-                                images: message.images.map { $0.name ?? "Image" }, held: message.held)
+            NativeQueueStackRow(id: message.id.uuidString, kind: kind, message: message.id, text: message.queueLine,
+                                images: message.images.map { $0.name ?? "Image" }, held: message.held, editable: message.isEditable)
         }
         func placeholder(_ undo: NativeQueueUndo) -> NativeQueueStackRow {
             NativeQueueStackRow(id: undo.id, kind: undo.cleared ? .cleared(count: undo.messages.count) : .deleted,
-                                message: nil, text: undo.cleared ? "" : undo.messages.first?.text ?? "", images: [], held: false)
+                                message: nil, text: undo.cleared ? "" : undo.messages.first?.queueLine ?? "", images: [], held: false)
         }
         var rows = queue.filter { $0.state == .steering }.map { row($0, .steering) }
         let present = Set(queue.map(\.id))
