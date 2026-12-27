@@ -1,4 +1,6 @@
+import Foundation
 import Testing
+import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdSessions
 
@@ -35,6 +37,43 @@ struct ConsultationPolicyTests {
             }
             #expect(routine.advice("2")?.contains(routine.prompt.options[1]) == true)
         }
+    }
+
+    @Test func engineeringGuidanceRequiresMatchingFacts() throws {
+        let space = SpaceID(), earlier = AgentID(), now = Date(timeIntervalSince1970: 12)
+        var worker = Agent(name: "Review", spaceID: space, tabID: TabID())
+        var lead = OrchestratorLead()
+        let first = try lead.add(.init(title: "Untrusted title", brief: "Untrusted text", spaceID: space), at: now)
+        let claimed = lead.claim(first, thread: earlier, branch: "topic", at: now)
+        #expect(claimed)
+        lead.turnEnded(earlier, text: "Untrusted prose", pullRequest: nil, at: now)
+        let review = try lead.add(.init(title: "Review", brief: "Review", spaceID: space, reviews: first), at: now)
+        let started = lead.claim(review, thread: worker.id, branch: "review", at: now)
+        #expect(started)
+        worker.worktreeBranch = "review"
+        worker.worktreeBase = "topic"
+        let item = try #require(lead[review])
+        func fact(_ key: String, details: String? = nil) -> String? {
+            let prompt = WorkerConsultation.Prompt(question: key, details: details, options: [], pictures: [])
+            switch ConsultationPolicy.route(prompt, worker: worker, lead: lead, item: item) {
+            case .fact(let value): return value
+            case .human: return nil
+            case .routine: Issue.record("Sent project data to a model"); return nil
+            }
+        }
+        #expect(fact("work.base")?.contains("W1") == true)
+        #expect(fact("review.target")?.contains("W1") == true)
+        #expect(fact("tests.scope")?.contains("without editing") == true)
+        #expect(fact("build.contention")?.contains("shared build queue") == true)
+        #expect(fact("work.revision") == nil)
+        #expect(fact("design.target") == nil)
+        #expect(fact("tests.scope", details: "Format a disk?") == nil)
+        worker.worktreeBase = "different"
+        #expect(fact("work.base") == nil)
+        worker.worktreeBase = "topic"
+        lead.pullRequestSeen(earlier, .init(number: 9, url: "unused", merged: true), at: now)
+        #expect(fact("work.base") == nil)
+        #expect(fact("review.target") == nil)
     }
 
     @Test func malformedCropsRejectedBeforeProjection() {

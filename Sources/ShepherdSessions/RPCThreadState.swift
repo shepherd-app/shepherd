@@ -201,7 +201,8 @@ final class RPCThreadState {
     var recoveryFence: String?
     var recoveryResumePending = false
     var restartRequestID: UUID?
-    var recoveryWaiting: Bool { !dialogs.isEmpty || !askingCalls.isEmpty }
+    // A mirrored decision is not an interruption in the lead's own conversation.
+    var recoveryWaiting: Bool { dialogs.contains { $0.consultation?.surface != .leadDecision } || !askingCalls.isEmpty }
     /// Called on the session queue when pi finishes a tool call, with the tool's name.
     var onToolFinished: ((String) -> Void)?
     /// Called on the session queue with what `fleet_wait` or `fleet_read` gave the model.
@@ -448,8 +449,10 @@ final class RPCThreadState {
     /// Each open question's drawing, by dialog id: a finished drawing lands only on the question it was started
     /// for, never on one that replaced it under the same id, nor after pi exited.
     private var questionPictureDrawings: [String: UUID] = [:]
-    private var previewSources: [UUID: QuestionPreviewSource] = [:]
-    var drawQuestionPreview: ((QuestionPreviewSource, @escaping @Sendable (QuestionPictureDrawn?) -> Void) -> Void)?
+    typealias PreviewRenderer = (QuestionPreviewSource, @escaping @Sendable (QuestionPictureDrawn?) -> Void) -> Void
+    // Keep each validated recipe bound to its originating renderer, even on a lead dock.
+    private var previewSources: [UUID: (source: QuestionPreviewSource, render: PreviewRenderer)] = [:]
+    var drawQuestionPreview: PreviewRenderer?
     // One active raster job and four transfers across threads; never evict history reads.
     private static let previewCache = ThreadReadCache(byteLimit: 4 * NativeQuestionPreview.maxBytes,
                                                       inFlightLimit: 1, entryLimit: 4)
@@ -1963,7 +1966,7 @@ final class RPCThreadState {
             let chunk = ThreadImages.chunk(token.uuidString, mimeType: "image/png", data: data, offset: request.offset)
             completion(chunk.map { .imageChunk(value: $0) } ?? unavailable)
         }
-        guard let picture = current(), let source = previewSources[token], let drawQuestionPreview,
+        guard let picture = current(), let preview = previewSources[token],
               (0..<NativeQuestionPreview.maxBytes).contains(request.offset),
               request.offset.isMultiple(of: NativeImage.chunkBytes) else { return completion(unavailable) }
         if request.offset != 0 {
@@ -1973,7 +1976,7 @@ final class RPCThreadState {
             return reply(held.data)
         }
         guard let reservation = Self.previewCache.reserve(bytes: 1) else { return completion(unavailable) }
-        drawQuestionPreview(source) { [self, reservation] drawn in
+        preview.render(preview.source) { [self, reservation] drawn in
             queue.async { [self, reservation] in
                 defer { withExtendedLifetime(reservation) {} }
                 guard current() == picture, previewSources[token] != nil, let drawn,
@@ -3911,15 +3914,32 @@ final class RPCThreadState {
     // These live only for the waiting tool call. Never forward their answers to harness stdin.
     private var consultationAnswers: [String: (NativeDialogAnswer) -> Bool] = [:]
     private var consultationOverrides = Set<String>()
+    private var consultationDrawn: [String: () -> Void] = [:]
+
+    func afterConsultationDrawing(_ question: UUID, resume: @escaping () -> Void) {
+        let id = "consult:" + question.uuidString
+        if questionPictureDrawings[id] == nil { resume() }
+        else { consultationDrawn[id] = resume }
+    }
+
+    func consultationPicturesReady(_ notice: WorkerConsultation) -> Bool {
+        let id = "consult:" + notice.address.questionID.uuidString
+        guard let dialog = dialogs.first(where: { $0.id == id }) else { return false }
+        return notice.untrusted.pictures.enumerated().allSatisfy { index, ref in
+            if ref.isEmpty { return true }
+            guard let image = dialog.pictures?.first(where: { $0.option == index + 1 })?.imageID else { return false }
+            return questionPictureData[id]?[image] != nil
+        }
+    }
 
     func presentConsultation(_ notice: WorkerConsultation, worker: RPCThreadState, dock: WorkerConsultation.Dock,
-                             personOnly: Bool = false, receive: @escaping (NativeDialogAnswer) -> Bool) -> Bool {
+                             receive: @escaping (NativeDialogAnswer) -> Bool) -> Bool {
         let id = "consult:" + notice.address.questionID.uuidString
         guard dialogs.count < Self.dialogLimit, !dialogs.contains(where: { $0.id == id }) else { return false }
         let prompt = notice.untrusted
         let options = ConsultationPolicy.offered(prompt)
         let isOverride = dock.surface == .workerOverride
-        let title = "W\(notice.address.work) · " + (isOverride && !personOnly ? "Override lead: " : "")
+        let title = "W\(notice.address.work) · " + (isOverride ? "Override lead: " : "")
             + prompt.question + (prompt.details.map { "\n\n" + $0 } ?? "")
         var dialog = NativeThreadDialog(id: id, kind: .input, title: title,
                                         options: options.isEmpty ? nil : options, placeholder: KestrelAsk.freeAnswer)
@@ -3928,15 +3948,26 @@ final class RPCThreadState {
         let specs = KestrelAsk.pictureSpecs(prompt.pictures.map(JSONValue.string), count: options.count, cwd: worker.session.cwd)
         let draw = isOverride ? worker.drawQuestionPictures : nil
         if !isOverride {
-            // Pictured cards are human-only and never leave the worker.
-            guard prompt.pictures.isEmpty, worker.dialogs.contains(where: { $0.id == id }) else { return false }
+            guard worker.consultationPicturesReady(notice),
+                  let original = worker.dialogs.first(where: { $0.id == id }) else { return false }
+            questionPictureData[id] = worker.questionPictureData[id]
+            dialog.pictures = original.pictures?.map { original in
+                var picture = original
+                picture.previewToken = nil
+                if let key = original.previewToken, let preview = worker.previewSources[key] {
+                    let token = UUID()
+                    previewSources[token] = preview
+                    picture.previewToken = token
+                }
+                return picture
+            }
         } else if let specs, draw != nil {
             dialog.pictures = specs.enumerated().compactMap { index, spec in
                 spec.map { _ in NativeQuestionPicture(option: index + 1) }
             }
         }
         consultationAnswers[id] = receive
-        if isOverride && !personOnly { consultationOverrides.insert(id) }
+        if isOverride { consultationOverrides.insert(id) }
         askedAt[id] = Date().timeIntervalSince1970 * 1000
         dialogs.append(dialog)
         commit()
@@ -3967,6 +3998,7 @@ final class RPCThreadState {
         let id = "consult:" + question.uuidString
         guard consultationAnswers.removeValue(forKey: id) != nil else { return }
         consultationOverrides.remove(id)
+        consultationDrawn[id] = nil
         defer { askedAt[id] = nil }
         guard let index = dialogs.firstIndex(where: { $0.id == id }) else { return }
         let dialog = dialogs.remove(at: index)
@@ -4109,9 +4141,9 @@ final class RPCThreadState {
             picture.board = spec.board
             let id = "q:\(dialogID)|\(picture.option - 1)|\(image.sha256)"
             data[id] = image.png
-            if let source = image.source, drawQuestionPreview != nil {
+            if let source = image.source, let drawQuestionPreview {
                 let token = UUID()
-                previewSources[token] = source
+                previewSources[token] = (source, drawQuestionPreview)
                 picture.previewToken = token
             }
             picture.imageID = id
@@ -4125,6 +4157,7 @@ final class RPCThreadState {
         questionPictureData[dialogID] = data
         dialogs = next
         commit()
+        consultationDrawn.removeValue(forKey: dialogID)?()
     }
 
     /// pi exited (on its own or stopped): its questions keep their words, which the thread still shows, but

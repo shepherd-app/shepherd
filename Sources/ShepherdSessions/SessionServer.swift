@@ -9451,18 +9451,27 @@ public final class SessionServer: @unchecked Sendable {
     func applyAgentQuestion(agentID: AgentID, question: String?, reason: String? = nil, dialogID: String? = nil) {
         guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }) else { return }
         let thread = rpcThread(forAgent: agentID)
-        if let question, let thread, thread.pushRunArmed, !thread.stopRequested,
+        let dialog = thread?.dialogs.first { $0.id == dialogID }
+        // A resting lead has no turn to arm. Move the worker's one question alert
+        // to its decision surface without arming a completion on the lead.
+        let mirrored = dialog?.consultation.flatMap { dock -> Bool? in
+            guard dock.surface == .leadDecision, dock.leadID == agentID,
+                  store.state.agents.first(where: { $0.id == dock.workerID })?.pushMuted != true else { return nil }
+            return rpcThread(forAgent: dock.workerID)?.pushRunArmed
+        } == true
+        if let question, let thread, thread.pushRunArmed || mirrored, !thread.stopRequested,
            thread.pushQuestion != dialogID ?? question {
             thread.pushQuestion = dialogID ?? question
             // Its options become buttons under the push (NotifPhoneRich's per-question actions).
-            let dialog = thread.dialogs.first { $0.id == dialogID }
-            let prompt = dialog.map(NativeQuestionPrompt.init(dialog:))
+            // Worker material and answer buttons belong only in the authenticated dock.
+            let consultation = dialog?.consultation != nil
+            let prompt = consultation ? nil : dialog.map(NativeQuestionPrompt.init(dialog:))
             // A hook's consent has none: it is given in its thread, where the whole command shows.
             let consent = dialog.map(NativeHookPrompt.isConsent) ?? false
             let words = consent ? NativeHookPrompt.spoken(dialog) : question
             sendPush(agentID: agentID, kind: .needsAnswer, preview: words,
                      detail: prompt.flatMap { !consent && $0.blocked == nil ? PushDetail.question(options: $0.options.map(\.title)) : nil },
-                     eventID: dialogID.map { NotificationAnswer.eventID(generation: thread.generation, dialog: $0) })
+                     eventID: consultation ? nil : dialogID.map { NotificationAnswer.eventID(generation: thread.generation, dialog: $0) })
         } else if question == nil {
             thread?.pushQuestion = nil
         }
@@ -12654,7 +12663,11 @@ public final class SessionServer: @unchecked Sendable {
                     server.cancelConsultations { $0.worker == agentID }
                 }
                 // A host that is stopping takes its cards down; the questions are still open.
-                if server.isStarted { server.keepQuestion(question?.title, agentID: agentID) }
+                if server.isStarted {
+                    // Muse only restores harness dialogs. A live consultation dies with its tool call.
+                    let native = server.rpcThread(forAgent: agentID)?.dialogs.first { $0.consultation == nil }
+                    server.keepQuestion(native?.title.trimmingCharacters(in: .whitespacesAndNewlines), agentID: agentID)
+                }
                 server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason, dialogID: question?.id)
                 if let thread = server.rpcThread(forAgent: agentID) { server.applyHarnessStatus(agentID: agentID, thread: thread) }
                 server.projectWorkerQuestion(agentID: agentID, title: question?.title)
