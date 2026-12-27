@@ -284,8 +284,8 @@ extension ShepherdViewModel {
         case .push:
             guard let card = branchCard(id), let cwd = card.directory else { return }
             let store = branchCardStores[id]
-            let expected = store?.status?.git.sync
-            store?.pushing = max(1, store?.status?.git.ahead ?? 1)
+            guard let expected = store?.status?.git.sync, expected.branch == card.branch, expected.canPush else { return }
+            store?.pushing = max(1, expected.ahead ?? 0)
             branchGit(id, "Couldn’t push \(card.branch)", finished: { store?.pushing = nil }) { try BranchGit.push(cwd: cwd, branch: card.branch, expected: expected) }
         case .switchBranch(let name):
             guard let cwd = checkoutDirectory(of: id) else { return }

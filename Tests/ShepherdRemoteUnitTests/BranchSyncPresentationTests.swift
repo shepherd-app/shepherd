@@ -4,8 +4,10 @@ import Testing
 
 @Suite("Branch sync presentation")
 struct BranchSyncPresentationTests {
-    private static func status(ahead: Int?, behind: Int?, upstream: String? = "refs/remotes/origin/nightly", tip: String? = "b", reason: String? = nil) -> BranchSyncStatus {
-        BranchSyncStatus(branch: "nightly", head: "a", upstream: upstream, tip: tip, ahead: ahead, behind: behind, readOnlyReason: reason)
+    private static func status(ahead: Int?, behind: Int?, upstream: String? = "refs/remotes/origin/nightly", tip: String? = "b", reason: String? = nil,
+                               publishable: Bool? = nil) -> BranchSyncStatus {
+        BranchSyncStatus(branch: "nightly", head: "a", upstream: upstream, tip: tip, ahead: ahead, behind: behind, readOnlyReason: reason,
+                         writeIdentity: "id", publishable: publishable)
     }
 
     @Test func eachStateOffersItsOneAction() {
@@ -15,7 +17,7 @@ struct BranchSyncPresentationTests {
             (Self.status(ahead: 1, behind: 0), "1 commit to push", .push),
             (Self.status(ahead: 2, behind: 3), "2 commits to push, 3 to pull", .sync),
             (Self.status(ahead: nil, behind: nil, tip: nil, reason: "missing"), "origin/nightly is gone", .fix),
-            (Self.status(ahead: nil, behind: nil, upstream: nil, tip: nil, reason: "none"), "Not on origin yet", .publish),
+            (Self.status(ahead: nil, behind: nil, upstream: nil, tip: nil, reason: "none", publishable: true), "Not on origin yet", .publish),
         ]
         for (status, label, action) in cases {
             let row = BranchSyncPresentation(status)
@@ -27,6 +29,12 @@ struct BranchSyncPresentationTests {
     @Test func anotherTrackingSetupIsReadOnly() {
         let row = BranchSyncPresentation(Self.status(ahead: 0, behind: 3, upstream: "refs/remotes/origin/master", reason: "Use Git."))
         #expect(row.label == "Tracks origin/master" && row.action == nil && row.note == "Use Git.")
+    }
+
+    /// No upstream is not proof the branch is new: origin's branch of that name is never adopted.
+    @Test func anUnprovenBranchIsNotOfferedForPublishing() {
+        let row = BranchSyncPresentation(Self.status(ahead: nil, behind: nil, upstream: nil, tip: nil, reason: "Fetch origin."))
+        #expect(row.label == "No upstream" && row.action == nil && row.note == "Fetch origin.")
     }
 
     private static func overview(branch: String, base: String?, scope: ChangesScope) -> ChangesOverview {

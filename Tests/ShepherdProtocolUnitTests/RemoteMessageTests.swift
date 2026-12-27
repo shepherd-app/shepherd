@@ -251,7 +251,7 @@ enum RemoteSamples {
                                          conflict: RemoteBranchConflict(rebase: true, files: ["ledger/outbox.go"]))),
         .branchStatus(RemoteBranchStatus(base: nil)),
         .branchStatus(RemoteBranchStatus(base: "nightly", sync: .init(branch: "topic", head: "abc", upstream: "refs/remotes/origin/topic",
-                                                                     tip: "def", ahead: 2, behind: 1, readOnlyReason: nil))),
+                                                                     tip: "def", ahead: 2, behind: 1, readOnlyReason: nil, writeIdentity: "token", publishable: false))),
         .branchUpdate(nil), .branchUpdate(RemoteBranchConflict(rebase: false, files: ["a.go", "b.go"])),
         .terminals([RemoteTerminalActivity(paneID: pane, sessionID: session, process: "make", command: "make dev", outputSequence: 42),
                     RemoteTerminalActivity(paneID: PaneID(rawValue: "pane-2"), sessionID: SessionID(rawValue: "session-2"), process: nil, command: nil, outputSequence: 0),

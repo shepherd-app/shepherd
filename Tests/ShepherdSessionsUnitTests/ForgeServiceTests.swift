@@ -77,14 +77,15 @@ struct ForgeServiceTests {
 
     @Test func activeHeadExcludesHistoryForksAndUnknownOwnership() {
         let rows = """
-        [{"number":1,"title":"closed","headRefName":"x","state":"CLOSED","isCrossRepository":false},
-         {"number":2,"title":"merged","headRefName":"x","state":"MERGED","isCrossRepository":false},
-         {"number":3,"title":"fork","headRefName":"x","state":"OPEN","isCrossRepository":true},
-         {"number":4,"title":"unknown","headRefName":"x","state":"OPEN"},
-         {"number":5,"title":"draft","headRefName":"x","state":"OPEN","isCrossRepository":false,"isDraft":true}]
+        [{"number":1,"url":"https://github.com/acme/payments/pull/1","title":"closed","headRefName":"x","state":"CLOSED","isCrossRepository":false},
+         {"number":2,"url":"https://github.com/acme/payments/pull/2","title":"merged","headRefName":"x","state":"MERGED","isCrossRepository":false},
+         {"number":3,"url":"https://github.com/acme/payments/pull/3","title":"fork","headRefName":"x","state":"OPEN","isCrossRepository":true},
+         {"number":4,"url":"https://github.com/acme/payments/pull/4","title":"unknown","headRefName":"x","state":"OPEN"},
+         {"number":6,"title":"wrong repo","headRefName":"x","state":"OPEN","isCrossRepository":false,"url":"https://github.com/other/payments/pull/6"},
+         {"number":5,"url":"https://github.com/acme/payments/pull/5","title":"draft","headRefName":"x","state":"OPEN","isCrossRepository":false,"isDraft":true}]
         """
-        #expect(ForgeParse.activePull(Data(rows.utf8), branch: "x")?.number == 5)
-        #expect(ForgeParse.activePull(Data(rows.utf8), branch: "X") == nil)
+        #expect(ForgeParse.activePull(Data(rows.utf8), repo: "Acme/Payments", branch: "x")?.number == 5)
+        #expect(ForgeParse.activePull(Data(rows.utf8), repo: "Acme/Payments", branch: "X") == nil)
     }
 
     @Test func aBranchsPullRequestIsTheNewestWithThatHead() async throws {

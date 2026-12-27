@@ -244,7 +244,8 @@ struct BranchCardPreviewTests {
 
     private func sync(_ ahead: Int?, _ behind: Int?, branch: String = "nightly", upstream: Bool = true, gone: Bool = false) -> BranchSyncStatus {
         BranchSyncStatus(branch: branch, head: "a", upstream: upstream ? "refs/remotes/origin/\(branch)" : nil, tip: upstream && !gone ? "b" : nil,
-                         ahead: ahead, behind: behind, readOnlyReason: upstream && !gone ? nil : "No upstream.")
+                         ahead: ahead, behind: behind, readOnlyReason: upstream && !gone ? nil : "No upstream.",
+                         writeIdentity: "id", publishable: !upstream)
     }
 
     /// The card in every sync state (BaseSyncMacScene): on the base branch there is no pull request and no Update.

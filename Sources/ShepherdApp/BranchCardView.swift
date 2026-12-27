@@ -451,8 +451,7 @@ struct BranchCardView<Subagents: View>: View {
         Button("Switch Branch…") { perform(.pickBranch) }
         Divider()
         Button("Commit…") { perform(.commit) }
-        Button(sync?.action == .publish ? "Publish" : Self.pushTitle(git?.ahead ?? 0)) { perform(.push) }
-            .disabled((sync?.action != .push && sync?.action != .publish) || pushing != nil)
+        Button(git?.canPublish == true ? "Publish" : Self.pushTitle(git?.ahead ?? 0)) { perform(.push) }.disabled(git?.canPush != true || pushing != nil)
         Button("Update from \(git?.base ?? "Base")") { perform(.update) }.disabled(git?.base == nil || git?.base == card?.branch)
         Divider()
         Button("New Branch from Here…") { perform(.newBranch) }

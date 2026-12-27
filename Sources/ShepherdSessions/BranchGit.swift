@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import ShepherdProtocol
 
 /// The branch card's git changes in an agent's checkout, each on the person's click (docs/rules.md
@@ -102,34 +103,25 @@ public enum BranchGit {
               conflict(cwd: cwd) == nil else {
             throw Failure(message: "Checkout changed or integration in progress. Refresh first.")
         }
-        // No upstream is an explicit first publish only when tracking isn't configured at all.
-        let configuration = try git(["config", "--name-only", "--list"], cwd: cwd).split(separator: "\n").map(String.init)
-        let configured = configuration.contains("branch.\(branch).remote") || configuration.contains("branch.\(branch).merge")
-        if configured || status.upstream != nil {
-            if let reason = status.readOnlyReason { throw Failure(message: reason) }
+        let configured = status.upstream != nil
+        guard status.canPublish || (configured && status.readOnlyReason == nil && status.writeIdentity != nil) else {
+            throw Failure(message: status.readOnlyReason ?? "Check the origin push destination and tracking in Git.")
         }
-        try checkPushDestination(cwd, branch: branch, configuration: configuration, status: status)
+        // No tracking configuration is not proof the remote branch is new. Never adopt
+        // an existing branch, even when a push would be a fast-forward.
+        if !configured {
+            guard try git(["ls-remote", "--heads", "origin", "refs/heads/\(branch)"], cwd: cwd, timeout: 30).isEmpty else {
+                throw Failure(message: "This branch exists on origin. Fetch and configure tracking first.")
+            }
+        }
+        guard tracking(cwd) == status, conflict(cwd: cwd) == nil else {
+            throw Failure(message: "Checkout or origin changed. Refresh first.")
+        }
         do {
             try git(["push", "--no-progress", "--no-follow-tags", "--recurse-submodules=no"] + (configured ? [] : ["--set-upstream"]) + ["origin", "refs/heads/\(branch):refs/heads/\(branch)"], cwd: cwd, timeout: 120)
         } catch {
             guard rewrittenAfterPush(cwd: cwd, branch: branch) else { throw error }
             throw Failure(message: "\(branch) was amended after it was pushed; push with --force-with-lease in a terminal if you mean to replace it.")
-        }
-    }
-
-    /// Push goes to origin alone, where fetch reads from.
-    private static func checkPushDestination(_ cwd: String, branch: String, configuration: [String], status: BranchSyncStatus) throws {
-        for key in ["branch.\(branch).pushremote", "remote.pushdefault"] where configuration.contains(key) {
-            guard try git(["config", "--get-all", key], cwd: cwd) == "origin" else {
-                throw Failure(message: "A different push remote is configured. Use Git to choose the destination.")
-            }
-        }
-        let urls = try git(["remote", "get-url", "--all", "origin"], cwd: cwd)
-        guard !urls.isEmpty, !urls.contains("\n"),
-              try git(["remote", "get-url", "--push", "--all", "origin"], cwd: cwd) == urls,
-              !configuration.contains("remote.origin.mirror"),
-              tracking(cwd) == status else {
-            throw Failure(message: "Checkout or origin push destination changed. Check tracking in Git.")
         }
     }
 
@@ -151,8 +143,9 @@ public enum BranchGit {
               try git(["config", "--get-all", "branch.\(branch).merge"], cwd: cwd) == "refs/heads/\(branch)" else {
             throw Failure(message: "\(branch) tracks another branch. Use Git to choose where it goes.")
         }
-        let configuration = try git(["config", "--name-only", "--list"], cwd: cwd).split(separator: "\n").map(String.init)
-        try checkPushDestination(cwd, branch: branch, configuration: configuration, status: expected)
+        guard expected.writeIdentity != nil, BranchCardGitReader.pushesToOrigin(branch: branch, git: { try? git($0, cwd: cwd) }) else {
+            throw Failure(message: "Check the origin fetch and push configuration in Git.")
+        }
         guard try git(["ls-remote", "origin", "refs/heads/\(branch)"], cwd: cwd, timeout: GitWorktree.networkTimeout * 3).isEmpty else {
             throw Failure(message: "origin still has \(branch). Fetch from origin instead.")
         }
@@ -168,6 +161,17 @@ public enum BranchGit {
         try checkName(name, cwd: cwd)
         guard hasOriginRef(cwd: cwd, base: name) else { throw Failure(message: "origin/\(name) isn’t here. Fetch it first.") }
         try git(["branch", "--set-upstream-to=refs/remotes/origin/\(name)", expected.branch], cwd: cwd)
+    }
+
+    /// Commit & push deliberately advances HEAD, not the approved destination or upstream.
+    public static func pushCommitted(cwd: String, commit: String, expected: BranchSyncStatus) throws {
+        guard let current = tracking(cwd), current.branch == expected.branch,
+              current.head.hasPrefix(commit), !commit.isEmpty,
+              current.writeIdentity == expected.writeIdentity, current.upstream == expected.upstream,
+              current.tip == expected.tip, current.canPush, current.canPublish == expected.canPublish else {
+            throw Failure(message: "Checkout or upstream changed after committing. Review before pushing.")
+        }
+        try push(cwd: cwd, branch: expected.branch, expected: current)
     }
 
     /// origin's copy of `branch` was once this branch's tip and HEAD has moved off it (an amend or
@@ -207,12 +211,11 @@ public enum BranchGit {
         (try? git(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\(base)"], cwd: cwd)) != nil
     }
 
-    /// Fetch `base` from origin (best effort: offline keeps the cached ref), then rebase or merge
-    /// HEAD onto it. With `requiresFetch`, for a caller that has promised a fetch and can't say it failed, a failed fetch of a base
-    /// origin has is thrown before anything is rewritten. A dirty tree is refused first so nothing of the person's is rewritten; a
-    /// conflict leaves git stopped for Abort, the editor or the agent; any other stop is aborted and thrown.
+    /// A required fetch never falls through to a local or cached ref. A local-only
+    /// caller can explicitly integrate its local base without promising a fetch.
     public static func update(cwd: String, base: String, rebase: Bool, timeout: TimeInterval? = nil,
-                              requiresFetch: Bool = false, expectedBranch: String? = nil, expectedHead: String? = nil) throws -> Update {
+                              requiresFetch: Bool = false, expectedBranch: String? = nil, expectedHead: String? = nil,
+                              confirmation: BranchCardGit? = nil) throws -> Update {
         try checkName(base, cwd: cwd)
         let expected = try ready(cwd)
         guard expectedBranch == nil || expectedBranch == expected.branch,
@@ -220,16 +223,33 @@ public enum BranchGit {
             throw Failure(message: "Checkout changed. Refresh before updating.")
         }
         guard expected.branch != base else { throw Failure(message: "Already on the base branch.") }
-        let fetched = GitWorktree.fetch(repo: cwd, branch: base)
-        if requiresFetch, !fetched, hasOriginRef(cwd: cwd, base: base) {
+        guard let before = tracking(cwd), before.writeIdentity != nil,
+              before.branch == expected.branch, before.head == expected.head else {
+            throw Failure(message: "Cannot verify this checkout. Refresh first.")
+        }
+        let remoteRef = "refs/remotes/origin/\(base)"
+        let localRef = "refs/heads/\(base)"
+        let origin = try git(["remote"], cwd: cwd).split(separator: "\n").contains("origin")
+        let ref = hasOriginRef(cwd: cwd, base: base) ? remoteRef : localRef
+        if let confirmation {
+            guard confirmation.sync == before, confirmation.base == base, confirmation.baseRef == ref,
+                  let tip = confirmation.baseTip, try git(["rev-parse", "--verify", ref], cwd: cwd) == tip else {
+                throw Failure(message: "Branch or base changed. Refresh first.")
+            }
+        }
+        let fetched = origin && GitWorktree.fetch(repo: cwd, branch: base)
+        if requiresFetch && !fetched {
             throw Failure(message: "Couldn’t fetch origin/\(base), so nothing was changed.")
         }
-        // The agent may have started its own rebase or merge during the fetch, which the abort below must never undo.
-        guard try ready(cwd) == expected else { throw Failure(message: "Checkout changed during fetch. Refresh first.") }
-        let ref = hasOriginRef(cwd: cwd, base: base) ? "refs/remotes/origin/\(base)" : "refs/heads/\(base)"
-        let target = try git(["rev-parse", "--verify", "\(ref)^{commit}"], cwd: cwd)
+        let targetRef = fetched ? remoteRef : ref
+        let target = try git(["rev-parse", "--verify", "\(targetRef)^{commit}"], cwd: cwd)
         if fetched, try git(["rev-parse", "--verify", "FETCH_HEAD"], cwd: cwd) != target {
             throw Failure(message: "Fetched base does not match the tracking ref. Check the origin fetch configuration.")
+        }
+        // A concurrent operation during fetch belongs to its caller; never auto-abort it.
+        guard try ready(cwd) == expected, tracking(cwd) == before,
+              confirmation == nil || (confirmation?.baseTip == target && confirmation?.baseRef == targetRef) else {
+            throw Failure(message: "Checkout or base changed during fetch. Refresh first.")
         }
         return try integrate(cwd, target: target, method: rebase ? .rebase : .merge, timeout: timeout)
     }
@@ -239,7 +259,8 @@ public enum BranchGit {
         (try? git(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], cwd: cwd))?.isEmpty != true
     }
 
-    private static func tracking(_ cwd: String) -> BranchSyncStatus? {
+    /// The commit sheet captures the same identity as the branch card before any hooks run.
+    public static func tracking(_ cwd: String) -> BranchSyncStatus? {
         BranchCardGitReader.syncStatus { try? git($0, cwd: cwd) }
     }
 
@@ -264,6 +285,7 @@ public enum BranchGit {
         }
         guard GitWorktree.fetch(repo: cwd, branch: expected.branch),
               let current = tracking(cwd), current.readOnlyReason == nil, current.upstream == expected.upstream,
+              current.writeIdentity == expected.writeIdentity,
               let tip = current.tip, try git(["rev-parse", "--verify", "FETCH_HEAD"], cwd: cwd) == tip,
               try ready(cwd) == (expected.branch, expected.head) else {
             throw Failure(message: "Fetch failed or checkout changed. Refresh and check tracking.")
@@ -378,9 +400,13 @@ public enum BranchGit {
 /// branch is. `base` nil when no base resolves (no origin, no such branch).
 public struct BranchCardGit: Equatable, Sendable {
     public var sync: BranchSyncStatus?
+    public var canPublish: Bool { sync?.canPublish == true }
+    public var canPush: Bool { sync?.canPush == true }
     public var additions = 0
     public var deletions = 0
     public var base: String?
+    public var baseRef: String?
+    public var baseTip: String?
     public var behind = 0
     /// Legacy display value. Use sync.ahead to distinguish no upstream from zero.
     public var ahead = 0
@@ -419,13 +445,21 @@ public enum BranchCardGitReader {
         }
         status.ahead = status.sync?.ahead ?? 0
         status.base = ref.map(baseName)
-        let comparison = status.base == status.sync?.branch ? nil : ref
+        status.baseRef = ref.map(qualifiedBase)
+        status.baseTip = status.baseRef.flatMap { git(["rev-parse", "--verify", $0]) }
+        let comparison = status.base == status.sync?.branch ? nil : status.baseTip
         if let comparison {
             status.behind = git(["rev-list", "--count", "HEAD..\(comparison)"]).flatMap { Int($0) } ?? 0
         }
-        // The lightweight card stat counts tracked files. Changes uses a private index including untracked.
         let from = comparison.flatMap { git(["merge-base", $0, "HEAD"]) } ?? "HEAD"
-        (status.additions, status.deletions) = shortstat(git(["diff", "--shortstat", from]) ?? "")
+        // Use the Changes snapshot rules (including size limits and nested repositories)
+        // only when git diff would omit untracked files. Never write the user's index.
+        var args = ["diff", "--shortstat", from]
+        if git(["ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ":/"]) != "",
+           let tree = try? snapshotTree(directory) {
+            args.append(tree)
+        }
+        (status.additions, status.deletions) = shortstat(git(args) ?? "")
         return status
     }
 
@@ -433,6 +467,18 @@ public enum BranchCardGitReader {
     private static func fetchedAt(_ url: URL, branch: String) -> Date? {
         guard let text = try? String(contentsOf: url, encoding: .utf8), text.contains("branch '\(branch)' of ") else { return nil }
         return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
+    private static func snapshotTree(_ directory: String) throws -> String {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let changes = ChangesService(directory: temp)
+        return try changes.snapshot(changes.repository(directory)).tree
+    }
+
+    static func qualifiedBase(_ name: String) -> String {
+        name.hasPrefix("origin/") ? "refs/remotes/\(name)" : "refs/heads/\(name)"
     }
 
     /// Resolve only branches, not a tag with the same name. Missing preferences never
@@ -443,15 +489,50 @@ public enum BranchCardGitReader {
             guard ChangesService.isSafeName(preference) else { return nil }
             candidates = preference.hasPrefix("origin/") ? [preference] : ["origin/\(preference)", preference]
         } else {
-            candidates = [git(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"])].compactMap { $0 }
+            let prefix = "refs/remotes/origin/"
+            let symbolic = git(["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
+            candidates = symbolic.flatMap { $0.hasPrefix(prefix) ? ["origin/" + String($0.dropFirst(prefix.count))] : nil } ?? []
             candidates += ["origin/main", "origin/master", "main", "master"]
         }
         return candidates.first { candidate in
-            let ref = candidate.hasPrefix("origin/") ? "refs/remotes/\(candidate)" : "refs/heads/\(candidate)"
-            guard git(["check-ref-format", ref]) != nil,
-                  let oid = git(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"]) else { return false }
-            return git(["rev-parse", "--verify", "--quiet", "\(candidate)^{commit}"]) == oid
+            let ref = qualifiedBase(candidate)
+            return ChangesService.isSafeName(candidate) && git(["check-ref-format", ref]) != nil
+                && git(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"]) != nil
         }
+    }
+
+    /// origin is one place, read from and pushed to alike, with nothing sending `branch` elsewhere.
+    static func pushesToOrigin(branch: String, git: ([String]) -> String?) -> Bool {
+        writeDestination(git: git, branch: branch).safeOrigin
+    }
+
+    private static let salt = UUID().uuidString
+
+    /// Bind confirmations to a worktree and its actual origin, not just ref names and OIDs
+    /// shared by multiple clones. Only the opaque token leaves this process.
+    private static func writeDestination(git: ([String]) -> String?, branch: String)
+        -> (identity: String?, safeOrigin: Bool, publishable: Bool) {
+        guard let directory = git(["rev-parse", "--absolute-git-dir"]),
+              let names = git(["config", "--name-only", "--list"]) else { return (nil, false, false) }
+        let keys = Set(names.split(separator: "\n").map(String.init))
+        let remoteKey = "branch.\(branch).remote", mergeKey = "branch.\(branch).merge"
+        var parts = [salt, directory, branch]
+        var allowed = !keys.contains("remote.origin.mirror")
+        for key in [remoteKey, mergeKey, "branch.\(branch).pushremote", "remote.pushdefault", "remote.origin.fetch"] where keys.contains(key) {
+            guard let value = git(["config", "--get-all", key]) else { return (nil, false, false) }
+            parts += [key, value]
+            if (key.hasSuffix(".pushremote") || key == "remote.pushdefault"), value != "origin" { allowed = false }
+            if key == "remote.origin.fetch", value != "+refs/heads/*:refs/remotes/origin/*" { allowed = false }
+        }
+        let fetch = git(["remote", "get-url", "--all", "origin"])
+        let push = git(["remote", "get-url", "--push", "--all", "origin"])
+        parts += [fetch ?? "", push ?? ""]
+        let identity = Data(SHA256.hash(data: Data(parts.joined(separator: "\0").utf8))).base64EncodedString()
+        guard allowed, let fetch, !fetch.isEmpty, !fetch.contains("\n"), fetch == push,
+              keys.contains("remote.origin.fetch") else { return (identity, false, false) }
+        let unconfigured = !keys.contains(remoteKey) && !keys.contains(mergeKey)
+        let fresh = unconfigured && git(["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/origin/\(branch)"]) == ""
+        return (identity, true, fresh)
     }
 
     static func syncStatus(git: ([String]) -> String?) -> BranchSyncStatus? {
@@ -463,9 +544,13 @@ public enum BranchCardGitReader {
         let tip = upstream.flatMap { git(["rev-parse", "--verify", "--quiet", $0]) }
         let counts = tip.flatMap { git(["rev-list", "--left-right", "--count", "\(head)...\($0)"]) }?
             .split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+        let destination = writeDestination(git: git, branch: branch)
+        let publishable = tracking == "" && destination.publishable
         let reason: String?
-        if upstream == nil {
-            reason = "No tracking branch. Configure tracking or explicitly publish first."
+        if !destination.safeOrigin {
+            reason = "Check the origin fetch and push configuration in Git."
+        } else if upstream == nil {
+            reason = publishable ? "Not published. Publish to origin first." : "Fetch origin and repair tracking in Git."
         } else if upstream != "refs/remotes/origin/\(branch)" ||
                     git(["config", "--get-all", "branch.\(branch).remote"]) != "origin" ||
                     git(["config", "--get-all", "branch.\(branch).merge"]) != ref {
@@ -477,7 +562,8 @@ public enum BranchCardGitReader {
         }
         return BranchSyncStatus(branch: branch, head: head, upstream: upstream, tip: tip,
                                 ahead: counts?.count == 2 ? counts?[0] : nil,
-                                behind: counts?.count == 2 ? counts?[1] : nil, readOnlyReason: reason)
+                                behind: counts?.count == 2 ? counts?[1] : nil, readOnlyReason: reason,
+                                writeIdentity: destination.identity, publishable: publishable)
     }
 
     /// "origin/main" reads as "main".

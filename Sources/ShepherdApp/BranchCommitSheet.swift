@@ -24,6 +24,7 @@ struct BranchCommitSheet: View {
         var amendBlocked: String?
         /// The remote-tracking ref that already has the last commit ("origin/agent/x").
         var pushedTo: String?
+        var confirmation: BranchSyncStatus? = nil
     }
 
     /// Why Commit & push is off, else nil: no remote, or an amend of a commit a remote already has
@@ -184,9 +185,11 @@ struct BranchCommitSheet: View {
         let cwd = cwd
         do {
             let info = try await ReviewCommitGit.info(cwd: cwd, agentWorking: false, draftsMessage: false) { await LoginShell.run($0, cwd: $1) }
-            let (blocked, pushed) = await Task.detached { (BranchGit.amendBlocked(cwd: cwd), BranchGit.pushedTo(cwd: cwd)) }.value
+            let (blocked, pushed, confirmation) = await Task.detached {
+                (BranchGit.amendBlocked(cwd: cwd), BranchGit.pushedTo(cwd: cwd), BranchGit.tracking(cwd))
+            }.value
             form = Form(info: info, selected: Set(info.files.map(\.id)), title: info.title, details: info.body,
-                        amendBlocked: blocked, pushedTo: pushed)
+                        amendBlocked: blocked, pushedTo: pushed, confirmation: confirmation)
         } catch {
             unavailable = ActionError.describe(error)
         }
@@ -244,10 +247,19 @@ struct BranchCommitSheet: View {
             let end = await vm.personWriteBegan(id)
             do {
                 defer { end?() }
-                let commit = try await Task.detached { try BranchGit.commit(cwd: cwd, paths: paths, message: message, amend: amend) }.value
+                let confirmation = current.confirmation
+                let commit = try await Task.detached {
+                    if push {
+                        guard let confirmation, confirmation.branch == branch, BranchGit.tracking(cwd) == confirmation,
+                              confirmation.canPublish || confirmation.readOnlyReason == nil else {
+                            throw BranchGit.Failure(message: "Check branch and origin before committing and pushing.")
+                        }
+                    }
+                    return try BranchGit.commit(cwd: cwd, paths: paths, message: message, amend: amend)
+                }.value
                 vm.branchSheet = nil
-                if push, let branch {
-                    vm.branchGit(id, "Committed \(commit), but couldn’t push \(branch)") { try BranchGit.push(cwd: cwd, branch: branch) }
+                if push, let branch, let confirmation {
+                    vm.branchGit(id, "Committed \(commit), but couldn’t push \(branch)") { try BranchGit.pushCommitted(cwd: cwd, commit: commit, expected: confirmation) }
                 } else {
                     vm.readCheckoutOnHost(id)
                 }

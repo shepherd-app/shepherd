@@ -34,9 +34,13 @@ public struct BranchSyncPresentation: Equatable, Sendable {
     public init(_ status: BranchSyncStatus) {
         let upstream = status.upstream.map(Self.shortName)
         switch (upstream, status.ahead, status.behind) {
-        case (nil, _, _):
+        case (nil, _, _) where status.canPublish:
             label = "Not on origin yet"
             action = .publish
+        case (nil, _, _):
+            // origin may already have a branch by this name: nothing here proves it is new.
+            label = "No upstream"
+            note = status.readOnlyReason
         case (let upstream?, _, _) where status.tip == nil:
             label = "\(upstream) is gone"
             action = .fix

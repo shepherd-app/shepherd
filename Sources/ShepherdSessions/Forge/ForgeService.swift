@@ -451,7 +451,7 @@ public final class ForgeService: @unchecked Sendable {
     public func pullRequest(directory: String, branch: String) async -> PullRequestSummary? {
         guard let repo = await repo(ofDirectory: directory),
               case .success(let data) = await read(["gh"] + ForgeParse.activePullArguments(repo: repo.nameWithOwner, branch: branch)),
-              let pull = ForgeParse.activePull(data, branch: branch) else { return nil }
+              let pull = ForgeParse.activePull(data, repo: repo.nameWithOwner, branch: branch) else { return nil }
         return ForgeParse.summary(pull, repo: repo.nameWithOwner)
     }
 
