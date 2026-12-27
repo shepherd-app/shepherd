@@ -90,6 +90,7 @@ struct FleetDispatchHost: @unchecked Sendable {
     /// Stops a thread's turn, as Stop does (server queue).
     var stopThread: @Sendable (AgentID) -> Void = { _ in }
     var terminateThread: @Sendable (AgentID) -> Void = { _ in }
+    var stopWorker: @Sendable (FleetDispatch.WorkerLaunch) -> Task<Bool, Never> = { _ in Task { false } }
     var closeThread: @Sendable (AgentID, UUID) async throws -> FleetCloseProcesses = { _, _ in .init(sessionsStopped: false, sweep: nil) }
     enum MessageResult { case accepted, starting, refused }
     /// Tries the native send once. A starting thread has accepted nothing.
@@ -185,6 +186,8 @@ final class FleetDispatch: @unchecked Sendable {
         var madeRef = false
         /// The sender let this try go (`cancel`): a later create of the same dispatch is a new one.
         var cancelledBySender = false
+        var workerLaunch: WorkerLaunch?
+        var workerStop: WorkerStop?
     }
 
     let queue: DispatchQueue
@@ -260,6 +263,8 @@ final class FleetDispatch: @unchecked Sendable {
     var roomPresses: [UUID: (target: UUID?, reply: (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void)] = [:]
     /// Receiver: the git work going on for each dispatch (a worktree, a clone), which a new try of it waits for.
     var working: [UUID: Int] = [:]
+    var launchingWorkers = Set<AgentID>()
+    var stoppingWorkers = Set<UUID>()
     /// Tool calls waiting on a placement that is under way, answered together.
     var waiters: [UUID: [(Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void]] = [:]
     var timer: DispatchSourceTimer?
@@ -441,8 +446,14 @@ final class FleetDispatch: @unchecked Sendable {
             inbound[id]?.record.move?.stage = .staged
             changed = true
         }
-        // A create that was still being made when the host went down has no thread to follow.
-        for (id, entry) in inbound where entry.record.state == .preparing && !(entry.record.kind == .move && entry.record.move?.stage == .staged) {
+        // A reserved create may already have spawned, even without a running receipt.
+        // Cold starts never replay a worker's prompt. Handoffs keep running sessions.
+        for (id, entry) in inbound where entry.workerLaunch != nil && entry.workerStop == nil &&
+            (entry.record.state == .preparing || (!tookOver && entry.record.state == .running)) {
+            inbound[id]?.workerStop = .interrupted
+            changed = true
+        }
+        for (id, entry) in inbound where entry.workerStop == nil && entry.record.state == .preparing && !(entry.record.kind == .move && entry.record.move?.stage == .staged) {
             // A clone that was running has left a folder. One under Shepherd's own `repos` goes. One in `~/Developer` stays:
             // the person may have finished it, or put their own work there, while the host was down.
             if let folder = entry.cloneDirectory, FleetDispatch.isOwnClone(folder, in: directory) { FleetDispatch.discardClone(folder) }
@@ -511,7 +522,7 @@ final class FleetDispatch: @unchecked Sendable {
             for (id, _) in done.dropFirst(Self.keptFinished) { items[id] = nil }
         }
         trim(&outbound, finished: { !$0.state.isLive && $0.cancelPending != true }, order: \.updatedAt)
-        trim(&inbound, finished: { !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt })
+        trim(&inbound, finished: { $0.workerStop == nil && !$0.record.state.isLive && !$0.unsent }, order: { $0.record.updatedAt })
         leftBehind = leftBehind.filter { outbound[$0.key] != nil }
         roomWaits = roomWaits.filter { id, _ in outbound[id].map { $0.state == .waitingRoom || $0.state == .preparing } ?? false }
         // A pin goes with its record, once nothing can send it again. A failed dispatch keeps it: Try again sends the same checkout.
@@ -582,6 +593,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// that has gone quiet stops holding the update; its dispatch isn't failed for it, since a Mac that slept carries on.
     var handoffBlocker: String? {
         guard !stopped else { return nil }
+        if !launchingWorkers.isEmpty || !stoppingWorkers.isEmpty { return "settling a Fleet worker" }
         if !sending.isEmpty || !transferring.isEmpty || !waiters.isEmpty || outbound.values.contains(where: { $0.state == .placing }) {
             return "sending a thread to another Mac"
         }
@@ -600,6 +612,7 @@ final class FleetDispatch: @unchecked Sendable {
     func start(tookOver: Bool = false) {
         stopped = false
         load(tookOver: tookOver)
+        drainWorkerStops()
         takeUpEndedRuns()
         scheduleEvaluation()
         reconcile()
@@ -624,7 +637,7 @@ final class FleetDispatch: @unchecked Sendable {
     private var hasWork: Bool {
         outbound.values.contains { [.waitingRoom, .waitingWake, .heldLimit, .waitingTurn, .delivering, .preparing, .running].contains($0.state) || $0.move?.cancelPending == true || $0.cancelPending == true }
             || !owedCancels.isEmpty || !roomPresses.isEmpty
-            || inbound.values.contains { $0.unsent || $0.record.state == .delivering }
+            || inbound.values.contains { $0.workerStop != nil || $0.unsent || $0.record.state == .delivering }
     }
 
     func scheduleEvaluation() {
@@ -646,6 +659,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// (`heldRestart`).
     func evaluate() {
         guard !stopped else { return }
+        drainWorkerStops()
         for id in Array(roomPresses.keys) where !placing.contains(id) && !sending.contains(id) { takePress(id) }
         let waiting = outbound.values.sorted { $0.createdAt < $1.createdAt }
         for record in waiting {
@@ -1848,6 +1862,8 @@ extension FleetDispatch.Inbound {
         spaceID = try c.decodeIfPresent(SpaceID.self, forKey: .spaceID)
         madeRef = try c.decodeIfPresent(Bool.self, forKey: .madeRef) ?? false
         cancelledBySender = try c.decodeIfPresent(Bool.self, forKey: .cancelledBySender) ?? false
+        workerLaunch = try c.decodeIfPresent(FleetDispatch.WorkerLaunch.self, forKey: .workerLaunch)
+        workerStop = try c.decodeIfPresent(FleetDispatch.WorkerStop.self, forKey: .workerStop)
     }
 }
 

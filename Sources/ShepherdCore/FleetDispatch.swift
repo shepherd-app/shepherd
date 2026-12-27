@@ -15,6 +15,8 @@ public struct DispatchedFrom: Codable, Hashable, Sendable {
     public var at: Double
     /// This thread's own depth (`Agent.threadDepth`): its sender's plus one. Nil from an older Mac.
     public var depth: Int?
+    /// A receiver-owned launch. Even before Fleet loads, never respawn it as an ordinary thread.
+    public var orchestratorWork: Int?
 
     public init(hostID: UUID, hostName: String, agentID: AgentID? = nil, agentTitle: String, dispatchID: UUID, at: Double, depth: Int? = nil) {
         self.hostID = hostID

@@ -61,6 +61,8 @@ struct FleetDispatchRecordTests {
         let from = DispatchedFrom(hostID: UUID(), hostName: "MacBook Pro", agentID: AgentID(), agentTitle: "Ship it", dispatchID: UUID(), at: 5)
         agent.dispatchedFrom = from
         #expect(try JSONDecoder().decode(Agent.self, from: JSONEncoder().encode(agent)).dispatchedFrom == from)
+        agent.dispatchedFrom?.orchestratorWork = 3
+        #expect(try JSONDecoder().decode(Agent.self, from: JSONEncoder().encode(agent)).dispatchedFrom?.orchestratorWork == 3)
     }
 
     @Test func startedByIsWrittenOnlyWhenSetAndDecodesWithoutIt() throws {
