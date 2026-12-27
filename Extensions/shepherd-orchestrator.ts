@@ -59,7 +59,8 @@ export default function orchestrator(pi: ExtensionAPI) {
     pi.registerTool({
       name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters,
       async execute(_id, parameters, signal) {
-        return { content: [{ type: "text", text: await request({ [tool.call]: parameters }, signal) }] };
+        const args = tool.call === "dispatch" && _id ? { ...parameters, callID: _id } : parameters;
+        return { content: [{ type: "text", text: await request({ [tool.call]: args }, signal) }] };
       },
     });
   }
