@@ -83,10 +83,10 @@ test("options with pictures: a Pictures trailer Shepherd draws, names with descr
     "Floating pill\nThey wait in a pill until you let go",
     "Talk mode",
   ]);
-  // An invalid crop suppresses that picture; a path is made absolute against the thread's folder, and may be cut too.
+  // A crop that isn't a box is dropped, never the picture; a path is made absolute against the thread's folder, and may be cut too.
   assert.deepEqual(JSON.parse(trailer), [
     { design: "d-1", board: "A.dc.html", crop: [0, 400, 560, 220] },
-    null,
+    { design: "d-1", board: "B.dc.html" },
     { path: "/tmp/acme-web/shots/talk.png" },
   ]);
   assert.deepEqual(result.details, { answer: "Floating pill" });

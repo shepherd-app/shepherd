@@ -3858,7 +3858,7 @@ final class RPCThreadState {
         let id = "consult:" + notice.address.questionID.uuidString
         guard dialogs.count < Self.dialogLimit, !dialogs.contains(where: { $0.id == id }) else { return false }
         let prompt = notice.untrusted
-        let options = KestrelAsk.consultationOptions(prompt)
+        let options = prompt.options
         let isOverride = dock.surface == .workerOverride
         let title = "W\(notice.address.work) · " + (isOverride ? "Override lead: " : "")
             + prompt.question + (prompt.details.map { "\n\n" + $0 } ?? "")

@@ -1709,6 +1709,35 @@ struct NativeThreadStoreTests {
         #expect(olderHost.actions.isEmpty)
     }
 
+    @Test func humanOnlyDesignDecisionUsesTheLeadDialogNotAModelSend() async throws {
+        let address = WorkerConsultation.Address(work: 14, questionID: UUID(), attempt: UUID())
+        let question = "Which design target should this worker follow? No target is recorded on the assignment."
+        var card = NativeThreadDialog(id: "consult:" + address.questionID.uuidString, kind: .input,
+                                      title: "W14 · " + question, placeholder: "Say anything")
+        card.consultation = .init(address: address, leadID: .init(), workerID: .init(),
+                                  workTitle: "Duo split", surface: .leadDecision)
+        let (store, host, task) = await started(F.snapshot(dialogs: [card]))
+        defer { task.cancel() }
+        store.draft = "Unsent lead instructions"
+        let prompt = NativeQuestionPrompt(dialog: try #require(store.dialogs.first))
+        #expect(prompt.leadDecision == card.consultation)
+        #expect(prompt.question == question && prompt.kind == .open)
+        #expect(prompt.answer(NativeQuestionPicks(prompt)) == nil)
+        let words = try #require(prompt.answer(NativeQuestionPicks(text: "Compact sidebar")))
+        let reply = try #require(prompt.dialogAnswer(words))
+        host.acceptAll()
+        host.snapshot = F.snapshot(revision: 2)
+        await store.answer(dialogID: prompt.id, sessionID: "s", generation: "g", answer: reply)
+        #expect(store.dialogs.isEmpty && store.draft == "Unsent lead instructions")
+        #expect(host.actions.count == 1)
+        guard case .answer("s", "g", _, let id, .input(let value))? = host.actions.first else {
+            Issue.record("Expected only a native dialog answer"); return
+        }
+        #expect(id == card.id && value == "Compact sidebar")
+        let permission = NativeThreadDialog(id: "native", kind: .confirm, title: card.title)
+        #expect(NativeQuestionPrompt(dialog: permission).leadDecision == nil)
+    }
+
     @Test func workerAnswerRacingTheLeadLeavesTheNextDecisionAndDraftAlone() async {
         func decision(_ work: Int) -> NativeThreadDialog {
             var dialog = NativeThreadDialog(id: "decision-\(work)", kind: .input, title: "Keep it?")

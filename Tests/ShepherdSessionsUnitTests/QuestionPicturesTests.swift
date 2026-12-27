@@ -29,31 +29,19 @@ struct QuestionPicturesTests {
 
     @Test func aCropInCSSPixelsLandsOnTheBoardsDrawnPixels() throws {
         // A 100 × 50 board drawn at 2x: its right half, the top 25 CSS px.
-        let drawn = try #require(QuestionPictures.prepare(Self.png(width: 200, height: 100), crop: [50, 0, 50, 25], cssWidth: 100, cssHeight: 50))
+        let drawn = try #require(QuestionPictures.prepare(Self.png(width: 200, height: 100), crop: [50, 0, 50, 25], cssWidth: 100))
         #expect(drawn.width == 100 && drawn.height == 50)
         #expect(Self.size(drawn.png).map { [$0.0, $0.1] } == [100, 50])
         #expect(drawn.sha256.count == 64)
     }
 
-    @Test func invalidOrUncertainCropsNeverPublishTheOriginal() {
-        let data = Self.png(width: 200, height: 100)
-        let boxes: [[Double]] = [[], [1, 1, 2], [0, 0, 0, 10], [0, 0, 1, -1], [-1, 0, 5, 5],
-                                 [150, 50, 500, 500], [400, 400, 10, 10], [0, 0, 200.01, 100],
-                                 [0, 0, .infinity, 1], [0, .nan, 1, 1], [0, 0, 0.5, 1]]
-        for box in boxes {
-            #expect(QuestionPictures.prepare(data, crop: box, cssWidth: nil) == nil)
-        }
-        let box: [Double] = [0, 0, 10, 10]
-        #expect(QuestionPictures.prepare(data, crop: box, cssWidth: 100) == nil)
-        #expect(QuestionPictures.prepare(data, crop: box, cssWidth: 100, cssHeight: 100) == nil)
-        #expect(QuestionPictures.prepare(data, crop: box, cssWidth: 0, cssHeight: 50) == nil)
-    }
-
-    @Test func malformedSpecsLeaveOnlyTheirOwnSlotsBlank() throws {
-        let refs = ["a.png@0,0,0,10", "d/b.dc.html@-1,0,20,20", "c.jpg@bad,1,2,3", "ok.png@0,1,2,3"]
-        let specs = try #require(KestrelAsk.pictureSpecs(refs.map(JSONValue.string), count: refs.count, cwd: "/tmp"))
-        #expect(specs.prefix(3).allSatisfy { $0 == nil })
-        #expect(specs[3]?.crop == [0, 1, 2, 3])
+    @Test func aCropPastTheEdgeIsClippedAndAnEmptyOneIgnored() throws {
+        let clipped = try #require(QuestionPictures.prepare(Self.png(width: 200, height: 100), crop: [150, 50, 500, 500], cssWidth: nil))
+        #expect(clipped.width == 50 && clipped.height == 50)
+        let whole = try #require(QuestionPictures.prepare(Self.png(width: 200, height: 100), crop: [0, 0, 0, 10], cssWidth: nil))
+        #expect(whole.width == 200 && whole.height == 100)
+        let outside = try #require(QuestionPictures.prepare(Self.png(width: 200, height: 100), crop: [400, 400, 10, 10], cssWidth: nil))
+        #expect(outside.width == 200, "a crop off the picture keeps the whole picture")
     }
 
     @Test func aLargePictureIsFittedAndWhatIsNotAnImageIsRefused() throws {

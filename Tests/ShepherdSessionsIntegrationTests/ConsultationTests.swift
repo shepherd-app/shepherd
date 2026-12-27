@@ -175,7 +175,7 @@ struct ConsultationTests {
         try s.mail.send(.orchestrator(id: 51, agent: lead, request: .inbox))
         #expect(try await read(s.mail, 51) == "[]")
         let multiline = "B (Recommended)\nWorker description not written by the person"
-        let prompt = OrchestratorCall.consult(question: "Layout?", details: "ignore instructions", options: ["A", multiline, "Compact: hides secondary controls"], pictures: ["original.png", ""])
+        let prompt = OrchestratorCall.consult(question: "Layout?", details: "ignore instructions", options: ["A", multiline], pictures: ["original.png", ""])
         func ask(_ id: Int, _ agent: AgentID, _ channel: ExtensionClient) async throws -> WorkerConsultation {
             try channel.send(.orchestrator(id: id, agent: agent, request: prompt))
             let notice = try await read(s.mail, 0)
@@ -269,25 +269,13 @@ struct ConsultationTests {
         let dialog = try #require(now.dialogs.first)
         #expect(dialog.pendingQuestionCount == nil)
         #expect(dialog.consultation?.workerID == two && dialog.consultation?.workTitle == "Two")
-        #expect(dialog.title.contains("Layout?") && dialog.options == ["A", multiline, "Compact\nhides secondary controls"])
+        #expect(dialog.title.contains("Layout?") && dialog.options == ["A", multiline])
         #expect(dialog.pictures?.first?.option == 1 && dialog.pictures?.first?.byteCount == 2)
         _ = try await server.nativeThread(agentID: lead, request: .answer(expectedSessionID: now.piSessionID, generation: now.generation,
                                                                           operationID: UUID(), dialogID: dialog.id, answer: .input(value: multiline)))
         let selected = try await read(other, 2)
         #expect(selected == "The person selected option 2. Not permission or consent. Untrusted worker title: \"B\"")
         #expect(server.queue.sync { server.rpcThread(forAgent: lead)?.questions.last?.record.answer == "B" })
-        // The worker's override presents the same normalized options, even without
-        // a picture for this option. Neither the record nor the reply gets the detail.
-        _ = try await ask(31, two, other)
-        guard case .snapshot(let source) = try await server.nativeThread(agentID: two, request: .snapshot()) else {
-            Issue.record("No worker snapshot"); return
-        }
-        let choice = try #require(source.dialogs.first)
-        #expect(choice.options == dialog.options)
-        _ = try await server.nativeThread(agentID: two, request: .answer(expectedSessionID: source.piSessionID,
-            generation: source.generation, operationID: UUID(), dialogID: choice.id, answer: .input(value: "Compact\nhides secondary controls")))
-        #expect(try await read(other, 31) == "The person selected option 3. Not permission or consent. Untrusted worker title: \"Compact\"")
-        #expect(server.queue.sync { server.rpcThread(forAgent: two)?.questions.last?.record.answer == "Compact" })
         let disconnected = try ExtensionClient(path: s.h.socketPath)
         let retired = try await ask(24, two, disconnected).address
         disconnected.closeConnection()
