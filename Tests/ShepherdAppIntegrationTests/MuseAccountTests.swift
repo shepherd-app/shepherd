@@ -38,6 +38,15 @@ struct MuseAccountTests {
         if test -f shared-key; then state=apiKey; fi
         rmdir busy 2>/dev/null || true
         save() { mkdir -p config/muse; echo '{"providers":{"meta":{"storage":"file","grant":"'"$$"'"}}}' > config/muse/auth.json; touch signed-in; }
+        grant='{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted"}}'
+        denial='{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"denied"}}'
+        if test -f premature && ! test -f signed-in; then
+            save
+            baseline='{"jsonrpc":"2.0","id":2,"result":{"state":"loggedOut"}}'
+            challenge='{"jsonrpc":"2.0","id":3,"result":{"verificationUrl":"https://dev.meta.ai/device","userCode":"ABCD-1234"}}'
+            printf '%s\n%s\n%s\n' "$baseline" "$challenge" "$grant"
+            exit 0
+        fi
         if test -f read-error-and-result || { test -f verify-error-and-result && test -f signed-in; }; then
             echo '{"jsonrpc":"2.0","id":2,"result":{"credentialRequired":true,"state":"'"$state"'"},"error":{"code":-32000,"message":"fixture"}}'
         elif test -f reply-params; then
@@ -57,6 +66,26 @@ struct MuseAccountTests {
             echo '{"jsonrpc":"2.0","id":3,"result":{"verificationUrl":"https://dev.meta.ai/device","userCode":"ABCD-1234"}}'
             echo login >> logins
             if test -f wait; then read -r request; exit 6; fi
+            if test -f double || test -f after-eof || test -f buffered || test -f duplicate || test -f escaped; then
+                save
+                if test -f double; then
+                    printf '%s\n%s\n' "$grant" "$denial"
+                elif test -f after-eof; then
+                    printf '%s\n' "$grant"
+                    read -r request && exit 8
+                    printf '%s\n' "$denial"
+                elif test -f buffered; then
+                    printf '%s\n%s' "$grant" '{"jsonrpc":"2.0",'
+                    # The runner closes stdin to start the settle window.
+                    read -r request && exit 8
+                    printf '%s\n' '"method":"account/loginCompleted","params":{"outcome":"denied"}}'
+                elif test -f duplicate; then
+                    printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted","outcome":"denied"}}'
+                else
+                    printf '%s\n' '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted","out\u0063ome":"denied"}}'
+                fi
+                exit 0
+            fi
             if test -f completion-extra; then
                 save
                 echo '{"jsonrpc":"2.0","method":"account/loginCompleted","params":{"outcome":"granted"},'"$(cat completion-extra)"'}'
@@ -193,6 +222,28 @@ struct MuseAccountTests {
                 expectUnverified(ended)
                 #expect(saved(home) != prior && saved(home)?.contains("grant") == true)
                 #expect(await store.inventory().map(\.auth) == [.signedIn, .notSignedIn])
+            }
+        }
+    }
+
+    @Test func repliesCannotAnticipateLoginStart() throws {
+        let home = try makeScratchDirectory("muse-premature")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let accounts = try fixture(home)
+        try Data().write(to: home.appendingPathComponent("premature"))
+        #expect(throws: RemoteCreateAgentError.self) {
+            try accounts.login { _, _ in Issue.record("Challenge before loginStart") }
+        }
+        #expect(lines("reads", in: home) == 1 && lines("logins", in: home) == 0)
+        #expect(accounts.inventory().first?.auth == .signedIn)
+    }
+
+    @Test func conflictingCompletionsFailEvenAcrossGracefulShutdown() async throws {
+        for marker in ["double", "after-eof", "buffered", "duplicate", "escaped"] {
+            try await signIn([marker]) { home, store, ended in
+                #expect(ended.phase == .failed, "\(marker)")
+                #expect(lines("reads", in: home) == 2 && !exists("signed-out", in: home))
+                #expect(await store.inventory().first?.auth == .signedIn)
             }
         }
     }
