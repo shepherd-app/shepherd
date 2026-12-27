@@ -660,7 +660,7 @@ public enum SidebarDerivation {
             row.threadSpace = .init(host: PageHost.localID, id: agent.spaceID, repoKey: localRepos[agent.spaceID])
             row.context = .init(space: localNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
                                 icon: source.local.sidebarIcons?[agent.spaceID.rawValue])
-            if let lead = agent.orchestrator { mark(&row, lead) }
+            if let lead = agent.orchestrator { mark(&row, lead, agents: source.local.agents) }
             if let info = sentInfo(of: agent, source) { sent[row.id] = info }
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
             // A manual automation's watcher run folds under it while live; a triggered run's thread is ordinary but
@@ -723,7 +723,7 @@ public enum SidebarDerivation {
                 row.threadSpace = .init(host: host.id, id: agent.spaceID, repoKey: hostRepos[agent.spaceID])
                 row.context = .init(space: hostNames[agent.spaceID], engine: (agent.engine ?? .pi).rawValue,
                                     icon: host.state.sidebarIcons?[agent.spaceID.rawValue])
-                if let lead = agent.orchestrator { mark(&row, lead) }
+                if let lead = agent.orchestrator { mark(&row, lead, agents: host.offline ? [] : host.state.agents) }
                 if let info = sentInfo(of: agent, host: host.id, source) { sent[row.id] = info }
                 if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
                 if let parent {
