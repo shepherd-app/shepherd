@@ -82,7 +82,7 @@ struct CodexDiscoveryTests {
     }
 
     /// A stand-in `app-server` that answers the model probe line by line.
-    private func server(account: String) -> String {
+    private func server(account: String, secondCursor: String = "null") -> String {
         """
         read -r hello; echo '{"id":1,"result":{}}'
         read -r initialized; read -r who
@@ -90,7 +90,7 @@ struct CodexDiscoveryTests {
         echo '{"id":2,"result":{"account":\(account),"requiresOpenaiAuth":true}}'
         read -r first; echo '{"id":3,"result":{"data":[{"model":"gpt-a","hidden":false,"isDefault":false}],"nextCursor":"2"}}'
         read -r second
-        case "$second" in *'"cursor":"2"'*) echo '{"id":4,"result":{"data":[{"model":"gpt-b","hidden":false,"isDefault":true}],"nextCursor":null}}';; esac
+        case "$second" in *'"cursor":"2"'*) echo '{"id":4,"result":{"data":[{"model":"gpt-b","hidden":false,"isDefault":true}],"nextCursor":\(secondCursor)}}';; esac
         """
     }
 
@@ -103,6 +103,40 @@ struct CodexDiscoveryTests {
             #expect(listing.models == models)
             #expect(listing.defaultModel == (models.isEmpty ? nil : "openai/gpt-b"))
             #expect(launches(folder) == [CodexConfiguration.serviceArguments.joined(separator: " ")])
+        }
+    }
+
+    @Test func codexPaginationMustFinishBeforeInferringARoute() async throws {
+        for cursor in ["null", "42", #""2""#, #""3""#] {
+            var body = server(account: #"{"type":"apiKey"}"#, secondCursor: cursor)
+            // A repeated cursor must fail even if the following page would terminate.
+            if cursor == #""2""# {
+                body += "\nread -r page; echo '{\"id\":5,\"result\":{\"data\":[],\"nextCursor\":null}}'"
+            } else if cursor == #""3""# {
+                for id in 5...23 {
+                    body += "\nread -r page; echo '{\"id\":\(id),\"result\":{\"data\":[],\"nextCursor\":\"\(id)\"}}'"
+                }
+            }
+            let folder = try install(body)
+            let binary = program(folder)
+            let home = try makeScratchDirectory("codex-home")
+            @Sendable func read(_ launch: Bool) throws -> ModelListing {
+                try CodexHarness.catalog(binary: binary, home: home, environment: ["PATH": "/usr/bin:/bin", "CODEX_HOME": home.path],
+                                         forLaunch: launch)
+            }
+            #expect(try read(false).models == ["openai/gpt-a", "openai/gpt-b"])
+            let inventory = await LaunchSource.inventory([
+                LaunchSource(engine: .codex, read: { try read(true) }, providers: ["openai"]),
+                LaunchSource(engine: .pi, read: { ModelListing(models: ["openai/gpt-c"], defaultModel: nil) })
+            ])
+            if cursor == "null" {
+                #expect(try inventory.resolve("openai/gpt-b").choice.engine == .codex)
+                #expect(try inventory.resolve("openai/gpt-c").choice.engine == .pi)
+            } else {
+                #expect(throws: LaunchInventory.Problem.checking) { try inventory.resolve("openai/gpt-a") }
+                #expect(throws: LaunchInventory.Problem.checking) { try inventory.resolve("openai/gpt-c") }
+                #expect(try inventory.resolve("pi:openai/gpt-c").choice.engine == .pi)
+            }
         }
     }
 
