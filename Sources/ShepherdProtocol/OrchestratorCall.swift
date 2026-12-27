@@ -5,11 +5,12 @@ import ShepherdCore
 /// The host binds the caller to its connection, so a request never names an Orchestrator.
 public enum OrchestratorCall: Codable, Hashable, Sendable {
     /// Everything in brief, or one piece of work with its thread's last message.
-    case status(work: Int?)
+    case status(work: Int?, report: Int? = nil, offset: Int? = nil)
     /// All of it or none.
     case dispatch(work: [Dispatch])
     case send(work: Int, text: String)
     case finish(work: Int, outcome: Outcome, note: String)
+    case review(work: Int, head: String, action: OrchestratorReviewMark.Action, evidence: String, proof: OrchestratorReviewMark.Proof? = nil)
     case setFallbacks(models: [String])
 
     public enum Outcome: String, Codable, Hashable, Sendable {
