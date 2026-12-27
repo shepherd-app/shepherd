@@ -11,6 +11,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let agentInspection = Capability("agent.inspection.v1")
     public static let agentAutoRename = Capability("agent.autoRename.v1")
     public static let agentRestart = Capability("agent.restart.v1")
+    public static let fastSpawnConfirmation = Capability("appRelay.fastSpawn.v1")
     public static let appRelay = Capability("appRelay.v1")
     public static let apps = Capability("apps.v1")
     public static let appsV2 = Capability("apps.v2")

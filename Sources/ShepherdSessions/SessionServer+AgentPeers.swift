@@ -34,7 +34,7 @@ extension SessionServer {
     /// Serves peer requests from here on (`onAgentPeerRequest`). Once per server.
     @MainActor
     public func serveAgentPeers(_ hosting: AgentPeerHosting) {
-        // Agent tools need no permission setting or approval UI. Ignore legacy stored choices.
+        // Peer messaging ignores legacy stored choices. Billable speed is authorized separately.
         setAgentMessagePolicy(.always)
         onAgentPeerRequest = { [weak self] request, respond in
             MainActor.assumeIsolated {
@@ -128,7 +128,7 @@ extension SessionServer {
                 }
             }
 
-        case .spawn(_, let cwd, let prompt, let model, let thinking, let place, let branch, let byPerson):
+        case .spawn(_, let cwd, let prompt, let model, let thinking, let place, let branch, let byPerson, let speed):
             let defaults = hosting.defaults()
             guard byPerson || defaults.threadsStartThreads else {
                 respond(.failed(code: "not_asked", message: "You can start a thread only when the user asks for one: this turn wasn't started by the user. "
@@ -161,6 +161,21 @@ extension SessionServer {
                     switch await spawnModel(model) {
                     case .success(let resolved): if let resolved { request.model = resolved }
                     case .failure(let refusal): respond(.failed(code: "harness_refused", message: refusal.message)); return
+                    }
+                    // A space's own startup model applies when neither the call nor the global default names one, as a
+                    // client's new thread resolves it (`startRequestedAgent`): authorize the speed for the model that will
+                    // actually run, instead of refusing a Fast the space's Codex default supports.
+                    if request.model == nil, defaults.model == nil, let spacePath,
+                       let startup = await projects.startupModel(for: spacePath) {
+                        request.model = startup
+                    }
+                    do {
+                        request.serviceTier = try await authorizeSpawnSpeed(speed, model: request.model,
+                                                                          sender: sender.id, cwd: expanded, prompt: prompt,
+                                                                          defaults: hosting.defaults)
+                    } catch {
+                        respond(.failed(code: "speed_refused", message: String(describing: error)))
+                        return
                     }
                     if worktree {
                         guard let spacePath else { throw RemoteCreateAgentError("Space no longer exists") }

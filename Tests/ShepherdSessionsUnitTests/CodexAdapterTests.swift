@@ -1461,6 +1461,24 @@ struct CodexAdapterTests {
         #expect(fixture.requests("turn/start").count == 1)
     }
 
+    @Test(arguments: [("fast", "priority"), ("standard", "default")])
+    func launchSpeedReachesTheFirstRequest(speed: String, wire: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.open(["SHEPHERD_CODEX_MODEL": "gpt-fixture", "SHEPHERD_CODEX_SERVICE_TIER": speed,
+                                       "SHEPHERD_CODEX_REQUIRE_FAST": speed == "fast" ? "1" : "0"])
+        #expect(try fixture.params("thread/start")["serviceTier"] as? String == wire)
+        try fixture.send(bridge, "open", id: "first")
+        #expect(try fixture.params("turn/start")["serviceTier"] as? String == wire)
+    }
+
+    @Test func fastDisappearingAtLaunchDoesNotStartACodexThread() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(["SHEPHERD_CODEX_MODEL": "gpt-small", "SHEPHERD_CODEX_SERVICE_TIER": "fast",
+                                         "SHEPHERD_CODEX_REQUIRE_FAST": "1"])
+        #expect(throws: CodexFailure.self) { try fixture.greet(bridge) }
+        #expect(fixture.requests("thread/start").isEmpty)
+    }
+
     @Test func modelEffortAndSpeedGoWithTheNextTurn() throws {
         let fixture = Fixture()
         let bridge = try fixture.open()

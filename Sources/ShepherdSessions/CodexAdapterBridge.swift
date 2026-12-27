@@ -469,6 +469,9 @@ final class CodexBridge: ToolHookAdapter {
             toolsDeadline = now().addingTimeInterval(Self.openLimit)
             return
         }
+        if configuration.requiresFast && tier != "priority" {
+            throw CodexFailure("Codex no longer offers Fast for this model.")
+        }
         toolsDeadline = nil
         opened = true
         try open(conversation)
