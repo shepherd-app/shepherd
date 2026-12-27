@@ -2149,9 +2149,6 @@ for raw in sys.stdin.buffer:
             RUN["thread"].start()
             continue
         # An Orchestrator's worker gets its brief with how to finish under it.
-        fleet_question = message.startswith("fleet-question\n")
-        if fleet_question:
-            message = "ask-short"
         if message.startswith("stall\n"):
             message = "stall"
         if message in ("toolcall", "stall"):
@@ -2181,11 +2178,6 @@ for raw in sys.stdin.buffer:
             if message == "ask-short":
                 args["short"] = "  retention?\n"
             emit({"type": "agent_start"})
-            if fleet_question:
-                reply = {"role": "assistant", "content": [{"type": "thinking", "thinking": "private"},
-                         {"type": "text", "text": "Checking password=not-a-real-key"}], "stopReason": "toolUse"}
-                emit({"type": "message_start", "message": dict(reply, content=[])})
-                message_end(reply)
             emit({"type": "tool_execution_start", "toolCallId": "call_ask", "toolName": "ask_user", "args": args})
             emit({"type": "extension_ui_request", "id": "uuid-4", "method": "select",
                   "title": "Retention: 30 days or 13 months?", "options": ["30 days", "13 months"]})

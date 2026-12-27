@@ -98,7 +98,7 @@ extension OrchestratorLead {
         default:
             let executing = record.state == .running && record.workerStarted == true && remote.agentID != nil
             var detail = record.checkingDelivery == true ? "Checking" : record.state == .running && !executing ? "Preparing thread" : record.state.rawValue
-            if executing, record.deliveryActivity == "waiting on you" { remote.waitingForAnswer = true }
+            if executing, record.deliveryActivity == "consulting" { remote.waitingForAnswer = true }
             if let activity = record.deliveryActivity { detail += ": " + OrchestratorWork.firstLine(activity) }
             if let bytes = record.snapshotBytes, let sent = record.snapshotProgress { detail += " (\(sent)/\(bytes) bytes)" }
             work[i].set(executing ? .working : .waiting, detail, at: now)

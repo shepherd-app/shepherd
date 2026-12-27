@@ -11,6 +11,8 @@ public struct DispatchedFrom: Codable, Hashable, Sendable {
     public var agentID: AgentID?
     public var agentTitle: String
     public var dispatchID: UUID
+    /// Launch hint only; authority comes from the live inbound ledger.
+    public var orchestratorWork: Int?
     /// Epoch milliseconds.
     public var at: Double
     /// This thread's own depth (`Agent.threadDepth`): its sender's plus one. Nil from an older Mac.

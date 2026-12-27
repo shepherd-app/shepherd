@@ -1098,7 +1098,7 @@ struct RemoteReplyTests {
         .fleetPeerCall(id: 151, request: .fleetRoutes(id: 151, report: S.routeReport)),
         .fleetPeerCall(id: 152, request: .fleetDispatchResult(id: 152, dispatchID: S.dispatchID, text: "Fixed.", branchFacts: nil)),
         .fleetDispatchAccepted(id: 16, record: S.dispatchRecord),
-        .workerView(id: 18, view: WorkerView(dispatchID: S.dispatchRecord.id, assistant: ["Hello"])),
+        .workerView(id: 18, view: WorkerView(dispatchID: S.dispatchRecord.id, assistantMessages: 1)),
         .fleetDispatchState(id: 17, record: S.dispatchRecord),
         .fleetDispatchState(id: 25, record: S.dispatchRecordCloning),
         .fleetSyncReply(id: 11, reply: .state(vector: S.fleetVector)),

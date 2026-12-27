@@ -8,7 +8,7 @@ import Testing
 struct FleetDispatchWireTests {
     @Test func workerViewsRoundTrip() throws {
         let query = WorkerRequest(lead: AgentID(rawValue: "lead"), work: 1, dispatchID: UUID(), worker: AgentID(rawValue: "w"),
-                                  action: .answer(questionID: UUID().uuidString, answer: .select(value: "One")))
+                                  action: .answer(address: .init(work: 1, questionID: UUID(), attempt: UUID()), option: 0))
         var pin = FleetDispatchRecord(parentHostID: UUID(), parentHostName: "lead", title: "W1", task: "", repoKey: "repo",
                                       commitSHA: "abc", model: "stub/model-a", thinking: "off", createdAt: 0)
         pin.workerRevision = 7

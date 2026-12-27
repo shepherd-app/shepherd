@@ -177,25 +177,94 @@ struct OrchestratorFleetTests {
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
         let (parent, desk) = try await lead(on: a)
         let id = parent.agent.id
-        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "fleet-question", kind: .research, host: b.name)]), from: id)
+        _ = try await desk.perform(.dispatch(work: [.init(title: "Read", brief: "stall", kind: .research, host: b.name)]), from: id)
         let thread = try await b.runningThread()
         let dispatch = try #require(thread.dispatchedFrom?.dispatchID)
-        try await Fleet.wait("lead sees a question without its text") {
-            a.server.state.agents.first { $0.id == id }?.orchestrator?[1]?.placement?.remote?.waitingForAnswer == true
+        try b.report(thread.id, .working)
+        try await Fleet.wait("live attempt and worker receipt") {
+            b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.running == true }
+                && a.server.state.agents.first { $0.id == id }?.orchestrator?[1]?.state == .working
         }
         let read = WorkerRequest(lead: id, work: 1, dispatchID: dispatch, worker: thread.id)
-        let view = try await a.local.workerView(read)
-        let question = try #require(view.question)
-        #expect(question.title == "Retention: 30 days or 13 months?")
-        #expect(question.id != "uuid-4")
-        // The stub's saved greeting and live text, not its user row, thinking, credential or tools.
-        #expect(view.assistant == ["Hello! How can I help?", "Checking [redacted]"])
-        #expect(a.sent().first?.activity == "waiting on you")
-        let wrong = WorkerRequest(lead: id, work: 2, dispatchID: dispatch, worker: thread.id)
-        #expect((try? await a.local.workerView(wrong)) == nil)
+        let sent = Locked<[FleetWorkerCall]>([])
+        a.server.queue.sync {
+            a.server.fleet?.dispatch.workerTransport = { link, call in
+                sent.withValue { $0.append(call) }
+                return try await link.fleetWorker(call)
+            }
+        }
+        func answer(_ address: WorkerConsultation.Address, _ option: Int = 0) -> WorkerRequest {
+            .init(lead: id, work: 1, dispatchID: dispatch, worker: thread.id, action: .answer(address: address, option: option))
+        }
+        func refusedLocally(_ query: WorkerRequest, on client: RemoteHostClient) async {
+            let count = sent.current.count
+            let result = try? await client.workerView(query)
+            #expect(result == nil)
+            #expect(sent.current.count == count, "Not even an answer frame should leave the lead")
+        }
+
+        // Every adapter converges here. No method, title, ID or choice shape establishes authority.
+        let dialogs = [
+            #"{"type":"extension_ui_request","id":"codex","method":"select","title":"Codex: bash","message":"private-command","options":["Reject","Allow once"]}"#,
+            #"{"type":"extension_ui_request","id":"claude","method":"confirm","title":"Grant access?"}"#,
+            #"{"type":"extension_ui_request","id":"muse","method":"select","title":"Run command","message":"private-command","options":["Reject","Allow once"]}"#,
+            #"{"type":"extension_ui_request","id":"input","method":"input","title":"Password","prefill":"secret"}"#,
+            #"{"type":"extension_ui_request","id":"antigravity","method":"editor","title":"Token"}"#,
+            #"{"type":"extension_ui_request","id":"pi","method":"select","title":"Layout?","options":["One","Two"]}"#
+        ]
+        for json in dialogs {
+            let event = try JSONDecoder().decode(RPCEvent.self, from: Data(json.utf8))
+            b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.handle(event) }
+        }
+        try await Fleet.wait("native prompts stay on the worker") { a.sent().first?.activity == "waiting on you" }
+        let hidden = try await a.local.workerView(read)
+        #expect(hidden.question == nil)
+        let encoded = String(decoding: try JSONEncoder().encode(hidden), as: UTF8.self)
+        #expect(!encoded.contains("Password") && !encoded.contains("secret") && !encoded.contains("private-command"))
+        let fake = WorkerConsultation.Address(work: 1, questionID: UUID(), attempt: UUID())
+        await refusedLocally(answer(fake), on: a.local)
         let member = try await b.connectAsPeer(a)
         defer { member.disconnect() }
+        let nativeRecord = try #require(a.sent().first)
+        let nativePin = try #require(FleetWorkerCall(answer(fake), record: nativeRecord))
+        #expect((try? await member.fleetWorker(nativePin)) == nil)
+        #expect(b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.dialogs.count } == dialogs.count)
+        b.server.queue.sync {
+            guard let rpc = b.server.rpcThread(forAgent: thread.id) else { return }
+            for dialog in rpc.dialogs { rpc.withdrawDialog(id: dialog.id) }
+        }
+        try await Fleet.wait("native prompts cleared") { a.sent().first?.activity == "working" }
+        // A tool going away retires its tickets. A later tool can ask the very same words.
+        let first = try ExtensionClient(path: b.host.socketPath)
+        try first.send(.orchestrator(id: 899, agent: thread.id, request: .consult(question: "Layout?", details: nil,
+                                                                                options: ["One", "Two"], pictures: nil)))
+        try await Fleet.wait("first consultation") { a.sent().first?.activity == "consulting" }
+        let superseded = try #require(try await a.local.workerView(read).question)
+        first.closeConnection()
+        try await Fleet.wait("caller disconnected") { a.sent().first?.activity == "working" }
+        let tool = try ExtensionClient(path: b.host.socketPath)
+        defer { tool.closeConnection() }
+        try tool.send(.orchestrator(id: 900, agent: thread.id, request: .consult(question: "Layout?", details: "password=not-a-real-key",
+                                                                                options: ["One", "Two"], pictures: nil)))
+        guard case .error(900, "consultation_unavailable", _) = try tool.readReply() else {
+            Issue.record("A secret-bearing request entered the broker")
+            return
+        }
+        try tool.send(.orchestrator(id: 901, agent: thread.id, request: .consult(question: "Layout?", details: nil,
+                                                                                options: ["One", "Two"], pictures: nil)))
+        try await Fleet.wait("typed consultation, no raw question on receipt") {
+            a.server.state.agents.first { $0.id == id }?.orchestrator?[1]?.placement?.remote?.waitingForAnswer == true
+        }
+        try await Fleet.wait("new receipt on lead") { a.sent().first?.activity == "consulting" }
+        await refusedLocally(answer(superseded.address), on: a.local)
+        let view = try await a.local.workerView(read)
+        let question = try #require(view.question)
+        #expect(question.untrusted.question == "Layout?")
+        #expect(view.assistantMessages == 1)
+        #expect(a.sent().first?.activity == "consulting")
         let record = try #require(a.sent().first)
+        let wrong = WorkerRequest(lead: id, work: 2, dispatchID: dispatch, worker: thread.id)
+        await refusedLocally(wrong, on: a.local)
         let wrongWork = try #require(FleetWorkerCall(wrong, record: record))
         #expect((try? await member.fleetWorker(wrongWork)) == nil)
         var forged = record
@@ -208,41 +277,58 @@ struct OrchestratorFleetTests {
         #expect((try? await member.fleetWorker(staleCall)) == nil)
         let other = try await a.connectAsPeer(b)
         defer { other.disconnect() }
-        #expect((try? await other.workerView(read)) == nil)
+        await refusedLocally(read, on: other)
         a.server.queue.sync { a.server.fleet?.dispatch.capabilityOverride = { _ in [] } }
-        #expect((try? await a.local.workerView(read)) == nil)
+        await refusedLocally(answer(question.address), on: a.local)
         a.server.queue.sync { a.server.fleet?.dispatch.capabilityOverride = nil }
-        func answer(_ ticket: String, _ option: String = "30 days") -> WorkerRequest {
-            .init(lead: id, work: 1, dispatchID: dispatch, worker: thread.id, action: .answer(questionID: ticket, answer: .select(value: option)))
+        let second = RemoteHostClient(localSocket: a.host.dir.appendingPathComponent("h.sock").path)
+        _ = try await second.connect(host: "", port: 0, token: a.token, clientName: "Other viewer")
+        defer { second.disconnect() }
+        await refusedLocally(answer(question.address), on: second)
+        let secondCard = try #require(try await second.workerView(read).question)
+        #expect(question.address != secondCard.address)
+        second.disconnect()
+        try await Fleet.wait("disconnect retires ticket") {
+            a.server.queue.sync { a.server.fleet?.dispatch.workerTickets[secondCard.address.questionID] == nil }
         }
-        #expect((try? await a.local.workerView(answer(question.id, "forged"))) == nil)
-        // Same harness ID and same title, but a fresh request invalidates the first ticket.
-        let repeated = try JSONDecoder().decode(RPCEvent.self, from: Data(#"{"type":"extension_ui_request","id":"uuid-4","method":"select","title":"Retention: 30 days or 13 months?","options":["30 days","13 months"]}"#.utf8))
-        b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.handle(repeated) }
-        #expect((try? await a.local.workerView(answer(question.id))) == nil)
+        await refusedLocally(answer(secondCard.address), on: a.local)
+        await refusedLocally(answer(question.address, -1), on: a.local)
+        await refusedLocally(answer(.init(work: 1, questionID: question.address.questionID, attempt: UUID())), on: a.local)
+        let changedTarget = try #require(try await a.local.workerView(read).question)
+        a.server.queue.sync { a.server.fleet?.dispatch.outbound[dispatch]?.targetHostID = UUID() }
+        await refusedLocally(answer(changedTarget.address), on: a.local)
+        a.server.queue.sync { a.server.fleet?.dispatch.outbound[dispatch] = record }
+        await refusedLocally(answer(changedTarget.address), on: a.local)
+        let expiring = try #require(try await a.local.workerView(read).question)
+        a.clock.advance(61)
+        await refusedLocally(answer(expiring.address), on: a.local)
         let current = try #require(try await a.local.workerView(read).question)
-        #expect(current.id != question.id)
-        #expect((try? await a.local.workerView(answer(current.id, String(repeating: "x", count: 17_000)))) == nil)
+        let replacement = try #require(try await a.local.workerView(read).question)
+        await refusedLocally(answer(current.address), on: a.local)
+        let pinned = try #require(FleetWorkerCall(read, record: record))
+        let direct = try #require(try await member.fleetWorker(pinned).question)
+        #expect(direct.address != replacement.address)
+        await refusedLocally(answer(direct.address), on: a.local)
+        let directAnswer = try #require(FleetWorkerCall(answer(direct.address), record: record))
+        do {
+            _ = try await member.fleetDispatchControl(dispatch, .worker(directAnswer))
+            Issue.record("Generic control sent a worker answer")
+        } catch RemoteHostClientError.rejected(let code, _) { #expect(code == "unsupported") }
+        #expect(b.server.queue.sync { b.server.fleet?.dispatch.consultations[dispatch] != nil })
         if revoke {
             let target = try await b.hostID()
             _ = try await a.local.fleetAction(.remove(hostID: target))
-            #expect((try? await a.local.workerView(read)) == nil)
-            #expect((try? await a.local.workerView(answer(current.id))) == nil)
-            #expect(b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.dialogs.first?.id } == "uuid-4")
+            await refusedLocally(read, on: a.local)
+            await refusedLocally(answer(replacement.address), on: a.local)
             return
         }
-        member.disconnect()
-        let reconnected = try await b.connectAsPeer(a)
-        defer { reconnected.disconnect() }
-        let pinned = try #require(FleetWorkerCall(read, record: record))
-        let refreshed = try await reconnected.fleetWorker(pinned)
-        #expect(refreshed.question == current)
-        let sent = try await a.local.workerView(answer(current.id))
-        #expect(sent.accepted)
-        #expect((try? await a.local.workerView(answer(current.id))) == nil)
-        let replay = try #require(FleetWorkerCall(answer(current.id), record: record))
-        #expect((try? await reconnected.fleetWorker(replay)) == nil)
-        #expect(b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.dialogs.isEmpty } == true)
+        let result = try await a.local.workerView(answer(replacement.address))
+        #expect(result.accepted)
+        guard case .orchestrator(901, let text) = try tool.readReply() else { Issue.record("No typed tool response"); return }
+        #expect(text.contains("option 1") && text.contains("Not permission"))
+        await refusedLocally(answer(replacement.address), on: a.local)
+        #expect((try? await member.fleetWorker(directAnswer)) == nil)
+        #expect(sent.current.filter { if case .answer = $0.query.action { return true }; return false }.count == 1)
     }
 
     @Test func namedWorkerChecksDestinationAndDoesNotFallBack() async throws {

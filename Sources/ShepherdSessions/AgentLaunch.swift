@@ -119,7 +119,7 @@ public enum AgentLaunch {
             computerUse: try computerUse(for: agent, enabled: settings.computerUse, isAutomation: isAutomation),
             contextExtensionPath: settings.trimToolOutput ? try ContextExtension.installedPath() : nil,
             projectContext: try project.map { (try ProjectContextExtension.installedPath(), try ProjectContextExtension.context($0), agent.coordinatorFor != nil) },
-            orchestratorExtensionPath: agent.orchestrator != nil && agent.sideChatOf == nil ? try OrchestratorExtension.installedPath() : nil,
+            orchestratorExtensionPath: (agent.orchestrator != nil || agent.dispatchedFrom?.orchestratorWork != nil) && agent.sideChatOf == nil ? try OrchestratorExtension.installedPath() : nil,
             deferTools: settings.deferTools,
             threadsStartThreads: settings.threadsStartThreads,
             userHome: pi.userHome,
@@ -129,6 +129,9 @@ public enum AgentLaunch {
             model: modelOverride ?? (sessionIsFresh ? agent.model ?? inherited?.model : nil),
             thinking: sessionIsFresh ? agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:)) : nil
         )
+        if agent.dispatchedFrom?.orchestratorWork != nil, agent.sideChatOf == nil, agent.orchestrator == nil {
+            command.env[OrchestratorExtension.environmentKey] = "worker"
+        }
         command.env.merge(piCommandLimit(settings.harnessOptions)) { $1 }
         return command
     }

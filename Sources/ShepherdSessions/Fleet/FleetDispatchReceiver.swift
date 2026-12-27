@@ -317,6 +317,7 @@ extension FleetDispatch {
         request.dispatchedFrom = DispatchedFrom(hostID: record.parentHostID, hostName: record.parentHostName, agentID: record.parentAgentID,
                                                 agentTitle: record.parentTitle, dispatchID: record.id, at: record.createdAt,
                                                 depth: record.parentAgentID == nil ? 0 : (record.parentDepth ?? 0) + 1)
+        request.dispatchedFrom?.orchestratorWork = record.orchestratorWork
         // A loop's step runs as that loop's automation agent: its step's tool, and nothing that starts other loops or sends work on.
         if record.kind == .loopStep, let step = record.loopStep {
             request.automationOrigin = AutomationOrigin(automationID: step.automationID, trigger: record.title, loopStep: step.ref)
@@ -409,7 +410,7 @@ extension FleetDispatch {
         case .status:
             // Polling must not write the inbound log or mask the next status push.
             if entry.record.state == .running, let agent = entry.record.remoteAgentID, let facts = host.threadFacts(agent) {
-                entry.record.activity = Self.activity(facts, worker: entry.record.orchestratorWork != nil)
+                entry.record.activity = consultations[id] != nil ? "consulting" : Self.activity(facts, worker: entry.record.orchestratorWork != nil)
                 entry.record.lastThreadEventAt = facts.lastThreadEventAt
             }
             reply(.success(entry.record))
@@ -595,7 +596,8 @@ extension FleetDispatch {
             return finishRun(id, entry, facts: host.threadFacts(agentID))
         }
         if status == .working || status == .blocked { entry.startedWorking = true }
-        if let facts = host.threadFacts(agentID) { entry.record.activity = Self.activity(facts, worker: entry.record.orchestratorWork != nil) }
+        if consultations[id] != nil { entry.record.activity = "consulting" }
+        else if let facts = host.threadFacts(agentID) { entry.record.activity = Self.activity(facts, worker: entry.record.orchestratorWork != nil) }
         guard entry != found else { return }
         entry.record.updatedAt = now
         entry.unsent = entry.unsent || entry.record.activity != found.record.activity
@@ -732,6 +734,8 @@ extension FleetDispatch {
                     if record.movedOn != nil, current.record.movedOn != nil { current.record.state = .done }
                     self.inbound[id] = current
                     self.save()
+                    // A consultation can open or close while the previous W receipt is in flight.
+                    if current.record.orchestratorWork != nil, current.unsent, current.record != record { self.pushPending() }
                 }
             }
             if sender == hostID {

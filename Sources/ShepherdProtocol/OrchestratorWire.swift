@@ -34,7 +34,8 @@ public struct OrchestratorStart: Codable, Hashable, Sendable {
 public struct WorkerRequest: Codable, Hashable, Sendable {
     public enum Action: Codable, Hashable, Sendable {
         case inspect
-        case answer(questionID: String, answer: NativeDialogAnswer)
+        /// Zero-based choice. No raw input, permission or native dialog ID.
+        case answer(address: WorkerConsultation.Address, option: Int)
     }
     public let lead: AgentID
     public let work: Int
@@ -59,13 +60,13 @@ public struct WorkerRequest: Codable, Hashable, Sendable {
 /// The question ID is an opaque single-use ticket, not the harness's dialog ID.
 public struct WorkerView: Codable, Hashable, Sendable {
     public let dispatchID: UUID
-    public let assistant: [String]
-    public let question: NativeThreadDialog?
+    public let assistantMessages: Int
+    public let question: WorkerConsultation?
     public let accepted: Bool
 
-    public init(dispatchID: UUID, assistant: [String] = [], question: NativeThreadDialog? = nil, accepted: Bool = false) {
+    public init(dispatchID: UUID, assistantMessages: Int = 0, question: WorkerConsultation? = nil, accepted: Bool = false) {
         self.dispatchID = dispatchID
-        self.assistant = assistant
+        self.assistantMessages = assistantMessages
         self.question = question
         self.accepted = accepted
     }

@@ -1347,6 +1347,7 @@ final class FleetService: @unchecked Sendable {
     /// The connection the Mac opened is never closed here: it is the server's (`onPeerRemoved`, Fleet off).
     private func stopLink(_ hostID: UUID, closing: Bool = true, cancelling: Bool = true) {
         guard let link = links.removeValue(forKey: hostID) else { return }
+        dispatch.retireWorkerPeer(hostID)
         syncEngine.linkDown(peer: hostID)
         index.linkDown(peer: hostID)
         if cancelling {

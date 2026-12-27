@@ -180,6 +180,8 @@ extension RemoteHostClient {
         let timeout: TimeInterval
         let keepConnectionOnTimeout: Bool
         switch control {
+        case .worker:
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Use the scoped worker endpoint.")
         case .close: (timeout, keepConnectionOnTimeout) = (120, true)
         // Give the receiver's 10 s Pi request time to return before the tool's 20 s deadline.
         case .rename: (timeout, keepConnectionOnTimeout) = (15, true)
@@ -270,7 +272,7 @@ extension RemoteHostClient {
 
     private static func workerReply(_ reply: RemoteReply, _ query: WorkerRequest) throws -> WorkerView {
         guard case .workerView(_, let view) = reply, view.dispatchID == query.dispatchID,
-              view.assistant.count <= 16, (try? JSONEncoder().encode(view).count) ?? .max <= 48 * 1024 else {
+              (0...64).contains(view.assistantMessages), (try? JSONEncoder().encode(view).count) ?? .max <= 48 * 1024 else {
             throw fleetFailure(reply)
         }
         return view

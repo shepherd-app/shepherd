@@ -105,6 +105,7 @@ public final class SessionServer: @unchecked Sendable {
 
     final class ExtensionConnection {
         let fd: Int32
+        let workerViewer = UUID()
         let projectMCPOwner = UUID()
         var projectMCPRequests: [Int: Task<Void, Never>] = [:]
         var directoryReads: [Int: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -5220,7 +5221,11 @@ public final class SessionServer: @unchecked Sendable {
                     send(.error(id: id, code: "forbidden", message: "Worker unavailable."), to: client)
                     return
                 }
-                fleet.dispatch.forwardWorker(query, id: id) { [weak self, weak client] result in
+                fleet.dispatch.forwardWorker(query, viewer: client.workerViewer, id: id,
+                    authorized: { [weak self, weak client] in
+                        guard let self, let client else { return false }
+                        return self.orchestratorsAvailable && client.authenticated && self.clients[client.fd] === client
+                    }) { [weak self, weak client] result in
                     guard let self, let client, client.authenticated, self.clients[client.fd] === client else { return }
                     self.send(self.orchestratorsAvailable ? result : .error(id: id, code: "forbidden", message: "Worker unavailable."), to: client)
                 }
@@ -7313,6 +7318,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         fleet?.connectionClosed(client.fd)
         clients.removeValue(forKey: client.fd)
+        fleet?.dispatch.workerDisconnected(client.workerViewer)
         for span in client.personWrites { changes.endWrite(span) }
         client.personWrites.removeAll()
         for (token, request) in agentRequests where !request.deletionConfirmed && (request.caller === client || request.target === client) {
@@ -7464,6 +7470,18 @@ public final class SessionServer: @unchecked Sendable {
         }
         switch message {
         case .orchestrator(let id, let agent, let request):
+            // Only the authenticated worker tool can open a consultation. RPC dialogs never do.
+            if case .consult(let question, let details, let options, let pictures) = request {
+                let prompt = WorkerConsultation.Prompt(question: question, details: details, options: options ?? [], pictures: pictures ?? [])
+                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: "No routine consultation is available. No permission was granted.")
+                guard let engine = fleet?.dispatch else { reply(reject, to: client); return }
+                engine.beginConsultation(agent, prompt: prompt, caller: client.workerViewer) { [weak self, weak client] choice in
+                    guard let self, let client, self.clients[client.fd] === client else { return }
+                    guard let choice else { self.reply(reject, to: client); return }
+                    self.reply(.orchestrator(id: id, text: "Routine advice only: option \(choice + 1). Not permission or approval."), to: client)
+                }
+                return
+            }
             // The connection already speaks for `agent`; the desk refuses a thread that is no Orchestrator.
             orchestratorCall(request, from: agent) { result in
                 self.queue.async {
@@ -12755,6 +12773,7 @@ public final class SessionServer: @unchecked Sendable {
                 session?.kill()
             }
             session.onExit = { [weak serverWeak, weak thread] code in
+                thread?.onFleetConsultationEnd?()
                 // The turn ended with its pi: no later one continues in its place.
                 if let server = serverWeak, let agentID = server.agentID(forSession: sid) { server.continueOnSwitchedAccount.remove(agentID) }
                 thread?.cancelPreparingPrompts()

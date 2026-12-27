@@ -219,6 +219,9 @@ final class FleetDispatch: @unchecked Sendable {
     var workerReceipts: [UUID: FleetDispatchRecord] = [:]
     var workerThread: (AgentID) -> RPCThreadState? = { _ in nil }
     var pendingViews: Set<UUID> = []
+    var workerTickets: [UUID: ViewerTicket] = [:]
+    var consultations: [UUID: PendingConsultation] = [:]
+    var workerTransport: @Sendable (RemoteHostClient, FleetWorkerCall) async throws -> WorkerView = { try await $0.fleetWorker($1) }
     var orchestratorReservations: [UUID: UUID] = [:]
     /// Server queue: a loop step this Mac placed changed (where it runs, how it ended, its report): its loop moves its cycle.
     var onLoopStep: ((FleetDispatchRecord) -> Void)?
@@ -477,6 +480,7 @@ final class FleetDispatch: @unchecked Sendable {
         }
         prune()
         stampWorkerReceipts()
+        pruneWorkerTickets()
         let sent = outbound.values.sorted { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }
         let taken = inbound.values.sorted { ($0.record.createdAt, $0.record.id.uuidString) < ($1.record.createdAt, $1.record.id.uuidString) }
         guard write(Dictionary(uniqueKeysWithValues: pins.map { ($0.key.uuidString, $0.value) }), Self.pinsFile),
@@ -609,6 +613,8 @@ final class FleetDispatch: @unchecked Sendable {
 
     func stop() {
         stopped = true
+        workerTickets.removeAll()
+        for id in Array(consultations.keys) { endConsultation(id) }
         timer?.cancel()
         timer = nil
         // A clone that is running ends and takes its folder with it.
@@ -617,6 +623,7 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// The links changed or a sample came in: look at everything that waits.
     func linkChanged() {
+        pruneWorkerTickets()
         guard !stopped else { return }
         evaluate()
         reconcile()
@@ -1251,6 +1258,7 @@ final class FleetDispatch: @unchecked Sendable {
     /// Older peers included dialog text in activity. Neither archive it nor project it into a W.
     static func receivedActivity(_ activity: String?, for record: FleetDispatchRecord) -> String? {
         guard record.orchestratorWork != nil, let activity else { return activity }
+        if activity == "consulting" { return activity }
         if activity.hasPrefix("waiting on you") { return "waiting on you" }
         return activity == "working" || activity == "idle" ? activity : nil
     }
