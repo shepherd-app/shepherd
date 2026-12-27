@@ -130,7 +130,7 @@ test("every other refusal names the field and the fix", async () => {
     await refused({ agent: "off" }, "Agent profile off is disabled. Remove disabled: true from", "off.md, or pass another agent.");
     await refused({ agent: "exotic" }, "Agent profile exotic lists tools no helper can load: contact_supervisor. Remove them from tools: in", "exotic.md");
     await refused({ agent: "nested" }, "Agent profile nested lists delegation tools, and helpers can't delegate. Remove", "from tools: in");
-    await refused({ role: "scout", model: "nonsense" }, "Model nonsense isn't loaded.", "Use harness:provider/id on a ready harness:");
+    await refused({ role: "scout", model: "pi:nonsense" }, "Model pi:nonsense isn't loaded.", "Use harness:provider/id on a ready harness:");
     await refused({ thinking: "max-ish" }, /thinking/);
     assert.deepEqual(await h.call("result", {}), [], "none of them started anything");
   });

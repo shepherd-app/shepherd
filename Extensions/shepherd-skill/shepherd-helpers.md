@@ -9,7 +9,9 @@ search, a long log, a review, a parallel lane. Only its answer comes back, which
   `shepherd_child_agents`), a `name`, and `context`: `fresh` (a new transcript) or `fork` (a copy of your conversation so far).
 - To pin a helper, pass `model: "harness:provider/id"` with the actual IDs from a ready harness. Routes:
   `codex:openai/id`, `claude:anthropic/id`, `kestrel:provider/id`, `muse:meta/id`, `pi:provider/id`.
-  A bare call ID can resolve differently across runtimes. Omitting the model uses the profile, then Settings, then the parent.
+  A bare `provider/id` in a call needs a ready helper harness: the parent’s if it offers that model, otherwise the only match.
+  Older hosts may require the prefix. Bare profile and Settings IDs still mean Pi. Omitting the model uses the profile,
+  then Settings, then the parent.
   An empty Pi catalog says nothing about other harnesses. Report a blocked request; ask before changing harness or model.
 - `delivery: continue` (default) resumes you when the helper finishes: end your turn and wait, don't poll. `report` stores
   the result without starting a turn; read it with `shepherd_child_result`.

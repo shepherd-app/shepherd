@@ -67,6 +67,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// `ExtensionReply.childCommand` frames on it (card buttons, inspector steer).
     case helloChildren(agentID: AgentID, projectScopes: Bool? = nil)
     case stopBashProcesses(agentID: AgentID, bashScope: UUID)
+    /// Read-only preflight on the registered Pi children channel. Never starts a run.
+    case resolveChildModel(id: Int, agentID: AgentID, model: String, thinking: String?)
     case childScope(id: Int, agentID: AgentID, sessionID: String, userTimestamp: Double?)
     /// Outcome of a `childCommand`; `error` is nil on success.
     case childCommandResult(id: Int, error: String?)
@@ -340,7 +342,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     private enum Kind: String, Codable {
         case app
         case setAgentStatus, setAgentName, setAgentSession, setAgentChildren, notify, helloAgent, responseTiming, nativeQueueBoundary, parkForUpdate
-        case helloChildren, stopBashProcesses, childCommandResult, childScope, prepareProjectConfiguration
+        case helloChildren, stopBashProcesses, childCommandResult, resolveChildModel, childScope, prepareProjectConfiguration
         case listPanes, openPane, closePane, focusPane, sendPaneInput, readPane, requestReview
         case createAutomation, listAutomations, updateAutomation, deleteAutomation
         case startAutomation, stopAutomation
@@ -445,6 +447,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             self = .helloChildren(agentID: try c.decode(AgentID.self, forKey: .agentID), projectScopes: try c.decodeIfPresent(Bool.self, forKey: .projectScopes))
         case .stopBashProcesses:
             self = .stopBashProcesses(agentID: try c.decode(AgentID.self, forKey: .agentID), bashScope: try c.decode(UUID.self, forKey: .bashScope))
+        case .resolveChildModel:
+            self = .resolveChildModel(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                model: try c.decode(String.self, forKey: .model), thinking: try c.decodeIfPresent(String.self, forKey: .thinking))
         case .childScope:
             self = .childScope(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                 sessionID: try c.decode(String.self, forKey: .sessionID), userTimestamp: try c.decodeIfPresent(Double.self, forKey: .userTimestamp))
@@ -938,6 +943,10 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(Kind.stopBashProcesses, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(scope, forKey: .bashScope)
+        case .resolveChildModel(let id, let agentID, let model, let thinking):
+            try c.encode(Kind.resolveChildModel, forKey: .type)
+            try c.encode(id, forKey: .id); try c.encode(agentID, forKey: .agentID)
+            try c.encode(model, forKey: .model); try c.encodeIfPresent(thinking, forKey: .thinking)
         case .childScope(let id, let agentID, let sessionID, let userTimestamp):
             try c.encode(Kind.childScope, forKey: .type)
             try c.encode(id, forKey: .id); try c.encode(agentID, forKey: .agentID)
@@ -1723,6 +1732,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     case childCommand(id: Int, runID: String, action: ChildCommandAction, text: String?, mode: NativeThreadDelivery?)
     /// Starts a queued message independently; acknowledged with childCommandResult.
     case childStart(id: Int, requestID: String, text: String, images: [NativeImage])
+    case childModel(id: Int, model: String)
     case childScope(id: Int, scope: ProjectChildScope?, deadline: Double? = nil)
     /// Uses the existing childCommandResult acknowledgement, bound to this connection.
     case projectChildren(id: Int, scope: ProjectChildScope, action: ProjectChildAction, sweepChildren: Bool? = nil)
@@ -1828,12 +1838,12 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case comments, comment
         case listing, system
         case proposals
-        case answer, note, project, spaces, models
+        case answer, note, project, spaces, models, model
         case image, images, hosts, info, oldName, newName, dispatches, omitted
     }
 
     private enum Kind: String, Codable {
-        case parentInput, drainingForUpdate, stopManagedBash, childCommand, childStart, childScope, projectChildren, agentRequest, agentResult, agentRenamed
+        case parentInput, drainingForUpdate, stopManagedBash, childCommand, childStart, childModel, childScope, projectChildren, agentRequest, agentResult, agentRenamed
         case projectResult
         case ok, error, panes, paneOpened, paneContent, reviewResult, generatedTitle, appResult, loopResult, automations, agents, message
         case suggestion
@@ -1848,6 +1858,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
+        case .childModel:
+            self = .childModel(id: try c.decode(Int.self, forKey: .id), model: try c.decode(String.self, forKey: .model))
         case .childScope:
             self = .childScope(id: try c.decode(Int.self, forKey: .id), scope: try c.decodeIfPresent(ProjectChildScope.self, forKey: .scope), deadline: try c.decodeIfPresent(Double.self, forKey: .deadline))
         case .projectChildren:
@@ -2078,6 +2090,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case .stopManagedBash(let sweepChildren):
             try c.encode(Kind.stopManagedBash, forKey: .type)
             try c.encodeIfPresent(sweepChildren, forKey: .sweepChildren)
+        case .childModel(let id, let model):
+            try c.encode(Kind.childModel, forKey: .type); try c.encode(id, forKey: .id); try c.encode(model, forKey: .model)
         case .childScope(let id, let scope, let deadline):
             try c.encode(Kind.childScope, forKey: .type); try c.encode(id, forKey: .id)
             try c.encodeIfPresent(scope, forKey: .scope); try c.encodeIfPresent(deadline, forKey: .deadline)

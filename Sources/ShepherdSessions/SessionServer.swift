@@ -7582,6 +7582,25 @@ public final class SessionServer: @unchecked Sendable {
             applyAgentSession(agentID: agentID, piSessionID: piSessionID)
         case .setAgentChildren(let agentID, let children, let resultPending):
             applyAgentChildren(agentID: agentID, children: children, resultPending: resultPending)
+        case .resolveChildModel(let id, let agentID, let model, let thinking):
+            guard client.childrenAgentID == agentID, client.hostTools == nil, !client.isRemote,
+                  store.state.agents.contains(where: { $0.id == agentID && ($0.engine ?? .pi) == .pi }) else {
+                reply(.error(id: id, code: "child_controller", message: "Requires this Pi thread's registered helper controller."), to: client)
+                return
+            }
+            Task { [weak client] in
+                let response: ExtensionReply
+                do {
+                    response = .childModel(id: id, model: try await self.resolvePiChildModel(model, thinking: thinking))
+                } catch {
+                    response = .error(id: id, code: "child_model", message: error.localizedDescription)
+                }
+                self.queue.async { [weak client] in
+                    guard let client, self.clients[client.fd] === client, client.childrenAgentID == agentID,
+                          self.connection(client, speaksFor: agentID) else { return }
+                    self.reply(response, to: client)
+                }
+            }
         case .childScope(let id, let agentID, let sessionID, let userTimestamp):
             guard client.childrenAgentID == agentID, client.projectChildScopes else {
                 reply(.error(id: id, code: "child_scope", message: "Scoped child controller is not registered for this agent."), to: client); return
@@ -9116,7 +9135,7 @@ public final class SessionServer: @unchecked Sendable {
     private func replyID(_ message: ExtensionReply) -> Int {
         switch message {
         case .parentInput, .drainingForUpdate, .stopManagedBash: return 0
-        case .projectPublish(let id, _), .projectContext(let id, _), .orchestrator(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
+        case .projectPublish(let id, _), .projectContext(let id, _), .orchestrator(let id, _), .childModel(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
              .error(let id, _, _),
              .panes(let id, _),
              .paneOpened(let id, _),
@@ -12381,6 +12400,10 @@ public final class SessionServer: @unchecked Sendable {
             let onPi = params.env?["SHEPHERD_AGENT_ID"].flatMap { id in store.state.agents.first { $0.id.rawValue == id } }?.runsOnPi != false
             let inputMark = adopting != nil ? adopting?.thread.projectInputMark : coordinator && onPi && params.env?["SHEPHERD_PROJECT_CONTEXT"] != nil ? UUID().uuidString : nil
             if let inputMark { launch.env?["SHEPHERD_PROJECT_INPUT_MARK"] = inputMark }
+            // Only the serving host can advertise the read-only helper lookup (not a newer client).
+            if onPi, !coordinator, launch.env?["SHEPHERD_NATIVE_CHILDREN"] == "1" {
+                launch.env?["SHEPHERD_CHILD_MODEL_ROUTE"] = "1"
+            }
             let sessionQueue = DispatchQueue(label: "shepherd.rpc", target: queue)
             let session: RPCSession
             var threadMarker: String?

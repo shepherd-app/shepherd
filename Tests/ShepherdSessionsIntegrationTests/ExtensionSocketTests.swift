@@ -291,6 +291,28 @@ struct ExtensionSocketTests {
         try await eventually("the registration to lapse") { !(await h.server.pushMessage(toAgent: target, text: "gone?", delivery: delivery)) }
     }
 
+    @Test func piHelperRouteRequiresItsControllerAndOnlyConsidersReadyHelperHarnesses() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.harnesses = [.kestrel: StubbedHarness(id: .kestrel), .antigravity: StubbedHarness(id: .antigravity)]
+        _ = h.server.harnessOffer.set(["pi": false, "kestrel": true, "antigravity": true])
+        let space = Fixture.space()
+        let worker = Fixture.agent(in: space)
+        try await h.seed(Fixture.workspace([worker], space: space))
+        let client = try ExtensionClient(path: h.socketPath)
+        let request = ExtensionMessage.resolveChildModel(id: 12, agentID: worker.agent.id, model: "fixture/fixture", thinking: nil)
+        try client.send(request)
+        guard case .error(12, "child_controller", _) = try await client.reply() else { throw WireError("Unregistered lookup accepted") }
+        try client.send(.helloChildren(agentID: worker.agent.id))
+        try client.send(request)
+        #expect(try await client.reply() == .childModel(id: 12, model: "kestrel:fixture/fixture"))
+        try client.send(.resolveChildModel(id: 13, agentID: worker.agent.id, model: "fixture/fixture", thinking: "high"))
+        guard case .error(13, "child_model", let reason) = try await client.reply() else { throw WireError("Unverified effort accepted") }
+        #expect(reason == LaunchInventory.Problem.unknownThinking.errorDescription)
+        try client.send(.resolveChildModel(id: 14, agentID: worker.agent.id, model: "pi:fixture/fixture", thinking: nil))
+        guard case .error(14, "child_model", _) = try await client.reply() else { throw WireError("Explicit Pi was rerouted") }
+    }
+
     /// One children control channel per agent: a newer helloChildren replaces the old connection.
     @Test func aNewChildrenConnectionReplacesTheOldOne() async throws {
         let h = try ScratchServer.fresh()

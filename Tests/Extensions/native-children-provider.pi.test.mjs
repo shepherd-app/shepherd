@@ -4,6 +4,7 @@ import { projectConfigHost } from "./fixtures/project-config-host.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
 import { children, fixtureParentEnv, harness, providerServer, put, scratchHome, tempDir, withEnv } from "./fixtures/children-harness.mjs";
 
@@ -115,7 +116,7 @@ test("a helper exits when its custom provider isn't loaded, and the message carr
     await withParent(dir, home, async () => {
       const h = await harness(dir, { models: [{ provider: "fixture", id: "fixture" }, { provider: "custom", id: "fixture-model" }] });
       try {
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "custom/fixture-model" }), (error) => {
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:custom/fixture-model" }), (error) => {
           assert.match(error.message, /^Child exited before clean settlement \(1\): Error: Model "custom\/fixture-model" not found\./);
           assert.match(error.message, /custom\/fixture-model resolves in this Pi, so its provider is one the helper doesn't load/);
           return true;
@@ -138,8 +139,13 @@ test("a model the helper's own catalog lacks names the providers the helper has"
       const h = await harness(dir, { models: [{ provider: "fixture", id: "fixture" }, { provider: "fixture", id: "parent-only-model" }] });
       try {
         // Pi takes the id as a custom model and starts; its catalog never lists it.
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "fixture/parent-only-model" }),
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:fixture/parent-only-model" }),
           /unavailable in isolated Pi\. Provider "fixture" has no model "parent-only-model" in the helper's Pi\..*Providers the helper's Pi has: fixture\./);
+        const [failed] = await h.call("result", {});
+        assert.equal(failed.state, "failed");
+        const states = h.projections.flatMap(p => p.children.filter(c => c.runID === failed.id).map(c => c.state));
+        assert.equal(states.at(-1), "failed");
+        assert.ok(!states.includes("stopped"), "startup failure never publishes a Stop");
         assert.equal(fixture.requests.length, 0);
       } finally { await h.shutdown(); }
     });
@@ -201,19 +207,83 @@ test("a model whose provider isn't loaded fails at the start, says which provide
           return true;
         });
         // A call names it.
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "missing/gpt-6-astra:high" }), /Model missing\/gpt-6-astra isn't loaded\. The model argument names missing\/gpt-6-astra:high, but provider "missing" isn't loaded.*Did you mean custom\/gpt-6-astra\?.*Use harness:provider\/id on a ready harness: pi:provider\/id, codex:openai\/id,/);
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:missing/gpt-6-astra:high" }), /Model pi:missing\/gpt-6-astra isn't loaded\. The model argument names pi:missing\/gpt-6-astra:high, but provider "missing" isn't loaded.*Did you mean custom\/gpt-6-astra\?.*Use harness:provider\/id on a ready harness: pi:provider\/id, codex:openai\/id,/);
         // A loaded provider without that id (Pi would take it as a custom model, which a helper never lists).
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "custom/claude-sonnet-5-5" }), (error) => {
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:custom/claude-sonnet-5-5" }), (error) => {
           assert.match(error.message, /provider "custom" has no model "claude-sonnet-5-5" in this Pi\./);
           assert.match(error.message, /Its models that look like it: claude-sonnet-5\./);
           return true;
         });
         // No provider at all.
-        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "nonsense" }), /no provider of this Pi lists "nonsense"; name a model as provider\/id/);
+        await assert.rejects(h.call("start", { task: "x", role: "scout", model: "pi:nonsense" }), /no provider of this Pi lists "pi:nonsense"; name a model as provider\/id/);
         assert.deepEqual(await h.call("result", {}), [], "no run was made for any of them");
       } finally { await h.shutdown(); }
     });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an older host never guesses Pi for a new bare call, even with the model loaded", async () => {
+  const dir = tempDir("legacy-route");
+  try {
+    await withParent(dir, scratchHome(dir), async () => {
+      const h = await harness(dir);
+      try {
+        await assert.rejects(h.call("start", { task: "x", model: "fixture/fixture" }), /cannot resolve unqualified.*No helper started.*pi:provider/);
+        assert.deepEqual(await h.call("result", {}), []);
+      } finally { await h.shutdown(); }
+    });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a Pi parent checks the host route and explicit effort before starting a helper", async () => {
+  const dir = tempDir("route");
+  const requests = [];
+  const server = net.createServer(socket => {
+    socket.on("error", () => {});
+    socket.on("data", children.jsonLines(frame => {
+      if (frame.type !== "resolveChildModel") return;
+      requests.push([frame.agentID, frame.model, frame.thinking]);
+      const answer = frame.model === "fixture/ambiguous" ? { type: "error", message: "Several harnesses offer this model." }
+        : { type: "childModel", model: "kestrel:fixture/fixture" };
+      socket.write(JSON.stringify({ id: frame.id, ...answer }) + "\n");
+    }, error => socket.destroy(error)));
+  });
+  try {
+    const home = scratchHome(dir);
+    put(path.join(home, "agents", "pinned.md"), "---\nname: pinned\ndescription: saved Pi model\nmodel: fixture/fixture\n---\nRead only.\n");
+    const env = fixtureParentEnv(dir, home);
+    await new Promise(resolve => server.listen(env.SHEPHERD_SOCKET, resolve));
+    const script = path.join(dir, "fake-kestrel.mjs");
+    put(script, `
+      import { createInterface } from "node:readline";
+      const arg = key => process.argv[process.argv.indexOf(key) + 1];
+      const model = { provider: arg("--provider-label"), id: arg("--model") };
+      const send = frame => console.log(JSON.stringify(frame));
+      send({ type: "extension_ui_request", method: "notify", message: JSON.stringify({ shepherdChildTools: arg("--tools").split(",") }) });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const { id, type } = JSON.parse(line);
+        send({ id, type: "response", success: arg("--thinking") === "high", data: { model, models: [model] } });
+      }`);
+    const setup = { command: [process.execPath, script], endpointProviders: ["fixture"] };
+    await withEnv({ ...env, SHEPHERD_CHILD_MODEL_ROUTE: "1", SHEPHERD_KESTREL_CHILD: JSON.stringify(setup) }, async () => {
+      const h = await harness(dir, { models: [] });
+      try {
+        await assert.rejects(h.call("start", { task: "x", model: "fixture/ambiguous" }), /Several harnesses.*No helper started/);
+        await assert.rejects(h.call("start", { task: "x", model: "pi:fixture/fixture" }), /did not verify/);
+        assert.deepEqual(await h.call("result", {}), []);
+        const child = await h.call("start", { task: "x", model: "fixture/fixture:low", thinking: "high" });
+        assert.equal(child.model, "kestrel:fixture/fixture");
+        assert.equal(child.thinking, "high");
+        assert.deepEqual(requests, [["fixture", "fixture/ambiguous", undefined], ["fixture", "pi:fixture/fixture", undefined], ["fixture", "fixture/fixture", "high"]]);
+        assert.equal((await h.call("cancel", { id: child.id })).state, "stopped");
+        // A saved Pi row and an inherited parent with explicit effort are both pinned, even when the host suggests another harness.
+        await assert.rejects(h.call("start", { task: "x", agent: "pinned" }), /did not verify/);
+        h.ctx.model = { provider: "fixture", id: "fixture" };
+        await assert.rejects(h.call("start", { task: "x", model: "inherit", thinking: "low" }), /did not verify/);
+        assert.deepEqual(requests.slice(-2), [["fixture", "pi:fixture/fixture", undefined], ["fixture", "pi:fixture/fixture", "low"]]);
+      } finally { await h.shutdown(); }
+    });
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("an empty Pi registry does not rule out other helper routes or authorize a thread", async () => {

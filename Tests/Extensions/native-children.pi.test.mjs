@@ -484,7 +484,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       }`);
       const originalCatalog = h.ctx.modelRegistry.getAll;
       h.ctx.modelRegistry.getAll = () => [...originalCatalog(), {provider:"extension-fixture",id:"extension-model"}];
-      const extensionChild = await h.call("start", {task:"extension provider child",role:"scout",model:"extension-fixture/extension-model"});
+      const extensionChild = await h.call("start", {task:"extension provider child",role:"scout",model:"pi:extension-fixture/extension-model"});
       const extensionDone = await h.settled(extensionChild.id);
       assert.equal(extensionDone.state, "complete");
       assert.match(extensionDone.output, /reply:extension provider child/);
@@ -926,14 +926,14 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       const priorCatalog = h.ctx.modelRegistry.getAll;
       h.ctx.modelRegistry.getAll = () => [...priorCatalog(), { provider: "parent-only", id: "unavailable" }, { provider: "fixture", id: "parent-only-model" }];
       const beforeUnsupported = requests.length;
-      await assert.rejects(h.call("start", { task: "must not run", model: "parent-only/unavailable", role: "scout" }),
+      await assert.rejects(h.call("start", { task: "must not run", model: "pi:parent-only/unavailable", role: "scout" }),
         /Model "parent-only\/unavailable" not found/);
       const unavailable = await h.call("result", { id: (await h.call("result", {})).at(-1).id });
       assert.equal(unavailable.state, "failed");
       assert.equal(unavailable.exitCode, 1);
       assert.match(unavailable.error, /Model "parent-only\/unavailable" not found/);
       assert.equal(requests.length, beforeUnsupported);
-      await assert.rejects(h.call("start", { task: "must not run", model: "fixture/parent-only-model", role: "scout" }), /unavailable in isolated Pi/);
+      await assert.rejects(h.call("start", { task: "must not run", model: "pi:fixture/parent-only-model", role: "scout" }), /unavailable in isolated Pi/);
       await assert.rejects(h.call("start", { task: "must not run", model: "antigravity:google/fixture", role: "scout" }),
         /Helpers can't run on Antigravity yet\. Antigravity is thread-only\. Use agent_spawn only for authorized separate visible work, not as a fallback\..*pi:provider\/id, codex:openai\/id, claude:anthropic\/id, kestrel:provider\/id or muse:meta\/id\./);
       assert.equal(requests.length, beforeUnsupported);
