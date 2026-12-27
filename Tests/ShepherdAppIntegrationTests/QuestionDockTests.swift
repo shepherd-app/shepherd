@@ -4,7 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdTestSupport
-import ShepherdUI
+@testable import ShepherdUI
 import SwiftUI
 import Testing
 @testable import ShepherdApp
@@ -227,6 +227,111 @@ struct QuestionDockIntegrationTests {
         try await eventuallyOnMain("the closer look") { window.element("Picture of Floating pill") != nil }
     }
 
+    // MARK: A picture full screen (AskFullMac)
+
+    /// Full screen only looks: ↩ does nothing, a number looks without picking, "Pick this" picks and leaves, Esc
+    /// leaves, and the dock under it answers as before. The host's sharper drawing replaces the dock's.
+    @Test func aPictureFullScreenLooksPicksAndLeavesWithoutAnswering() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await QuestionDockIntegrationTests.lookingFullScreen() }
+        }
+    }
+
+    static func lookingFullScreen() async throws {
+        AccessibilityNode.enable()
+        let center = QuestionFullScreenCenter()
+        let thread = try await QuestionThread(fullScreen: center)
+        defer { thread.close() }
+        let dockKeys = try await thread.askWithPictures(width: 3200, height: 1200)
+        let window = thread.window
+        _ = try ControlPress.press("Look closer at Floating pill", under: window.host)
+        try await eventuallyOnMain("the closer look") { window.element("Full screen") != nil }
+
+        _ = try ControlPress.press("Full screen", under: window.host)
+        let state = try #require(center.state)
+        #expect(state.looking == 2 && state.picked == 2)
+        try await eventuallyOnMain("the sharper drawing") { window.layout(); return state.image?.width == 3200 }
+        try await eventuallyOnMain("the window to take the keys") {
+            window.layout()
+            return !dockKeys.watching && thread.keyMonitor != nil && thread.keyMonitor !== dockKeys
+        }
+        let keys = try #require(thread.keyMonitor)
+
+        let stage = try #require(thread.views(SHPictureScrollView.self).first)
+        try await eventuallyOnMain("the whole picture") { window.layout(); return abs(stage.shownScale - 884.0 / 1600) < 0.001 }
+        _ = try ControlPress.press("100%", under: window.host)
+        try await eventuallyOnMain("its own size") { window.layout(); return abs(stage.shownScale - 1) < 0.001 }
+        _ = try ControlPress.press("Zoom in", under: window.host)
+        try await eventuallyOnMain("one step closer") { window.layout(); return abs(stage.shownScale - 1.25) < 0.001 }
+        _ = try ControlPress.press("Fit", under: window.host)
+        try await eventuallyOnMain("whole again") { window.layout(); return abs(stage.shownScale - 884.0 / 1600) < 0.001 }
+
+        #expect(keys.handle(thread.key("↩", keyCode: 36)), "taken here, so nothing under it hears it")
+        #expect(keys.handle(thread.key("3", keyCode: 20)))
+        #expect(state.looking == 3)
+        try await eventuallyOnMain("Pick this for another option") { window.layout(); return window.element("Pick this") != nil }
+        #expect(state.picked == 2, "looking is not picking")
+        #expect(thread.responses.isEmpty)
+
+        _ = try ControlPress.press("Pick this", under: window.host)
+        #expect(center.state == nil)
+        try await eventuallyOnMain("the dock to show the new pick") {
+            window.layout()
+            return window.element("Picture of Talk mode") != nil && window.element("Pick this") == nil && dockKeys.watching
+        }
+
+        _ = try ControlPress.press("Full screen", under: window.host)
+        try await eventuallyOnMain("full screen again") { window.layout(); return !dockKeys.watching && thread.keyMonitor != nil }
+        let again = try #require(thread.keyMonitor)
+        #expect(again.handle(thread.key("1", keyCode: 18)))
+        #expect(again.handle(thread.key("\u{1b}", keyCode: 53)))
+        #expect(center.state == nil, "Esc leaves; it does not fold the question")
+        try await eventuallyOnMain("the dock's keys back") { window.layout(); return dockKeys.watching }
+        #expect(window.element("Picture of Talk mode") != nil, "looking at another did not pick it")
+        #expect(thread.responses.isEmpty)
+        #expect(dockKeys.handle(thread.key("↩", keyCode: 36)))
+        #expect(try await thread.response()["value"] as? String == QuestionThread.pictureOptions[2])
+    }
+
+    /// Words typed in "Something else…" and the field's keyboard are as they were after full screen; a question
+    /// answered elsewhere takes the picture with it.
+    @Test func fullScreenGivesBackTheFieldAndLeavesWithItsQuestion() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await QuestionDockIntegrationTests.draftThroughFullScreen() }
+        }
+    }
+
+    static func draftThroughFullScreen() async throws {
+        AccessibilityNode.enable()
+        let center = QuestionFullScreenCenter()
+        let thread = try await QuestionThread(fullScreen: center)
+        defer { thread.close() }
+        let dockKeys = try await thread.askWithPictures()
+        let window = thread.window
+        _ = try ControlPress.press("Look closer at Floating pill", under: window.host)
+        try await eventuallyOnMain("the closer look") { window.element("Full screen") != nil }
+        #expect(dockKeys.handle(thread.key("4", keyCode: 21)), "Something else…")
+        try await eventuallyOnMain("its field to take the keyboard") { thread.focusedEditor != nil }
+        thread.type("a ticker instead")
+
+        _ = try ControlPress.press("Full screen", under: window.host)
+        try await eventuallyOnMain("the keyboard to leave the field") { window.layout(); return thread.focusedEditor == nil }
+        try await eventuallyOnMain("the window to take the keys") { window.layout(); return !dockKeys.watching && thread.keyMonitor != nil }
+        #expect(try #require(thread.keyMonitor).handle(thread.key("\u{1b}", keyCode: 53)))
+        try await eventuallyOnMain("the field to have the keyboard again, with its words") {
+            window.layout()
+            return thread.focusedEditor?.string == "a ticker instead"
+        }
+
+        _ = try ControlPress.press("Full screen", under: window.host)
+        #expect(center.state != nil)
+        let store = thread.store
+        let dialog = try #require(store.dialogs.first), session = try #require(store.session)
+        let skip = try #require(NativeQuestionPrompt(dialog: dialog).dialogAnswer(.skip))
+        await store.answer(dialogID: dialog.id, sessionID: session.piSessionID, generation: session.generation, answer: skip)
+        try await eventuallyOnMain("the picture to leave with the question") { window.layout(); return center.state == nil }
+    }
+
     private static func responsesAreEmpty(_ thread: QuestionThread) -> Bool { thread.responses.isEmpty }
 
     /// The dock's keys are plain: ⌘1 still selects an agent, and a key pressed while another
@@ -316,8 +421,11 @@ final class QuestionThread {
     /// The children extension's connection, once a test has published runs as it.
     private var children: ExtensionClient?
     static let size = CGSize(width: 900, height: 700)
+    /// Where a picture opens full screen, drawn over the thread as the window draws it; nil draws none.
+    let fullScreen: QuestionFullScreenCenter?
 
-    init() async throws {
+    init(fullScreen: QuestionFullScreenCenter? = nil) async throws {
+        self.fullScreen = fullScreen
         app = try AppHarness()
         log = app.dir.appendingPathComponent("pi.log")
         let space = Fixture.space(path: app.dir.path)
@@ -326,9 +434,15 @@ final class QuestionThread {
         agentID = agent.agent.id
         store = vm.threadStores.store(for: agent.agent.id)
         let server = app.server, id = agent.agent.id
-        window = OffscreenWindow(size: Self.size, dark: true,
-                                 ThreadView(store: store, active: true, isFocused: true,
-                                            request: { try await server.nativeThread(agentID: id, request: $0) }, commandKey: "question"))
+        let thread = ThreadView(store: store, active: true, isFocused: true,
+                                request: { try await server.nativeThread(agentID: id, request: $0) }, commandKey: "question")
+        window = if let fullScreen {
+            OffscreenWindow(size: Self.size, dark: true, thread
+                .overlay { QuestionFullScreenOverlay(center: fullScreen) }
+                .environment(\.questionFullScreen, fullScreen))
+        } else {
+            OffscreenWindow(size: Self.size, dark: true, thread)
+        }
         let store = store
         try await eventuallyOnMain("the thread to connect") { store.ready }
     }
@@ -365,11 +479,11 @@ final class QuestionThread {
 
     /// pi asks ask_user's question with a picture for each option (image files in the thread's folder), and its pictures
     /// are drawn.
-    func askWithPictures() async throws -> QuestionKeyMonitor {
+    func askWithPictures(width: Int = 1120, height: Int = 440) async throws -> QuestionKeyMonitor {
         var specs: [[String: String]] = []
         for index in 0..<3 {
             let file = app.dir.appendingPathComponent("option-\(index + 1).png")
-            try Self.png(width: 1120, height: 440, shade: CGFloat(index) / 3).write(to: file)
+            try Self.png(width: width, height: height, shade: CGFloat(index) / 3).write(to: file)
             specs.append(["path": file.path])
         }
         let options = String(decoding: try JSONSerialization.data(withJSONObject: Self.pictureOptions), as: UTF8.self)
@@ -396,13 +510,17 @@ final class QuestionThread {
         return NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!
     }
 
-    /// The dock's key monitor.
+    /// The dock's key monitor (with a full screen picture up, the one taking keys: the window's).
     var keyMonitor: QuestionKeyMonitor? {
-        func find(_ view: NSView) -> QuestionKeyReader.Reader? {
-            if let reader = view as? QuestionKeyReader.Reader { return reader }
-            return view.subviews.lazy.compactMap(find).first
+        let monitors: [QuestionKeyMonitor] = views(QuestionKeyReader.Reader.self).compactMap(\.monitor)
+        return monitors.first(where: \.watching) ?? (fullScreen == nil ? monitors.first : nil)
+    }
+
+    func views<V: NSView>(_ type: V.Type) -> [V] {
+        func find(_ view: NSView) -> [V] {
+            (view as? V).map { [$0] } ?? view.subviews.flatMap(find)
         }
-        return find(window.host)?.monitor
+        return find(window.host)
     }
 
     /// A key press in this window, built but never posted.

@@ -149,6 +149,8 @@ struct RootView: View {
         .overlay { ImageViewerOverlay(vm: vm) }
         .overlay { FileViewerOverlay(vm: vm) }
         .overlay { DiagramViewerOverlay(vm: vm) }
+        // A question's picture full screen (AskFullMac) covers the window; the question stays under it.
+        .overlay { QuestionFullScreenOverlay(center: vm.questionFullScreen) }
         // ⌘K floats over everything, 18% down and capped to the window; the scrim dismisses.
         .shCommandPalette(isPresented: Binding(
             get: { vm.showCommandPalette && !vm.showSettings && !vm.showComponentGallery },
@@ -162,6 +164,7 @@ struct RootView: View {
         .environment(\.threadCommands, vm.threadCommands)
         .environment(\.modelPickerContext, vm.modelPickerContext)
         .environment(\.presentImages, ImageViewerPresenter(model: vm))
+        .environment(\.questionFullScreen, vm.questionFullScreen)
         .environment(\.hookPresenter, HookPresenter(model: vm))
         .environment(\.threadReaderPins, vm.threadReaderPins)
         .environment(\.userActivity, vm.userActivity)

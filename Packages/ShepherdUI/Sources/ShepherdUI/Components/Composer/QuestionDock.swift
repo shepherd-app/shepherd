@@ -249,20 +249,23 @@ public struct SHQuestionDock: View {
     let keys: SHQuestionDockKeys
     let pictures: [Int: SHQuestionPicture]
     let openBoard: ((Int) -> Void)?
+    let fullScreen: ((Int) -> Void)?
     let answer: (SHQuestionDockSelection) -> Void
     let skip: (() -> Void)?
     let hide: () -> Void
 
     /// `answerEnabled`: the picks make an answer the asker takes. `answer` gets the picks: on
     /// Answer, or at once for a yes or a no. `skip`, beside Answer, answers nothing. `pictures`:
-    /// each option's picture by number, where options carry them; `openBoard` opens an option's board.
+    /// each option's picture by number, where options carry them; `openBoard` opens an option's board and `fullScreen`
+    /// its picture over the window.
     public init(_ content: SHQuestionDockContent, selection: Binding<SHQuestionDockSelection>,
                 focus: FocusState<SHQuestionDockField?>.Binding, enabled: Bool = true, answerEnabled: Bool,
                 keys: SHQuestionDockKeys = SHQuestionDockKeys(answer: "↩", hide: "Esc"),
-                pictures: [Int: SHQuestionPicture] = [:], openBoard: ((Int) -> Void)? = nil,
+                pictures: [Int: SHQuestionPicture] = [:], openBoard: ((Int) -> Void)? = nil, fullScreen: ((Int) -> Void)? = nil,
                 answer: @escaping (SHQuestionDockSelection) -> Void, skip: (() -> Void)? = nil, hide: @escaping () -> Void) {
         self.pictures = pictures
         self.openBoard = openBoard
+        self.fullScreen = fullScreen
         self.content = content
         _selection = selection
         self.focus = focus
@@ -452,7 +455,8 @@ public struct SHQuestionDock: View {
     private var pictureHints: some View {
         let last = content.lastNumber
         let pick = last > 1 ? "1–\(last) picks" : "1 picks"
-        return Text("\(pick) · ↗ looks closer · \(keys.answer) answers")
+        let closer = selection.looking == nil ? " · ↗ looks closer" : ""
+        return Text("\(pick)\(closer) · \(keys.answer) answers")
             .font(.sh(.caption))
             .foregroundStyle(Color.sh.textTertiary)
             .lineLimit(1)

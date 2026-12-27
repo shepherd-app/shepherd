@@ -672,6 +672,8 @@ final class ShepherdViewModel {
     var imageViewer: ImageViewerState?
     /// A file an agent edited, open over the window (OutsideFileE); nil when none is.
     var fileViewer: FileViewerState?
+    /// A question's picture open full screen (the question dock's).
+    let questionFullScreen = QuestionFullScreenCenter()
     /// Stable identity in the window environment, independent of shell geometry.
     let diagramPresentation = SHDiagramPresentation()
     /// A Mermaid diagram open full screen (its source); nil when none is.
