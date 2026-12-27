@@ -29,7 +29,7 @@ extension OrchestratorDesk {
             throw OrchestratorRefusal("Cannot verify this project's repository and starting commit.")
         }
         let thinking = item.thinking ?? defaults.thinking
-        let task = OrchestratorText.brief(item, in: lead)
+        let task = OrchestratorText.brief(item, in: lead, fleet: true)
         let flight = try await server.queue.runThrowing { [server] () -> OrchestratorFlight? in
             guard let engine = server.fleet?.dispatch else { throw OrchestratorRefusal("Fleet unavailable.") }
             if auto, (try? engine.checkOrchestrator(parent.id)) == nil { return nil }

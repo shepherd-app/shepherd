@@ -53,7 +53,9 @@ struct ExtensionMessageTests {
         .projectPublish(id: 76, agentID: agent, request: .eligibility),
         .orchestrator(id: 185, agent: agent, request: .consult(question: "Layout?", details: nil, options: ["A"], pictures: ["a.png"])),
         .orchestrator(id: 186, agent: agent, request: .inbox),
-        .orchestrator(id: 187, agent: agent, request: .resolve(work: 1, questionID: UUID(), attempt: UUID(), advice: nil, escalate: true)),
+        .orchestrator(id: 187, agent: agent, request: .resolve(work: 1,
+            questionID: UUID(uuidString: "82EA372A-04E4-4DEA-91E4-0B290A05BB29")!,
+            attempt: UUID(uuidString: "44B7481B-A8AF-4699-A19F-ACD0AC97AB5F")!, advice: nil, escalate: true)),
         .orchestrator(id: 85, agent: agent, request: .status(work: nil)),
         .orchestrator(id: 86, agent: agent, request: .status(work: 3)),
         .orchestrator(id: 87, agent: agent, request: .dispatch(work: [
