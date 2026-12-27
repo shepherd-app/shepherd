@@ -22,6 +22,12 @@ struct OrchestratorWake: Sendable {
             var id = existing ?? newID
             for i in lead.updates.indices where lead.updates[i].deliveryID == existing {
                 let revision = reviewRevision(lead.updates[i], in: lead)
+                // Before deliveryRevision, the prompt already named the pinned head.
+                // Backfill a still-current label without losing its in-flight receipt.
+                if existing != nil, lead.updates[i].deliveryRevision == nil, let revision,
+                   let reviewer = lead[lead.updates[i].work], lead.isCurrentReviewer(reviewer) {
+                    lead.updates[i].deliveryRevision = revision
+                }
                 if existing == nil || lead.updates[i].deliveryRevision != revision {
                     lead.updates[i].deliveryID = newID
                     lead.updates[i].deliveryRevision = revision
@@ -74,11 +80,23 @@ struct OrchestratorWake: Sendable {
             func proves(_ batch: NativeWorkReportBatch?, text: String) -> Bool {
                 guard let batch, batch.id == operation else { return false }
                 if batch == report.batch { return text.utf8.elementsEqual(report.text.utf8) }
-                // A sibling was replaced or re-reserved. The original, larger
-                // receipt must still validate and include every remaining card.
+                // The PR number is a board lookup, not part of the worker's return.
+                // Rebuild with the validated receipt's numbers, never its prose or verdict.
                 let delivered = batch.reports(in: text)
-                guard delivered.count > news.count else { return false }
-                return Set(delivered).isSuperset(of: report.batch.reports(in: report.text))
+                let expected = report.batch.reports(in: report.text)
+                guard delivered.count >= news.count, expected.count == news.count else { return false }
+                let cards = Dictionary(grouping: delivered, by: \.work)
+                let offered = Dictionary(uniqueKeysWithValues: expected.map { ($0.work, $0) })
+                let original = OrchestratorText.updates(news) { update in
+                    let card = offered[update.work]
+                    return (card?.title ?? "", card?.threadID, cards[update.work]?.first?.pullRequestNumber,
+                            update.deliveryRevision)
+                }
+                if delivered.count == news.count {
+                    return batch == original.batch && text.utf8.elementsEqual(original.text.utf8)
+                }
+                // A sibling was replaced or re-reserved. Require every remaining card.
+                return Set(delivered).isSuperset(of: original.batch.reports(in: original.text))
             }
             func matches(_ row: NativeThreadMessage) -> Bool {
                 guard row.operationID == operation, row.role == "user" else { return false }

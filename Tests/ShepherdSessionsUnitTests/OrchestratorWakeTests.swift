@@ -80,6 +80,38 @@ import ShepherdCore
         #expect(saved.updates.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func legacyReviewKeepsOnlyACurrentReservation(moved: Bool) throws {
+        var lead = try fixture()
+        let reader = AgentID()
+        let id = try lead.add(.init(title: "Review", brief: "Read", spaceID: space, reviews: 1), at: now)
+        _ = lead.claim(id, thread: reader, branch: nil, at: now)
+        lead.turnEnded(reader, text: "Approved", pullRequest: nil, at: now)
+        let original = try #require(OrchestratorWake.reserve(&lead, reconcile: false, newID: UUID()))
+        lead.updates[1].deliveryRevision = nil
+        if moved {
+            lead.pullRequestSeen(worker, .init(number: 1, url: "a", merged: false, head: "def"), at: now)
+        }
+        var saved = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let upgraded = try #require(OrchestratorWake.reserve(&saved, reconcile: false, newID: UUID()))
+        #expect(upgraded.matches(saved))
+        if moved {
+            #expect(upgraded.operation != original.operation)
+            #expect(upgraded.news.map(\.work) == [id])
+            #expect(upgraded.report?.text.contains("STALE") == true)
+            #expect(saved.updates.first?.deliveryID == original.operation)
+        } else {
+            #expect(upgraded.operation == original.operation)
+            #expect(upgraded.news == original.news)
+            #expect(upgraded.report?.batch == original.report?.batch)
+        }
+        let replay = try #require(OrchestratorWake.reserve(&saved, reconcile: false, newID: UUID()))
+        #expect(replay.operation == original.operation)
+        upgraded.acknowledgeNews(in: &saved)
+        original.acknowledgeNews(in: &saved)
+        #expect(saved.updates.isEmpty)
+    }
+
     @Test func delayedVerdictIdentifiesTheSupersededCommit() throws {
         var lead = try fixture()
         let id = try lead.add(.init(title: "Reader", brief: "Read", spaceID: space, reviews: 1), at: now)
