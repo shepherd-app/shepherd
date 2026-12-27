@@ -87,8 +87,9 @@ public struct MuseAccounts: Sendable {
     }
 
     package func logout() throws {
-        _ = try exchange(.logout)
-        Self.clearKeychainMetaSlot(home: home)
+        try FleetMuseAuth.logout(home: home) { validate in
+            try exchange(.logout, beforeLogout: validate).state == "loggedOut"
+        }
         MuseUsage.clear(home: home)
     }
 
@@ -130,7 +131,7 @@ public struct MuseAccounts: Sendable {
         let result, params: Payload?
     }
 
-    private func exchange(_ operation: Operation, challenge: (@Sendable (String, String) -> Void)? = nil) throws -> Frame.Payload {
+    private func exchange(_ operation: Operation, beforeLogout: @escaping () throws -> Void = {}, challenge: (@Sendable (String, String) -> Void)? = nil) throws -> Frame.Payload {
         guard let executable = executable() else { throw RemoteCreateAgentError("Install Muse Code on the host first.") }
         var environment = MuseHarness.environment(home: home, inherited: ProcessInfo.processInfo.environment)
         environment.removeValue(forKey: "META_API_KEY")
@@ -176,7 +177,8 @@ public struct MuseAccounts: Sendable {
                         case .login:
                             outgoing.append(Data(#"{"jsonrpc":"2.0","id":3,"method":"account/loginStart","params":{"type":"deviceCode"}}"#.utf8) + [10])
                         case .logout:
-                            guard result.state == "accountLogin" else { answer = result; return nil }
+                            guard result.state == "accountLogin" else { answer = Frame.Payload(); return nil }
+                            try beforeLogout()
                             outgoing.append(Data(#"{"jsonrpc":"2.0","id":3,"method":"account/logout"}"#.utf8) + [10])
                         }
                     case 3 where operation == .logout:

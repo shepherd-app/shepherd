@@ -35,7 +35,7 @@ struct FleetSyncTests {
 
         /// `enable: false` leaves the fleet not started yet so a test can set this Mac's files first; `enable()` starts it. `prepare`
         /// runs before anything starts (what the host offers, for one standing in for an older Mac).
-        init(_ name: String, dir: URL? = nil, port: UInt16 = 0, enable: Bool = true, prepare: ((SessionServer) -> Void)? = nil) async throws {
+        init(_ name: String, dir: URL? = nil, port: UInt16 = 0, enable: Bool = true, loopbackOnly: Bool = false, prepare: ((SessionServer) -> Void)? = nil) async throws {
             self.name = name
             let scratch = try dir ?? makeScratchDirectory("sync")
             let pi = PiSetup(engine: PiSetup.app.engine, home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
@@ -43,6 +43,10 @@ struct FleetSyncTests {
             try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
             let host = try ScratchServer(dir: scratch, pi: pi)
             let server = host.server
+            if loopbackOnly {
+                try await server.useLoopbackNetworkingForTests()
+                server.openAppForUpdate = { false }
+            }
             prepare?(server)
             server.configureFleet(name: name, advertises: false)
             let (bound, token, socket) = try await openFleetListeners(host, port: port)
