@@ -29,7 +29,8 @@ struct ConsultationTests {
             let address = WorkerConsultation.Address(work: 3, questionID: UUID(), attempt: source.state.consultationAttempt)
             let prompt = WorkerConsultation.Prompt(question: "Layout?", details: nil, options: [], pictures: [])
             let shown = source.state.presentConsultation(.init(address: address, untrusted: prompt),
-                                                         worker: source.state, override: true) { _ in false }
+                                                         worker: source.state, dock: .init(address: address, leadID: AgentID(),
+                                                             workerID: AgentID(), workTitle: "Task", surface: .workerOverride)) { _ in false }
             #expect(shown)
             #expect(source.state.askedQuestion == nil)
             return (source.state.handoff, address.attempt)
@@ -101,12 +102,37 @@ struct ConsultationTests {
         try s.mail.send(.orchestrator(id: 8, agent: lead, request: resolve(first)))
         _ = try await read(s.mail, 8, refused: true)
 
-        // A manual override wins even if the lead still has the notice.
+        // Two decisions, one card. A queued ticket isn't answerable on the lead until
+        // its turn. Skip removes only that question; W1 can ask again immediately.
+        let skipped = try await ask(15, one, worker).address
+        try s.mail.send(.orchestrator(id: 16, agent: lead, request: resolve(skipped, escalate: true)))
+        _ = try await read(s.mail, 16)
+        try s.mail.send(.orchestrator(id: 9, agent: lead, request: resolve(second, escalate: true)))
+        _ = try await read(s.mail, 9)
+        guard case .snapshot(let queued) = try await server.nativeThread(agentID: lead, request: .snapshot()) else {
+            Issue.record("No lead snapshot"); return
+        }
+        #expect(queued.dialogs.count == 1)
+        let head = try #require(queued.dialogs.first)
+        #expect(head.consultation == .init(address: skipped, leadID: lead, workerID: one, workTitle: "One", surface: .leadDecision))
+        let queuedID = try #require(server.queue.sync { server.rpcThread(forAgent: lead)?.dialogs.last?.id })
+        let premature = try await server.nativeThread(agentID: lead, request: .answer(expectedSessionID: queued.piSessionID,
+            generation: queued.generation, operationID: UUID(), dialogID: queuedID, answer: .input(value: "Too soon")))
+        guard case .failure = premature else { Issue.record("Answered a hidden decision"); return }
+        _ = try await server.nativeThread(agentID: lead, request: .answer(expectedSessionID: queued.piSessionID,
+            generation: queued.generation, operationID: UUID(), dialogID: head.id, answer: .cancel))
+        #expect(try await read(worker, 15).contains("without an answer"))
+        #expect(s.record[1]?.state == .working)
+
+        // A manual answer clears a queued decision on the lead too.
         let manual = try await ask(20, one, worker).address
+        try s.mail.send(.orchestrator(id: 17, agent: lead, request: resolve(manual, escalate: true)))
+        _ = try await read(s.mail, 17)
         guard case .snapshot(let inspection) = try await server.nativeThread(agentID: one, request: .snapshot()) else {
             Issue.record("No worker snapshot"); return
         }
         let override = try #require(inspection.dialogs.first)
+        #expect(override.consultation?.surface == .workerOverride)
         _ = try await server.nativeThread(agentID: one, request: .answer(expectedSessionID: inspection.piSessionID, generation: inspection.generation,
                                                                         operationID: UUID(), dialogID: override.id, answer: .input(value: "Both")))
         try s.mail.send(.orchestrator(id: 21, agent: lead, request: resolve(manual)))
@@ -127,14 +153,14 @@ struct ConsultationTests {
         #expect(try await read(worker, 22).contains("without an answer"))
         #expect(server.queue.sync { server.rpcThread(forAgent: one)?.dialogs.map(\.id) == [gateID.uuidString] })
 
-        try s.mail.send(.orchestrator(id: 9, agent: lead, request: resolve(second, escalate: true)))
-        _ = try await read(s.mail, 9)
+        #expect(server.queue.sync { server.rpcThread(forAgent: lead)?.dialogs.map(\.id) == [queuedID] })
         try s.mail.send(.orchestrator(id: 10, agent: lead, request: resolve(second)))
         _ = try await read(s.mail, 10, refused: true)
         guard case .snapshot(let now) = try await server.nativeThread(agentID: lead, request: .snapshot()) else {
             Issue.record("No lead snapshot"); return
         }
         let dialog = try #require(now.dialogs.first)
+        #expect(dialog.consultation?.workerID == two && dialog.consultation?.workTitle == "Two")
         #expect(dialog.title.contains("Layout?") && dialog.options == ["A", "B"])
         #expect(dialog.pictures?.first?.option == 1 && dialog.pictures?.first?.byteCount == 2)
         _ = try await server.nativeThread(agentID: lead, request: .answer(expectedSessionID: now.piSessionID, generation: now.generation,

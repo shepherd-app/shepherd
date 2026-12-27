@@ -91,6 +91,10 @@ Shapes: `NativeThreadRequest`, `NativeThreadSnapshot` (`NativeThread.swift`).
 
 Multi-select questions need no capability: dialog carries `multiple`, answered with `choices` (host-validated against options/bounds).
 
+Local worker consultations use the same native question dock. Optional `NativeThreadDialog.consultation` passes through to `NativeQuestionPrompt.consultation` as `WorkerConsultation.Dock`. Use `address.work` and `workTitle` for the label, `workerID` for Open thread on this host, and `surface` to distinguish `workerOverride` from `leadDecision`. Missing metadata means an ordinary dialog, never infer a work link from its title. Options and pictures stay on the dialog. Send a person's answer (Skip = `.cancel`) using the **displayed thread's** session, generation and dialog ID. Skip cancels only this consultation. The first answer clears both copies; refresh on a stale answer. Queued lead decisions become available one at a time.
+
+The tool channel is separate: only a current advisory ticket accepts lead advice, never a native permission or user-only decision. A Fleet worker view is not a local worker link or a ticket. Keep its dispatch-scoped human answer path separate; never convert a relay ticket into a local advisory address.
+
 ## Threads, terminals, files, and changes
 
 - **Agent lifecycle & actions:**

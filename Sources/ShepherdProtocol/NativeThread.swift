@@ -1146,6 +1146,8 @@ public struct NativeImageRef: Hashable, Sendable, Identifiable {
 }
 
 public struct NativeThreadDialog: Codable, Hashable, Sendable {
+    /// Set only by the local consultation broker, never copied from a harness request.
+    public var consultation: WorkerConsultation.Dock?
     public enum Kind: String, Codable, Hashable, Sendable { case select, confirm, input, editor }
     public var id: String
     public var kind: Kind

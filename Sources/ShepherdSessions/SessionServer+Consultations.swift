@@ -13,7 +13,10 @@ extension SessionServer {
         let request: Int
         weak var source: RPCThreadState?
         weak var destination: RPCThreadState?
-        var escalated = false
+        // This state belongs to the host, not to the payload or any model-supplied flag.
+        // Native dialogs never get a ticket; escalation irreversibly removes lead access.
+        enum Authority { case advisory, personOnly }
+        var authority: Authority = .advisory
 
         init(owner: AgentID, worker: AgentID, notice: WorkerConsultation, caller: ExtensionConnection,
              request: Int, source: RPCThreadState, destination: RPCThreadState) {
@@ -89,18 +92,18 @@ extension SessionServer {
             }
         case .inbox:
             guard store.state.agents.first(where: { $0.id == agent })?.orchestrator?.stopped == false else { reject(); return true }
-            let rows = consultations.values.filter { $0.owner == agent && !$0.escalated && current($0) }
+            let rows = consultations.values.filter { $0.owner == agent && $0.authority == .advisory && current($0) }
                 .map(\.notice).sorted { $0.address.work < $1.address.work }
             guard let body = try? JSONEncoder().encode(rows) else { reject(); return true }
             reply(.orchestrator(id: id, text: String(decoding: body, as: UTF8.self)), to: client)
         case let .resolve(work, questionID, attempt, advice, escalate):
-            guard let pending = consultations[questionID], agent == pending.owner, !pending.escalated,
+            guard let pending = consultations[questionID], agent == pending.owner, pending.authority == .advisory,
                   pending.notice.address == .init(work: work, questionID: questionID, attempt: attempt),
                   current(pending), let destination = pending.destination else { reject(); return true }
             if escalate == true, advice == nil {
                 guard show(pending, in: destination) else { reject("No room for another question. The consultation remains pending."); return true }
-                pending.escalated = true
-                reply(.orchestrator(id: id, text: "Shown to the person here. Only they can answer now."), to: client)
+                pending.authority = .personOnly
+                reply(.orchestrator(id: id, text: "Queued for the person here. Only they can answer now."), to: client)
             } else if escalate != true, let advice, validAnswer(advice) {
                 finishConsultation(pending, .advice(agent, advice))
                 reply(.orchestrator(id: id, text: "Returned as lead advice, not permission."), to: client)
@@ -115,8 +118,13 @@ extension SessionServer {
     }
 
     private func show(_ pending: Consultation, in thread: RPCThreadState) -> Bool {
-        guard let source = pending.source else { return false }
-        return thread.presentConsultation(pending.notice, worker: source, override: thread === source) { [weak self, weak pending, weak thread] answer in
+        guard let source = pending.source,
+              let title = store.state.agents.first(where: { $0.id == pending.owner })?.orchestrator?[pending.notice.address.work]?.title else {
+            return false
+        }
+        let dock = WorkerConsultation.Dock(address: pending.notice.address, leadID: pending.owner, workerID: pending.worker,
+                                           workTitle: title, surface: thread === source ? .workerOverride : .leadDecision)
+        return thread.presentConsultation(pending.notice, worker: source, dock: dock) { [weak self, weak pending, weak thread] answer in
             guard let self, let pending, let thread, self.current(pending),
                   self.consultations[pending.notice.address.questionID] === pending else { return false }
             let resolution: WorkerConsultation.Resolution
@@ -137,6 +145,16 @@ extension SessionServer {
     private func finishConsultation(_ pending: Consultation, _ resolution: WorkerConsultation.Resolution,
                                     human: (RPCThreadState, NativeDialogAnswer)? = nil) {
         let question = pending.notice.address.questionID
+        // Check at the point of consumption too: no other path (including a future
+        // relay) may translate advice into a human answer or consume a person-only ticket.
+        switch resolution {
+        case .advice(let owner, _):
+            guard owner == pending.owner, pending.authority == .advisory, human == nil else { return }
+        case .person:
+            guard let human, human.0 === pending.source ||
+                (pending.authority == .personOnly && human.0 === pending.destination) else { return }
+        case .dismissed: break
+        }
         guard consultations.removeValue(forKey: question) === pending else { return }
         for case let thread? in [pending.source, pending.destination] {
             thread.endConsultation(question, humanAnswer: human?.0 === thread ? human?.1 : nil)

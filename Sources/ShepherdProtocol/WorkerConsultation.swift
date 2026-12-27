@@ -16,6 +16,25 @@ public struct WorkerConsultation: Codable, Hashable, Sendable {
         }
     }
 
+    /// Presentation only. Both copies use the native human answer path. A worker ID
+    /// is local to this host, not a Fleet dispatch or a capability to control a thread.
+    public struct Dock: Codable, Hashable, Sendable {
+        public enum Surface: String, Codable, Sendable { case workerOverride, leadDecision }
+        public let address: Address
+        public let leadID: AgentID
+        public let workerID: AgentID
+        public let workTitle: String
+        public let surface: Surface
+
+        public init(address: Address, leadID: AgentID, workerID: AgentID, workTitle: String, surface: Surface) {
+            self.address = address
+            self.leadID = leadID
+            self.workerID = workerID
+            self.workTitle = workTitle
+            self.surface = surface
+        }
+    }
+
     public struct Prompt: Codable, Hashable, Sendable {
         public let question: String
         public let details: String?
