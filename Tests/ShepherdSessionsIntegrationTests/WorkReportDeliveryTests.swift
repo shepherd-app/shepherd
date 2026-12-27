@@ -251,7 +251,6 @@ struct WorkReportDeliveryTests {
         let remaining = try await pi.snapshot { $0.queue?.items.map(\.id) == [operation, staleWake.operation] }
         #expect(remaining.queue?.items.map(\.canRunInSubagent) == [false, false])
     }
-
     /// Stub RPC on both paths: Pi's extension receipt and the other harnesses' direct delivery.
     @Test(arguments: [AgentEngine.pi, .kestrel, .muse, .claude, .codex, .antigravity])
     func onlyTheHostDeliveryIsAttributed(engine: AgentEngine) async throws {

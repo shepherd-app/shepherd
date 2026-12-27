@@ -156,7 +156,7 @@ struct ChangesBasePicker: View {
                     }
                     Section {
                         ForEach(changesBaseOptions(branches, selected: store.base, query: query)) { option in
-                            Button { choose(option.name) } label: { row(option) }
+                            Button { choose(option.id) } label: { row(option) }
                                 .listRowBackground(sh.bgRaised)
                                 .listRowInsets(EdgeInsets(top: 0, leading: SH.Space.l, bottom: 0, trailing: SH.Space.l))
                         }

@@ -303,7 +303,9 @@ final class AntigravityBridge {
             bridge.stats = [:]
             bridge.configOptions = result.given("configOptions")
             if lost {
-                try bridge.notice("Antigravity no longer had this conversation, so a new one was started with Shepherd's copy of it.")
+                try bridge.notice(destination.usedExcerpts
+                    ? "Antigravity lost its session. The new session will use local excerpts. Full history is unchanged."
+                    : "Antigravity no longer had this conversation, so a new one was started with Shepherd's copy of it.")
             }
             try bridge.restoreMode(result, resumed: previous != nil) { bridge in
                 try bridge.applyModel { bridge in

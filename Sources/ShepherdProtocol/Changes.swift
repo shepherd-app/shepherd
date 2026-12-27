@@ -318,7 +318,7 @@ public struct ChangesOverview: Codable, Hashable, Sendable {
     public var branch: String?
     /// HEAD's short id, nil before the first commit.
     public var head: String?
-    /// Branch for a worktree agent, else Uncommitted.
+    /// Branch for a feature with a usable comparison, otherwise Uncommitted.
     public var defaultScope: ChangesScope
     /// What Branch compares against unless another base is picked ("origin/main").
     public var defaultBase: String?
@@ -380,6 +380,10 @@ public struct ChangesPullRequest: Codable, Hashable, Sendable {
     public var head: String
     public var url: String
 
+    /// Published endpoints, absent on older hosts. Never substitute checkout HEAD.
+    public var headOID: String?
+    public var baseOID: String?
+
     public init(number: Int, title: String, isDraft: Bool, state: String, base: String, head: String, url: String) {
         self.number = number
         self.title = title
@@ -418,6 +422,8 @@ public struct ChangesBranches: Codable, Hashable, Sendable {
 }
 
 public struct ChangesBranch: Codable, Hashable, Sendable, Identifiable {
+    /// Exact comparison identity; nil from hosts that only send Git's abbreviated name.
+    public var comparisonRef: String?
     /// "feat/ledger-v2", "origin/release/2.4".
     public var name: String
     public var isRemote: Bool
@@ -429,7 +435,8 @@ public struct ChangesBranch: Codable, Hashable, Sendable, Identifiable {
 
     public var id: String { name }
 
-    public init(name: String, isRemote: Bool, worktree: String? = nil, isCurrent: Bool = false, committedAt: Double) {
+    public init(name: String, isRemote: Bool, worktree: String? = nil, isCurrent: Bool = false, committedAt: Double, comparisonRef: String? = nil) {
+        self.comparisonRef = comparisonRef
         self.name = name
         self.isRemote = isRemote
         self.worktree = worktree

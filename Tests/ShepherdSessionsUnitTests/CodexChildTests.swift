@@ -34,6 +34,18 @@ struct CodexChildTests {
                           "SSH_AUTH_SOCK": "/fixture/agent", "HTTPS_PROXY": "http://proxy.fixture"])
 
         for (name, profile) in ChildProfiles.bundled {
+            var run = plan(tools: profile.tools, dir: directory)
+            for speed: ServiceTier? in [.fast, .standard, nil] {
+                run.speed = speed
+                let environment = try launcher.command(run).environment
+                let config = try CodexConfiguration(environment: environment, cwd: directory.path)
+                #expect(config.serviceTier == (speed ?? .standard))
+                #expect(config.requiresFast == (speed == .fast))
+                #expect(environment["SHEPHERD_CODEX_SERVICE_TIER"] == speed?.rawValue)
+                #expect(environment["SHEPHERD_CODEX_MODEL"] == "example")
+                #expect(environment["SHEPHERD_CODEX_THINKING"] == "low")
+                #expect(config.sandbox == (name == "worker" ? "workspace-write" : "read-only"))
+            }
             let command = try launcher.command(plan(tools: profile.tools, dir: directory))
             let env = command.environment
             #expect(command.argv.last == "--codex-rpc")
@@ -51,6 +63,33 @@ struct CodexChildTests {
             #expect(configuration.approvalPolicy as? String == "never")
             #expect(configuration.sandbox == (name == "worker" ? "workspace-write" : "read-only"))
             #expect(!configuration.hostTools && configuration.mcpServers.isEmpty)
+        }
+    }
+
+    @Test func kestrelHelperFastIsExcludedFailClosedHoweverOffered() throws {
+        let dir = try makeScratchDirectory("kestrel-speed")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let launcher = ChildLauncher(kestrel: KestrelEngine(command: ["/fixture/kestrel"], home: dir),
+                                     instructionsDirectory: dir, userHome: dir.path, environment: [:])
+        var run = plan(tools: ["read"], dir: dir)
+        run.engine = .kestrel
+        run.model = "openai-codex/gpt-fixture"
+        run.inheritProjectContext = false
+        // Omitted and standard speeds still flow without a tier flag and without changing thinking or tools.
+        for speed: ServiceTier? in [.standard, nil] {
+            run.speed = speed
+            let line = try launcher.command(run).argv.joined(separator: " ").replacingOccurrences(of: "'", with: "")
+            #expect(line.contains("--model gpt-fixture"))
+            #expect(line.contains("--thinking low"))
+            #expect(!line.contains("--speed fast"))
+            #expect(!line.contains("bash,edit"))
+        }
+        // Every Kestrel Fast route is excluded fail-closed: no account binding the host could verify, so no
+        // provider check can authorize it.
+        for model in ["openai-codex/gpt-fixture", "anthropic/fixture"] {
+            run.speed = .fast
+            run.model = model
+            #expect(throws: ChildLauncher.Unavailable.self) { try launcher.command(run) }
         }
     }
 

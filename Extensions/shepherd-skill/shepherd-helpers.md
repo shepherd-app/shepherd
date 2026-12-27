@@ -7,6 +7,9 @@ search, a long log, a review, a parallel lane. Only its answer comes back, which
 
 - `shepherd_child_start` with a `task`, an `agent` profile (`scout`, `reviewer`, `planner`, `worker`, or one from
   `shepherd_child_agents`), a `name`, and `context`: `fresh` (a new transcript) or `fork` (a copy of your conversation so far).
+- Helper starts and individual workflow steps accept optional `speed: "standard" | "fast"`, independent of thinking.
+  Omit for normal helper behavior. Fast costs more, needs an eligible listed Codex model offering Fast and requires
+  the user's Fast default or approval in Shepherd for that launch. Kestrel Fast is excluded. Never retry a refusal or switch models.
 - `delivery: continue` (default) resumes you when the helper finishes: end your turn and wait, don't poll. `report` stores
   the result without starting a turn; read it with `shepherd_child_result`.
 - A helper can't reach the user. When it's blocked it asks you (`needsReply`, with a `questionID`). Answer with
