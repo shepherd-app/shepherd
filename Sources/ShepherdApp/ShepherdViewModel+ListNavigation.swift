@@ -30,6 +30,24 @@ extension ShepherdViewModel {
         focusList(on: row)
     }
 
+    func activateSidebarRow(_ row: SidebarListRow) {
+        row.activate(isCurrent: selectedSidebarRow == row.id, select: {
+            clickSidebarRow(row.id)
+        }, toggle: { key in
+            toggleRunGroup(key)
+            focusList(on: row.id)
+        })
+    }
+
+    /// Chevron and VoiceOver leave the displayed thread alone. Move only a cursor
+    /// that the collapse hid, without requesting a reveal of the selected child.
+    func toggleSentFold(_ key: String, parent: SidebarRowID) {
+        toggleRunGroup(key)
+        guard !collapsedProjects.contains(key), listFocused, let cursor = listCursor,
+              !sidebarWalkRows.contains(where: { $0.id == cursor }) else { return }
+        listCursorRow = parent
+    }
+
     /// Something else is on screen now: the sidebar marks that, and the plain keys no longer
     /// act on the row the cursor was left on.
     func leaveSidebarList() {
@@ -154,7 +172,8 @@ extension ShepherdViewModel {
     private func archiveListRow(confirming: Bool) {
         guard let row = listCursor else { return }
         let rows = sidebarWalkRows.map(\.id)
-        let index = rows.firstIndex(of: row)
+        // A snapshot or disclosure can remove a cursor target before the key arrives.
+        guard let index = rows.firstIndex(of: row) else { return }
         switch row {
         case .local(let id):
             if confirming { forceDeleteAgent(id) } else { requestDeleteAgent(id) }
@@ -164,9 +183,7 @@ extension ShepherdViewModel {
             return
         }
         let remaining = rows.filter { $0 != row }
-        if let index {
-            listCursorRow = remaining.isEmpty ? nil : remaining[min(index, remaining.count - 1)]
-        }
+        listCursorRow = remaining.isEmpty ? nil : remaining[min(index, remaining.count - 1)]
         listFocused = true
     }
 
