@@ -1176,6 +1176,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Main actor: what runs every Orchestrator's dispatched work (`serveOrchestrators`); nil until served.
     @MainActor var orchestratorDesk: OrchestratorDesk?
     var consultations: [UUID: Consultation] = [:]
+    var consultationReplyBound: TimeInterval = 30
 
     func consultationParticipantsLive(_ pending: Consultation) -> Bool {
         isStarted && clients[pending.caller.fd] === pending.caller &&
@@ -7327,6 +7328,9 @@ public final class SessionServer: @unchecked Sendable {
         }
         client.tunnels = nil
         cancelConsultations { $0.caller === client }
+        for ticket in consultations.values.filter({ $0.recipient === client }).map(\.id) {
+            consultationUnanswered(ticket)
+        }
         browserDriveConnectionClosed(client)
         if client.isLocal, client.authenticated {
             localAppsChanged()
@@ -12584,7 +12588,9 @@ public final class SessionServer: @unchecked Sendable {
             thread.onQuestionChanged = { [weak serverWeak] question in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
                 // A real gate always wins over a concurrent advisory tool.
-                if question != nil { server.cancelConsultations { $0.worker == agentID } }
+                if question != nil, server.rpcThread(forAgent: agentID)?.hasHarnessGate == true {
+                    server.cancelConsultations { $0.worker == agentID }
+                }
                 // A host that is stopping takes its cards down; the questions are still open.
                 if server.isStarted { server.keepQuestion(question?.title, agentID: agentID) }
                 server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason, dialogID: question?.id)
@@ -13670,6 +13676,7 @@ public final class SessionServer: @unchecked Sendable {
     func beginParkingForUpdate() {
         guard !drainingForUpdate else { return }
         drainingForUpdate = true
+        cancelConsultations { _ in true }
         for client in clients.values where client.statusAgentID != nil { reply(.drainingForUpdate, to: client) }
     }
 

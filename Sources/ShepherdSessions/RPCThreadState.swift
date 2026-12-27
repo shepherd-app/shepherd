@@ -3904,6 +3904,16 @@ final class RPCThreadState {
         return true
     }
 
+    var hasHarnessGate: Bool { dialogs.contains { $0.consultation == nil } }
+
+    /// A lead that couldn't be reached leaves a visible, human-only worker card.
+    func requirePersonForConsultation(_ question: UUID) {
+        let id = "consult:" + question.uuidString
+        guard consultationOverrides.remove(id) != nil, let index = dialogs.firstIndex(where: { $0.id == id }) else { return }
+        dialogs[index].title = "Lead unavailable · " + dialogs[index].title
+        commit()
+    }
+
     func endConsultation(_ question: UUID, humanAnswer: NativeDialogAnswer?) {
         let id = "consult:" + question.uuidString
         guard consultationAnswers.removeValue(forKey: id) != nil else { return }
@@ -3914,6 +3924,15 @@ final class RPCThreadState {
         let dialog = dialogs.remove(at: index)
         if let humanAnswer { recordQuestion(dialog, answer: humanAnswer) }
         commit()
+        // The worker owns the waiting call. The resting lead has no agent_settled
+        // coming to release input held under its card. Defer past any concurrent Stop.
+        if dialog.consultation?.surface == .leadDecision, dialogs.isEmpty {
+            let expected = generation
+            queue.async { [weak self] in
+                guard let self, self.generation == expected, !self.stopRequested, self.dialogs.isEmpty else { return }
+                self.drainIfReady()
+            }
+        }
     }
 
     private func handleUIRequest(_ request: RPCExtensionUIRequest) {
