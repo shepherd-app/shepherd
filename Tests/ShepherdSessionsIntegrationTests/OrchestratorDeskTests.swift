@@ -246,6 +246,73 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.threadID == agent.id && s.record[1]?.brief == nil)
     }
 
+    enum FollowUpEnd: CaseIterable { case stopped, replaced, completed }
+
+    @Test(arguments: FollowUpEnd.allCases)
+    func followUpExitDuringSave(end: FollowUpEnd) async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.dispatch(.init(title: "Follow up", brief: "refuse"))
+        try await s.settled(1, .failed)
+        _ = try await s.news("W1")
+        let server = s.h.server
+        let agent = try #require(s.thread(1))
+        let session = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+        let worker = try ExtensionClient(path: s.h.socketPath)
+        defer { worker.closeConnection() }
+        try worker.send(.helloAgent(agentID: agent.id))
+        _ = try await s.desk.perform(.send(work: 1, text: "Continue"), from: s.lead)
+
+        // Hold just the desk's writes. The host must be free to reap and rebind the pane.
+        let release = Gate(), running = Gate(), done = Gate(), exited = Gate()
+        defer { release.open() }
+        _ = s.desk.enqueueSave { await release.wait() }
+        let status = server.onAgentStatus
+        server.onAgentStatus = { id, value, failure in
+            status?(id, value, failure)
+            guard id == agent.id else { return }
+            if value == .working { running.open() }
+            if value == .done { done.open() }
+        }
+        let exit = server.onSessionExited
+        server.onSessionExited = { id, result in
+            exit?(id, result)
+            if id == session && result.keepsAgent && result.startProblem != nil { exited.open() }
+        }
+        try worker.send(.setAgentStatus(agentID: agent.id, status: .working))
+        try await bounded("follow-up working") { await running.wait() }
+        if end == .completed {
+            try worker.send(.setAgentStatus(agentID: agent.id, status: .done))
+            try await bounded("fast completion") { await done.wait() }
+        }
+        // The scratch stub exits 3; only the real host delivers the exit.
+        let sent = await server.enqueueValue { @Sendable in
+            server.rpcThread(forAgent: agent.id)?.session.send(.prompt(message: "die"))
+        }
+        try #require(sent == true)
+        try await bounded("stub process exit") { await exited.wait() }
+        #expect(s.record[1]?.isPending == true)
+        if end == .replaced {
+            await server.startThreadPi(agent.id, hosting: s.hosting, checksResume: false)
+            let replacement = try #require(server.state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.sessionID)
+            try #require(replacement != session)
+            #expect(await server.sessionInfo(sessionID: replacement)?.isAlive == true)
+        }
+        release.open()
+        try await s.desk.enqueueSave {}.value
+        switch end {
+        case .stopped:
+            #expect(s.record[1]?.state == .failed)
+            #expect(try await s.news("W1").contains("stopped before reporting completion"))
+        case .replaced:
+            #expect(s.record[1]?.state == .working)
+            #expect(s.record.updates.isEmpty)
+        case .completed:
+            try await s.settled(1, .inReview)
+        }
+        #expect(s.record[1]?.threadID == agent.id)
+    }
+
     @Test func confirmedFollowUpSurvivesTickAndColdRestart() async throws {
         let s = try await Setup()
         defer { s.stop() }

@@ -103,18 +103,26 @@ final class OrchestratorDesk {
     /// says is never undone by an earlier one that was slower to save.
     @discardableResult
     private func change<T: Sendable>(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) throws -> T) async throws -> T {
-        let before = saving, now = Date()
-        let save = Task { @MainActor [server] in
+        let now = Date()
+        return try await enqueueSave { [server] in
+            try await Self.save(id, on: server) { lead, _ in try body(&lead, now) }
+        }.value
+    }
+
+    /// Reserve the position synchronously, even for callbacks that cannot await persistence.
+    func enqueueSave<T: Sendable>(_ operation: @escaping @MainActor () async throws -> T) -> Task<T, Error> {
+        let before = saving
+        let save = Task { @MainActor in
             await before?.value
-            return try await Self.save(id, on: server) { try body(&$0, now) }
+            return try await operation()
         }
         saving = Task { _ = await save.result }
-        return try await save.value
+        return save
     }
 
     /// A save that lost to other writes is made again: what a thread did happens once, so dropping it would leave its work standing
     /// still. `body` runs more than once for one save and must decide the same each time, so it is given the time.
-    private static func save<T: Sendable>(_ id: AgentID, on server: SessionServer, _ body: @escaping @Sendable (inout OrchestratorLead) throws -> T) async throws -> T {
+    private static func save<T: Sendable>(_ id: AgentID, on server: SessionServer, _ body: @escaping @Sendable (inout OrchestratorLead, ShepherdState) throws -> T) async throws -> T {
         var attempt = 1
         while true {
             do {
@@ -122,7 +130,7 @@ final class OrchestratorDesk {
                     guard let index = state.agents.firstIndex(where: { $0.id == id }), var lead = state.agents[index].orchestrator else {
                         throw OrchestratorRefusal("This thread is not an Orchestrator.")
                     }
-                    let answer = try body(&lead)
+                    let answer = try body(&lead, state)
                     state.agents[index].orchestrator = lead
                     return answer
                 }
@@ -137,6 +145,18 @@ final class OrchestratorDesk {
     /// `change` for something that happened rather than something asked for: a lead deleted meanwhile is no failure.
     private func note(_ id: AgentID, _ body: @escaping @Sendable (inout OrchestratorLead, Date) -> Void) async {
         do { try await change(id) { body(&$0, $1) } } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
+    }
+
+    /// Order worker events by receipt, not by when a new unstructured task happens to run.
+    private func record(_ id: AgentID, notify: Bool = false,
+                        _ body: @escaping @Sendable (inout OrchestratorLead, Date, ShepherdState) -> Void) {
+        let now = Date()
+        _ = enqueueSave { [self] in
+            do {
+                try await Self.save(id, on: server) { lead, state in body(&lead, now, state) }
+                if notify { tell(id) }
+            } catch { ShepherdLog.warning("orchestrator \(id): \(error)") }
+        }
     }
 
     // MARK: The lead's tools
@@ -337,9 +357,10 @@ final class OrchestratorDesk {
                     self.working.insert(thread)
                     self.starting[thread] = nil
                     if let events = self.early.removeValue(forKey: thread),
-                       let (last, failure) = events.result(boundTo: self.boundSession(thread)) {
-                        if last == .idle { self.stoppedBeforeCompletion(thread, lead: id) }
-                        else { self.statusChanged(thread, last, failure) }
+                       let (last, failure) = events.result(boundTo: Self.boundSession(thread, in: self.server.state)) {
+                        if last == .idle, let session = events.exited {
+                            self.stoppedBeforeCompletion(thread, session: session, lead: id)
+                        } else { self.statusChanged(thread, last, failure) }
                     }
                 case .failed(let reason):
                     await self.startFailed(item.id, thread, id, reason)
@@ -364,8 +385,7 @@ final class OrchestratorDesk {
 
     // MARK: What threads do
 
-    private func boundSession(_ thread: AgentID) -> SessionID? {
-        let state = server.state
+    nonisolated private static func boundSession(_ thread: AgentID, in state: ShepherdState) -> SessionID? {
         guard let agent = state.agents.first(where: { $0.id == thread }), let pane = agent.paneID else { return nil }
         return state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: pane)?.sessionID
     }
@@ -373,21 +393,29 @@ final class OrchestratorDesk {
     private func workerExited(_ session: SessionID) {
         // Only the pane that still owns this process may be failed. A stopped
         // first attempt must not poison its replacement on the same thread.
+        let state = server.state
         guard !starting.isEmpty || !working.isEmpty,
-              let thread = server.state.tabs.lazy.compactMap({ tab in
+              let thread = state.tabs.lazy.compactMap({ tab in
                   tab.layout.leaves.first(where: { $0.sessionID == session })?.agentID
-              }).first, boundSession(thread) == session else { return }
+              }).first, Self.boundSession(thread, in: state) == session else { return }
         if starting[thread] != nil {
             early[thread, default: OpeningEvents()].exited = session
         } else if let id = leadID(of: thread) {
-            stoppedBeforeCompletion(thread, lead: id)
+            stoppedBeforeCompletion(thread, session: session, lead: id)
         }
     }
 
-    private func stoppedBeforeCompletion(_ thread: AgentID, lead id: AgentID) {
-        guard working.remove(thread) != nil, let item = lead(id)?.work(of: thread),
-              item.state == .working || item.state == .needsYou else { return }
-        Task { await startFailed(item.id, thread, id, "Worker stopped before reporting completion.") }
+    private func stoppedBeforeCompletion(_ thread: AgentID, session: SessionID, lead id: AgentID) {
+        // A real done already consumed this turn. Otherwise wait behind workingAgain
+        // and recheck the pane in the snapshot replayed at commit, including retries.
+        guard working.remove(thread) != nil else { return }
+        record(id, notify: true) { lead, now, state in
+            guard Self.boundSession(thread, in: state) == session,
+                  let item = lead.work(of: thread), item.state == .working || item.state == .needsYou else { return }
+            lead.couldNotStart(item.id, thread: thread,
+                               "Worker stopped before reporting completion. Inspect the worker thread before retrying.",
+                               keepThread: true, at: now)
+        }
     }
 
     private func statusChanged(_ agent: AgentID, _ status: AgentStatus, _ failure: TurnFailure?) {
@@ -408,11 +436,10 @@ final class OrchestratorDesk {
             working.insert(agent)
             interrupted.remove(agent)
             guard let state = lead(id)?.work(of: agent)?.state, state != .working else { return }
-            Task { await note(id) { lead, now in lead.workingAgain(agent, at: now) } }
+            record(id) { lead, now, _ in lead.workingAgain(agent, at: now) }
         case .blocked:
-            Task {
-                await note(id) { lead, now in lead.needsPerson(agent, "Answer the question in its thread", tellLead: true, at: now) }
-                tell(id)
+            record(id, notify: true) { lead, now, _ in
+                lead.needsPerson(agent, "Answer the question in its thread", tellLead: true, at: now)
             }
         case .done:
             guard working.remove(agent) != nil else { return }
