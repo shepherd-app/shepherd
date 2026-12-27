@@ -134,6 +134,17 @@ struct SidebarSectionOrderTests {
         #expect(drag.section == nil && drag.finish() == nil, "its last thread finished while it was dragged")
     }
 
+    /// What a held finger lifts: a movable header, not the rows under it or Needs you.
+    @Test @MainActor func aHoldLiftsOnlyAMovableHeader() {
+        let drag = SidebarSectionDrag()
+        drag.setShown([.needsYou, .designs, .recents])
+        for (section, top) in [(SidebarActivitySection.needsYou, 0.0), (.designs, 100), (.recents, 200)] { drag.setTop(section, top, height: 30) }
+        #expect(drag.header(at: 10) == nil && drag.header(at: 99) == nil && drag.header(at: 130) == nil)
+        #expect(drag.header(at: 100) == .designs && drag.header(at: 229) == .recents)
+        drag.setTop(.recents, nil)
+        #expect(drag.header(at: 210) == nil, "scrolled out of the list")
+    }
+
     /// The pointer rests at the bottom edge while the list scrolls under it.
     @Test @MainActor func scrollingUnderAStillPointerMovesTheLanding() {
         let drag = drag()

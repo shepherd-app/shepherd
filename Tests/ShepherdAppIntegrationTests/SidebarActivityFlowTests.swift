@@ -532,7 +532,7 @@ struct SidebarActivityFlowTests {
                 return tops.count == sections.count && tops == tops.sorted(by: >)
             }
         }
-        let pointer = PointerDrag(window: window.window)
+        let pointer = PointerDrag(window: window.window, throughApp: true)
         func move(from: CGPoint, to: CGPoint) async throws {
             try pointer.press(at: from)
             for step in 1...6 {
@@ -581,7 +581,53 @@ struct SidebarActivityFlowTests {
         let done = try #require(header(.done))
         try pointer.press(at: done)
         try pointer.release(at: done)
-        try await eventuallyOnMain("a click folds Done") { vm.collapsedActivitySections == [.done] }
+        try await eventuallyOnMain("a click folds Done, not \(vm.collapsedActivitySections), at \(done)") { vm.collapsedActivitySections == [.done] }
+    }
+
+    /// The list is lazy: resting at its edge brings the next header in, and the dragged one may go out of the list. It still lands.
+    @Test func aDragOutlivesItsHeaderScrollingAway() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.dragPastTheEdge() }
+        }
+    }
+
+    private static func dragPastTheEdge() async throws {
+        AccessibilityNode.enable()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let space = Fixture.space("workspace", path: app.dir.path)
+        let done = (0..<30).map { Fixture.agent("done \($0)", in: space, order: $0, status: .done) }
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: done + [Fixture.agent("idle", in: space, order: 30)]))
+        vm.settings.projectsEnabled = true
+        let window = OffscreenWindow(size: CGSize(width: 232, height: 450), dark: true, SidebarView(vm: vm).shDensity(.standard))
+        defer { window.close() }
+        func header(_ section: SidebarActivitySection) -> CGPoint? {
+            window.layout()
+            guard let frame = window.controls().first(where: { $0.role == ControlRole.button && $0.label?.hasPrefix("\(section.title), ") == true })?.frame,
+                  !frame.isEmpty else { return nil }
+            let rect = window.window.convertFromScreen(frame)
+            return CGPoint(x: rect.minX + 30, y: rect.midY)
+        }
+        try await eventuallyOnMain("Projects to be laid out") { header(.projects) != nil }
+        #expect(vm.sidebarActivityItems.shownSections == [.projects, .done, .recents])
+        let drag = vm.sidebarSectionDrag, pointer = PointerDrag(window: window.window, throughApp: true)
+        let from = try #require(header(.projects))
+        try pointer.press(at: from)
+        // Down to the list's edge, over the footer, and rest there.
+        for y in stride(from: from.y, through: 50, by: -10) {
+            try pointer.move(to: CGPoint(x: from.x, y: y))
+            window.layout()
+            await Task.yield()
+        }
+        #expect(drag.section == .projects)
+        try await eventuallyOnMain("the list to bring Recents in") { header(.recents) != nil && header(.projects) == nil }
+        #expect(drag.section == .projects, "its header left the list, the drag didn't end")
+        try pointer.move(to: CGPoint(x: from.x, y: 48))
+        let landing = drag.drop?.landing
+        #expect(landing == .before(.recents) || landing == .after(.recents), "at \(drag.pointer), \(String(describing: drag.drop))")
+        try pointer.release(at: CGPoint(x: from.x, y: 48))
+        #expect(drag.section == nil, "letting go ends it")
+        try await eventuallyOnMain("Projects to land lower") { vm.sidebarActivityItems.shownSections.first == .done }
     }
 
     @Test func disclosuresAndMarkAllSeenTakeRealAccessibilityPresses() async {

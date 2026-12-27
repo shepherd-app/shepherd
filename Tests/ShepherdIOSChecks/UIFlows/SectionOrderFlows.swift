@@ -30,9 +30,17 @@ final class SectionOrderFlows: FlowCase {
         Thread.sleep(forTimeInterval: 1)
     }
 
+    /// The headers on screen are in `order`. The list is lazy and a Duo is short, so the last ones may not be built; the first five are.
+    private func assertShown(_ order: [String], _ message: String, line: UInt = #line) {
+        let now = shown
+        XCTAssertGreaterThanOrEqual(now.count, min(5, order.count), message, line: line)
+        let both = min(now.count, order.count)
+        XCTAssertEqual(Array(now.prefix(both)), Array(order.prefix(both)), message, line: line)
+    }
+
     /// Beside the recording, in the run's folder.
     private func picture(_ name: String) {
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: out.appendingPathComponent("\(name).png"))
+        try? app.screenshot().pngRepresentation.write(to: out.appendingPathComponent("\(name).png"))
     }
 
     private func drag(_ title: String, to end: XCUICoordinate) {
@@ -58,18 +66,18 @@ final class SectionOrderFlows: FlowCase {
         let custom = shown
         picture("order-custom")
         step("scroll-drag-needs-you", watching: []) { drag("Needs you", to: over("Designs", 0.9)) }
-        XCTAssertEqual(shown, custom, "Needs you doesn't move")
+        assertShown(custom, "Needs you doesn't move")
         if app.buttons["Hide sidebar"].firstMatch.exists {
             step("scroll-drag-away", watching: []) {
                 drag("Recents", to: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
             }
-            XCTAssertEqual(shown, custom, "let go off the sidebar, nothing changes")
+            assertShown(custom, "let go off the sidebar, nothing changes")
         }
-        step("scroll-drag-to-end", watching: []) { drag("Loops", to: over(custom.last!, 0.95)) }
+        step("scroll-drag-to-end", watching: []) { drag("Loops", to: over(shown.last!, 0.95)) }
         XCTAssertEqual(shown.last, "Loops")
         let last = shown
         open(order: "keep")
-        XCTAssertEqual(shown, last, "a relaunch keeps the order")
+        assertShown(last, "a relaunch keeps the order")
     }
 
     func testSectionMenu() {
@@ -86,12 +94,12 @@ final class SectionOrderFlows: FlowCase {
         XCTAssertTrue(app.buttons["Move Down"].firstMatch.waitForExistence(timeout: 5))
         picture("order-menu")
         for off in ["Move to Top", "Move Up", "Reset Section Order"] { XCTAssertFalse(app.buttons[off].firstMatch.isEnabled, "\(off) is off") }
-        step("menu-move-down", watching: []) { app.buttons["Move Down"].firstMatch.tap() }
+        step("scroll-menu-move-down", watching: []) { app.buttons["Move Down"].firstMatch.tap() }
         XCTAssertEqual(Array(shown.prefix(3)), ["Needs you", before[2], "Designs"])
-        step("menu-move-top", watching: []) { choose("Move to Top", on: before.last!) }
+        step("scroll-menu-move-top", watching: []) { choose("Move to Top", on: before.last!) }
         XCTAssertEqual(Array(shown.prefix(2)), ["Needs you", before.last!])
-        step("menu-reset", watching: []) { choose("Reset Section Order", on: "Designs") }
-        XCTAssertEqual(shown, before)
+        step("scroll-menu-reset", watching: []) { choose("Reset Section Order", on: "Designs") }
+        assertShown(before, "Reset puts the standard order back")
         header("Needs you").press(forDuration: 1)
         XCTAssertFalse(app.buttons["Move Down"].firstMatch.waitForExistence(timeout: 2), "Needs you has no menu to move it")
     }
@@ -112,7 +120,7 @@ final class SectionOrderFlows: FlowCase {
         for pose in environment["FLOW_POSE"] == "closed" ? ["open", "closed"] : ["closed", "open"] {
             step("scroll-pose-\(pose)", settle: 3, watching: []) { setPose(pose) }
             XCTAssertTrue(header("Needs you").waitForExistence(timeout: 10))
-            XCTAssertEqual(shown, custom, "the \(pose) display has the same order")
+            assertShown(custom, "the \(pose) display has the same order")
         }
     }
 }
