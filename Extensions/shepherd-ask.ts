@@ -91,11 +91,15 @@ function pictureSpecs(raw, count, cwd) {
     let text = typeof raw[i] === "string" && raw[i].length <= MAX_PICTURE_TEXT ? raw[i].trim() : "";
     if (!text) return null;
     let crop;
-    const at = text.match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/);
-    if (at) {
-      text = text.slice(0, at.index);
-      const box = at.slice(1, 5).map(Number);
-      if (box[2] > 0 && box[3] > 0) crop = box;
+    const at = text.lastIndexOf("@");
+    if (at >= 0 && (text.slice(at).includes(",") || !/\.[A-Za-z][A-Za-z0-9]*$/.test(text.slice(at)))) {
+      if (text.slice(0, at).includes(",")) return null;
+      const suffix = text.slice(at);
+      if (!/^@[0-9]{1,6}(?:\.[0-9]+)?(?:,[0-9]{1,6}(?:\.[0-9]+)?){3}$/.test(suffix)) return null;
+      const box = suffix.slice(1).split(",").map(Number);
+      if (!box.every(n => Number.isFinite(n) && n < 1_000_000) || box[2] <= 0 || box[3] <= 0) return null;
+      text = text.slice(0, at);
+      crop = box;
     }
     const slash = text.indexOf("/");
     if (slash > 0 && !text.startsWith(".") && /\.dc\.html$/.test(text)) {

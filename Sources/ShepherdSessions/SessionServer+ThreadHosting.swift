@@ -181,11 +181,13 @@ extension SessionServer {
 
     /// Starts a thread's pi with the host's launch settings; a failure is logged.
     @MainActor
-    func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil) async {
+    func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
+                       consultationTicket: UUID? = nil) async {
         guard let agent = state.agents.first(where: { $0.id == agentID }) else { return }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
         spawn.mcp = hosting.mcp
         spawn.checksResume = checksResume
+        spawn.consultationTicket = consultationTicket
         if let model { spawn.takeModelOverride = { model } }
         do {
             _ = try await respawnAgent(spawn)
@@ -277,6 +279,7 @@ extension SessionServer {
             let trimmed = request.worktreeBase?.trimmingCharacters(in: .whitespacesAndNewlines)
             let chosen = trimmed?.isEmpty == false ? trimmed : nil
             let exists = request.worktreeBranchExists
+            let reviewHead = request.requiredReviewHead
             // An existing remote branch ("origin/x") is checked out as a local x tracking it (`addExisting`).
             let local = exists && branch.hasPrefix("origin/") ? String(branch.dropFirst("origin/".count)) : branch
             let path = GitWorktree.destination(repo: repo, branch: local)
@@ -307,6 +310,7 @@ extension SessionServer {
                     }
                     if exists { _ = try GitWorktree.addExisting(repo: repo, branch: branch) }
                     else { _ = try GitWorktree.add(repo: repo, branch: branch, from: start.point) }
+                    if let reviewHead { try GitWorktree.verifyReviewHead(worktree: path, expected: reviewHead) }
                     return start.display
                 }.value
             }

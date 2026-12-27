@@ -61,7 +61,7 @@ public struct AgentHarnessLaunch: Sendable {
            !agent.designGrants.isEmpty { env["SHEPHERD_DESIGN_REFS"] = "granted" }
         if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
         if agent.orchestrator != nil, agent.sideChatOf == nil { env[OrchestratorExtension.environmentKey] = "1" }
-        if agent.startedBy?.orchestratorWork != nil, agent.sideChatOf == nil, agent.orchestrator == nil {
+        if (agent.startedBy?.orchestratorWork != nil || agent.dispatchedFrom?.orchestratorWork != nil), agent.sideChatOf == nil, agent.orchestrator == nil {
             env[OrchestratorExtension.environmentKey] = "worker"
         }
         // What pi's extensions give a thread, which the host gives a Kestrel thread itself (`KestrelFeatures`): ask_user

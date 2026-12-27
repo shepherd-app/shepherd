@@ -200,7 +200,7 @@ struct AntigravityDiscoveryTests {
     /// Signed in with its list not read, a picker offers to ask again rather than to sign in, and asking doesn't wait out the
     /// failure the host keeps.
     @Test func aListThatFailedIsNamedAndAskedForAgainWhenAClientSaysSo() async throws {
-        let remote = try RemoteHost()
+        let remote = try RemoteHost(pi: Fixture.isolatedHarnessHome())
         defer { remote.stop() }
         let root = try makeScratchDirectory("agy")
         let server = remote.server, stub = try StubAgy(installedIn: root, acp: ["probeFails": "yes"])
@@ -265,7 +265,7 @@ struct AntigravityDiscoveryTests {
     #endif
 
     @Test @MainActor func aThreadNeedsAUsableAgyToStart() async throws {
-        let host = try ScratchServer()
+        let host = try ScratchServer(pi: Fixture.isolatedHarnessHome())
         defer { host.stop() }
         host.server.harnesses[.antigravity] = AntigravityHarness(home: host.dir.appendingPathComponent("antigravity"),
                                                                  discovery: discovery(host.dir))

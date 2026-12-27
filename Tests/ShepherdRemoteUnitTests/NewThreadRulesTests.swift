@@ -294,6 +294,15 @@ struct NewThreadRulesTests {
         #expect(NewThreadRules.worktreeSummary(repo: nil, worktree: true) == "Choose a repo")
     }
 
+    @Test func worktreePickerLabelNamesTheBaseBranch() {
+        #expect(NewThreadRules.worktreePickerLabel(repo: "Shepherd", worktree: true, base: "origin/nightly") == "New worktree from nightly")
+        #expect(NewThreadRules.worktreePickerLabel(repo: "Shepherd", worktree: true, base: "main") == "New worktree from main")
+        #expect(NewThreadRules.worktreePickerLabel(repo: "Shepherd", worktree: true, base: "") == "New worktree")
+        #expect(NewThreadRules.worktreePickerLabel(repo: "Shepherd", worktree: false, base: "nightly") == "In Shepherd's checkout")
+        #expect(NewThreadRules.worktreePickerLabel(repo: nil, worktree: true, base: "nightly") == "Choose a repo")
+        #expect(NewThreadRules.worktreePickerLabel(repo: nil, worktree: true, base: "nightly", noSpace: true) == "In its own scratch folder")
+    }
+
     @Test(arguments: [
         ("origin/main", "Keeps main clean. Merge it from Review."),
         ("develop", "Keeps develop clean. Merge it from Review."),

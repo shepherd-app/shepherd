@@ -105,6 +105,7 @@ public final class SessionServer: @unchecked Sendable {
 
     final class ExtensionConnection {
         let fd: Int32
+        let workerViewer = UUID()
         let projectMCPOwner = UUID()
         var projectMCPRequests: [Int: Task<Void, Never>] = [:]
         var directoryReads: [Int: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -1178,6 +1179,14 @@ public final class SessionServer: @unchecked Sendable {
     var consultations: [UUID: Consultation] = [:]
     var consultationReplyBound: TimeInterval = 30
 
+    func consultationRecoveryClear(_ id: AgentID) -> Bool {
+        do {
+            guard let saved = try agentRecovery.checkpoint(for: id) else { return true }
+            return !saved.active && saved.operationID == nil && saved.items.isEmpty && saved.pending.isEmpty
+                && !saved.paused && saved.heldAfterExit != true && saved.question != true
+        } catch { return false }
+    }
+
     func consultationParticipantsLive(_ pending: Consultation) -> Bool {
         isStarted && clients[pending.caller.fd] === pending.caller &&
             !movingThreads.contains(pending.owner) && !movingThreads.contains(pending.worker)
@@ -1562,6 +1571,7 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
                 && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorsEnabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
+                && ($0 != RemoteProtocol.workerViewCapability || (orchestratorsAvailable && fleet != nil))
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
@@ -2487,11 +2497,42 @@ public final class SessionServer: @unchecked Sendable {
 
     private var fleetSpacesSource: FleetSpacesSource?
 
+    /// Only the UI that implements the answer surface opts in at hello. Neither a
+    /// generic app connection nor the Fleet transport counts as a viewer.
+    private func canAnswerWorker(_ client: ExtensionConnection) -> Bool {
+        client.authenticated && client.fleetPeerID == nil && (client.isLocal || client.fleetDeviceID != nil)
+            && client.clientCapabilities.contains(RemoteProtocol.workerViewCapability)
+            && orchestratorsAvailable && !drainingForUpdate && !hostUpdateReserved
+    }
+
     /// Gives the dispatch engine what it needs of this server: the workspace and settings, the thread it
     /// starts and stops and messages, and the parent's own queue for results. Server queue.
     private func wireFleetDispatch(_ service: FleetService) {
+        service.dispatch.hasAnswerViewer = { [weak self] in
+            guard let self else { return false }
+            return self.clients.values.contains(where: self.canAnswerWorker)
+        }
+        service.dispatch.servesWorkerFacts = { [weak self] in
+            guard let self else { return false }
+            return self.orchestratorsAvailable && !self.drainingForUpdate && !self.hostUpdateReserved
+        }
+        service.dispatch.verifyReviewOpen = { [weak self] revision, space in
+            guard let self else { return false }
+            return await self.verifyReviewOpen(revision, in: space)
+        }
+        service.dispatch.workerThread = { [weak self] id in
+            guard let self, self.isStarted, !self.hostUpdateReserved, !self.movingThreads.contains(id),
+                  self.offeredCapabilities.contains(RemoteProtocol.fleetWorkerCapability),
+                  let agent = self.store.state.agents.first(where: { $0.id == id }),
+                  self.store.state.isOrdinaryThread(agent), !self.store.state.isProjectWorker(id),
+                  self.store.state.spaces.contains(where: { $0.id == agent.spaceID && !$0.hidden }) else { return nil }
+            return self.rpcThread(forAgent: id)
+        }
         service.dispatch.reservedSink = fleetReserved
         // A loop's step another Mac runs: its report and its end move the loop's cycle here.
+        service.dispatch.onWorker = { [weak self] parent, dispatch in
+            Task { @MainActor in await self?.orchestratorDesk?.workerChanged(parent, dispatch) }
+        }
         service.dispatch.onLoopStep = { [weak self] record in self?.loopStepDispatchChanged(record) }
         service.dispatch.tookOver = tookOver
         service.dispatch.host = FleetDispatchHost(
@@ -2571,6 +2612,8 @@ public final class SessionServer: @unchecked Sendable {
             },
             repoPlaces: { [weak self] in self?.fleetRepoPlaces() ?? [] },
             bindSpace: { [weak self] binding in self?.bindFleetCheckout(binding) },
+            asksBeforeDispatch: { [weak self] agent, state in self?.startsAskingThreads(agent, in: state) ?? true },
+            workerModels: { [weak self] in self?.offeredModels(refreshing: true) },
             unattended: { [weak self] in self.map { Self.unattendedAgentIDs(in: $0.store.state) } ?? [] },
             moveSource: { [weak self] agentID in self?.fleetMoveSource(agentID) },
             queuedMessages: { [weak self] agentID in self?.fleetQueuedMessages(agentID) ?? FleetQueuedMessages() },
@@ -3738,7 +3781,7 @@ public final class SessionServer: @unchecked Sendable {
         let unavailable = { (message: String) in completion(.failure(code: NativeThreadCode.unavailable, message: message)) }
         if hostUpdateReserved {
             switch request {
-            case .snapshot, .transcriptSnapshot, .image, .subagentTranscript, .backgroundOutput, .abort: break
+            case .snapshot, .transcriptSnapshot, .image, .questionPreview, .subagentTranscript, .backgroundOutput, .abort: break
             default:
                 completion(.result(.failure(code: "host_updating", message: "Host update in progress. Try again after reconnecting.")))
                 return
@@ -3768,6 +3811,11 @@ public final class SessionServer: @unchecked Sendable {
         guard let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
               let paneID = agent.paneID, let leaf = tab.layout.leaf(withID: paneID) else {
             unavailable("The agent has no thread.")
+            return
+        }
+        // A stale preview must never start an idle agent.
+        if case .questionPreview = request, leaf.sessionID.flatMap({ sessions[$0] })?.isAlive != true {
+            unavailable("The question is no longer open.")
             return
         }
         if case .transcriptSnapshot(let expectedSessionID, let beforeEntryID) = request {
@@ -3936,6 +3984,13 @@ public final class SessionServer: @unchecked Sendable {
                                 self.rpcThread(forAgent: agentID) === thread,
                                 !self.movingThreads.contains(agentID), self.sessions[sessionID]?.isAlive == true,
                                 let current = self.store.state.agents.first(where: { $0.id == agentID }) else { return false }
+                          if case .questionPreview(let query) = request,
+                             let raw = thread.dialogs.first?.pictures?.first(where: { $0.previewToken == query.token })?.design {
+                              let id = DesignID(rawValue: raw)
+                              let ownsDesign = current.designID == id
+                              guard self.store.state.designs.contains(where: { $0.id == id && (ownsDesign || !$0.buildsSystem) }),
+                                    ownsDesign || (self.designsServed && self.isOrdinaryDesignToolUser(current)) else { return false }
+                          }
                           return current.spaceID == agent.spaceID && current.tabID == agent.tabID && current.paneID == paneID
                               && current.worktreePath == agent.worktreePath
                               && self.executionSpaceAuthority[agent.spaceID] == spaceAuthority
@@ -4845,6 +4900,10 @@ public final class SessionServer: @unchecked Sendable {
                     message: "Update the client to use message-free checkpoint recovery. Nothing was resent.")), to: client)
                 return
             }
+            if case .questionPreview = request, !offeredCapabilities.contains(RemoteProtocol.nativeQuestionPreviewCapability) {
+                send(.error(id: id, code: "unsupported", message: "Question previews are unavailable."), to: client)
+                return
+            }
             if case .transcriptSnapshot = request, !offeredCapabilities.contains(RemoteProtocol.nativeThreadTranscriptCapability) {
                 send(.error(id: id, code: "unsupported", message: "Update Shepherd on the host to copy the transcript."), to: client)
                 return
@@ -4858,6 +4917,14 @@ public final class SessionServer: @unchecked Sendable {
                                  transportAuthorization: { [weak self, weak client] in
                                      guard let self, let client else { return false }
                                      guard client.authenticated && self.clients[client.fd] === client else { return false }
+                                     if case .questionPreview(let query) = request {
+                                         let offered = self.offeredCapabilities(to: client)
+                                         guard offered.contains(RemoteProtocol.nativeQuestionPreviewCapability) else { return false }
+                                         let pictures = self.rpcThread(forAgent: agentID)?.dialogs.first?.pictures
+                                         if pictures?.first(where: { $0.previewToken == query.token })?.design != nil {
+                                             return client.knowsDesigns && offered.contains(RemoteProtocol.designsCapability)
+                                         }
+                                     }
                                      if case .retry = request { return client.clientCapabilities.contains(RemoteProtocol.checkpointRecoveryCapability) }
                                      return true
                                  }) { [weak self, weak client] outcome in
@@ -5211,6 +5278,19 @@ public final class SessionServer: @unchecked Sendable {
         case .orchestrators(let id, let request):
             // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`).
             switch request {
+            case .worker(let query):
+                guard canAnswerWorker(client), let fleet else {
+                    send(.error(id: id, code: "forbidden", message: "Worker unavailable."), to: client)
+                    return
+                }
+                fleet.dispatch.forwardWorker(query, viewer: client.workerViewer, id: id,
+                    authorized: { [weak self, weak client] in
+                        guard let self, let client else { return false }
+                        return self.canAnswerWorker(client) && self.clients[client.fd] === client
+                    }) { [weak self, weak client] result in
+                    guard let self, let client, client.authenticated, self.clients[client.fd] === client else { return }
+                    self.send(result, to: client)
+                }
             case .start(let start):
                 guard NativeImage.fitOneSend(start.images) else {
                     send(.error(id: id, code: "invalid", message: "A new thread takes up to \(NativeImage.maxPerSend) images of \(NativeImage.maxBytes / 1024 / 1024) MiB each."), to: client)
@@ -7300,6 +7380,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         fleet?.connectionClosed(client.fd)
         clients.removeValue(forKey: client.fd)
+        fleet?.dispatch.workerDisconnected(client.workerViewer)
         for span in client.personWrites { changes.endWrite(span) }
         client.personWrites.removeAll()
         for (token, request) in agentRequests where !request.deletionConfirmed && (request.caller === client || request.target === client) {
@@ -7455,6 +7536,24 @@ public final class SessionServer: @unchecked Sendable {
         }
         switch message {
         case .orchestrator(let id, let agent, let request):
+            // Only the authenticated worker tool can open a consultation. RPC dialogs never do.
+            if case .consult(let question, let details, let options, let pictures) = request,
+               let origin = store.state.agents.first(where: { $0.id == agent })?.dispatchedFrom {
+                let prompt = WorkerConsultation.Prompt(question: question, details: details, options: options ?? [], pictures: pictures ?? [])
+                let reject = ExtensionReply.error(id: id, code: "consultation_unavailable", message: "No supported consultation or answer viewer is available. Ask the person here. No permission was granted.")
+                guard !drainingForUpdate, let engine = fleet?.dispatch,
+                      let intent = FleetDispatch.ConsultationIntent(prompt),
+                      let lead = origin.agentID,
+                      UUID(uuidString: lead.rawValue) != nil else { reply(reject, to: client); return }
+                engine.beginConsultation(agent, intent: intent, caller: client.workerViewer, request: id) { [weak self, weak client] text in
+                    guard let self, let client, self.clients[client.fd] === client else { return }
+                    if let text { self.reply(.orchestrator(id: id, text: text), to: client) }
+                    else if case .fact = intent {
+                        self.reply(.error(id: id, code: "needs_person", message: "The original lead cannot verify this assignment fact. Ask the person here. No permission was granted."), to: client)
+                    } else { self.reply(reject, to: client) }
+                }
+                return
+            }
             // The connection already speaks for `agent`; the desk refuses a thread that is no Orchestrator.
             if consultationCall(request, agent: agent, client: client, id: id) { return }
             orchestratorCall(request, from: agent) { result in
@@ -7672,6 +7771,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             finishAgentRequest(token, result: result)
         case .cancelAgentRequest(let id, let agentID):
+            fleet?.dispatch.cancelConsultation(caller: client.workerViewer, worker: agentID, request: id)
             cancelConsultations { $0.caller === client && $0.worker == agentID && $0.request == id }
             guard client.agentID == agentID else { return }
             for (token, pending) in agentRequests where pending.caller === client && pending.id == id && !pending.deletionConfirmed {
@@ -9419,18 +9519,27 @@ public final class SessionServer: @unchecked Sendable {
     func applyAgentQuestion(agentID: AgentID, question: String?, reason: String? = nil, dialogID: String? = nil) {
         guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }) else { return }
         let thread = rpcThread(forAgent: agentID)
-        if let question, let thread, thread.pushRunArmed, !thread.stopRequested,
+        let dialog = thread?.dialogs.first { $0.id == dialogID }
+        // A resting lead has no turn to arm. Move the worker's one question alert
+        // to its decision surface without arming a completion on the lead.
+        let mirrored = dialog?.consultation.flatMap { dock -> Bool? in
+            guard dock.surface == .leadDecision, dock.leadID == agentID,
+                  store.state.agents.first(where: { $0.id == dock.workerID })?.pushMuted != true else { return nil }
+            return rpcThread(forAgent: dock.workerID)?.pushRunArmed
+        } == true
+        if let question, let thread, thread.pushRunArmed || mirrored, !thread.stopRequested,
            thread.pushQuestion != dialogID ?? question {
             thread.pushQuestion = dialogID ?? question
             // Its options become buttons under the push (NotifPhoneRich's per-question actions).
-            let dialog = thread.dialogs.first { $0.id == dialogID }
-            let prompt = dialog.map(NativeQuestionPrompt.init(dialog:))
+            // Worker material and answer buttons belong only in the authenticated dock.
+            let consultation = dialog?.consultation != nil
+            let prompt = consultation ? nil : dialog.map(NativeQuestionPrompt.init(dialog:))
             // A hook's consent has none: it is given in its thread, where the whole command shows.
             let consent = dialog.map(NativeHookPrompt.isConsent) ?? false
             let words = consent ? NativeHookPrompt.spoken(dialog) : question
             sendPush(agentID: agentID, kind: .needsAnswer, preview: words,
                      detail: prompt.flatMap { !consent && $0.blocked == nil ? PushDetail.question(options: $0.options.map(\.title)) : nil },
-                     eventID: dialogID.map { NotificationAnswer.eventID(generation: thread.generation, dialog: $0) })
+                     eventID: consultation ? nil : dialogID.map { NotificationAnswer.eventID(generation: thread.generation, dialog: $0) })
         } else if question == nil {
             thread?.pushQuestion = nil
         }
@@ -11321,6 +11430,13 @@ public final class SessionServer: @unchecked Sendable {
     /// for it, and the picture comes back for the agent (`onDesignRender`). Never a live canvas
     /// view; the app draws one request at a time.
     public func renderDesignBoard(_ designID: DesignID, request: DesignRenderRequest, deadline: TimeInterval? = nil) async throws -> DesignRendered {
+        try await renderBoardFrame(designID, request: request, deadline: deadline, forCrop: false).rendered
+    }
+
+    /// The exact canvas frame supplied to the renderer, not a later snapshot.
+    /// A crop belongs to one revision: never retry its coordinates on a changed board.
+    func renderBoardFrame(_ designID: DesignID, request: DesignRenderRequest, deadline: TimeInterval?, forCrop: Bool)
+        async throws -> (rendered: DesignRendered, frame: DesignIndex.Board?, revision: UInt64) {
         guard state.designs.contains(where: { $0.id == designID }) else { throw SessionServerError.noSuchDesign(designID) }
         let path: DesignPath
         do { path = try DesignPath.validate(request.path) } catch { throw DesignStoreError.invalidPath(request.path, error) }
@@ -11341,7 +11457,7 @@ public final class SessionServer: @unchecked Sendable {
             }
         }
         let end = Date().addingTimeInterval(min(deadline ?? designRenderDeadline, designRenderDeadline))
-        for _ in 0..<3 {
+        for _ in 0..<(forCrop ? 1 : 3) {
             try Task.checkCancellation()
             let revision = try await designs.snapshot(designID).revision
             let files = try await designs.exportFiles(designID, boards: [path])
@@ -11351,8 +11467,9 @@ public final class SessionServer: @unchecked Sendable {
             guard try await designs.snapshot(designID).revision == revision else { continue }
             rendered.text = NativeRedaction.projectData(rendered.text) + " · revision \(revision)"
             rendered.diagnostics = rendered.diagnostics.map(NativeRedaction.projectData)
-            return rendered
+            return (rendered, job.files.index.boards[path], revision)
         }
+        if forCrop { throw DesignRenderFailure(code: "stale_render", message: "The board changed during the crop.") }
         throw DesignRenderFailure(code: "stale_render", message: "The design changed during three render attempts. Wait for its writes to finish and retry.")
     }
 
@@ -12089,6 +12206,24 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// Preparation can suspend. Check the exact waiting ticket in the same queue turn
+    /// as process creation, with no fallback to another ticket for the same owner.
+    func createAgentSession(agent: AgentID, ticket: UUID?, params: CreateSessionParams,
+                            resuming: String? = nil) async throws -> SessionInfo? {
+        try await enqueue {
+            if let ticket, !self.canWakeForConsultation(agent, ticket: ticket) { return nil }
+            let info = try self.makeSessionOnQueue(params: params, resuming: resuming)
+            if ticket != nil {
+                // Concurrent waiters may share this wake, but never an unrelated replacement.
+                for pending in self.consultations.values where pending.owner == agent &&
+                    pending.authority == .waitingForLead && pending.expectedSession == nil {
+                    pending.expectedSession = info.id
+                }
+            }
+            return info
+        }
+    }
+
     /// Starting an agent's pi again after it stopped, before it served or on its own after
     /// (Retry): its thread says it is starting until the new pi is bound to the pane
     /// (`updatePaneSession`), which takes the opening prompt the stopped pi never read.
@@ -12514,16 +12649,28 @@ public final class SessionServer: @unchecked Sendable {
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { done("Agent is gone."); return }
                 server.sendChildCommand(agentID: agentID, runID: runID, action: action, text: text, mode: mode, completion: done)
             }
-            thread.drawQuestionPictures = { [weak serverWeak, weak thread] specs, done in
-                guard let server = serverWeak, let thread else { return done([:]) }
+            let pictureFolders = { [weak serverWeak, weak thread] (preview: Bool) -> [String]? in
+                guard let server = serverWeak, let thread else { return nil }
                 // The thread's own folders: where its pi runs, its pane's folder, its worktree.
                 var folders = [thread.session.cwd]
                 if let agentID = server.agentID(forSession: sid), let agent = server.store.state.agents.first(where: { $0.id == agentID }) {
                     let state = server.store.state
-                    if let pane = state.tabs.first(where: { $0.id == agent.tabID })?.layout.firstLeaf.cwd { folders.append(pane) }
+                    if let layout = state.tabs.first(where: { $0.id == agent.tabID })?.layout {
+                        // Keep the dock's existing roots. A preview never borrows a sibling pane's folder.
+                        let pane = preview ? agent.paneID.flatMap { layout.leaf(withID: $0) } : layout.firstLeaf
+                        if let cwd = pane?.cwd { folders.append(cwd) }
+                    }
                     if let worktree = agent.worktreePath { folders.append(worktree) }
                 }
+                return folders
+            }
+            thread.drawQuestionPictures = { [weak serverWeak] specs, done in
+                guard let server = serverWeak, let folders = pictureFolders(false) else { return done([:]) }
                 server.drawQuestionPictures(specs, folders: folders, done: done)
+            }
+            thread.drawQuestionPreview = { [weak serverWeak] source, done in
+                guard let server = serverWeak, let folders = pictureFolders(true) else { return done(nil) }
+                server.drawQuestionPreview(source, folders: folders, done: done)
             }
             thread.onGoalAbsent = { [weak serverWeak] in
                 guard let server = serverWeak, let agentID = server.goalAgent(forSession: sid),
@@ -12592,7 +12739,11 @@ public final class SessionServer: @unchecked Sendable {
                     server.cancelConsultations { $0.worker == agentID }
                 }
                 // A host that is stopping takes its cards down; the questions are still open.
-                if server.isStarted { server.keepQuestion(question?.title, agentID: agentID) }
+                if server.isStarted {
+                    // Muse only restores harness dialogs. A live consultation dies with its tool call.
+                    let native = server.rpcThread(forAgent: agentID)?.dialogs.first { $0.consultation == nil }
+                    server.keepQuestion(native?.title.trimmingCharacters(in: .whitespacesAndNewlines), agentID: agentID)
+                }
                 server.applyAgentQuestion(agentID: agentID, question: question?.title, reason: question?.reason, dialogID: question?.id)
                 if let thread = server.rpcThread(forAgent: agentID) { server.applyHarnessStatus(agentID: agentID, thread: thread) }
                 server.projectWorkerQuestion(agentID: agentID, title: question?.title)
@@ -12758,6 +12909,7 @@ public final class SessionServer: @unchecked Sendable {
                 session?.kill()
             }
             session.onExit = { [weak serverWeak, weak thread] code in
+                thread?.onFleetConsultationEnd?()
                 // The turn ended with its pi: no later one continues in its place.
                 if let server = serverWeak, let agentID = server.agentID(forSession: sid) { server.continueOnSwitchedAccount.remove(agentID) }
                 thread?.cancelPreparingPrompts()

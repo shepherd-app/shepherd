@@ -85,6 +85,45 @@ public final class NativeQuestionPictures {
         tasks.removeAll()
     }
 
+    /// No prefetch or decoded cache. Require full-sized non-final pieces, so even a dishonest
+    /// peer cannot turn this into more than maxBytes / chunkBytes round trips.
+    static func preview(_ query: NativeQuestionPreview, fetch: NativeThreadImages.Fetch,
+                        current: () -> Bool) async -> CGImage? {
+        var next = query
+        var data = Data()
+        var total: Int?
+        repeat {
+            guard !Task.isCancelled, current(),
+                  case .imageChunk(let piece)? = try? await fetch(.questionPreview(next)),
+                  !Task.isCancelled, current(), piece.imageID == query.token.uuidString,
+                  piece.mimeType == "image/png", piece.offset == data.count,
+                  (1...NativeQuestionPreview.maxBytes).contains(piece.totalBytes),
+                  total == nil || total == piece.totalBytes,
+                  piece.data.count == min(NativeImage.chunkBytes, piece.totalBytes - data.count) else { return nil }
+            total = piece.totalBytes
+            data.append(piece.data)
+            next.offset = data.count
+        } while data.count != total
+        let image = await PreviewDecoder.shared.image(data)
+        return !Task.isCancelled && current() ? image : nil
+    }
+
+    /// Serialize large decodes away from the main actor. Check the raster itself before allocation.
+    private actor PreviewDecoder {
+        static let shared = PreviewDecoder()
+
+        func image(_ data: Data) -> CGImage? {
+            guard !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  CGImageSourceGetType(source) as String? == "public.png", CGImageSourceGetCount(source) == 1,
+                  let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
+                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
+                  max(width, height) <= NativeQuestionPreview.longestSide,
+                  NativeImage.fitsPixelBound(width: width, height: height) else { return nil }
+            return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        }
+    }
+
     nonisolated static func decode(_ data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)

@@ -648,7 +648,7 @@ struct ThreadEventTests {
         #expect(!s.running)
         #expect(s.runtime == "rpc" && s.dialogsSupported)
         #expect(s.supportedActions == ["send", "abort", "answer", "setModel", "setThinking", "sendImages", "subagents", "queue", "compact", "designContext",
-                                      "designReferences", "browserElements", "retry", "interrupt", "setServiceTier", "images", "replyImages", "queueSubagent", "checkpointRecovery"])
+                                      "designReferences", "browserElements", "retry", "interrupt", "setServiceTier", "images", "replyImages", "questionPreview", "queueSubagent", "checkpointRecovery"])
         #expect(s.checkpointRecovery?.version == 1)
         #expect(s.queue == NativeQueue(mode: .all), "an empty queue says the host holds one")
         #expect(s.messages.map(\.entryID) == ["user:1733234567890", "assistant:1733234567891"])
@@ -1519,7 +1519,7 @@ struct ThreadEventTests {
         let pending = try #require(try await t.feedThenSnapshot(String(decoding: data, as: UTF8.self)).dialogs.first)
         #expect(pending.title == "How should the composer show dictation?")
         #expect(pending.options == ["Words in the box\nThey appear as you talk", "Floating pill"])
-        #expect(pending.pictures == [NativeQuestionPicture(option: 1, design: "d-1", board: "A.dc.html"), NativeQuestionPicture(option: 2)])
+        #expect(pending.pictures == [NativeQuestionPicture(option: 1), NativeQuestionPicture(option: 2)])
         #expect(asked.current == [[QuestionPictureSpec(design: "d-1", board: "A.dc.html", crop: [0, 0, 40, 20]),
                                             QuestionPictureSpec(path: "/tmp/acme-web/missing.png")]])
 
@@ -1531,6 +1531,7 @@ struct ThreadEventTests {
             return pictures?.count == 1 && drawn?.imageID != nil
         }
         let picture = try #require(drawn)
+        #expect(picture.design == "d-1" && picture.board == "A.dc.html")
         #expect(picture.option == 1 && picture.width == 40 && picture.height == 20 && picture.byteCount == png.png.count)
         let id = try #require(picture.imageID)
         guard case .imageChunk(let chunk) = await t.request(.image(expectedSessionID: s.piSessionID, imageID: id, offset: 0)) else {

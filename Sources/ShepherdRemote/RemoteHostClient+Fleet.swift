@@ -180,6 +180,8 @@ extension RemoteHostClient {
         let timeout: TimeInterval
         let keepConnectionOnTimeout: Bool
         switch control {
+        case .worker, .workerFact:
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Use the scoped worker endpoint.")
         case .close: (timeout, keepConnectionOnTimeout) = (120, true)
         // Give the receiver's 10 s Pi request time to return before the tool's 20 s deadline.
         case .rename: (timeout, keepConnectionOnTimeout) = (15, true)
@@ -244,5 +246,68 @@ extension RemoteHostClient {
         case .ok: return
         default: throw Self.fleetFailure(reply)
         }
+    }
+}
+
+extension RemoteHostClient {
+    /// For the app connected to the lead's host. Refresh after a timeout; never replay an answer.
+    public func workerView(_ query: WorkerRequest) async throws -> WorkerView {
+        try Task.checkCancellation()
+        guard supports(.orchestrators), supports(.workerView), query.fits else {
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Worker view unavailable.")
+        }
+        return try await workerRequest(query, timeout: 6) {
+            .orchestrators(id: $0, request: .worker(query))
+        }
+    }
+
+    /// For the authenticated member link only.
+    public func fleetWorker(_ call: FleetWorkerCall) async throws -> WorkerView {
+        guard supports(.fleetWorker), call.fits else {
+            throw RemoteHostClientError.rejected(code: "unsupported", message: "Worker view unavailable.")
+        }
+        return try await workerRequest(call.query, timeout: 4) {
+            .fleetDispatchControl(id: $0, dispatchID: call.query.dispatchID, control: .worker(call))
+        }
+    }
+
+    public func fleetFact(_ fact: FleetFactRequest) async throws -> FleetFactRequest.Response {
+        let unavailable = RemoteHostClientError.rejected(code: "unsupported", message: "Assignment fact unavailable.")
+        guard supports(.fleetWorker), supports(.workerFacts), fact.intent != .viewer || supports(.workerViewerProbe), fact.fits else { throw unavailable }
+        let dispatch = fact.pin.query.dispatchID
+        let timeout: TimeInterval = fact.intent == .review ? 15 : 4
+        let reply = try await request(timeout: timeout, keepConnectionOnTimeout: true) {
+            .fleetDispatchControl(id: $0, dispatchID: dispatch, control: .workerFact(fact))
+        }
+        guard case .workerView(_, let view) = reply, view.dispatchID == dispatch, !view.accepted,
+              view.assistantMessages == 0, view.question == nil, let response = view.fact,
+              response.matches(fact) else { throw unavailable }
+        return response
+    }
+
+    private func workerRequest(_ query: WorkerRequest, timeout: TimeInterval,
+                               _ make: @escaping (Int) -> RemoteRequest) async throws -> WorkerView {
+        let reply: RemoteReply
+        let unknown = RemoteHostClientError.outcomeUnknown(message: "The answer may have arrived. Refresh the worker; never replay it.")
+        do {
+            let reading = query.action == .inspect
+            reply = try await request(timeout: timeout, cancellable: reading, workerAnswer: !reading, keepConnectionOnTimeout: true, make)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch RemoteHostClientError.rejected("not_sent", _) {
+            throw RemoteHostClientError.connectionClosedBeforeSend
+        } catch {
+            if case .answer = query.action { throw unknown }
+            throw error
+        }
+        if case .error(_, let code, _) = reply, code != "outcome_unknown" {
+            // Do not echo arbitrary peer strings or treat a malformed acknowledgement as a refusal.
+            throw RemoteHostClientError.rejected(code: "worker_unavailable", message: "Worker unavailable.")
+        }
+        guard case .workerView(_, let view) = reply, view.matches(query) else {
+            if case .answer = query.action { throw unknown }
+            throw RemoteHostClientError.rejected(code: "worker_unavailable", message: "Worker unavailable.")
+        }
+        return view
     }
 }

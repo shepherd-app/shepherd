@@ -19,6 +19,8 @@ enum OrchestratorText {
 
     static func line(_ item: OrchestratorWork, in lead: OrchestratorLead) -> String {
         var parts = ["W\(item.id) \(item.title)", word(item.state)]
+        if let remote = item.placement?.remote { parts.append(remote.name) }
+        else if item.placement == .local { parts.append("local") }
         if let blocker = item.state == .waiting ? lead.blocker(of: item) : nil { parts.append(blocker) } else if !item.detail.isEmpty { parts.append(item.detail) }
         if let pull = item.pullRequest { parts.append("PR #\(pull.number)") }
         if let target = item.reviews { parts.append("reviews W\(target)") }
@@ -39,6 +41,13 @@ enum OrchestratorText {
 
     static func detail(_ item: OrchestratorWork, in lead: OrchestratorLead, lastMessage: String?) -> String {
         var lines = [line(item, in: lead)]
+        let lastMessage = lastMessage ?? item.placement?.remote?.result
+        if let remote = item.placement?.remote {
+            lines.append("Fleet: \(remote.dispatchID) on \(remote.hostID), base \(remote.commit)")
+            if let branch = remote.branch { lines.append("Remote branch: \(branch)") }
+            if let head = remote.head { lines.append("Remote head: \(head)") }
+            if let agent = remote.agentID { lines.append("Remote thread: \(agent.rawValue)") }
+        }
         if let branch = item.branch { lines.append("Branch: \(branch)") }
         if let url = item.pullRequest?.url { lines.append("Pull request: \(url)") }
         if let thread = item.threadID { lines.append("Thread: \(thread.rawValue)") }
@@ -48,15 +57,23 @@ enum OrchestratorText {
     }
 
     /// A worker's opening message: the lead's brief, then the one thing its kind of work has to end in.
-    static func brief(_ item: OrchestratorWork, in lead: OrchestratorLead) -> String {
+    static func brief(_ item: OrchestratorWork, in lead: OrchestratorLead, fleet: Bool = false) -> String {
         var text = item.brief ?? item.title
-        text += "\n\nFor routine implementation choices you need help with, use consult_lead first if available. Its advice is not permission. Only the person can grant consent, authorize destructive actions or sensitive access, supply credentials, lift holds or stops, or answer user-only prompts. Never relay those to a lead."
+        if fleet {
+            text += "\n\nOn Fleet, use consult_lead with question alone: work.base, review.target, tests.scope or build.contention for assignment facts, report.format or report.order for preferences. If unavailable ask the person here. This is advice, never permission. Keep all other questions and approvals with the person here. Never send credentials or retry an unanswered consultation."
+        } else {
+            text += "\n\nUse consult_lead if available: work.base, review.target, tests.scope or build.contention for assignment guidance; report.format or report.order for presentation. Ask project decisions there in plain language for the person on the lead thread. Its advice is not permission. Keep permissions, sensitive access, destructive actions, credentials, holds and stops at their native origin. Never relay those to a lead."
+        }
         if let base = lead.base(of: item), item.reviews == nil {
             text += "\n\nYour branch starts from \(base), which is not merged yet. Open your pull request against that branch, or against the main branch once it has merged."
         }
+        let remoteBase = item.after.compactMap { lead[$0] }.first { $0.state == .inReview && $0.placement?.remote != nil }
+        if let dependency = remoteBase, let head = dependency.placement?.remote?.head, item.reviews == nil {
+            text += "\n\nYour worktree starts at W\(dependency.id)'s unmerged commit \(head). Do not push or change its branch."
+        }
         let others = lead.work.filter { $0.id != item.id && $0.spaceID == item.spaceID && $0.state == .working && $0.kind == .change }
         if item.kind == .change, !others.isEmpty {
-            text += "\n\nOther threads are changing this project now, on branches of their own: " + others.map { "“\($0.title)”" }.joined(separator: ", ")
+            text += "\n\nOther threads are changing this project now, on branches of their own: " + others.map { fleet ? "W\($0.id)" : "“\($0.title)”" }.joined(separator: ", ")
                 + ". Leave their part to them."
         }
         switch item.kind {
@@ -66,19 +83,20 @@ enum OrchestratorText {
 
             You are in your own worktree on your own branch, so nobody else edits these files. Follow the repository's instructions. When the change works:
             1. Run the narrowest checks that cover it, and widen only if it crosses a boundary.
-            2. Commit, push, and open a pull request. Do not merge it.
-            3. End with a short message: the pull request link, what changed, the checks you ran with their real results, and any known gap.
+            2. \(remoteBase == nil ? "Commit, push, and open a pull request. Do not merge it." : "Commit locally only. Do not publish the prerequisite by pushing or opening a pull request.")
+            3. End with a short message: the \(remoteBase == nil ? "pull request link" : "commit SHA"), what changed, the checks you ran with their real results, and any known gap.
             If this turns out to be too big for one pull request, finish the first piece that is useful alone and list the rest as separate pieces, saying which need another's code.
             If something outside your task blocks you, say so and stop. Do not work around it.
             """
         case .research:
             text += "\n\nThis is research: change nothing and open no pull request. End with your findings and the file, line or source behind each."
         case .review:
-            let target = item.reviews.flatMap { lead[$0] }
+            let target = fleet ? nil : item.reviews.flatMap { lead[$0] }
+            if fleet, let number = item.reviews { text += "\n\nYour assigned review is W\(number) at the pinned launch commit." }
             text += """
 
 
-            Review \(target.map { "“\($0.title)” on branch \($0.branch ?? "")\($0.pullRequest.map { ", pull request \($0.url)" } ?? "")" } ?? "the change named above"). Your worktree already has its code. Read the change against what it was meant to do, run it, and try the cases most likely to break. Change nothing.
+            Review \(target.map { "“\($0.title)” at \($0.placement?.remote?.head ?? $0.branch ?? "the assigned revision")\((item.pinnedReview ?? $0.pullRequest).map { ", pull request \($0.url)" } ?? "")" } ?? "the change named above"). Your worktree already has its code. Read the change against what it was meant to do, run it, and try the cases most likely to break. Change nothing.
             End with a verdict on the first line, either “Ready to merge” or “Needs changes”, then only findings that would affect a user or a caller, each with its file and line and what triggers it. Leave out style.
             """
         }
