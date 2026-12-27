@@ -451,6 +451,84 @@ struct ThreadHostingTests {
         #expect(questions == [job, job])
     }
 
+    /// A space's own Codex startup model authorizes an explicit Fast when neither the call nor the global default names
+    /// a model: the spawn resolves the model the thread will actually run on before asking. A space without one stays
+    /// fail-closed. Never contact a provider.
+    @Test func agentSpawnFastUsesTheSpaceStartupModel() async throws {
+        try StubPi.installAsEngine()
+        let (h, path, token) = try host()
+        defer { h.stop() }
+        let codex = try StubCodex.install(in: makeScratchDirectory("codex-space-model"))
+        let adapter = h.dir.appendingPathComponent("adapter")
+        try """
+            #!/bin/sh
+            env > "$0.env"
+            exec /bin/sleep 30
+            """.write(to: adapter, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adapter.path)
+        h.server.harnesses = [.codex: CodexHarness(home: codex.home,
+                                                  discovery: CodexDiscovery(found: .ready(version: "0.154.0", binary: codex.binary)),
+                                                  executable: adapter)]
+        h.server.setHarnesses(["codex": true])
+        h.server.serveThreads(ThreadHosting(defaults: {
+            .init(model: nil, thinking: .medium, serviceTier: .standard,
+                  worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+        }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) }))
+        let spaceDir = h.dir.appendingPathComponent("work", isDirectory: true)
+        try FileManager.default.createDirectory(at: spaceDir.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        try Data(#"{"shepherdStartupModel":"codex:openai/gpt-fixture"}"#.utf8)
+            .write(to: spaceDir.appendingPathComponent(".shepherd/settings.json"))
+        let plainDir = h.dir.appendingPathComponent("plain", isDirectory: true)
+        try FileManager.default.createDirectory(at: plainDir, withIntermediateDirectories: true)
+        try await h.server.addSpace(Space(name: "work", path: spaceDir.path))
+        try await h.server.addSpace(Space(name: "plain", path: plainDir.path))
+        let space = try #require(h.server.state.spaces.first { $0.name == "work" })
+        let pane = LeafPane(cwd: space.path)
+        let tab = ShepherdCore.Tab(spaceID: space.id, order: 0, layout: .leaf(pane))
+        let lead = Agent(name: "lead", spaceID: space.id, tabID: tab.id, paneID: pane.id, nameIsFinal: true)
+        try await h.server.addAgent(lead, withTab: tab)
+        let app = RemoteHostClient(localSocket: path)
+        defer { app.disconnect() }
+        var questions = [AppRelayJob]()
+        app.onAppRelay = { [weak app] token, job in
+            questions.append(job)
+            app?.appRelayAnswer(token: token, result: .done(text: "approve_fast"))
+        }
+        _ = try await app.connect(host: "", port: 0, token: token, clientName: "Shepherd",
+                                  capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.fastSpawnConfirmationCapability])
+        let launched = adapter.appendingPathExtension("env")
+        func spawn(_ id: Int, cwd: String, expected: ServiceTier?) async throws {
+            let caller = try ExtensionClient(path: h.socketPath)
+            try caller.send(.helloAgent(agentID: lead.id))
+            let count = h.server.state.agents.count
+            try caller.send(.spawnAgent(id: id, agentID: lead.id, cwd: cwd, prompt: "Use the space model", speed: .fast))
+            let reply = try await caller.reply()
+            guard let expected else {
+                guard case .error(_, "speed_refused", _) = reply else { Issue.record("unexpected \(reply)"); return }
+                #expect(h.server.state.agents.count == count)
+                #expect(!FileManager.default.fileExists(atPath: launched.path))
+                return
+            }
+            guard case .agents(_, let rows, _) = reply, let id = rows.first?.id else { Issue.record("unexpected \(reply)"); return }
+            let created = h.server.state.agents.first { $0.id == id }
+            #expect(created?.serviceTier == expected)
+            #expect(created?.model == "openai/gpt-fixture")
+            #expect(created?.runsOnPi == false)
+            try await eventuallyOnMain("the adapter's launch environment") {
+                (try? String(contentsOf: launched, encoding: .utf8))?.contains("SHEPHERD_AGENT_ID=") == true
+            }
+            let env = try String(contentsOf: launched, encoding: .utf8)
+            #expect(env.contains("SHEPHERD_CODEX_SERVICE_TIER=fast\n"))
+            #expect(env.contains("SHEPHERD_CODEX_REQUIRE_FAST=1\n"))
+            try FileManager.default.removeItem(at: launched)
+        }
+        try await spawn(1, cwd: plainDir.path, expected: nil) // No space model and no default: nothing to authorize.
+        try await spawn(2, cwd: spaceDir.path, expected: .fast)
+        let job = AppRelayJob.confirmFastSpawn(sender: lead.id, model: "codex:openai/gpt-fixture",
+                                               cwd: spaceDir.path, prompt: "Use the space model")
+        #expect(questions == [job])
+    }
+
     /// agent_spawn may name a harness that is on: its model is checked against the harness's own list, an empty one takes its
     /// first, and one that is off, missing, or doesn't offer the model is refused with what is on. The new thread is told which are on.
     @Test func agentSpawnStartsOnAHarnessThatIsOnAndRefusesOneThatIsOff() async throws {

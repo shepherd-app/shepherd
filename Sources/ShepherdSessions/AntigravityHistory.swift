@@ -8,6 +8,8 @@ final class AntigravityHistory {
     private let binding: URL
     private let cwd: String
     private var lines: [Data]
+    private var fallbackBudget: Int?
+    private(set) var usedExcerpts = false
     private(set) var nativeID: String?
     /// What a new agy conversation hasn't been told yet; it goes with a prompt until the agent answers one.
     private(set) var handoff: String?
@@ -27,19 +29,20 @@ final class AntigravityHistory {
         lines = exists ? try Data(contentsOf: file).split(separator: 10).map { Data($0) } : []
         if FileManager.default.fileExists(atPath: binding.path) {
             guard let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: binding)) as? AntigravityFrame,
-                  let id = saved["sessionId"] as? String, !id.isEmpty else {
+                  seed != nil || HarnessHistory.nativeID(saved["sessionId"]) != nil else {
                 throw AntigravityFailure("Invalid Antigravity session binding.")
             }
-            nativeID = id
+            nativeID = HarnessHistory.nativeID(saved["sessionId"])
             handoff = saved["handoff"] as? String
+            fallbackBudget = saved[HarnessHistory.fallbackKey] as? Int
         }
         if let seed {
             guard let document = try JSONSerialization.jsonObject(with: Data(contentsOf: seed)) as? AntigravityFrame,
                   document["messages"] is [AntigravityFrame] else {
                 throw AntigravityFailure("Invalid Antigravity handoff.")
             }
-            let last = try lines.last.map { try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame }
-            if let handover = HarnessHistory.handover(document, after: last.map { $0?["timestamp"] as? Double ?? -1 }) {
+            fallbackBudget = document[HarnessHistory.fallbackKey] as? Int ?? fallbackBudget
+            if let handover = try HarnessHistory.adopting(document, lines: lines, canResume: nativeID != nil) {
                 if handover.whole { (nativeID, handoff) = (nil, nil) }
                 handoff = (handoff ?? "") + (try Self.quoted(handover.context, from: "another harness"))
                 lines += try handover.messages.map { try JSONSerialization.data(withJSONObject: $0, options: .withoutEscapingSlashes) }
@@ -59,7 +62,9 @@ final class AntigravityHistory {
         nativeID = nil
         let messages = try lines.compactMap { try JSONSerialization.jsonObject(with: $0) as? AntigravityFrame }
         guard messages.contains(where: { ["user", "assistant"].contains($0["role"] as? String ?? "") }) else { return false }
-        handoff = try Self.quoted(HarnessHistory.handover(["messages": messages], after: nil)?.context ?? [], from: "this thread")
+        let context = try HarnessHistory.fallbackContext(messages, budget: fallbackBudget)
+        usedExcerpts = context.first?["excerpts"] != nil
+        handoff = try Self.quoted(context, from: "this thread")
         return true
     }
 
@@ -83,7 +88,8 @@ final class AntigravityHistory {
 
     private func saveBinding() throws {
         guard let nativeID else { return }
-        var saved = ["sessionId": nativeID, "cwd": cwd]
+        var saved: AntigravityFrame = ["sessionId": nativeID, "cwd": cwd]
+        saved[HarnessHistory.fallbackKey] = fallbackBudget
         saved["handoff"] = handoff
         try save(JSONSerialization.data(withJSONObject: saved), at: binding)
     }

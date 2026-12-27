@@ -19,10 +19,10 @@ final class MuseHistory {
         binding = transcript.directory.appendingPathComponent(session + ".msp.json")
         if FileManager.default.fileExists(atPath: binding.path) {
             guard let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: binding)) as? MuseFrame,
-                  let id = saved["sessionId"] as? String, !id.isEmpty else {
+                  seed != nil || HarnessHistory.nativeID(saved["sessionId"]) != nil else {
                 throw MuseFailure("Invalid Muse Code session binding.")
             }
-            nativeID = id
+            nativeID = HarnessHistory.nativeID(saved["sessionId"])
             handoff = saved["handoff"] as? String
             // It becomes part of a path.
             workspace = (saved["workspace"] as? String).flatMap { $0.count == 16 && $0.allSatisfy(\.isHexDigit) ? $0 : nil }
@@ -30,7 +30,7 @@ final class MuseHistory {
         if let seed {
             do {
                 // Stable MSP has no import method: the history goes with the first message, and never starts a turn.
-                if let addition = try transcript.addition(from: seed, markingResults: [MuseShellOutput.read: true]) {
+                if let addition = try transcript.addition(from: seed, canResume: nativeID != nil, markingResults: [MuseShellOutput.read: true]) {
                     if addition.whole { (nativeID, handoff, workspace) = (nil, nil, nil) }
                     handoff = (handoff ?? "") + addition.quoted
                     transcript.adopt(addition)
@@ -48,6 +48,14 @@ final class MuseHistory {
         saved["workspace"] = workspace
         try AdapterTranscript.save(JSONSerialization.data(withJSONObject: saved), at: binding)
         if handoff != nil || !transcript.exists { try transcript.save() }
+    }
+
+    func reduceHandoff() throws -> Bool {
+        guard let handoff, let nativeID else { return false }
+        guard let quote = try HarnessHistory.repacked(transcript.lines, bytes: handoff.utf8.count, resumed: false) else { return false }
+        self.handoff = quote
+        try bind(nativeID)
+        return true
     }
 
     func append(_ message: MuseFrame) throws {

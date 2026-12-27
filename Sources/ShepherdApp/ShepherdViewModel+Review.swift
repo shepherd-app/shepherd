@@ -22,8 +22,10 @@ extension ShepherdViewModel {
                 }
             case .confirmFastSpawn(let sender, let model, let cwd, let prompt):
                 let denied = AppRelayResult.failed(code: "not_approved", message: "Fast was not approved.")
+                // `NSApp.mainWindow` is nil whenever the app is inactive: resolve the one main window and present on
+                // it while it is visible, without stealing focus. A closed or hidden window stays fail-closed.
                 guard let thread = self.state.agents.first(where: { $0.id == sender }),
-                      let window = NSApp.mainWindow, window.attachedSheet == nil else { return answer(denied) }
+                      let window = MainWindow.window, window.isVisible, window.attachedSheet == nil else { return answer(denied) }
                 let alert = NSAlert()
                 alert.messageText = "Start one thread at Fast speed?"
                 alert.informativeText = "Fast responses are billed at a higher rate. This applies only to the new thread.\n\n"

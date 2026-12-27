@@ -154,14 +154,12 @@ public enum CodexAdapter {
                 }
                 do {
                     try buffers[source].take(bytes.prefix(n)) { line in
+                        if i == 1 { return try bridge.receiveServerLine(line) }
                         guard let frame = (try? JSONSerialization.jsonObject(with: line)) as? CodexFrame else {
                             throw CodexFailure(.unreadable)
                         }
-                        switch i {
-                        case 0: try bridge.receiveHost(frame)
-                        case 1: try bridge.receiveServer(frame)
-                        default: try channel?.receive(frame, relay: bridge.relay)
-                        }
+                        if i == 0 { try bridge.receiveHost(frame) }
+                        else { try channel?.receive(frame, relay: bridge.relay) }
                     }
                 } catch is AdapterLines.TooLong {
                     throw CodexFailure(.unreadable)

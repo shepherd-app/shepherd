@@ -155,18 +155,18 @@ extension RPCThreadState {
         record(level: goal ? .info : .error, text: shown.map { "/\($0) failed: \(error)" } ?? error)
     }
 
-    private func record(level: NoticeLevel, text: String, kept: Bool = false) {
+    private func record(level: NoticeLevel, text: String, kept: Bool = false, at: Double? = nil) {
         let text = AppProcesses.stripANSI(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let notice = CommandNotice(id: UUID(), level: level, text: Self.clippedText(text, limit: Self.noticeBytes),
-                                   at: Date().timeIntervalSince1970 * 1000)
+                                   at: at ?? Date().timeIntervalSince1970 * 1000)
         commandNotices.append(notice)
         if commandNotices.count > Self.noticeLimit {
             let dropped = Set(commandNotices.prefix(commandNotices.count - Self.noticeLimit).map(\.id))
             commandNotices.removeFirst(dropped.count)
             live.removeAll { if case .notice(let id) = $0.kind { dropped.contains(id) } else { false } }
         }
-        live.append(LiveItem(kind: .notice(notice.id), value: Self.message(notice), raw: nil, ended: true))
+        if at == nil { live.append(LiveItem(kind: .notice(notice.id), value: Self.message(notice), raw: nil, ended: true)) }
         if kept { keepOriginChange(.notice(notice)) }
     }
 
@@ -190,7 +190,10 @@ extension RPCThreadState {
     }
 
     /// Keeps where the conversation moved to another harness, and places its line in history now.
-    func recordHarnessSwitch(_ mark: ThreadOriginStore.HarnessSwitch) {
+    func recordHarnessSwitch(_ mark: ThreadOriginStore.HarnessSwitch, preparation: String?) {
+        // Preparation belongs immediately before the switch, never after a queued
+        // reply that the new engine may already have delivered while starting.
+        if let preparation { record(level: .info, text: preparation, kept: true, at: mark.at.nextDown) }
         keepOriginChange(.harnessSwitch(mark))
         refreshMessages()
     }

@@ -195,6 +195,10 @@ final class FleetMaterializer {
         var changed = false
         // Kind first: a source that isn't asked about is not read, and `isReady` can be a read of its own files.
         for source in sources where (!credentialsOnly || source.isCredential) && source.isReady {
+            if let muse = (source as? FleetHarnessAuthSource)?.muse {
+                emitted += muse.scan(store: store, name: name)
+                continue
+            }
             let edits = scan(source, name: name, changed: &changed)
             emitted += edits
             // A skill's or extension's digest reads as the fleet's until the ops for its files are in: a second look sends it
@@ -281,6 +285,10 @@ final class FleetMaterializer {
         var failed = false
         var changed = false
         for source in sources where source.isReady {
+            if let muse = (source as? FleetHarnessAuthSource)?.muse {
+                do { try muse.apply(store: store) } catch { failed = true }
+                continue
+            }
             guard var present = try? source.fingerprints() else { failed = true; continue }
             var (keptObserved, keptPending, keptChanged) = (observed, pending, changed)
             let noticeCount = notices.count
