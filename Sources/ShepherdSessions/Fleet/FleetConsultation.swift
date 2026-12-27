@@ -41,7 +41,9 @@ extension FleetDispatch {
             ticket = address.questionID
             switch intent {
             case .preference(let routine): notice = .init(address: address, untrusted: routine.prompt)
-            case .fact: notice = nil
+            case .fact(let fact):
+                notice = nil
+                if fact == .review { expires = ContinuousClock.now.advanced(by: .seconds(16)) }
             }
             self.finish = finish
         }

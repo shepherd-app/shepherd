@@ -275,7 +275,8 @@ extension RemoteHostClient {
         let unavailable = RemoteHostClientError.rejected(code: "unsupported", message: "Assignment fact unavailable.")
         guard supports(.fleetWorker), supports(.workerFacts), fact.intent != .viewer || supports(.workerViewerProbe), fact.fits else { throw unavailable }
         let dispatch = fact.pin.query.dispatchID
-        let reply = try await request(timeout: 4, keepConnectionOnTimeout: true) {
+        let timeout: TimeInterval = fact.intent == .review ? 15 : 4
+        let reply = try await request(timeout: timeout, keepConnectionOnTimeout: true) {
             .fleetDispatchControl(id: $0, dispatchID: dispatch, control: .workerFact(fact))
         }
         guard case .workerView(_, let view) = reply, view.dispatchID == dispatch, !view.accepted,

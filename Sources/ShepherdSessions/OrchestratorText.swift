@@ -96,7 +96,7 @@ enum OrchestratorText {
             text += """
 
 
-            Review \(target.map { "“\($0.title)” at \($0.placement?.remote?.head ?? $0.branch ?? "the assigned revision")\($0.pullRequest.map { ", pull request \($0.url)" } ?? "")" } ?? "the change named above"). Your worktree already has its code. Read the change against what it was meant to do, run it, and try the cases most likely to break. Change nothing.
+            Review \(target.map { "“\($0.title)” at \($0.placement?.remote?.head ?? $0.branch ?? "the assigned revision")\((item.pinnedReview ?? $0.pullRequest).map { ", pull request \($0.url)" } ?? "")" } ?? "the change named above"). Your worktree already has its code. Read the change against what it was meant to do, run it, and try the cases most likely to break. Change nothing.
             End with a verdict on the first line, either “Ready to merge” or “Needs changes”, then only findings that would affect a user or a caller, each with its file and line and what triggers it. Leave out style.
             """
         }

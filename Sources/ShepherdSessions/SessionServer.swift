@@ -2516,6 +2516,10 @@ public final class SessionServer: @unchecked Sendable {
             guard let self else { return false }
             return self.orchestratorsAvailable && !self.drainingForUpdate && !self.hostUpdateReserved
         }
+        service.dispatch.verifyReviewOpen = { [weak self] revision, space in
+            guard let self else { return false }
+            return await self.verifyReviewOpen(revision, in: space)
+        }
         service.dispatch.workerThread = { [weak self] id in
             guard let self, self.isStarted, !self.hostUpdateReserved, !self.movingThreads.contains(id),
                   self.offeredCapabilities.contains(RemoteProtocol.fleetWorkerCapability),

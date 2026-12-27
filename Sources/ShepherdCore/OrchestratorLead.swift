@@ -83,16 +83,19 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         for (_, id) in made {
             guard let consumer = next.index(id) else { continue }
             if let target = next.work[consumer].reviews, let remote = next[target]?.placement?.remote {
-                guard let pr = remoteReviews[target], !pr.merged, pr.head == remote.head else {
+                guard let pr = remoteReviews[target], !pr.merged, pr.number > 0, !pr.url.isEmpty, pr.head == remote.head else {
                     throw OrchestratorRefusal("Remote review requires the published worker result.")
                 }
                 next.work[consumer].remoteReview = pr
+                next.work[consumer].reviewingPullRequest = pr
                 next.work[consumer].reviewingHead = pr.head
             }
             let item = next.work[consumer]
             if let target = item.reviews {
                 guard let producer = next[target], producer.repository != nil,
-                      (item.remoteReview ?? producer.pullRequest)?.merged == false, let head = item.reviewingHead,
+                      let pr = item.reviewingPullRequest, !pr.merged, pr.number > 0, !pr.url.isEmpty,
+                      let head = item.reviewingHead, pr.head == head,
+                      (producer.placement?.remote != nil ? item.remoteReview == pr : producer.pullRequest == pr),
                       (head.count == 40 || head.count == 64), head.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
                     throw OrchestratorRefusal("Review requires a verified producer repository and pull request head.")
                 }
@@ -162,7 +165,10 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
         item.thinking = draft.thinking
         item.after = Array(Set(draft.after)).sorted()
         item.reviews = draft.reviews
-        item.reviewingHead = draft.reviews.flatMap { self[$0]?.pullRequest?.head }
+        if let target = draft.reviews, let producer = self[target], producer.placement?.remote == nil {
+            item.reviewingHead = producer.pullRequest?.head
+            item.reviewingPullRequest = producer.pullRequest
+        }
         work.append(item)
         return id
     }
@@ -466,8 +472,11 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var placement: OrchestratorPlacement?
     public internal(set) var repository: OrchestratorRepository?
     public internal(set) var reviewingHead: String?
+    /// Source PR identity pinned at review admission, for both local and remote producers.
+    public internal(set) var reviewingPullRequest: OrchestratorPullRequest?
     /// Admission snapshot, not a tracked local thread PR.
     public internal(set) var remoteReview: OrchestratorPullRequest?
+    public var pinnedReview: OrchestratorPullRequest? { reviewingPullRequest ?? remoteReview }
     /// The thread doing it; nil before it starts and after it is closed.
     public var threadID: AgentID?
     public var branch: String?
@@ -514,7 +523,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
-        case pullRequest, brief, reminded, createdAt, updatedAt, requestedHost, placement, repository, reviewingHead, remoteReview
+        case pullRequest, brief, reminded, createdAt, updatedAt, requestedHost, placement, repository, reviewingHead, reviewingPullRequest, remoteReview
     }
 
     public init(from decoder: any Decoder) throws {
@@ -523,6 +532,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         placement = try c.decodeIfPresent(OrchestratorPlacement.self, forKey: .placement)
         repository = try c.decodeIfPresent(OrchestratorRepository.self, forKey: .repository)
         remoteReview = try c.decodeIfPresent(OrchestratorPullRequest.self, forKey: .remoteReview)
+        reviewingPullRequest = try c.decodeIfPresent(OrchestratorPullRequest.self, forKey: .reviewingPullRequest)
         reviewingHead = try c.decodeIfPresent(String.self, forKey: .reviewingHead)
         id = try c.decode(Int.self, forKey: .id)
         title = try c.decode(String.self, forKey: .title)

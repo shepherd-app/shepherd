@@ -108,8 +108,10 @@ extension FleetDispatch {
         }
         if let source = item.reviews {
             guard let producer = lead[source], producer.state == .inReview,
-                  let pr = producer.placement?.remote == nil ? producer.pullRequest : item.remoteReview,
-                  !pr.merged, pr.head == record.commitSHA,
+                  let pinned = producer.placement?.remote == nil ? item.reviewingPullRequest : (item.reviewingPullRequest ?? item.remoteReview),
+                  let current = producer.placement?.remote == nil ? producer.pullRequest : item.remoteReview,
+                  current == pinned, !pinned.merged, pinned.number > 0, !pinned.url.isEmpty,
+                  pinned.head == record.commitSHA,
                   item.reviewingHead == record.commitSHA, producer.repository?.key == record.repoKey else { return false }
         }
         let provider = Self.launchProvider(model)
@@ -155,6 +157,11 @@ extension FleetDispatch {
 }
 
 extension SessionServer {
+    @MainActor
+    func verifyReviewOpen(_ revision: OrchestratorRevision, in space: Space) async -> Bool {
+        await revision.verifyReviewOpen(in: space, links: pullRequestLinks)
+    }
+
     func workerDestination(_ host: String?, parent: AgentID) async throws -> String {
         if host?.lowercased() == "local" { return "local" }
         return try await queue.runThrowing {

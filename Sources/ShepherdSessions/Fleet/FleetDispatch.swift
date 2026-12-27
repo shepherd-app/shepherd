@@ -223,8 +223,10 @@ final class FleetDispatch: @unchecked Sendable {
     var workerReceipts: [UUID: FleetDispatchRecord] = [:]
     var hasAnswerViewer: () -> Bool = { false }
     var servesWorkerFacts: () -> Bool = { false }
+    var verifyReviewOpen: @Sendable (OrchestratorRevision, Space) async -> Bool = { _, _ in false }
     var workerThread: (AgentID) -> RPCThreadState? = { _ in nil }
     var pendingViews: Set<UUID> = []
+    var pendingReviewFacts: Set<UUID> = []
     var workerTickets: [UUID: ViewerTicket] = [:]
     var consultations: [UUID: PendingConsultation] = [:]
     var workerTransport: @Sendable (RemoteHostClient, FleetWorkerCall) async throws -> WorkerView = { try await $0.fleetWorker($1) }

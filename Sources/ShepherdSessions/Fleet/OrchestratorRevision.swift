@@ -36,13 +36,19 @@ struct OrchestratorRevision: Equatable, Sendable {
             guard revision == nil else {
                 throw OrchestratorRefusal("Multiple unmerged starting branches. Choose one prerequisite.")
             }
-            let review = item.reviews == id ? (work.placement?.remote == nil ? work.pullRequest : item.remoteReview) : nil
+            let review: OrchestratorPullRequest?
             if item.reviews == id {
+                let pinned = work.placement?.remote == nil ? item.reviewingPullRequest : (item.reviewingPullRequest ?? item.remoteReview)
+                let current = work.placement?.remote == nil ? work.pullRequest : item.remoteReview
                 guard let head = item.reviewingHead, GitWorktree.isCommitOID(head),
-                      review?.merged == false, review?.head == head,
+                      let pinned, !pinned.merged, pinned.number > 0, !pinned.url.isEmpty, pinned.head == head,
+                      current == pinned,
                       work.placement?.remote == nil || work.placement?.remote?.head == head else {
                     throw OrchestratorRefusal("W\(id) needs a current, verified pull request head.")
                 }
+                review = pinned
+            } else {
+                review = nil
             }
             revision = Self(source: id, branch: branch, repository: work.repository, review: review, remote: work.placement?.remote)
         }
@@ -50,7 +56,7 @@ struct OrchestratorRevision: Equatable, Sendable {
     }
 
     @MainActor
-    func verifyReview(in space: Space?, links: PullRequestLinks?) async throws -> FleetDispatchGit.Pin? {
+    func verifyReviewOpen(in space: Space?, links: PullRequestLinks?) async -> Bool {
         guard let space, let repository, let review, let head = review.head,
               let ref = ForgeItemRef(link: review.url), ref.kind == .pullRequest,
               ref.number == review.number, ref.url == review.url,
@@ -58,6 +64,14 @@ struct OrchestratorRevision: Equatable, Sendable {
               await Task.detached(operation: { OrchestratorRepository.verified(space) }).value == repository,
               let fresh = await links?.reviewLookup(ref, cwd: repository.path),
               fresh.isOpen, fresh.ref == ref, fresh.headRefName == branch, fresh.headRefOid == head else {
+            return false
+        }
+        return true
+    }
+
+    @MainActor
+    func verifyReview(in space: Space?, links: PullRequestLinks?) async throws -> FleetDispatchGit.Pin? {
+        guard await verifyReviewOpen(in: space, links: links), let repository else {
             throw OrchestratorRefusal("Cannot confirm W\(source)'s open pull request, branch and head. Refresh before reviewing.")
         }
         // The original Mac owns the Git object. Never resolve its ref or

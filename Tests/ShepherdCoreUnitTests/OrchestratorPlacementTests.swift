@@ -93,7 +93,39 @@ struct OrchestratorPlacementTests {
         _ = try lead.dispatch([(review, [])], callID: "review", at: now)
         let item = try #require(lead[2])
         #expect(lead.work.count == 2 && item.requestedHost == remote.hostID.uuidString)
-        #expect(lead.base(of: item) == pr.head && item.remoteReview == pr && lead[1]?.branch == nil)
+        #expect(lead.base(of: item) == pr.head && item.remoteReview == pr && item.reviewingPullRequest == pr && item.pinnedReview == pr && lead[1]?.branch == nil)
+    }
+
+    @Test func localReviewPinsSourcePullRequestIdentity() throws {
+        let space = SpaceID(), producer = AgentID(), sha = String(repeating: "c", count: 40)
+        let pr = OrchestratorPullRequest(number: 7, url: "https://github.com/team/web/pull/7", merged: false, head: sha)
+        let badPRs = [
+            OrchestratorPullRequest(number: 0, url: pr.url, merged: false, head: sha),
+            OrchestratorPullRequest(number: 7, url: "", merged: false, head: sha),
+            OrchestratorPullRequest(number: 7, url: pr.url, merged: true, head: sha)
+        ]
+        for bad in badPRs {
+            var lead = OrchestratorLead()
+            let first = try lead.add(.init(title: "Source", brief: "Work", spaceID: space), at: now)
+            _ = lead.claim(first, thread: producer, branch: "topic", repository: .init(key: remote.repoKey, path: "/scratch"), at: now)
+            lead.turnEnded(producer, text: "Done", pullRequest: bad, at: now)
+            #expect(throws: OrchestratorRefusal.self) {
+                try lead.dispatch([(.init(title: "Review", brief: "Check", spaceID: space, reviews: first), [])], at: now)
+            }
+        }
+        var lead = OrchestratorLead()
+        let first = try lead.add(.init(title: "Source", brief: "Work", spaceID: space), at: now)
+        _ = lead.claim(first, thread: producer, branch: "topic", repository: .init(key: remote.repoKey, path: "/scratch"), at: now)
+        lead.turnEnded(producer, text: "Done", pullRequest: pr, at: now)
+        _ = try lead.dispatch([(.init(title: "Review", brief: "Check", spaceID: space, reviews: first), [])], at: now)
+        lead = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        let item = try #require(lead[2])
+        #expect(item.reviewingPullRequest == pr && item.pinnedReview == pr && item.remoteReview == nil && item.reviewingHead == sha)
+        // Older persisted local reviews without a pinned source PR decode cleanly with nil pinnedReview.
+        var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(item)) as? [String: Any])
+        legacy["reviewingPullRequest"] = nil
+        let decoded = try JSONDecoder().decode(OrchestratorWork.self, from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(decoded.reviewingPullRequest == nil && decoded.pinnedReview == nil)
     }
 
     @Test func stopThenResumeDoesNotRedispatch() throws {

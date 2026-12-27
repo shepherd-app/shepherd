@@ -26,48 +26,92 @@ extension FleetDispatch {
         return (link, call)
     }
 
-    /// Reverse lookup from the assigned member, never a viewer command.
-    func answerFact(_ request: FleetFactRequest, from peer: UUID, id: Int) -> RemoteReply {
-        let query = request.pin.query
-        guard servesWorkerFacts(), request.fits, peer != hostID,
-              capabilities(of: peer)?.contains(RemoteProtocol.workerFactsCapability) == true,
-              outbound[query.dispatchID]?.targetHostID == peer,
-              let (_, current) = workerLink(query), current == request.pin,
-              let lead = host.state().agents.first(where: { $0.id == query.lead })?.orchestrator,
-              let item = lead[query.work], item.placement?.remote?.revision == current.revision else {
-            return .error(id: id, code: "worker_unavailable", message: "Assignment unavailable.")
-        }
-        let answer: FleetFactRequest.Answer
-        if request.intent == .viewer {
-            guard capabilities(of: peer)?.contains(RemoteProtocol.workerViewerProbeCapability) == true else {
-                return .error(id: id, code: "unsupported", message: "Viewer unavailable.")
-            }
-            answer = hasAnswerViewer() ? .viewerReady : .needsPerson
-        } else if request.intent == .review && !hasPinnedReview(item, in: lead, query: query, peer: peer) {
-            answer = .needsPerson
-        } else {
-            answer = ConsultationPolicy.assignmentFact(request.intent, lead: lead, item: item)
-        }
-        return .workerView(id: id, view: .init(dispatchID: query.dispatchID,
-            fact: .init(address: request.address, answer: answer)))
+    private struct PinnedReviewTarget: Equatable, Sendable {
+        let source: OrchestratorRevision
+        let project: Space
     }
 
-    /// Reuse placement's verified source selection. Never infer a PR from the
-    /// worker's prose, a similarly named branch, or the current tip of a checkout.
-    private func hasPinnedReview(_ item: OrchestratorWork, in lead: OrchestratorLead,
-                                 query: WorkerRequest, peer: UUID) -> Bool {
+    /// Reverse lookup from the assigned member, never a viewer command.
+    func answerFact(_ request: FleetFactRequest, from peer: UUID, id: Int,
+                    authorized: @escaping () -> Bool = { true },
+                    reply: @escaping (RemoteReply) -> Void) {
+        let unavailable = RemoteReply.error(id: id, code: "worker_unavailable", message: "Assignment unavailable.")
+        let query = request.pin.query
+        func factReply(_ answer: FleetFactRequest.Answer) -> RemoteReply {
+            .workerView(id: id, view: .init(dispatchID: query.dispatchID,
+                fact: .init(address: request.address, answer: answer)))
+        }
+        guard authorized(), servesWorkerFacts(), request.fits, peer != hostID,
+              capabilities(of: peer)?.contains(RemoteProtocol.workerFactsCapability) == true,
+              outbound[query.dispatchID]?.targetHostID == peer,
+              let (link, current) = workerLink(query), current == request.pin,
+              let lead = host.state().agents.first(where: { $0.id == query.lead })?.orchestrator,
+              let item = lead[query.work], item.placement?.remote?.revision == current.revision else {
+            return reply(unavailable)
+        }
+        if request.intent == .viewer {
+            guard capabilities(of: peer)?.contains(RemoteProtocol.workerViewerProbeCapability) == true else {
+                return reply(.error(id: id, code: "unsupported", message: "Viewer unavailable."))
+            }
+            return reply(factReply(hasAnswerViewer() ? .viewerReady : .needsPerson))
+        }
+        if request.intent == .review {
+            guard let target = pinnedReviewTarget(item, in: lead, query: query, peer: peer),
+                  pendingReviewFacts.count < 32, !pendingReviewFacts.contains(query.dispatchID) else {
+                return reply(factReply(.needsPerson))
+            }
+            pendingReviewFacts.insert(query.dispatchID)
+            let verify = verifyReviewOpen
+            Task {
+                let open = await verify(target.source, target.project)
+                queue.async { [self] in
+                    pendingReviewFacts.remove(query.dispatchID)
+                    guard authorized(), !stopped, servesWorkerFacts(),
+                          capabilities(of: peer)?.contains(RemoteProtocol.workerFactsCapability) == true,
+                          outbound[query.dispatchID]?.targetHostID == peer,
+                          let (active, latest) = workerLink(query), active === link, latest == request.pin,
+                          let latestLead = host.state().agents.first(where: { $0.id == query.lead })?.orchestrator,
+                          let latestItem = latestLead[query.work],
+                          latestItem.placement?.remote?.revision == latest.revision else {
+                        return reply(unavailable)
+                    }
+                    guard open, pinnedReviewTarget(latestItem, in: latestLead, query: query, peer: peer) == target else {
+                        return reply(factReply(.needsPerson))
+                    }
+                    reply(factReply(ConsultationPolicy.assignmentFact(.review, lead: latestLead, item: latestItem)))
+                }
+            }
+            return
+        }
+        reply(factReply(ConsultationPolicy.assignmentFact(request.intent, lead: lead, item: item)))
+    }
+
+    /// Reuse placement's verified source selection and pinned PR identity. Never infer a
+    /// PR from the worker's prose, a similarly named branch, or the current tip of a checkout.
+    private func pinnedReviewTarget(_ item: OrchestratorWork, in lead: OrchestratorLead,
+                                    query: WorkerRequest, peer: UUID) -> PinnedReviewTarget? {
         guard let record = outbound[query.dispatchID], let head = record.commitSHA,
               let source = try? OrchestratorRevision.required(for: item, in: lead),
-              item.kind == .review, item.reviews == source.source, item.reviewingHead == head,
-              source.review?.head == head, source.repository == item.repository,
+              item.kind == .review, item.reviews == source.source,
+              source.source > 0, source.source < item.id,
+              item.reviewingHead == head,
+              let review = source.review, !review.merged, review.head == head,
+              let ref = ForgeItemRef(link: review.url), ref.kind == .pullRequest,
+              ref.number == review.number, ref.url == review.url,
+              let repository = source.repository, repository == item.repository,
+              "github.com/" + ref.repo.lowercased() == repository.key,
               let project = host.state().spaces.first(where: { $0.id == item.spaceID }),
               !project.hidden, !project.holdsThreads, project.id == record.spaceID,
               item.repository == OrchestratorRepository(key: record.repoKey, path: (project.path as NSString).expandingTildeInPath)
-        else { return false }
-        guard let remote = source.remote else { return record.workerDependency == nil }
-        guard remote.hostID == peer, let dependency = FleetWorkerDependency(work: source.source, remote: remote),
-              dependency == record.workerDependency else { return false }
-        return authorizedSource(dependency, owner: query.lead, target: peer, project: project)
+        else { return nil }
+        if let remote = source.remote {
+            guard remote.hostID == peer, let dependency = FleetWorkerDependency(work: source.source, remote: remote),
+                  dependency == record.workerDependency,
+                  authorizedSource(dependency, owner: query.lead, target: peer, project: project) else { return nil }
+        } else {
+            guard record.workerDependency == nil else { return nil }
+        }
+        return PinnedReviewTarget(source: source, project: project)
     }
 
     /// Only the inspecting UI connection can exchange this local ticket. Never persist one or

@@ -83,10 +83,31 @@ struct OrchestratorFleetTests {
         let id = parent.agent.id, space = a.space.id, worker = AgentID()
         let binding = try #require(OrchestratorRepository.verified(a.space))
         let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 7)
+        let otherRef = ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 8)
         var hosting = a.server.headlessPullRequestHosting(closeOnMerge: { false })
         hosting.lookup = { _ in nil }
         var answer = unpublished
-        hosting.lookupURL = { _, _ in .init(ref: ref, state: .open, headRefName: branch, headRefOid: answer) }
+        var lookupState: PullRequestState = .open
+        var lookupRef = ref
+        var lookupBranch = branch
+        var lookupFails = false
+        var lookupCount = 0
+        var holdLookup: CheckedContinuation<Void, Never>?
+        var lookupStarted: CheckedContinuation<Void, Never>?
+        var shouldHoldLookup = false
+        var lookupEntered = false
+        hosting.lookupURL = { _, _ in
+            lookupCount += 1
+            if shouldHoldLookup {
+                shouldHoldLookup = false
+                lookupEntered = true
+                lookupStarted?.resume()
+                lookupStarted = nil
+                await withCheckedContinuation { holdLookup = $0 }
+            }
+            if lookupFails { throw PullRequestLookupFailure(status: 1, said: "offline") }
+            return .init(ref: lookupRef, state: lookupState, headRefName: lookupBranch, headRefOid: answer)
+        }
         _ = a.server.servePullRequestLinks(hosting)
         try await desk.change(id) { lead, now in
             let source = try lead.add(.init(title: "Source", brief: "Change", spaceID: space), at: now)
@@ -113,7 +134,9 @@ struct OrchestratorFleetTests {
         #expect(try Fleet.head(URL(fileURLWithPath: path)) == sha)
         #expect(try Fleet.head(a.folder) == checkout)
         if review {
+            let pinnedPR = OrchestratorPullRequest(number: 7, url: ref.url, merged: false, head: origin.sha)
             #expect(desk.lead(id)?[2]?.reviewingHead == origin.sha)
+            #expect(desk.lead(id)?[2]?.reviewingPullRequest == pinnedPR)
             #expect(!FleetDispatchGit.hasCommit(unpublished, in: path, fetching: false))
             try b.report(thread.id, .working)
             try await Fleet.wait("live pinned reviewer") {
@@ -121,24 +144,76 @@ struct OrchestratorFleetTests {
                 return row?.state == .working && row?.placement?.remote?.revision == b.taken().first?.workerRevision
                     && b.server.queue.sync { b.server.rpcThread(forAgent: thread.id)?.running == true }
             }
-            let tool = try ExtensionClient(path: b.host.socketPath)
+            nonisolated(unsafe) let tool = try ExtensionClient(path: b.host.socketPath)
             defer { tool.closeConnection() }
             let ask = OrchestratorCall.consult(question: "review.target", details: nil, options: nil, pictures: nil)
+            func expectNeedsPerson(_ reqID: Int, _ reason: String) async throws {
+                try tool.send(.orchestrator(id: reqID, agent: thread.id, request: ask))
+                guard case .error(reqID, "needs_person", _) = try await tool.reply() else {
+                    Issue.record("\(reason) received guidance")
+                    return
+                }
+            }
+            let beforeFresh = lookupCount
             try tool.send(.orchestrator(id: 700, agent: thread.id, request: ask))
-            guard case .orchestrator(700, let text) = try tool.readReply() else {
+            guard case .orchestrator(700, let text) = try await tool.reply() else {
                 Issue.record("Pinned reviewer did not receive assignment guidance")
                 return
             }
+            #expect(lookupCount == beforeFresh + 1, "review.target must perform a fresh PR lookup")
             #expect(text.contains("assigned review target is W1") && text.contains("without editing"))
             #expect(!text.contains(ref.url) && !text.contains(branch))
+            // Fresh open status checks: closed, merged, moved head, lookup error, wrong PR/branch all fail closed
+            // even while the cached board still records the original open PR and head.
+            lookupState = .closed
+            try await expectNeedsPerson(701, "Closed PR")
+            lookupState = .merged
+            try await expectNeedsPerson(702, "Merged PR")
+            lookupState = .open
+            answer = unpublished
+            try await expectNeedsPerson(703, "Moved PR head on forge")
+            answer = origin.sha
+            lookupFails = true
+            try await expectNeedsPerson(704, "Failed PR lookup")
+            lookupFails = false
+            lookupRef = otherRef
+            try await expectNeedsPerson(705, "Redirected PR ref at same head")
+            lookupRef = ref
+            lookupBranch = "other-branch"
+            try await expectNeedsPerson(706, "Changed PR branch at same head")
+            lookupBranch = branch
+            // Replacing the producer's PR identity with another PR at the exact same commit SHA fails closed before lookup.
+            try await desk.change(id) { lead, now in
+                lead.pullRequestSeen(worker, .init(number: 8, url: otherRef.url, merged: false, head: origin.sha), at: now)
+            }
+            let beforeReplaced = lookupCount
+            try await expectNeedsPerson(707, "Replaced source PR identity at same commit")
+            #expect(lookupCount == beforeReplaced)
+            // Restore original PR, then mutate source PR identity while the fresh lookup is in flight.
+            try await desk.change(id) { lead, now in
+                lead.pullRequestSeen(worker, pinnedPR, at: now)
+            }
+            lookupEntered = false
+            shouldHoldLookup = true
+            try tool.send(.orchestrator(id: 708, agent: thread.id, request: ask))
+            let inFlight = Task { try await tool.reply() }
+            if !lookupEntered {
+                await withCheckedContinuation { lookupStarted = $0 }
+            }
+            try await desk.change(id) { lead, now in
+                lead.pullRequestSeen(worker, .init(number: 8, url: otherRef.url, merged: false, head: origin.sha), at: now)
+            }
+            holdLookup?.resume()
+            holdLookup = nil
+            guard case .error(708, "needs_person", _) = try await inFlight.value else {
+                Issue.record("In-flight source PR swap received guidance")
+                return
+            }
+            // Stale recorded head also fails closed.
             try await desk.change(id) { lead, now in
                 lead.pullRequestSeen(worker, .init(number: 7, url: ref.url, merged: false, head: unpublished), at: now)
             }
-            try tool.send(.orchestrator(id: 701, agent: thread.id, request: ask))
-            guard case .error(701, "needs_person", _) = try tool.readReply() else {
-                Issue.record("Stale review received guidance")
-                return
-            }
+            try await expectNeedsPerson(709, "Stale review")
         }
         let key = try #require(a.space.repoKey)
         for bad in ["missing", "bad..name", "HEAD", branch + "^"] {
@@ -233,7 +308,7 @@ struct OrchestratorFleetTests {
 
     @Test(arguments: ["after", "review", "moved", "old"])
     func remoteResultStaysOnItsOriginalMac(_ mode: String) async throws {
-        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model])
+        let (a, b, origin) = try await Fleet.pair(isolatedPi: true, loopbackOnly: true, modelsA: [Self.model], modelsB: [Self.model], orchestrators: mode == "review")
         defer { a.stop(); b.stop() }
         for mac in [a, b] { try git(["remote", "set-url", "--push", "origin", "https://github.com/acme/web.git"], in: mac.folder) }
         let (parent, desk) = try await lead(on: a)
@@ -290,14 +365,19 @@ struct OrchestratorFleetTests {
             #expect(!accepts(dependency, owner))
             engine.peers = members
         }
+        var remoteReviewState: PullRequestState = .open
+        var remoteReviewHead = origin.sha
+        var remoteReviewFails = false
+        var remoteReviewLookups = 0
         if mode == "review" {
             var hosting = a.server.headlessPullRequestHosting(closeOnMerge: { false })
             hosting.lookup = { _ in nil }
-            var answer = origin.sha
             let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/web", number: 8)
             hosting.lookupURL = { selector, _ in
+                remoteReviewLookups += 1
+                if remoteReviewFails { throw PullRequestLookupFailure(status: 1, said: "offline") }
                 guard selector == dependency.branch || selector == ref.url else { return nil }
-                return .init(ref: ref, state: .open, headRefName: dependency.branch, headRefOid: answer)
+                return .init(ref: ref, state: remoteReviewState, headRefName: dependency.branch, headRefOid: remoteReviewHead)
             }
             _ = a.server.servePullRequestLinks(hosting)
             let before = desk.lead(owner)
@@ -305,7 +385,7 @@ struct OrchestratorFleetTests {
                 try await desk.perform(.dispatch(work: [.init(title: "Stale PR", brief: "stall", reviews: 1)]), from: owner)
             }
             #expect(desk.lead(owner) == before && a.sent().count == 1)
-            answer = sha
+            remoteReviewHead = sha
         }
         if mode == "moved" { try git(["commit", "--allow-empty", "-m", "Moved"], in: folder) }
         if mode == "old" {
@@ -335,6 +415,7 @@ struct OrchestratorFleetTests {
             if mode == "review" {
                 #expect(desk.lead(owner)?[2]?.reviewingHead == sha)
                 #expect(desk.lead(owner)?[2]?.remoteReview?.number == 8)
+                #expect(desk.lead(owner)?[2]?.reviewingPullRequest?.number == 8)
             }
             #expect(child.workerDependency == dependency && child.commitSHA == sha && child.snapshotBytes == nil)
             let consumer = try await b.runningThread(dispatch: child.id)
@@ -357,6 +438,46 @@ struct OrchestratorFleetTests {
                 #expect(echoed.current == consumer.id)
             }
             #expect(b.dispatched.count == 2)
+            if mode == "review" {
+                try b.report(consumer.id, .working)
+                try await Fleet.wait("live remote reviewer") {
+                    let row = desk.lead(owner)?[2]
+                    return row?.state == .working
+                        && row?.placement?.remote?.revision == b.taken().first(where: { $0.id == child.id })?.workerRevision
+                        && b.server.queue.sync { b.server.rpcThread(forAgent: consumer.id)?.running == true }
+                }
+                nonisolated(unsafe) let tool = try ExtensionClient(path: b.host.socketPath)
+                defer { tool.closeConnection() }
+                let ask = OrchestratorCall.consult(question: "review.target", details: nil, options: nil, pictures: nil)
+                let beforeLookups = remoteReviewLookups
+                try tool.send(.orchestrator(id: 750, agent: consumer.id, request: ask))
+                guard case .orchestrator(750, let text) = try await tool.reply() else {
+                    Issue.record("Remote producer reviewer did not receive guidance")
+                    return
+                }
+                #expect(remoteReviewLookups == beforeLookups + 1)
+                #expect(text.contains("assigned review target is W1") && text.contains("without editing"))
+                remoteReviewState = .closed
+                try tool.send(.orchestrator(id: 751, agent: consumer.id, request: ask))
+                guard case .error(751, "needs_person", _) = try await tool.reply() else {
+                    Issue.record("Closed remote PR received guidance")
+                    return
+                }
+                remoteReviewState = .open
+                remoteReviewHead = origin.sha
+                try tool.send(.orchestrator(id: 752, agent: consumer.id, request: ask))
+                guard case .error(752, "needs_person", _) = try await tool.reply() else {
+                    Issue.record("Moved remote PR head received guidance")
+                    return
+                }
+                remoteReviewHead = sha
+                remoteReviewFails = true
+                try tool.send(.orchestrator(id: 753, agent: consumer.id, request: ask))
+                guard case .error(753, "needs_person", _) = try await tool.reply() else {
+                    Issue.record("Failed remote PR lookup received guidance")
+                    return
+                }
+            }
         }
         #expect(desk.lead(owner)?[1]?.branch == nil)
         #expect(!FleetDispatchGit.hasCommit(sha, in: a.folder.path, fetching: false))

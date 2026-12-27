@@ -576,7 +576,8 @@ final class FleetService: @unchecked Sendable {
                       fact.pin.query.dispatchID == dispatchID else {
                     return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Assignment unavailable."))
                 }
-                return reply(dispatch.answerFact(fact, from: from, id: id))
+                let alive: () -> Bool = { [weak self] in self.map { !$0.stopped && $0.peers.record(from).map { !$0.revoked } == true } ?? false }
+                return dispatch.answerFact(fact, from: from, id: id, authorized: alive, reply: reply)
             }
             if case .worker(let call) = control {
                 guard caller.authenticated, !stopped, peers.record(from)?.revoked == false, dispatchID == call.query.dispatchID else {
