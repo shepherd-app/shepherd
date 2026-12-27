@@ -66,30 +66,13 @@ struct LocalHostRoutingTests {
                                                  worktreeBranch: worktree, worktreeBase: "main", worktreePath: checkout), withTab: tab)
         }
 
-        let socket = host.dir.appendingPathComponent("h.sock").path
-        let tokenURL = host.dir.appendingPathComponent("remote-token")
-        try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
-        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        let clientDir = try makeScratchDirectory("cli")
-        let defaults = ScratchDefaults()
-        defaults.set(pins(host.server.state), forKey: SidebarPins.defaultsKey)
-        let settings = AppSettings(store: defaults)
-        settings.followOtherProcesses(notice: "shepherd-test-settings-\(UUID().uuidString)")
-        configure(settings)
-        let hosts = RemoteHostStore(defaults: defaults, childRefreshInterval: .milliseconds(200))
-        let vm = ShepherdViewModel(settings: settings,
-            keybindings: KeybindingsStore(store: defaults),
-            themeManager: ThemeManager(store: defaults, environmentTheme: nil, systemColorScheme: .dark),
-            remoteHosts: hosts, sidebarDefaults: defaults, themeInstaller: { _ in },
-            hooks: HooksModel(home: clientDir.appendingPathComponent("hooks-home").path, support: clientDir.appendingPathComponent("hooks-support")),
-            apps: AppsModel(home: clientDir.appendingPathComponent("apps-home").path))
-        // As `ShepherdApp` connects it.
-        await beforeConnect(vm)
-        vm.connectLocalHost(socket: socket)
+        try host.server.startLocalListener(path: host.dir.appendingPathComponent("h.sock").path)
+        let app = try await connectApp(to: host, settings: configure, pins: pins(host.server.state), beforeConnect: beforeConnect)
+        let vm = app.vm
         try await eventuallyOnMain("the host's workspace as the app's", timeout: .seconds(30)) {
             vm.state.agents == host.server.state.agents && vm.state.spaces == host.server.state.spaces
         }
-        return Setup(host: host, vm: vm, hosts: hosts, space: space, clientDir: clientDir)
+        return Setup(host: host, vm: vm, hosts: app.hosts, space: space, clientDir: app.dir)
     }
 
     @Test func theHostsThreadsAreTheAppsOwn() async throws {
@@ -451,7 +434,7 @@ struct LocalHostRoutingTests {
         #expect(Set(s.vm.sidebarLists.needsYou.map(\.id)) == Set(ids.map { SidebarRowID.local($0) }))
 
         // An app that connects now hears both at once.
-        let late = try Self.connectApp(to: s.host)
+        let late = try await Self.connectApp(to: s.host)
         defer { late.stop() }
         try await eventuallyOnMain("the late app to hear both", timeout: .seconds(30)) {
             Set(late.vm.notSignedIn.keys) == Set(ids) && late.vm.cannotStart == Set(ids)
@@ -479,20 +462,23 @@ struct LocalHostRoutingTests {
         }
     }
 
-    static func connectApp(to host: ScratchServer) throws -> App {
-        let token = try String(contentsOf: host.dir.appendingPathComponent("remote-token"), encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    static func connectApp(to host: ScratchServer, settings configure: (AppSettings) -> Void = { _ in }, pins: [String] = [],
+                           beforeConnect: (ShepherdViewModel) async -> Void = { _ in }) async throws -> App {
         let dir = try makeScratchDirectory("cli")
         let defaults = ScratchDefaults()
+        defaults.set(pins, forKey: SidebarPins.defaultsKey)
         let hosts = RemoteHostStore(defaults: defaults, childRefreshInterval: .milliseconds(200))
         let settings = AppSettings(store: defaults)
         settings.followOtherProcesses(notice: "shepherd-test-settings-\(UUID().uuidString)")
+        configure(settings)
         let vm = ShepherdViewModel(settings: settings,
             keybindings: KeybindingsStore(store: defaults),
             themeManager: ThemeManager(store: defaults, environmentTheme: nil, systemColorScheme: .dark),
             remoteHosts: hosts, sidebarDefaults: defaults, themeInstaller: { _ in },
             hooks: HooksModel(home: dir.appendingPathComponent("hooks-home").path, support: dir.appendingPathComponent("hooks-support")),
             apps: AppsModel(home: dir.appendingPathComponent("apps-home").path))
+        // As `ShepherdApp` connects it.
+        await beforeConnect(vm)
         vm.connectLocalHost(socket: host.dir.appendingPathComponent("h.sock").path)
         return App(vm: vm, hosts: hosts, dir: dir)
     }

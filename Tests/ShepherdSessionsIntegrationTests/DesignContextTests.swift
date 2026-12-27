@@ -21,10 +21,6 @@ struct DesignContextTests {
                                    text: text, delivery: .followUp, designContext: NativeDesignContext(context)))
     }
 
-    private func prompts(_ pi: PiAgent) -> [String] {
-        pi.stdin("prompt").compactMap { $0["message"] as? String }
-    }
-
     /// The record between `design-data` markers with one nonce, then the message.
     private func expectFenced(_ prompt: String, record: DesignViewRecord, message: String) throws {
         let lines = prompt.components(separatedBy: "\n")
@@ -47,7 +43,7 @@ struct DesignContextTests {
         #expect(try await send(pi, "tools:0 Make the funnel card taller.", context: Self.record, operationID: op, from: ready) == .accepted(operationID: op))
 
         _ = try await pi.waitForStdin("prompt")
-        let prompt = try #require(prompts(pi).first)
+        let prompt = try #require(DesignCommentIntegrationTests.prompts(pi).first)
         try expectFenced(prompt, record: Self.record, message: "tools:0 Make the funnel card taller.")
 
         let done = try await pi.snapshot("the message to settle into the thread") { s in
@@ -71,7 +67,7 @@ struct DesignContextTests {
         let op = UUID()
         #expect(try await send(pi, "Make it taller.", context: broken, operationID: op, from: ready) == .accepted(operationID: op))
         _ = try await pi.waitForStdin("prompt")
-        #expect(prompts(pi) == ["Make it taller."])
+        #expect(DesignCommentIntegrationTests.prompts(pi) == ["Make it taller."])
     }
 
     /// Sent while pi works, the message waits in the queue as typed and takes its record with it
@@ -93,7 +89,7 @@ struct DesignContextTests {
         let done = try await pi.snapshot("the queue to go and settle") { s in
             !s.running && s.queue?.items.isEmpty == true && s.messages.contains { $0.operationID == op } && s.messages.last?.role == "assistant"
         }
-        let prompt = try #require(prompts(pi).last)
+        let prompt = try #require(DesignCommentIntegrationTests.prompts(pi).last)
         try expectFenced(prompt, record: Self.record, message: "tools:0 then the phone")
         let delivered = try #require(done.messages.first { $0.operationID == op })
         #expect(delivered.blocks.map(\.text) == ["tools:0 then the phone"])
@@ -108,6 +104,6 @@ struct DesignContextTests {
         let ready = try await pi.ready()
         _ = try await send(pi, "/compact", context: Self.record, from: ready)
         _ = try await pi.waitForStdin("prompt")
-        #expect(prompts(pi) == ["/compact"])
+        #expect(DesignCommentIntegrationTests.prompts(pi) == ["/compact"])
     }
 }

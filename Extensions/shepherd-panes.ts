@@ -1235,7 +1235,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       }),
       async execute(_id, params, signal) {
         const delivery = params.delivery === "steer" ? "steer" : "followUp";
-        const message = { type: "fleetDispatchMessage", dispatchID: params.dispatch, text: params.text, delivery };
+        const message = { type: "fleetDispatchMessage", operationID: dispatchIDFor(_id), dispatchID: params.dispatch, text: params.text, delivery };
         // Bound when we start new attempts, without shortening the timeout of a send already on the wire.
         const deadline = performance.now() + FLEET_SEND_RETRY_MS;
         let backoff = 200;

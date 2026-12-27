@@ -69,17 +69,22 @@ struct AutomationHostingTests {
         try await eventuallyOnMain("the stub to record the launch") { launch(of: id) != nil }
     }
 
-    @Test func anEnabledAutomationRunsAtLaunchAndStopDeletesIt() async throws {
+    /// A host whose one enabled automation started its run as the host came up.
+    private func startedRun() async throws -> (h: ScratchServer, automation: Automation, agent: Agent) {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()
-        defer { h.stop() }
         let automation = Automation(name: "watch CI", prompt: "Watch CI", cwd: h.dir.path, enabled: true)
         try await h.server.addAutomation(automation)
         serve(h)
         await h.server.autoStartAutomations()
-
         let run = try #require(h.server.state.automations.first?.agentID)
-        let agent = try #require(h.server.state.agents.first { $0.id == run })
+        return (h, automation, try #require(h.server.state.agents.first { $0.id == run }))
+    }
+
+    @Test func anEnabledAutomationRunsAtLaunchAndStopDeletesIt() async throws {
+        let (h, automation, agent) = try await startedRun()
+        defer { h.stop() }
+        let run = agent.id
         #expect(agent.name == "watch CI")
         #expect(h.server.state.spaces.first { $0.id == agent.spaceID }?.holdsAutomations == true)
         #expect(paneSession(agent, on: h) != nil)
@@ -146,15 +151,9 @@ struct AutomationHostingTests {
     /// A run whose pi stops on its own ends as failed, with why. Its thread stays and says so, and
     /// the automation is free: Run now replaces the stopped run as it replaces a settled one.
     @Test func aManualRunWhosePiStopsOnItsOwnEndsFailedAndRunNowStartsTheNext() async throws {
-        try StubPi.installAsEngine()
-        let h = try ScratchServer.fresh()
+        let (h, automation, agent) = try await startedRun()
         defer { h.stop() }
-        let automation = Automation(name: "watch CI", prompt: "Watch CI", cwd: h.dir.path, enabled: true)
-        try await h.server.addAutomation(automation)
-        serve(h)
-        await h.server.autoStartAutomations()
-        let run = try #require(h.server.state.automations.first?.agentID)
-        let agent = try #require(h.server.state.agents.first { $0.id == run })
+        let run = agent.id
         let session = try #require(paneSession(agent, on: h))
         try await eventually("the run's thread to serve", timeout: .seconds(20)) { @Sendable in await h.server.threadServes(sessionID: session) }
         let reporter = try ExtensionClient(path: h.socketPath)
@@ -184,15 +183,9 @@ struct AutomationHostingTests {
 
     /// Without `SHEPHERD_AUTOMATION` a Muse, Codex or Antigravity run would start again with full access.
     @Test func aScheduledRunWhoseEngineStartsAgainIsStillUnattended() async throws {
-        try StubPi.installAsEngine()
-        let h = try ScratchServer.fresh()
+        let (h, _, agent) = try await startedRun()
         defer { h.stop() }
-        let automation = Automation(name: "watch CI", prompt: "Watch CI", cwd: h.dir.path, enabled: true)
-        try await h.server.addAutomation(automation)
-        serve(h)
-        await h.server.autoStartAutomations()
-        let run = try #require(h.server.state.automations.first?.agentID)
-        let agent = try #require(h.server.state.agents.first { $0.id == run })
+        let run = agent.id
         let session = try #require(paneSession(agent, on: h))
         try await eventually("the run's thread to serve", timeout: .seconds(20)) { @Sendable in await h.server.threadServes(sessionID: session) }
         let pid = try await h.server.enqueue { @Sendable in try #require(h.server.rpcThread(forAgent: run)).session.processIdentifier }

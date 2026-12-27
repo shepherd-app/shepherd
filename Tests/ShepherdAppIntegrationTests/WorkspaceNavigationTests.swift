@@ -629,13 +629,10 @@ struct WorkspaceNavigationTests {
         let deck = try Self.deck(in: window)
         let first = try #require(deck.pages[agents[0].tab.id]?.host)
         let initialSize = window.host.bounds.size
-        func scrolls(_ view: NSView) -> [NSScrollView] {
-            ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls)
-        }
         func containsDraft(_ view: NSView, text: String) -> Bool {
             (view as? NSTextView)?.string == text || view.subviews.contains { containsDraft($0, text: text) }
         }
-        let existing = Set(scrolls(first).map(ObjectIdentifier.init))
+        let existing = Self.scrollViews(in: first)
         #expect(!existing.isEmpty)
         vm.selectAgent(agents[1].agent.id)
         let store = vm.threadStores.store(for: agents[0].agent.id)
@@ -655,7 +652,7 @@ struct WorkspaceNavigationTests {
             return !first.isHidden && store.isLive && containsDraft(first, text: draft)
         }
         #expect(deck.pages[agents[0].tab.id]?.host === first)
-        #expect(Set(scrolls(first).map(ObjectIdentifier.init)) == existing,
+        #expect(Self.scrollViews(in: first) == existing,
                 "the real composer/thread must catch up without replacing scroll views")
     }
 
@@ -823,17 +820,7 @@ struct WorkspaceNavigationTests {
     @Test func hiddenTerminalLayoutsKeepTheirSizeThroughASidebarDrag() async throws {
         let app = try AppHarness()
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        var agents: [AgentFixture] = []
-        for index in 0..<3 {
-            var agent = try await app.liveAgent("agent \(index)", in: space, order: index, auxiliary: 1)
-            agent.agent.lastActiveAt = Double(3 - index)
-            agents.append(agent)
-        }
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: agents))
-        vm.selectAgent(agents[0].agent.id)
-        MountedWorkspace.markEveryLayoutShown(vm)
-        let window = OffscreenWindow(size: CGSize(width: 1200, height: 700), dark: true, WorkspaceView(vm: vm))
+        let (vm, window, agents) = try await threeAgentsWithTerminals(in: app)
         defer { window.close() }
         try await eventuallyOnMain("every layout to mount") { vm.mountedTabs.count == agents.count }
         let deck = try Self.deck(in: window)
@@ -865,17 +852,7 @@ struct WorkspaceNavigationTests {
     @Test func hiddenLayoutsSuspendTheirThreadAndStopTheirTerminalsDrawing() async throws {
         let app = try AppHarness()
         defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        var agents: [AgentFixture] = []
-        for index in 0..<3 {
-            var agent = try await app.liveAgent("agent \(index)", in: space, order: index, auxiliary: 1)
-            agent.agent.lastActiveAt = Double(3 - index)
-            agents.append(agent)
-        }
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: agents))
-        vm.selectAgent(agents[0].agent.id)
-        MountedWorkspace.markEveryLayoutShown(vm)
-        let window = OffscreenWindow(size: CGSize(width: 1200, height: 700), dark: true, WorkspaceView(vm: vm))
+        let (vm, window, agents) = try await threeAgentsWithTerminals(in: app)
         defer { window.close() }
         try await eventuallyOnMain("every layout to mount") { vm.mountedTabs.count == agents.count }
         let deck = try Self.deck(in: window)
@@ -931,6 +908,22 @@ struct WorkspaceNavigationTests {
         vm.dismissSidebarOverlay()
         vm.showCommandPalette = true
         try await eventuallyOnMain("the palette to cover the workspace") { ListPerf.settle(window); return try !inDeck(overPalette) }
+    }
+
+    /// Every layout is shown once, so each mounts.
+    private func threeAgentsWithTerminals(in app: AppHarness) async throws -> (ShepherdViewModel, OffscreenWindow, [AgentFixture]) {
+        let space = Fixture.space(path: app.dir.path)
+        var agents: [AgentFixture] = []
+        for index in 0..<3 {
+            var agent = try await app.liveAgent("agent \(index)", in: space, order: index, auxiliary: 1)
+            agent.agent.lastActiveAt = Double(3 - index)
+            agents.append(agent)
+        }
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: agents))
+        vm.selectAgent(agents[0].agent.id)
+        MountedWorkspace.markEveryLayoutShown(vm)
+        let window = OffscreenWindow(size: CGSize(width: 1200, height: 700), dark: true, WorkspaceView(vm: vm))
+        return (vm, window, agents)
     }
 
     private static func scrollViews(in host: NSView) -> Set<ObjectIdentifier> {

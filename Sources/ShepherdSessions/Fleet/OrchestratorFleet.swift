@@ -93,25 +93,34 @@ extension FleetDispatch {
         return mac.problems(needsXcode: needsXcode(record), provider: provider).isEmpty && provider.flatMap(pressure.limitRemaining) == nil
     }
 
-    func submitWorker(_ flight: OrchestratorFlight) {
+    func submitWorker(_ flight: OrchestratorFlight) throws {
         let record = flight.record, id = record.id
-        guard let owner = record.parentAgentID, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
+        guard record.parentAgentID != nil, orchestratorReservations.removeValue(forKey: id) == record.targetHostID, outbound[id] == nil else { return }
         outbound[id] = record
         pins[id] = flight.pin
-        guard commitLedger() else {
+        let reason = "Could not save the Fleet dispatch. Nothing was sent."
+        guard commitLedger(.outbound(id)) else {
             outbound[id]?.state = .failed
             outbound[id]?.failure = FleetDispatchCode.snapshotFailed
-            outbound[id]?.failureDetail = "Could not save the Fleet dispatch. Nothing was sent."
+            outbound[id]?.failureDetail = reason
             pins[id] = nil
-            save()
-            onWorker?(owner, id)
+            // Only a published failure can be read by onWorker. Otherwise
+            // return the definitive pre-send refusal to the claiming desk.
+            guard commitLedger(.outbound(id)) else { throw OrchestratorRefusal(reason) }
             return
         }
         send(id, completion: nil)
+        // The initial worker create has no snapshot. Its write barrier runs
+        // inline on this queue; transport answers always return asynchronously.
+        // A synchronous failure with only the preparing receipt published is
+        // therefore a definite non-send, not a lost acknowledgement.
+        if outbound[id]?.state == .failed, self.record(id)?.state == .preparing {
+            throw OrchestratorRefusal(reason)
+        }
     }
 
     /// Project state changes immediately; byte progress is read on demand and at each desk tick.
-    func notifyWorkers() {
+    func notifyWorkers(in outbound: [UUID: FleetDispatchRecord]) {
         guard let onWorker else { return }
         for id in workerNotifications.keys where outbound[id] == nil { workerNotifications[id] = nil }
         for record in outbound.values where record.orchestratorWork != nil {

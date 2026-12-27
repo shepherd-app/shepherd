@@ -107,7 +107,7 @@ struct ExtensionMessageTests {
         .fleetDispatch(id: 131, agentID: agent, dispatchID: nil, task: "Fix the flaky test.", title: nil, host: nil, model: nil, thinking: nil),
         .fleetDispatch(id: 132, agentID: agent, dispatchID: "toolu_01", task: "Fix the flaky test.", title: "Flaky test", host: "Mac mini", model: "claude-fable-5-1", thinking: "low"),
         .fleetDispatchStatus(id: 133, agentID: agent, dispatchID: "5d4f1f6e-2b0c-4c86-9e43-7f5b7e0a9c11"),
-        .fleetDispatchMessage(id: 134, agentID: agent, dispatchID: "5d4f1f6e-2b0c-4c86-9e43-7f5b7e0a9c11", text: "Also update the docs.", delivery: .steer),
+        .fleetDispatchMessage(id: 134, agentID: agent, dispatchID: "5d4f1f6e-2b0c-4c86-9e43-7f5b7e0a9c11", text: "Also update the docs.", delivery: .steer, operationID: UUID()),
         .fleetDispatchMessage(id: 135, agentID: agent, dispatchID: "5d4f1f6e-2b0c-4c86-9e43-7f5b7e0a9c11", text: "Thanks.", delivery: .followUp),
         .fleetDispatchCancel(id: 136, agentID: agent, dispatchID: "5d4f1f6e-2b0c-4c86-9e43-7f5b7e0a9c11"),
         .fleetDispatchClose(id: 137, agentID: agent, dispatchID: "5d4f1f6e-2b0c-4c86-9e43-7f5b7e0a9c11"),

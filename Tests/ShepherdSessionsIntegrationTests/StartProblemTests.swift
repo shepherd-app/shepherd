@@ -20,6 +20,24 @@ struct StartProblemTests {
         } catch { return String(describing: error) }
     }
 
+    /// The stopped agent stays, and its thread serves only `problem`, here and to a remote viewer.
+    private func expectOnly(_ problem: NativeStartProblem?, from pi: PiAgent, on r: RemoteHost) async throws {
+        let client = try await r.typed()
+        defer { client.disconnect() }
+        // The app retires the dead session once it has handled the exit: the reason outlives it.
+        for retired in [false, true] {
+            if retired { await r.server.retireSession(sessionID: pi.sessionID) }
+            let local = try await pi.request(.snapshot()).snapshotValue
+            #expect(local?.startProblem == problem, "retired: \(retired)")
+            #expect(local?.messages.isEmpty == true && local?.supportedActions.isEmpty == true)
+            let remote = try await client.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue
+            #expect(remote?.startProblem == problem, "a remote viewer sees it too (retired: \(retired))")
+        }
+        #expect(r.server.state.agents.contains { $0.id == pi.agent.id })
+        let send = NativeThreadRequest.send(expectedSessionID: "s", generation: "g", operationID: UUID(), text: "hi", delivery: .followUp)
+        #expect(await code { try await pi.request(send) } == NativeThreadCode.unavailable)
+    }
+
     struct Case: CustomTestStringConvertible, Sendable {
         let name: String
         let env: [String: String]
@@ -60,20 +78,7 @@ struct StartProblemTests {
         #expect(exit.startProblem?.lines.isEmpty == false)
         #expect(exit.startProblem?.lines.contains { $0.contains("\u{1B}") } == false)
 
-        let client = try await r.typed()
-        defer { client.disconnect() }
-        // The app retires the dead session once it has handled the exit: the reason outlives it.
-        for retired in [false, true] {
-            if retired { await r.server.retireSession(sessionID: pi.sessionID) }
-            let local = try await pi.request(.snapshot()).snapshotValue
-            #expect(local?.startProblem == exit.startProblem, "retired: \(retired)")
-            #expect(local?.messages.isEmpty == true && local?.supportedActions.isEmpty == true)
-            let remote = try await client.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue
-            #expect(remote?.startProblem == exit.startProblem, "a remote viewer sees it too (retired: \(retired))")
-        }
-        #expect(r.server.state.agents.contains { $0.id == pi.agent.id })
-        let send = NativeThreadRequest.send(expectedSessionID: "s", generation: "g", operationID: UUID(), text: "hi", delivery: .followUp)
-        #expect(await code { try await pi.request(send) } == NativeThreadCode.unavailable)
+        try await expectOnly(exit.startProblem, from: pi, on: r)
     }
 
     /// pi goes on after its warning, as the real one does: Shepherd stops it before anything is
@@ -114,19 +119,7 @@ struct StartProblemTests {
         let stopped = NativeStartProblem(kind: .stopped, exitCode: 3, lines: ["stub-pi: dying"])
         #expect(callbacks.sessionExits.current[pi.sessionID] == SessionExit(code: 3, keepsAgent: true, startProblem: stopped))
 
-        let client = try await r.typed()
-        defer { client.disconnect() }
-        for retired in [false, true] {
-            if retired { await r.server.retireSession(sessionID: pi.sessionID) }
-            let local = try await pi.request(.snapshot()).snapshotValue
-            #expect(local?.startProblem == stopped, "retired: \(retired)")
-            #expect(local?.messages.isEmpty == true && local?.supportedActions.isEmpty == true)
-            let remote = try await client.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue
-            #expect(remote?.startProblem == stopped, "a remote viewer sees it too (retired: \(retired))")
-        }
-        #expect(r.server.state.agents.contains { $0.id == pi.agent.id })
-        let send = NativeThreadRequest.send(expectedSessionID: "s", generation: "g", operationID: UUID(), text: "hi", delivery: .followUp)
-        #expect(await code { try await pi.request(send) } == NativeThreadCode.unavailable)
+        try await expectOnly(stopped, from: pi, on: r)
     }
 
     /// A card opened while pi starts goes with a pi that never serves: nothing can take its answer, so the thread no

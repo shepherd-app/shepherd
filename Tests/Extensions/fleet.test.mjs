@@ -311,10 +311,12 @@ test("fleet_send and fleet_cancel send their messages; delivery defaults to foll
   const h = await harness({ onFrame: answer(() => info({ state: "running" })) });
   try {
     assert.equal(output(await h.tools.get("fleet_send").execute("c", { dispatch: "d1", text: "also add a test" })), "followUp sent to dispatch d1: running");
-    assert.equal(output(await h.tools.get("fleet_send").execute("c", { dispatch: "d1", text: "stop that", delivery: "steer" })), "steer sent to dispatch d1: running");
+    assert.equal(output(await h.tools.get("fleet_send").execute("steer", { dispatch: "d1", text: "stop that", delivery: "steer" })), "steer sent to dispatch d1: running");
     assert.equal(output(await h.tools.get("fleet_cancel").execute("c", { dispatch: "d1" })), "cancel requested for dispatch d1: running");
     const [followUp, steer] = h.of("fleetDispatchMessage");
-    assert.deepEqual(shape(followUp), { type: "fleetDispatchMessage", agentID: "agent-1", dispatchID: "d1", text: "also add a test", delivery: "followUp" });
+    assert.match(followUp.operationID, UUID);
+    assert.notEqual(followUp.operationID, steer.operationID);
+    assert.deepEqual(shape(followUp, "operationID"), { type: "fleetDispatchMessage", agentID: "agent-1", dispatchID: "d1", text: "also add a test", delivery: "followUp" });
     assert.equal(steer.delivery, "steer");
     assert.deepEqual(shape(h.of("fleetDispatchCancel")[0]), { type: "fleetDispatchCancel", agentID: "agent-1", dispatchID: "d1" });
   } finally { await h.close(); }

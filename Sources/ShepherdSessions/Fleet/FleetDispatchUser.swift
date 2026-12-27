@@ -18,7 +18,10 @@ extension FleetDispatch {
                             reply: @escaping (Result<FleetDispatchRecord?, FleetDispatchRefusal>) -> Void) {
         let id = thread.dispatchID
         // A retry of a send that already went answers what it made.
-        if let existing = outbound[id] { return reply(.success(existing.summary)) }
+        if let existing = outbound[id] {
+            guard commitLedger(.outbound(id)) else { return reply(.failure(Self.writeRefusal)) }
+            return reply(.success(existing.summary))
+        }
         let task = thread.task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty, task.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "The task is empty or longer than \(FleetDispatchProtocol.maxTaskBytes / 1024) KiB.")))
@@ -55,6 +58,7 @@ extension FleetDispatch {
         record.updatedAt = record.createdAt
         record.loopStep = loopStep
         record.parentTitle = loopName
+        record.neverSent = true
         outbound[id] = record
         firstPlacements.insert(id)
         save()
@@ -95,7 +99,13 @@ extension FleetDispatch {
                 self.outbound[id]?.commitSHA = pin.sha
                 if start.place == .checkout { self.outbound[id]?.subdir = pin.subdir }
                 self.outbound[id]?.origin = origin
-                self.save()
+                guard self.commitLedger(.outbound(id)) else {
+                    self.firstPlacements.remove(id)
+                    self.outbound[id] = nil
+                    self.pins[id] = nil
+                    self.save()
+                    return reply(.failure(Self.writeRefusal))
+                }
                 self.place(id) { [weak self] result in
                     self?.firstPlacements.remove(id)
                     switch result {
@@ -112,11 +122,18 @@ extension FleetDispatch {
     /// asked. A record that failed starts again under a new id: the Mac that refused it may hold its copy of the first
     /// try, which would answer for the second.
     func retry(_ id: UUID, host target: UUID?, reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
-        guard var record = outbound[id] else {
+        guard let record = outbound[id] else {
             return reply(.failure(.init(code: FleetDispatchProtocol.Code.unknownDispatch, message: "This Mac has no such thread.")))
         }
         guard record.checkingDelivery != true else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Checking delivery on the original Mac. Wait for confirmation or cancel this dispatch.")))
+        }
+        // A failed pre-create write can still leave a previous worker on
+        // that Mac. A failed retry gets a new ID, so wait for the old stop;
+        // a proven never-sent failure has no debt and remains retryable offline.
+        if record.state == .failed, record.failure == Self.writeRefusal.code,
+           record.cancelPending == true || owedCancels[id]?.isEmpty == false {
+            return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "Waiting for the previous Mac to confirm cancellation.")))
         }
         guard record.orchestratorWork == nil else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "This work belongs to an Orchestrator.")))
@@ -130,36 +147,57 @@ extension FleetDispatch {
         guard [.waitingRoom, .waitingWake, .heldLimit, .heldRestart, .failed].contains(record.state), !placing.contains(id), !sending.contains(id) else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That thread isn't waiting for anything (it is \(record.state.rawValue)).")))
         }
-        if record.state == .failed {
-            // The Mac may still hold the first try: it is told now if it can be.
-            sendCancel(id)
-            // The record goes under a new id, so what is still owed to that Mac is kept apart from it.
-            if let old = outbound[id], old.cancelPending == true, let owed = old.targetHostID {
-                owe(id, to: owed)
+        // Resolve a missing (or oversized checkout's stale) pin before retiring
+        // the old ID. Other saves while Git runs still see the original attempt.
+        let refresh = record.state == .failed && record.failure == FleetDispatchCode.snapshotTooLarge && record.kind != .move
+        guard (refresh || pins[id] == nil), wantsSnapshot(record), let folder = checkout(of: record) else {
+            return stageRetry(record, target: target, pin: pins[id], reply: reply)
+        }
+        placing.insert(id)
+        Task.detached { [weak self] in
+            let pinned = FleetDispatchGit.pin(cwd: folder)
+            self?.queue.async {
+                guard let self else { return }
+                self.placing.remove(id)
+                guard self.outbound[id] == record, case .success(let pin) = pinned else {
+                    return reply(.failure(Self.refusal(FleetDispatchCode.snapshotFailed, "Could not pin the checkout for this retry.")))
+                }
+                self.stageRetry(record, target: target, pin: pin, reply: reply)
             }
+        }
+    }
+
+    private func stageRetry(_ original: FleetDispatchRecord, target: UUID?, pin: FleetDispatchGit.Pin?,
+                            reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {
+        let id = original.id
+        let oldPin = pins[id], oldLeft = leftBehind[id], oldDebt = owedCancels[id]
+        var record = original
+        if record.state == .failed {
+            // The record goes under a new id, so what is still owed to that Mac is kept apart from it.
+            if original.cancelPending == true, let owed = original.targetHostID { owe(id, to: owed) }
+            if let oldLeft { owe(id, to: oldLeft) }
             // What the first try sent is not what this one has sent.
             forgetSnapshot(of: &record)
-            var pin = pins.removeValue(forKey: id)
-            // Refused as too large: the checkout is pinned as it is now, so a commit or a push since then counts.
-            if record.failure == FleetDispatchCode.snapshotTooLarge, record.kind != .move, wantsSnapshot(record), checkout(of: record) != nil {
-                pin = nil
-            }
+            pins[id] = nil
             outbound[id] = nil
             record.id = UUID()
-            pins[record.id] = pin
             record.fileMillis = nil
             record.cancelPending = nil
+            record.neverSent = true
         } else if record.kind != .move {
             // The Mac it was on may hold part of it, or already run it. Sent to another, that one is told to drop it, now when a Mac
             // is named, else once one is chosen (`decide`). The id stays, as a thread's tool key names it.
-            let old = record.targetHostID ?? leftBehind[id]
+            let old = (record.neverSent == true ? nil : record.targetHostID) ?? leftBehind[id]
             leftBehind[id] = nil
             if let old, let target, target != old {
                 // The snapshot leaves out what the first Mac holds, which this one may lack: it gets one of its own.
                 forgetSnapshot(of: &record)
                 owe(id, to: old)
-            } else if let old, target == nil, old != hostID {
+                record.neverSent = nil
+            } else if let old, old != hostID {
+                // Even a named retry has no target in its .placing receipt.
                 leftBehind[id] = old
+                record.neverSent = nil
             }
         }
         record.state = .placing
@@ -175,26 +213,23 @@ extension FleetDispatch {
         if let target { record.requestedHost = target.uuidString }
         record.updatedAt = now
         let next = record.id
-        outbound[next] = record
-        save()
-        sendCancel(next)
-        // A record an older build saved says no checkout: it is pinned again, as its first send did.
-        guard pins[next] == nil, wantsSnapshot(record), let folder = checkout(of: record) else { return placeRetry(next, reply: reply) }
-        placing.insert(next)
-        Task.detached { [weak self] in
-            let pinned = FleetDispatchGit.pin(cwd: folder)
-            self?.queue.async {
-                guard let self else { return }
-                self.placing.remove(next)
-                if self.outbound[next]?.state == .placing, case .success(let pin) = pinned {
-                    self.pins[next] = pin
-                    self.outbound[next]?.commitSHA = pin.sha
-                    self.outbound[next]?.subdir = pin.subdir
-                    self.save()
-                }
-                self.placeRetry(next, reply: reply)
-            }
+        if pin != oldPin, let pin {
+            record.commitSHA = pin.sha
+            record.subdir = pin.subdir
         }
+        pins[next] = pin
+        outbound[next] = record
+        guard commitLedger(.outbound(next), replacing: next == id ? nil : id) else {
+            outbound[next] = nil
+            pins[next] = nil
+            outbound[id] = original
+            pins[id] = oldPin
+            leftBehind[id] = oldLeft
+            owedCancels[id] = oldDebt
+            return reply(.failure(Self.writeRefusal))
+        }
+        sendCancel(id)
+        placeRetry(next, reply: reply)
     }
 
     private func placeRetry(_ id: UUID, reply: @escaping (Result<FleetDispatchRecord, FleetDispatchRefusal>) -> Void) {

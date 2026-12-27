@@ -191,9 +191,7 @@ struct TerminalSessionTests {
         defer { h.stop() }
         let flag = interactive ? "-i" : ""
         let info = try await h.shell("exec /bin/zsh \(flag) -l -c 'printf \"startup-options:%s\\n\" \"${options[globalrcs]}\"'")
-        let expected = "startup-options:" + (interactive ? "off" : "on")
-        try await h.waitForScreen(info.id, toContain: expected)
-        #expect(await h.screen(info.id).contains(expected))
+        try await h.waitForScreen(info.id, toContain: "startup-options:" + (interactive ? "off" : "on"))
     }
 
     // MARK: - Commands typed into a fresh shell

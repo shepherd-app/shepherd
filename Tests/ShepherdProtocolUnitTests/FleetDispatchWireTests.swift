@@ -6,6 +6,32 @@ import Testing
 /// A Goal loop's step placed on another Mac (`fleet.dispatch.loop.v1`): the step rides the create and both Macs' records, its report
 /// rides the result back, and each decodes as none from a build that sends neither.
 struct FleetDispatchWireTests {
+    @Test func ordinaryMessageIdentityRoundTripsWithoutDowngrading() throws {
+        let command = FleetDispatchControl.messageOnce(sequence: 3, text: "Again", delivery: .steer)
+        let data = try JSONEncoder().encode(command)
+        #expect(try JSONDecoder().decode(FleetDispatchControl.self, from: data) == command)
+        #expect(String(decoding: data, as: UTF8.self).contains("messageOnce"))
+        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetDispatchMessageCapability))
+        var record = FleetDispatchRecord(kind: .agentDispatch, parentHostID: Self.mac, parentHostName: "Mac",
+                                         state: .done, title: "Check", task: "Check", repoKey: "repo", createdAt: 1)
+        let legacy = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record))
+        #expect(legacy.messageReceipt == nil && legacy.messageRun == nil)
+        record.messageReceipt = .init(sequence: 3, digest: Data([1]))
+        record.messageRun = 2
+        #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record)) == record)
+    }
+
+    @Test func neverSentMarkerRoundTripsAndDefaultsConservative() throws {
+        var record = FleetDispatchRecord(kind: .agentDispatch, parentHostID: Self.mac, parentHostName: "Mac",
+                                         state: .preparing, title: "Check", task: "Check", repoKey: "repo", createdAt: 1)
+        let legacy = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record))
+        #expect(legacy.neverSent == nil)
+        record.neverSent = true
+        let decoded = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record))
+        #expect(decoded == record && decoded.neverSent == true)
+        #expect(decoded.summary.neverSent == nil)
+    }
+
     @Test func workerHostAndIdentityRoundTrip() throws {
         let request = OrchestratorCall.dispatch(work: [.init(title: "Ship", brief: "Check", host: "Studio")])
         #expect(try JSONDecoder().decode(OrchestratorCall.self, from: JSONEncoder().encode(request)) == request)
