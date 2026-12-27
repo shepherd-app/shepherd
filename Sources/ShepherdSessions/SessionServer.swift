@@ -12322,8 +12322,8 @@ public final class SessionServer: @unchecked Sendable {
     /// session, launch agent): anything else fails closed with the stop still pending.
     /// The group signal is the session's established teardown, as in `terminateFleetThread`:
     /// only killing the whole group reaps a session whose pipes unmarked descendants hold.
-    /// The sweep is cleanup for marked escapees outside the group, never proof: detached
-    /// work it cannot see never gates the receipt.
+    /// Once the sessions are gone, a marker sweep clears escapees outside the group; known
+    /// marked survivors or a failed enumeration keep the stop pending.
     /// Match the launch marker even before the session has been bound to a pane.
     private func stopFleetWorker(_ launch: FleetDispatch.WorkerLaunch) -> Task<Bool, Never> {
         guard let marker = launch.marker?.uuidString else { return Task { false } }
@@ -12340,14 +12340,16 @@ public final class SessionServer: @unchecked Sendable {
         let sweep = ThreadProcessSweep(markers: [marker], earliestBirth: launch.earliestBirth)
         return Task.detached { [weak self] in
             guard let self else { return false }
-            async let cleanup: ThreadProcessSweep.Report = sweep.run()
             let deadline = ContinuousClock.now + .seconds(4)
             while await self.enqueueValue({ self.sessionsWithMarker(marker) }) {
-                guard ContinuousClock.now < deadline else { _ = await cleanup; return false }
+                guard ContinuousClock.now < deadline else { return false }
                 try? await Task.sleep(for: .milliseconds(20))
             }
-            _ = await cleanup
-            return true
+            // Sessions first, then the sweep: a session still exiting must not spawn a
+            // marked child after the sweep already finished. `complete` fails closed on
+            // known marked survivors or enumeration failure without wedging on unrelated
+            // processes that merely couldn't be inspected.
+            return await sweep.run().complete
         }
     }
 

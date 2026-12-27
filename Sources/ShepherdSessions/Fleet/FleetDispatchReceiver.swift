@@ -31,15 +31,18 @@ extension FleetDispatch {
                       known.record.task == create.task else {
                     return reply(.failure(Self.refusal(FleetDispatchCode.invalid, "Worker identity changed.")))
                 }
+                // A worker with a stop still draining refuses a repeated create before any
+                // write: committing here would publish its aborted launch, and answering
+                // success would let the sender start a snapshot transfer into the stop.
+                if known.record.orchestratorWork != nil, known.workerStop != nil {
+                    return reply(.failure(Self.workerStopPending))
+                }
             }
             guard commitLedger(.inbound(create.dispatchID)), let receipt = inbound[create.dispatchID]?.record else {
                 return reply(.failure(Self.writeRefusal))
             }
             // Ordinary Fleet retries may reuse a cancelled ID. A worker's Stop is final.
             if known.record.orchestratorWork != nil, known.cancelledBySender { return reply(.success(receipt)) }
-            // A worker with a stop still draining answers its last durable receipt: a repeated
-            // create never restarts it or replaces its failed attempt from under the stop.
-            if known.record.orchestratorWork != nil, known.workerStop != nil { return reply(.success(receipt)) }
             // The sender let that try go and sends the work here again: it starts over. Git work still going for the old one would
             // act on the new one, so this waits for it to end.
             if known.cancelledBySender {
@@ -454,9 +457,12 @@ extension FleetDispatch {
                 (entry.record.state != .cancelled && entry.workerLaunch?.marker != nil) {
                 return requestWorkerStop(id, reason: .cancel, reply: reply)
             }
-            guard entry.workerStop == nil else { return reply(.failure(Self.workerStopPending)) }
+            // A stop the ledger hasn't taken yet still counts: polls must not see stale live state.
+            guard entry.workerStop == nil, inbound[id]?.workerStop == nil else { return reply(.failure(Self.workerStopPending)) }
             if control == .cancel {
-                // Settled (a live worker drains through the stop above): answer the durable receipt.
+                // Settled (a live worker drains through the stop above): Stop is final. Record the
+                // sender's release before answering so a delayed replacement create restarts nothing.
+                inbound[id]?.cancelledBySender = true
                 return replyAfterCommit(id, reply: reply)
             }
         }
