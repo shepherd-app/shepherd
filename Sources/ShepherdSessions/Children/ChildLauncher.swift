@@ -43,6 +43,7 @@ struct ChildLauncher: Sendable {
         var ownedThread: String?
         /// The design tools a pi helper's bridge proxies to its design agent (`HostChildren.relaySpecs`), as JSON; nil for none.
         var relay: String? = nil
+        var speed: ServiceTier? = nil
     }
 
     struct Command {
@@ -87,6 +88,9 @@ struct ChildLauncher: Sendable {
     }
 
     func command(_ run: Run) throws -> Command {
+        if run.speed == .fast && run.engine != .kestrel && run.engine != .codex {
+            throw Unavailable(description: "Fast isn't supported on this helper harness.")
+        }
         switch run.engine {
         case .claude:
             guard let claude else { throw Unavailable(description: "Install and enable Claude Code to use it for helpers.") }
@@ -200,6 +204,8 @@ struct ChildLauncher: Sendable {
         env["SHEPHERD_CODEX_SESSION"] = "session"
         env["SHEPHERD_CODEX_MODEL"] = String(run.model.dropFirst("openai/".count))
         env["SHEPHERD_CODEX_THINKING"] = run.thinking
+        env["SHEPHERD_CODEX_SERVICE_TIER"] = run.speed?.rawValue
+        env["SHEPHERD_CODEX_REQUIRE_FAST"] = run.speed == .fast ? "1" : nil
         env["SHEPHERD_CODEX_SEED"] = run.seed?.path
         Self.addOwner(run, to: &env)
         env["SHEPHERD_CODEX_INSTRUCTIONS"] = try adapterInstructions(run, file: "codex-prompt.md").path
@@ -269,6 +275,10 @@ struct ChildLauncher: Sendable {
                                        "--session-dir", run.dir.path, "--session-id", "session", "--cwd", run.cwd, "--max-turns", "100000",
                                        "--child", "--tools", (run.tools + Self.own(run.tools)).joined(separator: ","),
                                        run.systemPromptMode == "replace" ? "--system-prompt-file" : "--append-system-prompt-file", promptFile.path]
+        if run.speed == .fast {
+            guard KestrelLaunch.speedProviders.contains(model.provider) else { throw Unavailable(description: "Fast isn't supported on this provider.") }
+            words += ["--speed", "fast"]
+        }
         if run.thinking != "off" { words += ["--thinking", run.thinking] }
         if let seed = run.seed { words += ["--seed-messages", seed.path] }
         if let skillsFolder { words += ["--skills", skillsFolder.path] }

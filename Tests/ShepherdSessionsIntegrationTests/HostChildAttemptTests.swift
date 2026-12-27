@@ -28,6 +28,23 @@ struct HostChildAttemptTests {
         return runtime
     }
 
+    @Test func speedRequiresFreshHostAuthorityBeforeRegistration() throws {
+        let runtime = try runtime()
+        for bad: Any in ["priority", "Fast", false, NSNull()] {
+            #expect(throws: HostChildren.Failure.self) { try runtime.checkStart(["task": "inspect", "speed": bad]) }
+        }
+        let task = "user approved fast"
+        #expect(throws: HostChildren.Failure.self) { try runtime.start(["task": task, "speed": "fast"], cancellation: nil) }
+        let model = "codex:openai/gpt-fixture"
+        for speed: ServiceTier? in [nil, .standard] {
+            try runtime.authorizeSpeed(speed, engine: .codex, model: model, cwd: "/", message: task, cancellation: nil)
+        }
+        #expect(throws: HostChildren.Failure.self) {
+            try runtime.authorizeSpeed(.fast, engine: .codex, model: model, cwd: "/", message: task, cancellation: nil)
+        }
+        #expect(runtime.runs.isEmpty)
+    }
+
     private func fixture(_ runtime: HostChildren) -> HostChildren.Run {
         let root = runtime.configuration.root
         let run = HostChildren.Run(id: "native-fixture", dir: root, owner: "fixture", role: "worker", name: nil, model: "fixture/model",

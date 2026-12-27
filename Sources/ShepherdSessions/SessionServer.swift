@@ -7694,6 +7694,23 @@ public final class SessionServer: @unchecked Sendable {
             applyAgentSession(agentID: agentID, piSessionID: piSessionID)
         case .setAgentChildren(let agentID, let children, let resultPending):
             applyAgentChildren(agentID: agentID, children: children, resultPending: resultPending)
+        case .childFast(let id, let agentID, let owner, let model, let cwd, let prompt):
+            guard client.childrenAgentID == agentID, let session = rpcThread(forAgent: agentID)?.session,
+                  session.processIdentifier == client.peerPID else {
+                reply(.error(id: id, code: "speed_refused", message: "No active parent controller."), to: client); return
+            }
+            Task { @MainActor in
+                let answer: ExtensionReply
+                do {
+                    try await self.authorizeChildFast(agentID: agentID, owner: owner, session: session,
+                                                      model: model, cwd: cwd, prompt: prompt)
+                    answer = .ok(id: id)
+                } catch { answer = .error(id: id, code: "speed_refused", message: String(describing: error)) }
+                self.queue.async {
+                    guard self.clients[client.fd] === client, client.childrenAgentID == agentID else { return }
+                    self.reply(answer, to: client)
+                }
+            }
         case .childScope(let id, let agentID, let sessionID, let userTimestamp):
             guard client.childrenAgentID == agentID, client.projectChildScopes else {
                 reply(.error(id: id, code: "child_scope", message: "Scoped child controller is not registered for this agent."), to: client); return

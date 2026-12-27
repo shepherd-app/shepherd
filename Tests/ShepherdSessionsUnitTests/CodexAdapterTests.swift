@@ -827,6 +827,34 @@ struct CodexAdapterTests {
         #expect(try fixture.params("turn/start")["serviceTier"] as? String == wire)
     }
 
+    @Test(arguments: [("fast", "priority"), ("standard", "default")])
+    func launchSpeedReportedByHelperMatchesTheFirstTurn(speed: String, wire: String) throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(["SHEPHERD_CODEX_CHILD_DIR": fixture.directory.path,
+                                         "SHEPHERD_CODEX_MODEL": "gpt-fixture", "SHEPHERD_CODEX_SERVICE_TIER": speed,
+                                         "SHEPHERD_CODEX_REQUIRE_FAST": speed == "fast" ? "1" : "0"])
+        try fixture.greet(bridge)
+        #expect(try fixture.params("thread/start")["serviceTier"] as? String == wire)
+        try fixture.answer(bridge, "thread/start", Fixture.opened("native", sandbox: "workspaceWrite", approval: "never"))
+        try bridge.receiveHost(["type": "get_state", "id": "g"])
+        let state = try #require(fixture.response("g")?["data"] as? CodexFrame)
+        #expect(state["serviceTier"] as? String == speed)
+        try fixture.send(bridge, "inspect", id: "first")
+        #expect(try fixture.params("turn/start")["serviceTier"] as? String == wire)
+    }
+
+    @Test func helperDoesNotAcceptModelSubstitution() throws {
+        let fixture = Fixture()
+        let bridge = try fixture.bridge(["SHEPHERD_CODEX_CHILD_DIR": fixture.directory.path,
+                                         "SHEPHERD_CODEX_MODEL": "gpt-fixture", "SHEPHERD_CODEX_SERVICE_TIER": "fast",
+                                         "SHEPHERD_CODEX_REQUIRE_FAST": "1"])
+        try fixture.greet(bridge)
+        var opened = Fixture.opened("native", sandbox: "workspaceWrite", approval: "never")
+        opened["model"] = "gpt-small"
+        #expect(throws: CodexFailure.self) { try fixture.answer(bridge, "thread/start", opened) }
+        #expect(fixture.requests("turn/start").isEmpty)
+    }
+
     @Test func fastDisappearingAtLaunchDoesNotStartACodexThread() throws {
         let fixture = Fixture()
         let bridge = try fixture.bridge(["SHEPHERD_CODEX_MODEL": "gpt-small", "SHEPHERD_CODEX_SERVICE_TIER": "fast",
