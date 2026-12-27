@@ -44,6 +44,38 @@ import ShepherdCore
         #expect(OrchestratorWake.reserve(&rebooted, reconcile: true, newID: UUID()) == nil)
     }
 
+    @Test func interruptedReviewCannotFollowANewHeadSessionOrAttempt() throws {
+        var lead = try fixture()
+        let id = try lead.add(.init(title: "Reader", brief: "Read", spaceID: space, reviews: 1), at: now)
+        let reader = AgentID()
+        _ = lead.claim(id, thread: reader, branch: "read", at: now)
+        _ = lead.started(id, thread: reader, model: nil)
+        let pane = LeafPane(cwd: "/", agentID: reader)
+        let tab = Tab(spaceID: space, order: 0, layout: .leaf(pane))
+        var owner = Agent(id: AgentID(), name: "Owner", spaceID: space, tabID: TabID(), paneID: PaneID())
+        owner.orchestrator = lead
+        let agent = Agent(id: reader, name: "Reader", spaceID: space, tabID: tab.id, paneID: pane.id)
+        var state = ShepherdState(tabs: [tab], agents: [owner, agent])
+        let row = try #require(lead[id])
+        var attempt = try #require(InterruptedWork(leadID: owner.id, item: row, state: state))
+        let operation = UUID()
+        attempt.item = try #require(attempt.reserve(in: &lead, operation: operation))
+        state.agents[0].orchestrator = lead
+        #expect(attempt.matches(state))
+        state.agents[1].piSessionID = "replacement"
+        #expect(!attempt.matches(state))
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(lead))
+        #expect(attempt.reserve(in: &restored, operation: UUID())?.continuation?.operation == operation)
+        restored.pullRequestSeen(worker, .init(number: 1, url: "a", merged: false, head: "next"), at: now)
+        #expect(!attempt.matches(restored))
+        _ = lead.stop(at: now)
+        #expect(!attempt.matches(lead))
+        _ = lead.resume(at: now)
+        try lead.resumed(id, at: now)
+        #expect(!attempt.matches(lead))
+        #expect(lead[id]?.continuation == nil)
+    }
+
     @Test func delayedVerdictIdentifiesTheSupersededCommit() throws {
         var lead = try fixture()
         let id = try lead.add(.init(title: "Reader", brief: "Read", spaceID: space, reviews: 1), at: now)

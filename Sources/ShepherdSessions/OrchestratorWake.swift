@@ -2,6 +2,62 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
+/// The interrupted assignment belongs to the desk that found it, not whoever owns
+/// the thread when a connection or prompt preparation eventually completes.
+struct InterruptedWork: Sendable {
+    let leadID: AgentID
+    let worker: AgentID
+    let pane: PaneID
+    let conversation: String
+    let cancellation = Progress(totalUnitCount: 1)
+    var item: OrchestratorWork
+    var session: SessionID?
+    var generation: String?
+
+    init?(leadID: AgentID, item: OrchestratorWork, state: ShepherdState) {
+        guard let worker = item.threadID, let agent = state.agents.first(where: { $0.id == worker }),
+              let pane = agent.paneID else { return nil }
+        self.leadID = leadID
+        self.worker = worker
+        self.item = item
+        self.pane = pane
+        conversation = item.continuation?.conversation ?? agent.effectivePiSessionID
+        session = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane)?.sessionID
+        guard matches(state) else { return nil }
+    }
+
+    func matches(_ lead: OrchestratorLead) -> Bool {
+        !cancellation.isCancelled && !lead.stopped && item.state == .working && item.brief == nil
+            && lead[item.id] == item && lead.work(of: worker)?.id == item.id
+            && (item.reviews == nil || (item.reviewingHead != nil && lead.isCurrentReviewer(item)))
+    }
+
+    func matches(_ state: ShepherdState) -> Bool {
+        guard let lead = state.agents.first(where: { $0.id == leadID })?.orchestrator, matches(lead),
+              let agent = state.agents.first(where: { $0.id == worker }), agent.canHearWork,
+              agent.paneID == pane, agent.effectivePiSessionID == conversation,
+              let leaf = state.tabs.first(where: { $0.id == agent.tabID })?.layout.leaf(withID: pane) else { return false }
+        return leaf.agentID == worker && leaf.sessionID == session
+    }
+
+    func reserve(in lead: inout OrchestratorLead, operation: UUID) -> OrchestratorWork? {
+        guard matches(lead), let index = lead.work.firstIndex(where: { $0.id == item.id }) else { return nil }
+        if item.continuation == nil {
+            lead.work[index].continuation = .init(operation: operation, conversation: conversation)
+        }
+        return lead.work[index]
+    }
+
+    /// Unlike initial admission this runs also while our own preparation/dispatch is in flight.
+    func authorized(on server: SessionServer, for id: AgentID, accepting: Bool = false) -> Bool {
+        guard worker == id, !server.drainingForUpdate, matches(server.store.state),
+              let thread = server.rpcThread(forAgent: id), thread.session.id == session, thread.session.isAlive,
+              thread.generation == generation, thread.piSessionID == conversation, thread.isServable else { return false }
+        // The prompt itself can have started running by the time its response arrives.
+        return !thread.paused && !thread.stopRequested && !thread.handOffBegan && (accepting || !thread.running)
+    }
+}
+
 /// A delivery receipt must match what we actually offered. Recheck on the server queue even on
 /// the last connection retry: a user turn, held prompt, Stop or newer news takes precedence.
 struct OrchestratorWake: Sendable {
@@ -9,6 +65,12 @@ struct OrchestratorWake: Sendable {
     let news: [OrchestratorUpdate]
     let reminders: [OrchestratorWork]
     private let revisions: [String]
+    private(set) var interrupted: InterruptedWork?
+
+    static func continuation(_ attempt: InterruptedWork) -> Self? {
+        guard let stamp = attempt.item.continuation else { return nil }
+        return Self(operation: stamp.operation, news: [], reminders: [], revisions: [], interrupted: attempt)
+    }
 
     /// Stamp a batch before offering it. Later updates never join an already offered operation,
     /// even if some of the original rows were replaced while the host was down.
@@ -37,7 +99,7 @@ struct OrchestratorWake: Sendable {
     }
 
     func matches(_ lead: OrchestratorLead) -> Bool {
-        guard !lead.stopped else { return false }
+        guard interrupted == nil, !lead.stopped else { return false }
         if !news.isEmpty {
             return news.allSatisfy(lead.updates.contains) && revisions == Self.reviewRevisions(news, in: lead)
         }
@@ -54,6 +116,9 @@ struct OrchestratorWake: Sendable {
     }
 
     func allowed(on server: SessionServer, for id: AgentID) -> Bool {
+        if let interrupted {
+            return interrupted.authorized(on: server, for: id) && server.rpcThread(forAgent: id)?.canRecoverCheckpoint() == true
+        }
         guard !server.drainingForUpdate, let agent = server.store.state.agents.first(where: { $0.id == id }),
               agent.canHearWork, let lead = agent.orchestrator, matches(lead) else { return false }
         guard let thread = server.rpcThread(forAgent: id) else { return false }

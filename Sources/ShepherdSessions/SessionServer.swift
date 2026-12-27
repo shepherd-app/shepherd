@@ -1174,7 +1174,9 @@ public final class SessionServer: @unchecked Sendable {
     private var ownershipFD: Int32 = -1
     private var isStarted = false
     /// Main actor: what runs every Orchestrator's dispatched work (`serveOrchestrators`); nil until served.
-    @MainActor var orchestratorDesk: OrchestratorDesk?
+    @MainActor var orchestratorDesk: OrchestratorDesk? {
+        didSet { if oldValue !== orchestratorDesk { oldValue?.cancelContinuations() } }
+    }
     /// Server queue: Settings ▸ Experiments ▸ Orchestrators; nil before `configureOrchestrators`.
     var orchestratorsEnabled: Bool?
     var orchestratorsAvailable: Bool { isStarted && orchestratorsEnabled == true }
@@ -8538,11 +8540,18 @@ public final class SessionServer: @unchecked Sendable {
         pending.dispatched = true
         peerDeliveries[id] = pending
         thread.lastInputFromPerson = false
+        let interrupted = pending.receipt?.wake.interrupted
         let operation = pending.receipt?.wake.operation ?? UUID()
         thread.send(id: operation, text: pending.text, delivery: .followUp, images: [], alone: true, fleetResultID: pending.fleetResultID,
-                    fromPerson: false) { [weak self] result in
-            if case .accepted(let accepted) = result, accepted == operation {
-                self?.peerDeliveries.removeValue(forKey: id)?.receipt?.accepted()
+                    fromPerson: false, authorization: { [weak self] in
+            guard let interrupted else { return true }
+            guard let self, self.peerDeliveries[id]?.receipt?.wake.operation == operation else { return false }
+            return interrupted.authorized(on: self, for: interrupted.worker)
+        }) { [weak self] result in
+            if case .accepted(let accepted) = result, accepted == operation, let self {
+                let receipt = self.peerDeliveries.removeValue(forKey: id)?.receipt
+                if let interrupted, !interrupted.authorized(on: self, for: interrupted.worker, accepting: true) { return }
+                receipt?.accepted()
             } else if self?.peerDeliveries[id]?.receipt != nil {
                 // The Orchestrator's durable outbox still owns this work.
                 self?.peerDeliveries.removeValue(forKey: id)
@@ -8561,6 +8570,10 @@ public final class SessionServer: @unchecked Sendable {
                      fleetResultID: UUID? = nil, wake: OrchestratorWake?) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
+                if let attempt = wake?.interrupted, !attempt.authorized(on: self, for: agentID) {
+                    continuation.resume(returning: false)
+                    return
+                }
                 if let wake, let thread = rpcThread(forAgent: agentID), thread.isServable, wake.survived(in: thread) {
                     continuation.resume(returning: true)
                     return
@@ -8613,9 +8626,15 @@ public final class SessionServer: @unchecked Sendable {
                 thread.lastInputFromPerson = false
                 let operation = wake?.operation ?? UUID()
                 thread.send(id: operation, text: text, delivery: .followUp, images: [], alone: true,
-                            fleetResultID: fleetResultID, fromPerson: false) { result in
-                    if case .accepted(let accepted) = result, accepted == operation { continuation.resume(returning: true) }
-                    else { continuation.resume(returning: false) }
+                            fleetResultID: fleetResultID, fromPerson: false, authorization: { [weak self] in
+                    guard let attempt = wake?.interrupted else { return true }
+                    guard let self else { return false }
+                    return attempt.authorized(on: self, for: agentID)
+                }) { result in
+                    if case .accepted(let accepted) = result, accepted == operation,
+                       wake?.interrupted?.authorized(on: self, for: agentID, accepting: true) != false {
+                        continuation.resume(returning: true)
+                    } else { continuation.resume(returning: false) }
                 }
             }
         }
@@ -9967,6 +9986,10 @@ public final class SessionServer: @unchecked Sendable {
         paneID: PaneID,
         sessionID: SessionID?
     ) async throws {
+        try await updatePaneSession(tabID: tabID, paneID: paneID, sessionID: sessionID, interrupted: nil)
+    }
+
+    func updatePaneSession(tabID: TabID, paneID: PaneID, sessionID: SessionID?, interrupted: InterruptedWork?) async throws {
         // Refuse a process started for a moving thread before staging; retry validation below
         // has no effects, and is rerun after every conflicting workspace commit.
         let expected = try await enqueue {
@@ -9984,6 +10007,7 @@ public final class SessionServer: @unchecked Sendable {
         try await mutateStateOffQueue({ state in
             guard let index = state.tabs.firstIndex(where: { $0.id == tabID }) else { throw SessionServerError.noSuchTab(tabID) }
             guard let leaf = state.tabs[index].layout.leaf(withID: paneID) else { throw SessionServerError.noSuchPane(paneID) }
+            if let interrupted, !interrupted.matches(state) { throw CancellationError() }
             guard state.tabs[index].spaceID == expected.0, leaf.cwd == expected.1,
                   leaf.agentID == expected.2, leaf.sessionID == expected.3 else {
                 throw SessionServerError.conflict("Pane ownership changed while binding its process.")
@@ -12103,8 +12127,13 @@ public final class SessionServer: @unchecked Sendable {
     /// warning that it found no such session, and will start a new one under its id, then stops it
     /// before it writes anything, and its agent waits (`NativeStartProblem.Kind.resumedAsNew`).
     public func createSession(params: CreateSessionParams, resuming: String? = nil) async throws -> SessionInfo {
-        return try await enqueue {
-            try self.makeSessionOnQueue(params: params, resuming: resuming)
+        try await createSession(params: params, resuming: resuming, interrupted: nil)
+    }
+
+    func createSession(params: CreateSessionParams, resuming: String? = nil, interrupted: InterruptedWork?) async throws -> SessionInfo {
+        try await enqueue {
+            if let interrupted, self.drainingForUpdate || !interrupted.matches(self.store.state) { throw CancellationError() }
+            return try self.makeSessionOnQueue(params: params, resuming: resuming)
         }
     }
 

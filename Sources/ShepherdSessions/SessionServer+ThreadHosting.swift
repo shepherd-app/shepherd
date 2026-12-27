@@ -180,20 +180,26 @@ extension SessionServer {
     }
 
     /// Starts a thread's pi with the host's launch settings; a failure is logged.
-    @MainActor
-    func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil) async {
-        guard let agent = state.agents.first(where: { $0.id == agentID }) else { return }
+    @MainActor @discardableResult
+    func startThreadPi(_ agentID: AgentID, hosting: ThreadHosting, checksResume: Bool = true, model: String? = nil,
+                       interrupted: InterruptedWork? = nil) async -> SessionID? {
+        guard let agent = state.agents.first(where: { $0.id == agentID }), interrupted?.matches(state) != false else { return nil }
         var spawn = AgentSpawn(agent: agent, cwd: "", settings: hosting.launch())
         spawn.mcp = hosting.mcp
         spawn.checksResume = checksResume
+        if let interrupted {
+            spawn.interrupted = interrupted
+            spawn.stillWanted = { [unowned self] in interrupted.matches(self.state) }
+        }
         if let model { spawn.takeModelOverride = { model } }
         do {
-            _ = try await respawnAgent(spawn)
+            return try await respawnAgent(spawn)?.id
         } catch let failed as PaneBindingFailed {
             killSession(failed.sessionID)
         } catch {
             ShepherdLog.warning("start of \(agentID) failed: \(error)")
         }
+        return nil
     }
 
     /// A sign-in landed in this process's own store (a client's, served by the host): every pi thread that stopped because

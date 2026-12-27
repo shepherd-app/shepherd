@@ -415,6 +415,17 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public internal(set) var reviewingHead: String?
     public internal(set) var obsoleteReview: Bool?
     var roundsByHead: [String: Int]?
+    /// One recovery offer per working attempt, including across host restarts.
+    public struct Continuation: Codable, Hashable, Sendable {
+        public let operation: UUID
+        public let conversation: String
+
+        public init(operation: UUID, conversation: String) {
+            self.operation = operation
+            self.conversation = conversation
+        }
+    }
+    public var continuation: Continuation?
     public var reminderID: UUID?
     public var pullRequest: OrchestratorPullRequest?
     /// Kept only until its thread has it.
@@ -436,6 +447,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     }
 
     mutating func set(_ state: State, _ detail: String, at now: Date) {
+        continuation = nil
         reviewMark = nil
         self.state = state
         self.detail = detail
@@ -457,7 +469,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
-        case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID
+        case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, continuation
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
 
@@ -479,6 +491,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)
         obsoleteReview = try c.decodeIfPresent(Bool.self, forKey: .obsoleteReview)
         roundsByHead = try c.decodeIfPresent([String: Int].self, forKey: .roundsByHead)
+        continuation = try c.decodeIfPresent(Continuation.self, forKey: .continuation)
         reminderID = try c.decodeIfPresent(UUID.self, forKey: .reminderID)
         reviewingHead = try? c.decodeIfPresent(String.self, forKey: .reviewingHead)
         reviewRounds = try c.decodeIfPresent(Int.self, forKey: .reviewRounds) ?? 0
