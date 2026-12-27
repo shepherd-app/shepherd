@@ -665,6 +665,7 @@ struct QueueRowView: View, Equatable {
         let text = row.message?.queueLine ?? ""
         let steering = kind == .steering
         let editable = row.message?.isEditable == true
+        let canRunInSubagent = editable && actions.store.supportsQueueSubagent
         SHQueueRow(text, attachments: row.attachments, kind: kind, hovering: hover.hovering, focused: focused, lifted: lift != nil,
                    actions: SHQueueRowActions(
                     steer: id.map { id in { actions.steer(id) } },
@@ -677,7 +678,7 @@ struct QueueRowView: View, Equatable {
                     delete: id.map { id in { actions.delete(id) } },
                     deleteShortcut: deleteShortcut,
                     back: id.map { id in { actions.unsteer(id) } },
-                    subagent: actions.store.supportsQueueSubagent ? id.map { id in { actions.subagent(id) } } : nil),
+                    subagent: canRunInSubagent ? id.map { id in { actions.subagent(id) } } : nil),
                    drag: steering || readOnly ? nil : SHQueueDrag(changed: { actions.drag(row.id, $0) }, ended: { actions.endDrag(row.id, $0) }))
             // The lifted row follows the pointer exactly.
             .transaction(value: lift) { if lift != nil { $0.animation = nil } }
@@ -689,7 +690,7 @@ struct QueueRowView: View, Equatable {
                         Button("Back to the queue") { actions.unsteer(id) }
                     } else {
                         Button(running ? "Steer now" : "Send now") { actions.steer(id) }
-                        if actions.store.supportsQueueSubagent { Button("Run in subagent") { actions.subagent(id) } }
+                        if canRunInSubagent { Button("Run in subagent") { actions.subagent(id) } }
                         if editable { Button("Edit") { actions.edit(id) } }
                         Button("Delete") { actions.delete(id) }
                         Button("Move up") { actions.move(id, by: -1) }

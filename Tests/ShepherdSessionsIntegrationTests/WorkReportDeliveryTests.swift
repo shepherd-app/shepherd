@@ -8,6 +8,36 @@ import ShepherdTestSupport
 
 @Suite("Worker returns", .integrationTimeLimit)
 struct WorkReportDeliveryTests {
+    @Test func onlyThePersonsPasteReachesTheQueueChildDispatcher() throws {
+        let thread = try ThreadEventTests.Thread(bootstrap: false)
+        defer { thread.stop() }
+        let report = NativeWorkReport(work: 1, title: "Finding", status: .quiet, body: "done",
+                                      threadID: nil, pullRequestNumber: nil, clippedSummary: nil)
+        let text = "Warning\n" + report.body
+        let batch = NativeWorkReportBatch(prompt: text, reports: [("Warning\n".utf8.count, report)])
+        let sent = NativeQueuedMessage(id: UUID(), text: text, sentAt: 0)
+        let paste = NativeQueuedMessage(id: UUID(), text: text, sentAt: 1)
+        thread.queue.sync {
+            let state = thread.state
+            state.paused = true
+            state.items = [.init(entry: sent, images: [], workReportBatch: batch), .init(entry: paste, images: [])]
+            let original = state.items
+            var calls: [UUID] = []
+            state.dispatchQueueChild = { id, prompt, _, finish in
+                calls.append(id)
+                #expect(prompt == text)
+                finish(nil)
+            }
+            var result: NativeThreadResult?
+            state.perform(.subagent(id: sent.id), operationID: UUID()) { result = $0 }
+            #expect(result?.failureCode == "read_only")
+            #expect(calls.isEmpty && state.items == original && state.startingQueueChild == nil)
+            state.perform(.subagent(id: paste.id), operationID: UUID()) { result = $0 }
+            #expect(calls == [paste.id])
+            #expect(state.items == [original[0]])
+        }
+    }
+
     @Test func editingAQueuedReturnCannotTransferItsAttribution() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }
