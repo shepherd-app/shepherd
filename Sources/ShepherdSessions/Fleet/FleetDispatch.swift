@@ -1219,7 +1219,13 @@ final class FleetDispatch: @unchecked Sendable {
         }
         switch result {
         case .success(let theirs):
-            guard matchesWorker(theirs, record, createReply: true) else {
+            let receipt = workerReceipt(theirs, record, createReply: true)
+            if receipt == .stale {
+                // A newer push already established delivery. Don't reopen the probe.
+                completion?(.success(record))
+                return
+            }
+            guard receipt.canMerge else {
                 // A mismatched acknowledgement proves neither acceptance nor refusal.
                 roomWaits[id] = nil
                 record.checkingDelivery = true
@@ -1301,7 +1307,8 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// Takes what the target says into the sender's record. A finished sender record never moves back.
     func merge(_ theirs: FleetDispatchRecord, into record: inout FleetDispatchRecord) {
-        guard matchesWorker(theirs, record) else { return }
+        let receipt = workerReceipt(theirs, record)
+        guard receipt.canMerge else { return }
         if record.orchestratorWork != nil {
             // Never apply even a title or activity from a replay or a late report.
             guard record.workerRevision != theirs.workerRevision, record.state.isLive, record.state != .delivering else { return }
@@ -1324,6 +1331,16 @@ final class FleetDispatch: @unchecked Sendable {
             record.workerRevision = theirs.workerRevision
             record.workerStarted = theirs.workerStarted
             record.checkingDelivery = nil
+            if receipt == .missingBranchFacts {
+                // Acknowledge the exact incomplete report without publishing an unverified result.
+                record.state = .failed
+                record.failure = FleetDispatchCode.turnFailed
+                record.failureDetail = "The worker finished without reporting its branch outcome."
+                record.activity = nil
+                record.updatedAt = now
+                releaseSnapshot(id: record.id)
+                return
+            }
             if [.done, .delivering].contains(theirs.state), let text = theirs.resultText {
                 record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
                 record.resultBranchFacts = theirs.resultBranchFacts
@@ -1394,7 +1411,7 @@ final class FleetDispatch: @unchecked Sendable {
 
     /// The Mac running a dispatch told us where it stands (`fleetDispatchChanged`).
     func changed(_ theirs: FleetDispatchRecord, from peer: UUID) -> Bool {
-        guard var record = outbound[theirs.id], speaks(peer, for: record), matchesWorker(theirs, record) else { return false }
+        guard var record = outbound[theirs.id], speaks(peer, for: record), workerReceipt(theirs, record).canMerge else { return false }
         // The thread this sent work to moved on to another Mac: the work is that Mac's now, and so is its result.
         if let moved = theirs.movedOn, record.kind != .move, record.orchestratorWork == nil, record.checkingDelivery != true {
             mergeTitle(theirs, into: &record)
@@ -1621,7 +1638,7 @@ final class FleetDispatch: @unchecked Sendable {
             // A local Stop changes state but not the last accepted receiver revision.
             // Even an exact echo cannot acknowledge a new cancellation.
             if !receipt.state.isLive, let revision = receipt.workerRevision, revision > (record.workerRevision ?? 0),
-               matchesWorker(receipt, record), let hash = Self.receiptHash(receipt) {
+               workerReceipt(receipt, record) == .accept, let hash = Self.receiptHash(receipt) {
                 settled.workerRevision = revision
                 settled.workerReceiptHash = hash
                 confirmed = true
@@ -1827,7 +1844,7 @@ final class FleetDispatch: @unchecked Sendable {
             self?.queue.async {
                 guard let self else { return }
                 var latest = self.outbound[id] ?? record
-                if latest.state == .running, latest.targetHostID == target, let theirs, theirs.id == id, self.matchesWorker(theirs, latest) {
+                if latest.state == .running, latest.targetHostID == target, let theirs, theirs.id == id, self.workerReceipt(theirs, latest).canMerge {
                     switch theirs.state {
                     case .running:
                         latest.activity = theirs.activity ?? latest.activity
@@ -1897,7 +1914,7 @@ final class FleetDispatch: @unchecked Sendable {
     }
 
     func noteWorkerProbe(_ result: Result<FleetDispatchRecord, Error>, for current: FleetDispatchRecord) {
-        if case .success(let receipt) = result, matchesWorker(receipt, current) {
+        if case .success(let receipt) = result, workerReceipt(receipt, current).canMerge {
             workerRetries[current.id] = nil
         } else {
             workerRetries[current.id, default: WorkerBackoff()].failed(at: now)
@@ -1908,7 +1925,7 @@ final class FleetDispatch: @unchecked Sendable {
         guard var record = outbound[id], record.state == .preparing || record.state == .running, speaks(target, for: record) else { return }
         switch result {
         case .success(let theirs):
-            guard matchesWorker(theirs, record) else { return }
+            guard workerReceipt(theirs, record).canMerge else { return }
             let checking = record.checkingDelivery == true
             if checking {
                 guard theirs.id == id, theirs.parentHostID == hostID, theirs.parentAgentID == record.parentAgentID,
