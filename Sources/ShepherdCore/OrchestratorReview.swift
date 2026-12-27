@@ -95,7 +95,9 @@ extension OrchestratorLead {
     }
 
     public mutating func lookupUnavailable(_ thread: AgentID) {
-        guard let index = work.firstIndex(where: { $0.threadID == thread }), work[index].state == .inReview else { return }
+        // The completion lookup runs before turnEnded enters review.
+        guard let index = work.firstIndex(where: { $0.threadID == thread }),
+              [.working, .needsYou, .inReview].contains(work[index].state) else { return }
         work[index].pullRequest?.checks = nil
         if work[index].reviewMark?.action == .readyToMerge {
             work[index].reviewMark = nil

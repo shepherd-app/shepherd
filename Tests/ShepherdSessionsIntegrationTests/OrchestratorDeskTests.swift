@@ -402,6 +402,39 @@ struct OrchestratorDeskTests {
         #expect((try? await blocking({ try receiver.value.readReply(timeout: .milliseconds(300)) })) == nil)
     }
 
+    @Test func offlineCompletionAfterOrdinaryPollRecoversWithoutAnotherTurn() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "A", brief: "Say hello"))
+        try await s.runs(1)
+        let worker = try #require(s.thread(1))
+        var now = ContinuousClock.now
+        var offline = true
+        var failures = 0
+        var hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+            guard cwd == worker.worktreePath else { return nil }
+            if offline {
+                #expect(s.record[1]?.state == .working)
+                failures += 1
+                throw URLError(.notConnectedToInternet)
+            }
+            return ThreadPullRequest(ref: .init(kind: .pullRequest, repo: "acme/shop", number: 10),
+                                     state: .open, headRefOid: "new")
+        }, removeWorktreeAgent: { _ in nil })
+        hosting.now = { now }
+        let links = s.h.server.servePullRequestLinks(hosting)
+        await links.poll()
+        #expect(failures == 1)
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        #expect(failures >= 2)
+        offline = false
+        now += PullRequestLinks.pollInterval
+        await links.poll()
+        try await eventuallyOnMain("recovered on poll alone") { s.record[1]?.pullRequest?.head == "new" }
+    }
+
     @Test func firstOfflinePollRetriesWithinBudgetAndRevokesStaleReadiness() async throws {
         let s = try await Setup()
         defer { s.stop() }
@@ -415,16 +448,19 @@ struct OrchestratorDeskTests {
         link.checks = .absent
         var offline = true
         let calls = Locked(0)
-        let hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
+        var now = ContinuousClock.now
+        var hosting = PullRequestLinkHosting(closeOnMerge: { false }, lookup: { cwd in
             guard cwd == worker.worktreePath else { return nil }
             calls.withValue { $0 += 1 }
             if offline { throw URLError(.notConnectedToInternet) }
             return link
         }, removeWorktreeAgent: { _ in nil })
+        hosting.now = { now }
         let links = s.h.server.servePullRequestLinks(hosting)
         await links.poll()
         #expect(links.links[worker.id] == nil)
         offline = false
+        now += PullRequestLinks.pollInterval
         await links.poll()
         try await eventuallyOnMain("found after transient error") { s.record[1]?.pullRequest?.head == "abc" }
         _ = try await s.desk.perform(.review(work: 1, head: "abc", action: .readyToMerge,
@@ -436,8 +472,36 @@ struct OrchestratorDeskTests {
         #expect(s.record[1]?.pullRequest?.checks == nil)
         links.forget(worker.id)
         calls.withValue { $0 = 0 }
-        for _ in 0..<7 { await links.poll() }
+        for _ in 0..<7 {
+            now += PullRequestLinks.pollInterval
+            await links.poll()
+            await links.poll() // same instant cannot spend another retry
+        }
         #expect(calls.withValue { $0 } == 4)
+        for _ in 0..<6 {
+            now += PullRequestLinks.pollInterval
+            await links.poll()
+        }
+        #expect(calls.withValue { $0 } == 6)
+        offline = false
+        link = ThreadPullRequest(ref: ref, state: .open, headRefOid: "next")
+        now += PullRequestLinks.pollInterval * 4
+        await links.poll()
+        try await eventuallyOnMain("new head after extended outage") { s.record[1]?.pullRequest?.head == "next" }
+        for head in ["abc", "next"] {
+            await #expect(throws: OrchestratorRefusal.self) {
+                try await s.desk.perform(.review(work: 1, head: head, action: .readyToMerge,
+                                                 evidence: "Old suite", proof: .local), from: s.lead)
+            }
+        }
+        offline = true
+        links.forget(worker.id)
+        await links.poll()
+        let beforeStop = calls.withValue { $0 }
+        try await s.h.server.stopOrchestrator(s.lead)
+        now += PullRequestLinks.pollInterval * 5
+        await links.poll()
+        #expect(calls.withValue { $0 } == beforeStop)
     }
 
     @Test func anOrdinaryThreadCannotDispatch() async throws {

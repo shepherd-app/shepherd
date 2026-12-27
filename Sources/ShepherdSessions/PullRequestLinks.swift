@@ -93,6 +93,7 @@ extension ThreadPullRequest {
 public struct PullRequestLinkHosting {
     /// Settings ▸ Worktrees ▸ Close threads when their pull request merges (`HostSettings.closeOnMerge`).
     public var closeOnMerge: @MainActor () -> Bool
+    var now: @MainActor () -> ContinuousClock.Instant = { .now }
     /// The branch's pull request in a checkout; nil for none. Throws when gh couldn't say.
     public var lookup: @MainActor (_ cwd: String) async throws -> ThreadPullRequest?
     /// The pull request at a URL (a loop's, whose Build thread is gone). Throws when gh couldn't say.
@@ -220,8 +221,9 @@ public final class PullRequestLinks {
     private var seenOpen: [AgentID: ForgeItemRef] = [:]
     /// Threads the poll has looked up at least once in this host's run.
     private var polled: Set<AgentID> = []
-    /// Bounded extra poll passes when the host has no link yet (especially just after restart).
-    private var initialFailures: [AgentID: Int] = [:]
+    /// Missing review links retry after 1, 1, 2, then at most 4 poll intervals.
+    private static let retryIntervals = [1, 1, 2, 4]
+    private var reviewRetries: [AgentID: (step: Int, due: ContinuousClock.Instant)] = [:]
     /// Threads whose turn runs: the one that ends looks its link up again.
     private var working: Set<AgentID> = []
     private var closing: Set<AgentID> = []
@@ -298,20 +300,15 @@ public final class PullRequestLinks {
                    await hosting.knowsHost(other.host, cwd) {
                     server?.runPullRequestSeen(id, url: other.url, head: other.headRefName)
                 }
-                if state.agents.contains(where: { $0.orchestrator?.work(of: id)?.state == .inReview }) {
-                    server?.orchestratorDesk?.pullRequestLookupFailed(id)
-                    if links[id] == nil, initialFailures[id, default: 0] < 3 {
-                        initialFailures[id, default: 0] += 1
-                        polled.remove(id)
-                    }
-                }
+                // Completion awaits this lookup before moving the worker into review.
+                server?.orchestratorDesk?.pullRequestLookupFailed(id)
                 // A loop's Build thread may have no link to keep it in the poll.
                 if await server?.loopBuildLookupFailed(id) == true { polled.remove(id) }
                 return nil
             }
         }
         guard workspace?.agents.contains(where: { $0.id == id }) == true else { return nil }
-        initialFailures[id] = nil
+        if found != nil { reviewRetries[id] = nil }
         if links[id] != found {
             links[id] = found
             hosting.changed()
@@ -332,13 +329,13 @@ public final class PullRequestLinks {
     public func startPolling() -> Task<Void, Never> {
         Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.pollInterval)
+                do { try await Task.sleep(for: Self.pollInterval) } catch { return }
                 await self?.poll()
             }
         }
     }
 
-    /// Every thread once per run, then only those with an open pull request or a merged one kept open;
+    /// Every thread once per run, then missing review links, open pulls and merged ones kept open;
     /// then loops' open pull requests whose Build thread is gone. A merge can't be undone, so a kept
     /// thread is only checked on this Mac, and asked about again when nothing there keeps it.
     public func poll() async {
@@ -346,11 +343,18 @@ public final class PullRequestLinks {
         // Deleted threads' links go with them.
         let ids = Set(state.agents.map(\.id))
         for id in Set(links.keys).union(closeNotes.keys).union(polled) where !ids.contains(id) { forget(id) }
+        // A turn-end lookup can fail before inReview is published, even after the
+        // ordinary one-shot poll. Derive eligibility here, not from the failure.
+        let reviewing = Set(state.agents.compactMap(\.orchestrator).filter { !$0.stopped }
+            .flatMap { $0.work }.filter { $0.state == .inReview }.compactMap(\.threadID))
+        reviewRetries = reviewRetries.filter { reviewing.contains($0.key) }
         passAnswers = [:]
         for agent in state.agents where state.isOrdinaryThread(agent) {
             let id = agent.id
             let lookedUp = polled.contains(id)
-            guard !lookedUp || links[id]?.isOpen == true || closeNotes[id] != nil else { continue }
+            let missingReview = reviewing.contains(id) && links[id] == nil
+            if missingReview, let retry = reviewRetries[id], hosting.now() < retry.due { continue }
+            guard !lookedUp || missingReview || links[id]?.isOpen == true || closeNotes[id] != nil else { continue }
             polled.insert(id)
             guard GitWorktree.isRepo(Self.cwd(of: agent, in: state)) else { continue }
             if lookedUp, links[id]?.state == .merged {
@@ -358,6 +362,11 @@ public final class PullRequestLinks {
                 guard !closing.contains(id), await closeTarget(id) != nil else { continue }
                 await refresh(id)
             } else {
+                if missingReview {
+                    let step = reviewRetries[id]?.step ?? 0
+                    let due = hosting.now() + Self.pollInterval * Self.retryIntervals[step]
+                    reviewRetries[id] = (min(step + 1, Self.retryIntervals.count - 1), due)
+                }
                 _ = await refresh(id, usingPassAnswer: true)
             }
         }
@@ -376,7 +385,7 @@ public final class PullRequestLinks {
         let noted = closeNotes.removeValue(forKey: id) != nil
         seenOpen.removeValue(forKey: id)
         polled.remove(id)
-        initialFailures[id] = nil
+        reviewRetries[id] = nil
         if had || noted { hosting.changed() }
     }
 
