@@ -208,6 +208,58 @@ struct PullRequestLinksTests {
         #expect(queries.busy.isEmpty)
     }
 
+    /// The chat lives outside the checkout, so the occupancy check cannot mask
+    /// losing its input in deleteAgent's recursive side-chat cleanup.
+    @Test(arguments: ["active", "queued", "offline"])
+    func aMergeCannotDiscardSideChatInput(_ mode: String) async throws {
+        let setup = try await Setup()
+        defer { setup.stop() }
+        let server = setup.h.server, parent = setup.agentID
+        let rowID = UUID()
+        let chatID: AgentID
+        let live: PiAgent?
+        let storage = AgentRecoveryStore(directory: setup.h.dir.appendingPathComponent("agent-recovery"))
+        if mode == "offline" {
+            let space = try #require(server.state.spaces.first)
+            var chat = Fixture.agent(in: space)
+            chat.agent.sideChatOf = parent
+            chatID = chat.agent.id
+            try await server.addAgent(chat.agent, withTab: chat.tab)
+            let row = RPCThreadState.QueueItem(entry: .init(id: rowID, text: "unread", sentAt: 1), images: [])
+            try storage.save(.init(sessionID: "offline", active: false, items: [row], pending: [],
+                                   paused: true, mode: .oneAtATime), for: chatID)
+            live = nil
+        } else {
+            let pi = try await PiAgent.launch(on: setup.h, cwd: setup.repo)
+            chatID = pi.agent.id
+            try await server.commitStateOffQueue { state in
+                let index = try #require(state.agents.firstIndex { $0.id == chatID })
+                state.agents[index].sideChatOf = parent
+            }
+            _ = try await pi.send("stall", from: try await pi.ready())
+            let running = try await pi.snapshot("active side chat") { @Sendable snapshot in snapshot.running }
+            if mode == "queued" {
+                _ = try await pi.send("unread", operationID: rowID, from: running)
+                _ = try await pi.snapshot("queued side chat input") { @Sendable snapshot in snapshot.queue?.items.first?.id == rowID }
+            }
+            live = pi
+        }
+        let links = serve(setup)
+        await merge(setup, links)
+        #expect(server.state.agents.contains { $0.id == parent })
+        #expect(server.state.agents.contains { $0.id == chatID && $0.sideChatOf == parent })
+        #expect(links.closeNotes[parent] != nil && !setup.deletedOnGitHub)
+        #expect(FileManager.default.fileExists(atPath: setup.path))
+        if let live {
+            let snapshot = try await live.snapshot()
+            #expect(snapshot.running)
+            if mode == "queued" { #expect(snapshot.queue?.items.first?.id == rowID) }
+        } else {
+            let saved = try Data(contentsOf: storage.file(for: chatID))
+            #expect(try JSONDecoder().decode(AgentRecoveryStore.Checkpoint.self, from: saved).items.first?.entry.id == rowID)
+        }
+    }
+
     /// A lookup that failed (waking, offline) is not "no pull request".
     @Test func aFailedLookupKeepsTheLinkForTheNextPoll() async throws {
         let setup = try await Setup()
