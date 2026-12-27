@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import ShepherdCore
 import ShepherdProtocol
@@ -223,7 +224,32 @@ struct AgentStartupTests {
         #expect(prepared && server.state.agents.isEmpty && server.state.tabs.isEmpty)
     }
 
-    @Test @MainActor func queuedLaunchCannotOvertakeFleetWriteInvalidation() async throws {
+    private final class PartialDeletion: FleetSecurityKeychain {
+        enum Failure: Error { case fallback }
+        let failRead: Bool
+        let primaryDeleted = Mutex(false)
+        let beforeDelete: @Sendable () -> Void
+
+        init(failRead: Bool, beforeDelete: @escaping @Sendable () -> Void) {
+            self.failRead = failRead
+            self.beforeDelete = beforeDelete
+        }
+
+        func read(service: String, account: String) throws -> String? {
+            if account == "fallback", failRead { throw Failure.fallback }
+            return "fixture"
+        }
+
+        func write(_ value: String?, service: String, account: String) throws {
+            #expect(value == nil)
+            if account == "fallback" { throw Failure.fallback }
+            beforeDelete()
+            primaryDeleted.withLock { $0 = true }
+        }
+    }
+
+    @Test(arguments: ["file", "fallbackRead", "fallbackDelete"]) @MainActor
+    func queuedLaunchCannotOvertakeFleetWriteInvalidation(_ operation: String) async throws {
         let host = try isolatedHost()
         defer { host.stop() }
         let server = host.server
@@ -254,6 +280,20 @@ struct AgentStartupTests {
                         result.resume(returning: error is AgentStartFailure)
                     }
                 }
+                if operation != "file" {
+                    let fake = PartialDeletion(failRead: operation == "fallbackRead") {
+                        #expect(throws: AgentStartFailure.self) { try fence.check(in: server.state, offer: server.harnessOffer) }
+                    }
+                    let entry = FleetSecurityKeychainEntry(engine: .kestrel, id: "fixture", service: "fixture",
+                                                           account: "primary", fallbackAccounts: ["fallback"], exclusionNames: [])
+                    let source = FleetSecurityKeychainSource(keychain: fake, exclusions: exclusions, entries: [entry],
+                                                             offer: server.harnessOffer) { entry in
+                        server.invalidateHarnessModels(entry.engine)
+                    }
+                    #expect(throws: PartialDeletion.Failure.self) { try source.write(entry.unit, nil, origin: "fixture") }
+                    #expect(fake.primaryDeleted.withLock { $0 })
+                    return
+                }
                 let source = FleetHarnessAuthSource(file: auth, kind: .kestrelOpenAI, exclusions: exclusions) {
                     server.harnessAuthSyncWrote(.kestrel)
                 }
@@ -263,7 +303,7 @@ struct AgentStartupTests {
             }
         }
         #expect(refused)
-        #expect(FileManager.default.fileExists(atPath: auth.path))
+        if operation == "file" { #expect(FileManager.default.fileExists(atPath: auth.path)) }
         #expect(await server.listSessions().isEmpty)
     }
 
@@ -333,6 +373,61 @@ struct AgentStartupTests {
         #expect(agent.engine == nil && agent.model == nil)
     }
 
+    @Test @MainActor func explicitResumeCannotBecomeFreshWithDefaults() async throws {
+        let host = try isolatedHost()
+        defer { host.stop() }
+        let server = host.server
+        let space = Space(name: "scratch", path: host.dir.path)
+        try await server.addSpace(space)
+        let model = "pi:anthropic/claude-opus-4-5"
+        let hosting = ThreadHosting(defaults: {
+            .init(model: model, thinking: .low, serviceTier: .standard, worktreeBaseMode: .fresh, worktreeFetchBeforeCreate: false)
+        }, launch: { .init() }, shell: { fatalError() })
+        let id = AgentID()
+        let session = UUID().uuidString
+        let root = server.pi.sessionsRoot
+        var request = RemoteCreateAgentRequest(spaceID: space.id, cwd: space.path, model: nil, thinking: nil, initialPrompt: nil)
+        request.agentID = id
+        request.piSessionID = session
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, reservedAgentID: id,
+                                    model: model, thinking: .low, piSessionID: session)
+        func refused() async {
+            await #expect(throws: AgentStartFailure.self) { try await server.startRequestedAgent(request, hosting: hosting) }
+            await #expect(throws: AgentStartFailure.self) { try await server.admittedLaunch(config) }
+            #expect(server.state.agents.isEmpty && server.state.tabs.isEmpty)
+            #expect(await server.listSessions().isEmpty)
+            #expect(!PiSessionFile.exists(sessionID: id.rawValue, cwd: space.path, sessionsRoot: root))
+        }
+        await refused()
+        #expect(!PiSessionFile.exists(sessionID: session, cwd: space.path, sessionsRoot: root))
+        try #require(PiSessionFile.seedIfMissing(sessionID: session, cwd: space.path, sessionsRoot: root))
+        let file = try #require(PiSessionFile.file(sessionID: session, cwd: space.path, sessionsRoot: root))
+        let header = try Data(contentsOf: file)
+        await refused()
+        #expect(try Data(contentsOf: file) == header)
+        for type in ["message", "custom_message"] {
+            func transcript(_ content: String) -> Data {
+                let event = type == "message"
+                    ? #"{"type":"message","message":{"role":"user","content":\#(content)}}"#
+                    : #"{"type":"custom_message","content":\#(content)}"#
+                return header + Data((event + "\n").utf8)
+            }
+            for blank in ["\"\"", #"" \t\n""#, #"[{"type":"text","text":""},{"type":"text","text":"  "}]"#] {
+                let bytes = transcript(blank)
+                try bytes.write(to: file)
+                await refused()
+                #expect(try Data(contentsOf: file) == bytes)
+            }
+            try transcript(#"[{"type":"text","text":" "},{"type":"image","mimeType":"image/png","data":"AQ=="}]"#).write(to: file)
+            let admission = try await server.launchAdmission(config, id: id)
+            #expect(admission.resume?.file == file)
+        }
+        // A new thread may reserve its own identifier without requesting a resume.
+        request.piSessionID = nil
+        let created = try await server.startRequestedAgent(request, hosting: hosting)
+        #expect(created == id && server.state.agents.first?.model == "anthropic/claude-opus-4-5")
+    }
+
     @Test @MainActor func resumeRequiresValidHistoryAndOriginalFile() async throws {
         let host = try isolatedHost()
         defer { host.stop() }
@@ -369,7 +464,7 @@ struct AgentStartupTests {
         #expect(await server.listSessions().isEmpty)
     }
 
-    @Test(arguments: ["remove", "replace", "rewrite", "unchanged"]) @MainActor
+    @Test(arguments: ["remove", "replace", "rewrite", "unchanged", "explicitHeader"]) @MainActor
     func resumeRetryNeverTransfersOpeningToAnotherConversation(_ mutation: String) async throws {
         let host = try isolatedHost()
         defer { host.stop() }
@@ -378,7 +473,9 @@ struct AgentStartupTests {
         try await server.addSpace(space)
         let id = AgentID()
         let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path, reservedAgentID: id,
-                                    thinking: .low, initialPrompt: "tools:0 retained")
+                                    model: mutation == "explicitHeader" ? "pi:anthropic/claude-opus-4-5" : nil,
+                                    thinking: .low, initialPrompt: "tools:0 retained",
+                                    piSessionID: mutation == "explicitHeader" ? id.rawValue : nil)
         let root = server.pi.sessionsRoot
         try #require(PiSessionFile.seedIfMissing(sessionID: id.rawValue, cwd: space.path, sessionsRoot: root))
         let file = try #require(PiSessionFile.file(sessionID: id.rawValue, cwd: space.path, sessionsRoot: root))
@@ -394,6 +491,7 @@ struct AgentStartupTests {
         let original = try #require(server.state.agents.first)
         let pi = PiAgent(host: host, agent: original, sessionID: receipt.sessionID, log: log)
         switch mutation {
+        case "explicitHeader": try header.write(to: file)
         case "remove": try FileManager.default.removeItem(at: file)
         case "replace": try history.write(to: file, options: .atomic)
         case "rewrite":
@@ -412,6 +510,7 @@ struct AgentStartupTests {
         #expect(server.state.tabs.first?.layout.firstLeaf.sessionID == receipt.sessionID)
         #expect(pi.stdin("prompt").isEmpty)
         if mutation == "remove" { #expect(!FileManager.default.fileExists(atPath: file.path)) }
+        if mutation == "explicitHeader" { #expect(try Data(contentsOf: file) == header) }
     }
 
     @Test @MainActor func retryTransfersOnlyUnreadOpeningOnce() async throws {

@@ -2364,7 +2364,7 @@ public final class SessionServer: @unchecked Sendable {
                 if let securityKeychain {
                     let entries = FleetSecurityKeychainEntry.defaults(supportDirectory: supportDirectory)
                     service.syncEngine.add(FleetSecurityKeychainSource(keychain: securityKeychain, exclusions: kept,
-                                                                       entries: entries) { [weak self] entry in
+                                                                       entries: entries, offer: harnessOffer) { [weak self] entry in
                         self?.harnessSecurityAuthSyncWrote(entry)
                     })
                 }
