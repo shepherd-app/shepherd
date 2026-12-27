@@ -118,7 +118,23 @@ final class OrchestratorDesk {
     func perform(_ request: OrchestratorCall, from id: AgentID) async throws -> String {
         guard let current = lead(id) else { throw OrchestratorRefusal("This thread is not an Orchestrator.") }
         switch request {
-        case .status(let work):
+        case .status(let work, let report, let offset):
+            if let report {
+                guard let work, let item = current[work], let archive = item.reviewArchive,
+                      report > 0, (offset ?? 0) >= 0 else { throw OrchestratorRefusal("Specify work with retained reviews and a positive report number.") }
+                let store = OrchestratorReports(root: server.store.url.deletingLastPathComponent(), owner: id, archive: archive)
+                let page: OrchestratorReports.Page = try await withCheckedThrowingContinuation { done in
+                    server.reportFiles.async {
+                        do { done.resume(returning: try store.page(work: item, number: report, offset: offset ?? 0)) }
+                        catch { done.resume(throwing: error as? OrchestratorRefusal ?? OrchestratorReports.unavailable) }
+                    }
+                }
+                guard let latest = lead(id), latest[work]?.reviewArchive == archive else {
+                    throw OrchestratorRefusal("This review is no longer available.")
+                }
+                return page.render(in: latest)
+            }
+            guard offset == nil else { throw OrchestratorRefusal("Specify a report for this offset.") }
             if let work {
                 guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
                 return OrchestratorText.detail(item, in: current, agents: server.state.agents, lastMessage: item.threadID.flatMap(server.lastAssistantText))
@@ -146,6 +162,7 @@ final class OrchestratorDesk {
         case .send(let work, let text):
             guard !current.stopped else { throw OrchestratorRefusal("The person stopped this work. Wait for them to write to you.") }
             guard let item = current[work] else { throw OrchestratorRefusal("There is no W\(work).") }
+            guard item.reviewStorageFailed != true else { throw OrchestratorReports.unavailable }
             guard let thread = item.threadID else { throw OrchestratorRefusal("W\(work) has no thread to write to. Dispatch new work instead.") }
             let name = server.state.agents.first { $0.id == id }?.name ?? "Orchestrator"
             guard await deliver(AgentMessageFraming.framed(from: name, text), to: thread) else {
@@ -318,6 +335,16 @@ final class OrchestratorDesk {
     }
 
     private func turnEnded(_ agent: AgentID, _ failure: TurnFailure?, lead id: AgentID) async {
+        if lead(id)?.work(of: agent)?.reviews != nil {
+            await server.flushReviewReports()
+            if lead(id)?.work(of: agent)?.reviewStorageFailed == true {
+                await note(id) { lead, now in
+                    lead.needsPerson(agent, OrchestratorReports.unavailable.description, tellLead: true, at: now)
+                }
+                tell(id)
+                return
+            }
+        }
         if let failure {
             let reason = failure.message ?? "Its turn failed."
             if ProviderLimit.isLimit(reason), await moveOffLimit(agent, lead: id, reason: reason) { return }
@@ -396,7 +423,8 @@ final class OrchestratorDesk {
 
     /// Closes a settled thread with its checkout. One that holds work nothing else has is kept: `closeBlocker` says so.
     private func close(_ agent: AgentID, of id: AgentID) async {
-        guard let item = server.state.agents.first(where: { $0.id == agent }), item.status != .working, item.status != .blocked else { return }
+        guard lead(id)?.work(of: agent)?.reviewStorageFailed != true,
+              let item = server.state.agents.first(where: { $0.id == agent }), item.status != .working, item.status != .blocked else { return }
         do {
             if let path = item.worktreePath {
                 let head = server.pullRequestLinks?.links[agent]?.headRefOid ?? ""
@@ -512,6 +540,7 @@ final class OrchestratorDesk {
 
     /// Once a minute, and as the host starts: work that waited out a restart, deleted threads, quiet ones, and news not delivered yet.
     func tick() async {
+        server.queue.async { [server] in server.pruneReviewReports() }
         let agents = Dictionary(server.state.agents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for leadAgent in leads {
             guard let current = leadAgent.orchestrator else { continue }

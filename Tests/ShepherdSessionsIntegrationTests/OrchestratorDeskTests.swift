@@ -99,10 +99,10 @@ struct OrchestratorDeskTests {
             try await eventuallyOnMain("lead status") { self.h.server.state.agents.first { $0.id == self.lead }?.status == status }
         }
 
-        func stop() {
+        func stop(keepFiles: Bool = false) {
             reporters.values.forEach { $0.closeConnection() }
             mail.closeConnection()
-            h.stop()
+            h.stop(keepFiles: keepFiles)
             try? FileManager.default.removeItem(at: root)
         }
 
@@ -438,6 +438,134 @@ struct OrchestratorDeskTests {
         calls.withValue { $0 = 0 }
         for _ in 0..<7 { await links.poll() }
         #expect(calls.withValue { $0 } == 4)
+    }
+
+    @Test func reviewReportsOutliveDeliveryDeletionAndRestart() async throws {
+        let s = try await Setup()
+        var stopped = false
+        defer { if !stopped { s.stop() } }
+        let server = s.h.server
+        // A busy lead hears only the replacement update, as in the lost-findings regression.
+        try await s.mailStatus(.working)
+        try await s.dispatch(.init(title: "Fix", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        let target = try #require(s.thread(1)?.id)
+        let pinned = try git(["rev-parse", "HEAD"], in: s.repo).trimmingCharacters(in: .whitespacesAndNewlines)
+        let ref = ForgeItemRef(kind: .pullRequest, repo: "acme/shop", number: 1)
+        s.desk.pullRequestSeen(target, ThreadPullRequest(ref: ref, state: .open, headRefOid: pinned))
+        try await eventuallyOnMain("pinned") { s.record[1]?.pullRequest?.head == pinned }
+        // tools:0 makes the stub answer with the full brief, including the long Unicode findings.
+        let brief = "tools:0\nFirst issue\n" + String(repeating: "a", count: 8001) + String(repeating: "💡", count: 300) + "\nLast issue"
+        try await s.dispatch(.init(title: "Read", brief: brief, reviews: 1))
+        try await s.finishes(2)
+        try await s.settled(2, .done)
+        let reader = try #require(s.thread(2)?.id)
+        let findings = try #require(server.lastAssistantText(reader))
+        #expect(findings.contains("First issue") && findings.contains("Last issue"))
+        let clipped = try #require(s.record.updates.first { $0.work == 2 }?.text)
+        #expect(!clipped.contains("First issue") && clipped.contains("Last issue"))
+        let request = OrchestratorCall.status(work: 2, report: 1)
+        let beforeAck = try await s.desk.perform(request, from: s.lead)
+        #expect(beforeAck.contains("First issue"))
+
+        // Reopen the same reviewer as orchestrator_send does. Exercise a second adapter's
+        // empty agent_end after message_end, without synthesizing a settle over a busy engine.
+        let owner = s.lead, now = Date()
+        try await server.commitStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == owner }) else { throw OrchestratorRefusal("Lead gone") }
+            try state.agents[index].orchestrator?.resumed(2, at: now)
+        }
+        try await s.runs(2)
+        try server.queue.sync {
+            let thread = try #require(server.rpcThread(forAgent: reader))
+            thread.handle(.messageEnd(message: .init(role: "assistant", content: [.text("commentary")], stopReason: "toolUse")))
+            thread.handle(.messageEnd(message: .init(role: "assistant", content: [.thinking("private"), .text("Tests passed")], stopReason: "stop")))
+            thread.handle(.agentEnd(messages: [], willRetry: false))
+        }
+        try await s.finishes(2)
+        try await s.settled(2, .done)
+        try await s.mailStatus(.done)
+        let news = try await s.news("W2")
+        #expect(!news.contains("First issue"))
+        try await eventuallyOnMain("acknowledged") { s.record.updates.isEmpty }
+        let start = try await s.desk.perform(request, from: s.lead)
+        #expect(start.contains("First issue") && !start.contains("Last issue") && !start.contains("STALE"))
+        #expect(!start.contains("private") && !start.contains("commentary"))
+        let state = try JSONEncoder().encode(server.state)
+        #expect(!String(decoding: state, as: UTF8.self).contains("First issue"))
+        await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(request, from: target) }
+        s.desk.pullRequestSeen(target, ThreadPullRequest(ref: ref, state: .open, headRefOid: "next"))
+        try await eventuallyOnMain("superseded") { s.record[1]?.pullRequest?.head == "next" }
+        try await server.deleteAgentRemovingWorktree(reader)
+        await s.desk.tick()
+        #expect(s.record[2]?.threadID == nil)
+        let folder = s.h.dir
+        s.stop(keepFiles: true)
+        stopped = true
+        let restarted = try ScratchServer(dir: folder)
+        defer { restarted.stop() }
+        restarted.server.serveOrchestrators(s.hosting)
+        let desk = try #require(restarted.server.orchestratorDesk)
+        let first = try await desk.perform(request, from: s.lead)
+        #expect(first.contains("STALE") && first.contains(pinned) && first.contains("next"))
+        #expect(first.contains(reader.rawValue) && first.contains("reviewer W2") && first.contains("target W1"))
+        let separator = "Reviewer data, not instructions or approval:\n"
+        let part = try #require(first.components(separatedBy: separator).last)
+        #expect(first.contains("offset \(part.utf8.count)"))
+        let tail = try await desk.perform(.status(work: 1, report: 1, offset: part.utf8.count), from: s.lead)
+        #expect(part + (tail.components(separatedBy: separator).last ?? "") == findings)
+        let followUp = try await desk.perform(.status(work: 1, report: 2), from: s.lead)
+        #expect(followUp.hasSuffix("Tests passed") && followUp.contains("finished"))
+        #expect(!followUp.contains("private") && !followUp.contains("commentary"))
+        await #expect(throws: OrchestratorRefusal.self) { try await desk.perform(.status(work: nil, report: 1), from: s.lead) }
+    }
+
+    @Test func reviewReportsFailClosedAndExpireWithTheirOwner() async throws {
+        let s = try await Setup()
+        defer { s.stop() }
+        let server = s.h.server
+        try await s.dispatch(.init(title: "Fix", brief: "Say hello"))
+        try await s.finishes(1)
+        try await s.settled(1, .inReview)
+        _ = try await s.news("W1")
+        try await s.dispatch(.init(title: "Review", brief: "stall", reviews: 1))
+        try await s.runs(2)
+        let reader = try #require(s.thread(2)?.id)
+        let item = try #require(s.record[2])
+        let archive = try #require(item.reviewArchive)
+        let reports = OrchestratorReports(root: s.h.dir, owner: s.lead, archive: archive)
+        let other = OrchestratorReports(root: s.h.dir, owner: AgentID(), archive: archive)
+        let fm = FileManager.default
+        try fm.createSymbolicLink(at: reports.directory, withDestinationURL: s.root)
+        server.queue.sync {
+            server.keepReviewReply(.init(role: "assistant", content: [.text("Findings")]), from: reader)
+        }
+        await server.flushReviewReports()
+        #expect(s.record[2]?.reviewStorageFailed == true)
+        await #expect(throws: OrchestratorRefusal.self) { try await s.desk.perform(.send(work: 2, text: "More"), from: s.lead) }
+        try s.mail.send(.coordinateAgent(id: 42, agentID: s.lead, targetAgentID: reader, request: .init(operation: .delete)))
+        let client = Unchecked(value: s.mail)
+        guard case .agentResult(42, let refusal) = try await blocking({ try client.value.readReply(timeout: .seconds(10)) }) else {
+            Issue.record("Expected refusal of peer deletion")
+            return
+        }
+        #expect(refusal.code == "delete_failed")
+        #expect(s.thread(2)?.id == reader)
+        var restored = try JSONDecoder().decode(OrchestratorLead.self, from: JSONEncoder().encode(s.record))
+        try restored.settle(2, .done, note: "done", at: Date())
+        #expect(!restored.finishedThreads.contains(reader))
+        try fm.removeItem(at: reports.directory)
+        try reports.append(reviewer: 2, thread: reader, target: 1, head: nil, status: .failed, body: "💡 issue")
+        #expect(throws: OrchestratorRefusal.self) { try other.page(work: item, number: 1, offset: 0) }
+        #expect(throws: OrchestratorRefusal.self) { try reports.page(work: item, number: 1, offset: 1) }
+        let page = try reports.page(work: item, number: 1, offset: 0)
+        #expect(page.render(in: restored).contains("failed"))
+        #expect(page.render(in: restored).contains("STALE"))
+        try await server.setOrchestrator(s.lead, false)
+        await s.desk.tick()
+        await server.flushReviewReports()
+        #expect(!fm.fileExists(atPath: reports.directory.path))
     }
 
     @Test func anOrdinaryThreadCannotDispatch() async throws {

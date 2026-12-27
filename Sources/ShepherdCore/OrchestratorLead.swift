@@ -137,6 +137,13 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// exists, so nothing it does can come first; the brief stays until it does.
     public mutating func claim(_ id: Int, thread: AgentID, branch: String?, at now: Date) -> Bool {
         guard !stopped, let index = index(id), work[index].state == .waiting, blocker(of: work[index]) == nil else { return false }
+        // The host replays this mutation before committing. Reuse the first reviewer's
+        // already allocated identity so the archive is stable across replay and new heads.
+        if let target = work[index].reviews, let parent = self.index(target) {
+            let archive = work[parent].reviewArchive ?? UUID(uuidString: thread.rawValue)
+            work[parent].reviewArchive = archive
+            work[index].reviewArchive = archive
+        }
         work[index].threadID = thread
         work[index].branch = branch
         work[index].set(.working, "", at: now)
@@ -288,7 +295,7 @@ public struct OrchestratorLead: Codable, Hashable, Sendable {
     /// Threads whose work is over and heard of: closed once the lead rests. Not what the person stopped, which they may resume.
     public var finishedThreads: [AgentID] {
         work.compactMap { item in
-            guard !item.state.isOpen, item.detail != Self.stoppedByPerson, !updates.contains(where: { $0.work == item.id }) else { return nil }
+            guard item.reviewStorageFailed != true, !item.state.isOpen, item.detail != Self.stoppedByPerson, !updates.contains(where: { $0.work == item.id }) else { return nil }
             return item.threadID
         }
     }
@@ -410,6 +417,9 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
     public var thinking: ThinkingLevel?
     public var after: [Int] = []
     public var reviews: Int?
+    /// Host-only bodies share a namespace with the target, even after one of the work rows ages out.
+    public var reviewArchive: UUID?
+    public var reviewStorageFailed: Bool?
     public var reviewRounds = 0
     public internal(set) var reviewMark: OrchestratorReviewMark?
     public internal(set) var reviewingHead: String?
@@ -457,7 +467,7 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, kind, spaceID, state, detail, threadID, branch, model, thinking, after, reviews, reviewRounds
-        case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID
+        case reviewMark, reviewingHead, obsoleteReview, roundsByHead, reminderID, reviewArchive, reviewStorageFailed
         case pullRequest, brief, reminded, createdAt, updatedAt
     }
 
@@ -476,6 +486,8 @@ public struct OrchestratorWork: Identifiable, Codable, Hashable, Sendable {
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
         after = try c.decodeIfPresent([Int].self, forKey: .after) ?? []
         reviews = try c.decodeIfPresent(Int.self, forKey: .reviews)
+        reviewArchive = try c.decodeIfPresent(UUID.self, forKey: .reviewArchive)
+        reviewStorageFailed = try c.decodeIfPresent(Bool.self, forKey: .reviewStorageFailed)
         reviewMark = try? c.decodeIfPresent(OrchestratorReviewMark.self, forKey: .reviewMark)
         obsoleteReview = try c.decodeIfPresent(Bool.self, forKey: .obsoleteReview)
         roundsByHead = try c.decodeIfPresent([String: Int].self, forKey: .roundsByHead)

@@ -1173,6 +1173,9 @@ public final class SessionServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var ownershipFD: Int32 = -1
     private var isStarted = false
+    let reportFiles = DispatchQueue(label: "shepherd.review-reports", qos: .utility)
+    /// Server queue: a worker cannot be retired while its final replies are being saved.
+    var pendingReports: [AgentID: Int] = [:]
     /// Main actor: what runs every Orchestrator's dispatched work (`serveOrchestrators`); nil until served.
     @MainActor var orchestratorDesk: OrchestratorDesk?
     /// Server queue: Settings ▸ Experiments ▸ Orchestrators; nil before `configureOrchestrators`.
@@ -10769,6 +10772,7 @@ public final class SessionServer: @unchecked Sendable {
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
             }
+            guard self.pendingReports[agentID] == nil else { throw OrchestratorRefusal("Saving review reports. Retry closing shortly.") }
             if let closingDispatch {
                 let thread = self.rpcThread(forAgent: agentID)
                 // A cancelled pi can retain its last busy flag and queue after being killed.
@@ -12838,6 +12842,15 @@ public final class SessionServer: @unchecked Sendable {
                       server.rpcThread(forAgent: agentID) === thread else { return }
                 server.projectPromptRetired(agentID: agentID, deliveryID: deliveryID, thread: thread)
             }
+            thread.collectingReview = { [weak serverWeak] in
+                guard let server = serverWeak, let id = server.agentID(forSession: sid) else { return false }
+                return server.store.state.agents.contains { $0.orchestrator?.work(of: id)?.reviews != nil }
+            }
+            thread.onFinalReply = { [weak serverWeak, weak thread] reply in
+                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid),
+                      server.rpcThread(forAgent: agentID) === thread else { return }
+                server.keepReviewReply(reply, from: agentID)
+            }
             thread.onActualTurnSettled = { [weak serverWeak, weak thread] in
                 guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
                 server.designMergeTurnSettled(agentID: agentID, thread: thread)
@@ -14394,6 +14407,7 @@ extension SessionServer {
     var handoffBlocker: String? {
         guard isStarted, ownershipFD >= 0 else { return "starting" }
         if pendingAdoption != nil { return "taking over" }
+        if !pendingReports.isEmpty { return "saving review reports" }
         // Held in memory only: the next build would finish the deletion while Undo is still offered.
         if !pendingDesignDeletions.isEmpty || designFoldersMoving > 0 { return "keeping a deleted design for Undo" }
         if store.recoveryError != nil { return "repairing its workspace" }
