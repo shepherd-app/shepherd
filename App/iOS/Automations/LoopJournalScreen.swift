@@ -10,6 +10,7 @@ import ShepherdRemote
 struct LoopJournalScreen: View {
     let key: AutomationKey
     @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileNavigator.self) private var navigator
     @State private var filter: LoopJournalFilter = .all
     @State private var addingNote = false
     @State private var note = ""
@@ -31,6 +32,18 @@ struct LoopJournalScreen: View {
                 }
                 if let problem = record?.problem {
                     SHBanner(.failed, title: "Part of the journal couldn’t be read", message: problem, stacked: true) { EmptyView() }
+                }
+                if filter == .all {
+                    ForEach(LoopDeliveryReview.history(record?.cycles ?? [], runs: store.details[key]?.runs ?? [])) { attempt in
+                        SHBanner(.failed, title: attempt.title, message: attempt.message, stacked: true) {
+                            if let agent = attempt.agent {
+                                Button("Open original thread") {
+                                    navigator.open(.thread(AgentRef(host: key.host, agent: agent)))
+                                }
+                                .buttonStyle(.shTouchPill)
+                            }
+                        }
+                    }
                 }
                 if record == nil {
                     Text("Reading the journal…").shText(.caption).shShimmer(active: true)

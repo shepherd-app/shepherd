@@ -257,6 +257,9 @@ struct AutomationDetailPane: View, Equatable {
                 .font(.sh(.ui, weight: .regular))
                 .foregroundStyle(detail.startupIssue == nil ? Color.sh.textSecondary : AgentState.failed.textColor)
                 .fixedSize(horizontal: false, vertical: true)
+            if let thread = detail.uncertainRun?.agent {
+                action("Open original thread", nil, main: true) { actions.openThread(thread) }
+            }
             if let engine = detail.startupIssue?.settingsEngine, detail.canEdit {
                 action("\(HarnessModelPicker.name(of: engine)) settings", nil, main: false) {
                     actions.harnessSettings(detail.key, engine)
@@ -308,21 +311,24 @@ struct AutomationDetailPane: View, Equatable {
         let M = SHAutomationDetailMetrics.self
         let key = detail.key
         return HStack(spacing: M.actionGap) {
-            if detail.triggered {
+            if detail.live && !detail.triggered {
+                action("Stop", "stop.fill", main: true) { actions.stop(key) }
+                    .disabled(!detail.canStop)
+            } else if let original = detail.uncertainRun {
+                SHDeliveryRetryButton("Run now…") { actions.run(key) }
+                    .id(original.id)
+                    .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                    .disabled(!detail.canRun)
+            } else {
                 action("Run now", "play.fill", main: true) { actions.run(key) }
                     .disabled(!detail.canRun)
-                    .help("Starts one run now, outside the trigger and its limits")
+            }
+            if detail.triggered {
                 // A paused trigger's banner holds Resume.
                 if let paused = detail.paused, !(paused && detail.banner?.canResume == true) {
                     action(paused ? "Resume" : "Pause", nil, main: false) { paused ? actions.resume(key) : actions.pause(key) }
                         .disabled(!detail.canEdit)
                 }
-            } else if detail.live {
-                action("Stop", "stop.fill", main: true) { actions.stop(key) }
-                    .disabled(!detail.canStop)
-            } else {
-                action("Run now", "play.fill", main: true) { actions.run(key) }
-                    .disabled(!detail.canRun)
             }
             action(detail.triggered ? detail.startupIssue?.editTitle ?? "Edit" : "Edit", nil, main: false) { actions.edit(key) }
                 .disabled(!detail.canEdit)
@@ -525,6 +531,8 @@ struct LoopTableRowView: View, Equatable {
             }
             if row.live {
                 Button("Stop") { actions.stop(key) }.disabled(!row.canStop)
+            } else if row.reviewDelivery {
+                Button("Review delivery") { actions.select(key) }
             } else {
                 Button("Run Now") { actions.run(key) }.disabled(!row.canRun)
             }

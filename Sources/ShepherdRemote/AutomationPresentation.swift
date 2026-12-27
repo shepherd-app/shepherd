@@ -128,7 +128,8 @@ public struct AutomationRunRow: Identifiable, Equatable, Sendable {
     public var pullRequestURL: URL?
     /// Settled or asking, and not opened since.
     public var unread: Bool = false
-    /// Why a run that didn't start failed.
+    public var uncertainDelivery = false
+    /// Failure and any delivery warning belong to this attempt, not just the latest run.
     public var failure: String?
     public var startupIssue: AutomationStartupIssue?
 }
@@ -139,7 +140,25 @@ public struct AutomationStartupIssue: Equatable, Sendable {
     public let settingsEngine: AgentEngine?
     public let editTitle: String?
 
-    init?(_ evidence: AutomationStartup?, reason: String?) {
+    /// Only these mobile destinations carry a host ID all the way to the account page.
+    /// A general settings route can follow another Mac's ongoing sign-in.
+    public func mobileRoute(hostID: UUID, hosts: [SettingsHost]) -> SettingsRoute? {
+        guard let host = hosts.first(where: { $0.id == hostID }), host.isConnected, host.supports(.harnesses) else { return nil }
+        switch settingsEngine {
+        case .codex: return .codex(host: hostID)
+        case .muse: return .muse(host: hostID)
+        case .antigravity: return .antigravity(host: hostID)
+        default: return nil
+        }
+    }
+
+    static func warning(original: AgentID?) -> String {
+        original == nil
+            ? "Delivery is uncertain. The original thread is unavailable. Starting again may duplicate work."
+            : "Delivery is uncertain. Check the original thread before starting again."
+    }
+
+    init?(_ evidence: AutomationStartup?, reason: String?, original: AgentID? = nil) {
         guard let evidence, evidence.phase == .admissionFailed || evidence.phase == .failed else { return nil }
         let engine = evidence.engine
         let subject = engine.map(HarnessModelPicker.name(of:)) ?? "the harness"
@@ -159,7 +178,7 @@ public struct AutomationStartupIssue: Equatable, Sendable {
         settingsEngine = settings.flatMap { [.pi, .kestrel, .muse, .claude, .codex, .antigravity].contains($0) ? $0 : nil }
         editTitle = edit
         let delivery: String = switch evidence.delivery {
-        case .uncertain: "Delivery is uncertain. Check the thread before starting again."
+        case .uncertain: Self.warning(original: original)
         case .notSent: evidence.phase == .admissionFailed ? "No thread was created." : "The opening message wasn't sent."
         case .confirmed: "The opening message was delivered."
         }
@@ -169,7 +188,7 @@ public struct AutomationStartupIssue: Equatable, Sendable {
 
 private extension AutomationRun {
     var startupIssue: AutomationStartupIssue? {
-        result == .failed ? AutomationStartupIssue(startup, reason: failure) : nil
+        result == .failed ? AutomationStartupIssue(startup, reason: failure, original: agentID) : nil
     }
 
     var presentationWord: String {
@@ -178,7 +197,6 @@ private extension AutomationRun {
         case (.running, .ready): "ready"
         case (.running, .needsInput), (.needsYou, .needsInput): "needs input"
         case (.failed, .admissionFailed), (.failed, .failed): "can't start"
-        case (.failed, .some): "failed"
         default: AutomationsModel.word(result)
         }
     }
@@ -492,12 +510,16 @@ public struct AutomationsModel: Equatable, Sendable {
 
     private static func runRow(_ run: AutomationRun, host: UUID, dates: RunDates) -> AutomationRunRow {
         let started = Date(timeIntervalSince1970: run.startedAt)
+        let uncertain = run.startup?.delivery == .uncertain && [.failed, .stopped, .interrupted].contains(run.result)
+        let reason = uncertain ? [run.failure, AutomationStartupIssue.warning(original: run.agentID)]
+            .compactMap { $0 }.joined(separator: " ") : run.failure
         return AutomationRunRow(id: run.id, started: dates.stamp(started), startedAt: started,
                                 word: run.presentationWord, tone: tone(run.result),
                                 duration: run.duration.map(Self.duration), seconds: run.duration,
                                 agent: run.agentID.map { FleetRef(host: host, agent: $0) },
                                 trigger: run.trigger, triggerURL: run.triggerURL.flatMap(URL.init(string:)),
-                                pullRequestURL: run.pullRequestURL.flatMap(URL.init(string:)), unread: run.unread, failure: run.failure,
+                                pullRequestURL: run.pullRequestURL.flatMap(URL.init(string:)), unread: run.unread,
+                                uncertainDelivery: uncertain, failure: reason,
                                 startupIssue: run.startupIssue)
     }
 
@@ -508,7 +530,7 @@ public struct AutomationsModel: Equatable, Sendable {
         case .finished: "finished"
         case .stopped: "stopped"
         case .interrupted: "interrupted"
-        case .failed: "didn't start"
+        case .failed: "failed"
         }
     }
 

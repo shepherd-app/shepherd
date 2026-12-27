@@ -21,6 +21,27 @@ struct LoopPresentationTests {
                          options: [LoopOption(id: "b", suggestionID: "s1", letter: "B", title: "In-memory cache", recommended: true)])
     }
 
+    @Test func uncertainStepsNeverRetryOnTapAndSurviveLaterAttempts() throws {
+        var cycle = Self.picking
+        cycle.phase = .solving
+        cycle.steps[1].state = .failed
+        cycle.steps[1].startup = .init(phase: .failed, delivery: .uncertain)
+        let original = try #require(cycle.steps[1].agentID)
+        let cell = LoopWords.steps(cycle)[1]
+        #expect(cell.action == .openThread(original) && cell.retryAfterConfirmation)
+        #expect(cell.actionTitle == "Open original thread")
+        cycle.steps.append(.init(step: .solutions, state: .failed, startedAt: Self.start + 1200,
+                                 startup: .init(phase: .failed, delivery: .uncertain)))
+        let missing = LoopWords.steps(cycle)[1]
+        #expect(missing.action == nil && missing.retryAfterConfirmation)
+        #expect(missing.word.contains("Delivery is uncertain"))
+        cycle.steps.append(.init(step: .solutions, agentID: AgentID(), startedAt: Self.start + 1300))
+        let history = LoopDeliveryReview.history([cycle, Self.picking])
+        #expect(history.map(\.agent) == [nil, original])
+        #expect(history[0].id != history[1].id)
+        #expect(history.allSatisfy { $0.message.contains("Delivery is uncertain") })
+    }
+
     @Test func stepStartupUsesItsOwnReceiptEvenBeforeThreadCreation() {
         var cycle = Self.picking
         cycle.phase = .solving

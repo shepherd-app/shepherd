@@ -7,15 +7,16 @@ import ShepherdRemote
 /// Only open a settings page that targets the Mac that owns the run.
 struct AutomationHarnessSettings: View {
     let host: UUID
-    let engine: AgentEngine
+    let issue: AutomationStartupIssue
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
-        if hosts.host(host)?.supports(RemoteProtocol.harnessesCapability) == true,
-           [.muse, .codex, .antigravity].contains(engine) || SettingsStore.of(hosts).settingsHost?.id == host {
+        let settings = SettingsStore.of(hosts)
+        if let engine = issue.settingsEngine, let route = issue.mobileRoute(hostID: host, hosts: settings.hosts) {
             Button("\(HarnessModelPicker.name(of: engine)) settings") {
-                navigator.open(.settings(SettingsPage.harness(engine).route(host: host)))
+                guard issue.mobileRoute(hostID: host, hosts: settings.hosts) == route else { return }
+                navigator.open(.settings(route))
             }
             .buttonStyle(.shTouchPill)
         }
@@ -92,10 +93,14 @@ struct AutomationDetailContent: View {
                         Button("OK") { store.failure = nil }.buttonStyle(.shTouchPill)
                     }
                 }
+                if let original = detail.lastRun, original.uncertainDelivery, let agent = original.agent {
+                    Button("Open original thread") { open(run: original, agent: agent) }
+                        .buttonStyle(.shTouchPill)
+                }
                 if let issue = detail.startupIssue {
-                    SHBanner(.failed, title: "Can't start", message: issue.message, stacked: true) {
-                        if row.abilities.edit, let engine = issue.settingsEngine {
-                            AutomationHarnessSettings(host: key.host, engine: engine)
+                    SHBanner(.failed, title: "Can't start on \(row.hostName)", message: issue.message, stacked: true) {
+                        if row.abilities.edit, issue.settingsEngine != nil {
+                            AutomationHarnessSettings(host: key.host, issue: issue)
                         }
                     }
                 }
@@ -137,7 +142,7 @@ struct AutomationDetailContent: View {
             .refreshable { await store.refresh() }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { narrow = $0 < MobileLayout.automationDetailWideWidth }
-        .safeAreaInset(edge: .bottom) { actions(row, trigger: detail.trigger, editTitle: detail.startupIssue?.editTitle, busy: busy, store: store) }
+        .safeAreaInset(edge: .bottom) { actions(detail, busy: busy, store: store) }
         .toolbar(removing: headed ? .title : nil)
         .toolbar {
             if !pad {
@@ -345,9 +350,11 @@ struct AutomationDetailContent: View {
     /// Edit and Run now (with Open run while the last run's thread is there; running again
     /// replaces it), or Stop and Open run while a run is live (the boards' footer). A triggered
     /// automation's runs are each their own thread: Edit, Pause or Resume, and Run now.
-    private func actions(_ row: AutomationListRow, trigger: AutomationTriggerDetail?, editTitle: String?,
-                         busy: Bool, store: AutomationsStore) -> some View {
-        AutomationActionBar {
+    private func actions(_ detail: AutomationDetail, busy: Bool, store: AutomationsStore) -> some View {
+        let row = detail.row
+        let trigger = detail.trigger
+        let editTitle = detail.startupIssue?.editTitle
+        return AutomationActionBar {
             Button(trigger == nil ? "Edit" : editTitle ?? "Edit") { edit() }
                 .disabled(!row.abilities.edit)
             if let trigger {
@@ -355,9 +362,8 @@ struct AutomationDetailContent: View {
                     Button(state.paused ? "Resume" : "Pause") { state.paused ? store.resume(key) : store.pause(key) }
                         .disabled(!row.abilities.triggers || busy)
                 }
-                primary("Run now") { store.run(key) }
-                    .disabled(!row.abilities.run || busy)
-            } else if row.live, let run = row.run {
+            }
+            if trigger == nil, row.live, let run = row.run {
                 Button("Stop") { navigator.loopWindow.confirming = .init(key: key, kind: .stop) }
                     .disabled(!row.abilities.stop || busy)
                     .confirmationDialog("Stop the run?", isPresented: confirming(.stop), titleVisibility: .visible) {
@@ -366,6 +372,10 @@ struct AutomationDetailContent: View {
                         Text("Its thread on \(row.hostName) is deleted. The loop stays.")
                     }
                 primary("Open run") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }
+            } else if let original = detail.lastRun, original.uncertainDelivery {
+                SHDeliveryRetryButton("Run now…") { store.run(key) }
+                    .id(original.id)
+                    .disabled(!row.abilities.run || busy)
             } else {
                 if let run = row.run {
                     Button("Open run") { navigator.open(.thread(AgentRef(host: run.host, agent: run.agent))) }

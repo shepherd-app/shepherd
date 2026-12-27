@@ -37,6 +37,8 @@ public struct LoopStepCell: Equatable, Sendable, Identifiable {
     public var attention: Bool
     public var action: Action?
     public var startupIssue: AutomationStartupIssue?
+    public var uncertainDelivery = false
+    public var retryAfterConfirmation = false
 
     public var id: LoopStep { step }
 
@@ -52,7 +54,7 @@ public struct LoopStepCell: Equatable, Sendable, Identifiable {
     /// The link's words: "Open thread", "Pick an option", "Retry step".
     public var actionTitle: String? {
         switch action {
-        case .openThread?: "Open thread"
+        case .openThread?: uncertainDelivery ? "Open original thread" : "Open thread"
         case .pick?: "Pick an option"
         case .retry?: "Retry step"
         case nil: nil
@@ -117,6 +119,18 @@ public enum LoopWords {
                 return LoopStepCell(step: step, title: title, word: word, state: .later)
             }
             let open = record.agentID.map(LoopStepCell.Action.openThread)
+            if record.startup?.delivery == .uncertain, [.failed, .stopped, .interrupted].contains(record.state) {
+                let issue = AutomationStartupIssue(record.startup, reason: record.failure, original: record.agentID)
+                let warning = AutomationStartupIssue.warning(original: record.agentID)
+                let word = issue.map { "Can't start: \($0.message)" }
+                    ?? [record.failure, warning].compactMap { $0 }.joined(separator: " ")
+                var cell = LoopStepCell(step: step, title: title, word: word, state: .failed, action: open)
+                cell.startupIssue = issue
+                cell.uncertainDelivery = true
+                cell.retryAfterConfirmation = record.state == .interrupted ? cycle.phase == .interrupted
+                    : !cycle.phase.isEnded && !(step == .solutions && cycle.pick != nil)
+                return cell
+            }
             switch record.state {
             case .running:
                 let elapsed = duration(now.timeIntervalSince1970 - record.startedAt)

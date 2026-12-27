@@ -94,9 +94,10 @@ struct AutomationsDestination: View {
 
     /// The loop's runs as the Automations detail lists them: each step thread, newest first.
     private func loopRuns(_ key: AutomationKey) -> AutomationsPageDetail? {
-        AutomationsPageModel.make(hosts: vm.automationHosts, runs: vm.automationRunsByKey, selection: key, filter: "",
+        let detail = AutomationsPageModel.make(hosts: vm.automationHosts, runs: vm.automationRunsByKey, selection: key, filter: "",
                                   triggers: vm.automationTriggersByKey, allPaused: vm.automationTriggersAllPaused,
-                                  runProblems: vm.automationRunProblems, names: ModelNames.shared.lookup).detail
+                                  runProblems: vm.automationRunProblems, names: ModelNames.shared.lookup).loopRuns
+        return detail?.key == key ? detail : nil
     }
 
     private func loopActions(_ key: AutomationKey) -> LoopPageActions {

@@ -36,6 +36,54 @@ struct AutomationPresentationTests {
                       agentID: agent.map { AgentID(rawValue: $0) })
     }
 
+    @Test @MainActor func recoveryNeverFollowsAnotherMacOrItsSignIn() async throws {
+        let client = FakeConfigClient(), config = ClientHostConfig()
+        let caps: Set<String> = [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability,
+                                 RemoteProtocol.harnessesCapability, RemoteProtocol.harnessAccountsCapability]
+        let first = SettingsHost(id: UUID(), name: "Attic", client: client, capabilities: caps)
+        let second = SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: caps)
+        let away = SettingsHost(id: first.id, name: first.name, client: nil, capabilities: caps)
+        await config.perform(.providerSignIn(provider: "anthropic"), on: first)
+        #expect(config.signingHost(in: [away, second], page: .providers)?.id == first.id)
+        for engine in [AgentEngine.pi, .kestrel, .claude, .muse, .codex, .antigravity] {
+            let issue = try #require(AutomationStartupIssue(.init(phase: .failed, recovery: .signIn, engine: engine), reason: nil))
+            #expect(issue.mobileRoute(hostID: first.id, hosts: [away, second]) == nil)
+            #expect(issue.mobileRoute(hostID: first.id, hosts: [second]) == nil)
+            let expected: SettingsRoute? = switch engine {
+            case .codex: .codex(host: second.id)
+            case .muse: .muse(host: second.id)
+            case .antigravity: .antigravity(host: second.id)
+            default: nil
+            }
+            #expect(issue.mobileRoute(hostID: second.id, hosts: [away, second]) == expected)
+            #expect(issue.mobileRoute(hostID: second.id, hosts: [first, second]) == expected)
+        }
+    }
+
+    @Test func historyKeepsEachUncertainOriginalBesideNewWork() throws {
+        let key = Self.key("a")
+        var automation = Self.automation("a")
+        automation.trigger = .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"))
+        let host = Self.host([automation])
+        var old = Self.run(0, .failed, ended: 2, agent: "original")
+        old.failure = "Deadline expired"
+        let legacy = AutomationsModel(hosts: [host], runs: [key: [old]])
+        #expect(legacy.rows.first?.status == "Failed")
+        #expect(legacy.detail(key, runs: [old])?.lastRun?.word == "failed")
+        old.startup = .init(phase: .failed, delivery: .uncertain)
+        var gone = Self.run(3, .failed, ended: 1, id: 1)
+        gone.startup = old.startup
+        let runs = [old, gone, Self.run(6, .running, agent: "new", id: 2)]
+        let model = AutomationsModel(hosts: [host], runs: [key: runs])
+        let detail = try #require(model.detail(key, runs: runs))
+        #expect(detail.startupIssue == nil)
+        #expect(detail.runs[2].agent == FleetRef(host: key.host, agent: AgentID(rawValue: "original")))
+        #expect(detail.runs[2].failure?.contains("Deadline expired") == true)
+        #expect(detail.runs[2].failure?.contains("Delivery is uncertain") == true)
+        #expect(detail.runs[1].failure?.contains("unavailable") == true)
+        #expect(detail.runs[1].agent == nil && detail.runs[1].uncertainDelivery)
+    }
+
     @Test func onlyReceiptsDistinguishStartingFromRunning() throws {
         let key = Self.key("a")
         let host = Self.host([Self.automation("a", agent: "run")], agents: [("run", .idle)])

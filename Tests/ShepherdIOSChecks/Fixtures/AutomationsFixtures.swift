@@ -219,15 +219,15 @@ enum AutomationsFixtureData {
             let id = UUID(uuidString: "A0000000-0000-4000-8000-000000000099")!
             kept[bump, default: []].append(bumpFinished
                 ? AutomationRun(id: id, startedAt: now - 340, settledAt: now - 60, result: .finished, agentID: bumpRun)
-                : AutomationRun(id: id, startedAt: now - 340, endedAt: now - 60, result: bumpLatest,
+                : AutomationRun(id: id, startedAt: now - 340, endedAt: now - 60, result: bumpLatest, agentID: bumpLatest == .failed ? bumpRun : nil,
                                 failure: bumpLatest == .failed ? "Codex isn't signed in on build-01." : nil,
                                 startup: bumpLatest == .failed ? .init(phase: .failed, recovery: .signIn, engine: .codex) : nil))
         }
         let runs = kept
         return HomeFixtureData.fleet().map { host in
             var host = host
-            if bumpFinished, host.id == FixtureData.buildBox {
-                host.state.agents.append(FixtureData.agent(bumpRun, "Weekly dependency bump", .done, space: HomeFixtureData.hiddenSpace))
+            if host.id == FixtureData.buildBox, bumpFinished || bumpLatest == .failed {
+                host.state.agents.append(FixtureData.agent(bumpRun, "Weekly dependency bump", bumpFinished ? .done : .idle, space: HomeFixtureData.hiddenSpace))
                 if let index = host.state.automations.firstIndex(where: { $0.id == bump }) {
                     host.state.automations[index].agentID = bumpRun
                 }

@@ -192,6 +192,13 @@ struct LoopPage: View {
             LoopCycleSteps(model.steps.map { LoopStripStep($0) }) { index in act(model.steps[index], cycle: cycle) }
             if model.canEdit {
                 ForEach(model.steps) { step in
+                    if step.retryAfterConfirmation {
+                        SHDeliveryRetryButton("Retry \(step.title)…") {
+                            actions.send(.retryStep(cycleID: cycle.id, revision: cycle.revision, step: step.step))
+                        }
+                        .id("\(cycle.id):\(cycle.revision):\(step.step.rawValue)")
+                        .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                    }
                     if let engine = step.startupIssue?.settingsEngine {
                         Button("\(step.title): \(HarnessModelPicker.name(of: engine)) settings") {
                             actions.harnessSettings(engine)
@@ -378,6 +385,14 @@ struct LoopPage: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let note = runs?.runsNote {
                     Text(note).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
+                }
+                ForEach(model.deliveryHistory) { attempt in
+                    SHBanner(.failed, title: attempt.title, message: attempt.message) {
+                        if let agent = attempt.agent {
+                            Button("Open original thread") { actions.openThread(agent) }
+                                .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                        }
+                    }
                 }
                 ForEach(runs?.runs ?? []) { run in
                     SHAutomationInboxRun(run.trigger ?? "Run now", started: run.started, word: run.word, state: run.state,
