@@ -127,4 +127,54 @@ struct WorkReportPresentationTests {
         waiting.text += " and mine"
         #expect(NativeQueueStack.rows([waiting]).map(\.text) == [waiting.text])
     }
+
+    static func waiting(_ sent: NativeThreadMessage) -> NativeQueuedMessage {
+        var item = NativeQueuedMessage(id: UUID(), text: sent.blocks[0].text, sentAt: 0)
+        item.workReportBatch = sent.workReportBatch
+        return item
+    }
+
+    /// Even the same words saved again are the person's, before the host answers.
+    @Test func anEditTakesTheAttributionAway() {
+        let item = Self.waiting(Self.delivery([Self.report("done")]))
+        var queue = [item]
+        #expect(NativeQueueRules.edit(item.id, text: item.text, in: &queue))
+        #expect(queue[0].workReports.isEmpty && queue[0].queueLine == item.text)
+    }
+
+    @Test func anUndoneDeleteIsStillTheReports() {
+        let item = Self.waiting(Self.delivery([Self.report("done")]))
+        var queue = [item]
+        let removed = NativeQueueRules.remove([item.id], from: &queue)
+        NativeQueueRules.insert(removed.map(\.item), atQueuedIndex: 0, into: &queue)
+        NativeQueueRules.insert(removed.map(\.item), atQueuedIndex: 0, into: &queue)
+        #expect(queue.count == 1 && queue[0].workReports.map(\.body) == ["done"])
+    }
+
+    /// Queued, handed to the agent, then saved: drawn once at every step, as the same delivery, and open if it was opened.
+    @Test @MainActor func aDeliveryIsDrawnOnceFromQueueToHistory() async throws {
+        let sent = Self.delivery([Self.report("done"), Self.report("ok", work: 15)], id: "user:1"), item = Self.waiting(sent)
+        let batch = try #require(sent.workReportBatch), report = try #require(sent.workReports.first)
+        var pending = sent
+        pending.entryID = "pending:\(item.id.uuidString)"
+        pending.status = "pending"
+        pending.operationID = item.id
+        var saved = sent
+        saved.operationID = item.id
+        let host = FakeHost(Fixture.snapshot(running: true, queue: NativeQueue(items: [item], mode: .oneAtATime)))
+        let store = NativeThreadStore()
+        let run = await start(store, host)
+        defer { run.cancel(); store.stop() }
+        func delivered() -> [NativeUserBubble] { store.rows.flatMap(\.turn.bubbles) }
+
+        #expect(store.queue.map(\.queueLine) == ["2 threads reported back"] && delivered().isEmpty)
+        host.snapshot = Fixture.snapshot(revision: 2, running: true, provisional: [pending], queue: NativeQueue(items: [], mode: .oneAtATime))
+        await store.refresh()
+        #expect(store.queue.isEmpty && delivered().map(\.id) == [batch.id.uuidString])
+        store.workReports.toggle(report.id)
+        host.snapshot = Fixture.snapshot(revision: 3, running: true, messages: [saved], queue: NativeQueue(items: [], mode: .oneAtATime))
+        await store.refresh()
+        #expect(delivered().map(\.id) == [batch.id.uuidString])
+        #expect(delivered().first?.workReports.map(\.id) == sent.workReports.map(\.id) && store.workReports.open == [report.id])
+    }
 }
