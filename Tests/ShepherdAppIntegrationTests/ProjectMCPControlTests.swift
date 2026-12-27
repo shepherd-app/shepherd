@@ -132,7 +132,7 @@ struct ProjectMCPControlTests {
         var signedIn = false
         var finish = false
         var fail = false
-        let callbackPort = try RemoteBrowserDriveTests.unusedPort()
+        let callbackPort = try unusedLoopbackPort()
         let callback = "http://127.0.0.1:\(callbackPort)/callback?state=fixture&code=fake"
         var authorization = URLComponents(string: "https://example.invalid/auth")!
         authorization.queryItems = [.init(name: "redirect_uri", value: "http://127.0.0.1:\(callbackPort)/callback"), .init(name: "state", value: "fixture")]

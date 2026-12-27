@@ -7,6 +7,7 @@ import ShepherdProtocol
 import ShepherdSessions
 import ShepherdRemote
 import ShepherdSidebar
+import ShepherdViews
 
 /// Disambiguates from SwiftUI.Tab for every file in this module.
 typealias Tab = ShepherdCore.Tab
@@ -52,10 +53,10 @@ final class ShepherdViewModel {
     var destination: MainDestination?
     /// The active Changes review opened from the queue in this window.
     @ObservationIgnored var queuedReview: SidebarRowID?
-    /// Activity groups, cached on their source, pins and seen completion generations.
     /// Where each agent sits in `state.agents`, rebuilt only when a lookup finds it stale (a status report keeps every
     /// position, so it never rebuilds). Finding the selected agent by scanning copied every agent before it into being.
     @ObservationIgnored var agentIndex: [AgentID: Int] = [:]
+    /// Activity groups, cached on their source, pins and seen completion generations.
     @ObservationIgnored var sidebarListsCache: (source: SidebarSource, pins: SidebarPins, seen: [SidebarRowID: Int], lists: SidebarLists)?
     @ObservationIgnored var sidebarProjectsCache: (key: SidebarProjectsKey, rows: [SidebarLogicalProject])?
     var sidebarCompletions = SidebarCompletions()
@@ -145,10 +146,7 @@ final class ShepherdViewModel {
     /// chip's standing again.
     @ObservationIgnored var referenceDesignSignature: [DesignID: [Double]] = [:]
     /// Where Copy reference puts a reference's string: the general pasteboard (tests their own).
-    @ObservationIgnored var copyToPasteboard: (String) -> Void = { text in
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
+    @ObservationIgnored var copyToPasteboard: @MainActor (String) -> Void = { copyToClipboard($0) }
     /// Rename… of a design or a design system, while its sheet is up.
     var designRename: DesignRenameRequest?
     /// An import running (its card first on Designs), and what it asks (ImportFailed,
@@ -158,7 +156,7 @@ final class ShepherdViewModel {
     /// The staged project a prompt waits on, put away if its dialog goes without an answer.
     @ObservationIgnored var stagedDesignImport: UUID?
     /// Where boards attached to a thread are written: the drop folder (tests use their own).
-    @ObservationIgnored var designAttachDirectory: URL = AppImageDrop.directory
+    @ObservationIgnored var designAttachDirectory: URL = AppImageDrop.dropDirectory
     /// The Designs page's filter and selected card. Ephemeral.
     var designsPageFilter = ""
     var designsPageSelection: DesignID?
@@ -425,22 +423,19 @@ final class ShepherdViewModel {
     /// The newest workspace the host pushed, adopted or not. For callbacks that name agents of the
     /// newest push (`onLocalAgentNotify`, banners); a view reads `state`.
     var latestState: ShepherdState { adoption.latest(state) }
-    /// The server Settings ▸ MCP servers opens with its row open (a search hit named it).
     /// The MCP server whose detail Tools has open (a search hit, a row).
     var mcpOpenServer: String?
     /// The Experiments drill-in open (`waiting`, `apps`), nil for the list.
     var experimentsPage: ExperimentsPage?
     /// The skill whose detail Skills has open.
     var skillsOpenSkill: String?
-    /// Where the open space-directory browser creates its space: this Mac
-    /// or a host. Sheet in RootView; every "new space" entry point (⌘⇧N,
-    /// ⌘K, sidebar +) routes here — the system open panel is gone.
     struct WorktreeImportTarget: Equatable {
         let id = UUID()
         let spaceID: SpaceID
         let startPath: String
     }
 
+    /// Where the open space-directory browser creates its space: this Mac or a host.
     enum SpacePickerTarget: Identifiable, Equatable {
         case local
         case importWorktree(WorktreeImportTarget)
@@ -554,7 +549,6 @@ final class ShepherdViewModel {
             }
         }
     }
-    /// Whether the in-window settings surface is visible.
     /// The workspace column's size and window, kept current without redrawing anything.
     @ObservationIgnored let workspaceColumn = LiveResizeColumn()
     /// The column's size when the side pane last covered the window: hidden layouts keep it
@@ -563,6 +557,7 @@ final class ShepherdViewModel {
     /// The column's size when a drag of the sidebar's edge began, until it ends: hidden layouts keep it, as in a window's
     /// live resize (`beginSidebarDrag`). Observed, and set twice per drag (its start and its end), never per step.
     var sidebarDragFrozenSize: CGSize?
+    /// Whether the in-window settings surface is visible.
     var showSettings = false {
         didSet {
             if showSettings { forgetReplacedSignIns() }
@@ -606,7 +601,6 @@ final class ShepherdViewModel {
     var deletingLogicalProject: LogicalProjectRef?
     /// The New project sheet's draft while it is up.
     var newLogicalProject: NewLogicalProjectDraft?
-    /// A Project with no conversation yet draws the shared thread over these (never polled: no host to ask).
     /// The task open in the Project page's right pane.
     var logicalProjectPaneTask: ProjectTaskID?
     /// A published file the person pressed in a task card, with the Project it belongs to: the Files tab of THAT Project previews it
@@ -628,6 +622,7 @@ final class ShepherdViewModel {
     var assigningProjectTask: AssignProjectTaskDraft?
     /// Run on another host, over a Project's task (ProjectRunElsewhere).
     var runningElsewhere: RunElsewhereDraft?
+    /// A Project with no conversation yet draws the shared thread over these (never polled: no host to ask).
     @ObservationIgnored let emptyProjectConversation = NativeThreadStore()
     @ObservationIgnored let emptyProjectInput = ThreadInput()
     @ObservationIgnored var madeProjectCookies: ProjectCookiesModel?
@@ -672,6 +667,8 @@ final class ShepherdViewModel {
     var imageViewer: ImageViewerState?
     /// A file an agent edited, open over the window (OutsideFileE); nil when none is.
     var fileViewer: FileViewerState?
+    /// A question's picture open full screen (the question dock's).
+    let questionFullScreen = QuestionFullScreenCenter()
     /// Stable identity in the window environment, independent of shell geometry.
     let diagramPresentation = SHDiagramPresentation()
     /// A Mermaid diagram open full screen (its source); nil when none is.
@@ -836,7 +833,7 @@ final class ShepherdViewModel {
         self.hooks = hooks ?? HooksModel(home: hookHome, support: pi.home.deletingLastPathComponent())
         self.apps = apps ?? AppsModel(home: hookHome)
         self.mcp = mcp ?? MCPStore(dependencies: .app(pi: pi, openURL: { NSWorkspace.shared.open($0) },
-                                                      copy: ShepherdViewModel.copyToPasteboard))
+                                                      copy: copyToClipboard))
         self.installThemeMarker = themeInstaller
         self.yourPi = yourPi ?? YourPiModel(pi: pi)
         self.piAuth = piAuth ?? PiAuthStore(pi: pi)

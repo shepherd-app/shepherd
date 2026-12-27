@@ -8,8 +8,6 @@ extension MobileLayout {
     static let fleetCardsMinWidth: CGFloat = 700
     /// The least width of a Mac's card before the grid drops a column.
     static let fleetCardMinWidth: CGFloat = 220
-    /// Room's gauge is 6pt tall.
-    static let fleetRoomBarHeight: CGFloat = SH.Space.s
     /// A Mac's row on iPhone Duo (DuoClosedFleet): 14 above and below, 18 in, the gauge 6 tall over a readings line 18 tall.
     static let fleetRowPaddingVertical: CGFloat = 14
     static let fleetRowPaddingHorizontal: CGFloat = 18

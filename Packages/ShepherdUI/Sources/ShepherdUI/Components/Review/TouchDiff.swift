@@ -242,7 +242,7 @@ public struct SHSplitDiffRow: View, Equatable {
 
 /// Stripes at 135°, every 6pt: the side of a split row with no line opposite.
 struct SHHatchStripes: Shape {
-    static let spacing: CGFloat = 6
+    var spacing: CGFloat = 6
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
@@ -250,7 +250,7 @@ struct SHHatchStripes: Shape {
         while x < rect.maxX {
             path.move(to: CGPoint(x: x, y: rect.maxY))
             path.addLine(to: CGPoint(x: x + rect.height, y: rect.minY))
-            x += Self.spacing
+            x += spacing
         }
         return path
     }

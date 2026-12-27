@@ -34,7 +34,7 @@ struct StatePersistenceTests {
         #expect(h.server.state == before)
         #expect(try h.persisted() == before)
         let checkout = AgentCheckout(branch: "live", changedFiles: 3)
-        await h.server.setAgentCheckout(agent.agent.id, checkout)
+        await h.server.setAgentCheckouts([agent.agent.id], checkout)
         #expect(h.server.state.agents.first?.checkout == checkout)
         gate.signal()
         try await save.value
@@ -55,7 +55,7 @@ struct StatePersistenceTests {
         try await eventually("binding admitted") { try await h.server.enqueue { h.server.stateWritesInFlight == 1 } }
         let naming = Task { try await h.server.renameAgent(agent.agent.id, to: "After binding") }
         try await eventually("name admitted behind binding") { try await h.server.enqueue { h.server.stateWritesInFlight == 2 } }
-        await h.server.setAgentCheckout(agent.agent.id, .init(branch: "live", changedFiles: 1))
+        await h.server.setAgentCheckouts([agent.agent.id], .init(branch: "live", changedFiles: 1))
         #expect(h.server.state.tabs.first?.layout.firstLeaf.sessionID == nil)
         gate.signal()
         try await binding.value
@@ -292,7 +292,7 @@ struct StatePersistenceTests {
         try await eventually("first candidate prepared") { preparations.current == 1 }
         let second = Task { try await h.server.renameAgent(agent.agent.id, to: "Second") }
         try await eventually("second save admitted") { try await h.server.enqueue { h.server.stateWritesInFlight == 2 } }
-        await h.server.setAgentCheckout(agent.agent.id, AgentCheckout(branch: "concurrent", changedFiles: 1))
+        await h.server.setAgentCheckouts([agent.agent.id], AgentCheckout(branch: "concurrent", changedFiles: 1))
         gate.signal()
         try await first.value
         try await second.value

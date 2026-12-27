@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // Settings ▸ Skills on iPhone and iPad (MobileSkills; home track): the agent skills the whole
 // fleet shares, read and changed over `skills.v1` on the first connected host; the fleet carries a
@@ -32,13 +33,7 @@ struct SkillsScreen: View {
             PadBarPrimary(title: "Add from repo", systemImage: "plus") { navigator.open(.settings(.skillsRepo(nil))) }
         } content: {
                 SHTouchSearchField("Search skills.sh", text: $query, focus: $searchFocused)
-                if let problem = model.recordsProblem(in: skillsHosts) {
-                    SHBanner(.failed, title: problem)
-                } else if let problem = model.problem {
-                    SHBanner(.failed, title: problem) {
-                        Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
-                    }
-                }
+                SettingsProblemBanner(standing: model.recordsProblem(in: skillsHosts), problem: model.problem) { model.dismissProblem() }
                 if let removal = model.removal {
                     SHBanner(.idle, title: SkillsPresentation.removed(removal), systemImage: "trash") {
                         Button("Undo") { model.undoRemoval(in: skillsHosts) }.buttonStyle(.shTouchPill)
@@ -388,7 +383,7 @@ private struct SkillResultLine: View, Equatable {
                 HStack(spacing: SH.Space.m + SH.Space.xxs) {
                     VStack(alignment: .leading, spacing: MobileLayout.skillLineSpacing) {
                         HStack(spacing: SH.Space.s) {
-                            Text(name)
+                            Text(skillName(skill.name, matching: term))
                                 .font(.shMono(MobileLayout.skillNameSize, .semibold))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -418,18 +413,6 @@ private struct SkillResultLine: View, Equatable {
                 .padding(.trailing, SH.Space.l + SH.Space.xxs)
         }
         .overlay(alignment: .top) { if !first { SHHairline() } }
-    }
-
-    /// The name with the search's matches in lantern.
-    private var name: AttributedString {
-        var text = AttributedString(skill.name)
-        text.foregroundColor = Color.sh.textPrimary
-        for range in DirectoryPresentation.matches(of: term, in: skill.name) {
-            guard let lower = AttributedString.Index(range.lowerBound, within: text),
-                  let upper = AttributedString.Index(range.upperBound, within: text) else { continue }
-            text[lower..<upper].foregroundColor = Color.sh.lanternText
-        }
-        return text
     }
 
     @ViewBuilder private var status: some View {
@@ -469,7 +452,7 @@ struct SkillResultScreen: View {
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.openURL) private var openURL
     @State private var preview: DirectoryPreview?
-    @State private var lines: [SkillFileLine] = []
+    @State private var lines: [SkillPreviewLine] = []
     /// How many lines the SKILL.md has in all.
     @State private var lineCount = 0
     @State private var unavailable = false
@@ -603,7 +586,7 @@ struct SkillResultScreen: View {
         do {
             let files = try await SkillsDirectory().files(of: skill)
             let loaded = DirectoryPreview(skill: skill, files: files)
-            lines = SkillFileLine.lines(loaded.instructions, limit: MobileLayout.skillPreviewLines)
+            lines = SkillPreviewLine.lines(loaded.instructions, limit: MobileLayout.skillPreviewLines)
             lineCount = InstructionsText.lines(loaded.instructions).count
             preview = loaded
         } catch {
@@ -665,13 +648,7 @@ struct SkillDetailScreen: View {
             }
         }
         .padding(.horizontal, SH.Space.xs)
-        if let problem = model.recordsProblem(in: hosts) {
-            SHBanner(.failed, title: problem)
-        } else if let problem = model.problem {
-            SHBanner(.failed, title: problem) {
-                Button("OK") { model.dismissProblem() }.buttonStyle(.shTouchPill)
-            }
-        }
+        SettingsProblemBanner(standing: model.recordsProblem(in: hosts), problem: model.problem) { model.dismissProblem() }
         SHListCard {
             SettingsSwitchRow("On", note: skill.isOn ? "Agents can use it." : "No agent sees it until it's back on.",
                               isOn: skill.isOn) { on in
@@ -1036,7 +1013,7 @@ private struct SkillFileChips: View {
 /// A SKILL.md, read-only: its header (the file and what it costs when used), then its first lines
 /// numbered and lightly highlighted as the instructions editor does, and how many more there are.
 private struct SkillFilePreview: View {
-    let lines: [SkillFileLine]
+    let lines: [SkillPreviewLine]
     let total: Int
     let tokens: Int
 
@@ -1092,37 +1069,5 @@ private struct SkillFilePreview: View {
         .background(sh.bgWindow)
         .clipShape(RoundedRectangle(cornerRadius: SHListMetrics.cardRadius))
         .shBorder(sh.lineSubtle, radius: SHListMetrics.cardRadius)
-    }
-}
-
-/// One line of a previewed SKILL.md, highlighted once when the file arrives.
-struct SkillFileLine: Identifiable, Equatable {
-    let number: Int
-    let text: AttributedString
-
-    var id: Int { number }
-
-    /// The file's first `limit` lines, with the instructions editor's highlighting.
-    @MainActor
-    static func lines(_ text: String, limit: Int) -> [SkillFileLine] {
-        let sh = Color.sh
-        return InstructionsText.lines(text).prefix(limit).enumerated().map { index, line in
-            var styled = AttributedString(line)
-            styled.foregroundColor = sh.textSecondary
-            let units = line.utf16
-            for span in InstructionsText.highlight(line: line) {
-                guard let start = units.index(units.startIndex, offsetBy: span.range.lowerBound, limitedBy: units.endIndex),
-                      let end = units.index(units.startIndex, offsetBy: span.range.upperBound, limitedBy: units.endIndex),
-                      let lower = AttributedString.Index(start, within: styled),
-                      let upper = AttributedString.Index(end, within: styled), lower < upper else { continue }
-                switch span.role {
-                case .headingMarker: styled[lower..<upper].foregroundColor = sh.textTertiary
-                case .heading: styled[lower..<upper].foregroundColor = sh.textPrimary
-                case .bullet: styled[lower..<upper].foregroundColor = sh.lanternText
-                case .code: styled[lower..<upper].foregroundColor = sh.synString
-                }
-            }
-            return SkillFileLine(number: index + 1, text: styled)
-        }
     }
 }

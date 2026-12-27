@@ -3,6 +3,7 @@ import AppKit
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // Settings ▸ Skills' sheets (SettingsSkillsBrowse, SettingsSkillsSearch, SettingsSkillsRepo):
 // Browse skills.sh (its ranked lists and topics, or a search) and Add from repo (a repository's
@@ -366,7 +367,7 @@ private struct SkillResultRow: View, Equatable {
             }
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 HStack(spacing: SH.Space.s) {
-                    Text(name)
+                    Text(skillName(skill.name, matching: highlight))
                         .font(.shMono(AppLayout.skillsSummarySize, .semibold))
                         .lineLimit(1)
                     if skill.official {
@@ -400,18 +401,6 @@ private struct SkillResultRow: View, Equatable {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default, select)
         .accessibilityAction(named: "Install", install)
-    }
-
-    /// The name with the search's matches in lantern.
-    private var name: AttributedString {
-        var text = AttributedString(skill.name)
-        text.foregroundColor = Color.sh.textPrimary
-        for range in DirectoryPresentation.matches(of: highlight, in: skill.name) {
-            guard let lower = AttributedString.Index(range.lowerBound, within: text),
-                  let upper = AttributedString.Index(range.upperBound, within: text) else { continue }
-            text[lower..<upper].foregroundColor = Color.sh.lanternText
-        }
-        return text
     }
 
     @ViewBuilder private var status: some View {
@@ -602,7 +591,7 @@ struct AddSkillsSheet: View {
     // MARK: The preview
 
     private func select(_ skill: RepoSkill) {
-        preview = (skill, SkillPreviewLine.lines(skill.instructions), SkillsText.tokens(skill.instructions))
+        preview = (skill, SkillPreviewLine.lines(skill.instructions, headingFont: .shMono(AppLayout.skillsNoteSize, .semibold)), SkillsText.tokens(skill.instructions))
     }
 
     @ViewBuilder private var detail: some View {
@@ -1029,41 +1018,6 @@ private struct SkillPreviewCard: View {
     }
 }
 
-/// One line of a previewed SKILL.md, highlighted once when the file arrives.
-struct SkillPreviewLine: Identifiable, Equatable {
-    let number: Int
-    let text: AttributedString
-
-    var id: Int { number }
-
-    /// The file's lines, at most `limit` of them, with the instructions editor's highlighting.
-    @MainActor
-    static func lines(_ text: String, limit: Int = 400) -> [SkillPreviewLine] {
-        SHRenderProbe.tick("skills.previewFormat")
-        let sh = Color.sh
-        return InstructionsText.lines(text).prefix(limit).enumerated().map { index, line in
-            var styled = AttributedString(line)
-            styled.foregroundColor = sh.textSecondary
-            for span in InstructionsText.highlight(line: line) {
-                let utf16 = line.utf16
-                let start = utf16.index(utf16.startIndex, offsetBy: span.range.lowerBound, limitedBy: utf16.endIndex) ?? utf16.endIndex
-                let end = utf16.index(utf16.startIndex, offsetBy: span.range.upperBound, limitedBy: utf16.endIndex) ?? utf16.endIndex
-                guard let lower = AttributedString.Index(start, within: styled),
-                      let upper = AttributedString.Index(end, within: styled), lower < upper else { continue }
-                switch span.role {
-                case .headingMarker: styled[lower..<upper].foregroundColor = sh.textTertiary
-                case .heading:
-                    styled[lower..<upper].foregroundColor = sh.textPrimary
-                    styled[lower..<upper].font = .shMono(AppLayout.skillsNoteSize, .semibold)
-                case .bullet: styled[lower..<upper].foregroundColor = sh.lanternText
-                case .code: styled[lower..<upper].foregroundColor = sh.synString
-                }
-            }
-            return SkillPreviewLine(number: index + 1, text: styled)
-        }
-    }
-}
-
 /// A skill from skills.sh, ready to preview (`DirectoryPreview`), with its SKILL.md's lines
 /// highlighted once.
 struct SkillPreview: Equatable {
@@ -1079,7 +1033,7 @@ struct SkillPreview: Equatable {
         let preview = DirectoryPreview(skill: skill, files: files)
         self.skill = skill
         summary = preview.summary
-        lines = SkillPreviewLine.lines(preview.instructions)
+        lines = SkillPreviewLine.lines(preview.instructions, headingFont: .shMono(AppLayout.skillsNoteSize, .semibold))
         tokens = preview.tokens
         paths = preview.paths
         entries = preview.entries

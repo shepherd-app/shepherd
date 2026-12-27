@@ -35,12 +35,10 @@ private struct CodexHost {
         let harness = CodexHarness(home: codex.home, discovery: discovery, executable: adapter)
         let space = Space(name: "cedar", path: project.path)
         let result = CodexHost(host: host, codex: codex, project: project, harness: harness, space: space)
-        result.switchOn()
+        switchOn(result.server, result.harness)
         try await host.server.addSpace(space)
         return result
     }
-
-    private func switchOn() { Self.switchOn(server, harness) }
 
     private static func switchOn(_ server: SessionServer, _ harness: CodexHarness) {
         server.harnesses[.codex] = harness
@@ -50,7 +48,7 @@ private struct CodexHost {
     mutating func restart() throws {
         host.stop(keepFiles: true)
         host = try ScratchServer(dir: host.dir)
-        switchOn()
+        Self.switchOn(server, harness)
     }
 
     /// The next build, once it took over from this one (`HostHandoffTests.handOver`).

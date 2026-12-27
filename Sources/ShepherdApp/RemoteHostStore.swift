@@ -450,7 +450,7 @@ final class RemoteHostStore {
     /// its workspace is the app's own (`ShepherdViewModel.localHost`), so no host list, picker or
     /// page shows it. Lookups by host id (`allConnections`) still find it: requests the app routes
     /// to it go that way.
-    var connections: [Connection] { pairedConnections }
+    var connections: [Connection] { allConnections.filter { !$0.isLocalHost } }
     /// The background host on this Mac: This Mac's Settings pages read and change its stores. Nil
     /// before it is added; throws while the host is away.
     func thisMacHost() throws -> RemoteHostClient? {
@@ -527,9 +527,6 @@ final class RemoteHostStore {
             connect(connection)
         }
     }
-
-    /// The hosts the user added: every connection but the background host on this Mac.
-    var pairedConnections: [Connection] { allConnections.filter { !$0.isLocalHost } }
 
     /// The background host on this Mac, through its local socket at `socket`; not persisted.
     @discardableResult
@@ -997,11 +994,7 @@ final class RemoteHostStore {
 
     /// Stops or resumes an Orchestrator on the Mac it runs on.
     func orchestrator(_ target: RemoteAgentRef, stopped: Bool) async throws {
-        guard let connection = allConnections.first(where: { $0.id == target.hostID }),
-              connection.phase == .connected, let client = connection.client else {
-            throw RemoteHostClientError.disconnected
-        }
-        try await client.orchestrators(stopped ? .stop(target.agentID) : .resume(target.agentID))
+        try await client(target.hostID, connected: true).orchestrators(stopped ? .stop(target.agentID) : .resume(target.agentID))
     }
 
     /// Manage one of a host's automations, or read its runs.

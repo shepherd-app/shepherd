@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 // Where a thread's branch stands, behind the thread's ••• (GitPhoneD board): the Branch item opens
 // a sheet with the Mac's branch card rows (GitPhoneA, presented as `ReviewRoute.branch`), and Changes' summary card shows the same
@@ -204,7 +205,7 @@ struct BranchStatusRows: View {
                 BranchSheetRow(symbol: ForgeGlyph.pullRequest) {
                     Text("Pull request #\(pull.ref.number)")
                     Spacer(minLength: SH.Space.m)
-                    let word = Self.pullWord(pull)
+                    let word = pullRequestWord(pull)
                     Text(word.text).font(.sh(.caption)).foregroundStyle(word.color)
                     Image(systemName: "chevron.right").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                 }
@@ -216,20 +217,6 @@ struct BranchStatusRows: View {
             Text(error).font(.sh(.caption)).foregroundStyle(Color.sh.failed)
                 .padding(.horizontal, MobileLayout.gutter).padding(.vertical, SH.Space.s)
         }
-    }
-
-    /// A finished pull request says how it ended; an open one, its checks (as the Mac's card).
-    static func pullWord(_ pull: PullRequestSummary) -> (text: String, color: Color) {
-        let (text, state): (String, AgentState) = switch (pull.state, pull.checks) {
-        case (.merged, _): ("Merged", .done)
-        case (.closed, _): ("Closed", .idle)
-        case (_, .passed): ("Checks passed", .done)
-        case (_, .failing): ("Checks failed", .failed)
-        case (_, .running): ("Checks running", .running)
-        case (.draft, .none): ("Draft", .idle)
-        case (.open, .none): ("Open", .idle)
-        }
-        return (text, state.textColor)
     }
 }
 

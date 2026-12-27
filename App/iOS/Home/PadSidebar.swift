@@ -104,6 +104,7 @@ struct SidebarItem: View, Equatable {
     var phone = false
     /// The row the hardware keyboard's list keys draw (SidebarContent); nil off the pad.
     var cursor: SidebarRowID? = nil
+    var cursorParent: SidebarRowID?
     var listFocus: FocusState<Bool>.Binding?
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
@@ -117,7 +118,7 @@ struct SidebarItem: View, Equatable {
     }
 
     static func == (a: SidebarItem, b: SidebarItem) -> Bool {
-        a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor
+        a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && a.cursor == b.cursor && a.cursorParent == b.cursorParent
             && (!a.item.isDoneHeader || a.done == b.done)
     }
 
@@ -175,12 +176,12 @@ struct SidebarItem: View, Equatable {
 
     private func threadRow(_ row: SidebarListRow) -> some View {
         let sidebar = SidebarThreads.of(hosts)
-        let fold = row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { sidebar.toggleFold(fold.key) } }
-        // Tapping a row opens it and engages the list keys on it, as a click focuses a Mac list.
+        let fold = navigator.padList.disclosure(row, cursorParent: cursorParent, toggle: sidebar.toggleFold)
         return Button {
-            navigator.engagePadList(row.id)
-            open(row)
-            // A repeat tap can leave the engagement flag unchanged after the composer took focus.
+            navigator.padList.activate(row, select: {
+                PadSidebarRowMenu.open(row, hosts: hosts, navigator: navigator)
+            }, toggle: sidebar.toggleFold)
+            // A repeat tap can leave engagement unchanged after the composer took focus.
             if row.selected, !phone { listFocus?.wrappedValue = true }
         } label: {
             SHSidebarRow(row.title, leading: row.leading, selected: row.selected || cursor == row.id, dimmed: row.offline, accessory: row.accessory,
@@ -193,7 +194,7 @@ struct SidebarItem: View, Equatable {
         .accessibilityLabel(row.accessibilityLabel)
         .accessibilityValue(row.contextDescription)
         .accessibilityAddTraits(row.selected || cursor == row.id ? .isSelected : [])
-        .modifier(SentFoldAction(fold: row.fold) { SidebarThreads.of(hosts).toggleFold($0) })
+        .modifier(SentFoldAction(fold: fold))
         .accessibilityActions {
             if phone, let thread = row.threadRef { ThreadRowAccessibilityActions(thread: thread, hosts: hosts, navigator: navigator) }
         }
@@ -220,9 +221,7 @@ struct SidebarItem: View, Equatable {
     /// A thread group's row (Thread groups): a tap or its chevron shows or hides its threads; its long press renames or ungroups it.
     private func groupRow(_ group: SidebarThreadGroup, open: Bool) -> some View {
         let toggle = { SidebarThreads.of(hosts).toggleFold(group.foldKey) }
-        let threads = group.rows.compactMap { row -> AgentRef? in
-            if case .remote(let ref) = row.id { AgentRef(host: ref.hostID, agent: ref.agentID) } else { nil }
-        }
+        let threads = group.rows.compactMap(\.threadRef)
         return Button(action: toggle) {
             SHSidebarAutomationRow(group.name, word: group.word, tone: group.asking > 0 ? .attention : nil,
                                    expanded: open, symbol: SHGlyph.threadGroup.symbolName, folds: "threads", toggle: toggle)
@@ -262,19 +261,6 @@ struct SidebarItem: View, Equatable {
             }
         }
     }
-
-    /// A thread opens its screen; a design its canvas.
-    private func open(_ row: SidebarListRow) {
-        if row.section == .designs, let design = PadSidebarRowMenu.design(row.id, hosts: hosts) {
-            PadDesignHooks.open(design, navigator: navigator)
-            return
-        }
-        switch row.id {
-        case .remote(let ref): navigator.open(.thread(AgentRef(host: ref.hostID, agent: ref.agentID)))
-        case .remoteDesign(let ref): PadDesignHooks.open(PadDesignRef(host: ref.hostID, design: ref.designID), navigator: navigator)
-        case .local, .design, .dispatch: break
-        }
-    }
 }
 
 extension SidebarActivityItem {
@@ -289,7 +275,7 @@ extension SidebarActivityItem {
 }
 
 /// A row's long press: a thread's is the Mac's row menu, a design's opens it in a new window.
-private struct PadSidebarRowMenu: View {
+struct PadSidebarRowMenu: View {
     let row: SidebarListRow
     @Environment(MobileHosts.self) private var hosts
 
@@ -298,6 +284,19 @@ private struct PadSidebarRowMenu: View {
             if let design = Self.design(row.id, hosts: hosts) { PadDesignWindowButton(design: design) }
         } else if case .remote(let ref) = row.id {
             ThreadRowMenu(thread: AgentRef(host: ref.hostID, agent: ref.agentID))
+        }
+    }
+
+    /// A row's tap: its design, or its thread.
+    static func open(_ row: SidebarListRow, hosts: MobileHosts, navigator: MobileNavigator) {
+        if row.section == .designs, let design = design(row.id, hosts: hosts) {
+            PadDesignHooks.open(design, navigator: navigator)
+            return
+        }
+        switch row.id {
+        case .remote(let ref): navigator.open(.thread(AgentRef(host: ref.hostID, agent: ref.agentID)))
+        case .remoteDesign(let ref): PadDesignHooks.open(PadDesignRef(host: ref.hostID, design: ref.designID), navigator: navigator)
+        case .local, .design, .dispatch: break
         }
     }
 

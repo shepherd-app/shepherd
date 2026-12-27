@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
-import CryptoKit
 import CoreFoundation
+import ShepherdProtocol
 
 /// Files in Shepherd's subagent folder. Use the host's child parser without a bundled pi SDK;
 /// neither parser starts an agent, loads profile extensions or contacts a provider.
@@ -102,7 +102,7 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
                     do {
                         // Gone since the folder was listed (deleted meanwhile): not an empty file.
                         guard let text = try read(file) else { continue }
-                        files.append(["file": file, "text": text, "fingerprint": fingerprint(text)])
+                        files.append(["file": file, "text": text, "fingerprint": FleetProtocol.hash(text)])
                     } catch {
                         var row = ["file": file, "error": String(describing: error)]
                         row["fingerprint"] = (error as? Failure)?.fingerprint
@@ -119,7 +119,7 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
     public func open(_ file: String) throws -> File {
         try lock.withLock {
             guard let text = try read(file) else { throw Failure("This subagent file no longer exists. Go back to reload the list.") }
-            return File(file: file, text: text, fingerprint: fingerprint(text))
+            return File(file: file, text: text, fingerprint: FleetProtocol.hash(text))
         }
     }
 
@@ -157,14 +157,14 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
             guard current.count < 512 || current.contains(where: { $0.file == file }) else { throw Failure("At most 512 subagent files can load. Remove a file before creating another.") }
             guard !current.contains(where: { $0.file != file && $0.name == definition.name }) else { throw Failure("Duplicate subagent name: \(definition.name). The file was not saved.") }
             try replace(file, text: text, expected: expected)
-            return File(file: file, text: text, fingerprint: fingerprint(text))
+            return File(file: file, text: text, fingerprint: FleetProtocol.hash(text))
         }
     }
 
     public func delete(_ file: String, expected: String) throws {
         try lock.withLock {
             try withParent(file) { fd, name in
-                guard let text = try read(file), fingerprint(text) == expected else { throw Failure("This file changed elsewhere. Reopen it before deleting.") }
+                guard let text = try read(file), FleetProtocol.hash(text) == expected else { throw Failure("This file changed elsewhere. Reopen it before deleting.") }
                 guard unlinkat(fd, name, 0) == 0 else { throw Failure("Could not delete the subagent file.") }
             }
         }
@@ -261,10 +261,6 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
         return try JSONDecoder().decode(Parsed.self, from: result.output)
     }
 
-    private func fingerprint(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-
     private func withParent<T>(_ file: String, create: Bool = false, internalName: Bool = false, _ body: (Int32, String) throws -> T) throws -> T {
         let components = file.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard internalName && file == Self.marker || Self.acceptsFilename(file) else { throw Failure("Choose a Markdown filename inside Shepherd's subagent folder.") }
@@ -301,7 +297,7 @@ public final class SubagentDefinitionsStore: @unchecked Sendable {
     }
 
     private func currentFingerprint(_ file: String, internalName: Bool = false) throws -> String? {
-        do { return try read(file, internalName: internalName).map(fingerprint) }
+        do { return try read(file, internalName: internalName).map(FleetProtocol.hash) }
         catch let failure as Failure where failure.fingerprint != nil { return failure.fingerprint }
     }
 

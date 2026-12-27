@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdRemote
 
 /// What the design tools print for what Shepherd answers (`shepherd-design.ts`): the reports on a board as written, a batch, a
 /// search, the checkpoints, the comments and the design systems, and the check of a board's colors and sizes against tokens.
@@ -80,11 +81,7 @@ extension ShepherdTools {
 
     /// "just now", "4m ago", "3h ago", "2d ago".
     static func designAgo(_ milliseconds: Double, now: Double = Date().timeIntervalSince1970 * 1000) -> String {
-        let seconds = Swift.max(0, (now - milliseconds) / 1000)
-        if seconds < 60 { return "just now" }
-        if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
-        if seconds < 86400 { return "\(Int(seconds / 3600))h ago" }
-        return "\(Int(seconds / 86400))d ago"
+        FleetCheckPresentation.since((now - milliseconds) / 1000)
     }
 
     // MARK: A board as written

@@ -1,5 +1,5 @@
-import ShepherdUI
 import SwiftUI
+import ShepherdUI
 
 /// Same whole-row disclosure as a thread group, indented under its lead.
 public struct SidebarPastWork: View {
@@ -25,19 +25,23 @@ public struct SidebarPastWork: View {
     }
 }
 
-/// A sender's chevron as a named VoiceOver action: the row is one element, so its button isn't reachable on its own.
-public struct SentFoldAction: ViewModifier {
-    private let fold: SidebarFold?
-    private let toggle: @MainActor (String) -> Void
+extension SidebarListRow {
+    @MainActor public func disclosure(toggle: @escaping (String) -> Void) -> SHSidebarRow.Fold? {
+        fold.map { fold in SHSidebarRow.Fold(open: fold.open) { toggle(fold.key) } }
+    }
+}
 
-    public init(fold: SidebarFold?, toggle: @escaping @MainActor (String) -> Void) {
+/// Install the chevron and its named VoiceOver action outside the primary row control.
+public struct SentFoldAction: ViewModifier {
+    private let fold: SHSidebarRow.Fold?
+
+    public init(fold: SHSidebarRow.Fold?) {
         self.fold = fold
-        self.toggle = toggle
     }
 
     public func body(content: Content) -> some View {
         if let fold {
-            content.accessibilityAction(named: fold.open ? "Hide threads it started" : "Show threads it started") { toggle(fold.key) }
+            content.modifier(fold)
         } else {
             content
         }

@@ -58,7 +58,6 @@ enum HerdrImport {
     ) -> Summary {
         var summary = Summary()
         var nextOrder = (state.tabs.map(\.order).max() ?? -1) + 1
-        let knownSessions = Set(state.agents.map(\.effectivePiSessionID))
 
         for workspace in herdr.workspaces {
             let path = (workspace.identity_cwd as NSString).expandingTildeInPath
@@ -78,8 +77,7 @@ enum HerdrImport {
                           session.agent == "pi", session.kind == "path",
                           let sessionID = sessionID(fromPath: session.value)
                     else { continue }
-                    guard !knownSessions.contains(sessionID),
-                          !state.agents.contains(where: { $0.effectivePiSessionID == sessionID })
+                    guard !state.agents.contains(where: { $0.effectivePiSessionID == sessionID })
                     else {
                         summary.agentsSkipped += 1
                         continue

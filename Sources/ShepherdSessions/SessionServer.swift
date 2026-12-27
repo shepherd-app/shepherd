@@ -1840,7 +1840,7 @@ public final class SessionServer: @unchecked Sendable {
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
                                  serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
                                  newThreadModels: listing.newThreadModels, enabledHarnesses: listing.enabledHarnesses,
-                                 failedHarnesses: listing.failedHarnesses, names: listing.names))
+                                 failedHarnesses: listing.failedHarnesses, names: listing.names, museEmptyReason: listing.museEmptyReason))
                 }
             }
         default:
@@ -10733,8 +10733,43 @@ public final class SessionServer: @unchecked Sendable {
     /// layout. The GUI never observes the invalid intermediate state where
     /// only one side of that relationship exists.
     public func deleteAgent(_ agentID: AgentID) async throws {
+        try await deleteAgent(agentID, retirement: nil)
+    }
+
+    /// A checkpoint exists only while the host has something to recover. Inspect
+    /// the directory off-queue, then fence the answer at the state mutation.
+    func checkAutomaticRetirement(_ retirement: AutomaticRetirement) async throws -> UInt64 {
+        let id = retirement.agent.id
+        let (file, revision) = await enqueueValue { (self.agentRecovery.file(for: id), self.agentRecovery.revision(for: id)) }
+        do {
+            try await Task.detached {
+                try AgentRecoveryStore.verifyAbsent(file)
+                try retirement.checkout?.validate()
+            }.value
+        } catch { throw OrchestratorRefusal("Cannot verify an empty queue and unchanged checkout. Thread kept.") }
+        return revision
+    }
+
+    private func checkoutHasOtherSession(_ path: String, except own: SessionID?) -> Bool {
+        let root = PiHome.canonical(path)
+        return sessions.contains { id, session in
+            guard id != own, session.isAlive else { return false }
+            let cwd = PiHome.canonical(session.info.cwd)
+            return cwd == root || cwd.hasPrefix(root + "/")
+        }
+    }
+
+    func verifyNoCheckoutSessions(_ path: String) async throws {
+        if await enqueueValue({ self.checkoutHasOtherSession(path, except: nil) }) {
+            throw OrchestratorRefusal("Another session uses the checkout.")
+        }
+    }
+
+    func deleteAgent(_ agentID: AgentID, retirement: AutomaticRetirement?, revision: UInt64? = nil,
+                     checkedTabs: [Tab]? = nil) async throws {
         let deleted = state.agents.first { $0.id == agentID }
-        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
+        let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil, retirement: retirement,
+                                                revision: revision, checkedTabs: checkedTabs)
         // A Kestrel thread's launch wrote its instructions beside its conversation (`KestrelLaunch.command`): they go with it. Its
         // conversation stays where Kestrel keeps it, as a pi thread's session file does.
         if let deleted, let home = adapterHome(of: deleted.engine) ?? (deleted.engine == .kestrel ? kestrelEngine?.home : nil) {
@@ -10744,17 +10779,34 @@ public final class SessionServer: @unchecked Sendable {
             await Task.detached { claude.removeLaunchFiles(sessionID: deleted.effectivePiSessionID) }.value
         }
         // Its side chats (`/btw`) go with it: no list holds them to reach otherwise.
-        for sideChat in state.agents where sideChat.sideChatOf == agentID {
+        for sideChat in state.agents where retirement == nil && sideChat.sideChatOf == agentID {
             do { try await deleteAgent(sideChat.id) } catch SessionServerError.noSuchAgent {}
         }
         _ = await sweep?.value
     }
 
-    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?) async throws
+    private func deleteAgent(_ agentID: AgentID, closingDispatch: UUID?, retirement: AutomaticRetirement? = nil,
+                             revision: UInt64? = nil, checkedTabs: [Tab]? = nil) async throws
         -> (Set<SessionID>, Task<ThreadProcessSweep.Report, Never>?) {
         try await enqueue {
             guard let agent = self.store.state.agents.first(where: { $0.id == agentID }) else {
                 throw SessionServerError.noSuchAgent(agentID)
+            }
+            if let retirement {
+                let thread = self.rpcThread(forAgent: agentID)
+                guard let revision, self.agentRecovery.stillAbsent(agentID, at: revision),
+                      self.store.state.tabs == checkedTabs, retirement.matches(agent, state: self.store.state),
+                      thread?.canRetireAutomatically != false, self.unboundStarts[agentID] == nil,
+                      !self.movingThreads.contains(agentID), !self.handingOff.contains(agentID),
+                      self.harnessSwitches[agentID] == nil, self.askedWithoutPi[agentID] == nil,
+                      self.waitingForPi[agentID]?.isEmpty != false,
+                      !self.peerDeliveries.values.contains(where: { $0.agentID == agentID }),
+                      !self.keptStarts.contains(where: { !$0.value.openingPrompts.isEmpty && self.agentID(forSession: $0.key) == agentID })
+                else { throw OrchestratorRefusal("The work changed or is active. Its thread was kept.") }
+                if let checkout = retirement.checkout,
+                   self.checkoutHasOtherSession(checkout.path, except: thread?.session.id) {
+                    throw OrchestratorRefusal("Another session uses the checkout.")
+                }
             }
             if let closingDispatch {
                 let thread = self.rpcThread(forAgent: agentID)

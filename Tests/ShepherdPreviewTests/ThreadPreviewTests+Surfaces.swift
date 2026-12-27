@@ -35,6 +35,7 @@ extension ThreadPreviewTests {
         case questionPicturesCloser
         case questionPicturesCloserTall
         case questionPicturesStates
+        case questionPicturesFullScreen
         case threadQuestionAnswered
         case threadQuestionAnsweredHovered
         case questionRecordStates
@@ -174,6 +175,7 @@ extension ThreadPreviewTests {
         case .questionPicturesCloser: try await questionPicturesCloser()
         case .questionPicturesCloserTall: try await questionPicturesCloserTall()
         case .questionPicturesStates: try await questionPicturesStates()
+        case .questionPicturesFullScreen: try await questionPicturesFullScreen()
         case .threadQuestionAnswered: try await threadQuestionAnswered()
         case .threadQuestionAnsweredHovered: try await threadQuestionAnsweredHovered()
         case .questionRecordStates: try await questionRecordStates()

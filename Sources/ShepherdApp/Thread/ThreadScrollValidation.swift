@@ -1,15 +1,6 @@
 import AppKit
 import ShepherdUI
 
-/// Explicit app writes are logged even if SwiftUI applies them later or drops them.
-@MainActor
-enum ThreadScrollTrace {
-    static func write(_ actor: StaticString, _ caller: String, in scroll: @autoclosure () -> NSScrollView?,
-                      target: String? = nil) {
-        SHRenderProbe.scrollEvent(actor, caller, from: scroll(), target: target)
-    }
-}
-
 #if DEBUG
 import QuartzCore
 import ShepherdCore

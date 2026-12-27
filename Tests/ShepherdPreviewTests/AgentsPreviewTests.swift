@@ -303,7 +303,7 @@ struct AgentsPreviewTests {
                 HStack(alignment: .top, spacing: SH.Space.xl) {
                     ForEach(Array(live.enumerated()), id: \.offset) { _, run in
                         let words = nativeRunSteerWords(run)
-                        let name = SubagentPresentation.names(run).name
+                        let name = nativeRunNames(run).name
                         SHSteerField(text: .constant(""), prompt: "\(words.label(name))…", caption: words.caption(name),
                                      accessibilityLabel: words.label(name), sendLabel: words.verb) {}
                             .frame(width: 420)

@@ -177,10 +177,8 @@ struct ProjectMCPSettings: View {
                 SpaceSearchField(prompt: "Filter servers", text: $query)
                 SpaceFilterTabs(label: "Server source", selection: $scope, options: [(Scope.all, "All"), (.here, "Defined here"), (.inherited, "Inherited")])
                 Spacer(minLength: 0)
-                if model.mcp.problem == nil {
-                    let count = defined.count + supplied.count
-                    Text("\(count) \(count == 1 ? "server" : "servers")").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                }
+                let count = defined.count + supplied.count
+                Text("\(count) \(count == 1 ? "server" : "servers")").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
             }.padding(.horizontal, SH.Space.xs)
             if defined.isEmpty && supplied.isEmpty {
                 SpaceSection("") {

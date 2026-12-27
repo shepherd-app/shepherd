@@ -21,6 +21,12 @@ struct ProjectConversationModelCheck {
         restricted.newThreadModels = [other]
         restricted.enabledHarnesses = ["kestrel"]
         precondition(ProjectConversationModel.picker(restricted, lead: nil).models.tabs == [.recent, .harness(.kestrel)])
+        let spark = "muse:meta/muse-spark-1.3"
+        let unavailable = ModelListing(models: [], defaultModel: nil, newThreadModels: [],
+                                       enabledHarnesses: ["muse"], failedHarnesses: ["muse"])
+        let running = ProjectConversationModel.picker(unavailable, lead: nil, current: spark)
+        precondition(running.listing.models == [spark] && running.models.failedBeside(.muse))
+        precondition(running.models.rail().last?.signIn == false && unavailable.forNewThreads.models.isEmpty)
         let legacy = ModelListing(models: [first], defaultModel: first)
         precondition(ProjectConversationModel.picker(legacy, lead: nil).listing == legacy)
         precondition(ProjectConversationModel.engine(agent: nil, saved: other) == .kestrel)

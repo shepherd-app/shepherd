@@ -187,12 +187,9 @@ enum CaptureSheetLayout {
         var rects: [CGRect]
     }
 
-    /// Columns for `count` frames (`CaptureSheetGeometry`, which the clients cut posters with).
-    static func columns(_ count: Int) -> Int { CaptureSheetGeometry.columns(count) }
-
     /// `count` cells of `aspect` (width over height) in a sheet `width` wide, `gap` between and around them.
     static func grid(count: Int, aspect: CGFloat, width: CGFloat, gap: CGFloat, columns fixed: Int? = nil) -> Grid {
-        let columns = max(1, fixed ?? columns(count))
+        let columns = max(1, fixed ?? CaptureSheetGeometry.columns(count))
         let rows = max(1, Int((Double(max(count, 1)) / Double(columns)).rounded(.up)))
         let cellWidth = ((width - gap * CGFloat(columns + 1)) / CGFloat(columns)).rounded(.down)
         let cellHeight = (cellWidth / max(aspect, 0.1)).rounded(.down)

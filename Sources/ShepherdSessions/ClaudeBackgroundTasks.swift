@@ -111,7 +111,7 @@ enum BackgroundOutputFile {
         var data = (try? handle.read(upToCount: tailBytes)) ?? Data()
         // A cut-off first line is left out, unless it is all there is.
         if start > 0, let newline = data.firstIndex(of: 10), newline + 1 < data.endIndex { data = data[(newline + 1)...] }
-        let text = RPCThreadState.stripANSI(String(decoding: data, as: UTF8.self)).replacingOccurrences(of: "\r\n", with: "\n")
+        let text = AppProcesses.stripANSI(String(decoding: data, as: UTF8.self)).replacingOccurrences(of: "\r\n", with: "\n")
         // A progress line rewrites itself: what it says last is what a terminal shows.
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.split(separator: "\r").last.map(String.init) ?? "" }
         let kept = lines.suffix(tailLines)

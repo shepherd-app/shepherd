@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 extension MobileLayout {
     /// The phone's Usage (UsageA2-phone): cards 14 16 in, 14 apart, the chart 96 tall; a limit's label 48 wide and its figure 34.
@@ -30,14 +31,13 @@ struct UsageScreen: View {
     @State private var pricing: UsagePage.ModelRow?
 
     var body: some View {
-        let state = UsageScreenState(model)
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.usageCardGap) {
                 SHSegmentedPicker("Period", selection: Binding(get: { model.period }, set: { model.period = $0 }),
                                   options: [(.day, sizeClass == .regular ? "24 hours" : "24 h"), (.week, "7 days"), (.month, "30 days"),
                                             (.quarter, "90 days")])
                     .frame(maxWidth: sizeClass == .regular ? nil : .infinity)
-                switch (state.phase, state.page) {
+                switch (model.phase, model.page) {
                 case (_, let page?) where !page.isEmpty:
                     if sizeClass == .regular {
                         UsagePadBody(page: page, setPrice: { pricing = $0 }, clearPrice: clear)
@@ -66,19 +66,19 @@ struct UsageScreen: View {
                 if sizeClass == .regular {
                     Menu {
                         Button("All Harnesses") { model.harness = nil }
-                        ForEach(state.harnesses, id: \.self) { harness in
+                        ForEach(model.harnessChoices, id: \.self) { harness in
                             Button(UsagePage.harnessTitle(harness)) { model.harness = harness }
                         }
-                    } label: { SHPopupLabel(state.harness.map(UsagePage.harnessTitle) ?? "All harnesses") }
+                    } label: { SHPopupLabel(model.harness.map(UsagePage.harnessTitle) ?? "All harnesses") }
                 }
                 Menu {
                     Button("All Macs") { model.host = nil }
-                    ForEach(state.hosts, id: \.id) { host in
+                    ForEach(model.hostChoices, id: \.id) { host in
                         Button(host.name) { model.host = host.id }
                     }
                 } label: {
                     HStack(spacing: SH.Space.xs) {
-                        Text(state.hosts.first { $0.id == state.host }?.name ?? "All Macs")
+                        Text(model.hostChoices.first { $0.id == model.host }?.name ?? "All Macs")
                         Image(systemName: "chevron.down").imageScale(.small)
                     }
                     .foregroundStyle(Color.sh.textPrimary)
@@ -105,44 +105,6 @@ struct UsageScreen: View {
                       threads: host.state.agents.count,
                       revision: "\(host.phase == .connected)|\(host.modelCatalogID?.uuidString ?? "")")
         }
-    }
-}
-
-/// The screen's values, read once from its model.
-private struct UsageScreenState {
-    var page: UsagePage?
-    var phase: UsageDashboardModel.Phase
-    var harness: String?
-    var harnesses: [String]
-    var host: UUID?
-    var hosts: [(id: UUID, name: String)]
-
-    @MainActor init(_ model: UsageDashboardModel) {
-        page = model.page
-        phase = model.phase
-        harness = model.harness
-        harnesses = model.harnessChoices
-        host = model.host
-        hosts = model.hostChoices
-    }
-}
-
-@MainActor
-extension UsageTone {
-    /// The harness's color: Pi in the primary text color, Kestrel in running blue, the rest tertiary.
-    var color: Color {
-        switch self {
-        case .primary: Color.sh.textPrimary
-        case .running: Color.sh.running
-        case .tertiary: Color.sh.textTertiary
-        }
-    }
-}
-
-@MainActor
-private func chartBars(_ page: UsagePage) -> [SHUsageBarChart.Bar] {
-    page.bars.map { bar in
-        .init(id: bar.id, segments: bar.segments.map { .init(color: $0.tone.color, fraction: $0.fraction) }, spoken: bar.spoken)
     }
 }
 
@@ -194,7 +156,7 @@ private struct UsagePhoneBody: View {
             Text(page.summary)
                 .font(.shSans(SHUsageMetrics.fine))
                 .foregroundStyle(sh.textTertiary)
-            SHUsageBarChart(bars: chartBars(page), gap: SHUsageMetrics.phoneBarGap)
+            SHUsageBarChart(bars: page.bars.map(\.chart), gap: SHUsageMetrics.phoneBarGap)
                 .frame(height: MobileLayout.usagePhoneChart)
                 .accessibilityLabel(page.chartTitle)
             HStack(spacing: SH.Space.l) {
@@ -331,7 +293,7 @@ private struct UsagePadBody: View {
                     .foregroundStyle(sh.textSecondary)
                 }
             }
-            SHUsageBarChart(bars: chartBars(page), ticks: page.ticks, dates: page.dates)
+            SHUsageBarChart(bars: page.bars.map(\.chart), ticks: page.ticks, dates: page.dates)
                 .frame(height: MobileLayout.usagePadChart)
         }
         UsageCard {

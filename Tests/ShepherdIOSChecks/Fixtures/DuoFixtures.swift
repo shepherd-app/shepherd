@@ -122,19 +122,19 @@ enum DuoFixtures {
         DictationPreferences.shared.settings.whenStopped = .insertAndSend
         store.draft = draft
         var sends = 0
-        MobileDictation.shared.toggle(DictationComposer(id: key, read: { store.draft }, write: { store.draft = $0 },
+        MobileDictation.shared.driver.toggle(DictationComposer(id: key, read: { store.draft }, write: { store.draft = $0 },
                                                         selection: { nil }, send: { sends += 1 }))
         try? await Task.sleep(for: .seconds(1))
-        guard MobileDictation.shared.live(for: key) != nil else {
+        guard MobileDictation.shared.driver.live(for: key) != nil else {
             return FixtureCheck.report("FIXTURE CHECK FAILED: dictation never started listening")
         }
         navigator.sidePane.isOpen = true
         try? await Task.sleep(for: .seconds(2))
-        let listening = MobileDictation.shared.live(for: key) != nil
+        let listening = MobileDictation.shared.driver.live(for: key) != nil
         let ok = listening != covers && sends == 0 && store.draft == draft
         FixtureCheck.report("FIXTURE CHECK \(ok ? "ok" : "FAILED"): the composer \(covers ? "stops" : "keeps") listening, "
                             + "its words kept and nothing sent (\(sends) sends)")
-        MobileDictation.shared.cancel()
+        MobileDictation.shared.driver.cancel()
     }
 
     /// The find field open as the pane opens, then asked for again: covered, it neither keeps nor takes the keyboard.

@@ -21,8 +21,8 @@ public struct SidebarSentInfo: Equatable {
     public var alone: String? = nil
     public var tone: FleetSentStage.Mark? = nil
     /// `line` says more than the thread's own state, which is all a row's label has: work "in review" is on a thread that is done.
-    var settled = false
     var spoken = false
+    var settled = false
     /// The work's tone, in place of `tone`'s.
     var workTone: SHSidebarRow.Subtitle.Tone?
     /// When it was stopped says nothing about it, so the row has no time.
@@ -221,7 +221,6 @@ public enum SidebarSent {
             guard let info = infos[row.id], nests(row), let top = root(of: row.id) else { continue }
             children[top, default: []].append((row, info.at))
         }
-        // What a sender says of the threads it sent: "3 sent, 1 back" (every one that is a thread this Mac can see; back is the finished ones).
         // The tree is drawn flat. Keep the path to every live or unclassified descendant with it.
         var past = Set(lists.joined().compactMap { row in
             infos[row.id]?.settled == true && !row.pinned && row.section != .needsYou && row.section != .working
@@ -231,6 +230,7 @@ public enum SidebarSent {
             var cursor = id
             while let parent = infos[cursor]?.sender, past.remove(parent) != nil { cursor = parent }
         }
+        // Count only the active branch in the sender's "sent, back" summary.
         var sentCount: [SidebarRowID: (sent: Int, back: Int)] = [:]
         for row in lists.joined() {
             guard !past.contains(row.id), let sender = infos[row.id]?.sender, present.contains(sender) else { continue }

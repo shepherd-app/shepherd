@@ -87,13 +87,11 @@ struct RemoteBrowserDriveTests {
         let ref = RemoteAgentRef(hostID: connection.id, agentID: agent.agent.id)
         let web = try handler.map { try TinyWebServer($0) } ?? TinyWebServer(pages: pages)
         try await web.start()
-        let port = try unusedPort()
+        let port = try unusedLoopbackPort()
         let s = Setup(local: local, remote: remote, vm: vm, connection: connection, ref: ref, agent: agent, web: web, port: port)
         s.session.remote?.hostPorts[Int(port)] = Int(web.port)
         return s
     }
-
-    static func unusedPort() throws -> UInt16 { try unusedLoopbackPort() }
 
     private func pageText(_ session: BrowserSession, _ script: String) async throws -> String {
         let view = try #require(session.webView)
@@ -287,7 +285,7 @@ struct RemoteBrowserDriveTests {
         let connection2 = try await s.remote.connect(second.remoteHosts, name: "build-01")
         let ref2 = RemoteAgentRef(hostID: connection2.id, agentID: s.agent.agent.id)
         let session2 = vm2.browsers.session(for: ref2, hosts: second.remoteHosts)
-        let port2 = try Self.unusedPort()
+        let port2 = try unusedLoopbackPort()
         session2.remote?.hostPorts[Int(port2)] = Int(s.web.port)
 
         let first = s.session
@@ -384,12 +382,10 @@ struct RemoteBrowserDriveTests {
     @Test func aThreadThatIsDeletedOnTheHostEndsTheViewersClaim() async throws {
         let s = try await setup()
         defer { s.stop() }
-        let session = s.session
         try await s.showTab()
         try await s.local.remoteHosts.agentAction(s.ref, action: .deleteKeepingWorktree)
         try await eventuallyOnMain("the page to go with the thread") { s.vm.browsers.existing(s.ref) == nil }
         #expect(s.remote.host.server.browserOwnerFD(of: s.agent.agent.id) == nil)
-        _ = session
     }
 
     // MARK: Older peers

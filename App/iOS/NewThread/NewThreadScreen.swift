@@ -82,7 +82,6 @@ private struct NewThreadForm: View {
     @ScaledMetric(relativeTo: .body) private var popoverWidth = MobileLayout.newThreadPopoverWidth
     /// The model picker's search, harness and lists while it is open.
     @State private var harnessPicker = MobileHarnessPicker()
-    /// New thread's prompt as dictation's: the words go at the end of the prompt (its field reports no caret).
     @State private var dictationCaret = DictationCaret()
     /// The prompt's selection, so dictation's words go in at the cursor.
     @State private var promptSelection: TextSelection?
@@ -125,7 +124,7 @@ private struct NewThreadForm: View {
         }
         .shAnimation(.disclosure, value: model.attachments.count)
         .shAnimation(.content, value: model.errorText)
-        .onDisappear { MobileDictation.shared.forget(dictationKey) }
+        .onDisappear { MobileDictation.shared.driver.forget(dictationKey) }
     }
 
     private var promptField: some View {
@@ -160,10 +159,10 @@ private struct NewThreadForm: View {
                 HStack(spacing: SH.Space.l) {
                     DictationListeningRow(live: live)
                     HStack(spacing: SH.Space.s) {
-                        Button { MobileDictation.shared.cancel() } label: { Image(systemName: "xmark").font(.sh(.ui, weight: .semibold)) }
+                        Button { MobileDictation.shared.driver.cancel() } label: { Image(systemName: "xmark").font(.sh(.ui, weight: .semibold)) }
                             .buttonStyle(.shIcon(bordered: true, size: SHComposerMetrics.actionSize, round: true, exact: true))
                             .accessibilityLabel("Cancel dictation")
-                        SHDictationButton(listening: true) { MobileDictation.shared.stop() }
+                        SHDictationButton(listening: true) { MobileDictation.shared.driver.stop() }
                     }
                 }
                 .padding(.top, SH.Space.l)
@@ -202,8 +201,8 @@ private struct NewThreadForm: View {
             // On one line the thinking word gives way before the host's name; the picker still shows it.
             modelChip(level: model.offersThinking && (stacked || leveledRowWidth <= rowWidth))
             // On phone/Duo the keyboard already carries dictation; keeping it off the narrow row gives repo + model room (DuoRedesignClosedNewThread).
-            if pad, MobileDictation.shared.enabled {
-                SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer) }
+            if pad, MobileDictation.shared.driver.enabled {
+                SHDictationButton(listening: false) { MobileDictation.shared.driver.toggle(dictationComposer) }
             }
         }
     }
@@ -221,7 +220,7 @@ private struct NewThreadForm: View {
             .padding(.horizontal, pad ? SH.Space.m : SH.Space.xs)
             Color.clear.frame(width: 0, height: 0)
             modelChipLabel(level: model.offersThinking)
-            if pad, MobileDictation.shared.enabled { SHDictationButton(listening: false) {} }
+            if pad, MobileDictation.shared.driver.enabled { SHDictationButton(listening: false) {} }
         }
         .fixedSize()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { leveledRowWidth = $0 }
@@ -247,7 +246,7 @@ private struct NewThreadForm: View {
     // MARK: Dictation
 
     private var dictationLive: DictationLive? {
-        MobileDictation.shared.enabled ? MobileDictation.shared.live(for: dictationKey) : nil
+        MobileDictation.shared.driver.enabled ? MobileDictation.shared.driver.live(for: dictationKey) : nil
     }
 
     private var dictationComposer: DictationComposer {
@@ -405,7 +404,7 @@ private struct NewThreadForm: View {
     /// Why dictation didn't listen or stopped, then what stops Start, or the host's error. Waiting on the host reads as progress.
     @ViewBuilder
     private var status: some View {
-        if MobileDictation.shared.enabled, let problem = MobileDictation.shared.problems[dictationKey] {
+        if MobileDictation.shared.driver.enabled, let problem = MobileDictation.shared.driver.problems[dictationKey] {
             SHBanner(.failed, title: problem)
         }
         if let error = model.errorText {

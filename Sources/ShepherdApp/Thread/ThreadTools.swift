@@ -129,8 +129,7 @@ struct ToolOutputSheet: View {
                 Text(title).font(Font.sh(.mono, weight: .medium)).foregroundStyle(Color.sh.textPrimary).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(output, forType: .string)
+                    copyToClipboard(output)
                 }
                 .buttonStyle(SHButtonStyle(.secondary, size: .s))
                 Button("Done", action: close).buttonStyle(SHButtonStyle(.primary, size: .s)).keyboardShortcut(.defaultAction)

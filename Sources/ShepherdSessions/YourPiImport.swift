@@ -4,8 +4,7 @@ import ShepherdProtocol
 import ShepherdRemote
 
 /// What Shepherd brought over from the user's own pi: saved in Shepherd's pi home
-/// (`.shepherd-imports.json`). Once it says `copied` (or can't be read), the first copy never
-/// runs again on its own; Settings ▸ Pi ▸ From your pi copies again on request.
+/// (`.shepherd-imports.json`).
 public struct YourPiImportState: Codable, Equatable, Sendable {
     /// 2: instructions, skills, prompts, themes and extensions are copied into the home. A state
     /// of version 1 (they were read in place) gets them copied once at the next launch.
@@ -293,11 +292,6 @@ public struct YourPiImport: Sendable {
             if state != before { try save(state) }
             return value
         }
-    }
-
-    private func exists(_ url: URL) -> Bool {
-        var info = stat()
-        return lstat(url.path, &info) == 0
     }
 
     /// The skills copied from the user's pi, by folder name, with where each came from (for

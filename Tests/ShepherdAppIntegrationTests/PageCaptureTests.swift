@@ -20,7 +20,7 @@ struct PageCaptureTests {
     @Test func aPageThatFailsToLoadThrows() async throws {
         // A loopback port nothing listens on refuses at once. Not a low one: WebKit blocks ports like 9 (discard) before connecting,
         // and macOS 26 ends such a load as a finished blank page rather than an error.
-        let port = try RemoteBrowserDriveTests.unusedPort()
+        let port = try unusedLoopbackPort()
         await #expect(throws: (any Error).self) {
             _ = try await PageCapture.snapshot { $0.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!)) }
         }

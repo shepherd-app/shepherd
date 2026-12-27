@@ -284,9 +284,10 @@ struct SidebarPairedTests {
         let past = try #require(raw.orchestrators.first { $0.title == "stopped" })
         let key = try #require(past.pastKey)
         #expect(closed.items(collapsed: []).contains(.pastWork(.init(key: key), count: 3)))
-        #expect(!closed.orchestrators[0].selectionFoldKeys.contains(key))
-        #expect(!closed.orchestrators[1].selectionFoldKeys.contains(key))
-        let keys = Set(past.selectionFoldKeys)
+        #expect(raw.sentFoldsToReveal(for: closed.orchestrators[0].id).isEmpty)
+        #expect(raw.sentFoldsToReveal(for: closed.orchestrators[1].id).isEmpty)
+        let keys = Set(raw.sentFoldsToReveal(for: past.id))
+        #expect(keys == [key])
         let opened = raw.presented(selected: past.id, shortcuts: true, openFolds: keys)
         #expect(opened.orchestrators.map(\.title) == ["lead", "working", "stopped", "done", "merged"])
         #expect(opened.orchestrators[2].selected && opened.orchestrators[2].worktree)
@@ -296,6 +297,47 @@ struct SidebarPairedTests {
         #expect(items.scrollID(of: past.id) == AnyHashable(SentRowID(row: past.id)))
         #expect(raw.presented(selected: past.id, shortcuts: false).orchestrators.count == 2)
         #expect(state.agents[1].checkout?.changedFiles == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func pastWorkDisclosureAndCursor(paired: Bool) throws {
+        let state = ShepherdState(agents: try branch([.working, .done, .inReview, .failed, .stopped]))
+        let raw = paired ? lists([.init(id: studio, name: "Studio", state: state)]) : SidebarDerivation.lists(.init(local: state))
+        let root = try #require(raw.orchestrators.first)
+        let parentKey = try #require(root.fold?.key)
+        let past = try #require(raw.orchestrators.first { $0.title == "done" })
+        let pastKey = try #require(past.pastKey)
+        let cursor = PadSidebarCursor()
+        var open: Set<String> = []
+        func toggle(_ key: String) { open.formSymmetricDifference([key]) }
+        func visible() -> [SidebarListRow] { raw.visibleRows(collapsed: [], openRunGroups: open) }
+        func press(_ action: ListNavigation.Action) {
+            let handled = cursor.handle(action, rows: visible(), reveal: { _ in },
+                                        confirmDelete: { _ in Issue.record("Targeted a hidden row") })
+            #expect(handled)
+        }
+        cursor.activate(root, select: { open.formUnion(raw.sentFoldsToReveal(for: root.id)) }, toggle: toggle)
+        #expect(open.isEmpty && visible().count == 1)
+        let chevron = try #require(cursor.disclosure(root, cursorParent: nil, toggle: toggle))
+        chevron.toggle()
+        #expect(open == [parentKey])
+        #expect(visible().map(\.title) == ["lead", "working", "inReview", "failed"])
+        #expect(raw.sentFoldsToReveal(for: visible()[1].id) == [parentKey])
+        #expect(raw.sentFoldsToReveal(for: past.id) == [parentKey, pastKey])
+        toggle(pastKey)
+        #expect(visible().map(\.title) == ["lead", "working", "inReview", "failed", "done", "stopped"])
+        cursor.activate(past, select: {}, toggle: toggle)
+        toggle(pastKey)
+        #expect(cursor.target(in: visible()) == nil)
+        press(.archive)
+        press(.archiveConfirm)
+        press(.moveNext)
+        press(.movePrevious)
+        #expect(cursor.target(in: visible()) != nil)
+        #expect(open == [parentKey])
+        toggle(parentKey)
+        open.formUnion(raw.sentFoldsToReveal(for: past.id))
+        #expect(visible().contains { $0.id == past.id })
     }
 
     @Test func pastWorkProtectsAttentionPinsDescendantsAndUserStops() throws {
@@ -324,7 +366,7 @@ struct SidebarPairedTests {
         let second = try branch([.done])
         let raw = SidebarDerivation.lists(.init(local: .init(agents: first + second)))
         let row = try #require(raw.orchestrators.first { $0.id == .local(first[1].id) })
-        let shown = raw.visibleRows(collapsed: [], openRunGroups: Set(row.selectionFoldKeys))
+        let shown = raw.visibleRows(collapsed: [], openRunGroups: Set(raw.sentFoldsToReveal(for: row.id)))
         #expect(shown.contains { $0.id == row.id })
         #expect(!shown.contains { $0.id == .local(second[1].id) })
         try first[0].orchestrator?.resumed(1, at: Date(timeIntervalSince1970: 2))

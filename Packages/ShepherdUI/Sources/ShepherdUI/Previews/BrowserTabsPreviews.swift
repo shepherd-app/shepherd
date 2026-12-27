@@ -50,11 +50,7 @@ public struct SHBrowserTabsBoard: View {
         case .popup:
             [item(1, "Refund overview", "localhost:3000/refunds", "A"),
              item(2, "Stripe · Test mode", "dashboard.stripe.com/test/payments", "S", source: .link)]
-        case .agent:
-            [item(1, "Refund overview", "localhost:3000/refunds", "A"),
-             item(2, "Checkout", "localhost:3000/checkout", "C", source: .agent, active: true),
-             item(3, "Refunds API · Stripe Docs", "docs.stripe.com/api/refunds", "S", source: .agent)]
-        case .elsewhere:
+        case .agent, .elsewhere:
             [item(1, "Refund overview", "localhost:3000/refunds", "A"),
              item(2, "Checkout", "localhost:3000/checkout", "C", source: .agent, active: true),
              item(3, "Refunds API · Stripe Docs", "docs.stripe.com/api/refunds", "S", source: .agent)]

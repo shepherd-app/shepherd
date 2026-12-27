@@ -75,13 +75,10 @@ extension SidebarThreads {
                                     forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem, threadsFirst: inputs.threadsFirst)
         let listing = Listing(items: items, done: presented.done)
         listingCache = Cache(source: source, state: state, inputs: inputs, collapsed: collapsedSections, folds: openFolds, listing: listing)
-        // Selecting a sender, or a thread it sent, shows what it sent; selecting a run opens its automation (as the Mac does).
+        // Reveal a nested thread or an automation run, never the selected sender's own children.
         foldsHoldingSelection = { ref in
             let id = SidebarRowID.remote(RemoteAgentRef(hostID: ref.host, agentID: ref.agent))
-            var keys: [String] = []
-            for row in lists.all where row.id == id {
-                keys += row.selectionFoldKeys
-            }
+            var keys = lists.sentFoldsToReveal(for: id)
             if let automation = lists.automations.first(where: { $0.id == id })?.foldedUnder {
                 keys.append(SidebarLists.runGroupKey(automation))
             }

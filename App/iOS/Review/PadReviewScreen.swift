@@ -3,6 +3,7 @@ import ShepherdUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 /// The side pane's Changes tab on iPad and iPhone Duo's inner display (DuoOpenSidePane, DuoBookSidePane): under the pane's tabs, the
 /// compare row ("agent/widgets vs main ⌄ +137 −16 Commit…"), the file switcher ("‹ NeedsYouWidget.swift ⌄ 1 of 3 +84 −12 ›") in place

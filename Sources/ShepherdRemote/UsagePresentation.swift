@@ -289,13 +289,7 @@ public struct UsagePage: Equatable, Sendable {
         let threads = rows.reduce(0) { $0 + $1.threads }
         self.coverage = coverage
         isEmpty = total.tokens == 0
-        let span = switch dashboard.period {
-        case .day: "24 hours"
-        case .week: "7 days"
-        case .month: "30 days"
-        case .quarter: "90 days"
-        }
-        emptyTitle = "No usage in the last \(span)"
+        emptyTitle = "No usage in the last \(dashboard.period.span)"
         let money = { (value: Double) in Self.money(value, locale: locale) }
         let tokens = { (value: Int) in Self.tokens(value, locale: locale) }
 
@@ -344,7 +338,7 @@ public struct UsagePage: Equatable, Sendable {
         } else {
             let verb = reporters.count == 1 ? "prices" : "price"
             let doesnt = estimators.count == 1 ? "doesn’t" : "don’t"
-            footnote = "\(Self.list(reporters)) \(verb) each call at the model’s list price. \(Self.list(estimators)) \(doesnt), "
+            footnote = "\(nativeJoinedList(reporters)) \(verb) each call at the model’s list price. \(nativeJoinedList(estimators)) \(doesnt), "
                 + "so ≈ marks a cost Shepherd estimated from the same list prices."
         }
 
@@ -413,10 +407,6 @@ public struct UsagePage: Equatable, Sendable {
     /// "92%"
     public static func percent(_ fraction: Double) -> String { "\(Int((fraction * 100).rounded()))%" }
 
-    /// "Pi", "Pi and Kestrel", "Pi, Kestrel and Muse Code"
-    static func list(_ names: [String]) -> String {
-        names.count <= 1 ? names.first ?? "" : names.dropLast().joined(separator: ", ") + " and " + names.last!
-    }
 
     /// The order the bars stack in, bottom first.
     static func rank(_ harness: String) -> Int {
@@ -486,15 +476,20 @@ public struct UsagePriceForm: Equatable, Sendable {
 
     /// "12M tokens over 30 days · about $6.10 at this price"
     public static func preview(_ amount: UsageAmount, price: UsagePrice?, period: UsagePeriod) -> String {
-        let span = switch period {
+        let tokens = "\(UsagePage.tokens(amount.tokens)) tokens over \(period.span)"
+        guard let price else { return tokens }
+        let cost = price.cost(input: amount.input, output: amount.output, cacheRead: amount.cacheRead, cacheWrite: amount.cacheWrite)
+        return "\(tokens) · about \(UsagePage.money(cost)) at this price"
+    }
+}
+
+private extension UsagePeriod {
+    var span: String {
+        switch self {
         case .day: "24 hours"
         case .week: "7 days"
         case .month: "30 days"
         case .quarter: "90 days"
         }
-        let tokens = "\(UsagePage.tokens(amount.tokens)) tokens over \(span)"
-        guard let price else { return tokens }
-        let cost = price.cost(input: amount.input, output: amount.output, cacheRead: amount.cacheRead, cacheWrite: amount.cacheWrite)
-        return "\(tokens) · about \(UsagePage.money(cost)) at this price"
     }
 }

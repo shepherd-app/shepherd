@@ -241,8 +241,8 @@ public enum AutomationRow {
 
 
 extension AgentState {
-    /// An agent's reported status: working runs, blocked needs you (the app's own mapping, kept here for the rows' dots).
-    init(sidebarStatus status: AgentStatus) {
+    /// An agent's reported status: working runs, blocked needs you.
+    public init(_ status: AgentStatus) {
         switch status {
         case .working: self = .running
         case .blocked: self = .attention

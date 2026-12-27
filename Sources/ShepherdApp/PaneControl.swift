@@ -14,7 +14,6 @@ extension ShepherdViewModel {
         guard let ref = localRef(agentID) else {
             return respond(.failed(code: "unavailable", message: BackgroundHostClient.HostStarting().description))
         }
-        // The background host opens it and runs the command, by the same rules.
         Task {
             do {
                 try await remoteHosts.agentAction(ref, action: .openTerminal(cwd: cwd, command: command))

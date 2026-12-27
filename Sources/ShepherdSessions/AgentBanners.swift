@@ -262,9 +262,8 @@ public enum AgentBanners {
 
     /// The first line of `text`, cut to `quoteLimit`.
     public static func quote(_ text: String?) -> String? {
-        guard let line = text?.split(whereSeparator: \.isNewline).first?.trimmingCharacters(in: .whitespaces),
-              !line.isEmpty else { return nil }
-        return line.count > quoteLimit ? String(line.prefix(quoteLimit - 1)) + "…" : line
+        let line = ChangesParse.promptLine(text ?? "", limit: quoteLimit)
+        return line.isEmpty ? nil : line
     }
 
     /// A finished turn's result: the first line of the agent's closing reply ("Done. 3 files

@@ -292,8 +292,6 @@ public struct SHSidebarDestination: View, Equatable {
     public enum Icon: Equatable, Sendable {
         /// A 15pt (13) stroke in `textSecondary`.
         case symbol(String)
-        /// New thread's compose glyph.
-        case newThread
         /// More's chevron in `textTertiary`: right while closed, down while open.
         case disclosure(open: Bool)
     }
@@ -401,11 +399,6 @@ public struct SHSidebarDestination: View, Equatable {
         switch icon {
         case .symbol(let name):
             Image(systemName: name)
-                .font(.system(size: symbolSize, weight: .regular))
-                .foregroundStyle(Color.sh.textSecondary)
-                .accessibilityHidden(true)
-        case .newThread:
-            Image(systemName: "square.and.pencil")
                 .font(.system(size: symbolSize, weight: .regular))
                 .foregroundStyle(Color.sh.textSecondary)
                 .accessibilityHidden(true)
@@ -592,9 +585,43 @@ public struct SHSidebarRow: View, Equatable {
         }
     }
 
-    /// A chevron at the row's trailing edge that folds what is under it (a thread's sent threads): its own button, so a tap on it never opens the
-    /// row. Compared by `open` alone.
-    public struct Fold: Equatable {
+    /// Apply this modifier outside the primary row action so the chevron is its sibling,
+    /// never a button inside another button or a tap inside the row's gesture.
+    public struct Fold: Equatable, ViewModifier {
+        private struct Slot: PreferenceKey {
+            static var defaultValue: Anchor<CGRect>? { nil }
+            static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+                value = nextValue() ?? value
+            }
+        }
+
+        fileprivate var chevron: some View {
+            SHTurningChevron(isOpen: open)
+                .font(.sh(.micro, weight: .semibold))
+                .foregroundStyle(.sh.textSecondary)
+                .frame(width: SHSidebarMetrics.rowSlot, height: SHSidebarMetrics.rowSlot)
+                .anchorPreference(key: Slot.self, value: .bounds) { $0 }
+                .accessibilityHidden(true)
+        }
+
+        public func body(content: Content) -> some View {
+            content.overlayPreferenceValue(Slot.self) { anchor in
+                if let anchor {
+                    GeometryReader { proxy in
+                        let slot = proxy[anchor]
+                        Button(action: toggle) {
+                            Color.clear.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .frame(width: slot.width, height: slot.height)
+                        .position(x: slot.midX, y: slot.midY)
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
+            .accessibilityAction(named: open ? "Hide threads it started" : "Show threads it started") { toggle() }
+        }
+
         public let open: Bool
         public let toggle: () -> Void
 
@@ -822,15 +849,7 @@ public struct SHSidebarRow: View, Equatable {
                 }
                 // An open sender's chevron shows while the pointer is over it, so its title keeps its room.
                 if let fold, !fold.open || hovering || SHPlatform.showsHoverDetails {
-                    Button(action: fold.toggle) {
-                        SHTurningChevron(isOpen: fold.open)
-                            .font(.sh(.micro, weight: .semibold))
-                            .foregroundStyle(.sh.textSecondary)
-                            .frame(width: SHSidebarMetrics.rowSlot, height: SHSidebarMetrics.rowSlot)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(fold.open ? "Hide threads it started" : "Show threads it started")
+                    fold.chevron
                 }
             }
             if hasDetails, !compactChild {
@@ -976,15 +995,10 @@ private struct SHSidebarAccessoryView: View {
             #else
             word(text == "ASK" ? "asks you" : text, color: .sh.textSecondary)
             #endif
-        case .elapsed(let since):
+        case .elapsed(let since), .age(let since):
             TimelineView(SHElapsedSchedule(start: since, aligned: true, paused: motionPaused)) { context in
                 let _ = SHRenderProbe.tick("sidebar.clock")
                 word(SHDuration.text(context.date.timeIntervalSince(since))).monospacedDigit()
-            }
-        case .age(let since):
-            TimelineView(SHElapsedSchedule(start: since, aligned: true, paused: motionPaused)) { context in
-                let _ = SHRenderProbe.tick("sidebar.clock")
-                word(SHDuration.text(max(0, context.date.timeIntervalSince(since)))).monospacedDigit()
             }
         case .text(let text, .failed):
             word(text, color: .sh.failed)
