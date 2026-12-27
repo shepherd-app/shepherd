@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 extension View {
     /// Commit on iPad (iPadCommit board): a popover from the Commit… it is attached to, open
@@ -136,7 +137,7 @@ private struct PadCommitTitle: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: SH.Space.xs) {
-            Text(commitTitle(store))
+            Text(store.heading)
                 .font(.sh(.headline))
                 .foregroundStyle(Color.sh.textPrimary)
             if store.outcome == nil, let branch = store.info?.branch {

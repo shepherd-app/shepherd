@@ -117,14 +117,13 @@ final class PadDesignCanvas {
         var top: Double = 0
         return DesignReferenceReading.canvasOrder(snapshot.index).compactMap { path in
             guard let board = snapshot.index.boards[path], snapshot.index.isOnPage(path, page) else { return nil }
-            let title = board.title?.trimmingCharacters(in: .whitespacesAndNewlines)
             var frame = CGRect(x: board.x, y: board.y, width: board.w, height: board.h)
             if column {
                 frame.origin = CGPoint(x: 0, y: top)
                 top += board.h + Self.columnGap
             }
             return SHCanvasBoard(id: path.rawValue, frame: frame,
-                                 title: title?.isEmpty == false ? title! : path.stem,
+                                 title: title(path),
                                  size: SHCanvasBoard.sizeLabel(CGSize(width: board.w, height: board.h)),
                                  isSelected: whole.contains(path), content: tokens[path] ?? 0,
                                  labelRoom: column ? .open : labelRooms[path.rawValue] ?? .open)
@@ -151,16 +150,7 @@ final class PadDesignCanvas {
 
     /// The boards on screen, nearest the middle of the view first.
     var visibleBoards: [DesignPath] {
-        let middle = viewport.canvas(CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2))
-        return boards.visible(in: viewport, size: canvasSize)
-            .sorted { Self.distance($0.frame, middle) < Self.distance($1.frame, middle) }
-            .compactMap { DesignPath($0.id) }
-    }
-
-    private static func distance(_ rect: CGRect, _ point: CGPoint) -> CGFloat {
-        let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
-        let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
-        return dx * dx + dy * dy
+        boards.nearestMiddle(in: viewport, size: canvasSize).compactMap { DesignPath($0.id) }
     }
 
     /// Every board on screen draws its current version (the fixtures wait on it).
@@ -214,7 +204,7 @@ final class PadDesignCanvas {
                 if loadError != nil { loadError = nil }
             } catch {
                 guard !source.cache.isForgotten(host: ref.host) else { return }
-                loadError = Self.message(error)
+                loadError = MobileDesignsError.words(error)
             }
             await refreshComments()
         } while refreshAgain
@@ -462,7 +452,7 @@ final class PadDesignCanvas {
                 openComment = comment.id
                 if let undelivered { problem = "The comment is saved, but it didn't reach the design agent: \(undelivered)" }
             } catch {
-                problem = "Couldn't keep the comment: \(Self.message(error))"
+                problem = "Couldn't keep the comment: \(MobileDesignsError.words(error))"
             }
             await refreshComments()
         }
@@ -485,7 +475,7 @@ final class PadDesignCanvas {
                 replyText = ""
                 if let undelivered { problem = "The reply is saved, but it didn't reach the design agent: \(undelivered)" }
             } catch {
-                problem = "Couldn't keep the reply: \(Self.message(error))"
+                problem = "Couldn't keep the reply: \(MobileDesignsError.words(error))"
             }
             await refreshComments()
         }
@@ -503,7 +493,7 @@ final class PadDesignCanvas {
                 replace(comment)
                 if openComment == id { openComment = nil }
             } catch {
-                problem = "Couldn't resolve the comment: \(Self.message(error))"
+                problem = "Couldn't resolve the comment: \(MobileDesignsError.words(error))"
             }
             await refreshComments()
         }
@@ -672,7 +662,7 @@ final class PadDesignCanvas {
                 await refresh()
                 if snapshot?.index.boards[copy] != nil { take(Pick(board: copy), extending: false) }
             } catch {
-                problem = "Couldn't duplicate \(nativeBoardName(path.rawValue)): \(Self.message(error))"
+                problem = "Couldn't duplicate \(nativeBoardName(path.rawValue)): \(MobileDesignsError.words(error))"
             }
         }
     }
@@ -738,7 +728,7 @@ final class PadDesignCanvas {
             }
             return urls.isEmpty ? nil : urls
         } catch {
-            problem = "Couldn't export the boards: \(Self.message(error))"
+            problem = "Couldn't export the boards: \(MobileDesignsError.words(error))"
             return nil
         }
     }
@@ -857,11 +847,6 @@ final class PadDesignCanvas {
     static func isStale(_ error: any Error) -> Bool {
         if case RemoteHostClientError.rejected(let code, _) = error { return code == "stale_revision" }
         return false
-    }
-
-    static func message(_ error: any Error) -> String {
-        if case RemoteHostClientError.rejected(_, let message) = error { return message }
-        return String(describing: error)
     }
 
     static let unexpected = RemoteHostClientError.rejected(code: "protocol", message: "unexpected design reply")

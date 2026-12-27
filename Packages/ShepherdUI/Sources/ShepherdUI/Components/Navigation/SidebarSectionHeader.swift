@@ -16,6 +16,16 @@ extension SHSidebarMetrics {
 /// that folds the list; a folded list shows a trailing chevron. Done's Mark all seen is a separate
 /// text button, so it never folds the list; a chip ("New project") is a trailing plus.
 public struct SHSidebarSectionHeader: View {
+    public struct NamedAction {
+        let title: String
+        let action: () -> Void
+
+        public init(title: String, action: @escaping () -> Void) {
+            self.title = title
+            self.action = action
+        }
+    }
+
     let title: String
     /// nil for a list that wasn't read (no number to give).
     let count: Int?
@@ -28,6 +38,8 @@ public struct SHSidebarSectionHeader: View {
     let chip: (title: String, action: () -> Void)?
     /// A trailing text button that opens somewhere else ("Answer in Needs you" on the iPhone), set like Mark all seen.
     let textAction: (title: String, action: () -> Void)?
+    /// What VoiceOver offers on the header besides its press (the moves of the header's menu).
+    let namedActions: [NamedAction]
     @Environment(\.shDensity) private var density
     @Environment(\.shSidebarRoomy) private var roomy
     @Environment(\.shSidebarCard) private var card
@@ -35,7 +47,7 @@ public struct SHSidebarSectionHeader: View {
 
     public init(_ title: String, count: Int?, isExpanded: Bool, attention: Bool = false, pulse: Bool = false,
                 toggle: @escaping () -> Void, markAllSeen: (() -> Void)? = nil, chip: (title: String, action: () -> Void)? = nil,
-                textAction: (title: String, action: () -> Void)? = nil) {
+                textAction: (title: String, action: () -> Void)? = nil, namedActions: [NamedAction] = []) {
         self.title = title
         self.count = count
         self.isExpanded = isExpanded
@@ -45,6 +57,7 @@ public struct SHSidebarSectionHeader: View {
         self.markAllSeen = markAllSeen
         self.chip = chip
         self.textAction = textAction
+        self.namedActions = namedActions
     }
 
     /// The touch boards' header: Needs you in `lanternText`, the others' titles in `textSecondary` over their counts in `textTertiary`
@@ -118,6 +131,9 @@ public struct SHSidebarSectionHeader: View {
             .buttonStyle(SHPlainPressStyle())
             .accessibilityLabel("\(title)\(count.map { ", \($0)" } ?? ""), \(isExpanded ? "expanded" : "collapsed")\(pulse && !isExpanded ? ", running" : "")")
             .accessibilityAddTraits(.isHeader)
+            .accessibilityActions {
+                ForEach(namedActions, id: \.title) { action in Button(action.title, action: action.action) }
+            }
             if let chip {
                 Button(action: chip.action) { Image(systemName: "plus") }
                     .buttonStyle(.shIcon(size: SHSidebarMetrics.sectionAction, pressSize: SH.Height.controlS))

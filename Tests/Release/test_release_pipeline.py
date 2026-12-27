@@ -310,15 +310,11 @@ esac
         self.assertNotIn("steps.cert", step(BUILD, NOTARIZE).split("        run: |")[1])
 
     def test_the_step_order_keeps_signing_and_verification_before_notarization_and_the_dmg_after(self):
-        names = re.findall(r"(?m)^      - name: (.*)$", jobs_of_build())
+        names = re.findall(r"(?m)^      - name: (.*)$", BUILD.split("\njobs:\n", 1)[1])
         for earlier in ("Strip debug symbols", "Sign", "Verify the iCloud entitlements", "Smoke test the shipped SDK"):
             self.assertLess(names.index(earlier), names.index(NOTARIZE))
         for later in ("Zip dSYMs", "Package DMG", "Record package provenance"):
             self.assertLess(names.index(NOTARIZE), names.index(later))
-
-
-def jobs_of_build():
-    return BUILD.split("\njobs:\n", 1)[1]
 
 
 class SymbolUploadTests(unittest.TestCase):

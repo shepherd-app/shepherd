@@ -183,7 +183,7 @@ struct LogicalProjectControlTests {
         app.settings.projectsEnabled = true
         defer { app.stop() }
         let vm = try await app.start(with: ShepherdState(spaces: []))
-        #expect(vm.linkableLogicalProjectSpaces.isEmpty, "cold: no registered Space")
+        #expect(vm.visibleSpaces.isEmpty, "cold: no registered Space")
         vm.showNewProject()
         let window = OffscreenWindow(size: CGSize(width: 1100, height: 850), dark: true, RootView(vm: vm))
         defer { window.close() }

@@ -92,11 +92,7 @@ public final class WorktreeQueries {
             }
             return .worktreeOperation(operation)
         }
-        let operationID: UUID?
-        switch query {
-        case .deleteWorktree(let id, _, _): operationID = id
-        default: operationID = nil
-        }
+        let operationID: UUID? = if case .deleteWorktree(let id, _, _) = query { id } else { nil }
         if let id = operationID, let operation = operations[id] {
             guard operationAgents[id] == agentID else { throw RemoteCreateAgentError("Operation belongs to another agent") }
             return .worktreeOperation(operation)

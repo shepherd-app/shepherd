@@ -149,6 +149,8 @@ struct RootView: View {
         .overlay { ImageViewerOverlay(vm: vm) }
         .overlay { FileViewerOverlay(vm: vm) }
         .overlay { DiagramViewerOverlay(vm: vm) }
+        // A question's picture full screen (AskFullMac) covers the window; the question stays under it.
+        .overlay { QuestionFullScreenOverlay(center: vm.questionFullScreen) }
         // ⌘K floats over everything, 18% down and capped to the window; the scrim dismisses.
         .shCommandPalette(isPresented: Binding(
             get: { vm.showCommandPalette && !vm.showSettings && !vm.showComponentGallery },
@@ -162,6 +164,7 @@ struct RootView: View {
         .environment(\.threadCommands, vm.threadCommands)
         .environment(\.modelPickerContext, vm.modelPickerContext)
         .environment(\.presentImages, ImageViewerPresenter(model: vm))
+        .environment(\.questionFullScreen, vm.questionFullScreen)
         .environment(\.hookPresenter, HookPresenter(model: vm))
         .environment(\.threadReaderPins, vm.threadReaderPins)
         .environment(\.userActivity, vm.userActivity)
@@ -389,7 +392,7 @@ struct WorkspaceHeaderView: View {
                let connection = vm.remoteHosts.allConnections.first(where: { $0.id == remote.hostID }),
                let agent = connection.state.agents.first(where: { $0.id == remote.agentID }) {
                 if vm.remoteInspectingAgent == remote {
-                    PlainHeader(title: "\(vm.presentedThreadName(.remote(remote), hostName: agent.name)) · terminal", leadingInset: leadingInset, showSidebar: showSidebar)
+                    SHThreadToolbar("\(vm.presentedThreadName(.remote(remote), hostName: agent.name)) · terminal", leadingInset: leadingInset, sidebar: showSidebar)
                 } else if let (_, design) = vm.remoteDesign(drawnBy: remote) {
                     // The host's design: Export draws here from this Mac's synced copy.
                     let ref = RemoteDesignRef(hostID: remote.hostID, designID: design.id)
@@ -449,7 +452,7 @@ struct WorkspaceHeaderView: View {
                     // one agent's chip and pane button into another's.
                     .id(agent.id)
             } else {
-                PlainHeader(title: vm.selectedSpace?.name ?? "Shepherd", leadingInset: leadingInset, showSidebar: showSidebar)
+                SHThreadToolbar(vm.selectedSpace?.name ?? "Shepherd", leadingInset: leadingInset, sidebar: showSidebar)
             }
         }
         .contentShape(Rectangle())

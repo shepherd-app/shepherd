@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_ci_workflow import ACTION, JOBS, run_script
+from test_ci_workflow import ACTION, JOBS, jobs, run_script
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -71,12 +71,6 @@ def code(text):
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
-def jobs_of(text):
-    body = text.split("\njobs:\n", 1)[1]
-    parts = re.split(r"\n(?=  [a-z][a-z-]*:\n)", "\n" + body)
-    return {re.match(r"\s*([a-z-]+):", part).group(1): part for part in parts if part.strip()}
-
-
 def label_of(job):
     return re.search(r"(?m)^    runs-on: (.+)$", job).group(1)
 
@@ -101,7 +95,7 @@ class CIRunnerTests(unittest.TestCase):
             for label in labels:
                 self.assertRegex(label, HOSTED_LABEL)
         for name, text in (("release.yml", RELEASE), ("release-build.yml", RELEASE_BUILD)):
-            for job_name, job in jobs_of(text).items():
+            for job_name, job in jobs(text).items():
                 with self.subTest(workflow=name, job=job_name):
                     if "\n    uses: " in job:
                         continue  # a call into a reusable workflow, which names the runner itself
@@ -146,7 +140,7 @@ class CIRunnerTests(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^  ([a-z_]+):", build_on), ["workflow_call"])
         # A job here that mentions pull requests keeps the release Mac out, unless it only mentions them to
         # exclude them (the TestFlight job's `github.event_name != 'pull_request'`, which can never be true here).
-        for name, job in jobs_of(RELEASE).items():
+        for name, job in jobs(RELEASE).items():
             if "pull_request" in job and name in RELEASE_MAC_JOBS["release.yml"]:
                 self.assertEqual(name, "testflight")
                 self.assertRegex(job, r"(?m)^    if: github\.event_name != 'pull_request' && ")

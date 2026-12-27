@@ -1,6 +1,7 @@
 import SwiftUI
 import ShepherdCore
 import ShepherdRemote
+import ShepherdSidebar
 import ShepherdUI
 
 /// What the menu bar shows, as narrow cached values. Each menu reads only its own fields, and a
@@ -18,6 +19,8 @@ final class MenuState {
         var canActOnSelection = false
         var sidebarVisible = true
         var sidebarStyle = SHSidebarStyle.activity
+        /// The Activity sidebar is on, with its sections in an order of the person's own.
+        var canResetSectionOrder = false
         var rightPaneOpen = false
         var hasMachineAgents = false
         var hasNextNeedingYou = false
@@ -53,6 +56,7 @@ final class MenuState {
     private(set) var canActOnSelection = false
     private(set) var sidebarVisible = true
     private(set) var sidebarStyle = SHSidebarStyle.activity
+    private(set) var canResetSectionOrder = false
     private(set) var rightPaneOpen = false
     private(set) var hasMachineAgents = false
     private(set) var hasNextNeedingYou = false
@@ -78,6 +82,7 @@ final class MenuState {
         if canActOnSelection != snapshot.canActOnSelection { canActOnSelection = snapshot.canActOnSelection }
         if sidebarVisible != snapshot.sidebarVisible { sidebarVisible = snapshot.sidebarVisible }
         if sidebarStyle != snapshot.sidebarStyle { sidebarStyle = snapshot.sidebarStyle }
+        if canResetSectionOrder != snapshot.canResetSectionOrder { canResetSectionOrder = snapshot.canResetSectionOrder }
         if rightPaneOpen != snapshot.rightPaneOpen { rightPaneOpen = snapshot.rightPaneOpen }
         if hasMachineAgents != snapshot.hasMachineAgents { hasMachineAgents = snapshot.hasMachineAgents }
         if hasNextNeedingYou != snapshot.hasNextNeedingYou { hasNextNeedingYou = snapshot.hasNextNeedingYou }
@@ -107,6 +112,7 @@ extension MenuState.Snapshot {
             canActOnSelection: selected != nil,
             sidebarVisible: vm.isSidebarVisible,
             sidebarStyle: vm.sidebarStyle,
+            canResetSectionOrder: vm.sidebarStyle == .activity && !vm.sidebarSectionOrder.isStandard,
             rightPaneOpen: vm.isRightPaneOpen,
             hasMachineAgents: !vm.sidebarWalkRows.isEmpty,
             hasNextNeedingYou: queues.nextNeedingYou(after: vm.selectedSidebarRow) != nil,
@@ -325,6 +331,8 @@ struct ViewCommands: Commands {
                     ForEach(SHSidebarStyle.allCases) { style in Text(style.title).tag(style) }
                 }
                 .pickerStyle(.inline)
+                Button(SidebarSectionMove.Kind.reset.rawValue) { later { vm?.resetSidebarSectionOrder() } }
+                    .disabled(!menu.canResetSectionOrder)
                 Picker("Appearance", selection: Binding(get: { themes.mode }, set: { option in
                     later { vm?.selectAppearance(option, systemColorScheme: ThemeManager.effectiveSystemColorScheme) }
                 })) {

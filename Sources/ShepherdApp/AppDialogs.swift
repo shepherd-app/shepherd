@@ -136,58 +136,39 @@ struct AppDialogs: ViewModifier {
             .modifier(SpaceIconImporter(vm: vm))
     }
 
+    private func localPicker(title: String = "Choose directory", actionTitle: String = "Choose", startPath: String = "",
+                             choose: @escaping (String) async -> Void) -> some View {
+        RemoteDirectoryPicker(
+            title: title,
+            actionTitle: actionTitle,
+            hostName: "this Mac",
+            startPath: startPath,
+            list: { path in try await LocalDirectoryLister.load(path: path) },
+            choose: { path in
+                vm.spacePickerTarget = nil
+                Task { await choose(path) }
+            },
+            cancel: { vm.spacePickerTarget = nil }
+        )
+    }
+
     @ViewBuilder
     private func spacePicker(_ target: ShepherdViewModel.SpacePickerTarget) -> some View {
         switch target {
         case .local:
-            RemoteDirectoryPicker(
-                hostName: "this Mac",
-                list: { path in try await LocalDirectoryLister.load(path: path) },
-                choose: { path in
-                    vm.spacePickerTarget = nil
-                    Task { await vm.addSpace(at: URL(fileURLWithPath: path)) }
-                },
-                cancel: { vm.spacePickerTarget = nil }
-            )
+            localPicker { path in await vm.addSpace(at: URL(fileURLWithPath: path)) }
         case .relocate(let spaceID):
-            RemoteDirectoryPicker(
-                title: "Locate \(vm.state.spaces.first { $0.id == spaceID }?.name ?? "space")'s folder",
-                actionTitle: "Use Folder",
-                hostName: "this Mac",
-                list: { path in try await LocalDirectoryLister.load(path: path) },
-                choose: { path in
-                    vm.spacePickerTarget = nil
-                    Task { await vm.relocateSpace(spaceID, to: path) }
-                },
-                cancel: { vm.spacePickerTarget = nil }
-            )
+            localPicker(title: "Locate \(vm.state.spaces.first { $0.id == spaceID }?.name ?? "space")'s folder", actionTitle: "Use Folder") { path in
+                await vm.relocateSpace(spaceID, to: path)
+            }
         case .relocateThread(let agentID):
-            RemoteDirectoryPicker(
-                title: "Locate \(vm.state.agents.first { $0.id == agentID }?.name ?? "thread")'s folder",
-                actionTitle: "Use Folder",
-                hostName: "this Mac",
-                list: { path in try await LocalDirectoryLister.load(path: path) },
-                choose: { path in
-                    vm.spacePickerTarget = nil
-                    Task { await vm.relocateThread(agentID, to: path) }
-                },
-                cancel: { vm.spacePickerTarget = nil }
-            )
+            localPicker(title: "Locate \(vm.state.agents.first { $0.id == agentID }?.name ?? "thread")'s folder", actionTitle: "Use Folder") { path in
+                await vm.relocateThread(agentID, to: path)
+            }
         case .importWorktree(let target):
-            RemoteDirectoryPicker(
-                title: "Import existing worktree",
-                actionTitle: "Import",
-                hostName: "this Mac",
-                startPath: target.startPath,
-                list: { path in try await LocalDirectoryLister.load(path: path) },
-                choose: { path in
-                    vm.spacePickerTarget = nil
-                    Task {
-                        await vm.importExistingCheckout(at: URL(fileURLWithPath: path), into: target.spaceID)
-                    }
-                },
-                cancel: { vm.spacePickerTarget = nil }
-            )
+            localPicker(title: "Import existing worktree", actionTitle: "Import", startPath: target.startPath) { path in
+                await vm.importExistingCheckout(at: URL(fileURLWithPath: path), into: target.spaceID)
+            }
         case .host(let hostID):
             if let connection = vm.remoteHosts.allConnections.first(where: { $0.id == hostID }) {
                 RemoteDirectoryPicker(

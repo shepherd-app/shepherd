@@ -193,12 +193,9 @@ struct DesignsPageModel: Equatable {
     /// A card's line after its system: its boards, its open comments, and "phone" when its first
     /// board is a phone's ("4 boards · 2 comments", "9 boards · phone").
     static func detail(boards: Int, comments: Int, phone: Bool) -> String {
-        [boardsText(boards), comments == 0 ? nil : comments == 1 ? "1 comment" : "\(comments) comments", phone ? "phone" : nil]
+        [RemoteDesignPresentation.boardsText(boards), comments == 0 ? nil : comments == 1 ? "1 comment" : "\(comments) comments", phone ? "phone" : nil]
             .compactMap { $0 }.joined(separator: " · ")
     }
-
-    /// "1 board", "4 boards".
-    static func boardsText(_ count: Int) -> String { count == 1 ? "1 board" : "\(count) boards" }
 
     /// "1 design", "3 designs".
     static func designsText(_ count: Int) -> String { count == 1 ? "1 design" : "\(count) designs" }

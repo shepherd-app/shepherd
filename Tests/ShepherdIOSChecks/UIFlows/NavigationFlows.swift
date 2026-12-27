@@ -35,12 +35,6 @@ final class NavigationFlows: FlowCase {
         }
     }
 
-    func threadRow(_ title: String) -> FlowElement {
-        FlowElement(name: "thread-\(title)") { app in
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
-        }
-    }
-
     /// What stays still while a screen changes: the tab bar's buttons on the phone layout, the sidebar's footer on the pad one.
     var chrome: [FlowElement] {
         phoneLayout ? ["Home", "Settings"].map(tab) : [button("Settings")]
@@ -62,27 +56,6 @@ final class NavigationFlows: FlowCase {
             let bar = app.navigationBars.firstMatch
             return bar.buttons.allElementsBoundByIndex.first { $0.isHittable && $0.frame.minX < 120 } ?? bar.buttons.firstMatch
         }
-    }
-
-    /// Asks the harness's host loop (run-ui-flows.sh) to sweep the hinge to `position`, and returns once it has. Only on a Duo.
-    func setPose(_ position: String, seconds: Double = 1) {
-        posed = true
-        let request = out.appendingPathComponent("pose-request"), done = out.appendingPathComponent("pose-done")
-        try? FileManager.default.removeItem(at: done)
-        let staging = out.appendingPathComponent("pose-request.tmp")
-        try? "\(position) \(seconds)".write(to: staging, atomically: true, encoding: .utf8)
-        try? FileManager.default.moveItem(at: staging, to: request)
-        let deadline = Date().addingTimeInterval(120)
-        while !FileManager.default.fileExists(atPath: done.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "the pose did not change to \(position)")
-    }
-
-    /// Set once a flow has changed the pose: the run's device is put back as it was for the flows after it.
-    private var posed = false
-
-    override func tearDown() {
-        if posed, let pose = environment["FLOW_POSE"], ["closed", "book", "open"].contains(pose) { setPose(pose, seconds: 0) }
-        super.tearDown()
     }
 
     /// The poses after the one the run started in, round to it and on once more: every change (closed to open, open to book, book to
@@ -170,7 +143,7 @@ final class NavigationFlows: FlowCase {
         launch("thread", settle: 5, watching: [])
         try XCTSkipUnless(environment["FLOW_DEVICE"] == "ipad", "the Duo's card keeps its own measures")
         ensureSidebar()
-        let row = threadRow("Plan shepherd extensions").find(app)
+        let row = button("Plan shepherd extensions").find(app)
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         try? "row \(row.frame)".write(to: out.appendingPathComponent("sidebar-row.txt"), atomically: true, encoding: .utf8)
         XCTAssertEqual(row.frame.width, 282, accuracy: 2, "the sidebar's rows are \(row.frame.width)pt wide; the board's are 282")
@@ -238,7 +211,7 @@ final class NavigationFlows: FlowCase {
     func testThreadPushPop() throws {
         launch("home", settle: 5, watching: [])
         try XCTSkipUnless(phoneLayout, "the pad layout selects a thread rather than pushing it")
-        let row = threadRow(threadTitle)
+        let row = button(threadTitle)
         for round in 1...3 {
             XCTAssertTrue(row.find(app).waitForExistence(timeout: 10), "the thread's row is not on screen")
             let before = row.find(app).frame
@@ -255,7 +228,7 @@ final class NavigationFlows: FlowCase {
         let phone = phoneLayout
         let titles = [threadTitle, otherTitle, threadTitle, otherTitle, threadTitle]
         for (index, name) in titles.enumerated() {
-            let element = threadRow(name)
+            let element = button(name)
             if !phone { ensureSidebar() }
             if phone, environment["FLOW_POSE"] == "closed", index == 0 {
                 // Recents now starts below the fixed Fleet footer on the closed Duo.

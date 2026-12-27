@@ -21,6 +21,7 @@ import ShepherdUI
 //   FIXTURE_COLD_PICTURES "1": the board pictures kept on disk are removed first (UI flows)
 //   FIXTURE_RESTORED     "1": the screen's routes are open before the first frame, as a restored window has them (`MobileWindowRoot.start`),
 //                        not opened once the hosts have answered, and each Mac's state is what it last said (UI flows: a relaunch)
+//   FIXTURE_SECTION_ORDER the sidebar's saved section order, comma separated (SidebarSectionOrder), or "keep": the last launch's
 //   FIXTURE_HINGE_MEMORY "forget": the app starts as on a first launch, not knowing the hinge (UI flows; Support/Fold.swift)
 // A screen may open more windows (`FixtureWindows.open`); windows left from an earlier run close.
 // It prints "FIXTURE READY <screen>" once the screen has settled, and
@@ -228,7 +229,6 @@ private struct FixtureWindowOpener: View {
     }
 }
 
-/// Reports the window scene a view lands in.
 /// Prints whether the window offers "Open in new window" (`WindowsAvailable`) as it changes, so a
 /// run that folds iPhone Duo can read it: "FIXTURE WINDOWS AVAILABLE true|false".
 private struct FixtureWindowsAvailable: View {
@@ -242,6 +242,7 @@ private struct FixtureWindowsAvailable: View {
     }
 }
 
+/// Reports the window scene a view lands in.
 private struct FixtureSceneProbe: UIViewRepresentable {
     let found: (UIWindowScene) -> Void
 
@@ -306,7 +307,11 @@ final class FixtureRunner {
         // A fresh preferences domain per launch, removed first so nothing carries over.
         let suite = "shepherd.ios.fixture"
         let defaults = UserDefaults(suiteName: suite)!
+        let lastOrder = defaults.stringArray(forKey: SidebarThreads.sectionOrderKey)
         defaults.removePersistentDomain(forName: suite)
+        if let order = environment["FIXTURE_SECTION_ORDER"] {
+            defaults.set(order == "keep" ? lastOrder : order.split(separator: ",").map(String.init), forKey: SidebarThreads.sectionOrderKey)
+        }
         let records = hosts.map { RemoteHostRecord(id: $0.data.id, name: $0.data.name, address: "127.0.0.1", port: $0.port) }
         defaults.set(RemoteHostRecord.encodeList(records), forKey: MobileHosts.recordsKey)
         // An offline host was last seen a few hours ago (More's and Where it runs' "last seen").

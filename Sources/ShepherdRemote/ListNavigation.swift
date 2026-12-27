@@ -79,7 +79,7 @@ public enum ListNavigation {
 
     /// Physical key → canonical token, as the Mac recorder spells it (arrows, Return, Tab by
     /// key code; letters and punctuation by character, lowercased).
-    static func token(keyCode: UInt16, characters: String?) -> String? {
+    public static func token(keyCode: UInt16, characters: String?) -> String? {
         switch keyCode {
         case 123: return "left"
         case 124: return "right"

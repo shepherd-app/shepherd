@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdViews
 
 /// pi's question in the composer's place (QuestionDockRadio, with the MobileQuestion, iPadQuestion and
 /// DuoClosedQuestion geometry), so a blocked agent is always answerable. It follows the question dock's
@@ -15,6 +16,8 @@ struct QuestionPanel: View {
     let enabled: Bool
     /// The thread's images, where the options' pictures (AskPics) are fetched from.
     let images: NativeThreadImages?
+    /// The host's sharper drawing of an option's picture, for full screen; nil keeps the card's.
+    let preview: (NativeQuestionOption) async -> CGImage?
     let hide: (() -> Void)?
     /// Skip tells the asker the person didn't answer. A coordinator's decision has no such answer (it stays open until answered or
     /// closed), so its panel draws none.
@@ -24,23 +27,28 @@ struct QuestionPanel: View {
     @Environment(\.composerCovered) private var covered
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(MobileNavigator.self) private var navigator: MobileNavigator?
     /// Where the thread keeps the picks (`ComposerState.questionDrafts`); without it they last as long as the panel.
     private let kept: Binding<NativeQuestionDraft?>?
     @State private var local: NativeQuestionDraft
     @FocusState private var field: SHQuestionDockField?
     @State private var pictures = NativeQuestionPictures()
-    /// The option looked at full screen (AskPicsPhoneCloser).
+    /// The option looked at full screen (AskFullTouch).
     @State private var looking: Int?
+    /// The sharper drawing of the option looked at, once the host has sent it. No other is kept.
+    @State private var sharper: (token: UUID, image: CGImage)?
     /// The panel's width inside its padding, measured: half an open Duo is regular yet too narrow for cards side by side.
     @State private var cardsWidth: CGFloat = 0
 
-    init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, images: NativeThreadImages? = nil, hide: (() -> Void)? = nil,
+    init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, images: NativeThreadImages? = nil,
+         preview: @escaping (NativeQuestionOption) async -> CGImage? = { _ in nil }, hide: (() -> Void)? = nil,
          skips: Bool = true, draft: Binding<NativeQuestionDraft?>? = nil, answer: @escaping (NativeQuestionAnswer) -> Void) {
         self.skips = skips
         self.prompt = prompt
         self.count = count
         self.enabled = enabled
         self.images = images
+        self.preview = preview
         self.hide = hide
         self.answer = answer
         kept = draft
@@ -103,17 +111,42 @@ struct QuestionPanel: View {
             picks = NativeQuestionPicks.settling(picks, preselected: preselected, prompt: prompt)
             if !prompt.hasPictures { preselected = nil }
         }
-        .fullScreenCover(isPresented: Binding(get: { looking != nil }, set: { if !$0 { looking = nil } })) {
-            if let shown = looking {
-                SHQuestionPictureViewer(question: prompt.question, options: pictureOptions, pictures: drawnPictures,
-                                        looking: Binding(get: { shown }, set: { looking = $0 }),
-                                        pick: { number in
-                                            pick(number)
-                                            looking = nil
-                                        },
-                                        close: { looking = nil })
-            }
+        .fullScreenCover(isPresented: Binding(get: { looking != nil }, set: { if !$0 { looking = nil } }),
+                         onDismiss: { sharper = nil }) {
+            if let shown = looking { fullScreen(shown) }
         }
+    }
+
+    /// One option's picture over the thread. The panel stays under it with its pick and words; nothing is
+    /// answered from here.
+    private func fullScreen(_ shown: Int) -> some View {
+        let option = prompt.options.first { $0.number == shown }
+        let token = option?.picture?.previewToken
+        let drawn: CGImage? = if let sharper, sharper.token == token {
+            sharper.image
+        } else if let option, case .drawn(let image)? = pictures.picture(option) {
+            image
+        } else {
+            nil
+        }
+        let picks: ((Int) -> Void)? = enabled && prompt.blocked == nil ? { number in
+            pick(number)
+            looking = nil
+        } : nil
+        return SHQuestionPictureViewer(question: prompt.question, options: pictureOptions,
+                                       pictures: drawnQuestionPictures(prompt, pictures), image: drawn,
+                                       looking: Binding(get: { shown }, set: { looking = $0 }),
+                                       closeInBar: navigator?.hingeClosed != nil, pick: picks, close: { looking = nil })
+            .task(id: Drawing(option: shown, token: token)) {
+                sharper = nil
+                guard let option, let token, let image = await preview(option), !Task.isCancelled else { return }
+                sharper = (token, image)
+            }
+    }
+
+    private struct Drawing: Equatable {
+        var option: Int
+        var token: UUID?
     }
 
     /// The options as the picture cards draw them; one whose picture couldn't be had shows without it.
@@ -122,19 +155,6 @@ struct QuestionPanel: View {
             SHQuestionDockOption(number: option.number, title: option.title, detail: option.detail, recommended: option.recommended,
                                  hasPicture: pictures.picture(option) != nil, opensBoard: false)
         }
-    }
-
-    private var drawnPictures: [Int: SHQuestionPicture] {
-        var drawn: [Int: SHQuestionPicture] = [:]
-        for option in prompt.options {
-            switch pictures.picture(option) {
-            case .loading?: drawn[option.number] = .loading
-            case .drawn(let image)?:
-                drawn[option.number] = .picture(Image(decorative: image, scale: 2), size: CGSize(width: image.width, height: image.height))
-            case nil: break
-            }
-        }
-        return drawn
     }
 
     /// A yes and a no answer on a tap, so they stay under the scrolling part as Answer does; stacked at accessibility sizes
@@ -165,11 +185,11 @@ struct QuestionPanel: View {
             && (cardsWidth == 0 || SHQuestionPictureMetrics.rowFits(prompt.options.count, width: cardsWidth - M.headInset * 2))
         ZStack {
             if wide {
-                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: true,
+                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnQuestionPictures(prompt, pictures), picked: picks.picked, wide: true,
                                           pick: pick, look: { looking = $0 })
                     .padding(.horizontal, M.headInset)
             } else {
-                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: false,
+                SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnQuestionPictures(prompt, pictures), picked: picks.picked, wide: false,
                                           margin: M.cardPadding.leading + M.headInset, pick: pick, look: { looking = $0 })
                     .padding(.horizontal, -M.cardPadding.leading)
             }

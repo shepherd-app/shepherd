@@ -12,7 +12,8 @@ import ShepherdViews
 /// editor), drawn by `SHQuestionDock` from its shared presentation (`NativeQuestionPrompt`). A
 /// subagent's never is: it asks its parent. It keeps the person's picks while it waits, answers
 /// (or skips, `.skip`) through `answer`, and takes the dock's keys (1–9, ↩, Esc) while its thread
-/// has the keyboard.
+/// has the keyboard. A picture opens full screen over the window (`QuestionFullScreenHost`); the dock
+/// stays as it is under it.
 struct QuestionDock: View {
     let prompt: NativeQuestionPrompt
     /// Questions waiting; the eyebrow says "1 of N".
@@ -23,6 +24,10 @@ struct QuestionDock: View {
     let hidden: Bool
     /// The thread has the keyboard: the dock takes its keys, and an open question its field.
     let focused: Bool
+    /// The thread is on screen; a full screen picture leaves with it.
+    var active = true
+    /// The host's sharper drawing of an option's picture, for the full screen; nil keeps the dock's.
+    var preview: (NativeQuestionOption) async -> CGImage? = { _ in nil }
     /// Arrived by Next or Previous Needing You (`ThreadInput.landsInQuestion`): once focused, the dock shows with its first
     /// option picked, so ↩ answers it; `landed` then clears the request.
     var landing = false
@@ -38,19 +43,27 @@ struct QuestionDock: View {
     @State private var pictures = NativeQuestionPictures()
     @Environment(\.threadImages) private var images
     @Environment(\.designReferences) private var references
+    @Environment(\.questionFullScreen) private var fullScreen
+    /// The full screen picture this dock opened, while it is up: the window's keys are its.
+    @State private var presented: QuestionFullScreenState?
+    /// Where the dock is now, for what runs after full screen closes.
+    @State private var place = QuestionDockPlace()
 
     /// `picks`: what is already picked and typed (previews); else nothing, and an open
     /// question's prefill.
     /// `looking`: the option looked at closer (previews); `pictures`: pictures already held (previews).
-    init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, hidden: Bool, focused: Bool, landing: Bool = false,
-         landed: @escaping () -> Void = {}, picks: NativeQuestionPicks? = nil,
+    init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, hidden: Bool, focused: Bool, active: Bool = true,
+         landing: Bool = false, landed: @escaping () -> Void = {}, picks: NativeQuestionPicks? = nil,
          looking: Int? = nil, pictures: NativeQuestionPictures? = nil,
+         preview: @escaping (NativeQuestionOption) async -> CGImage? = { _ in nil },
          answer: @escaping (NativeQuestionAnswer) -> Void, setHidden: @escaping (Bool) -> Void) {
         self.prompt = prompt
         self.count = count
         self.enabled = enabled
         self.hidden = hidden
         self.focused = focused
+        self.active = active
+        self.preview = preview
         self.landing = landing
         self.landed = landed
         self.answer = answer
@@ -75,9 +88,10 @@ struct QuestionDock: View {
                 SHQuestionDock(Self.content(prompt, count: count, pictures: pictures), selection: $selection, focus: $field,
                                enabled: enabled && prompt.blocked == nil,
                                answerEnabled: enabled && prompt.answer(Self.picks(selection)) != nil, keys: hints,
-                               pictures: Self.pictures(prompt, pictures), openBoard: references.map { references in
+                               pictures: drawnQuestionPictures(prompt, pictures), openBoard: references.map { references in
                                    { number in Self.board(prompt, number).map(references.io.open) }
                                },
+                               fullScreen: fullScreen.map { center in { openFullScreen($0, in: center) } },
                                answer: { send($0) }, skip: { if enabled { answer(.skip) } }, hide: { setHidden(true) })
                     .shTransition(.content)
             }
@@ -94,15 +108,27 @@ struct QuestionDock: View {
         // The monitor reads the dock as it is when a key comes: its picks and focus through
         // their storage, the rest as the last render that changed them has them (a question
         // keeps its id while an external editor opens and closes over it).
-        .onChange(of: KeyInputs(prompt: prompt, focused: focused, hidden: hidden, enabled: enabled), initial: true) { _, inputs in
+        .onChange(of: KeyInputs(prompt: prompt, focused: focused, hidden: hidden, enabled: enabled, covered: presented != nil),
+                  initial: true) { _, inputs in
             keys.perform = { key, editing in
                 perform(inputs.prompt.action(for: key, picks: Self.picks(selection), hidden: inputs.hidden, editing: editing,
                                              enabled: inputs.enabled))
             }
             keys.editing = { [field = $field] in field.wrappedValue != nil }
-            keys.watch(inputs.focused)
+            keys.watch(inputs.focused && !inputs.covered)
             if inputs.hidden { field = nil }
         }
+        .onChange(of: [focused, active, hidden], initial: true) {
+            place.holdsKeyboard = focused && active && !hidden
+        }
+        // The full screen picture follows the question, and goes when the dock or its thread does.
+        .onChange(of: prompt) { _, prompt in
+            presented?.prompt = prompt
+            if !prompt.hasPictures { closeFullScreen() }
+        }
+        .onChange(of: focused) { was, now in if was && !now { closeFullScreen() } }
+        .onChange(of: active) { _, active in if !active { closeFullScreen() } }
+        .onChange(of: hidden) { _, hidden in if hidden { closeFullScreen() } }
         // An open question is its field: it takes the keyboard as the composer's field would,
         // once any deferred AppKit focus release (the composer's field leaving) has finished.
         .task(id: FieldClaim(open: focused && enabled && !hidden && prompt.kind == .open && prompt.blocked == nil)) {
@@ -125,7 +151,10 @@ struct QuestionDock: View {
             // Where several can be picked, ↩ waits for the person's own.
             if selection.picked == nil, prompt.multiple == nil { selection.picked = prompt.options.first?.number }
         }
+        .onAppear { place.gone = false }
         .onDisappear {
+            place.gone = true
+            closeFullScreen()
             keys.watch(false)
             pictures.cancel()
         }
@@ -142,6 +171,52 @@ struct QuestionDock: View {
         var focused: Bool
         var hidden: Bool
         var enabled: Bool
+        var covered: Bool
+    }
+
+    /// Shows option `number`'s picture over the window. The keyboard leaves the dock's field and comes back
+    /// to where it was, if the dock still has its place and nothing else has taken the keyboard; the pick,
+    /// the words and the transcript's place are untouched.
+    private func openFullScreen(_ number: Int, in center: QuestionFullScreenCenter) {
+        guard presented == nil else { return }
+        let window = keys.window
+        let responder = window?.firstResponder
+        let held = field
+        field = nil
+        window?.makeFirstResponder(nil)
+        let picking: ((Int) -> Void)? = enabled && prompt.blocked == nil ? { [selection = $selection] number in
+            var next = selection.wrappedValue
+            next.picked = number
+            // The closer look shows its pick.
+            if next.looking != nil { next.looking = number }
+            selection.wrappedValue = next
+        } : nil
+        let state = QuestionFullScreenState(
+            prompt: prompt, pictures: pictures, looking: number, picked: selection.picked, fetch: preview, pick: picking,
+            closed: { [presented = $presented, field = $field, place, weak window, weak responder] in
+                presented.wrappedValue = nil
+                Task { @MainActor in
+                    // Asked as it runs: a switch of thread, pane or question may have come since.
+                    guard place.holdsKeyboard, !place.gone, let window, Self.nobodyHasKeyboard(window) else { return }
+                    if let held { return field.wrappedValue = held }
+                    // A field editor is gone with its field; anything else takes the keyboard back.
+                    if let view = responder as? NSView, view.window === window, !((view as? NSText)?.isFieldEditor ?? false) {
+                        window.makeFirstResponder(view)
+                    }
+                }
+            })
+        presented = state
+        center.present(state)
+    }
+
+    /// The window itself holds the keyboard when no view does.
+    private static func nobodyHasKeyboard(_ window: NSWindow) -> Bool {
+        let current = window.firstResponder
+        return current == nil || current === window || current === window.contentView
+    }
+
+    private func closeFullScreen() {
+        if let presented { fullScreen?.close(presented) }
     }
 
     /// Does what a key's action says; false for a key that is not the dock's.
@@ -180,20 +255,6 @@ struct QuestionDock: View {
         NativeQuestionPicks(picked: selection.picked, text: selection.text, several: selection.several)
     }
 
-    /// Each option's picture as the dock draws it, by number.
-    static func pictures(_ prompt: NativeQuestionPrompt, _ pictures: NativeQuestionPictures) -> [Int: SHQuestionPicture] {
-        var drawn: [Int: SHQuestionPicture] = [:]
-        for option in prompt.options {
-            switch pictures.picture(option) {
-            case .loading?: drawn[option.number] = .loading
-            case .drawn(let image)?:
-                drawn[option.number] = .picture(Image(decorative: image, scale: 2), size: CGSize(width: image.width, height: image.height))
-            case nil: break
-            }
-        }
-        return drawn
-    }
-
     /// The board option `number`'s picture was drawn from, for Open whole board.
     static func board(_ prompt: NativeQuestionPrompt, _ number: Int) -> DesignReference? {
         guard let picture = prompt.options.first(where: { $0.number == number })?.picture, let design = picture.design,
@@ -221,6 +282,14 @@ struct QuestionDock: View {
             allowsText: prompt.allowsText,
             maximumPicks: prompt.multiple.map { $0.maximum ?? prompt.options.count })
     }
+}
+
+/// Whether the dock's thread and pane still have the keyboard, and the dock is still there. One per dock, and a
+/// dock is one question's, so a new question has its own.
+@MainActor
+final class QuestionDockPlace {
+    var holdsKeyboard = false
+    var gone = false
 }
 
 // MARK: Keys

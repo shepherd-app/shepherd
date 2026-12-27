@@ -67,8 +67,8 @@ struct DesignIsolationTests {
 
     @Test func onlyAThreadsTurnsAndQuestionsPostAsAThreads() {
         let (state, thread, drawer) = workspace()
-        #expect(ShepherdViewModel.notifiesAsThread(thread.id, in: state))
-        #expect(!ShepherdViewModel.notifiesAsThread(drawer.id, in: state))
+        #expect(ThreadBanners.notifiesAsThread(thread.id, in: state))
+        #expect(!ThreadBanners.notifiesAsThread(drawer.id, in: state))
     }
 
     /// A host that sends its design agents gives them no thread row, no ⌘-digit, and no Needs

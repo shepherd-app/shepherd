@@ -169,7 +169,7 @@ struct GlanceWidgetView: View {
             SHGlanceRectangular(glance, stale: entry.stale, now: entry.date)
                 .widgetURL(glance.lead.flatMap(GlanceLink.thread) ?? GlanceLink.needsYou.url)
         case .accessoryInline:
-            Text(glance.inline)
+            Text(glance.summary)
         default:
             EmptyView()
         }

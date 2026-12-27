@@ -33,13 +33,6 @@ struct BrowserDriveTests {
         #expect(push.agentID == Self.agent)
     }
 
-    static let outcomes: [BrowserOutcome] = [
-        .text("Clicked button \"Pay\"."),
-        .result(text: "Screenshot of the visible page, 1280×720.", image: BrowserImage(data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg")),
-        .failure(code: "taken_over", message: BrowserAgentPresenceWords.takenOver),
-        .failure(code: "refused_url", message: "That address is on your network."),
-    ]
-
     @Test func theClaimIsAnsweredByIdAndTheAnswerByToken() throws {
         let claim = try Wire.object(RemoteRequest.browserClaim(id: 8, agentID: Self.agent))
         #expect(claim["type"] as? String == "browserClaim" && claim["id"] as? Int == 8 && claim["agentID"] as? String == "agent")
@@ -204,9 +197,4 @@ struct BrowserDriveTests {
         let back = owners.claim(over, by: 4)
         #expect(back == .owned(previous: 5), "a viewer back under the cap may claim again")
     }
-}
-
-/// The words the taken-over refusal carries (the Mac app's `BrowserAgentPresence.takenOverMessage`).
-private enum BrowserAgentPresenceWords {
-    static let takenOver = "The user took over the browser. Wait for their next message before acting on it."
 }

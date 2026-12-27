@@ -140,7 +140,6 @@ struct ThreadScrollOwnerInvariantTests {
         }
         #expect(moving > 20_000 / Self.scale && decisions > 5000 / Self.scale, "moving \(moving), decisions \(decisions)")
         if asks { #expect(turnsDelivering > 100 / Self.scale, "turns delivering an ask \(turnsDelivering)") }
-        print("I1 asks=\(asks): scripts \(Self.scripts), automatic decisions checked under motion \(moving), turns that delivered a reader's ask \(turnsDelivering)")
     }
 
     // MARK: I2. Exactly once
@@ -148,12 +147,11 @@ struct ThreadScrollOwnerInvariantTests {
     /// A turn that lands for a reader who is not following, or scrolls to a row, answers a request that is still open. The model
     /// opens a request when the reader asks and closes it at the first landing or scroll, a newer request, a mount, a new session.
     @Test func i2_eachRequestProducesAtMostOneDecision() {
-        var delivered = 0, scriptsDelivering = 0, afterDelivery = 0
+        var delivered = 0, afterDelivery = 0
         for script in 0..<Self.scripts {
             var sim = Sim(script: script, seed: 7, asks: true)
             var latest = false
             var row: String?
-            var any = false
             for _ in 0..<Self.events {
                 let step = sim.next()
                 let before = (latest, row)
@@ -178,22 +176,18 @@ struct ThreadScrollOwnerInvariantTests {
                     if step.decision == .land, !step.before.follows {
                         #expect(before.0, "script \(script): a turn landed a reader who was not following with no request open")
                         delivered += 1
-                        any = true
                         if !before.0 { afterDelivery += 1 }
                     }
                     if case .scroll = step.decision {
                         #expect(before.1 != nil, "script \(script): a turn scrolled to a row with no request open")
                         delivered += 1
-                        any = true
                     }
                 }
                 if step.decision == .land { latest = false }
                 if case .scroll = step.decision { row = nil }
             }
-            if any { scriptsDelivering += 1 }
         }
         #expect(delivered > 500 / Self.scale && afterDelivery == 0, "turns delivering a request \(delivered)")
-        print("I2: scripts \(Self.scripts), scripts with a request delivered by a turn \(scriptsDelivering), deliveries \(delivered)")
     }
 
     // MARK: I3. Liveness
@@ -202,11 +196,10 @@ struct ThreadScrollOwnerInvariantTests {
     /// it), and so is a request the reader made.
     @Test(arguments: [false, true])
     func i3_whatIsOwedIsDeliveredByOneMoreTurn(asks: Bool) {
-        var owedChecks = 0, owedUnderMotion = 0, requestChecks = 0, scriptsOwed = 0
+        var owedChecks = 0, owedUnderMotion = 0, requestChecks = 0
         for script in 0..<Self.scripts {
             var sim = Sim(script: script, seed: 3, asks: asks)
             var owed = false
-            var counted = false
             for _ in 0..<Self.events {
                 let step = sim.next()
                 switch step.call {
@@ -237,7 +230,6 @@ struct ThreadScrollOwnerInvariantTests {
                     #expect(decision == .land || rest.landingStalled, "script \(script): a follower off its tail was not landed at idle, got \(decision) after \(step.call)")
                     owedChecks += 1
                     if sim.intent != .idle { owedUnderMotion += 1 }
-                    if !counted { scriptsOwed += 1; counted = true }
                 }
                 switch sim.owner.outstanding {
                 case .readerLatest, .readerRow:
@@ -251,7 +243,6 @@ struct ThreadScrollOwnerInvariantTests {
         }
         #expect(owedChecks > 20_000 / Self.scale && owedUnderMotion > 2000 / Self.scale, "owed \(owedChecks), under motion \(owedUnderMotion)")
         if asks { #expect(requestChecks > 2000 / Self.scale, "request checks \(requestChecks)") }
-        print("I3 asks=\(asks): scripts \(Self.scripts), scripts that owed a landing \(scriptsOwed), owed checks \(owedChecks) (\(owedUnderMotion) with the reader's hand down), reader's request checks \(requestChecks)")
     }
 
     // MARK: I4. A honored ask for the tail follows
@@ -272,7 +263,6 @@ struct ThreadScrollOwnerInvariantTests {
             }
         }
         #expect(landings > 3000 / Self.scale && fromHistory > 300 / Self.scale, "landings \(landings), from a detached owner \(fromHistory)")
-        print("I4: scripts \(Self.scripts), landings checked \(landings), of which the owner was detached before \(fromHistory)")
     }
 
     // MARK: I5. A jump ends
@@ -311,7 +301,6 @@ struct ThreadScrollOwnerInvariantTests {
         }
         #expect(arrivals > 100 / Self.scale && completions > 100 / Self.scale && compensated > 100 / Self.scale,
                 "arrivals \(arrivals), completions \(completions), compensated \(compensated)")
-        print("I5: scripts \(Self.scripts), jumps ended by arrival \(arrivals), by jumpCompleted \(completions), compensation checked \(compensated)")
     }
 
     @Test func aJumpTheDriverCompletedWhereverItStoppedIsNoLongerAJump() {
@@ -384,6 +373,5 @@ struct ThreadScrollOwnerInvariantTests {
         }
         #expect(detached > 10_000 / Self.scale && hadWork > 1000 / Self.scale && turnsAfter > 10_000 / Self.scale,
                 "detached \(detached), with work owed before \(hadWork), turns after \(turnsAfter)")
-        print("I6: scripts \(Self.scripts), readers detached \(detached), of which a landing was owed to the follower \(hadWork), turns after the detach \(turnsAfter)")
     }
 }

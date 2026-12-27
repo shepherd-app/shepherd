@@ -6,7 +6,7 @@ import ShepherdTestSupport
 @Suite("Remote MCP callback", .integrationTimeLimit)
 struct MCPCallbackRelayTests {
     @Test func onlyTheMatchingLoopbackPathAndStateReachesTheHostAndCancellationReleasesThePort() async throws {
-        let port = try await RemoteBrowserDriveTests.unusedPort()
+        let port = try unusedLoopbackPort()
         let callback = "http://127.0.0.1:\(port)/oauth/callback"
         var parts = URLComponents(string: "https://example.invalid/authorize")!
         parts.queryItems = [.init(name: "redirect_uri", value: callback), .init(name: "state", value: "expected")]
@@ -35,7 +35,7 @@ struct MCPCallbackRelayTests {
     }
 
     @Test func mobileHandoffRedirectsWithOnlyTheAppNonce() async throws {
-        let port = try await RemoteBrowserDriveTests.unusedPort()
+        let port = try unusedLoopbackPort()
         let callback = "http://127.0.0.1:\(port)/oauth/callback"
         let handoff = try #require(URL(string: "shepherd://mcp-callback/fixture-nonce"))
         var parts = URLComponents(string: "https://example.invalid/authorize")!
