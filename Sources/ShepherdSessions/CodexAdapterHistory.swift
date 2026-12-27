@@ -114,13 +114,17 @@ final class CodexConversation {
     let transcript: AdapterTranscript
     private(set) var binding = CodexBinding()
     private let file: URL
+    private var stagedAppend: Data?
 
     init(home: URL, session: String, seed: URL?) throws {
         transcript = try AdapterTranscript(home: home, session: session)
         file = transcript.directory.appendingPathComponent(session + ".codex.json")
         let saved = try Self.read(file)
         binding = saved.binding
-        if let appending = saved.appending { try finishAppend(appending) }
+        if let appending = saved.appending {
+            stagedAppend = appending
+            try finishAppend(appending)
+        }
         transcript.fallbackBudget = binding.fallbackContextBytes
         if binding.unread?.isEmpty == false {
             // Validate before adopting new rows: a later identical message is
@@ -153,7 +157,7 @@ final class CodexConversation {
             if binding != saved { try save() }
             if addition != nil { try transcript.save() }
         }
-        if !transcript.exists { try transcript.save() }
+        if !transcript.exists || transcript.needsTailRepair { try transcript.save() }
     }
 
     /// Whole handoffs and retries cannot use an ordinary digest when an opening was never read:
@@ -234,6 +238,10 @@ final class CodexConversation {
             guard let saved = try? JSONDecoder().decode(CodexUnreadQueue.self, from: Data(contentsOf: queue)) else {
                 throw invalid
             }
+            guard !saved.messages.isEmpty || (!saved.injecting && saved.appending == nil),
+                  saved.appending == nil || !saved.injecting else {
+                throw invalid
+            }
             var expected = CodexUnreadQueue(binding)
             expected.appending = saved.appending
             if exists, expected != saved {
@@ -277,45 +285,62 @@ final class CodexConversation {
         return indices
     }
 
+    func appendTranscript(_ message: CodexFrame) throws {
+        guard stagedAppend == nil else { throw Self.invalid }
+        try transcript.append(message)
+    }
+
     func archiveUnread(id: String, text: String, images: [CodexBinding.Message.Image],
                        row: CodexFrame, announce: () throws -> Void) throws {
+        guard stagedAppend == nil, binding.injecting != true else { throw Self.invalid }
+        if transcript.needsTailRepair { try transcript.repairTail() }
         let identity = UUID().uuidString
         let opening = CodexBinding.Message(id: id, text: text, images: images,
                                            archiveStart: transcript.lines.count, archiveID: identity)
         var archived = row
         archived["codexOpeningID"] = identity
-        guard opening.matches(archived), binding.injecting != true else { throw Self.invalid }
-        let data = try JSONSerialization.data(withJSONObject: archived, options: .withoutEscapingSlashes)
-        binding.unread = (binding.unread ?? []) + [opening]
-        try saveQueue(appending: data)
+        guard opening.matches(archived) else { throw Self.invalid }
+        let data = try JSONSerialization.data(withJSONObject: archived, options: [.sortedKeys, .withoutEscapingSlashes])
+        guard !data.contains(10) else { throw Self.invalid }
+        var next = binding
+        next.unread = (next.unread ?? []) + [opening]
+        try saveQueue(for: next, appending: data)
+        binding = next
+        stagedAppend = data
         try announce()
         try finishAppend(data)
     }
 
-    /// A crash before append leaves the recorded offset at EOF; after append
-    /// there must be exactly that row. Never guess across other writes or send
-    /// anything to Codex while repairing the local journal.
+    /// A crash before append leaves the recorded offset at EOF (or a strict prefix of the staged
+    /// bytes); after append there must be exactly that row, terminated by a newline. Never guess
+    /// across other writes or send anything to Codex while repairing the local journal.
     private func finishAppend(_ data: Data) throws {
-        guard binding.injecting != true, let opening = binding.unread?.last,
+        guard binding.injecting != true, !data.contains(10), let opening = binding.unread?.last,
               let identity = opening.archiveID, !identity.isEmpty, let start = opening.archiveStart,
               start >= 0, start <= transcript.lines.count,
               let row = try JSONSerialization.jsonObject(with: data) as? CodexFrame,
               opening.matches(row) else { throw Self.invalid }
         if start == transcript.lines.count {
+            if let torn = transcript.tornTail {
+                guard data.starts(with: torn) else { throw Self.invalid }
+            }
             _ = try unreadIndices(in: transcript.lines + [data])
-            try transcript.append(row)
+            try transcript.appendLine(data)
         } else {
-            guard start == transcript.lines.count - 1,
+            guard start == transcript.lines.count - 1, transcript.tornTail == nil,
                   let existing = try JSONSerialization.jsonObject(with: transcript.lines[start]) as? NSDictionary,
                   existing.isEqual(to: row) else { throw Self.invalid }
             _ = try unreadIndices(in: transcript.lines)
+            if transcript.missingTrailingNewline { try transcript.repairTail() }
         }
         // Commit the binding before retiring the append intent.
         try AdapterTranscript.save(JSONEncoder().encode(binding), at: file)
         try saveQueue()
+        stagedAppend = nil
     }
 
     func update(_ change: (inout CodexBinding) -> Void) throws {
+        guard stagedAppend == nil else { throw Self.invalid }
         var next = binding
         change(&next)
         guard next != binding else { return }
@@ -323,10 +348,11 @@ final class CodexConversation {
         try save()
     }
 
-    private func saveQueue(appending: Data? = nil) throws {
+    private func saveQueue(for target: CodexBinding? = nil, appending: Data? = nil) throws {
+        let target = target ?? binding
         let queue = CodexUnreadQueue.file(for: file)
-        if binding.unread?.isEmpty == false || FileManager.default.fileExists(atPath: queue.path) {
-            var saved = CodexUnreadQueue(binding)
+        if target.unread?.isEmpty == false || FileManager.default.fileExists(atPath: queue.path) {
+            var saved = CodexUnreadQueue(target)
             saved.appending = appending
             try AdapterTranscript.save(JSONEncoder().encode(saved), at: queue)
         }

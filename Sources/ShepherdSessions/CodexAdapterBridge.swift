@@ -11,10 +11,20 @@ final class CodexBridge: ToolHookAdapter {
     typealias Reply = (CodexBridge, CodexFrame, CodexError?) throws -> Void
 
     private struct Pending {
-        let injection: Bool
+        enum Kind {
+            case other
+            case injection
+            case retryOpen(refusedID: Int, conversation: CodexConversation)
+            case unreadTurn(submissionID: String)
+        }
+
+        let kind: Kind
         let deadline: Date
         let expired: (CodexBridge) throws -> Void
         let reply: Reply
+
+        var isInjection: Bool { if case .injection = kind { true } else { false } }
+        var isOther: Bool { if case .other = kind { true } else { false } }
     }
 
     /// What `model/list` says about one model.
@@ -226,13 +236,18 @@ final class CodexBridge: ToolHookAdapter {
     }
 
     /// `expired` runs instead of `reply` past `limit`; by default the adapter gives up.
-    private func request(_ method: String, _ params: CodexFrame, limit: TimeInterval = CodexBridge.quickLimit,
+    @discardableResult
+    private func request(_ method: String, _ params: CodexFrame, kind: Pending.Kind? = nil,
+                         limit: TimeInterval = CodexBridge.quickLimit,
                          expired: @escaping (CodexBridge) throws -> Void = { _ in throw CodexFailure(.timedOut) },
-                         reply: @escaping Reply) throws {
+                         reply: @escaping Reply) throws -> Int {
         nextID += 1
-        pending[nextID] = Pending(injection: method == "thread/inject_items", deadline: now().addingTimeInterval(limit), expired: expired, reply: reply)
+        let id = nextID
+        let resolved = kind ?? (method == "thread/inject_items" ? .injection : .other)
+        pending[id] = Pending(kind: resolved, deadline: now().addingTimeInterval(limit), expired: expired, reply: reply)
         // Codex refuses a request with no `params`, so an empty one is sent too.
-        try server(["id": nextID, "method": method, "params": params])
+        try server(["id": id, "method": method, "params": params])
+        return id
     }
 
     func respond(_ command: CodexFrame, _ data: CodexFrame = [:], error: String? = nil) throws {
@@ -267,13 +282,56 @@ final class CodexBridge: ToolHookAdapter {
             || data["input_error_code"] as? String == "input_too_large"
     }
 
-    /// During injection, inspect member names before Foundation collapses
-    /// duplicate keys. The normal JSON parser still validates the whole frame.
+    private static func responseEnvelope(_ frame: CodexFrame) -> (result: CodexFrame?, error: CodexError?)? {
+        guard frame["jsonrpc"] == nil || frame["jsonrpc"] as? String == "2.0",
+              Set(frame.keys).isSubset(of: ["id", "jsonrpc", "result", "error"]) else { return nil }
+        if let result = frame["result"] {
+            guard frame["error"] == nil, let object = result as? CodexFrame else { return nil }
+            return (object, nil)
+        }
+        guard let error = frame["error"] as? CodexFrame, integer(error["code"]) != nil else { return nil }
+        return (nil, CodexError(error))
+    }
+
+    private var hasUnreadDeliveryGuard: Bool {
+        pending.values.contains { !$0.isOther }
+            || submissions.contains { !$0.taken.unread.isEmpty }
+            || conversation.binding.unread?.isEmpty == false
+    }
+
+    private func failAmbiguousUnreadDelivery() {
+        for (id, request) in Array(pending) {
+            switch request.kind {
+            case .injection:
+                pending[id] = nil
+            case .retryOpen(_, let destination):
+                pending[id] = nil
+                if destination.binding.unread?.isEmpty == false {
+                    try? destination.update { $0.injecting = true }
+                }
+            case .unreadTurn(let submissionID):
+                pending[id] = nil
+                submissions.removeAll { $0.id == submissionID }
+                try? conversation.update { $0.injecting = true }
+            case .other:
+                break
+            }
+        }
+        if submissions.contains(where: { !$0.taken.unread.isEmpty }) {
+            if let turn { try? unread(by: turn) }
+            submissions.removeAll { !$0.taken.unread.isEmpty }
+            try? conversation.update { $0.injecting = true }
+        }
+    }
+
+    /// Inspect member names before Foundation collapses duplicate keys whenever
+    /// an injection or unread-bearing delivery is active. The normal JSON parser
+    /// still validates the whole frame.
     func receiveServerLine(_ line: Data) throws {
-        let injection = pending.first { $0.value.injection }?.key
-        guard injection == nil || Self.uniqueMembers(line),
+        let guarded = hasUnreadDeliveryGuard
+        guard (!guarded || Self.uniqueMembers(line)),
               let frame = (try? JSONSerialization.jsonObject(with: line)) as? CodexFrame else {
-            if let injection { pending[injection] = nil }
+            failAmbiguousUnreadDelivery()
             throw CodexFailure(.unreadable)
         }
         try receiveServer(frame)
@@ -314,19 +372,47 @@ final class CodexBridge: ToolHookAdapter {
     func receiveServer(_ frame: CodexFrame) throws {
         let id = Self.integer(frame["id"])
         guard let method = frame["method"] as? String, frame["result"] == nil, frame["error"] == nil else {
-            // Retire even an unaddressable malformed reply while opening. A
+            // Retire even an unaddressable or mismatched malformed reply while opening. A
             // later success must not undo an ambiguous outcome.
-            if let injection = pending.first(where: { $0.value.injection }),
-               id == nil || id == injection.key {
+            if let injection = pending.first(where: { $0.value.isInjection }),
+               id == nil || id == injection.key || pending[id!] == nil {
                 pending[injection.key] = nil
                 guard id == injection.key, Self.injectionReceipt(frame) else {
                     throw CodexFailure("Codex didn't confirm the handoff. The conversation is saved.")
                 }
                 return try injection.value.reply(self, [:], (frame["error"] as? CodexFrame).map(CodexError.init))
             }
-            guard let id, let request = pending.removeValue(forKey: id) else { return }
-            if let error = frame["error"] as? CodexFrame { return try request.reply(self, [:], CodexError(error)) }
-            return try request.reply(self, frame["result"] as? CodexFrame ?? [:], nil)
+            // A conflicting or duplicate reply for a just-refused injection while retrying
+            // means the earlier injection's outcome is ambiguous: cancel the retry and fence.
+            if let retrying = pending.first(where: {
+                if case .retryOpen(let refusedID, _) = $0.value.kind {
+                    return id == nil || id == refusedID || (id != $0.key && pending[id!] == nil)
+                }
+                return false
+            }) {
+                pending[retrying.key] = nil
+                if case .retryOpen(_, let destination) = retrying.value.kind,
+                   destination.binding.unread?.isEmpty == false {
+                    try? destination.update { $0.injecting = true }
+                }
+                throw CodexFailure("Codex didn't confirm the handoff. The conversation is saved.")
+            }
+            guard let id, let request = pending.removeValue(forKey: id) else {
+                if id == nil, pending.values.contains(where: { if case .unreadTurn = $0.kind { true } else { false } }) {
+                    failAmbiguousUnreadDelivery()
+                    throw CodexFailure(.unreadable)
+                }
+                return
+            }
+            guard let envelope = Self.responseEnvelope(frame) else {
+                if case .unreadTurn(let submissionID) = request.kind {
+                    submissions.removeAll { $0.id == submissionID }
+                    try? conversation.update { $0.injecting = true }
+                }
+                throw CodexFailure(.unreadable)
+            }
+            if let error = envelope.error { return try request.reply(self, [:], error) }
+            return try request.reply(self, envelope.result ?? [:], nil)
         }
         if let id = frame["id"] { return try serverRequest(method, id: id, frame["params"] as? CodexFrame ?? [:]) }
         try event(method, frame["params"] as? CodexFrame ?? [:])
@@ -451,7 +537,8 @@ final class CodexBridge: ToolHookAdapter {
         }
     }
 
-    private func open(_ destination: CodexConversation, replacing: CodexFrame?, lost: Bool, hooks: [String]?, retryQuote: String? = nil) throws {
+    private func open(_ destination: CodexConversation, replacing: CodexFrame?, lost: Bool, hooks: [String]?,
+                      retryQuote: String? = nil, refusedInjectionID: Int? = nil) throws {
         let binding = destination.binding
         guard binding.injecting != true || binding.unread?.isEmpty != false else {
             throw CodexFailure("Codex didn't confirm delivery of earlier messages. They are saved and won't be resent automatically.")
@@ -476,7 +563,8 @@ final class CodexBridge: ToolHookAdapter {
             params["threadId"] = resume
             params["excludeTurns"] = true
         }
-        try request(resume == nil ? "thread/start" : "thread/resume", params, limit: Self.openLimit) { bridge, result, error in
+        let openKind: Pending.Kind = refusedInjectionID.map { .retryOpen(refusedID: $0, conversation: destination) } ?? .other
+        try request(resume == nil ? "thread/start" : "thread/resume", params, kind: openKind, limit: Self.openLimit) { bridge, result, error in
             if let error {
                 if error.detail.contains("required MCP servers failed to initialize") {
                     let text = "Codex couldn't start Shepherd's tools, so the thread didn't open. Retry it."
@@ -591,7 +679,8 @@ final class CodexBridge: ToolHookAdapter {
         try destination.update { $0.injecting = true }
         let content: [CodexFrame] = [["type": "input_text", "text": handover]] + binding.attachments
         let item: CodexFrame = ["type": "message", "role": "user", "content": content]
-        try request("thread/inject_items", ["threadId": thread, "items": [item]], limit: Self.openLimit) { bridge, _, error in
+        let injectionID = nextID + 1
+        try request("thread/inject_items", ["threadId": thread, "items": [item]], kind: .injection, limit: Self.openLimit) { bridge, _, error in
             guard error == nil else {
                 // Only a validated pre-work refusal reaches this callback.
                 try destination.update { $0.injecting = nil }
@@ -599,7 +688,8 @@ final class CodexBridge: ToolHookAdapter {
                    let quote = try? (protected
                        ? destination.protectedQuote(smallerThan: handover.utf8.count)
                        : HarnessHistory.repacked(destination.transcript.lines, bytes: handover.utf8.count, resumed: resumed)) {
-                    return try bridge.open(destination, replacing: replacing, lost: false, hooks: hooks, retryQuote: quote)
+                    return try bridge.open(destination, replacing: replacing, lost: false, hooks: hooks,
+                                           retryQuote: quote, refusedInjectionID: injectionID)
                 }
                 if let replacing { return try bridge.respond(replacing, error: "Could not start a new Codex session.") }
                 throw CodexFailure("Codex couldn't take the earlier conversation. Retry the thread.")
@@ -947,7 +1037,7 @@ final class CodexBridge: ToolHookAdapter {
 
     /// Codex recorded a message, and has what went with it. Nil for one that isn't ours, or was read before.
     func read(_ id: String) throws -> Submission? {
-        guard let sent = submissions.first(where: { $0.id == id }) else { return nil }
+        guard let sent = submissions.first(where: { $0.id == id && ($0.turn == nil || $0.turn == turn) }) else { return nil }
         // Its item can come ahead of its answer.
         if sent.steers { try accepted(id) }
         submissions.removeAll { $0.id == id }
@@ -1004,11 +1094,20 @@ final class CodexBridge: ToolHookAdapter {
         submissions.append(Submission(id: id, frame: submission(frame, message: message), taken: taken, steers: false))
         starting = true
         startingID = id
-        try request("turn/start", params, limit: Self.openLimit) { bridge, result, error in
+        let turnKind: Pending.Kind = taken.unread.isEmpty ? .other : .unreadTurn(submissionID: id)
+        try request("turn/start", params, kind: turnKind, limit: Self.openLimit) { bridge, result, error in
             // A turn that ended ahead of this answer may have sent the run back already: what is open now is that one's.
             let overtaken = bridge.startingID != id
             if !overtaken { bridge.starting = false }
-            guard error == nil, let turn = (result["turn"] as? CodexFrame)?["id"] as? String else {
+            let turn = (result["turn"] as? CodexFrame)?["id"] as? String
+            if error == nil, turn?.isEmpty != false {
+                if !taken.unread.isEmpty {
+                    bridge.submissions.removeAll { $0.id == id }
+                    try? bridge.conversation.update { $0.injecting = true }
+                    throw CodexFailure(.unreadable)
+                }
+            }
+            guard error == nil, let turn, !turn.isEmpty else {
                 bridge.putBack(id)
                 try bridge.respond(frame, error: error?.problem.message ?? CodexProblem.other.message)
                 try bridge.answerStops()
@@ -1049,8 +1148,9 @@ final class CodexBridge: ToolHookAdapter {
         let id = UUID().uuidString.lowercased()
         submissions.append(Submission(id: id, frame: submission(frame, message: message), taken: taken, steers: true, turn: turn))
         let params: CodexFrame = ["threadId": threadID, "expectedTurnId": turn, "clientUserMessageId": id, "input": input]
+        let steerKind: Pending.Kind = taken.unread.isEmpty ? .other : .unreadTurn(submissionID: id)
         // Past the limit it may have arrived, so it is reported and never sent again.
-        try request("turn/steer", params, expired: { bridge in
+        try request("turn/steer", params, kind: steerKind, expired: { bridge in
             if let index = bridge.submissions.firstIndex(where: { $0.id == id }) {
                 bridge.submissions[index].state = .unconfirmed
                 if bridge.hasEnded(turn) { bridge.putBack(id) }

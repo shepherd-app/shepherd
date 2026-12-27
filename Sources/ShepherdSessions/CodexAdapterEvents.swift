@@ -246,7 +246,7 @@ extension CodexBridge {
     }
 
     func finish(_ message: CodexFrame) throws {
-        try conversation.transcript.append(message)
+        try conversation.appendTranscript(message)
         try host(["type": "message_end", "message": message])
     }
 
@@ -368,7 +368,9 @@ extension CodexBridge {
         let status = item["status"] as? String
         switch type {
         case "userMessage":
-            guard complete, let client = item["clientId"] as? String, let submission = try read(client) else { return }
+            guard complete, item["status"] == nil || item["status"] as? String == "completed",
+                  let client = item["clientId"] as? String, !client.isEmpty,
+                  let submission = try read(client) else { return }
             try sayUser(submission)
         case "agentMessage", "plan":
             guard complete else { return }
@@ -559,7 +561,7 @@ extension CodexBridge {
             // The summary may have dropped them.
             sentInstructions.removeAll()
             if !open.measured { stats.removeValue(forKey: "contextUsage") }
-            try conversation.transcript.append(result)
+            try conversation.appendTranscript(result)
         }
         try host(ending)
     }

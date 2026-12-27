@@ -1027,6 +1027,256 @@ struct CodexAdapterTests {
         }
     }
 
+    @Test(arguments: ["beforeWrite", "missingFile", "tornPrefix", "missingNewline", "afterAppend"])
+    func crashRecoveryRepairsMissingNewlineAndTornAppendWithoutCorruptingNextLine(_ stage: String) throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        if stage != "missingFile" {
+            // Write a prior complete line first so EOF recovery is exercised after existing history too.
+            try fixture.send(first, "earlier", id: "0")
+            try fixture.begin(first, turn: "t0")
+            try fixture.read(first, turn: "t0")
+            try fixture.complete(first, turn: "t0")
+        }
+        fixture.failUserStart = true
+        #expect(throws: Fixture.Interrupted.self) { try fixture.lose(first) }
+        fixture.failUserStart = false
+        let sessions = fixture.directory.appendingPathComponent("sessions")
+        let transcriptURL = sessions.appendingPathComponent("thread.harness-transcript")
+        let queueURL = sessions.appendingPathComponent("thread.codex.unread.json")
+        let queueJSON = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: queueURL)) as? CodexFrame)
+        let appendingBase64 = try #require(queueJSON["appending"] as? String)
+        let staged = try #require(Data(base64Encoded: appendingBase64))
+        let priorBytes = try Data(contentsOf: transcriptURL)
+        switch stage {
+        case "beforeWrite":
+            break
+        case "missingFile":
+            try FileManager.default.removeItem(at: transcriptURL)
+        case "tornPrefix":
+            try (priorBytes + staged.prefix(max(1, staged.count / 2))).write(to: transcriptURL)
+        case "missingNewline":
+            try (priorBytes + staged).write(to: transcriptURL)
+        case "afterAppend":
+            try (priorBytes + staged + Data([10])).write(to: transcriptURL)
+        default:
+            Issue.record("Unexpected stage: \(stage)")
+        }
+
+        let restored = try fixture.resume()
+        let afterRecovery = try Data(contentsOf: transcriptURL)
+        #expect(afterRecovery.last == 10, "recovered transcript must end with a newline")
+        // Append a subsequent turn's user message and assistant reply; nothing may merge or corrupt.
+        try fixture.send(restored, "follow-up", id: "2")
+        #expect(try fixture.input() == [Self.unread + "first", "data:image/png;base64,AA==", "follow-up"])
+        try fixture.begin(restored, turn: "t2")
+        try fixture.read(restored, turn: "t2")
+        try fixture.item(restored, "item/completed", turn: "t2", ["type": "agentMessage", "id": "a2", "text": "done"])
+        try fixture.complete(restored, turn: "t2")
+
+        let finalBytes = try Data(contentsOf: transcriptURL)
+        #expect(finalBytes.last == 10)
+        let rawLines = finalBytes.split(separator: 10, omittingEmptySubsequences: false)
+        #expect(rawLines.last?.isEmpty == true)
+        let parsed = try rawLines.dropLast().map { try #require(try JSONSerialization.jsonObject(with: Data($0)) as? CodexFrame) }
+        let expectedCount = stage == "missingFile" ? 3 : 4
+        #expect(parsed.count == expectedCount)
+        let userTexts = parsed.filter { $0["role"] as? String == "user" }
+            .compactMap { ($0["content"] as? [CodexFrame])?.first?["text"] as? String }
+        #expect(userTexts == (stage == "missingFile" ? ["first", "follow-up"] : ["earlier", "first", "follow-up"]))
+    }
+
+    @Test func tornAppendThatDoesNotMatchStagedRowFailsClosedWithoutModifyingFiles() throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        fixture.failUserStart = true
+        #expect(throws: Fixture.Interrupted.self) { try fixture.lose(first) }
+        fixture.failUserStart = false
+        let sessions = fixture.directory.appendingPathComponent("sessions")
+        let transcriptURL = sessions.appendingPathComponent("thread.harness-transcript")
+        let queueURL = sessions.appendingPathComponent("thread.codex.unread.json")
+        let bindingURL = sessions.appendingPathComponent("thread.codex.json")
+        let bogus = Data(#"{"role":"assistant","content":"unmatched"#.utf8)
+        try bogus.write(to: transcriptURL)
+        let savedQueue = try Data(contentsOf: queueURL)
+        let savedBinding = try Data(contentsOf: bindingURL)
+        #expect(throws: CodexFailure.self) { _ = try fixture.bridge() }
+        #expect(try Data(contentsOf: transcriptURL) == bogus)
+        #expect(try Data(contentsOf: queueURL) == savedQueue)
+        #expect(try Data(contentsOf: bindingURL) == savedBinding)
+    }
+
+    @Test func interruptedAnnounceBlocksDisconnectErrorFromDisplacingStagedUnread() throws {
+        let fixture = Fixture()
+        let first = try fixture.open()
+        try first.receiveHost(["type": "prompt", "id": "lost", "message": "first",
+                               "images": [["type": "image", "mimeType": "image/png", "data": "AA=="]]])
+        try fixture.begin(first, turn: "t1")
+        fixture.failUserStart = true
+        #expect(throws: Fixture.Interrupted.self) { try fixture.complete(first, turn: "t1", status: "failed", info: "serverOverloaded") }
+        fixture.failUserStart = false
+        // Mirror CodexAdapter.run catch block: disconnected runs after pump catches the host write failure.
+        try? first.disconnected("gone")
+        let transcriptURL = fixture.directory.appendingPathComponent("sessions/thread.harness-transcript")
+        #expect(try Data(contentsOf: transcriptURL).isEmpty, "error row must not displace the staged unread offset")
+
+        let restored = try fixture.resume()
+        #expect(restored.conversation.transcript.lines.count == 1)
+        #expect(restored.conversation.binding.unread?.map(\.text) == ["first"])
+        try fixture.send(restored, "next", id: "2")
+        try fixture.begin(restored, turn: "t2")
+        try fixture.read(restored, turn: "t2")
+        let lines = try Data(contentsOf: transcriptURL).split(separator: 10)
+        #expect(lines.count == 2)
+        for line in lines { _ = try #require(try JSONSerialization.jsonObject(with: Data(line)) as? CodexFrame) }
+    }
+
+    @Test(arguments: [false, true])
+    func adapterTranscriptRepairsDirtyEOFBeforeNextAppend(tornPartial: Bool) throws {
+        let fixture = Fixture()
+        let initial = try AdapterTranscript(home: fixture.directory, session: "thread")
+        let firstRow: CodexFrame = ["role": "user", "content": [["type": "text", "text": "one"]], "timestamp": 1.0]
+        let firstLine = try JSONSerialization.data(withJSONObject: firstRow, options: [.sortedKeys, .withoutEscapingSlashes])
+        if tornPartial {
+            try (firstLine + Data([10]) + Data(#"{"role":"assistant","con"#.utf8)).write(to: initial.file)
+        } else {
+            // Complete JSON line missing its trailing newline.
+            try firstLine.write(to: initial.file)
+        }
+        let reopened = try AdapterTranscript(home: fixture.directory, session: "thread")
+        #expect(reopened.lines.count == 1)
+        try reopened.append(["role": "assistant", "content": [["type": "text", "text": "two"]], "timestamp": 2.0])
+        let raw = try Data(contentsOf: reopened.file)
+        #expect(raw.last == 10)
+        let lines = raw.split(separator: 10)
+        #expect(lines.count == 2)
+        let parsed = try lines.map { try #require(try JSONSerialization.jsonObject(with: Data($0)) as? CodexFrame) }
+        #expect(parsed.map { $0["role"] as? String } == ["user", "assistant"])
+    }
+
+    @Test func mismatchedStaleAndPartialInjectionAcksRetireCallbackAndPreserveFence() throws {
+        let cases: [(Int) -> Data] = [
+            { Data(#"{"id":\#($0 - 1),"result":{}}"#.utf8) }, // stale previous request ID
+            { Data(#"{"id":\#($0 + 99),"result":{}}"#.utf8) }, // mismatched/spoofed future ID
+            { Data(#"{"id":\#($0 + 99),"error":{"code":-32600,"message":"no","data":{"codexErrorInfo":"contextWindowExceeded"}}}"#.utf8) },
+            { Data(#"{"id":\#($0),"res"#.utf8) }, // truncated/partial JSON line
+            { _ in Data("null".utf8) },
+            { _ in Data(#"{"result":{}}"#.utf8) }, // missing ID
+            { Data(#"{"id":\#($0),"jsonrpc":"1.0","result":{}}"#.utf8) },
+        ]
+        for makeLine in cases {
+            let fixture = Fixture()
+            try fixture.lose(try fixture.open())
+            let file = fixture.directory.appendingPathComponent("later.json")
+            let row: CodexFrame = ["role": "assistant", "content": String(repeating: "z", count: 5000),
+                                   "timestamp": 3_000_000_000_000.0]
+            try JSONSerialization.data(withJSONObject: ["messages": [row]]).write(to: file)
+            let env = ["SHEPHERD_CODEX_SEED": file.path]
+            let bridge = try fixture.resume(env)
+            let id = try #require(fixture.requests("thread/inject_items").last?["id"] as? Int)
+            let queueURL = fixture.directory.appendingPathComponent("sessions/thread.codex.unread.json")
+            let before = try Data(contentsOf: queueURL)
+            #expect(throws: CodexFailure.self) { try bridge.receiveServerLine(makeLine(id)) }
+            // A subsequent valid-looking receipt must be ignored after retiring the callback.
+            try bridge.receiveServer(["id": id, "result": [:]])
+            try FileManager.default.removeItem(at: fixture.directory.appendingPathComponent("sessions/thread.codex.json"))
+            #expect(throws: CodexFailure.self) { _ = try fixture.bridge(env) }
+            #expect(try Data(contentsOf: queueURL) == before)
+            #expect(handovers(fixture).count == 1 && fixture.requests("thread/start").count == 1)
+        }
+    }
+
+    @Test func duplicateAckAfterPreWorkRefusalCancelsRetryAndFencesUnread() throws {
+        let fixture = Fixture()
+        try fixture.lose(try fixture.open())
+        let file = fixture.directory.appendingPathComponent("later.json")
+        let row: CodexFrame = ["role": "assistant", "content": "later " + String(repeating: "z", count: 3000),
+                               "timestamp": 3_000_000_000_000.0]
+        try JSONSerialization.data(withJSONObject: ["messages": [row]]).write(to: file)
+        let env = ["SHEPHERD_CODEX_SEED": file.path]
+        let bridge = try fixture.resume(env)
+        let injectionID = try #require(fixture.requests("thread/inject_items").last?["id"] as? Int)
+        // Valid pre-work refusal clears injecting and issues a retry thread/start.
+        try fixture.refuse(bridge, "thread/inject_items", "too long", data: ["codexErrorInfo": "contextWindowExceeded"])
+        #expect(fixture.requests("thread/start").count == 2)
+        // Conflicting duplicate success for the refused injection arrives before retry thread/start completes.
+        #expect(throws: CodexFailure.self) { try bridge.receiveServer(["id": injectionID, "result": [:]]) }
+        // Even if the retry thread/start answers later, no second injection may be sent.
+        let retryStartID = try #require(fixture.requests("thread/start").last?["id"] as? Int)
+        try bridge.receiveServer(["id": retryStartID, "result": Fixture.opened("fresh")])
+        #expect(handovers(fixture).count == 1)
+        let saved = try CodexConversation(home: fixture.directory, session: "thread", seed: nil).binding
+        #expect(saved.injecting == true && saved.unread?.first?.text == "first")
+        #expect(saved.unread?.first?.images == [.init(mimeType: "image/png", data: "AA==")])
+    }
+
+    @Test func malformedTurnStartAckFencesUnreadInsteadOfReplaying() throws {
+        let malformed: [(Int) -> Data] = [
+            { Data(#"{"id":\#($0),"result":{"turn":{"id":"t1"}},"error":{"code":-32600,"message":"both"}}"#.utf8) },
+            { Data(#"{"id":\#($0),"error":"not-an-object"}"#.utf8) },
+            { Data(#"{"id":\#($0),"result":{}}"#.utf8) },
+            { Data(#"{"id":\#($0),"result":{"turn":{"id":""}}}"#.utf8) },
+            { Data(#"{"id":\#($0),"id":\#($0),"result":{"turn":{"id":"t1"}}}"#.utf8) },
+        ]
+        for makeLine in malformed {
+            let fixture = Fixture()
+            try fixture.lose(try fixture.open())
+            let bridge = try fixture.resume()
+            try fixture.send(bridge, "next", id: "2")
+            let turnStartID = try #require(fixture.requests("turn/start").last?["id"] as? Int)
+            #expect(throws: CodexFailure.self) { try bridge.receiveServerLine(makeLine(turnStartID)) }
+            let saved = try CodexConversation(home: fixture.directory, session: "thread", seed: nil).binding
+            #expect(saved.injecting == true && saved.unread?.map(\.text) == ["first"])
+            #expect(saved.unread?.first?.images == [.init(mimeType: "image/png", data: "AA==")])
+            // Reopening refuses automatic replay while fenced.
+            let reopened = try fixture.bridge()
+            #expect(throws: CodexFailure.self) { try fixture.greet(reopened) }
+        }
+    }
+
+    @Test func invalidAndDuplicateUserMessageAcksNeverDropOrDuplicateUnread() throws {
+        // 1. Non-completed status or mismatched clientId must not consume unread.
+        do {
+            let fixture = Fixture()
+            try fixture.lose(try fixture.open())
+            let bridge = try fixture.resume()
+            try fixture.send(bridge, "next", id: "2")
+            let client = try #require(try fixture.params("turn/start")["clientUserMessageId"] as? String)
+            try fixture.begin(bridge, turn: "t1")
+            try fixture.item(bridge, "item/completed", turn: "t1",
+                             ["type": "userMessage", "id": "u1", "clientId": client, "status": "failed", "content": [CodexFrame]()])
+            try fixture.item(bridge, "item/completed", turn: "t1",
+                             ["type": "userMessage", "id": "u2", "clientId": "wrong-id", "content": [CodexFrame]()])
+            #expect(bridge.conversation.binding.unread?.map(\.text) == ["first"])
+            // Duplicate valid completion consumes once and archives once.
+            try fixture.item(bridge, "item/completed", turn: "t1",
+                             ["type": "userMessage", "id": "u3", "clientId": client, "status": "completed", "content": [CodexFrame]()])
+            try fixture.item(bridge, "item/completed", turn: "t1",
+                             ["type": "userMessage", "id": "u3", "clientId": client, "status": "completed", "content": [CodexFrame]()])
+            #expect(bridge.conversation.binding.unread == nil)
+            #expect(fixture.said == ["first", "next"])
+        }
+
+        // 2. Duplicate JSON keys in a userMessage ack while unread is in flight fail closed,
+        // archive the accepted opening, and fence automatic replay.
+        do {
+            let fixture = Fixture()
+            try fixture.lose(try fixture.open())
+            let bridge = try fixture.resume()
+            try fixture.send(bridge, "next", id: "2")
+            let client = try #require(try fixture.params("turn/start")["clientUserMessageId"] as? String)
+            try fixture.begin(bridge, turn: "t1")
+            let spoofed = Data(#"{"method":"item/completed","params":{"threadId":"native","turnId":"t1","item":{"type":"userMessage","id":"u","clientId":"fake","clientId":"\#(client)","content":[]}}}"#.utf8)
+            #expect(throws: CodexFailure.self) { try bridge.receiveServerLine(spoofed) }
+            let saved = try CodexConversation(home: fixture.directory, session: "thread", seed: nil).binding
+            #expect(saved.injecting == true && saved.unread?.map(\.text) == ["first", "next"])
+            // A subsequent clean userMessage cannot clear the fenced unread queue.
+            try fixture.read(bridge, turn: "t1")
+            let after = try CodexConversation(home: fixture.directory, session: "thread", seed: nil).binding
+            #expect(after.injecting == true && after.unread?.map(\.text) == ["first", "next"])
+        }
+    }
+
     @Test func impossibleUnreadHandoffKeepsBothOpeningsAndAttachments() throws {
         let fixture = Fixture()
         let first = try fixture.open()
